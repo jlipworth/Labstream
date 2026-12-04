@@ -60,6 +60,7 @@ struct TVPlayerFixtureView: View {
         let item = DebugPlayerFixtureMedia.item
         if DebugUITestLaunchConfiguration.playerFixtureStartsBuffering
             || DebugUITestLaunchConfiguration.playerFixtureStartsPaused
+            || DebugUITestLaunchConfiguration.playerFixtureStartsFailed
             || DebugStatsFixture.scenario != nil {
             // The buffering-review variant needs the controller instance so it can pin
             // `transportStatus` in `.buffering` against the KVO-driven transitions that would
@@ -80,6 +81,13 @@ struct TVPlayerFixtureView: View {
                                  }
                                  if DebugUITestLaunchConfiguration.playerFixtureStartsPaused {
                                      holdPaused(controller)
+                                 }
+                                 if DebugUITestLaunchConfiguration.playerFixtureStartsFailed {
+                                     // Pinned like the buffering variant: the failure card
+                                     // must survive the KVO-driven transitions of the real
+                                     // (healthy) local playback underneath it.
+                                     controller.transportStatus.holdForTesting(
+                                         .failed(message: "Fixture playback failure"))
                                  }
                                  DebugStatsFixture.seedWhenReady(controller)
                                  return controller

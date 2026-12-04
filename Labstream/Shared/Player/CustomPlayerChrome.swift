@@ -164,7 +164,9 @@ struct CustomPlayerChrome: View {
                 #endif
 
             #if os(tvOS)
-            if !shouldShowChrome {
+            // While a priority action (Skip Intro / Up Next) is on screen it owns remote focus
+            // even with the chrome hidden, so it must not sit under a full-screen focusable.
+            if !shouldShowChrome, tvPriorityFocusTarget == nil {
                 tvHiddenChromeInputOwner
             }
             #endif
@@ -180,6 +182,12 @@ struct CustomPlayerChrome: View {
             }
 
             transientStatusOverlay
+                #if os(tvOS)
+                // A full-width (card-height) section routes Up from ANY bottom-row button into
+                // the card, not just from buttons whose vertical projection overlaps it.
+                .frame(maxWidth: .infinity)
+                .focusSection()
+                #endif
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 .padding(.top, statusOverlayTopClearance)
                 .padding(.bottom, statusOverlayBottomClearance)
@@ -204,7 +212,16 @@ struct CustomPlayerChrome: View {
                             Label(marker.kind.label, systemImage: marker.kind.systemImage)
                         }
                         .labstreamGlassProminentButtonStyle()
+                        #if os(tvOS)
+                        .focused($tvPlayerFocus, equals: .skipMarker)
+                        .accessibilityIdentifier("playback.skipMarker")
+                        #endif
                     }
+                    #if os(tvOS)
+                    // The button is pinned trailing; the section spans the full row so Up from
+                    // any menu-strip button (or the timeline) lands on it.
+                    .focusSection()
+                    #endif
                     .padding(.horizontal, 34)
                     .padding(.bottom, 14)
                     .transition(.opacity)
@@ -212,6 +229,9 @@ struct CustomPlayerChrome: View {
 
                 if selectedMenu == nil, controller.upNext.isShown, let next = controller.upNext.nextItem {
                     upNextCard(next)
+                        #if os(tvOS)
+                        .focusSection()
+                        #endif
                         .padding(.horizontal, isCompactMobileChrome ? 14 : 34)
                         .padding(.bottom, 14)
                 }
@@ -372,8 +392,13 @@ struct CustomPlayerChrome: View {
                     tvEnsureFocus(tvDefaultChromeFocus)
                 }
             } else {
-                tvFocusHiddenSurface()
+                tvFocusAfterChromeHide()
             }
+        }
+        // A Skip Intro / Up Next / failure / consent action appearing takes remote focus, so
+        // one Select acts on it from wherever focus was (unless a submenu owns focus).
+        .onChange(of: tvPriorityFocusCandidate) { old, new in
+            tvHandlePriorityFocusTargetChange(from: old, to: new)
         }
         .onChange(of: tvPlayerFocus) { old, new in
             tvPlayerFocusChangedAt = Date()
@@ -402,7 +427,17 @@ struct CustomPlayerChrome: View {
 
     var shouldShowChrome: Bool {
         chromeVisible || controller.transport.showsPausedControl || controller.transportStatus.keepsChromeVisible
-            || selectedMenu != nil || mobileChromeIsPinned
+            || selectedMenu != nil || mobileChromeIsPinned || tvChromeHeldByPrompt
+    }
+
+    /// tvOS: the transcode-consent prompt is modal like a failure card. Hiding the chrome under
+    /// it would hand remote focus to the hidden surface and strand the prompt's buttons.
+    var tvChromeHeldByPrompt: Bool {
+        #if os(tvOS)
+        controller.videoTranscodeConsent.isPending
+        #else
+        false
+        #endif
     }
 
     /// The tabletop deck never auto-hides.
@@ -553,6 +588,9 @@ struct CustomPlayerChrome: View {
                     .multilineTextAlignment(.center)
                 Button("Allow Video Transcoding") { controller.approveVideoTranscoding(generation: consentGeneration) }
                     .accessibilityIdentifier("playback.allowVideoTranscoding")
+                    #if os(tvOS)
+                    .focused($tvPlayerFocus, equals: .statusPrimary)
+                    #endif
                 Button("Not Now") { controller.declineVideoTranscoding(generation: consentGeneration) }
                     .accessibilityIdentifier("playback.declineVideoTranscoding")
             }
@@ -572,6 +610,9 @@ struct CustomPlayerChrome: View {
                                              controller.togglePlayback()
                                          },
                                          layout: transportStatusLayout)
+                #if os(tvOS)
+                .tvPrimaryFocus($tvPlayerFocus)
+                #endif
                 .transition(.scale(scale: 0.92).combined(with: .opacity))
         }
     }
@@ -1169,6 +1210,10 @@ struct CustomPlayerChrome: View {
                 controller.playNextNow()
             }
             .labstreamGlassProminentButtonStyle()
+            #if os(tvOS)
+            .focused($tvPlayerFocus, equals: .upNextPrimary)
+            .accessibilityIdentifier("playback.upNext.playNow")
+            #endif
         }
         .padding(isCompactMobileChrome ? 14 : 18)
         .labstreamOverlayPlatter(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -1508,7 +1553,8 @@ struct CustomPlayerChrome: View {
         }
 
         guard !controller.transport.showsPausedControl,
-              !controller.transportStatus.keepsChromeVisible else {
+              !controller.transportStatus.keepsChromeVisible,
+              !tvChromeHeldByPrompt else {
             revealChrome(keepVisible: true)
             return
         }
@@ -1534,6 +1580,7 @@ struct CustomPlayerChrome: View {
         hideTask?.cancel()
         guard !controller.transport.showsPausedControl,
               !controller.transportStatus.keepsChromeVisible,
+              !tvChromeHeldByPrompt,
               !scrubState.isDragging,
               selectedMenu == nil else { return }
         hideTask = Task { @MainActor in
@@ -1541,12 +1588,15 @@ struct CustomPlayerChrome: View {
             guard !Task.isCancelled,
                   !controller.transport.showsPausedControl,
                   !controller.transportStatus.keepsChromeVisible,
+                  !tvChromeHeldByPrompt,
                   !scrubState.isDragging,
                   selectedMenu == nil else { return }
             tvEvidenceLog("autoHide firing")
             chromeVisible = false
             #if os(tvOS)
-            tvFocusHiddenSurface()
+            // A focused Skip Intro / Up Next action keeps focus through the hide; otherwise
+            // focus goes to the hidden-surface owner (see tvFocusAfterChromeHide).
+            tvFocusAfterChromeHide()
             #endif
         }
     }

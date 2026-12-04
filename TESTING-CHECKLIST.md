@@ -306,6 +306,13 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       and speeds up, and stops on release (#458); Menu/Back dismisses a submenu before
       exiting playback; every quality/audio/subtitle/chapter/speed/Stats action is reachable; and
       focus returns coherently after auto-hide, errors, item completion, and player close.
+- [ ] **tvOS:** Skip Intro/Skip Credits, Up Next's Play Now, and the primary action of a center
+      dialog (playback failure Retry, "Allow video transcoding?") take focus when they appear,
+      so one Select acts on them (the reconnecting card's Close is reachable, never auto-focused); Skip Intro keeps focus while the chrome
+      auto-hides; and a single Up from any menu-strip button (leading or trailing) reaches them.
+      The transcode-consent prompt keeps the chrome visible until answered. Simulator coverage:
+      `LabstreamTVPlayerTests/testSkipIntroTakesFocusAndIsReachableFromAnyStripButton` and
+      `testFailureCardTakesFocusAndIsReachableFromAnyStripButton`; physical Siri Remote open.
 - [ ] **tvOS hardware:** system Play/Pause (no video Now Playing is published, by design),
       interruptions, routes, HDR/DV, HDMI audio, background behavior, and long-play
       thermal/memory behavior are proven on a physical Apple TV.

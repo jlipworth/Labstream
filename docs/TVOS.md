@@ -82,6 +82,31 @@ Exhaustive focus, keyboard, player auto-hide/scrubbing, and menu traversal belon
 lane. Raw input evidence swizzling remains explicit opt-in and is never part of an ordinary launch
 or Release build.
 
+## Player focus for on-screen actions
+
+The player chrome keeps one `TVPlayerFocus` state. Besides the menu strip, timeline, and the
+hidden-chrome input owner, it names three priority actions: Skip Intro/Skip Credits
+(`.skipMarker`), Up Next's Play Now (`.upNextPrimary`), and a center dialog's primary button
+(`.statusPrimary`: failure Retry, reconnecting Close, or "Allow Video Transcoding"). Their screen
+positions—trailing-pinned buttons above the chrome and a centered card—are not geometrically
+adjacent to most strip buttons, so the remote must not depend on an exact dpad path:
+
+- When one appears (and no submenu is open), focus moves onto it. Priority order is dialog, then
+  Skip, then Up Next. An open timeline scrub draft is not abandoned for Skip or Up Next. The
+  reconnecting card is the exception: its only action, Close, ends playback, so it is reachable
+  but never focused automatically.
+- Each sits in a full-width `focusSection()`, so Up from any strip button enters it. A dead Up off
+  the strip falls back to Skip, then Up Next, then the dialog (`tvHandleUnresolvedMove`).
+- Skip and Up Next stay on screen while the chrome is hidden. While one is shown, the full-screen
+  hidden-surface owner is not rendered, and auto-hide keeps focus on the action rather than parking
+  it on that owner. Revealing the chrome does not move focus off a focused action.
+- The transcode-consent prompt holds the chrome visible on tvOS, like failure and reconnecting.
+
+The `--ui-testing-player-skip-marker` and `--ui-testing-player-failed` player-fixture flags put
+a Skip Intro button or a pinned failure card on screen. `LabstreamTVPlayerTests` uses them in
+`testSkipIntroTakesFocusAndIsReachableFromAnyStripButton` and
+`testFailureCardTakesFocusAndIsReachableFromAnyStripButton`.
+
 ## What simulator evidence cannot prove
 
 SwiftUI's `onMoveCommand` fires once per press on tvOS: holding a direction on the remote does not
