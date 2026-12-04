@@ -720,7 +720,7 @@ struct MediaBrowserHomeProviderTests {
             .deletingLastPathComponent()
         let source = try String(contentsOf: root.appendingPathComponent(
             "Labstream/Shared/UI/HomeView.swift"), encoding: .utf8)
-        #expect(source.contains("loadHome(forceRefresh: force) { snapshot in"))
+        #expect(source.contains("loadHome(forceRefresh: inPlace ? false : force) { snapshot in"))
         #expect(source.contains("MediaBrowserHomePublicationPolicy.shouldShowLoadedState"))
         #expect(source.contains("? .loaded : .loading"))
         #expect(source.contains("MediaBrowserHomePublicationPolicy.shouldPin"))
