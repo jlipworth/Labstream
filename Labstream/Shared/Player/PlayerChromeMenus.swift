@@ -303,6 +303,7 @@ struct CustomPlayerMenuPopover: View {
                 chapters: controller.chapters,
                 currentMs: { controller.currentResumeMs },
                 thumbnailRequest: { index, thumb in controller.chapterThumbnailRequest(for: thumb, chapterIndex: index) },
+                thumbnailCache: controller.chapterThumbnailCache,
                 onJump: { startMs in
                     controller.performUserSeek(toMs: startMs)
                     onClose()

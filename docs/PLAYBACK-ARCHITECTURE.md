@@ -583,10 +583,27 @@ The chapter info tab is the deliberate exception: AVKit hosts it in an independe
 per-position frames, Emby online/offline chapter fallback, and the player nearest-frame cache remain
 provider-scoped time-indexed exceptions rather than `ArtworkPipeline` consumers. Authenticated
 requests use the nonpersistent side-asset transport, and their leaf caches are memory-only and
-bounded by both byte cost and entry count. The Chapters panel additionally holds a panel-session-scoped `ChapterThumbnailImageCache` — a
-MainActor cost-bounded LRU (48 images / 48 MB) keyed by opaque side-asset request digest — that
-keeps decoded thumbnails warm across lazy card reuse and releases all pixels when the panel closes
-or under memory pressure. Sprite sheets and final scrub previews cross a detached,
+bounded by both byte cost and entry count. Each `PlaybackController` owns one playback-session
+`ChapterThumbnailImageCache` — a MainActor cost-bounded LRU (80 images / 40 MB, enough for a
+64-chapter list at 480x270) keyed by opaque side-asset request digest — that keeps decoded
+thumbnails warm across lazy card reuse *and* across closing and reopening the Chapters panel for the
+same item. It is memory-only, purges under memory pressure, and is released in `stop()`; Up Next
+builds a new controller, so an advanced item never inherits the previous item's images.
+
+Online sessions also warm that cache in the background (`ChapterThumbnailPrefetcher`). The prefetch
+is armed by the first `.playing` transition and waits a further five seconds, so it never competes
+with stream startup. It requests the current chapter first, then alternates outward (next,
+previous, …), one request at a time, bounded by the cache's entry limit. Every request goes through
+`SideAssetFetchCoordinator` under a per-session *background* owner: the unchanged
+`SideAssetRequestPolicy` (1 start/s, 2 concurrent per origin) still paces it, background owners are
+admitted only when no foreground owner (the panel's on-demand loads, download hydration) has queued
+work at that origin, and a panel load that matches a queued prefetch request joins and promotes
+that one request rather than fetching twice. The prefetch yields while the stream is stalled or
+seeking and re-arms on the next `.playing`; it stops on failure, after three consecutive failed
+chapters, or on `stop()`, which also cancels the background owner. Offline sessions skip it because
+their chapter images are local files. Pacing is never relaxed by network location: ingress
+protection always fronts the server and the app cannot observe it. Trick-play tiles are not
+prefetched. Sprite sheets and final scrub previews cross a detached,
 eager ImageIO decode boundary before entering provider or MainActor cache state. A parsed BIF retains
 one backing payload, maps safe offline files, and normal seek lookup copies only the selected frame;
 the source-compatible `frames` accessor materializes all payloads only when explicitly read.

@@ -982,6 +982,16 @@ final class PlaybackController {
     /// seek the playhead directly.
     private(set) var chapters: [Chapter]
 
+    /// Decoded chapter thumbnails for this item's playback session. Owned here rather than by the
+    /// Chapters panel so closing and reopening the panel renders warm instead of re-fetching every
+    /// card through the 1 request/s side-asset pacer. Released in `stop()`; Up Next builds a new
+    /// controller, so a new item never sees the previous item's images.
+    let chapterThumbnailCache: ChapterThumbnailImageCache
+    /// Background warm-up of `chapterThumbnailCache`, armed after playback reaches `.playing`.
+    let chapterThumbnailPrefetcher: ChapterThumbnailPrefetcher
+    /// Startup grace before chapter prefetch, so it never competes with stream startup.
+    static let chapterThumbnailPrefetchDelay: Duration = .seconds(5)
+
     /// Full-metadata copy backfilled by `loadChaptersIfNeeded()`. The launching item is
     /// often a listing copy that omits chapters AND `Media>Part>Stream` (the Audio tab's
     /// data source — live: "No audio track metadata" on a multi-track movie). Everything
@@ -1011,6 +1021,7 @@ final class PlaybackController {
         if needChapters, let fetched = full.chapters, !fetched.isEmpty {
             chapters = fetched
             updated = true
+            armChapterThumbnailPrefetchIfReady()
         }
         if needStreams, streamingPart?.audioStreams.isEmpty == false {
             updated = true
@@ -1090,6 +1101,9 @@ final class PlaybackController {
         // Offline playback already owns one concrete local file rather than a selectable Media.
         self.mediaIndex = sessionSource.kind == .offline ? 0 : mediaIndex
         self.chapters = item.chapters ?? []
+        let chapterThumbnailCache = ChapterThumbnailImageCache()
+        self.chapterThumbnailCache = chapterThumbnailCache
+        self.chapterThumbnailPrefetcher = ChapterThumbnailPrefetcher(cache: chapterThumbnailCache)
         self.speedState.speed = self.playbackSpeed
         self.audioStreamIDOverride = initialAudioStreamIndex
         switch sessionSource.kind {
@@ -1164,6 +1178,8 @@ final class PlaybackController {
         onPlaybackActive = nil
         offlinePlaybackClosed = true
         cancelPausedKeepalive(reason: "stop")
+        chapterThumbnailPrefetcher.cancel()
+        chapterThumbnailCache.removeAll()
         failureRetryTask?.cancel()
         failureRetryTask = nil
         // Revoke both queued and in-flight audio mutations before any await can
@@ -4629,6 +4645,46 @@ final class PlaybackController {
         }
         handleTimeControlTransport(status: status)
         handleTimeControlBuffering(status: status)
+        if status == .playing { armChapterThumbnailPrefetchIfReady() }
+    }
+
+    // MARK: - Chapter thumbnail prefetch
+
+    /// Schedules the session's chapter-thumbnail warm-up once real playback is underway. Online
+    /// only: offline chapter images are local files the panel decodes immediately. Idempotent; a
+    /// prefetch that yielded to a stall/seek re-arms on the next `.playing`.
+    func armChapterThumbnailPrefetchIfReady() {
+        guard sessionSource.kind != .offline,
+              !offlinePlaybackClosed,
+              !playbackError.isFailed,
+              !chapters.isEmpty,
+              currentTimeControlStatus == .playing else { return }
+        chapterThumbnailPrefetcher.schedule(
+            after: Self.chapterThumbnailPrefetchDelay,
+            plan: { [weak self] in
+                guard let self, !self.chapters.isEmpty else { return nil }
+                return ChapterThumbnailPrefetcher.Plan(
+                    chapterCount: self.chapters.count,
+                    currentIndex: self.chapters.indexOfChapter(at: self.currentResumeMs),
+                    request: { [weak self] index in
+                        guard let self, self.chapters.indices.contains(index) else { return nil }
+                        return self.chapterThumbnailRequest(for: self.chapters[index].thumb,
+                                                            chapterIndex: index)
+                    })
+            },
+            shouldContinue: { [weak self] in
+                guard let self else { return false }
+                return self.shouldContinueChapterThumbnailPrefetch
+            })
+    }
+
+    /// Prefetch is speculative: it stops for teardown and failure, and yields while the stream is
+    /// stalled or seeking so it never adds requests while playback is waiting on the server.
+    private var shouldContinueChapterThumbnailPrefetch: Bool {
+        !offlinePlaybackClosed
+            && !playbackError.isFailed
+            && !isSeeking
+            && currentTimeControlStatus != .waitingToPlayAtSpecifiedRate
     }
 
     /// Transport/diagnostics half of the merged `\.timeControlStatus` observation. Runs

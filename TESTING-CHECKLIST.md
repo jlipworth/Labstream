@@ -211,6 +211,7 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
 | Emby audio/quality/deep-seek reopen awaits old-session acknowledgement; failed stop blocks replacement and Retry preserves position | [ ] | [ ] | [ ] | [ ] |
 | Audio/subtitle selection matches the running stream and survives applicable reopen | [ ] | [ ] | [ ] | [ ] |
 | Chapters and trick-play thumbnails use the correct remote/local provider | [ ] | [ ] | [ ] | [ ] |
+| Chapter thumbnails: open Chapters ~1 min into an online title with many chapters — cards near the current chapter are already warm; close and reopen the panel — every loaded card renders immediately with no shimmer; Up Next advance shows the new item's thumbnails, not the previous item's | [ ] | [ ] | [ ] | [ ] |
 | Playback failure becomes a stable error with an explicit working Retry | [ ] | [ ] | [ ] | [ ] |
 | End of playback advances Up Next or closes cleanly when no next item exists | [ ] | [ ] | [ ] | [ ] |
 

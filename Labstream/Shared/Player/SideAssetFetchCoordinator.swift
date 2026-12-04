@@ -44,6 +44,11 @@ struct SideAssetOrigin: Hashable, Sendable, CustomStringConvertible,
 struct SideAssetOwner: Hashable, Sendable, CustomStringConvertible,
                        CustomDebugStringConvertible, CustomReflectable {
     let rawValue: String
+    /// Background owners (speculative prefetch) only receive an origin's admission slots when no
+    /// foreground owner at that origin has queued work, and a queued background job that a
+    /// foreground waiter joins moves to that waiter's queue. This changes only *which* job takes
+    /// the next paced slot; `SideAssetRequestPolicy` (rate and concurrency) applies unchanged.
+    var isBackground = false
     var description: String { "SideAssetOwner(<opaque>)" }
     var debugDescription: String { description }
     var customMirror: Mirror {
@@ -569,14 +574,20 @@ actor SideAssetFetchCoordinator {
         schedule(origin)
     }
 
+    /// Foreground owners are served round-robin first; background owners are considered only
+    /// when no foreground owner has an admissible queued job at this origin.
     private func dequeueNext(from state: inout OriginState) -> JobKey? {
+        dequeueNext(from: &state, background: false) ?? dequeueNext(from: &state, background: true)
+    }
+
+    private func dequeueNext(from state: inout OriginState, background: Bool) -> JobKey? {
         guard !state.ownerOrder.isEmpty else { return nil }
         let attempts = state.ownerOrder.count
         for _ in 0..<attempts {
             if state.nextOwnerIndex >= state.ownerOrder.count { state.nextOwnerIndex = 0 }
             let owner = state.ownerOrder[state.nextOwnerIndex]
             state.nextOwnerIndex = (state.nextOwnerIndex + 1) % state.ownerOrder.count
-            guard !parkedOwners.contains(owner) else { continue }
+            guard owner.isBackground == background, !parkedOwners.contains(owner) else { continue }
             while var queue = state.ownerQueues[owner], !queue.isEmpty {
                 let key = queue.removeFirst()
                 state.ownerQueues[owner] = queue
@@ -644,9 +655,19 @@ actor SideAssetFetchCoordinator {
     }
 
     private func reassignQueueOwnerIfNeeded(_ job: inout Job) {
+        guard job.status == .queued else { return }
+        // A foreground waiter that coalesces onto a queued background (prefetch) job promotes it
+        // into its own queue, so on-demand UI never waits behind speculative work it shares.
+        if job.queueOwner.isBackground,
+           let foreground = job.waiters.values.first(where: {
+               !$0.owner.isBackground && !parkedOwners.contains($0.owner)
+           })?.owner {
+            job.queueOwner = foreground
+            append(job.key, to: foreground, at: job.key.origin)
+            return
+        }
         let ownerHasWaiter = job.waiters.values.contains { $0.owner == job.queueOwner }
-        guard job.status == .queued,
-              !ownerHasWaiter || parkedOwners.contains(job.queueOwner),
+        guard !ownerHasWaiter || parkedOwners.contains(job.queueOwner),
               let activeOwner = job.waiters.values.first(where: { !parkedOwners.contains($0.owner) })?.owner else { return }
         job.queueOwner = activeOwner
         append(job.key, to: activeOwner, at: job.key.origin)
