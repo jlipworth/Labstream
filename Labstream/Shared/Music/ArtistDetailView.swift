@@ -83,7 +83,7 @@ struct ArtistDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, DS.Space.xl)
         }
-        .navigationTitle(artist.title)
+        .navigationTitleHiddenOnTV(artist.title)
         .task { await load() }
     }
 

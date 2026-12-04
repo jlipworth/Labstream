@@ -109,3 +109,37 @@ struct MobileLibraryGridLayoutTests {
         #expect(metrics.columnCount == 3)
     }
 }
+
+struct TelevisionLibraryGridLayoutTests {
+    /// The 1920 pt Apple TV screen inside its 80 pt horizontal safe area.
+    @Test func televisionGridFillsTheSafeAreaWithFiveColumns() {
+        let metrics = MobileLibraryGridLayout.metrics(availableWidth: 1760, style: .television)
+        #expect(metrics.columnCount == 5)
+        #expect(metrics.posterWidth >= 280)
+        #expect(abs(metrics.requiredWidth - 1760) < 0.001)
+    }
+
+    @Test func televisionSeasonGridUsesLargerPosters() {
+        let library = MobileLibraryGridLayout.metrics(availableWidth: 1760, style: .television)
+        let seasons = MobileLibraryGridLayout.metrics(availableWidth: 1760, style: .televisionSeasons)
+        #expect(seasons.columnCount == 4)
+        #expect(seasons.posterWidth > library.posterWidth)
+        #expect(abs(seasons.requiredWidth - 1760) < 0.001)
+    }
+
+    @Test(arguments: [0.0, 600.0, 1920.0])
+    func televisionGridStaysFiniteAtEveryWidth(width: Double) {
+        let metrics = MobileLibraryGridLayout.metrics(availableWidth: width, style: .television)
+        #expect(metrics.columnCount >= 3)
+        #expect(metrics.posterWidth.isFinite)
+        #expect(metrics.posterWidth >= 0)
+    }
+}
+
+@Test func televisionViewAllMatchesTheLibraryGrid() {
+    let library = MobileLibraryGridLayout.metrics(availableWidth: 1760, style: .television)
+    let viewAll = MobileViewAllGridLayout.televisionMetrics(availableWidth: 1760)
+    #expect(viewAll.columnCount == library.columnCount)
+    #expect(viewAll.posterWidth == library.posterWidth)
+    #expect(abs(viewAll.requiredWidth - 1760) < 0.001)
+}

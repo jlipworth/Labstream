@@ -18,7 +18,11 @@ struct HomeView: View {
     /// Includes selected Plex server id because multiple servers can resolve through the same URL.
     @State private var loadedIdentity: AuthenticatedBrowseLoadIdentity?
     @State private var loadGeneration = 0
-
+    /// Debounced in-place refresh after playback stops or the app returns from the background,
+    /// so Continue Watching / On Deck reflect what was just watched (tvOS has no pull-to-refresh).
+    @State private var inPlaceRefreshTask: Task<Void, Never>?
+    @State private var wasBackgrounded = false
+    @Environment(\.scenePhase) private var scenePhase
 
     /// tvOS: scope for the content's default-focus card (see `HubRail.tvDefaultFocusNamespace`).
     @Namespace private var homeFocusNamespace
@@ -133,6 +137,35 @@ struct HomeView: View {
         .onReceive(NotificationCenter.default.publisher(for: LibraryVisibilityStore.didChangeNotification)) { notification in
             reloadHomeIfVisibilityChanged(notification)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .labstreamVideoPlaybackDidStop)) { _ in
+            // The stopped timeline report is sent asynchronously; give the server a moment to
+            // record the final position before re-reading the hubs.
+            scheduleInPlaceRefresh(after: HomeInPlaceRefreshPolicy.afterPlaybackDelay)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background:
+                wasBackgrounded = true
+            case .active where wasBackgrounded:
+                wasBackgrounded = false
+                scheduleInPlaceRefresh(after: HomeInPlaceRefreshPolicy.afterForegroundDelay)
+            default:
+                break
+            }
+        }
+    }
+
+    /// Re-read Home without the skeleton: existing rails stay on screen and are swapped for the
+    /// fresh ones when the request completes; a failure keeps the current content. Repeated
+    /// triggers inside the delay collapse into one request.
+    private func scheduleInPlaceRefresh(after delay: Duration) {
+        guard case .loaded = loadState else { return }
+        inPlaceRefreshTask?.cancel()
+        inPlaceRefreshTask = Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, case .loaded = loadState else { return }
+            await load(force: true, inPlace: true)
+        }
     }
 
     private var loadIdentity: AuthenticatedBrowseLoadIdentity {
@@ -189,7 +222,7 @@ struct HomeView: View {
         }
     }
 
-    private func load(force: Bool = false) async {
+    private func load(force: Bool = false, inPlace: Bool = false) async {
         // `.task` also re-fires every time the stack pops back to Home; without this
         // guard the rails reload and dump the scroll position the user returned to.
         // A real server change (different URL) still reloads.
@@ -219,7 +252,7 @@ struct HomeView: View {
         var publicationCount = 0
         #endif
         if appModel.activeBackend.isMediaBrowser {
-            loadState = .loading
+            if !inPlace { loadState = .loading }
             do {
                 // Mirror the Libraries screen: hide library rails the user has hidden (#104).
                 // Jellyfin/Emby Home rails are library-scoped (built from `views`), so filtering
@@ -233,8 +266,12 @@ struct HomeView: View {
                     span.end(result: "superseded")
                     return
                 }
-                let content = try await provider.loadHome(forceRefresh: force) { snapshot in
-                    guard generation == loadGeneration,
+                // An in-place refresh skips the progressive snapshots (they would shrink the
+                // rails back to the first completed one) and the catalog re-read; it publishes
+                // only a complete result below.
+                let content = try await provider.loadHome(forceRefresh: inPlace ? false : force) { snapshot in
+                    guard !inPlace,
+                          generation == loadGeneration,
                           loadIdentity == activeIdentity,
                           !Task.isCancelled else { return }
                     mediaBrowserLibraries = snapshot.libraries
@@ -264,6 +301,18 @@ struct HomeView: View {
                     firstContentSpan.end(result: Task.isCancelled ? "cancelled" : "superseded")
                     span.end(result: Task.isCancelled ? "cancelled" : "superseded")
                     return
+                }
+                if inPlace {
+                    guard MediaBrowserHomePublicationPolicy.shouldPin(content) else {
+                        // Degraded/incomplete: keep the rails already on screen.
+                        firstContentSpan.end(result: "superseded")
+                        span.end(result: "superseded")
+                        return
+                    }
+                    mediaBrowserLibraries = content.libraries
+                    mediaBrowserRails = content.rails
+                    loadedIdentity = activeIdentity
+                    loadState = .loaded
                 }
                 if let session = appModel.backendSession(for: appModel.activeBackend) {
                     SpotlightIndexer.index(content.rails.flatMap(\.items),
@@ -309,7 +358,7 @@ struct HomeView: View {
                 firstContentSpan.end(result: "failure",
                                      fields: ["error": PerformanceInstrumentation.errorLabel(error)])
                 span.end(result: "failure", fields: ["error": PerformanceInstrumentation.errorLabel(error)])
-                loadState = .failed(friendlyMessage(error))
+                if !inPlace { loadState = .failed(friendlyMessage(error)) }
             }
             return
         }
@@ -320,7 +369,7 @@ struct HomeView: View {
             loadState = .failed("No reachable Plex server selected.")
             return
         }
-        loadState = .loading
+        if !inPlace { loadState = .loading }
         do {
             let loadedHubs = try await service.hubs()
             guard generation == loadGeneration,
@@ -371,7 +420,7 @@ struct HomeView: View {
             firstContentSpan.end(result: "failure",
                                  fields: ["error": PerformanceInstrumentation.errorLabel(error)])
             span.end(result: "failure", fields: ["error": PerformanceInstrumentation.errorLabel(error)])
-            loadState = .failed(friendlyMessage(error))
+            if !inPlace { loadState = .failed(friendlyMessage(error)) }
         }
     }
 

@@ -15,12 +15,17 @@ struct RailViewAllView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            ScrollView {
-                destinationContent(availableWidth: geometry.size.width)
+        VStack(alignment: .leading, spacing: 0) {
+            #if os(tvOS)
+            TVPageHeader(title: destination.title)
+            #endif
+            GeometryReader { geometry in
+                ScrollView {
+                    destinationContent(availableWidth: geometry.size.width)
+                }
             }
         }
-        .navigationTitle(destination.title)
+        .navigationTitleHiddenOnTV(destination.title)
         .navigationDestination(for: MediaItem.self) { item in
             if item.isMusicContainer { musicDestination(for: item, sectionKey: nil) }
             else { DetailView(item: item, originBackend: destination.backend) }
@@ -61,8 +66,7 @@ struct RailViewAllView: View {
                 }
                 .padding(.horizontal, metrics.map { CGFloat($0.horizontalPadding) }
                          ?? DS.pagePadding(compact: compactWidth))
-                .padding(.vertical, metrics.map { CGFloat($0.horizontalPadding) }
-                         ?? DS.pagePadding(compact: compactWidth))
+                .padding(.vertical, gridVerticalPadding(metrics: metrics))
 
                 if model.isLoadingNext { ProgressView().padding() }
                 if let error = model.nextError {
@@ -75,8 +79,21 @@ struct RailViewAllView: View {
     }
 
     private func compactGridMetrics(availableWidth: CGFloat) -> MobileViewAllGridLayout.Metrics? {
+        #if os(tvOS)
+        // Apple TV: the library grid's measured television layout, so posters fill the width.
+        return MobileViewAllGridLayout.televisionMetrics(availableWidth: Double(availableWidth))
+        #else
         guard compactWidth else { return nil }
         return MobileViewAllGridLayout.metrics(availableWidth: Double(availableWidth))
+        #endif
+    }
+
+    private func gridVerticalPadding(metrics: MobileViewAllGridLayout.Metrics?) -> CGFloat {
+        #if os(tvOS)
+        DS.Space.lg
+        #else
+        metrics.map { CGFloat($0.horizontalPadding) } ?? DS.pagePadding(compact: compactWidth)
+        #endif
     }
 
     private func gridColumns(metrics: MobileViewAllGridLayout.Metrics?) -> [GridItem] {

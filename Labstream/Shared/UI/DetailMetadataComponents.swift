@@ -8,6 +8,8 @@ import PMSKit
 struct DetailTitleHeader: View {
     let item: MediaItem
     let showItem: MediaItem?
+    /// The episode's season, linked beside the show (Apple TV passes it; `nil` omits the link).
+    var seasonItem: MediaItem? = nil
 
     var body: some View {
         if item.kind == .episode {
@@ -36,6 +38,21 @@ struct DetailTitleHeader: View {
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                         }
+                    }
+                    if let seasonItem {
+                        NavigationLink(value: seasonItem) {
+                            Text(seasonItem.title)
+                                .font(showLineFont.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .padding(.horizontal, DS.Space.sm)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        #if !os(macOS)
+                        .hoverEffect(.highlight)
+                        #endif
+                        .accessibilityIdentifier("detail.episode.seasonLink")
                     }
                     if let code = item.seasonEpisodeCode {
                         Text(code)
