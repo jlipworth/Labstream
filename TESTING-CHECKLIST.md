@@ -125,6 +125,21 @@ layout code changed.
       detail open, move up to the tab bar and press Select on Search: the detail closes and
       the query and results are still there (Select on any other current tab returns to that
       tab's root). Moving back Down instead keeps the detail.
+- [ ] Apple TV browse layout: a library section, a collection, a Home rail's View All, and a
+      show's season grid fill the screen width (five library columns, four larger season
+      posters at 1920 × 1080) with no wide empty border. Show, season, collection, album,
+      artist, and playlist pages have no dimmed system title over the content; a season page
+      names itself with a one-line "Show · Season N" header that sits just below the tab bar.
+      Search results start right under the keyboard row, and a hub titled like its library is
+      not headed twice.
+- [ ] Apple TV episode detail: the show line links to the show and to "Season N". Previous and
+      Next (with their S/E codes) step through the show across season boundaries, never into
+      Specials from a regular episode, and are absent at the first/last episode. Stepping
+      replaces the detail: Back returns to the page the episode was opened from, not to each
+      episode visited.
+- [ ] Home refreshes Continue Watching / On Deck in place (no skeleton flash) about two seconds
+      after the player closes and after the app returns from the background; a failed refresh
+      keeps the existing rails. Applies on every platform.
 - [ ] Detail refreshes authoritative metadata, keeps the selected media version valid, and
       applies watched/unwatched changes to subsequent browse state.
 - [ ] Play and Download operate on the leaf/version shown in detail, not its show/season

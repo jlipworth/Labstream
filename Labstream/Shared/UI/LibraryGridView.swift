@@ -568,7 +568,7 @@ struct LibraryGridView: View {
                                         }
                                     }
                                     .padding(.horizontal, metrics?.horizontalPadding ?? regularGridHorizontalPadding)
-                                    .padding(.vertical, metrics?.horizontalPadding ?? regularGridVerticalPadding)
+                                    .padding(.vertical, gridVerticalPadding(metrics: metrics))
                                     .padding(.trailing, metrics?.trailingReservation ?? regularGridTrailingReservation)
                                 }
                             }
@@ -631,7 +631,7 @@ struct LibraryGridView: View {
     /// the count is the most columns that keep posters at the family minimum after the page
     /// padding and the A–Z reservation, and a book hinge splits the grid 2 + 2 with both outer
     /// margins kept (Resolved decision 2). The width is the content region, so the vertical
-    /// bar's inset is already excluded. visionOS, tvOS and macOS keep their adaptive grids.
+    /// bar's inset is already excluded. Apple TV uses the measured `.television` style; visionOS and macOS keep their adaptive grids.
     private func gridMetrics(availableWidth: CGFloat, globalMinX: CGFloat) -> MobileLibraryGridLayout.Metrics? {
         #if os(iOS)
         let reservation: CGFloat
@@ -650,6 +650,11 @@ struct LibraryGridView: View {
                                                trailingReservation: Double(reservation),
                                                style: compactWidth ? .compact : .regular,
                                                bookHinge: hinge)
+        #elseif os(tvOS)
+        // Apple TV: an explicit column count whose posters fill the measured width, instead of
+        // fixed 248 pt adaptive tracks that left the trailing edge empty.
+        return MobileLibraryGridLayout.metrics(availableWidth: Double(availableWidth),
+                                               style: .television)
         #else
         guard compactWidth else { return nil }
         let reservation = nonVisionAlphabetRailVisible ? LibraryAlphabetRail.compactGridTrailingReservation : 0
@@ -690,6 +695,15 @@ struct LibraryGridView: View {
         return LibraryAlphabetRail.regularGridTrailingReservation(pagePadding: regularGridHorizontalPadding)
         #else
         return 0
+        #endif
+    }
+
+    private func gridVerticalPadding(metrics: MobileLibraryGridLayout.Metrics?) -> CGFloat {
+        #if os(tvOS)
+        // The compact in-content header already sits above the grid.
+        regularGridVerticalPadding
+        #else
+        metrics?.horizontalPadding ?? regularGridVerticalPadding
         #endif
     }
 
@@ -1161,11 +1175,14 @@ private struct SkeletonGrid: View {
 
     var body: some View {
         #if os(tvOS)
-        let columns = [GridItem(.adaptive(minimum: 248, maximum: 248), spacing: 24)]
-        let width: CGFloat = 248
-        let horizontalPadding: CGFloat = 56
+        let metrics = MobileLibraryGridLayout.metrics(availableWidth: Double(availableWidth),
+                                                      style: .television)
+        let columns = Array(repeating: GridItem(.fixed(metrics.posterWidth), spacing: metrics.gutter),
+                            count: metrics.columnCount)
+        let width = metrics.posterWidth
+        let horizontalPadding = metrics.horizontalPadding
         let verticalPadding: CGFloat = DS.Space.lg
-        let rowSpacing: CGFloat = DS.Space.xl
+        let rowSpacing = metrics.rowSpacing
         #else
         #if os(iOS)
         let metrics: MobileLibraryGridLayout.Metrics? = MobileLibraryGridLayout.metrics(

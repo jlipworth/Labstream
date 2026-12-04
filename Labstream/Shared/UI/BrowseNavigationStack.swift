@@ -29,6 +29,19 @@ struct BrowseNavigationStack<Content: View>: View {
       content
     }
     .environment(\.pushMediaItem, onPush)
+    .environment(\.replaceTopMediaItem, replaceTop)
     .id(sessionKey)
+  }
+
+  /// Swap the top destination for `item` (episode Previous/Next) so stepping through a season
+  /// does not grow the Back stack one page per episode. An empty path simply pushes.
+  private var replaceTop: @MainActor (MediaItem) -> Void {
+    let path = $path
+    return { item in
+      var updated = path.wrappedValue
+      if !updated.isEmpty { updated.removeLast() }
+      updated.append(item)
+      path.wrappedValue = updated
+    }
   }
 }

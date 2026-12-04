@@ -1216,6 +1216,8 @@ final class PlaybackController {
             remoteHLSProxyGeneration = nil
         }
         timeline.report(state: .stopped, force: true, positionMs: terminalProgressMs)
+        // Home re-reads Continue Watching / On Deck after a debounce (HomeInPlaceRefreshPolicy).
+        NotificationCenter.default.post(name: .labstreamVideoPlaybackDidStop, object: nil)
         if let close = offlineSession?.onPlaybackClose {
             close(terminalProgressMs, item.duration)
         } else {

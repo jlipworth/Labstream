@@ -18,6 +18,38 @@ Offline tab, download actions, download-storage settings, background download se
 or recovery startup. This is enforced structurally rather than by constructing disabled download
 objects.
 
+## Browse layout
+
+TV browse pages hide the system navigation bar. tvOS draws a navigation title as a large,
+dimmed label pinned over the top of the content, where it stayed over the episode list while
+scrolling. Pages name themselves in their own content instead: library sections keep their
+compact header with browse controls, show and season pages use a one-line `TVPageHeader` ("Show"
+plus the season count, or "Show · Season N"), and collection, album, artist, and playlist pages
+already carry a title in their hero. `View.navigationTitleHiddenOnTV(_:)` keeps the ordinary
+navigation title on every other platform.
+
+Poster grids use an explicit column count from the measured width rather than adaptive tracks:
+`MobileLibraryGridLayout.Style.television` (280 pt minimum posters, 32 pt gutters, 56 pt page
+inset; five columns inside the 1760 pt safe area) for library sections, their loading skeleton,
+collections, and Home View All pages, and `.televisionSeasons` (340 pt minimum; four columns)
+for a show's seasons. Lists and grids use the 56 pt page inset with a short vertical pad, because
+the system overscan already insets the content.
+
+Search starts its results just below the keyboard row, uses the iPhone/iPad section-title step,
+and drops a hub's own header when it repeats its library's title.
+
+An episode detail links the show and its season and offers Previous/Next actions. The neighbors
+come from the show's full episode list (`DetailRelatedContentLoader.episodes(ofShow:)`), resolved
+by `episodeNeighbors(of:)`: broadcast order, crossing season boundaries, never stepping between
+regular episodes and Specials, and skipping duplicate rows of the same episode. Stepping replaces
+the top of the browse stack (`replaceTopMediaItem`, injected by `BrowseNavigationStack`), so Back
+returns to the page the episode was opened from.
+
+Home refreshes in place, without its skeleton, about two seconds after a video playback session
+stops (`labstreamVideoPlaybackDidStop`, posted by `PlaybackController.stop()`) and when the app
+returns from the background. tvOS has no pull-to-refresh, so this is how Continue Watching and On
+Deck pick up what was just watched. The same refresh runs on every platform.
+
 ## Source and capability ownership
 
 The tvOS app compiles:

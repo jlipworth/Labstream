@@ -126,7 +126,7 @@ struct SearchView: View {
                     ContentUnavailableView.search(text: display.identity?.query ?? "")
                         .frame(maxWidth: .infinity, minHeight: 300)
                 } else {
-                    LazyVStack(alignment: .leading, spacing: DS.Space.xxxl) {
+                    LazyVStack(alignment: .leading, spacing: Self.groupSpacing) {
                         ForEach(display.groups) { group in
                             SearchLibrarySection(group: group,
                                                  query: display.identity?.query ?? "",
@@ -136,10 +136,29 @@ struct SearchView: View {
                                                     group.id == display.groups.first?.id)
                         }
                     }
-                    .padding(.vertical, DS.Space.xl)
+                    .padding(.top, Self.resultsTopPadding)
+                    .padding(.bottom, DS.Space.xl)
                 }
             }
         }
+    }
+
+    /// Apple TV: the inline keyboard row already separates results from the tab bar, so the
+    /// results start close beneath it and library groups sit closer together.
+    private static var resultsTopPadding: CGFloat {
+        #if os(tvOS)
+        DS.Space.sm
+        #else
+        DS.Space.xl
+        #endif
+    }
+
+    private static var groupSpacing: CGFloat {
+        #if os(tvOS)
+        DS.Space.xxl
+        #else
+        DS.Space.xxxl
+        #endif
     }
 
     // Retain a previous query during debounce only within the same authenticated
@@ -388,7 +407,7 @@ private struct SearchLibrarySection: View {
     @Environment(\.labstreamCompactWidth) private var compactWidth
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DS.Space.xl) {
+        VStack(alignment: .leading, spacing: sectionSpacing) {
             Text(group.title)
                 .font(groupTitleFont)
                 .padding(.horizontal, DS.Scroll.railHorizontalMargin(compact: compactWidth))
@@ -409,19 +428,28 @@ private struct SearchLibrarySection: View {
         }
     }
 
+    private var sectionSpacing: CGFloat {
+        #if os(tvOS)
+        DS.Space.md
+        #else
+        DS.Space.xl
+        #endif
+    }
+
     private var groupTitleFont: Font {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         // iPhone/iPad type scale: one Title style for section headers (Duo design, Color & type).
+        // Apple TV uses the same step: `.title.bold()` at ten-foot scale dwarfed the rails.
         .title3.weight(.semibold)
         #else
         compactWidth ? .title2.bold() : .title.bold()
         #endif
     }
 
-    /// iPhone/iPad: a hub titled like its library ("Movies" in "Movies") repeats the header right
-    /// above it, so it drops its own title unless that header carries a View All link.
+    /// iPhone/iPad/Apple TV: a hub titled like its library ("Movies" in "Movies") repeats the
+    /// header right above it, so it drops its own title unless that header carries a View All link.
     private func showsHeader(for section: SearchPresentationSection) -> Bool {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         return section.title != group.title || destination(for: section) != nil
         #else
         return true

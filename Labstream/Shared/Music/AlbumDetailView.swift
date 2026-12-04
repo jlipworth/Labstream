@@ -85,7 +85,7 @@ struct AlbumDetailView: View {
             }
             #endif
         }
-        .navigationTitle(album.title)
+        .navigationTitleHiddenOnTV(album.title)
         .task { await load() }
     }
 
