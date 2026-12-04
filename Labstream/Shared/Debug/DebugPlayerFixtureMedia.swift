@@ -15,7 +15,15 @@ enum DebugPlayerFixtureMedia {
                       Chapter(id: 1, tag: "Opening", startTimeOffset: 0),
                       Chapter(id: 2, tag: "Middle", startTimeOffset: durationMs / 3),
                       Chapter(id: 3, tag: "Late", startTimeOffset: durationMs * 2 / 3),
-                  ])
+                  ],
+                  markers: skipMarkers)
+    }
+
+    /// Opt-in (`--ui-testing-player-skip-marker`) intro marker covering nearly the whole clip,
+    /// so the Skip Intro button stays on screen for the length of a remote-focus test.
+    private static var skipMarkers: [Marker]? {
+        guard DebugUITestLaunchConfiguration.playerFixtureShowsSkipMarker else { return nil }
+        return [Marker(id: 1, type: "intro", startTimeOffset: 0, endTimeOffset: durationMs - 60_000)]
     }
 
     private static let durationSeconds = 1200
