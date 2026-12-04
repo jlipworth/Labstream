@@ -1216,6 +1216,12 @@ final class PlaybackController {
             remoteHLSProxyGeneration = nil
         }
         timeline.report(state: .stopped, force: true, positionMs: terminalProgressMs)
+        // Exiting during end credits / past 90% before the next heartbeat still marks the item
+        // watched (after the stopped report so Jellyfin/Emby keep the played state).
+        timeline.scrobbleOnExitIfWatched(
+            positionMs: terminalProgressMs,
+            creditsStartCandidatesMs: skipRanges.filter { $0.kind == .credits }
+                .map { Int($0.startSeconds * 1000) })
         // Home re-reads Continue Watching / On Deck after a debounce (HomeInPlaceRefreshPolicy).
         NotificationCenter.default.post(name: .labstreamVideoPlaybackDidStop, object: nil)
         if let close = offlineSession?.onPlaybackClose {
@@ -2698,7 +2704,7 @@ final class PlaybackController {
               snapshot.suppressedTransientZero ? "true" : "false")
         maxVideoBitrateKbps = bitrateKbps
         // A reload is explicit user intent: reset the final-target rebuild budget.
-        // (didScrobble is intentionally NOT reset — the same content shouldn't re-scrobble.)
+        // (the scrobble latch is intentionally NOT reset — the same content shouldn't re-scrobble.)
         restartAtCurrentPosition(offsetMs: snapshot.positionMs,
                                  bitrateKbps: bitrateKbps,
                                  intent: .qualityChange)
@@ -4598,7 +4604,7 @@ final class PlaybackController {
                 ])
                 self.timeline.report(state: .stopped, force: true)
                 self.recordLocalPlaybackPosition()
-                self.timeline.scrobble()
+                self.timeline.scrobble(trigger: .playedToEnd)
                 // Play-to-end with a resolved, un-cancelled next item: autoplay it (#15).
                 // `advanceToNextItem` re-flushes timeline/scrobble idempotently.
                 if self.upNext.nextItem != nil, !self.upNext.isCancelled, self.autoPlayUpNextEnabled {
@@ -5164,7 +5170,7 @@ final class PlaybackController {
         upNext.beginAdvancing()
         // Make sure the finished episode's progress is reported before we tear down.
         timeline.report(state: .stopped, force: true)
-        timeline.scrobble()
+        timeline.scrobble(trigger: .advance)
         player.pause()
         refreshVideoNowPlayingMetadata(playbackRateOverride: 0)
         onAdvanceToNext?(next)

@@ -231,6 +231,10 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       not dropped. If PMS still reaped the job (for example after backgrounding), resume shows at
       most one `playback.session_expired_reopen` and a brief reconnect, never a loop; a second
       404 within ~30 s of playback surfaces Retry.
+- [ ] Exit during end credits (an episode with a credits marker, before 90%) and exit past 90%
+      before the next heartbeat each mark the episode watched and advance On Deck / Next Up on
+      Plex, Jellyfin, and Emby. Exiting before the credits marker leaves it in progress, and
+      backing out of an episode that is still loading never marks it watched.
 - [ ] Skip Intro/Credits appears only inside valid marker ranges and automatic/manual
       preferences behave as configured.
 - [ ] Network loss or a starved stream shows buffering/reconnecting/failure status instead

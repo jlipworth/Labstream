@@ -738,6 +738,37 @@ sequenceDiagram
 - Treat cleanup failures as non-fatal where the user-visible playback path can continue.
 - Keep diagnostic fields shape-level and redacted: no full URLs, tokens, hosts, titles, or filenames.
 
+## Watched state on exit
+
+`TimelineReporter` owns the watched marker for one controller. The pure
+`WatchedThreshold` policy in PMSKit counts an item as watched when the playhead is at or
+past 90% of its duration, or at or past the start of an end-credits marker. A credits marker
+counts only when it starts at or after 50% of the duration and before the end; with several
+credits markers the earliest such start wins, so an opening-credits marker cannot mark an item
+watched early.
+
+- The 10 s heartbeat scrobbles Plex at 90% (`near_end`). Jellyfin/Emby heartbeats never
+  mark played; those servers judge watched state from the stopped report at their own
+  percentage.
+- `stop()` is the single user-exit path: close, Back/Menu, Cinema exit, and item replacement
+  (Play Now or an episode change rebuilds the controller). After the final `.stopped`
+  report it calls `scrobbleOnExitIfWatched` with the terminal position (`exit`). This needs
+  playback to have reached the readiness gate first, so backing out of a still-loading item
+  whose saved resume point falls in the credits does not mark it watched.
+- Play-to-end (`played_to_end`) and Up Next advance (`advance`) still mark watched
+  unconditionally, also after their stopped report.
+- Plex sends `/:/scrobble`. Jellyfin/Emby send `POST /Users/{id}/PlayedItems/{itemId}`,
+  because a stop during credits often falls short of the server threshold. That request goes
+  after the stopped report so it does not overwrite the played state and cleared resume
+  position. On those backends an explicit mark after a stop the server already counted may
+  increase the server-side play count by one more.
+- `WatchedScrobbleLatch` latches only when a send succeeds. One send can be in flight at a
+  time, a failed send is retried once straight away, and a second failure gives up for the
+  session, so heartbeats and exit cannot loop. The latch survives Quality reloads.
+- Diagnostics (`.timeline`): `timeline.exit_watched_threshold`,
+  `timeline.scrobble_requested`, `timeline.scrobble_succeeded`, `timeline.scrobble_failed`,
+  and `timeline.scrobble_gave_up`, each with its trigger and attempt where relevant.
+
 ## Formal model (TLA+)
 
 `specs/playback/` holds TLA+ models of the restart, reopen, Retry and cleanup ordering described
