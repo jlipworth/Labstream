@@ -299,6 +299,9 @@ struct ChaptersTabView: View {
     /// environment that would otherwise vend the server URL + token. Online this is a
     /// server image request; offline it resolves to the cached local image by index (#88).
     var thumbnailRequest: (_ index: Int, _ thumb: String?) -> URLRequest?
+    /// Session-owned decoded thumbnails (`PlaybackController.chapterThumbnailCache`). Owned by the
+    /// playback session, not this view, so reopening the panel for the same item renders warm.
+    let thumbnailCache: ChapterThumbnailImageCache
     var onJump: (Int) -> Void
 
     /// tvOS focus lifts the focused card and rings the current one; 16pt lets neighbors
@@ -310,7 +313,6 @@ struct ChaptersTabView: View {
     #endif
 
     @State private var currentIndex: Int?
-    @State private var thumbnailCache = ChapterThumbnailImageCache()
     #if os(tvOS)
     /// The remote starts on the current chapter, not on whichever card is leftmost on screen.
     @FocusState private var focusedIndex: Int?

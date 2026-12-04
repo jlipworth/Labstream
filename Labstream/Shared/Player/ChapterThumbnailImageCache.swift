@@ -1,30 +1,36 @@
 import Foundation
 
-/// Bounded decoded-image reuse for one Chapters panel session.
+/// Bounded decoded-image reuse for one playback session's chapter thumbnails.
 ///
 /// The cache deliberately stores only the opaque digest of the complete authenticated request.
 /// It therefore distinguishes Plex query tokens and Jellyfin/Emby authorization headers without
-/// retaining readable credentials. Ownership lives with `ChaptersTabView`: lazy cards may be
-/// destroyed and recreated while the panel is open, and all decoded pixels are released when that
-/// panel session ends. Memory pressure can release them sooner.
+/// retaining readable credentials. Ownership lives with `PlaybackController` (one controller per
+/// presented item, rebuilt on Up Next advance): lazy cards and the whole Chapters panel may be
+/// destroyed and recreated while the item plays and still render warm, and every decoded pixel is
+/// released when the controller stops. Memory pressure can release them sooner. It is memory-only
+/// by design; side-asset transport is ephemeral so credential-bearing requests never persist.
 @MainActor
 final class ChapterThumbnailImageCache {
     struct Limits: Sendable, Equatable {
         let maximumCount: Int
         let maximumPixelBytes: Int
 
-        static let panelDefault = Limits(
-            maximumCount: 48,
-            maximumPixelBytes: 48 * 1_024 * 1_024
+        /// Covers a long chapter list for one item: a 480x270 BGRA thumbnail is ~0.5 MiB, so the
+        /// byte cap holds ~80 of them, and the count cap bounds smaller server renditions.
+        static let sessionDefault = Limits(
+            maximumCount: 80,
+            maximumPixelBytes: 40 * 1_024 * 1_024
         )
     }
 
+    let limits: Limits
     private var images: CostBoundedLRU<SideAssetRequestKey, DecodedImage>
     private var memoryPressureSource: DispatchSourceMemoryPressure?
 
-    init(limits: Limits = .panelDefault, observesMemoryPressure: Bool = true) {
+    init(limits: Limits = .sessionDefault, observesMemoryPressure: Bool = true) {
         precondition(limits.maximumCount > 0)
         precondition(limits.maximumPixelBytes > 0)
+        self.limits = limits
         images = CostBoundedLRU(
             costLimit: limits.maximumPixelBytes,
             countLimit: limits.maximumCount
@@ -112,13 +118,23 @@ enum ChapterThumbnailLoader {
         return decoded
     }
 
+    /// Owner for the Chapters panel's on-demand (visible card) loads.
+    nonisolated static let panelOwner = SideAssetOwner(rawValue: "player-chapter-thumbnails")
+
     private nonisolated static func defaultDataLoader(_ request: URLRequest) async throws -> Data {
+        try await coordinatedData(for: request, owner: panelOwner)
+    }
+
+    /// Local files are read directly; every network request goes through the process-wide paced
+    /// coordinator, which coalesces identical authenticated requests across owners.
+    nonisolated static func coordinatedData(
+        for request: URLRequest,
+        owner: SideAssetOwner,
+        coordinator: SideAssetFetchCoordinator = .shared
+    ) async throws -> Data {
         if let url = request.url, url.isFileURL {
             return try Data(contentsOf: url)
         }
-        return try await SideAssetFetchCoordinator.shared.fetch(
-            request: request,
-            owner: SideAssetOwner(rawValue: "player-chapter-thumbnails")
-        )
+        return try await coordinator.fetch(request: request, owner: owner)
     }
 }
