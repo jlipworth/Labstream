@@ -208,6 +208,10 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       "audio is converted" and shows the delivered codec under "This device" when Emby converts.
 - [ ] Plex timeline updates on play/pause/stop and near-end watched state. Jellyfin/Emby
       video progress likewise updates Continue Watching after reopen.
+- [ ] Exit during end credits (an episode with a credits marker, before 90%) and exit past 90%
+      before the next heartbeat each mark the episode watched and advance On Deck / Next Up on
+      Plex, Jellyfin, and Emby. Exiting before the credits marker leaves it in progress, and
+      backing out of an episode that is still loading never marks it watched.
 - [ ] Skip Intro/Credits appears only inside valid marker ranges and automatic/manual
       preferences behave as configured.
 - [ ] Network loss or a starved stream shows buffering/reconnecting/failure status instead

@@ -57,4 +57,20 @@ struct MediaBrowserPlaybackProgressSession: Equatable {
             )
         ).request(token: token)
     }
+
+    /// `POST /Users/{UserId}/PlayedItems/{itemId}`: explicitly mark the item played. Used when
+    /// the app's watched threshold (e.g. exit during end credits) is met but the server's own
+    /// percentage threshold on the stopped report would not count it.
+    func markPlayedRequest() throws -> URLRequest {
+        switch backend {
+        case .jellyfin:
+            try JellyfinLibrary.markPlayedRequest(server: server, token: token,
+                                                  identity: identity.jellyfin,
+                                                  userId: userID, itemId: itemID, played: true)
+        case .emby:
+            try EmbyLibrary.markPlayedRequest(server: server, token: token,
+                                              identity: identity.emby,
+                                              userId: userID, itemId: itemID, played: true)
+        }
+    }
 }
