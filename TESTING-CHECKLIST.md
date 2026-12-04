@@ -208,6 +208,14 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       "audio is converted" and shows the delivered codec under "This device" when Emby converts.
 - [ ] Plex timeline updates on play/pause/stop and near-end watched state. Jellyfin/Emby
       video progress likewise updates Continue Watching after reopen.
+- [ ] Long pause: pause a Plex transcode or Direct Stream session for 2+ minutes (Apple TV
+      first, where 30–60 s used to fail), then press Play. Playback resumes at the paused position
+      with no `LS-PB-002 · HTTP 404` card. Diagnostics show `playback.paused_keepalive_started`,
+      ticks without `paused_keepalive_ping_failed`, and `paused_keepalive_stopped reason=play`.
+      Repeat on Jellyfin and Emby: resume works and the server dashboard shows the session paused,
+      not dropped. If PMS still reaped the job (for example after backgrounding), resume shows at
+      most one `playback.session_expired_reopen` and a brief reconnect, never a loop; a second
+      404 within ~30 s of playback surfaces Retry.
 - [ ] Skip Intro/Credits appears only inside valid marker ranges and automatic/manual
       preferences behave as configured.
 - [ ] Network loss or a starved stream shows buffering/reconnecting/failure status instead

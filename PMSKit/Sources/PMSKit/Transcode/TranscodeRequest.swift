@@ -295,6 +295,29 @@ public struct TranscodeRequest: Sendable, Equatable {
                            headers: PlexHeaders.standard(identity: identity, token: token))
     }
 
+    /// `/video/:/transcode/universal/ping` — keep an idle transcode session alive.
+    ///
+    /// While the player is paused AVFoundation stops requesting segments, and PMS reaps a
+    /// universal-transcode job that sees no segment or ping traffic for its idle window
+    /// (observed live: ~30–60 s paused on Apple TV, then every segment request 404s on
+    /// resume). Official web clients ping this endpoint while paused; the paused keepalive
+    /// does the same alongside its `.paused` timeline. Static for the same reason as `stop`:
+    /// only the session id matters.
+    public static func ping(server: URL,
+                            token: String,
+                            identity: ClientIdentity,
+                            sessionID: String) -> PlexRequest {
+        let url = server.appendingPathComponent("/video/:/transcode/universal/ping")
+        var items: [URLQueryItem] = [
+            .init(name: "session", value: sessionID),
+            .init(name: "X-Plex-Token", value: token),
+        ]
+        items.append(contentsOf: TimelineRequest.identityQueryItems(identity))
+        return PlexRequest(url: url, method: "GET",
+                           queryItems: items,
+                           headers: PlexHeaders.standard(identity: identity, token: token))
+    }
+
     private func buildURL(path: String, queryItems: [URLQueryItem]) -> URL {
         guard var components = URLComponents(url: server, resolvingAgainstBaseURL: false) else {
             preconditionFailure("TranscodeRequest: server URL is not decomposable: \(server)")

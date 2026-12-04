@@ -269,6 +269,35 @@ adaptive bitrate is enabled, it may move among bounded transcode rungs below tha
 forward-buffer duration remains a hint, not a guarantee; a full server throttle window, a
 single-rendition copy stream, or AVPlayer's realized buffer is not itself an adaptive bitrate ladder.
 
+### Paused sessions and session expiry
+
+AVPlayer's periodic timeline heartbeat does not fire while paused, and paused HLS stops
+requesting segments. Before this keepalive existed nothing told PMS that a paused Plex session
+was still wanted. PMS reaped the idle universal-transcode job, and the first segment request after
+Play returned 404 (`LS-PB-002 · HTTP 404`). On Apple TV this happened after about 30–60 seconds
+paused.
+
+- **Paused keepalive.** While a server-backed item is paused (user intent or a system pause), a
+  repeating 10-second task sends a forced `.paused` timeline. For Plex it also sends
+  `GET /video/:/transcode/universal/ping?session=<id>` (`TranscodeRequest.ping`). On Jellyfin and
+  Emby the same timeline call sends the existing paused `Sessions/Playing/Progress` report; no
+  new MediaBrowser endpoint is used. The task is cancelled on Play, on a surfaced failure and on
+  Close. Each tick re-checks that the item, lifecycle and pause still hold. Ping failures are
+  logged (`playback.paused_keepalive_ping_failed`) and never fail playback.
+- **Timeline session correlation.** Plex timelines carry the transcode `session` id as
+  `X-Plex-Session-Identifier`, in both a header and a query item.
+- **Session-expiry one-shot reopen.** This is the one exception to "no silent auto-retry" for Plex
+  delivery failures. When a Plex stream that has already played gets HTTP 404/410 from the
+  error-log delivery route or `handlePlaybackFailure`, `PlexSessionExpiryReopenPolicy` allows
+  exactly one silent in-place reopen at the restart playhead (`playback.session_expired_reopen`).
+  It uses the `.sessionExpiredReopen` restart intent, which follows a quality change's recipe:
+  stop the dead job first, then start the replacement under the reused session id. Pause intent is
+  kept. The allowance re-arms only after three heartbeat ticks of genuine `.playing`, about
+  30 seconds of real playback. A transient `.playing` never re-arms it, for the reason given for
+  the startup-deadline one-shot. A second expiry before that, any other HTTP status, or a 404
+  before the item ever played surfaces the normal Retry card
+  (`playback.session_expired_reopen_skipped` records why).
+
 ### Transport-status presentation
 
 `PlaybackController` resolves one `PlaybackTransportStatus` from AVPlayer state, user intent,

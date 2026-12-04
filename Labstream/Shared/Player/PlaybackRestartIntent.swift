@@ -7,10 +7,13 @@ enum PlaybackRestartIntent: CaseIterable, Sendable {
     case qualityChange
     case explicitRetry
     case adaptiveBitrate
+    /// One-shot automatic reopen after PMS reaped an idle Plex transcode session (HTTP 404/410
+    /// on segment delivery after a long pause). Bounded by `PlexSessionExpiryReopenPolicy`.
+    case sessionExpiredReopen
 
     var plan: PlaybackRestartPlan {
         switch self {
-        case .subtitleTrackChange, .audioTrackChange, .qualityChange, .adaptiveBitrate:
+        case .subtitleTrackChange, .audioTrackChange, .qualityChange, .adaptiveBitrate, .sessionExpiredReopen:
             PlaybackRestartPlan(
                 preparationSteps: [
                     .resetFinalTarget,

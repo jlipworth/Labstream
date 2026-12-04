@@ -25,6 +25,9 @@ final class TimelineReporter {
     private let player: AVPlayer
     private let mediaBrowserProgressSession: (@MainActor () -> MediaBrowserPlaybackProgressSession?)?
     private let mediaBrowserProgressExecutor: MediaBrowserRequestExecutor
+    /// The Plex universal-transcode `session` id, sent as `X-Plex-Session-Identifier` on
+    /// timelines so PMS can tie paused heartbeats to the job it must keep alive.
+    private let plexSessionIdentifier: String?
 
     /// True once the current item has reached `.readyToPlay` with a real duration.
     /// Set by the controller's status observer; reset on each item (re)load. Gates
@@ -71,7 +74,8 @@ final class TimelineReporter {
          client: PlexClient,
          player: AVPlayer,
          mediaBrowserProgressSession: (@MainActor () -> MediaBrowserPlaybackProgressSession?)? = nil,
-         mediaBrowserProgressExecutor: MediaBrowserRequestExecutor = MediaBrowserRequestExecutor(session: .shared)) {
+         mediaBrowserProgressExecutor: MediaBrowserRequestExecutor = MediaBrowserRequestExecutor(session: .shared),
+         plexSessionIdentifier: String? = nil) {
         self.item = item
         self.server = server
         self.token = token
@@ -80,6 +84,7 @@ final class TimelineReporter {
         self.player = player
         self.mediaBrowserProgressSession = mediaBrowserProgressSession
         self.mediaBrowserProgressExecutor = mediaBrowserProgressExecutor
+        self.plexSessionIdentifier = plexSessionIdentifier
     }
 
     /// Swap future timeline/scrobble sends to a fresh control-plane client after player
@@ -135,7 +140,8 @@ final class TimelineReporter {
                                                key: metadataKey,
                                                state: state,
                                                timeMs: currentMs,
-                                               durationMs: durationMs)
+                                               durationMs: durationMs,
+                                               sessionIdentifier: plexSessionIdentifier)
             enqueue(PendingSend(destination: .plex(req, client),
                                 kind: .timeline(state: state,
                                                 positionMs: currentMs,
