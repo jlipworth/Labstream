@@ -14,10 +14,12 @@ swift test --package-path PMSKit --no-parallel --filter DownloadsFormalModelServ
 
 | Actor | Actions |
 | --- | --- |
-| Poller chain | `Attach`, `PlexPoll`, `EmbyPreflight`, `EmbyRecover`, `EmbyPrepoll`, `EmbyPoll`, `Dispatch`, `Send`, `Respond`, `Handoff`, `HandoffRefused`, `PollFails`, `StaleExit` |
+| Poller chain | `Attach`, `PlexPoll`, `EmbyPreflight`, `EmbyRecover`, `EmbyPrepoll`, `EmbyPoll`, `Dispatch`, `Send`, `Respond`, `Handoff`, `HandoffRefused`, `PollFails`, `StaleExit`, `SessionExit` |
 | Server and network | `ServerAccepts`, `ServerRejects`, `RequestLost`, `ResponseLost`, `DropResponse`, `JobFinishes`, `JobFails`, `JobVanishes`, `StrayFinishes` |
 | Clocks | `GraceElapses` (Plex create visibility, 180 s), `DayElapses` (Plex render deadline, 24 h), `RecoveryExpires` (Emby adoption deadline, 24 h) |
 | Static lane | `SlotTaken`, `SlotFrees`: other downloads take and release the static transfer slot a hand-off waits for (#414) |
+| Backend session | `SessionLost`, `SessionReturns`: the app's session for the row's server (signed out, or pointed at another server) |
+| Prep lane | `LaneFills`, `LaneFrees`: other rows fill and leave the prep lane; read only by the old attach gate (`AttachNeedsLaneRoom`) |
 | User | `UserPause`, `UserResume`, `UserRetry`, `UserDelete` |
 | Cleanup runner | `RunnerRuns`, `StrayRunnerRuns` |
 | Process | `Crash`, `Relaunch` |
@@ -29,7 +31,17 @@ or three chain slots, so one or two stale chains run next to the current one.
 Durable state survives `Crash`: the index row (existence, the whole reducer state, prep or static
 mode, the dispatch record, the job identity), the cleanup intent journal, the two wall-clock
 facts, and the server (the job, a job of a replaced identity, the render, the create request in
-the network). In memory: the attached poller and each chain's position.
+the network). In memory: the attached poller and each chain's position. The environment owns
+three facts: a free static slot, room in the prep lane, and the backend session.
+
+The scanner attaches only while the app holds a session for the row's server. A Plex poll that
+finds the session gone keeps the queued row and gives up its poller (`SessionExit`,
+`plexSessionUnavailable`); the scanner reattaches when the session is back. The scanner never
+waits for room in the prep lane (`ServerPrepRefreshPolicy.reattachDecision`): the row it
+reattaches was already admitted, and it is neither an occupant nor a waiting request, so
+nothing else would revive it. `AttachNeedsLaneRoom` restores the gate the scanner had before
+the 1.8.0 limbo fix. The lane itself (the per-server cap, request order, several rows and two
+servers) is [`DownloadsPrepLane`](../prep-lane/README.md).
 
 Lifecycle and history change only through `Reduce`. The model keeps the whole reducer state per
 row, so it needs no projection config. Two places build a row without the reducer: a replacement
@@ -75,41 +87,44 @@ configs. Counters stop at 2.
 | `PrepSettles` | liveness | Under `FairSpec`, once the environment stops, every row is handed off, failed, paused or deleted. |
 
 Fairness for `PrepSettles`: every chain step, the cleanup runner and `Relaunch` are weakly fair,
-the server answers every create and ends every job, the clocks run out, and a static slot another
-download took is released (`SlotFrees`). The hand-off is not fair by itself: it waits for a free
-slot, and `Mutant-SlotNeverReturns` shows `PrepSettles` failing when the static lane never
-drains. The user, crashes,
-lost responses, vanishing jobs and poll failures are not fair and are capped by `EnvBudget`.
+the server answers every create and ends every job, the clocks run out, a lost session comes
+back, and a static slot another download took is released (`SlotFrees`). The hand-off is not fair
+by itself: it waits for a free slot, and `Mutant-SlotNeverReturns` shows `PrepSettles` failing
+when the static lane never drains. `Mutant-LaneNeverFrees` shows the same for the old attach
+gate and a prep lane that never frees. The user, crashes, lost responses, lost sessions,
+vanishing jobs and poll failures are not fair and are capped by `EnvBudget`.
 
-## Results (tla2tools v1.7.4, `TLC_WORKERS=2 TLC_HEAP=2g`)
+## Results (tla2tools v1.7.4, `TLC_WORKERS=6 TLC_HEAP=4g`)
 
 | Config | Expectation | Result | Distinct states | Time |
 | --- | --- | --- | --- | --- |
-| `Current-Plex` | pass | pass | 79,614 | 3 s |
-| `Current-Emby` | pass | pass | 53,196 | 2 s |
-| `Current-PlexThreePollers` | pass | pass | 154,948 | 6 s |
-| `Current-EmbyThreePollers` | pass | pass | 120,784 | 5 s |
-| `Liveness-Plex` | pass | pass | 34,186 | 3 s |
-| `Liveness-Emby` | pass | pass | 11,783 | 2 s |
-| `Proposed-S1-AbandonJournalsCancel` | pass | pass | 66,432 | 2 s |
+| `Current-Plex` | pass | pass | 159,228 | 2 s |
+| `Current-Emby` | pass | pass | 106,392 | 2 s |
+| `Current-PlexThreePollers` | pass | pass | 309,896 | 4 s |
+| `Current-EmbyThreePollers` | pass | pass | 241,568 | 4 s |
+| `Liveness-Plex` | pass | pass | 44,013 | 2 s |
+| `Liveness-Emby` | pass | pass | 15,390 | 2 s |
+| `Proposed-S1-AbandonJournalsCancel` | pass | pass | 132,864 | 2 s |
 | `Faithful-B28-off` | `DeletedPrepHasCancelIntent` violated | violated | stops at first error | 1 s |
 | `Faithful-B35-off` | `CreateDecisionSeesNoRender` violated | violated | stops at first error | < 1 s |
 | `Faithful-B37-off` | `MissingCreateFailsBeforeDeadline` violated | violated | stops at first error | 1 s |
 | `Faithful-B47-off` | `ClaimedJobNotCancelled` violated | violated | stops at first error | 1 s |
 | `Mutant-HandoffUnchecked` | `HandoffOnlyWhenActive` violated | violated | stops at first error | 1 s |
-| `Mutant-SlotNeverReturns` | `PrepSettles` violated (reported as `TEMPORAL`) | violated | 34,186 | 3 s |
+| `Mutant-SlotNeverReturns` | `PrepSettles` violated (reported as `TEMPORAL`) | violated | 44,013 | 1 s |
+| `Mutant-LaneNeverFrees` | `PrepSettles` violated (reported as `TEMPORAL`) | violated | 55,372 | 3 s |
 | `Finding-S1-RetryOrphansRender` | `ReplacedPrepHasCancelIntent` violated | violated | stops at first error | 1 s |
 | `Finding-S1-HandoffLeavesJob` | `HandedOffJobHasCancelIntent` violated | violated | stops at first error | 1 s |
 | `Finding-S2-TimeoutBeforeCreate` | `NoTimeoutBeforeCreate` violated | violated | stops at first error | 1 s |
-| `Proposed-S2-DeadlineAfterCreate` | pass | pass | 79,494 | 3 s |
-| `Proposed-S2-Liveness` | pass | pass | 34,086 | 3 s |
+| `Proposed-S2-DeadlineAfterCreate` | pass | pass | 158,988 | 2 s |
+| `Proposed-S2-Liveness` | pass | pass | 43,879 | 2 s |
 
 The whole module runs in under a minute. There is no deep config.
 
 `Current-Plex` checks every safety property except the two that S1 breaks. The Emby
 configs and the proposed-fix config check all of them. The runner prints a liveness violation as
-`TEMPORAL` whatever the property is called, so `Mutant-SlotNeverReturns` declares
-`EXPECT: violation TEMPORAL`; it lists `PrepSettles` as its only property.
+`TEMPORAL` whatever the property is called, so `Mutant-SlotNeverReturns` and
+`Mutant-LaneNeverFrees` declare `EXPECT: violation TEMPORAL`; each lists `PrepSettles` as its
+only property. The state counts doubled when the backend session was added.
 
 ## Faithfulness: the model sees the fixed bugs
 
@@ -130,6 +145,14 @@ configs and the proposed-fix config check all of them. The runner prints a liven
 - **Mutant, unchecked hand-off.** A chain finds the render; the user pauses; the chain hands off
   anyway and starts the transfer of a paused row. There is no historical bug for the hand-off, so
   this one is injected.
+- **Mutant, a prep lane that never frees** (the field report of 1.8.0 build 1667). With the old
+  gate, other rows fill the prep lane before the row has a poller, and their jobs never end.
+  `Attach` is never enabled again. Nothing else touches the row: it is queued with no poller,
+  and even the 24 h render deadline does not fail it, because only a poll applies the deadline
+  (6 states: the lane fills, Pause, Resume, the day runs out, and the row stays queued). With a
+  lane that frees (`LaneReturns`), the gated scanner passes `PrepSettles`; that is why the
+  earlier model, whose `Attach` had no gate at all, could not see the bug, and why a fair lane
+  would still have hidden it. `DownloadsPrepLane` has the safety form (`SubmittedRowCanAttach`).
 
 ## Finding S1: Retry of a failed Plex prep row orphans its running optimize job
 
@@ -226,7 +249,8 @@ safety property and `PrepSettles` still hold. Pinned by
   the deadline before it decides to create.
 - The static transfer slot is one boolean owned by the environment. Who holds it, the
   first-come-first-served order among waiting rows and the reservation a hand-off takes belong
-  to `DownloadsAdmission`.
+  to `DownloadsAdmission`. Room in the prep lane is one boolean too; `DownloadsPrepLane` models
+  the lane.
 - The poll-health budgets are one step (`PollFails`), not counters.
 - A replacement attempt starts only after the old attempt's chains have ended and no create
   request or response is outstanding. Retry while an old create is still in flight is not
@@ -234,7 +258,8 @@ safety property and `PrepSettles` still hold. Pinned by
 - The Plex duplicate-create response (HTTP 400) is treated as any other refusal.
 - Index and journal writes are atomic per action. Journal failure, the deletion barrier and its
   capsule, and the cleanup runner's backoff belong to `DownloadsCleanup`.
-- Pause All, the prep-lane cap and a session that is signed out or points at another server are
-  not modelled.
+- Pause All is not modelled. A session that is signed out and one that points at another server
+  are one fact. Only the Plex poll loop leaves on a lost session; an Emby poll that cannot reach
+  its server ends through its unreachable budget (`PollFails`).
 - The Emby Convert coordinator that serializes recovery against cleanup (B49) is not modelled.
 - Pause of an Emby row before its seed is written is not modelled.

@@ -51,6 +51,15 @@ extension DownloadManager {
             || session.ownsInProgressStaticRangeWork(ratingKey: id)
     }
 
+    /// The per-server bucket a row's server preparation counts against.
+    func admissionServerKey(for record: DownloadRecord) -> String {
+        DownloadAdmissionServerKey.key(for: record.metadata, ratingKey: record.ratingKey)
+    }
+
+    func admissionServerKey(forID id: String) -> String {
+        DownloadAdmissionServerKey.key(for: store.record(for: id)?.metadata, ratingKey: id)
+    }
+
     func admissionOccupants(_ snapshot: [DownloadRecord]) -> [DownloadAdmissionOccupant] {
         var occupants: [DownloadAdmissionOccupant] = []
         var observed = Set<String>()
@@ -60,13 +69,19 @@ extension DownloadManager {
             // already holds a static slot.
             let lane = staticHandoffReservations[record.ratingKey] != nil ? .staticFile
                 : admission.supervised[record.ratingKey]?.lane ?? admissionLane(for: record)
-            occupants.append(.init(id: record.ratingKey, lane: lane))
             observed.insert(record.ratingKey)
+            // A finished render waiting for a transfer slot no longer needs the server: it does
+            // not hold a server-prep slot, so the next queued job can be submitted meanwhile.
+            if lane == .serverPreparation, staticHandoffWaiters[record.ratingKey] != nil { continue }
+            occupants.append(.init(id: record.ratingKey, lane: lane,
+                                   server: admissionServerKey(for: record)))
         }
         for (id, supervision) in admission.supervised where !observed.contains(id) {
-            occupants.append(.init(id: id, lane: staticHandoffReservations[id] != nil
-                ? .staticFile : supervision.lane))
             observed.insert(id)
+            let lane: DownloadAdmissionLane = staticHandoffReservations[id] != nil
+                ? .staticFile : supervision.lane
+            if lane == .serverPreparation, staticHandoffWaiters[id] != nil { continue }
+            occupants.append(.init(id: id, lane: lane, server: admissionServerKey(forID: id)))
         }
         for id in staticHandoffReservations.keys where !observed.contains(id) {
             occupants.append(.init(id: id, lane: .staticFile))
@@ -105,6 +120,7 @@ extension DownloadManager {
         guard startupRecoveryState == .ready, admission.recoveryComplete,
               seasonPlanCommitsInFlight == 0 else { return }
         let snapshot = store.records
+        admission.pruneRequests(keeping: Set(snapshot.map(\.ratingKey)))
         let occupants = admissionOccupants(snapshot)
         var waiting: [String: DownloadRecord] = [:]
         var requests: [DownloadAdmissionRequest] = []
@@ -113,19 +129,27 @@ extension DownloadManager {
             guard let key = attemptKey(for: record), store.attemptAdmitsWork(key),
                   admissionPersistenceProofs[key] == nil else { continue }
             waiting[record.ratingKey] = record
-            requests.append(admission.request(for: record.ratingKey, lane: admissionLane(for: record)))
+            requests.append(admission.request(for: record.ratingKey, lane: admissionLane(for: record),
+                                              server: admissionServerKey(for: record)))
         }
         let now = admission.now()
         // #414: a finished render that can hand off now takes the free transfer slot on its next
         // check; new transfer starts wait for it. Server-prep submissions are unaffected.
         let handoffPending = staticHandoffIsPending(occupants: occupants)
+        let eligibleRequests = handoffPending
+            ? requests.filter { !DownloadAdmissionLimits.countsTowardTotal($0.lane) } : requests
         let grants = DownloadAdmissionPolicy.grants(
             limits: admission.limits,
             occupants: occupants,
-            requests: handoffPending
-                ? requests.filter { !DownloadAdmissionLimits.countsTowardTotal($0.lane) } : requests,
+            requests: eligibleRequests,
             now: now,
             queuePaused: isQueuePaused, pauseExemptIDs: admission.pauseExemptions)
+        // Server jobs go to each server a few per pass; the rest follow after the spacing.
+        let prepSpacingWake: TimeInterval? = DownloadAdmissionPolicy.serverPrepSubmissionsWithheld(
+            limits: admission.limits, occupants: occupants, requests: eligibleRequests,
+            grants: grants, now: now, queuePaused: isQueuePaused,
+            pauseExemptIDs: admission.pauseExemptions)
+            ? now + DownloadAdmissionLimits.serverPreparationSubmissionSpacing : nil
         for grant in grants {
             guard let record = waiting[grant.id] else { continue }
             launchAdmittedStart(record, lane: grant.lane, origin: grant.origin)
@@ -135,7 +159,8 @@ extension DownloadManager {
         // resumes rather than as waiting rows.
         let backoffs = admission.requestStates.values.map(\.eligibleAt).filter { $0 > now }
         let next = [DownloadAdmissionPolicy.nextEligibleTime(
-            requests: requests.filter { !granted.contains($0.id) }, now: now), backoffs.min()]
+            requests: requests.filter { !granted.contains($0.id) }, now: now), backoffs.min(),
+                    prepSpacingWake]
             .compactMap { $0 }.min()
         scheduleAdmissionWake(at: next)
         // Automatic static resumes keep a pending-resume marker while they wait for a lane; drain
@@ -352,7 +377,8 @@ extension DownloadManager {
         if DownloadAdmissionLimits.countsTowardTotal(lane),
            staticHandoffIsPending(occupants: occupants) { return false }
         let request = DownloadAdmissionRequest(id: id, lane: lane, origin: .user,
-                                               requestedAt: admission.now())
+                                               requestedAt: admission.now(),
+                                               server: admissionServerKey(forID: id))
         return !DownloadAdmissionPolicy.grants(
             limits: admission.limits,
             occupants: occupants, requests: [request],
@@ -451,7 +477,8 @@ extension DownloadManager {
     func admissionMayEnter(_ lane: DownloadAdmissionLane, ratingKey: String) -> Bool {
         if admission.supervised[ratingKey]?.lane == lane { return true }
         guard DownloadAdmissionPolicy.mayEnter(
-            lane, id: ratingKey, occupants: admissionOccupants(store.records), limits: admission.limits) else {
+            lane, id: ratingKey, server: admissionServerKey(forID: ratingKey),
+            occupants: admissionOccupants(store.records), limits: admission.limits) else {
             recordDownloadDiagnostic("downloads.admission_lane_full", fields: [
                 "download_id": .identifier(ratingKey),
                 "lane": .label(lane.rawValue),
@@ -522,8 +549,8 @@ extension DownloadManager {
                                                           limits: admission.limits)
     }
 
-    /// #414: a server-prep row whose render finished waits here, keeping its prep slot, until a
-    /// static transfer slot is free, so several submitted jobs never start more transfers than the
+    /// #414: a server-prep row whose render finished waits here (no longer holding a server-prep
+    /// slot: `admissionOccupants` skips waiters) until a static transfer slot is free, so several submitted jobs never start more transfers than the
     /// simultaneous-downloads setting allows. Waiters go first come, first served, ahead of new
     /// transfer starts. Returns nil when the wait was cancelled or `isCurrent` stopped holding
     /// (pause, delete, sign-out, a newer attempt); otherwise the row holds a static reservation

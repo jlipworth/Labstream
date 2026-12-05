@@ -24,10 +24,14 @@ public enum DownloadAdmissionOrigin: Int, Sendable, Equatable, Comparable {
 public struct DownloadAdmissionOccupant: Sendable, Equatable {
     public let id: String
     public let lane: DownloadAdmissionLane
+    /// The backend server the row's work runs on (`DownloadAdmissionServerKey`). Server
+    /// preparation is capped per server, so one server's jobs never block another's.
+    public let server: String?
 
-    public init(id: String, lane: DownloadAdmissionLane) {
+    public init(id: String, lane: DownloadAdmissionLane, server: String? = nil) {
         self.id = id
         self.lane = lane
+        self.server = server
     }
 }
 
@@ -39,14 +43,18 @@ public struct DownloadAdmissionRequest: Sendable, Equatable {
     public let requestedAt: TimeInterval
     /// Backoff: the request is not eligible before this time.
     public let eligibleAt: TimeInterval
+    /// See `DownloadAdmissionOccupant.server`.
+    public let server: String?
 
     public init(id: String, lane: DownloadAdmissionLane, origin: DownloadAdmissionOrigin,
-                requestedAt: TimeInterval, eligibleAt: TimeInterval? = nil) {
+                requestedAt: TimeInterval, eligibleAt: TimeInterval? = nil,
+                server: String? = nil) {
         self.id = id
         self.lane = lane
         self.origin = origin
         self.requestedAt = requestedAt
         self.eligibleAt = eligibleAt ?? requestedAt
+        self.server = server
     }
 }
 
@@ -54,14 +62,23 @@ public struct DownloadAdmissionRequest: Sendable, Equatable {
 ///
 /// The setting bounds byte transfers. Server preparation (#414) is not a transfer: a submitted
 /// Plex optimize or Emby Convert job renders on the server while the app is suspended, so prep
-/// rows have their own fixed bound and never use a transfer slot. A finished render takes a
-/// static slot only when it hands off (`mayHandOffToStatic`).
+/// rows have their own bound, counted per backend server, and never use a transfer slot. A
+/// finished render takes a static slot only when it hands off (`mayHandOffToStatic`).
 public struct DownloadAdmissionLimits: Sendable, Equatable {
     public static let supportedTotals = 1...5
     public static let defaultTotal = 3
-    /// Server jobs submitted at once, whatever the transfer setting. The server's own transcoder
-    /// settings decide how many render concurrently.
-    public static let maximumServerPreparations = 5
+    /// Server jobs submitted at once to ONE backend server, whatever the transfer setting. This
+    /// is a queueing bound, not a render bound: the server's own transcoder settings decide how
+    /// many render concurrently, and the rest wait in the server's queue, so a batch queued
+    /// before bed is all on the server while the app is suspended. Large enough for a full
+    /// season; a safety bound against runaway submission, not a user-visible limit.
+    public static let maximumServerPreparationsPerServer = 25
+    /// New server jobs granted to one server in a single admission pass. Submission costs
+    /// several requests (metadata, create, side assets); the pump re-runs after
+    /// `serverPreparationSubmissionSpacing` for the rest, so a big batch reaches a server that
+    /// sits behind rate limiting (CrowdSec) as a trickle, not a burst.
+    public static let serverPreparationSubmissionsPerPass = 2
+    public static let serverPreparationSubmissionSpacing: TimeInterval = 2
 
     /// Whether a lane's occupants and grants count toward `maximumTotal`.
     public static func countsTowardTotal(_ lane: DownloadAdmissionLane) -> Bool {
@@ -71,13 +88,15 @@ public struct DownloadAdmissionLimits: Sendable, Equatable {
     public let maximumTotal: Int
     public let maximumByLane: [DownloadAdmissionLane: Int]
 
-    public init(maximumTotal: Int) {
+    /// `serverPreparationsPerServer` exists for tests that need a full (or zero-room) prep bucket.
+    public init(maximumTotal: Int,
+                serverPreparationsPerServer: Int = Self.maximumServerPreparationsPerServer) {
         let total = min(max(maximumTotal, Self.supportedTotals.lowerBound),
                         Self.supportedTotals.upperBound)
         self.maximumTotal = total
         self.maximumByLane = [
             .staticFile: max(1, total - 1),
-            .serverPreparation: Self.maximumServerPreparations,
+            .serverPreparation: max(0, serverPreparationsPerServer),
             .liveForward: 1,
         ]
     }
@@ -118,8 +137,10 @@ public enum DownloadAdmissionPolicy {
     ) -> [DownloadAdmissionRequest] {
         var seen = Set<String>()
         let distinct = occupants.filter { seen.insert($0.id).inserted }
-        var counts = Dictionary(grouping: distinct, by: \.lane).mapValues(\.count)
+        var counts = Dictionary(grouping: distinct, by: { LaneSlot($0.lane, server: $0.server) })
+            .mapValues(\.count)
         var total = distinct.filter { DownloadAdmissionLimits.countsTowardTotal($0.lane) }.count
+        var prepGrantsByServer: [String?: Int] = [:]
         let ordered = requests
             .filter { !seen.contains($0.id) && $0.eligibleAt <= now }
             .filter { !queuePaused || pauseExemptIDs.contains($0.id) }
@@ -132,10 +153,16 @@ public enum DownloadAdmissionPolicy {
             let countsTowardTotal = DownloadAdmissionLimits.countsTowardTotal(request.lane)
             if countsTowardTotal, total >= limits.maximumTotal { continue }
             guard granted.insert(request.id).inserted else { continue }
+            let slot = LaneSlot(request.lane, server: request.server)
             let limit = limits.maximumByLane[request.lane] ?? 1
-            guard counts[request.lane, default: 0] < limit else { continue }
+            guard counts[slot, default: 0] < limit else { continue }
+            if request.lane == .serverPreparation {
+                guard prepGrantsByServer[request.server, default: 0]
+                        < DownloadAdmissionLimits.serverPreparationSubmissionsPerPass else { continue }
+                prepGrantsByServer[request.server, default: 0] += 1
+            }
             result.append(request)
-            counts[request.lane, default: 0] += 1
+            counts[slot, default: 0] += 1
             if countsTowardTotal { total += 1 }
         }
         return result
@@ -145,6 +172,7 @@ public enum DownloadAdmissionPolicy {
     /// (P4.5: a Plex original falling back to optimize, an Emby negotiation rerouted to Convert).
     /// The row's own occupancy is not counted against it.
     public static func mayEnter(_ lane: DownloadAdmissionLane, id: String,
+                                server: String? = nil,
                                 occupants: [DownloadAdmissionOccupant],
                                 limits: DownloadAdmissionLimits) -> Bool {
         var seen: Set<String> = [id]
@@ -152,21 +180,80 @@ public enum DownloadAdmissionPolicy {
         if DownloadAdmissionLimits.countsTowardTotal(lane),
            others.filter({ DownloadAdmissionLimits.countsTowardTotal($0.lane) }).count
             >= limits.maximumTotal { return false }
-        let inLane = others.filter { $0.lane == lane }.count
+        let slot = LaneSlot(lane, server: server)
+        let inLane = others.filter { LaneSlot($0.lane, server: $0.server) == slot }.count
         return inLane < (limits.maximumByLane[lane] ?? 1)
     }
 
     /// #414: whether a server-prep row whose render finished may start its byte transfer now. It
     /// needs a static slot and a transfer slot like any static start; its own prep occupancy is
-    /// not counted against it. Until then it keeps its prep slot and waits.
+    /// not counted against it. Until then it waits; the manager no longer counts a waiting render
+    /// as a server-prep occupant, so the next queued job can reach the server meanwhile.
     public static func mayHandOffToStatic(id: String, occupants: [DownloadAdmissionOccupant],
                                           limits: DownloadAdmissionLimits) -> Bool {
         mayEnter(.staticFile, id: id, occupants: occupants, limits: limits)
+    }
+
+    /// The capacity bucket a row counts against: server preparation per backend server, the
+    /// transfer lanes app-wide (byte transfers share the device's bandwidth and storage).
+    struct LaneSlot: Hashable {
+        let lane: DownloadAdmissionLane
+        let server: String?
+        init(_ lane: DownloadAdmissionLane, server: String?) {
+            self.lane = lane
+            self.server = lane == .serverPreparation ? server : nil
+        }
+    }
+
+    /// Whether a pass withheld an otherwise grantable server-prep request only because of the
+    /// per-pass submission spacing, so the pump must run again after the spacing interval.
+    public static func serverPrepSubmissionsWithheld(
+        limits: DownloadAdmissionLimits,
+        occupants: [DownloadAdmissionOccupant],
+        requests: [DownloadAdmissionRequest],
+        grants: [DownloadAdmissionRequest],
+        now: TimeInterval,
+        queuePaused: Bool,
+        pauseExemptIDs: Set<String> = []
+    ) -> Bool {
+        let granted = Set(grants.map(\.id))
+        let occupiedIDs = Set(occupants.map(\.id))
+        let remaining = requests.filter {
+            $0.lane == .serverPreparation && !granted.contains($0.id) && !occupiedIDs.contains($0.id)
+                && $0.eligibleAt <= now && (!queuePaused || pauseExemptIDs.contains($0.id))
+        }
+        guard !remaining.isEmpty else { return false }
+        let after = occupants + grants.map { .init(id: $0.id, lane: $0.lane, server: $0.server) }
+        return remaining.contains { request in
+            mayEnter(.serverPreparation, id: request.id, server: request.server,
+                     occupants: after, limits: limits)
+        }
     }
 
     /// The earliest time a currently ineligible request becomes eligible, for the pump's timer.
     public static func nextEligibleTime(requests: [DownloadAdmissionRequest],
                                         now: TimeInterval) -> TimeInterval? {
         requests.map(\.eligibleAt).filter { $0 > now }.min()
+    }
+}
+
+/// The per-server bucket a row's server preparation counts against: the backend plus its stable
+/// server identity (Plex machineIdentifier, Jellyfin/Emby serverId), else its normalized base URL.
+/// A row with no recorded server shares one bucket per backend, which is never worse than the old
+/// global bound.
+public enum DownloadAdmissionServerKey {
+    public static func key(for metadata: OfflineMetadata?, ratingKey: String) -> String {
+        let backend = metadata?.resolvedBackendKind(ratingKey: ratingKey)
+            ?? DownloadBackendKind(ratingKeyPrefix: ratingKey)
+        if let id = metadata?.backendServerID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !id.isEmpty {
+            return "\(backend.rawValue)|id:\(id)"
+        }
+        if let base = metadata?.backendBaseURLString, let url = URL(string: base),
+           let host = url.host?.lowercased() {
+            let port = url.port.map { ":\($0)" } ?? ""
+            return "\(backend.rawValue)|url:\(host)\(port)"
+        }
+        return "\(backend.rawValue)|unknown"
     }
 }

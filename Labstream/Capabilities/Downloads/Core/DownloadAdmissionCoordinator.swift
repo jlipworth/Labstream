@@ -9,7 +9,11 @@ import PMSKit
 /// holds only what persistence cannot: a supervised start per row (spawned but not yet proven,
 /// fenced by a generation so a stale continuation can never settle its successor), request
 /// ordering and backoff, and the row-scoped pause exemptions. Waiting requests themselves are
-/// durable rows (`planned`, or paused/failed with a `retryRequested` intent).
+/// durable rows (`planned`, or paused/failed with a `retryRequested` intent). Request ORDER
+/// (origin and request time) is also saved to a small side file when the manager attaches one,
+/// so a relaunch keeps first-come-first-served instead of pushing yesterday's queue behind
+/// today's taps. Order only sorts requests; it never lifts a cap, so a lost or stale file is
+/// harmless (rows then fall back to automatic, oldest-first).
 @MainActor
 final class DownloadAdmissionCoordinator {
     struct Supervision: Equatable {
@@ -34,14 +38,29 @@ final class DownloadAdmissionCoordinator {
     var now: () -> TimeInterval = { Date().timeIntervalSinceReferenceDate }
 
     private let defaults: UserDefaults
+    private var orderFileURL: URL?
+    static let orderFileName = "admission-order-v1.json"
+    /// Saved order older than this is dropped on load (a row that waited that long has a fresh
+    /// request by now or is gone).
+    static let persistedOrderMaxAge: TimeInterval = 30 * 24 * 60 * 60
+
+    private struct PersistedOrder: Codable, Equatable {
+        var origin: Int
+        var requestedAt: TimeInterval
+    }
     private var preferenceObservation: AnyCancellable?
     private var lastObservedLimits: DownloadAdmissionLimits
     var onLimitsChange: (() -> Void)?
 
     /// Read at every gate, including recovery, so no pass can use a stale preference.
     var limits: DownloadAdmissionLimits {
-        DownloadAdmissionLimits(maximumTotal: PlaybackPreferences.simultaneousDownloads(defaults: defaults))
+        DownloadAdmissionLimits(
+            maximumTotal: PlaybackPreferences.simultaneousDownloads(defaults: defaults),
+            serverPreparationsPerServer: serverPreparationsPerServerOverride
+                ?? DownloadAdmissionLimits.maximumServerPreparationsPerServer)
     }
+    /// Tests only: shrink the per-server prep bucket to exercise a full lane.
+    var serverPreparationsPerServerOverride: Int?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -76,16 +95,69 @@ final class DownloadAdmissionCoordinator {
             requestStates[id] = RequestState(origin: origin, requestedAt: time,
                                              eligibleAt: time, deferrals: 0)
         }
+        persistOrder()
+    }
+
+    /// Note several new requests in the order given (a season plan, oldest episode first), each a
+    /// distinct instant so the order survives the policy's sort.
+    func noteRequestsInOrder(_ ids: [String], origin: DownloadAdmissionOrigin) {
+        let base = now()
+        for (offset, id) in ids.enumerated() where requestStates[id] == nil {
+            let time = base + Double(offset) * 0.001
+            requestStates[id] = RequestState(origin: origin, requestedAt: time,
+                                             eligibleAt: time, deferrals: 0)
+        }
+        persistOrder()
+    }
+
+    // MARK: - Order persistence
+
+    /// Load saved order from `directory` and save there from now on. Called once at manager init,
+    /// before any request is noted; in-memory state already present wins over the file.
+    func attachOrderPersistence(directory: URL) {
+        let url = directory.appendingPathComponent(Self.orderFileName)
+        orderFileURL = url
+        guard let data = try? Data(contentsOf: url),
+              let saved = try? JSONDecoder().decode([String: PersistedOrder].self, from: data) else {
+            return
+        }
+        let cutoff = now() - Self.persistedOrderMaxAge
+        for (id, order) in saved where requestStates[id] == nil && order.requestedAt >= cutoff {
+            guard let origin = DownloadAdmissionOrigin(rawValue: order.origin) else { continue }
+            requestStates[id] = RequestState(origin: origin, requestedAt: order.requestedAt,
+                                             eligibleAt: 0, deferrals: 0)
+        }
+    }
+
+    /// Forget order for rows that no longer exist (deleted, or reaped after completion).
+    func pruneRequests(keeping ids: Set<String>) {
+        let stale = requestStates.keys.filter { !ids.contains($0) }
+        guard !stale.isEmpty else { return }
+        for id in stale { requestStates[id] = nil }
+        persistOrder()
+    }
+
+    private func persistOrder() {
+        guard let orderFileURL else { return }
+        let snapshot = requestStates.mapValues {
+            PersistedOrder(origin: $0.origin.rawValue, requestedAt: $0.requestedAt)
+        }
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        try? FileManager.default.createDirectory(at: orderFileURL.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        try? data.write(to: orderFileURL, options: .atomic)
     }
 
     /// The policy view of a waiting row. Rows found after a relaunch have no in-memory state and
     /// are automatic, oldest first.
-    func request(for id: String, lane: DownloadAdmissionLane) -> DownloadAdmissionRequest {
+    func request(for id: String, lane: DownloadAdmissionLane,
+                 server: String? = nil) -> DownloadAdmissionRequest {
         let state = requestStates[id]
         return DownloadAdmissionRequest(id: id, lane: lane,
                                         origin: state?.origin ?? .automatic,
                                         requestedAt: state?.requestedAt ?? 0,
-                                        eligibleAt: state?.eligibleAt ?? 0)
+                                        eligibleAt: state?.eligibleAt ?? 0,
+                                        server: server)
     }
 
     func beginSupervision(_ id: String, lane: DownloadAdmissionLane,
@@ -119,11 +191,11 @@ final class DownloadAdmissionCoordinator {
     /// Pause and delete invalidate a row's supervised start and forget its request.
     func invalidate(_ id: String) {
         supervised[id] = nil
-        requestStates[id] = nil
+        if requestStates.removeValue(forKey: id) != nil { persistOrder() }
     }
 
     func clearRequest(_ id: String) {
-        requestStates[id] = nil
+        if requestStates.removeValue(forKey: id) != nil { persistOrder() }
     }
 
     /// A deferred start (backend unavailable) waits with capped backoff before it is eligible.
@@ -131,9 +203,11 @@ final class DownloadAdmissionCoordinator {
         let time = now()
         var state = requestStates[id]
             ?? RequestState(origin: .automatic, requestedAt: time, eligibleAt: time, deferrals: 0)
+        let isNew = requestStates[id] == nil
         state.eligibleAt = time + DownloadAdmissionPolicy.deferralDelay(afterAttempt: state.deferrals)
         state.deferrals += 1
         requestStates[id] = state
+        if isNew { persistOrder() }
     }
 
     func exempt(_ id: String) { pauseExemptions.insert(id) }

@@ -85,9 +85,10 @@ struct DownloadsFormalModelServerPrepTests {
         #expect(poll.contains("if PlexOptimizeDeadlinePolicy.isExpired("))
     }
 
-    /// `Handoff` waits for `slotFree`: a finished render keeps its prep slot until a static
-    /// transfer slot is free, and the wait ends only for a slot or a lost currency check. The
-    /// model's liveness rests on the static lane draining (`Mutant-SlotNeverReturns.cfg`).
+    /// `Handoff` waits for `slotFree`: a finished render waits until a static transfer slot is
+    /// free, and the wait ends only for a slot or a lost currency check. While it waits it no
+    /// longer counts in the prep lane (`DownloadsFormalModelPrepLaneTests`). The model's liveness
+    /// rests on the static lane draining (`Mutant-SlotNeverReturns.cfg`).
     @Test("The hand-off waits for a static slot and checks only currency while it waits")
     func handoffWaitsForAStaticSlot() throws {
         let wait = try #require(Self.appSource(
@@ -101,6 +102,34 @@ struct DownloadsFormalModelServerPrepTests {
             in: "Labstream/Capabilities/Downloads/Core/DownloadManager+EmbyConvert.swift",
             from: "    func handoffEmbyConvertedSource(", through: "\n    }\n"))
         #expect(emby.contains("if waitsForTransferSlot {"))
+    }
+
+    /// `Attach` has no lane-room guard and `SessionExit` keeps the row: the scanner reattaches a
+    /// queued prep row whenever its backend session is there, and a Plex poll that finds the
+    /// session gone gives up its poller without failing the row. `Mutant-LaneNeverFrees.cfg`
+    /// restores the room check the scanner had (`AttachNeedsLaneRoom`): with a lane that never
+    /// frees the row stays queued for good, which was the 1.8.0 limbo.
+    @Test("The scanner reattaches without lane room, and a lost Plex session only detaches the poller")
+    func attachIsUngatedAndSessionLossKeepsTheRow() throws {
+        #expect(ServerPrepRefreshPolicy.reattachDecision(laneHasRoom: false) == .attachOverCap)
+        let scanner = try #require(Self.appSource(
+            in: "Labstream/Capabilities/Downloads/Core/DownloadManager.swift",
+            from: "    public func resumePendingServerPrepDownloads(",
+            through: "serverPrepPollerTasks[key] = task"))
+        #expect(!scanner.contains("admissionHasRoom("))
+        #expect(scanner.contains("\"reason\": .label(\"plex_session_unavailable\")"))
+        #expect(scanner.contains("\"reason\": .label(\"plex_session_mismatch\")"))
+
+        for path in ["Labstream/Capabilities/Downloads/Core/DownloadManager.swift",
+                     "Labstream/Capabilities/Downloads/Core/DownloadManager+PlexOptimize.swift"] {
+            let exit = try #require(Self.appSource(
+                in: path, from: "} catch DownloadLifecycleCancellation.plexSessionUnavailable {",
+                through: "} catch let error as DownloadError {"))
+            #expect(exit.contains("releaseInFlight(for:"))
+            #expect(exit.contains("scheduleServerPrepResumeRetries()"))
+            #expect(!exit.contains("applyServerPrepFailure") && !exit.contains("applyLifecycleEvent"),
+                    "a lost session parks the row for the scanner; it does not fail it")
+        }
     }
 
     /// `Current(r, p)`: a chain acts only while it is the attached poller. Pause and Delete run

@@ -651,7 +651,8 @@ extension DownloadManager {
                                     .transferFailed("Server conversion status stayed unreachable. Retry to continue."))
                     return
                 }
-                do { try await Task.sleep(for: .seconds(embyConvertPollInterval)) } catch { return }
+                do { try await Task.sleep(for: .seconds(serverPrepPollInterval(
+                    base: embyConvertPollInterval, ratingKey: ratingKey))) } catch { return }
                 continue
             }
             EmbyConvertPollHealthPolicy.registerSuccess(state: &pollHealth)
@@ -729,7 +730,8 @@ extension DownloadManager {
                 return
             }
 
-            do { try await Task.sleep(for: .seconds(embyConvertPollInterval)) } catch { return }
+            do { try await Task.sleep(for: .seconds(serverPrepPollInterval(
+                base: embyConvertPollInterval, ratingKey: ratingKey))) } catch { return }
         }
     }
 
@@ -992,7 +994,7 @@ extension DownloadManager {
                                      audioStreamIndex: Int?, attemptKey: DownloadAttemptKey,
                                      pollerID: UUID, allowWhileQueuePaused: Bool = false,
                                      waitsForTransferSlot: Bool = true) async {
-        // #414: a finished conversion keeps its prep slot until a static transfer slot is free.
+        // #414: a finished conversion waits (without a server-prep slot) for a static transfer slot.
         // Only a row with a persisted Convert job waits: relaunch recovery resumes that job and
         // waits again. A start-time reuse has no job identity yet, so it hands off at once as
         // before (static occupancy may briefly exceed its cap, like any prep handoff).

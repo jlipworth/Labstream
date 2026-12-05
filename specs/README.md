@@ -22,8 +22,8 @@ specs/
     session/                  DownloadsSessionCore.tla: transfer, finalize and sweep;
                               DownloadsSessionRowMap.tla (how the session stores a reducer
                               state) and DownloadsSessionRowMapCheck.tla
-    admission/  server-prep/  cleanup/  wake/  side-assets/
-    storage/  range-train/  status/
+    admission/  server-prep/  prep-lane/  cleanup/  wake/
+    side-assets/  storage/  range-train/  status/
   playback/                   one area: playback restart, reopen, Retry and cleanup
     base/                     PlaybackBase.tla (abstract server: jobs per session id and
                               incarnation, stops, acks, recreated jobs) and

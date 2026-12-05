@@ -104,6 +104,22 @@ struct ServerPrepHandoffTests {
         #expect(manager.staticHandoffReservations.isEmpty)
     }
 
+    @Test("A finished render waiting for a transfer slot frees its server-prep slot")
+    func waitingRenderFreesItsPrepSlot() async throws {
+        let cap = DownloadAdmissionLimits.maximumServerPreparationsPerServer
+        let (f, _) = try await fixture(prep: (1...cap).map { "p\($0)" })
+        let manager = f.manager
+        #expect(!manager.admissionHasRoom(for: "p-next", lane: .serverPreparation))
+        let wait = Task { await manager.awaitStaticHandoffRoom(for: key("p1"), backend: "Plex") { true } }
+        try #require(await self.wait { manager.staticHandoffWaiters["p1"] != nil })
+        #expect(manager.admissionHasRoom(for: "p-next", lane: .serverPreparation))
+        #expect(!manager.admissionOccupants(f.store.records).contains {
+            $0.id == "p1" && $0.lane == .serverPreparation
+        })
+        wait.cancel()
+        _ = await wait.value
+    }
+
     @Test("A render that can hand off now goes before new transfer starts, not before prep")
     func pendingHandoffHasPriority() async throws {
         let (f, generations) = try await fixture(prep: ["p1"])

@@ -198,4 +198,21 @@ struct DownloadCompletionValidationTests {
                                                      expectedDurationMs: nil, actualDurationMs: nil)
                 == .complete)
     }
+
+    /// A working body is probed under its `.stage` name; the container (and so the HEVC fixup gate
+    /// and the probe's forced MIME type) come from the stable destination.
+    @Test func stagingNameUsesTheStableContainer() {
+        let container = DownloadCompletionValidation.containerExtension(
+            probedPathExtension: "stage", stablePathExtension: "mp4")
+        #expect(container == "mp4")
+        #expect(DownloadCompletionValidation.needsHEVCTagFixup(pathExtension: container))
+        #expect(DownloadCompletionValidation.playbackProbeMIMEType(
+            probedPathExtension: "stage", containerExtension: container) == "video/mp4")
+        #expect(DownloadCompletionValidation.playbackProbeMIMEType(
+            probedPathExtension: "MP4", containerExtension: "mp4") == nil)
+        #expect(DownloadCompletionValidation.containerExtension(
+            probedPathExtension: "mkv", stablePathExtension: nil) == "mkv")
+        #expect(DownloadCompletionValidation.containerExtension(
+            probedPathExtension: "mkv", stablePathExtension: "") == "mkv")
+    }
 }

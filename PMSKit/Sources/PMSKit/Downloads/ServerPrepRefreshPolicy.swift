@@ -58,6 +58,38 @@ public enum ServerPrepRefreshPolicy {
         rowExists && slotActive
     }
 
+    /// Pollers one backend server may have at the base interval. This is the old worst case (the
+    /// global cap of 5 jobs, each polling every 5 s, so 1 status request per second). Past it,
+    /// every poller on that server slows proportionally, so raising the per-server submission
+    /// bound never raises the request rate a rate-limited server (CrowdSec) sees; a longer queue
+    /// only polls each row less often.
+    public static let pollersAtBaseInterval = 5
+
+    /// The sleep between one poller's status checks when `pollersOnServer` pollers (including this
+    /// one) share its server.
+    public static func pollInterval(base: TimeInterval, pollersOnServer: Int) -> TimeInterval {
+        base * max(1, Double(pollersOnServer) / Double(pollersAtBaseInterval))
+    }
+
+    public enum ReattachDecision: Equatable, Sendable {
+        case attach
+        /// The row's server bucket is already at its cap; attach anyway and report it.
+        case attachOverCap
+    }
+
+    /// Whether the recovery scanner may reattach a poller to an unattached server-prep row.
+    ///
+    /// Every row the scanner sees was already admitted: a Plex prep row stays `admitted` for its
+    /// whole render, an Emby Convert row is `serverPrep` with a persisted job. Reattaching resumes
+    /// that granted start; it is not a new start. The scanner therefore never waits for lane room:
+    /// such a row is neither an occupant (no live work yet) nor a waiting request, so nothing else
+    /// would ever revive it, and gating it on room that other rows hold left it in limbo for good
+    /// (field report, 1.8.0 build 1667). A full bucket only grandfathers it, like relaunch
+    /// adoption, and is reported so over-cap reattaches stay visible.
+    public static func reattachDecision(laneHasRoom: Bool) -> ReattachDecision {
+        laneHasRoom ? .attach : .attachOverCap
+    }
+
     public static func isUnattachedServerPrepRow(_ record: DownloadRecord,
                                                  hasPlexPoller: Bool,
                                                  isActiveJob: Bool) -> Bool {

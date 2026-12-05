@@ -118,6 +118,9 @@ extension DownloadManager {
             }
             return .init(added: 0, retried: 0, failureMessage: message)
         }
+        // A season plan is the user's request: its episodes queue in plan order, behind earlier
+        // requests and ahead of later ones, and keep that place across a relaunch.
+        admission.noteRequestsInOrder(records.map(\.ratingKey), origin: .user)
         refreshRecords()
         scheduleAdmissionPump()
         return .init(added: inserted, retried: retried, failureMessage: nil)
