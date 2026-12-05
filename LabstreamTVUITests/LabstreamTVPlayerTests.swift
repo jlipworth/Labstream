@@ -221,6 +221,97 @@ final class LabstreamTVPlayerTests: XCTestCase {
         XCUIRemote.shared.press(.menu)
     }
 
+    /// Skip Intro must take remote focus when it appears (one Select skips, wherever focus
+    /// was), keep it through the chrome auto-hide, and be reachable with a single Up from ANY
+    /// menu-strip button — not only from the trailing buttons under it (Siri Remote report,
+    /// 2026-12: Up from the leading strip buttons was dead).
+    func testSkipIntroTakesFocusAndIsReachableFromAnyStripButton() throws {
+        let app = launchPlayerFixture(extraArguments: [
+            "--ui-testing-player-skip-marker",
+            // Pin the user preference: an earlier run may have set Skip Intro to automatic.
+            "-playerSkipIntroMode", "manual",
+        ])
+        let skip = app.buttons["playback.skipMarker"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 25), "Skip Intro should appear")
+        XCTAssertTrue(waitForFocus(skip, timeout: 5), "Skip Intro should take focus on appearance")
+
+        // The playing chrome auto-hides; the Skip button stays on screen and keeps focus.
+        let timeline = app.buttons["tv.player.timeline"]
+        let hidden = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: timeline)
+        wait(for: [hidden], timeout: 12)
+        XCTAssertTrue(skip.exists, "Skip Intro stays visible with the chrome hidden")
+        XCTAssertTrue(waitForFocus(skip, timeout: 2), "chrome auto-hide must not steal focus from Skip Intro")
+        attachScreen(named: "skip intro focused, chrome hidden", app: app)
+
+        // Pause (paused chrome pins itself visible), then walk down into the menu strip.
+        XCUIRemote.shared.press(.playPause)
+        XCTAssertTrue(timeline.waitForExistence(timeout: 4), "Play/Pause should reveal chrome")
+        XCTAssertTrue(waitForFocus(skip, timeout: 2), "revealing the chrome keeps focus on Skip Intro")
+        let firstMenu = app.buttons["Subtitles"]
+        for _ in 0..<4 where !anyStripButtonFocused(app) {
+            XCUIRemote.shared.press(.down)
+            usleep(600_000)
+        }
+        if timeline.hasFocus { XCUIRemote.shared.press(.up) }
+        for _ in 0..<6 where !firstMenu.hasFocus {
+            XCUIRemote.shared.press(.left)
+            if waitForFocus(firstMenu, timeout: 1) { break }
+        }
+        XCTAssertTrue(firstMenu.hasFocus, "focus should reach the leading strip button")
+
+        // The bug: Up from the leading strip button never reached the trailing-pinned Skip.
+        XCUIRemote.shared.press(.up)
+        XCTAssertTrue(waitForFocus(skip, timeout: 3), "Up from the leading strip button should reach Skip Intro")
+        attachScreen(named: "skip intro reached from leading strip button", app: app)
+
+        XCUIRemote.shared.press(.select)
+        let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: skip)
+        wait(for: [gone], timeout: 5)
+        XCTAssertTrue(waitForFocus(timeline, timeout: 4), "after skipping, focus should return to the timeline")
+        XCUIRemote.shared.press(.menu)
+    }
+
+    /// The failure card (Retry / Close / Report a problem) must take focus when it appears and
+    /// be reachable with a single Up from ANY strip button, including the trailing ones whose
+    /// vertical projection misses the centered card (Siri Remote report, 2026-12).
+    func testFailureCardTakesFocusAndIsReachableFromAnyStripButton() throws {
+        let app = launchPlayerFixture(extraArguments: ["--ui-testing-player-failed"])
+        let retry = app.buttons["playback.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 25), "failure card should appear")
+        XCTAssertTrue(waitForFocus(retry, timeout: 5), "Retry should take focus on appearance")
+        attachScreen(named: "failure card retry focused", app: app)
+
+        // Failure pins the chrome; walk down out of the card into the strip, then to its end.
+        let timeline = app.buttons["tv.player.timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 4), "failure keeps the chrome visible")
+        for _ in 0..<6 where !anyStripButtonFocused(app) {
+            XCUIRemote.shared.press(.down)
+            usleep(600_000)
+        }
+        if timeline.hasFocus { XCUIRemote.shared.press(.up) }
+        let lastMenu = app.buttons["Stats"]
+        for _ in 0..<6 where !lastMenu.hasFocus {
+            XCUIRemote.shared.press(.right)
+            if waitForFocus(lastMenu, timeout: 1) { break }
+        }
+        XCTAssertTrue(lastMenu.hasFocus, "focus should reach the trailing strip button")
+
+        XCUIRemote.shared.press(.up)
+        let cardButtons = [retry, app.buttons["playback.failure.close"], app.buttons["playback.report"]]
+        let reached = expectation(for: NSPredicate { _, _ in cardButtons.contains { $0.exists && $0.hasFocus } },
+                                  evaluatedWith: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [reached], timeout: 3), .completed,
+                       "Up from the trailing strip button should reach the failure card")
+        attachScreen(named: "failure card reached from trailing strip button", app: app)
+        XCUIRemote.shared.press(.menu)
+    }
+
+    private func anyStripButtonFocused(_ app: XCUIApplication) -> Bool {
+        ["Subtitles", "Audio", "Chapters", "Speed", "Stats", "Quality"]
+            .contains { app.buttons[$0].exists && app.buttons[$0].hasFocus }
+            || app.buttons["tv.player.timeline"].hasFocus
+    }
+
     private func clockSeconds(_ value: Any?) -> Int {
         let parts = (value as? String ?? "").split(separator: ":").compactMap { Int($0) }
         return parts.reduce(0) { $0 * 60 + $1 }
@@ -257,12 +348,12 @@ final class LabstreamTVPlayerTests: XCTestCase {
         return app
     }
 
-    private func launchPlayerFixture() -> XCUIApplication {
+    private func launchPlayerFixture(extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         // The exhaustive player suite is an evidence lane. Ordinary Debug and the small PR
         // smoke plan intentionally do not install the UIWindow event-method swizzle.
         app.launchArguments = ["--ui-testing", "--ui-testing-fixture", "player",
-                               "--tv-input-evidence"]
+                               "--tv-input-evidence"] + extraArguments
         app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
         app.launch()
         return app

@@ -81,6 +81,15 @@ public enum MobileLibraryGridLayout {
         /// Regular-width grids: 168 pt minimum (`DS.Poster.gridMin`), 24 pt gutters and edges.
         public static let regular = Style(minimumPosterWidth: 168, gutter: 24, rowSpacing: 32,
                                           horizontalPadding: 24, minimumColumns: 1)
+        /// Apple TV library and collection grids: 280 pt minimum posters filling the measured
+        /// width (five columns inside the 1760 pt safe area), 32 pt gutters with room for the
+        /// focus lift, and the TV page inset as the edge.
+        public static let television = Style(minimumPosterWidth: 280, gutter: 32, rowSpacing: 32,
+                                             horizontalPadding: 56, minimumColumns: 3)
+        /// Apple TV season grids: a show has few seasons, so posters are larger (four columns
+        /// inside the 1760 pt safe area).
+        public static let televisionSeasons = Style(minimumPosterWidth: 340, gutter: 40, rowSpacing: 40,
+                                                    horizontalPadding: 56, minimumColumns: 2)
     }
 
     /// A book hinge in the grid's own horizontal coordinate space (0 = the grid's leading edge).

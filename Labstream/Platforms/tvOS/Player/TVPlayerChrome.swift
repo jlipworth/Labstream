@@ -15,6 +15,13 @@ enum TVPlayerFocus: Hashable {
     /// `focusedItem == nil` and none of SwiftUI's command/gesture handlers ever fire, so hidden
     /// chrome could never be revealed by the remote (TVUI-024).
     case hiddenSurface
+    /// Skip Intro / Skip Credits. Rendered whether or not the chrome is visible.
+    case skipMarker
+    /// The Up Next card's Play Now button.
+    case upNextPrimary
+    /// The primary action of a center dialog: the transcode-consent prompt's Allow button, the
+    /// failure card's Retry, or the reconnecting card's Close.
+    case statusPrimary
 }
 /// Renders nothing but the label, focused or not. The hidden-chrome input owner must be
 /// invisible: every built-in tvOS button style paints a focused platter over its label,
@@ -266,17 +273,112 @@ extension CustomPlayerChrome {
     /// acceleration, so 10 stays the fine-grained default).
     var tvRemoteSkipSeconds: Int { 10 }
 
-    /// Where focus lands when the chrome reveals: the timeline (the only transport
-    /// surface), unless there is no seekable duration, in which case the menu strip.
+    /// Where focus lands when the chrome reveals: a priority action when one is on screen,
+    /// else the timeline (the only transport surface), unless there is no seekable duration,
+    /// in which case the menu strip.
     var tvDefaultChromeFocus: TVPlayerFocus {
+        if let priority = tvPriorityFocusTarget { return priority }
         if scrubState.durationMs > 0 { return .timeline }
         return availableMenus.first.map { .menu($0) } ?? .timeline
     }
 
+    /// The one-shot action the remote should reach first, in priority order: a center dialog
+    /// (failure, reconnecting, transcode consent), Skip Intro/Credits, then Up Next. These are
+    /// what the viewer most likely wants to press, and their screen positions (centered card,
+    /// trailing-pinned buttons) are not geometrically adjacent to most chrome buttons, so
+    /// focus is moved onto them instead of requiring an exact dpad path (Siri Remote reports,
+    /// 2026-12). `nil` while a submenu owns focus.
+    var tvPriorityFocusTarget: TVPlayerFocus? {
+        selectedMenu == nil ? tvPriorityFocusCandidate : nil
+    }
+
+    /// `tvPriorityFocusTarget` ignoring an open submenu. The chrome observes THIS for
+    /// appearance changes, so closing a submenu (which restores focus to its strip button)
+    /// is not mistaken for a priority action appearing.
+    var tvPriorityFocusCandidate: TVPlayerFocus? {
+        if tvStatusPrimaryTakesFocus { return .statusPrimary }
+        if controller.skipMarker.active != nil { return .skipMarker }
+        if tvUpNextPrimaryAvailable { return .upNextPrimary }
+        return nil
+    }
+
+    /// Whether a center dialog with a focusable primary action is on screen. The buffering
+    /// card's Pause button is deliberately excluded: a transient stall must not steal focus.
+    var tvStatusPrimaryAvailable: Bool {
+        if tvStatusPrimaryTakesFocus { return true }
+        if case .reconnecting = controller.transportStatus.activeStatus { return onClose != nil }
+        return false
+    }
+
+    /// The dialogs whose primary action is moved into focus on appearance: the transcode
+    /// prompt (Allow) and the failure card (Retry). The reconnecting card's only action is
+    /// Close, which ends playback, so a stray Select during a transient reconnect must not hit
+    /// it — that card is reachable (focus section, Up fallback) but never auto-focused.
+    var tvStatusPrimaryTakesFocus: Bool {
+        if controller.videoTranscodeConsent.isPending { return true }
+        if case .failed = controller.transportStatus.activeStatus { return true }
+        return false
+    }
+
+    var tvUpNextPrimaryAvailable: Bool {
+        controller.upNext.isShown && controller.upNext.nextItem != nil
+    }
+
+    /// Whether `target` is currently rendered and focusable (see the chrome body's conditions).
+    func tvFocusTargetIsValid(_ target: TVPlayerFocus) -> Bool {
+        switch target {
+        case .hiddenSurface:
+            return !shouldShowChrome && tvPriorityFocusTarget == nil
+        case .menu, .timeline:
+            return shouldShowChrome
+        case .skipMarker:
+            return selectedMenu == nil && controller.skipMarker.active != nil
+        case .upNextPrimary:
+            return selectedMenu == nil && tvUpNextPrimaryAvailable
+        case .statusPrimary:
+            return selectedMenu == nil && tvStatusPrimaryAvailable
+        }
+    }
+
+    /// The chrome just hid: keep focus on a still-visible priority action (Skip Intro /
+    /// Up Next stay on screen without the chrome), otherwise park it on the hidden surface.
+    func tvFocusAfterChromeHide() {
+        if let priority = tvPriorityFocusTarget {
+            if tvPlayerFocus.map(tvFocusTargetIsValid) != true || tvPlayerFocus == .hiddenSurface {
+                tvEnsureFocus(priority)
+            }
+        } else {
+            tvFocusHiddenSurface()
+        }
+    }
+
+    /// A priority action appeared, changed, or went away. Appearing (or upgrading, e.g. a
+    /// failure card over a Skip button) moves focus onto it; disappearing re-homes focus that
+    /// was resting on it, since its view just left the hierarchy. An open submenu keeps focus
+    /// (Up from the strip reaches the action after it closes), and an open timeline scrub
+    /// draft is not abandoned for Skip/Up Next — only a modal dialog interrupts it.
+    func tvHandlePriorityFocusTargetChange(from old: TVPlayerFocus?, to new: TVPlayerFocus?) {
+        tvEvidenceLog("priorityFocus \(String(describing: old)) -> \(String(describing: new))")
+        // A dismissed dialog (e.g. the consent prompt, which held the chrome) releases the
+        // chrome: restart the auto-hide countdown it suppressed.
+        if old == .statusPrimary, new != .statusPrimary { scheduleChromeHideIfNeeded() }
+        guard selectedMenu == nil else { return }
+        if let new {
+            guard new == .statusPrimary || !scrubState.isDragging else { return }
+            tvEnsureFocus(new)
+        } else if tvPlayerFocus == nil || tvPlayerFocus.map(tvFocusTargetIsValid) == false {
+            tvEnsureFocus(shouldShowChrome ? tvDefaultChromeFocus : .hiddenSurface)
+        }
+    }
+
     func revealTVChrome() {
         revealChrome(keepVisible: true)
-        // Focus assignment must follow the render that reintroduces the controls.
-        tvEnsureFocus(tvDefaultChromeFocus)
+        // Focus assignment must follow the render that reintroduces the controls. A priority
+        // action that already holds focus (Skip Intro focused while the chrome was hidden)
+        // keeps it; only the hidden surface / nil focus is re-homed.
+        if tvPlayerFocus == nil || tvPlayerFocus == .hiddenSurface {
+            tvEnsureFocus(tvDefaultChromeFocus)
+        }
         Task { @MainActor in
             await Task.yield()
             scheduleChromeHideIfNeeded()
@@ -294,8 +396,7 @@ extension CustomPlayerChrome {
         Task { @MainActor in
             await Task.yield()
             guard selectedMenu == nil else { return }
-            let targetStillValid = target == .hiddenSurface ? !shouldShowChrome : shouldShowChrome
-            guard targetStillValid else { return }
+            guard tvFocusTargetIsValid(target) else { return }
             tvPlayerFocus = target
             guard attempt < 4 else { return }
             try? await Task.sleep(for: .milliseconds(120))
@@ -318,12 +419,28 @@ extension CustomPlayerChrome {
     /// focused item must be the row's edge item in the pressed direction (the engine has no
     /// in-row target), and focus must not have just changed (a trailing command for a press
     /// the engine already resolved).
+    /// What an Up press off the menu strip should reach, nearest-first: Skip Intro (directly
+    /// above the chrome), then Up Next's Play Now, then a center dialog's primary action.
+    var tvUpTargetAboveChrome: TVPlayerFocus? {
+        guard selectedMenu == nil else { return nil }
+        if controller.skipMarker.active != nil { return .skipMarker }
+        if tvUpNextPrimaryAvailable { return .upNextPrimary }
+        if tvStatusPrimaryAvailable { return .statusPrimary }
+        return nil
+    }
+
     func tvHandleUnresolvedMove(_ direction: MoveCommandDirection) {
         guard selectedMenu == nil else { return }
         guard Date().timeIntervalSince(tvPlayerFocusChangedAt) > 0.15 else { return }
         switch (direction, tvPlayerFocus) {
         case (.left, .menu(let menu)) where menu == availableMenus.first:
             if scrubState.durationMs > 0 { tvPlayerFocus = .timeline }
+        case (.up, .menu):
+            // Up off ANY strip button reaches the on-screen action above the chrome, not only
+            // from a button whose vertical projection overlaps it. The full-width focus
+            // sections around those actions normally resolve this in the engine; this is the
+            // fallback for a press the engine left dead.
+            if let target = tvUpTargetAboveChrome { tvPlayerFocus = target }
         default:
             break
         }

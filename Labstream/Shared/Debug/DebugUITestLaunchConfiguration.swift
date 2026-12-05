@@ -116,6 +116,22 @@ enum DebugUITestLaunchConfiguration {
         fixtureKind == .player && ProcessInfo.processInfo.arguments.contains("--ui-testing-player-buffering")
     }
 
+    nonisolated static let playerSkipMarkerFlag = "--ui-testing-player-skip-marker"
+    nonisolated static let playerFailedFlag = "--ui-testing-player-failed"
+
+    /// Player-fixture variant: the fixture item carries an intro marker spanning almost the
+    /// whole clip, so the Skip Intro affordance is on screen for remote-focus coverage.
+    nonisolated static var playerFixtureShowsSkipMarker: Bool {
+        let arguments = ProcessInfo.processInfo.arguments
+        return fixtureKind(in: arguments) == .player && arguments.contains(playerSkipMarkerFlag)
+    }
+
+    /// Player-fixture variant: pins the transport status in `.failed` so the failure card
+    /// (Retry / Close / Report a problem) is on screen for remote-focus coverage.
+    static var playerFixtureStartsFailed: Bool {
+        fixtureKind == .player && ProcessInfo.processInfo.arguments.contains(playerFailedFlag)
+    }
+
     /// Mobile player-fixture source aspect (#258). Each value maps to an even encoded size of the
     /// synthetic local clip so chrome geometry can be compared across source aspects.
     enum PlayerFixtureAspect: String, CaseIterable {

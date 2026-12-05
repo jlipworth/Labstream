@@ -8,7 +8,7 @@ import PMSKit
 ///
 /// Extracted from `PlaybackController` so the reporting state machine (dedup of
 /// unchanged heartbeats, the one-shot scrobble, the readiness gate) lives in one
-/// place. One reporter per controller, spanning Quality reloads: `didScrobble` is
+/// place. One reporter per controller, spanning Quality reloads: `scrobbleLatch` is
 /// deliberately NOT reset when the stream rebuilds, because the same content
 /// shouldn't re-scrobble mid-watch.
 ///
@@ -25,6 +25,9 @@ final class TimelineReporter {
     private let player: AVPlayer
     private let mediaBrowserProgressSession: (@MainActor () -> MediaBrowserPlaybackProgressSession?)?
     private let mediaBrowserProgressExecutor: MediaBrowserRequestExecutor
+    /// The Plex universal-transcode `session` id, sent as `X-Plex-Session-Identifier` on
+    /// timelines so PMS can tie paused heartbeats to the job it must keep alive.
+    private let plexSessionIdentifier: String?
 
     /// True once the current item has reached `.readyToPlay` with a real duration.
     /// Set by the controller's status observer; reset on each item (re)load. Gates
@@ -34,7 +37,9 @@ final class TimelineReporter {
 
     private var lastTimelineState: TimelineRequest.State?
     private var lastReportedSecond: Int = -1
-    private var didScrobble = false
+    /// Watched-marker latch: latched only once a scrobble/mark-played send SUCCEEDS; a failed
+    /// send is retried once, then gives up for the session (no heartbeat-driven loops).
+    private var scrobbleLatch = WatchedScrobbleLatch()
     private var isSendInFlight = false
     private var sendCoalescer = TimelineSendCoalescer<PendingSend>()
     private var mediaBrowserStartAuthority = MediaBrowserPlaybackStartAuthority()
@@ -46,17 +51,24 @@ final class TimelineReporter {
                               MediaBrowserRequestExecutor,
                               sessionKey: String,
                               event: MediaBrowserPlaybackProgressEvent)
+            /// Jellyfin/Emby `POST /Users/{id}/PlayedItems/{itemId}`.
+            case mediaBrowserMarkPlayed(URLRequest, MediaBrowserRequestExecutor)
         }
 
         enum Kind: Sendable {
             case timeline(state: TimelineRequest.State, positionMs: Int, durationMs: Int)
-            case scrobble
+            case scrobble(trigger: ScrobbleTrigger)
 
             var coalescerKind: TimelineSendCoalescer<PendingSend>.Kind {
                 switch self {
                 case .timeline(let state, _, _): .timeline(state)
                 case .scrobble: .scrobble
                 }
+            }
+
+            var isScrobble: Bool {
+                if case .scrobble = self { return true }
+                return false
             }
         }
 
@@ -71,7 +83,8 @@ final class TimelineReporter {
          client: PlexClient,
          player: AVPlayer,
          mediaBrowserProgressSession: (@MainActor () -> MediaBrowserPlaybackProgressSession?)? = nil,
-         mediaBrowserProgressExecutor: MediaBrowserRequestExecutor = MediaBrowserRequestExecutor(session: .shared)) {
+         mediaBrowserProgressExecutor: MediaBrowserRequestExecutor = MediaBrowserRequestExecutor(session: .shared),
+         plexSessionIdentifier: String? = nil) {
         self.item = item
         self.server = server
         self.token = token
@@ -80,6 +93,7 @@ final class TimelineReporter {
         self.player = player
         self.mediaBrowserProgressSession = mediaBrowserProgressSession
         self.mediaBrowserProgressExecutor = mediaBrowserProgressExecutor
+        self.plexSessionIdentifier = plexSessionIdentifier
     }
 
     /// Swap future timeline/scrobble sends to a fresh control-plane client after player
@@ -135,7 +149,8 @@ final class TimelineReporter {
                                                key: metadataKey,
                                                state: state,
                                                timeMs: currentMs,
-                                               durationMs: durationMs)
+                                               durationMs: durationMs,
+                                               sessionIdentifier: plexSessionIdentifier)
             enqueue(PendingSend(destination: .plex(req, client),
                                 kind: .timeline(state: state,
                                                 positionMs: currentMs,
@@ -156,31 +171,94 @@ final class TimelineReporter {
         }
     }
 
-    /// Mark the item watched on PMS, exactly once per session (`didScrobble`).
-    func scrobble() {
-        guard !didScrobble else { return }
-        didScrobble = true
-        guard let server, let token else { return }
-        let req = TimelineRequest.scrobble(server: server,
-                                           token: token,
-                                           identity: identity,
-                                           ratingKey: item.ratingKey)
-        enqueue(PendingSend(destination: .plex(req, client), kind: .scrobble))
+    /// Why a watched-marker send was requested; recorded in diagnostics.
+    enum ScrobbleTrigger: String, Sendable {
+        case nearEnd = "near_end"
+        case playedToEnd = "played_to_end"
+        case advance
+        case exit
+    }
+
+    /// Mark the item watched, at most once per session (`scrobbleLatch`). Plex sends
+    /// `/:/scrobble`; Jellyfin/Emby send `PlayedItems` because their server-side stopped
+    /// threshold does not know about credits markers. Callers that also send a final
+    /// `.stopped` report send it FIRST: a Jellyfin/Emby stopped report after mark-played would
+    /// overwrite the cleared resume position.
+    func scrobble(trigger: ScrobbleTrigger) {
+        guard scrobbleLatch.canBegin else { return }
+        let destination: PendingSend.Destination
+        if let server, let token {
+            let req = TimelineRequest.scrobble(server: server,
+                                               token: token,
+                                               identity: identity,
+                                               ratingKey: item.ratingKey)
+            destination = .plex(req, client)
+        } else if let session = mediaBrowserProgressSession?() {
+            do {
+                destination = .mediaBrowserMarkPlayed(try session.markPlayedRequest(),
+                                                      mediaBrowserProgressExecutor)
+            } catch {
+                AppDiagnostics.record(.timeline, "timeline.scrobble_build_failed", fields: [
+                    "backend": .label(session.backend.rawValue),
+                    "trigger": .label(trigger.rawValue),
+                    "error": .error(error),
+                ])
+                return
+            }
+        } else {
+            return // Local-file playback: nothing to mark on a server.
+        }
+        guard scrobbleLatch.begin() else { return }
+        AppDiagnostics.record(.timeline, "timeline.scrobble_requested", fields: [
+            "trigger": .label(trigger.rawValue),
+            "attempt": .int(scrobbleLatch.attempts),
+        ])
+        enqueue(PendingSend(destination: destination, kind: .scrobble(trigger: trigger)))
     }
 
     /// Fire the scrobble once the playhead crosses ~90% of the duration (P9 #11):
     /// capped-HLS viewers often stop short of EOF, so didPlayToEnd never fires and
-    /// the item stays "unwatched". `scrobble()` guards re-entry; didPlayToEnd remains
-    /// the backstop for the final stretch.
+    /// the item stays "unwatched". Plex only: Jellyfin/Emby decide on the stopped report,
+    /// and the exit path (`scrobbleOnExitIfWatched`) covers credits there. didPlayToEnd
+    /// remains the backstop for the final stretch.
     func scrobbleIfNearEnd() {
-        guard !didScrobble, isReadyForReporting else { return }
+        guard server != nil, scrobbleLatch.canBegin, isReadyForReporting else { return }
         let durSecs = player.currentItem?.duration.seconds ?? 0
         guard durSecs.isFinite, durSecs > 0 else { return }
         let curSecs = player.currentTime().seconds
         guard curSecs.isFinite else { return }
-        if curSecs / durSecs >= 0.90 {
-            scrobble()
+        if WatchedThreshold.shouldMarkWatched(positionMs: Int(curSecs * 1000),
+                                              durationMs: Int(durSecs * 1000),
+                                              creditsStartMs: nil) {
+            scrobble(trigger: .nearEnd)
         }
+    }
+
+    /// User-exit path (close/Back/Menu, item switch): mark the item watched when the final
+    /// position is past 90% or inside end credits, so On Deck / Next Up advance even though
+    /// playback never reached EOF or the next heartbeat. Call AFTER the final `.stopped`
+    /// report. Requires that playback actually became ready, so backing out of a loading
+    /// item whose saved resume point is in the credits does not mark it watched.
+    func scrobbleOnExitIfWatched(positionMs: Int, creditsStartCandidatesMs: [Int]) {
+        guard scrobbleLatch.canBegin, isReadyForReporting else { return }
+        let durationMs = currentDurationMs()
+        let creditsStartMs = WatchedThreshold.endCreditsStartMs(candidatesMs: creditsStartCandidatesMs,
+                                                                durationMs: durationMs)
+        guard WatchedThreshold.shouldMarkWatched(positionMs: positionMs,
+                                                 durationMs: durationMs,
+                                                 creditsStartMs: creditsStartMs) else { return }
+        AppDiagnostics.record(.timeline, "timeline.exit_watched_threshold", fields: [
+            "position": .millisecondsBucket(positionMs),
+            "duration": .millisecondsBucket(durationMs),
+            "credits_marker": .bool(creditsStartMs != nil),
+        ])
+        scrobble(trigger: .exit)
+    }
+
+    private func currentDurationMs() -> Int {
+        if let duration = item.duration { return duration }
+        let seconds = player.currentItem?.duration.seconds ?? 0
+        return seconds.isFinite ? Int(seconds * 1000) : 0
     }
 
     private func enqueue(_ send: PendingSend) {
@@ -206,10 +284,16 @@ final class TimelineReporter {
                 case .mediaBrowser(let request, let executor, let sessionKey, let event):
                     try await executor.send(request)
                     acceptedMediaBrowserStart = (sessionKey, event)
+                case .mediaBrowserMarkPlayed(let request, let executor):
+                    _ = try await executor.send(request)
+                }
+                if send.kind.isScrobble {
+                    await MainActor.run { self.recordScrobbleSucceeded(send.kind) }
                 }
             } catch {
                 await MainActor.run {
                     self.recordSendFailure(send.kind, error: error)
+                    if case .scrobble = send.kind { self.retryScrobbleIfAllowed(send) }
                 }
             }
             await MainActor.run {
@@ -258,12 +342,37 @@ final class TimelineReporter {
             ])
             NSLog("TimelineReporter: timeline send failed (%@)",
                   DiagnosticRedactor.safeErrorSummary(error))
-        case .scrobble:
+        case .scrobble(let trigger):
             AppDiagnostics.record(.timeline, "timeline.scrobble_failed", fields: [
+                "trigger": .label(trigger.rawValue),
+                "attempt": .int(scrobbleLatch.attempts),
                 "error": .error(error),
             ])
             NSLog("TimelineReporter: scrobble send failed (%@)",
                   DiagnosticRedactor.safeErrorSummary(error))
         }
+    }
+
+    private func recordScrobbleSucceeded(_ kind: PendingSend.Kind) {
+        scrobbleLatch.succeeded()
+        guard case .scrobble(let trigger) = kind else { return }
+        AppDiagnostics.record(.timeline, "timeline.scrobble_succeeded", fields: [
+            "trigger": .label(trigger.rawValue),
+            "attempt": .int(scrobbleLatch.attempts),
+        ])
+    }
+
+    /// One bounded retry of a failed watched-marker send (re-sends the same request; a
+    /// second failure exhausts the latch so nothing can loop).
+    private func retryScrobbleIfAllowed(_ send: PendingSend) {
+        guard scrobbleLatch.failed(), scrobbleLatch.begin() else {
+            if scrobbleLatch.isExhausted {
+                AppDiagnostics.record(.timeline, "timeline.scrobble_gave_up", fields: [
+                    "attempts": .int(scrobbleLatch.attempts),
+                ])
+            }
+            return
+        }
+        enqueue(send)
     }
 }

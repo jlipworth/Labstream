@@ -144,6 +144,13 @@ struct DetailView: View {
     /// (`relatedAvailability`) say any exist. Empty → the shelf is simply absent.
     @State private var relatedShelf: [MediaItem] = []
 
+    #if os(tvOS)
+    /// The episodes before and after this one across the whole show (episode detail only), for
+    /// the Previous/Next actions. Empty until the show's episode list loads.
+    @State private var episodeNeighbors: EpisodeNeighbors = .none
+    @Environment(\.replaceTopMediaItem) private var replaceTopMediaItem
+    #endif
+
     init(item: MediaItem, originBackend: MediaBackendKind? = nil) {
         self.item = item
         self.originBackend = originBackend
@@ -181,6 +188,20 @@ struct DetailView: View {
               let title = detailed.grandparentTitle else { return nil }
         return MediaItem(ratingKey: key, title: title, type: "show",
                          thumb: detailed.grandparentThumb)
+    }
+
+    /// An episode's season as a pushable container item (episode hierarchy: season = parent).
+    /// Carries the show title as its parent so the season page can name both.
+    private var seasonItem: MediaItem? {
+        guard detailed.kind == .episode, let key = detailed.parentRatingKey else { return nil }
+        let title = detailed.parentTitle
+            ?? detailed.parentIndex.map { "Season \($0)" }
+            ?? "Season"
+        return MediaItem(ratingKey: key, title: title, type: "season",
+                         thumb: detailed.parentThumb,
+                         parentTitle: detailed.grandparentTitle,
+                         parentRatingKey: detailed.grandparentRatingKey,
+                         index: detailed.parentIndex)
     }
 
     var body: some View {
@@ -271,7 +292,7 @@ struct DetailView: View {
 
     private var tvMetadataColumn: some View {
         VStack(alignment: .leading, spacing: 20) {
-            DetailTitleHeader(item: detailed, showItem: showItem)
+            DetailTitleHeader(item: detailed, showItem: showItem, seasonItem: seasonItem)
 
             if let tagline = detailed.tagline, !tagline.isEmpty {
                 Text(tagline)
@@ -742,6 +763,11 @@ struct DetailView: View {
             #endif
             await resolveMovieVersionLabels()
         }
+        #if os(tvOS)
+        // Keyed on the show as well: a trimmed list payload may only gain its show link once
+        // full metadata hydrates.
+        .task(id: episodeNeighborLoadKey) { await loadEpisodeNeighbors() }
+        #endif
         #if os(macOS)
         .sheet(isPresented: $showDownloadOptions) {
             DownloadOptionsSheet(item: downloadOptionsItem ?? detailed,
@@ -1078,6 +1104,12 @@ struct DetailView: View {
             if supportsWatchedToggle {
                 markWatchedButton
             }
+            if let previous = episodeNeighbors.previous {
+                episodeStepButton(to: previous, isNext: false)
+            }
+            if let next = episodeNeighbors.next {
+                episodeStepButton(to: next, isNext: true)
+            }
         }
         .controlSize(.regular)
         #else
@@ -1115,6 +1147,50 @@ struct DetailView: View {
         }
         #endif
     }
+
+    #if os(tvOS)
+    /// Previous/Next Episode. Replaces this detail on the browse stack (Back still returns to
+    /// the page the user came from) and falls back to a push outside a browse stack.
+    @ViewBuilder
+    private func episodeStepButton(to episode: MediaItem, isNext: Bool) -> some View {
+        let title = isNext ? "Next" : "Previous"
+        let label = episode.seasonEpisodeCode.map { "\(title) · \($0)" } ?? "\(title) Episode"
+        let image = isNext ? "forward.end.fill" : "backward.end.fill"
+        Group {
+            if let replaceTopMediaItem {
+                Button { replaceTopMediaItem(episode) } label: {
+                    Label(label, systemImage: image)
+                }
+            } else {
+                NavigationLink(value: episode) {
+                    Label(label, systemImage: image)
+                }
+            }
+        }
+        .buttonStyle(.bordered)
+        .disabled(isResolvingPlayback || presentingPlayer)
+        .accessibilityLabel("\(isNext ? "Next" : "Previous") Episode: \(episode.title)")
+        .accessibilityIdentifier(isNext ? "detail.episode.next" : "detail.episode.previous")
+    }
+
+    /// Every episode of the show, resolved once per episode detail, gives neighbors that cross
+    /// season boundaries without a per-season request.
+    private func loadEpisodeNeighbors() async {
+        guard item.kind == .episode, let show = showItem else {
+            episodeNeighbors = .none
+            return
+        }
+        let episodes = await DetailRelatedContentLoader.episodes(ofShow: show,
+                                                                 backend: actionBackend,
+                                                                 appModel: appModel)
+        guard !Task.isCancelled else { return }
+        episodeNeighbors = episodes.episodeNeighbors(of: detailed)
+    }
+
+    private var episodeNeighborLoadKey: String {
+        "\(item.ratingKey)|\(detailed.grandparentRatingKey ?? "")"
+    }
+    #endif
 
     private var playButton: some View {
         Button {

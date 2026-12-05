@@ -67,7 +67,7 @@ struct PlaylistDetailView: View {
             }
             #endif
         }
-        .navigationTitle(playlist.title)
+        .navigationTitleHiddenOnTV(playlist.title)
         .task(id: source.identity) { await load() }
         .refreshable { await load(force: true) }
     }

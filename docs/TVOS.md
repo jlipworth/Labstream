@@ -18,6 +18,38 @@ Offline tab, download actions, download-storage settings, background download se
 or recovery startup. This is enforced structurally rather than by constructing disabled download
 objects.
 
+## Browse layout
+
+TV browse pages hide the system navigation bar. tvOS draws a navigation title as a large,
+dimmed label pinned over the top of the content, where it stayed over the episode list while
+scrolling. Pages name themselves in their own content instead: library sections keep their
+compact header with browse controls, show and season pages use a one-line `TVPageHeader` ("Show"
+plus the season count, or "Show · Season N"), and collection, album, artist, and playlist pages
+already carry a title in their hero. `View.navigationTitleHiddenOnTV(_:)` keeps the ordinary
+navigation title on every other platform.
+
+Poster grids use an explicit column count from the measured width rather than adaptive tracks:
+`MobileLibraryGridLayout.Style.television` (280 pt minimum posters, 32 pt gutters, 56 pt page
+inset; five columns inside the 1760 pt safe area) for library sections, their loading skeleton,
+collections, and Home View All pages, and `.televisionSeasons` (340 pt minimum; four columns)
+for a show's seasons. Lists and grids use the 56 pt page inset with a short vertical pad, because
+the system overscan already insets the content.
+
+Search starts its results just below the keyboard row, uses the iPhone/iPad section-title step,
+and drops a hub's own header when it repeats its library's title.
+
+An episode detail links the show and its season and offers Previous/Next actions. The neighbors
+come from the show's full episode list (`DetailRelatedContentLoader.episodes(ofShow:)`), resolved
+by `episodeNeighbors(of:)`: broadcast order, crossing season boundaries, never stepping between
+regular episodes and Specials, and skipping duplicate rows of the same episode. Stepping replaces
+the top of the browse stack (`replaceTopMediaItem`, injected by `BrowseNavigationStack`), so Back
+returns to the page the episode was opened from.
+
+Home refreshes in place, without its skeleton, about two seconds after a video playback session
+stops (`labstreamVideoPlaybackDidStop`, posted by `PlaybackController.stop()`) and when the app
+returns from the background. tvOS has no pull-to-refresh, so this is how Continue Watching and On
+Deck pick up what was just watched. The same refresh runs on every platform.
+
 ## Source and capability ownership
 
 The tvOS app compiles:
@@ -81,6 +113,31 @@ fixture-backed remote Home-to-detail journey.
 Exhaustive focus, keyboard, player auto-hide/scrubbing, and menu traversal belong to the full TV
 lane. Raw input evidence swizzling remains explicit opt-in and is never part of an ordinary launch
 or Release build.
+
+## Player focus for on-screen actions
+
+The player chrome keeps one `TVPlayerFocus` state. Besides the menu strip, timeline, and the
+hidden-chrome input owner, it names three priority actions: Skip Intro/Skip Credits
+(`.skipMarker`), Up Next's Play Now (`.upNextPrimary`), and a center dialog's primary button
+(`.statusPrimary`: failure Retry, reconnecting Close, or "Allow Video Transcoding"). Their screen
+positions—trailing-pinned buttons above the chrome and a centered card—are not geometrically
+adjacent to most strip buttons, so the remote must not depend on an exact dpad path:
+
+- When one appears (and no submenu is open), focus moves onto it. Priority order is dialog, then
+  Skip, then Up Next. An open timeline scrub draft is not abandoned for Skip or Up Next. The
+  reconnecting card is the exception: its only action, Close, ends playback, so it is reachable
+  but never focused automatically.
+- Each sits in a full-width `focusSection()`, so Up from any strip button enters it. A dead Up off
+  the strip falls back to Skip, then Up Next, then the dialog (`tvHandleUnresolvedMove`).
+- Skip and Up Next stay on screen while the chrome is hidden. While one is shown, the full-screen
+  hidden-surface owner is not rendered, and auto-hide keeps focus on the action rather than parking
+  it on that owner. Revealing the chrome does not move focus off a focused action.
+- The transcode-consent prompt holds the chrome visible on tvOS, like failure and reconnecting.
+
+The `--ui-testing-player-skip-marker` and `--ui-testing-player-failed` player-fixture flags put
+a Skip Intro button or a pinned failure card on screen. `LabstreamTVPlayerTests` uses them in
+`testSkipIntroTakesFocusAndIsReachableFromAnyStripButton` and
+`testFailureCardTakesFocusAndIsReachableFromAnyStripButton`.
 
 ## What simulator evidence cannot prove
 

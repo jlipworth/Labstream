@@ -230,3 +230,51 @@ extension Array where Element == MediaItem {
         }
     }
 }
+
+/// The episodes immediately before and after one episode of a show, used by the episode detail's
+/// Previous/Next actions.
+public struct EpisodeNeighbors: Sendable {
+    public let previous: MediaItem?
+    public let next: MediaItem?
+
+    public init(previous: MediaItem?, next: MediaItem?) {
+        self.previous = previous
+        self.next = next
+    }
+
+    public static let none = EpisodeNeighbors(previous: nil, next: nil)
+}
+
+extension Array where Element == MediaItem {
+    /// Resolve the previous and next episode of `episode` within a show's episode list (any
+    /// order; typically every episode of the show, so the neighbors cross season boundaries).
+    ///
+    /// - The list is put into broadcast order with `sortedByEpisodeOrder()`.
+    /// - The episode is found by `ratingKey`, falling back to its season/episode numbers when the
+    ///   list carries a different backend item for the same episode.
+    /// - Neighbors skip rows sharing the current episode's season/episode numbers (duplicate files
+    ///   or versions of the same episode) so Previous/Next always moves to a different episode.
+    /// - Specials (season 0) are a separate run: a regular episode never steps into the specials,
+    ///   and a special only steps to other specials.
+    public func episodeNeighbors(of episode: MediaItem) -> EpisodeNeighbors {
+        let isSpecial = episode.parentIndex == 0
+        let ordered = sortedByEpisodeOrder().filter { candidate in
+            guard candidate.kind == .episode else { return false }
+            return (candidate.parentIndex == 0) == isSpecial
+        }
+        func sameNumbers(_ candidate: MediaItem) -> Bool {
+            guard let season = episode.parentIndex, let number = episode.index else { return false }
+            return candidate.parentIndex == season && candidate.index == number
+        }
+        guard let position = ordered.firstIndex(where: { $0.ratingKey == episode.ratingKey })
+                ?? ordered.firstIndex(where: sameNumbers) else {
+            return .none
+        }
+        func isSameEpisode(_ candidate: MediaItem) -> Bool {
+            candidate.ratingKey == episode.ratingKey || sameNumbers(candidate)
+        }
+        let previous = ordered[..<position].last { !isSameEpisode($0) }
+        let next = ordered[ordered.index(after: position)...].first { !isSameEpisode($0) }
+        return EpisodeNeighbors(previous: previous, next: next)
+    }
+}

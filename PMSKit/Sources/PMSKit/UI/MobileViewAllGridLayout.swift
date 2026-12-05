@@ -29,4 +29,15 @@ public enum MobileViewAllGridLayout {
                        rowSpacing: 12,
                        horizontalPadding: horizontalPadding)
     }
+
+    /// Apple TV View All: the library grid's measured television layout, so a View All page
+    /// fills the screen the same way a library section does.
+    public static func televisionMetrics(availableWidth: Double) -> Metrics {
+        let library = MobileLibraryGridLayout.metrics(availableWidth: availableWidth, style: .television)
+        return Metrics(columnCount: library.columnCount,
+                       posterWidth: library.posterWidth,
+                       gutter: library.gutter,
+                       rowSpacing: library.rowSpacing,
+                       horizontalPadding: library.horizontalPadding)
+    }
 }

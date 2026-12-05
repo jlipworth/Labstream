@@ -551,3 +551,28 @@ counts:
   stop that can be sent twice for one job, or outlive its wait, reaches whatever the id names
   next.
 - `BarTicket` shows how to keep a `pendingStops` entry whose end is not the request's end.
+
+## Swift changes reviewed without a model change
+
+### 2026-12-04, PR #565 (`fix/tvos-batch-dec`)
+
+The model is unchanged. The `PlaybackController.swift` changes were read against it:
+
+- `4dea9a26`, the session-expiry one-shot reopen: `attemptSessionExpiredReopen` asks
+  `PlexSessionExpiryReopenPolicy.evaluate` with `isPlexStreaming: isStreaming`, which is `false`
+  for a MediaBrowser source, so it always returns `.surface(.notPlexStreaming)`. Emby failures
+  take the path they took before (`attemptEmbyVideoCopyFallback`, `attemptEmbyCopyReopenRetry`,
+  `surfaceFailure`).
+- `e657a977`: `stop()` now calls `timeline.scrobbleOnExitIfWatched` after the stopped report and
+  posts `.labstreamVideoPlaybackDidStop`. The scrobble goes through `TimelineReporter`'s own send
+  queue, not `pendingStopTasks`, and neither call awaits, bumps `playbackGeneration`, touches
+  `playbackTask` or sends a session stop.
+- `6a3456dd`: the Home in-place refresh only observes that notification; nothing in the player
+  changes.
+- `c4ae200e`: `stop()` cancels `chapterThumbnailPrefetcher` and empties `chapterThumbnailCache`;
+  the prefetcher is armed on `.playing`. Both are side-asset fetches through
+  `SideAssetFetchCoordinator`, with no transcode session, generation or stop of their own.
+- `4dea9a26`, the paused keepalive: a separate `Task` that, while paused, sends a forced `.paused`
+  timeline every 10 s and, on Plex only, `TranscodeRequest.ping`; on Emby the timeline call is the existing paused `Sessions/Playing/Progress` report. It is cancelled on Play, on a
+  surfaced failure and in `stop()`. It does not touch the generation, the playback task or the
+  stops; timeline reporting is outside this model.

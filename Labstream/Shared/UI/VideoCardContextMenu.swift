@@ -110,3 +110,17 @@ extension EnvironmentValues {
         set { self[PushMediaItemKey.self] = newValue }
     }
 }
+
+/// Environment closure that REPLACES the top of the current browse tab's navigation path with a
+/// `MediaItem` (episode detail Previous/Next). `BrowseNavigationStack` injects one; `nil`
+/// elsewhere, where callers fall back to an ordinary push.
+struct ReplaceTopMediaItemKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (MediaItem) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var replaceTopMediaItem: (@MainActor (MediaItem) -> Void)? {
+        get { self[ReplaceTopMediaItemKey.self] }
+        set { self[ReplaceTopMediaItemKey.self] = newValue }
+    }
+}

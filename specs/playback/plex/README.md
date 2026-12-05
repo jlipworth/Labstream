@@ -603,3 +603,37 @@ replacement whatever PMS does, and `StopEndsAllUnderId` would stop mattering.
   beside `ServerAck` without changing the base.
 - A stop sent before the job it could reach exists needs an incarnation that is never started
   (`Blank`), or `Owned` will treat a later job as already stopped.
+
+## Swift changes reviewed without a model change
+
+### 2026-12-04, PR #565 (`fix/tvos-batch-dec`)
+
+The model is unchanged. The `PlaybackController.swift` and `TranscodeRequest.swift` changes were
+read against it:
+
+- `4dea9a26`, the session-expiry one-shot reopen: `attemptSessionExpiredReopen` runs only when
+  playback has not failed, so it calls `beginStreaming(stoppingPreviousTranscode: true)`
+  directly. That is the in-place restart `UserQuality` already models with no failure showing:
+  the same task, the same stop-then-start order under the reused session id, the same generation
+  bump. It differs only in being unattended and in its trigger. `MaxUserActions` already bounds
+  how many such restarts a run explores, and the reopen is one-shot until re-armed. The trigger
+  and the bound are modelled in `../restart` (`SessionExpiredReopen`).
+- `4dea9a26`, `TranscodeRequest.ping`: a request that names the session id to keep an idle job
+  alive. The base server has no idle expiry ("the server ending a job by itself" is not
+  modelled: item 7 of the contract in `PlaybackBase.tla`) and no request besides start and stop, so the ping has nothing
+  to act on here. The model assumes a ping never starts or recreates a job. That is unverified
+  against PMS: a ping that lands just after `stopPreviousTranscode` would have to revive the job
+  to break that assumption.
+- `e657a977`: `stop()` now calls `timeline.scrobbleOnExitIfWatched` after the stopped report and
+  posts `.labstreamVideoPlaybackDidStop`. The scrobble goes through `TimelineReporter`'s own send
+  queue, not `pendingStopTasks`, and neither call awaits, bumps `playbackGeneration`, touches
+  `playbackTask` or sends a session stop.
+- `6a3456dd`: the Home in-place refresh only observes that notification; nothing in the player
+  changes.
+- `c4ae200e`: `stop()` cancels `chapterThumbnailPrefetcher` and empties `chapterThumbnailCache`;
+  the prefetcher is armed on `.playing`. Both are side-asset fetches through
+  `SideAssetFetchCoordinator`, with no transcode session, generation or stop of their own.
+- `4dea9a26`, the paused keepalive: a separate `Task` that, while paused, sends a forced `.paused`
+  timeline every 10 s and, on Plex only, `TranscodeRequest.ping`. It is cancelled on Play, on a
+  surfaced failure and in `stop()`. It does not touch the generation, the playback task or the
+  stops; timeline reporting is outside this model.

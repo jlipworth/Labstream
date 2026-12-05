@@ -125,6 +125,21 @@ layout code changed.
       detail open, move up to the tab bar and press Select on Search: the detail closes and
       the query and results are still there (Select on any other current tab returns to that
       tab's root). Moving back Down instead keeps the detail.
+- [ ] Apple TV browse layout: a library section, a collection, a Home rail's View All, and a
+      show's season grid fill the screen width (five library columns, four larger season
+      posters at 1920 × 1080) with no wide empty border. Show, season, collection, album,
+      artist, and playlist pages have no dimmed system title over the content; a season page
+      names itself with a one-line "Show · Season N" header that sits just below the tab bar.
+      Search results start right under the keyboard row, and a hub titled like its library is
+      not headed twice.
+- [ ] Apple TV episode detail: the show line links to the show and to "Season N". Previous and
+      Next (with their S/E codes) step through the show across season boundaries, never into
+      Specials from a regular episode, and are absent at the first/last episode. Stepping
+      replaces the detail: Back returns to the page the episode was opened from, not to each
+      episode visited.
+- [ ] Home refreshes Continue Watching / On Deck in place (no skeleton flash) about two seconds
+      after the player closes and after the app returns from the background; a failed refresh
+      keeps the existing rails. Applies on every platform.
 - [ ] Detail refreshes authoritative metadata, keeps the selected media version valid, and
       applies watched/unwatched changes to subsequent browse state.
 - [ ] Play and Download operate on the leaf/version shown in detail, not its show/season
@@ -196,6 +211,7 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
 | Emby audio/quality/deep-seek reopen awaits old-session acknowledgement; failed stop blocks replacement and Retry preserves position | [ ] | [ ] | [ ] | [ ] |
 | Audio/subtitle selection matches the running stream and survives applicable reopen | [ ] | [ ] | [ ] | [ ] |
 | Chapters and trick-play thumbnails use the correct remote/local provider | [ ] | [ ] | [ ] | [ ] |
+| Chapter thumbnails: open Chapters ~1 min into an online title with many chapters — cards near the current chapter are already warm; close and reopen the panel — every loaded card renders immediately with no shimmer; Up Next advance shows the new item's thumbnails, not the previous item's | [ ] | [ ] | [ ] | [ ] |
 | Playback failure becomes a stable error with an explicit working Retry | [ ] | [ ] | [ ] | [ ] |
 | End of playback advances Up Next or closes cleanly when no next item exists | [ ] | [ ] | [ ] | [ ] |
 
@@ -208,6 +224,18 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       "audio is converted" and shows the delivered codec under "This device" when Emby converts.
 - [ ] Plex timeline updates on play/pause/stop and near-end watched state. Jellyfin/Emby
       video progress likewise updates Continue Watching after reopen.
+- [ ] Long pause: pause a Plex transcode or Direct Stream session for 2+ minutes (Apple TV
+      first, where 30–60 s used to fail), then press Play. Playback resumes at the paused position
+      with no `LS-PB-002 · HTTP 404` card. Diagnostics show `playback.paused_keepalive_started`,
+      ticks without `paused_keepalive_ping_failed`, and `paused_keepalive_stopped reason=play`.
+      Repeat on Jellyfin and Emby: resume works and the server dashboard shows the session paused,
+      not dropped. If PMS still reaped the job (for example after backgrounding), resume shows at
+      most one `playback.session_expired_reopen` and a brief reconnect, never a loop; a second
+      404 within ~30 s of playback surfaces Retry.
+- [ ] Exit during end credits (an episode with a credits marker, before 90%) and exit past 90%
+      before the next heartbeat each mark the episode watched and advance On Deck / Next Up on
+      Plex, Jellyfin, and Emby. Exiting before the credits marker leaves it in progress, and
+      backing out of an episode that is still loading never marks it watched.
 - [ ] Skip Intro/Credits appears only inside valid marker ranges and automatic/manual
       preferences behave as configured.
 - [ ] Network loss or a starved stream shows buffering/reconnecting/failure status instead
@@ -298,6 +326,13 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       and speeds up, and stops on release (#458); Menu/Back dismisses a submenu before
       exiting playback; every quality/audio/subtitle/chapter/speed/Stats action is reachable; and
       focus returns coherently after auto-hide, errors, item completion, and player close.
+- [ ] **tvOS:** Skip Intro/Skip Credits, Up Next's Play Now, and the primary action of a center
+      dialog (playback failure Retry, "Allow video transcoding?") take focus when they appear,
+      so one Select acts on them (the reconnecting card's Close is reachable, never auto-focused); Skip Intro keeps focus while the chrome
+      auto-hides; and a single Up from any menu-strip button (leading or trailing) reaches them.
+      The transcode-consent prompt keeps the chrome visible until answered. Simulator coverage:
+      `LabstreamTVPlayerTests/testSkipIntroTakesFocusAndIsReachableFromAnyStripButton` and
+      `testFailureCardTakesFocusAndIsReachableFromAnyStripButton`; physical Siri Remote open.
 - [ ] **tvOS hardware:** system Play/Pause (no video Now Playing is published, by design),
       interruptions, routes, HDR/DV, HDMI audio, background behavior, and long-play
       thermal/memory behavior are proven on a physical Apple TV.

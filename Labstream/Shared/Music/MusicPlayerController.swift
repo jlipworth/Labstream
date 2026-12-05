@@ -821,7 +821,7 @@ final class MusicPlayerController {
     private func handleTrackEnded() {
         guard ensureCurrentQueueSession() else { return }
         if repeatMode == .one {
-            reporter?.scrobble()
+            reporter?.scrobble(trigger: .playedToEnd)
             // Fresh reporter for the replay: scrobbling is one-shot per reporter, so
             // reusing it would count only the first loop as played.
             if let track = current {
@@ -833,7 +833,7 @@ final class MusicPlayerController {
             isPlaying = true
             return
         }
-        reporter?.scrobble()
+        reporter?.scrobble(trigger: .playedToEnd)
         advance(auto: true)
     }
 

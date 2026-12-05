@@ -269,6 +269,40 @@ adaptive bitrate is enabled, it may move among bounded transcode rungs below tha
 forward-buffer duration remains a hint, not a guarantee; a full server throttle window, a
 single-rendition copy stream, or AVPlayer's realized buffer is not itself an adaptive bitrate ladder.
 
+### Paused sessions and session expiry
+
+AVPlayer's periodic timeline heartbeat does not fire while paused, and paused HLS stops
+requesting segments. Before this keepalive existed nothing told PMS that a paused Plex session
+was still wanted. PMS reaped the idle universal-transcode job, and the first segment request after
+Play returned 404 (`LS-PB-002 · HTTP 404`). On Apple TV this happened after about 30–60 seconds
+paused.
+
+- **Paused keepalive.** While a server-backed item is paused (user intent or a system pause), a
+  repeating 10-second task sends a forced `.paused` timeline. For Plex it also sends
+  `GET /video/:/transcode/universal/ping?session=<id>` (`TranscodeRequest.ping`). On Jellyfin and
+  Emby the same timeline call sends the existing paused `Sessions/Playing/Progress` report; no
+  new MediaBrowser endpoint is used. The task is cancelled on Play, on a surfaced failure and on
+  Close. Each tick re-checks that the item, lifecycle and pause still hold. Ping failures are
+  logged (`playback.paused_keepalive_ping_failed`) and never fail playback.
+- **Timeline session correlation.** Plex timelines carry the transcode `session` id as
+  `X-Plex-Session-Identifier`, in both a header and a query item.
+- **Session-expiry one-shot reopen.** This is the one exception to "no silent auto-retry" for Plex
+  delivery failures. When a Plex stream that has already played gets HTTP 404/410 from the
+  error-log delivery route or `handlePlaybackFailure`, `PlexSessionExpiryReopenPolicy` allows
+  exactly one silent in-place reopen at the restart playhead (`playback.session_expired_reopen`).
+  It uses the `.sessionExpiredReopen` restart intent, which follows a quality change's recipe:
+  stop the dead job first, then start the replacement under the reused session id. Pause intent is
+  kept. The allowance re-arms only after three heartbeat ticks of genuine `.playing`, about
+  30 seconds of real playback. A transient `.playing` never re-arms it, for the reason given for
+  the startup-deadline one-shot. A second expiry before that, any other HTTP status, or a 404
+  before the item ever played surfaces the normal Retry card
+  (`playback.session_expired_reopen_skipped` records why).
+  Because the intent shares the quality-change plan, the reopen also re-arms the
+  startup-deadline one-shot and resets the final-target rebuild budget; it does not reset the
+  adaptive-bitrate policy. `specs/playback/restart` models it as `SessionExpiredReopen`: unattended
+  restarts in a row stay bounded at `1 + 2 * (1 + re-arms)` with the startup-deadline retry, and a
+  reopen never attaches over a newer intent.
+
 ### Transport-status presentation
 
 `PlaybackController` resolves one `PlaybackTransportStatus` from AVPlayer state, user intent,
@@ -554,10 +588,27 @@ The chapter info tab is the deliberate exception: AVKit hosts it in an independe
 per-position frames, Emby online/offline chapter fallback, and the player nearest-frame cache remain
 provider-scoped time-indexed exceptions rather than `ArtworkPipeline` consumers. Authenticated
 requests use the nonpersistent side-asset transport, and their leaf caches are memory-only and
-bounded by both byte cost and entry count. The Chapters panel additionally holds a panel-session-scoped `ChapterThumbnailImageCache` — a
-MainActor cost-bounded LRU (48 images / 48 MB) keyed by opaque side-asset request digest — that
-keeps decoded thumbnails warm across lazy card reuse and releases all pixels when the panel closes
-or under memory pressure. Sprite sheets and final scrub previews cross a detached,
+bounded by both byte cost and entry count. Each `PlaybackController` owns one playback-session
+`ChapterThumbnailImageCache` — a MainActor cost-bounded LRU (80 images / 40 MB, enough for a
+64-chapter list at 480x270) keyed by opaque side-asset request digest — that keeps decoded
+thumbnails warm across lazy card reuse *and* across closing and reopening the Chapters panel for the
+same item. It is memory-only, purges under memory pressure, and is released in `stop()`; Up Next
+builds a new controller, so an advanced item never inherits the previous item's images.
+
+Online sessions also warm that cache in the background (`ChapterThumbnailPrefetcher`). The prefetch
+is armed by the first `.playing` transition and waits a further five seconds, so it never competes
+with stream startup. It requests the current chapter first, then alternates outward (next,
+previous, …), one request at a time, bounded by the cache's entry limit. Every request goes through
+`SideAssetFetchCoordinator` under a per-session *background* owner: the unchanged
+`SideAssetRequestPolicy` (1 start/s, 2 concurrent per origin) still paces it, background owners are
+admitted only when no foreground owner (the panel's on-demand loads, download hydration) has queued
+work at that origin, and a panel load that matches a queued prefetch request joins and promotes
+that one request rather than fetching twice. The prefetch yields while the stream is stalled or
+seeking and re-arms on the next `.playing`; it stops on failure, after three consecutive failed
+chapters, or on `stop()`, which also cancels the background owner. Offline sessions skip it because
+their chapter images are local files. Pacing is never relaxed by network location: ingress
+protection always fronts the server and the app cannot observe it. Trick-play tiles are not
+prefetched. Sprite sheets and final scrub previews cross a detached,
 eager ImageIO decode boundary before entering provider or MainActor cache state. A parsed BIF retains
 one backing payload, maps safe offline files, and normal seek lookup copies only the selected frame;
 the source-compatible `frames` accessor materializes all payloads only when explicitly read.
@@ -709,6 +760,37 @@ sequenceDiagram
 - Treat cleanup failures as non-fatal where the user-visible playback path can continue.
 - Keep diagnostic fields shape-level and redacted: no full URLs, tokens, hosts, titles, or filenames.
 
+## Watched state on exit
+
+`TimelineReporter` owns the watched marker for one controller. The pure
+`WatchedThreshold` policy in PMSKit counts an item as watched when the playhead is at or
+past 90% of its duration, or at or past the start of an end-credits marker. A credits marker
+counts only when it starts at or after 50% of the duration and before the end; with several
+credits markers the earliest such start wins, so an opening-credits marker cannot mark an item
+watched early.
+
+- The 10 s heartbeat scrobbles Plex at 90% (`near_end`). Jellyfin/Emby heartbeats never
+  mark played; those servers judge watched state from the stopped report at their own
+  percentage.
+- `stop()` is the single user-exit path: close, Back/Menu, Cinema exit, and item replacement
+  (Play Now or an episode change rebuilds the controller). After the final `.stopped`
+  report it calls `scrobbleOnExitIfWatched` with the terminal position (`exit`). This needs
+  playback to have reached the readiness gate first, so backing out of a still-loading item
+  whose saved resume point falls in the credits does not mark it watched.
+- Play-to-end (`played_to_end`) and Up Next advance (`advance`) still mark watched
+  unconditionally, also after their stopped report.
+- Plex sends `/:/scrobble`. Jellyfin/Emby send `POST /Users/{id}/PlayedItems/{itemId}`,
+  because a stop during credits often falls short of the server threshold. That request goes
+  after the stopped report so it does not overwrite the played state and cleared resume
+  position. On those backends an explicit mark after a stop the server already counted may
+  increase the server-side play count by one more.
+- `WatchedScrobbleLatch` latches only when a send succeeds. One send can be in flight at a
+  time, a failed send is retried once straight away, and a second failure gives up for the
+  session, so heartbeats and exit cannot loop. The latch survives Quality reloads.
+- Diagnostics (`.timeline`): `timeline.exit_watched_threshold`,
+  `timeline.scrobble_requested`, `timeline.scrobble_succeeded`, `timeline.scrobble_failed`,
+  and `timeline.scrobble_gave_up`, each with its trigger and attempt where relevant.
+
 ## Formal model (TLA+)
 
 `specs/playback/` holds TLA+ models of the restart, reopen, Retry and cleanup ordering described
@@ -719,7 +801,7 @@ records the design, the review rounds and every finding.
 | Module | Models |
 | --- | --- |
 | `base/` | An abstract server holding encoding jobs per session id and incarnation, with nondeterministic acknowledgement, latency, failure, session-id reuse and server-recreated jobs; the controller's state and steps as shared operators. |
-| `restart/` | The backend-agnostic controller core: generations, the current and cancelled-but-running tasks, seek hold, restart budgets, `PlaybackRestartIntent`, the proxy slot, Close, failure and Retry. |
+| `restart/` | The backend-agnostic controller core: generations, the current and cancelled-but-running tasks, seek hold, restart budgets, `PlaybackRestartIntent`, the Plex session-expiry one-shot reopen, the proxy slot, Close, failure and Retry. |
 | `plex/` | The in-place order: stop the superseded transcode with a bounded wait, detach, start under the reused session id, attach; the consent boundary. |
 | `emby/` | Detach, the acknowledged exact-session stop barrier, then negotiate; `priorSessionStopUnconfirmed`; the consent boundary. |
 | `jellyfin/` | Replace first, then the deferred prior stop and its reused-id skip; the documented overlap window. |
@@ -735,7 +817,8 @@ What the models check, across the backends:
   and late acknowledgements (`StopNeverKillsSuccessor`);
 - at most one live proxy listener, none after Close, and no upstream fetch after the proxy stops;
 - stale seek completions and stale replacements never win over newer intent; restarts without a
-  user action are bounded; pause intent survives resume-seeks and Retry; Close detaches the item
+  user action are bounded, including the session-expiry reopen, which stays one-shot until
+  sustained playback re-arms it; pause intent survives resume-seeks and Retry; Close detaches the item
   before server stops go out.
 
 Each model also has `Faithful-*-off` configs that reproduce historical bugs with their fix turned

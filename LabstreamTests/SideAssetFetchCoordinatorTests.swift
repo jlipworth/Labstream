@@ -741,6 +741,126 @@ final class SideAssetFetchCoordinatorTests: DownloadFileTestCase {
         for task in tasks { _ = try await task.value }
     }
 
+    /// CrowdSec fronts the server: chapter prefetch must not loosen the shared side-asset policy.
+    func testConservativePacingPolicyIsUnchanged() {
+        XCTAssertEqual(SideAssetRequestPolicy.conservativeDefault,
+                       SideAssetRequestPolicy(maximumRequestStartsPerSecond: 1,
+                                              maximumConcurrentRequests: 2))
+    }
+
+    func testBackgroundOwnerIsAdmittedOnlyAfterForegroundQueueDrainsAndStaysPaced() async throws {
+        let clock = AdvancingSideAssetClock()
+        let recorder = SideAssetStartRecorder(clock: clock)
+        let coordinator = SideAssetFetchCoordinator(
+            policy: .init(maximumRequestStartsPerSecond: 2, maximumConcurrentRequests: 1),
+            clock: clock.dependency
+        )
+        let origin = SideAssetOrigin(rawValue: "origin")
+        let background = SideAssetOwner(rawValue: "prefetch", isBackground: true)
+        let foreground = SideAssetOwner(rawValue: "panel")
+        await coordinator.setParked(true, for: background)
+        await coordinator.setParked(true, for: foreground)
+
+        var tasks: [Task<Data, any Error>] = []
+        for index in 0..<4 {
+            tasks.append(Task {
+                try await coordinator.fetch(origin: origin, owner: background,
+                                            requestKey: .init(rawValue: "b-\(index)")) {
+                    await recorder.record(owner: "background")
+                }
+            })
+            await waitUntil {
+                await coordinator.waiterCountForTesting(origin: origin,
+                                                        requestKey: .init(rawValue: "b-\(index)")) == 1
+            }
+        }
+        for index in 0..<3 {
+            tasks.append(Task {
+                try await coordinator.fetch(origin: origin, owner: foreground,
+                                            requestKey: .init(rawValue: "f-\(index)")) {
+                    await recorder.record(owner: "foreground")
+                }
+            })
+            await waitUntil {
+                await coordinator.waiterCountForTesting(origin: origin,
+                                                        requestKey: .init(rawValue: "f-\(index)")) == 1
+            }
+        }
+        await coordinator.setParked(false, for: foreground)
+        await coordinator.setParked(false, for: background)
+        for task in tasks { _ = try await task.value }
+
+        let admissions = await coordinator.recordedAdmissionsForTesting()
+        XCTAssertEqual(admissions.map(\.owner.rawValue),
+                       ["panel", "panel", "panel", "prefetch", "prefetch", "prefetch", "prefetch"])
+        XCTAssertTrue(zip(admissions, admissions.dropFirst()).allSatisfy {
+            $1.timeNanoseconds - $0.timeNanoseconds >= 500_000_000
+        })
+    }
+
+    func testForegroundWaiterJoiningQueuedBackgroundJobPromotesItWithoutDoubleFetch() async throws {
+        let gate = TestGate()
+        let operations = TestCounter()
+        let coordinator = SideAssetFetchCoordinator(
+            policy: .init(maximumRequestStartsPerSecond: 1_000, maximumConcurrentRequests: 1),
+            clock: AdvancingSideAssetClock().dependency
+        )
+        let origin = SideAssetOrigin(rawValue: "origin")
+        let background = SideAssetOwner(rawValue: "prefetch", isBackground: true)
+        let foreground = SideAssetOwner(rawValue: "panel")
+        let blocker = SideAssetOwner(rawValue: "blocker")
+
+        let blocking = Task {
+            try await coordinator.fetch(origin: origin, owner: blocker,
+                                        requestKey: .init(rawValue: "blocker")) {
+                await gate.wait()
+                return Data([0])
+            }
+        }
+        await waitUntil { await coordinator.activeCountForTesting(origin: origin) == 1 }
+
+        var prefetches: [Task<Data, any Error>] = []
+        for index in 0..<3 {
+            prefetches.append(Task {
+                try await coordinator.fetch(origin: origin, owner: background,
+                                            requestKey: .init(rawValue: "chapter-\(index)")) {
+                    await operations.increment()
+                    return Data([UInt8(index)])
+                }
+            })
+            await waitUntil {
+                await coordinator.waiterCountForTesting(origin: origin,
+                                                        requestKey: .init(rawValue: "chapter-\(index)")) == 1
+            }
+        }
+        // The panel asks for the last-queued prefetch chapter: it coalesces onto that job...
+        let panel = Task {
+            try await coordinator.fetch(origin: origin, owner: foreground,
+                                        requestKey: .init(rawValue: "chapter-2")) {
+                await operations.increment()
+                return Data([99])
+            }
+        }
+        await waitUntil {
+            await coordinator.waiterCountForTesting(origin: origin,
+                                                    requestKey: .init(rawValue: "chapter-2")) == 2
+        }
+        await gate.open()
+        _ = try await blocking.value
+        let panelData = try await panel.value
+        var prefetchData: [Data] = []
+        for task in prefetches { prefetchData.append(try await task.value) }
+
+        // ...is admitted next under the panel's owner, and both waiters share one transfer.
+        let admissions = await coordinator.recordedAdmissionsForTesting()
+        XCTAssertEqual(admissions.map(\.owner.rawValue),
+                       ["blocker", "panel", "prefetch", "prefetch"])
+        XCTAssertEqual(panelData, Data([2]))
+        XCTAssertEqual(prefetchData[2], panelData)
+        let operationCount = await operations.value
+        XCTAssertEqual(operationCount, 3)
+    }
+
     private func waitUntil(_ predicate: @escaping () async -> Bool) async {
         for _ in 0..<1_000 {
             if await predicate() { return }

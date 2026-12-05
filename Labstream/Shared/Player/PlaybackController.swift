@@ -430,6 +430,22 @@ final class PlaybackController {
     /// Retry to the user after one silent attempt.
     private var startupDeadlineRetryAttempted = false
 
+    /// Paused keepalive (Plex pause → 404 fix). AVPlayer's periodic heartbeat does not fire
+    /// while paused, and paused HLS stops fetching segments, so without this nothing tells the
+    /// server the session is still wanted: PMS reaps the idle universal-transcode job and the
+    /// first segment request after Play 404s. While paused this repeats a forced `.paused`
+    /// timeline (which also carries the Jellyfin/Emby paused progress report) and, for Plex,
+    /// a `/video/:/transcode/universal/ping` for this session.
+    private var pausedKeepaliveTask: Task<Void, Never>?
+    private var pausedKeepaliveTicks = 0
+    private var pausedKeepalivePingFailures = 0
+    private let pausedKeepaliveIntervalSeconds: Double = 10
+
+    /// One-shot silent reopen when PMS reaped the transcode session anyway (HTTP 404/410 on
+    /// delivery after playback had started). Re-armed only by sustained real playback; a second
+    /// expiry before that surfaces the normal Retry card. See `PlexSessionExpiryReopenPolicy`.
+    private var sessionExpiryReopenPolicy = PlexSessionExpiryReopenPolicy()
+
     /// Client-driven ABR state machine (#29). True ABR is a server HLS ladder; when Plex/Jellyfin
     /// hands us one concrete stream instead, this policy approximates adaptive playback by
     /// reopening at bounded rungs after sustained stall/down and sustained healthy playback/up.
@@ -486,7 +502,8 @@ final class PlaybackController {
                                                  player: player,
                                                  mediaBrowserProgressSession: { [weak self] in
                                                      self?.mediaBrowserProgressSession
-                                                 })
+                                                 },
+                                                 plexSessionIdentifier: sessionSource.kind == .plex ? sessionID : nil)
 
     /// One-shot guard for the resume seek. Replaces the old "self-nil the observation
     /// inside its own callback" pattern (P4 #8): nilling the observation there meant a
@@ -965,6 +982,16 @@ final class PlaybackController {
     /// seek the playhead directly.
     private(set) var chapters: [Chapter]
 
+    /// Decoded chapter thumbnails for this item's playback session. Owned here rather than by the
+    /// Chapters panel so closing and reopening the panel renders warm instead of re-fetching every
+    /// card through the 1 request/s side-asset pacer. Released in `stop()`; Up Next builds a new
+    /// controller, so a new item never sees the previous item's images.
+    let chapterThumbnailCache: ChapterThumbnailImageCache
+    /// Background warm-up of `chapterThumbnailCache`, armed after playback reaches `.playing`.
+    let chapterThumbnailPrefetcher: ChapterThumbnailPrefetcher
+    /// Startup grace before chapter prefetch, so it never competes with stream startup.
+    static let chapterThumbnailPrefetchDelay: Duration = .seconds(5)
+
     /// Full-metadata copy backfilled by `loadChaptersIfNeeded()`. The launching item is
     /// often a listing copy that omits chapters AND `Media>Part>Stream` (the Audio tab's
     /// data source — live: "No audio track metadata" on a multi-track movie). Everything
@@ -994,6 +1021,7 @@ final class PlaybackController {
         if needChapters, let fetched = full.chapters, !fetched.isEmpty {
             chapters = fetched
             updated = true
+            armChapterThumbnailPrefetchIfReady()
         }
         if needStreams, streamingPart?.audioStreams.isEmpty == false {
             updated = true
@@ -1073,6 +1101,9 @@ final class PlaybackController {
         // Offline playback already owns one concrete local file rather than a selectable Media.
         self.mediaIndex = sessionSource.kind == .offline ? 0 : mediaIndex
         self.chapters = item.chapters ?? []
+        let chapterThumbnailCache = ChapterThumbnailImageCache()
+        self.chapterThumbnailCache = chapterThumbnailCache
+        self.chapterThumbnailPrefetcher = ChapterThumbnailPrefetcher(cache: chapterThumbnailCache)
         self.speedState.speed = self.playbackSpeed
         self.audioStreamIDOverride = initialAudioStreamIndex
         switch sessionSource.kind {
@@ -1146,6 +1177,9 @@ final class PlaybackController {
         onPlaybackEnded = nil
         onPlaybackActive = nil
         offlinePlaybackClosed = true
+        cancelPausedKeepalive(reason: "stop")
+        chapterThumbnailPrefetcher.cancel()
+        chapterThumbnailCache.removeAll()
         failureRetryTask?.cancel()
         failureRetryTask = nil
         // Revoke both queued and in-flight audio mutations before any await can
@@ -1198,6 +1232,14 @@ final class PlaybackController {
             remoteHLSProxyGeneration = nil
         }
         timeline.report(state: .stopped, force: true, positionMs: terminalProgressMs)
+        // Exiting during end credits / past 90% before the next heartbeat still marks the item
+        // watched (after the stopped report so Jellyfin/Emby keep the played state).
+        timeline.scrobbleOnExitIfWatched(
+            positionMs: terminalProgressMs,
+            creditsStartCandidatesMs: skipRanges.filter { $0.kind == .credits }
+                .map { Int($0.startSeconds * 1000) })
+        // Home re-reads Continue Watching / On Deck after a debounce (HomeInPlaceRefreshPolicy).
+        NotificationCenter.default.post(name: .labstreamVideoPlaybackDidStop, object: nil)
         if let close = offlineSession?.onPlaybackClose {
             close(terminalProgressMs, item.duration)
         } else {
@@ -2619,6 +2661,7 @@ final class PlaybackController {
         transport.setPauseRequested(true)
         updateTransportStatus()
         timeline.report(state: .paused, force: true)
+        updatePausedKeepalive()
         recordPlaybackDiagnostic("playback.pause_requested", fields: [
             "status": .label(Self.timeControlStatusLabel(player.timeControlStatus)),
             "item_ready": .bool(player.currentItem?.status == .readyToPlay),
@@ -2628,6 +2671,7 @@ final class PlaybackController {
 
     func requestPlay() {
         userWantsPaused = false
+        cancelPausedKeepalive(reason: "play")
         transport.setPauseRequested(false)
         recordPlaybackDiagnostic("playback.play_requested", fields: [
             "status": .label(Self.timeControlStatusLabel(player.timeControlStatus)),
@@ -2676,7 +2720,7 @@ final class PlaybackController {
               snapshot.suppressedTransientZero ? "true" : "false")
         maxVideoBitrateKbps = bitrateKbps
         // A reload is explicit user intent: reset the final-target rebuild budget.
-        // (didScrobble is intentionally NOT reset — the same content shouldn't re-scrobble.)
+        // (the scrobble latch is intentionally NOT reset — the same content shouldn't re-scrobble.)
         restartAtCurrentPosition(offsetMs: snapshot.positionMs,
                                  bitrateKbps: bitrateKbps,
                                  intent: .qualityChange)
@@ -4440,6 +4484,7 @@ final class PlaybackController {
                         "failure_code": .label(failure.code.rawValue),
                         "recent_error_count": .int(recentSignals.count),
                     ])
+                    if self.attemptSessionExpiredReopen(failure, trigger: "error_log") { return }
                     self.surfaceFailure(failure)
                     return
                 }
@@ -4492,6 +4537,10 @@ final class PlaybackController {
                                                  observedPlaybackGeneration: observedPlaybackGeneration) else { return }
                 let state: TimelineRequest.State = self.player.timeControlStatus == .paused ? .paused : .playing
                 self.timeline.report(state: state, force: false)
+                if self.player.timeControlStatus == .playing {
+                    // Sustained real playback re-arms the session-expiry one-shot.
+                    self.sessionExpiryReopenPolicy.noteHealthyPlaybackTick()
+                }
                 self.recordLocalPlaybackPosition()
                 // Progress-based scrobble (P9 #11): capped-HLS viewers often stop short of
                 // EOF, so didPlayToEnd never fires and the item stays "unwatched." Mark it
@@ -4571,7 +4620,7 @@ final class PlaybackController {
                 ])
                 self.timeline.report(state: .stopped, force: true)
                 self.recordLocalPlaybackPosition()
-                self.timeline.scrobble()
+                self.timeline.scrobble(trigger: .playedToEnd)
                 // Play-to-end with a resolved, un-cancelled next item: autoplay it (#15).
                 // `advanceToNextItem` re-flushes timeline/scrobble idempotently.
                 if self.upNext.nextItem != nil, !self.upNext.isCancelled, self.autoPlayUpNextEnabled {
@@ -4596,6 +4645,46 @@ final class PlaybackController {
         }
         handleTimeControlTransport(status: status)
         handleTimeControlBuffering(status: status)
+        if status == .playing { armChapterThumbnailPrefetchIfReady() }
+    }
+
+    // MARK: - Chapter thumbnail prefetch
+
+    /// Schedules the session's chapter-thumbnail warm-up once real playback is underway. Online
+    /// only: offline chapter images are local files the panel decodes immediately. Idempotent; a
+    /// prefetch that yielded to a stall/seek re-arms on the next `.playing`.
+    func armChapterThumbnailPrefetchIfReady() {
+        guard sessionSource.kind != .offline,
+              !offlinePlaybackClosed,
+              !playbackError.isFailed,
+              !chapters.isEmpty,
+              currentTimeControlStatus == .playing else { return }
+        chapterThumbnailPrefetcher.schedule(
+            after: Self.chapterThumbnailPrefetchDelay,
+            plan: { [weak self] in
+                guard let self, !self.chapters.isEmpty else { return nil }
+                return ChapterThumbnailPrefetcher.Plan(
+                    chapterCount: self.chapters.count,
+                    currentIndex: self.chapters.indexOfChapter(at: self.currentResumeMs),
+                    request: { [weak self] index in
+                        guard let self, self.chapters.indices.contains(index) else { return nil }
+                        return self.chapterThumbnailRequest(for: self.chapters[index].thumb,
+                                                            chapterIndex: index)
+                    })
+            },
+            shouldContinue: { [weak self] in
+                guard let self else { return false }
+                return self.shouldContinueChapterThumbnailPrefetch
+            })
+    }
+
+    /// Prefetch is speculative: it stops for teardown and failure, and yields while the stream is
+    /// stalled or seeking so it never adds requests while playback is waiting on the server.
+    private var shouldContinueChapterThumbnailPrefetch: Bool {
+        !offlinePlaybackClosed
+            && !playbackError.isFailed
+            && !isSeeking
+            && currentTimeControlStatus != .waitingToPlayAtSpecifiedRate
     }
 
     /// Transport/diagnostics half of the merged `\.timeControlStatus` observation. Runs
@@ -4634,7 +4723,120 @@ final class PlaybackController {
                 "status": .label(Self.timeControlStatusLabel(status)),
             ])
         }
+        updatePausedKeepalive()
         updateTransportStatus()
+    }
+
+    // MARK: - Paused session keepalive
+
+    /// True while the current server-backed item is paused (by the user or by the system) and
+    /// still owns a live session worth keeping.
+    private var shouldRunPausedKeepalive: Bool {
+        sessionSource.kind != .offline
+            && !offlinePlaybackClosed
+            && !playbackError.isFailed
+            && player.currentItem != nil
+            && (userWantsPaused || player.timeControlStatus == .paused)
+    }
+
+    private func updatePausedKeepalive() {
+        guard shouldRunPausedKeepalive else {
+            cancelPausedKeepalive(reason: "resumed")
+            return
+        }
+        guard pausedKeepaliveTask == nil else { return }
+        pausedKeepaliveTicks = 0
+        pausedKeepalivePingFailures = 0
+        recordPlaybackDiagnostic("playback.paused_keepalive_started", fields: [
+            "interval_seconds": .int(Int(pausedKeepaliveIntervalSeconds)),
+            "plex_ping": .bool(isStreaming),
+        ])
+        let interval = pausedKeepaliveIntervalSeconds
+        pausedKeepaliveTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(interval))
+                guard !Task.isCancelled, let self else { return }
+                guard self.shouldRunPausedKeepalive else {
+                    self.cancelPausedKeepalive(reason: "condition_cleared")
+                    return
+                }
+                await self.sendPausedKeepaliveTick()
+            }
+        }
+    }
+
+    private func cancelPausedKeepalive(reason: String) {
+        guard let task = pausedKeepaliveTask else { return }
+        task.cancel()
+        pausedKeepaliveTask = nil
+        recordPlaybackDiagnostic("playback.paused_keepalive_stopped", fields: [
+            "reason": .label(reason),
+            "ticks": .int(pausedKeepaliveTicks),
+            "ping_failures": .int(pausedKeepalivePingFailures),
+        ])
+    }
+
+    private func sendPausedKeepaliveTick() async {
+        pausedKeepaliveTicks += 1
+        // Forced so the reporter's same-state/same-second dedup cannot swallow it. For
+        // Jellyfin/Emby the same call sends their existing paused progress report.
+        timeline.report(state: .paused, force: true)
+        guard isStreaming, let server, let token else { return }
+        let req = TranscodeRequest.ping(server: server, token: token,
+                                        identity: identity, sessionID: sessionID)
+        let client = self.client
+        do {
+            try await client.send(req)
+        } catch {
+            pausedKeepalivePingFailures += 1
+            recordPlaybackDiagnostic("playback.paused_keepalive_ping_failed", fields: [
+                "tick": .int(pausedKeepaliveTicks),
+                "error": .error(error),
+            ])
+            NSLog("PlaybackController: paused transcode ping failed (%@)",
+                  Self.safeErrorSummary(error))
+        }
+    }
+
+    // MARK: - Plex session-expiry one-shot reopen
+
+    /// PMS reaped this playback's universal-transcode job (typically after a long pause the
+    /// keepalive could not cover) and segment delivery now returns 404/410. Reopen once in
+    /// place at the current playhead through the same restart path a quality change uses (the
+    /// dead job is stopped before the replacement starts under the reused session id), keeping
+    /// pause intent. Returns true when the reopen was launched; otherwise the caller surfaces.
+    private func attemptSessionExpiredReopen(_ failure: PlaybackFailure, trigger: String) -> Bool {
+        guard failure.code == .serverHTTP,
+              !playbackError.isFailed,
+              !videoTranscodeConsent.isPending else { return false }
+        let decision = sessionExpiryReopenPolicy.evaluate(isPlexStreaming: isStreaming,
+                                                          httpStatus: failure.httpStatus,
+                                                          hasObservedPlayback: hasObservedPlayback)
+        guard decision == .reopen else {
+            if isStreaming,
+               PlexSessionExpiryReopenPolicy.isSessionGoneStatus(failure.httpStatus),
+               case .surface(let reason) = decision {
+                recordPlaybackDiagnostic("playback.session_expired_reopen_skipped", fields: [
+                    "trigger": .label(trigger),
+                    "reason": .label(reason.rawValue),
+                    "http_status": .int(failure.httpStatus ?? 0),
+                ])
+            }
+            return false
+        }
+        let snapshot = playheadSnapshotForRestart(cause: .retry)
+        var fields = positionSnapshotDiagnosticFields(snapshot)
+        fields["trigger"] = .label(trigger)
+        fields["http_status"] = .int(failure.httpStatus ?? 0)
+        fields["resume"] = .millisecondsBucket(snapshot.positionMs)
+        fields["user_wants_paused"] = .bool(userWantsPaused)
+        recordPlaybackDiagnostic("playback.session_expired_reopen", fields: fields)
+        NSLog("PlaybackController: transcode session gone (HTTP %d via %@); reopening once in place",
+              failure.httpStatus ?? 0, trigger)
+        restartAtCurrentPosition(offsetMs: snapshot.positionMs,
+                                 bitrateKbps: maxVideoBitrateKbps,
+                                 intent: .sessionExpiredReopen)
+        return true
     }
 
     /// Rebuffer/stall-spinner half (#21) of the merged `\.timeControlStatus` observation.
@@ -5024,7 +5226,7 @@ final class PlaybackController {
         upNext.beginAdvancing()
         // Make sure the finished episode's progress is reported before we tear down.
         timeline.report(state: .stopped, force: true)
-        timeline.scrobble()
+        timeline.scrobble(trigger: .advance)
         player.pause()
         refreshVideoNowPlayingMetadata(playbackRateOverride: 0)
         onAdvanceToNext?(next)
@@ -5231,7 +5433,8 @@ final class PlaybackController {
 
     /// Surface a playback failure to the UI. No silent auto-retry: a failed PMS stream must not
     /// become a hidden restart loop that can hammer the server. Retry is an explicit user action.
-    /// The only automatic reopens are Emby's one-shot copy fallback and copy reopen retry.
+    /// The only automatic reopens are Emby's one-shot copy fallback and copy reopen retry, the
+    /// startup-deadline one-shot, and the Plex session-expiry one-shot (`attemptSessionExpiredReopen`).
     private func handlePlaybackFailure(_ error: Error?,
                                        source: PlaybackFailureSource = .playerFailure,
                                        playerItem: AVPlayerItem? = nil,
@@ -5255,6 +5458,7 @@ final class PlaybackController {
             .init(domain: $0.errorDomain, code: $0.errorStatusCode)
         })
         if observedFailure.code == .serverHTTP || observedFailure.code == .backendUnsupported {
+            if attemptSessionExpiredReopen(observedFailure, trigger: source.rawValue) { return }
             surfaceFailure(observedFailure)
             return
         }
@@ -5344,6 +5548,7 @@ final class PlaybackController {
         let failure = PlaybackFailure.classify(error, signals: signals)
         maybeRecordDiagnosticSnapshot(force: true)
         playbackError.set(failure)
+        cancelPausedKeepalive(reason: "failure")
         recordPlaybackDiagnostic("playback.failure_surfaced", fields: [
             "error": .error(error),
             "failure_code": .label(failure.code.rawValue),

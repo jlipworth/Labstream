@@ -55,9 +55,22 @@ struct CustomTransportStatusOverlay: View {
     let onClose: (() -> Void)?
     let onTogglePause: () -> Void
     var layout: PlayerTransportStatusLayout = .standard
+    #if os(tvOS)
+    /// The chrome's remote focus state: the card's primary action (Retry, or Close while
+    /// reconnecting) binds to `.statusPrimary` so the chrome can move focus onto it.
+    var tvPrimaryFocus: FocusState<TVPlayerFocus?>.Binding?
+    #endif
 
     @Environment(\.allowsProblemReport) private var allowsProblemReport
     @State private var presentingReport = false
+
+    #if os(tvOS)
+    func tvPrimaryFocus(_ binding: FocusState<TVPlayerFocus?>.Binding) -> Self {
+        var copy = self
+        copy.tvPrimaryFocus = binding
+        return copy
+    }
+    #endif
 
     private var content: PlayerTransportStatusContent {
         PlayerTransportStatusContent(status: status)
@@ -123,6 +136,9 @@ struct CustomTransportStatusOverlay: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.regular)
+                    #if os(tvOS)
+                    .tvFocusTracked(tvPrimaryFocus, equals: .statusPrimary)
+                    #endif
                 }
             case .failed:
                 VStack(spacing: 8) {
@@ -132,12 +148,16 @@ struct CustomTransportStatusOverlay: View {
                     }
                     .playerTransportProminentButtonStyle()
                     .accessibilityIdentifier("playback.retry")
+                    #if os(tvOS)
+                    .tvFocusTracked(tvPrimaryFocus, equals: .statusPrimary)
+                    #endif
                     if let onClose {
                         Button(action: onClose) {
                             Text("Close")
                                 .frame(minWidth: 160)
                         }
                         .buttonStyle(.bordered)
+                        .accessibilityIdentifier("playback.failure.close")
                     }
                     if allowsProblemReport {
                         Button {

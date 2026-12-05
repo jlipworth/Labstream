@@ -24,6 +24,11 @@ struct ContainerBrowserView: View {
     @State private var children: [MediaItem] = []
     @State private var loadState: BrowseLoadState = .idle
     @State private var collectionPaging = LibraryPagingModel()
+    #if os(tvOS)
+    /// Measured width of the page's scroll viewport; the season and collection grids derive an
+    /// explicit column count and poster width from it so posters fill the screen.
+    @State private var tvContentWidth: CGFloat = 0
+    #endif
     #if !os(tvOS)
     @State private var showingSeasonDownloadPlanner = false
     /// B70: the backend the season planner was opened for, captured at the tap.
@@ -62,6 +67,44 @@ struct ContainerBrowserView: View {
     }
 
     private var tvBody: some View {
+        #if os(tvOS)
+        // The tvOS navigation title is a large dimmed label pinned over the content ("Season 1"
+        // stayed over the episode list while scrolling). Hide the bar and name the page with the
+        // compact in-content header the library grid uses.
+        VStack(alignment: .leading, spacing: 0) {
+            TVPageHeader(title: tvHeaderTitle, subtitle: tvHeaderSubtitle)
+            containerScroll
+                .measuringTVContentWidth($tvContentWidth)
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .id(container.ratingKey)
+        .task(id: container.ratingKey) { await load() }
+        #else
+        containerScroll
+            .navigationTitle(navigationTitle)
+            .toolbar {
+                if ContainerBrowserFeaturePolicy.showsSeasonDownloadAction(
+                    supportsDownloads: PlatformFeaturePolicy.supportsDownloads,
+                    childrenAreEpisodes: childrenAreEpisodes,
+                    hasLoadedChildren: loadState == .loaded && !children.isEmpty
+                ) {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Download Season", systemImage: "arrow.down.circle") {
+                            seasonDownloadPlannerBackend = appModel.activeBackend
+                            showingSeasonDownloadPlanner = true
+                        }
+                    }
+                }
+            }
+            .sheet(isPresented: $showingSeasonDownloadPlanner) {
+                SeasonDownloadPlannerSheet(season: container, backend: seasonDownloadPlannerBackend)
+            }
+            .id(container.ratingKey)
+            .task(id: container.ratingKey) { await load() }
+        #endif
+    }
+
+    private var containerScroll: some View {
         ScrollView {
             switch loadState {
             case .idle, .loading:
@@ -86,29 +129,39 @@ struct ContainerBrowserView: View {
                 }
             }
         }
-        .navigationTitle(navigationTitle)
-        #if !os(tvOS)
-        .toolbar {
-            if ContainerBrowserFeaturePolicy.showsSeasonDownloadAction(
-                supportsDownloads: PlatformFeaturePolicy.supportsDownloads,
-                childrenAreEpisodes: childrenAreEpisodes,
-                hasLoadedChildren: loadState == .loaded && !children.isEmpty
-            ) {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Download Season", systemImage: "arrow.down.circle") {
-                        seasonDownloadPlannerBackend = appModel.activeBackend
-                        showingSeasonDownloadPlanner = true
-                    }
-                }
-            }
-        }
-        .sheet(isPresented: $showingSeasonDownloadPlanner) {
-            SeasonDownloadPlannerSheet(season: container, backend: seasonDownloadPlannerBackend)
-        }
-        #endif
-        .id(container.ratingKey)
-        .task(id: container.ratingKey) { await load() }
     }
+
+    #if os(tvOS)
+    /// Show page: the show's title. Season page: the show's title, with "Season N" beside it.
+    private var tvHeaderTitle: String {
+        if childrenAreEpisodes {
+            return container.parentTitle ?? container.grandparentTitle ?? container.title
+        }
+        return container.title
+    }
+
+    private var tvHeaderSubtitle: String? {
+        if childrenAreEpisodes {
+            let showTitle = container.parentTitle ?? container.grandparentTitle
+            return showTitle == nil ? nil : container.title
+        }
+        guard loadState == .loaded, !children.isEmpty else { return nil }
+        return children.count == 1 ? "1 Season" : "\(children.count) Seasons"
+    }
+
+    private func tvGridMetrics(_ style: MobileLibraryGridLayout.Style) -> MobileLibraryGridLayout.Metrics {
+        // Before the first measurement, assume the 1920 pt screen inside its 80 pt safe area so
+        // the first frame already has the final column count.
+        let width = tvContentWidth > 0 ? tvContentWidth : 1_760
+        return MobileLibraryGridLayout.metrics(availableWidth: Double(width), style: style)
+    }
+
+    private func tvGridColumns(_ metrics: MobileLibraryGridLayout.Metrics) -> [GridItem] {
+        metrics.columnSpacings.map { spacing in
+            GridItem(.fixed(CGFloat(metrics.posterWidth)), spacing: CGFloat(spacing))
+        }
+    }
+    #endif
 
     private var collectionBody: some View {
         ScrollView {
@@ -131,38 +184,94 @@ struct ContainerBrowserView: View {
                                                description: Text(emptyDescription))
                             .frame(maxWidth: .infinity, minHeight: 280)
                     }
-                    .padding(DS.pagePadding(compact: compactWidth))
+                    .modifier(ContainerPagePadding(compactWidth: compactWidth))
                 } else {
-                    VStack(alignment: .leading, spacing: DS.Space.xxl) {
+                    VStack(alignment: .leading, spacing: collectionStackSpacing) {
                         CollectionDetailHeader(collection: container, total: collectionPaging.total)
-                        LazyVGrid(columns: columns, spacing: compactWidth ? DS.Space.lg : DS.Space.xxl) {
+                        LazyVGrid(columns: collectionColumns, spacing: collectionRowSpacing) {
                             ForEach(Array(collectionPaging.slots.enumerated()), id: \.offset) { index, slot in
                                 if let item = slot {
                                     NavigationLink(value: item) {
-                                        PosterCell(item: item, width: DS.Poster.gridMin(compact: compactWidth))
+                                        PosterCell(item: item, width: collectionPosterWidth)
                                     }
                                     .cardLink()
                                     .id(index)
                                 } else {
-                                    LibraryPlaceholderPoster(width: DS.Poster.gridMin(compact: compactWidth))
+                                    LibraryPlaceholderPoster(width: collectionPosterWidth)
                                         .id(index)
                                         .task { await prefetchCollectionPage(containing: index) }
                                 }
                             }
                         }
                     }
-                    .padding(DS.pagePadding(compact: compactWidth))
+                    .modifier(ContainerPagePadding(compactWidth: compactWidth))
                 }
             }
         }
+        #if os(tvOS)
+        // The collection header names the page; the tvOS navigation title would be a second,
+        // dimmed copy pinned over the content.
+        .toolbar(.hidden, for: .navigationBar)
+        .measuringTVContentWidth($tvContentWidth)
+        #else
         .navigationTitle(container.title)
+        #endif
         .id(collectionLoadIdentity)
         .task(id: collectionLoadIdentity) { await loadCollection() }
         .refreshable { await loadCollection(force: true) }
     }
 
+    private var collectionColumns: [GridItem] {
+        #if os(tvOS)
+        tvGridColumns(tvGridMetrics(.television))
+        #else
+        columns
+        #endif
+    }
+
+    private var collectionPosterWidth: CGFloat {
+        #if os(tvOS)
+        CGFloat(tvGridMetrics(.television).posterWidth)
+        #else
+        DS.Poster.gridMin(compact: compactWidth)
+        #endif
+    }
+
+    private var collectionRowSpacing: CGFloat {
+        #if os(tvOS)
+        CGFloat(tvGridMetrics(.television).rowSpacing)
+        #else
+        compactWidth ? DS.Space.lg : DS.Space.xxl
+        #endif
+    }
+
+    private var collectionStackSpacing: CGFloat {
+        #if os(tvOS)
+        DS.Space.xl
+        #else
+        DS.Space.xxl
+        #endif
+    }
+
     /// Seasons/collection items as a poster grid (same look as a library section).
+    @ViewBuilder
     private var posterGrid: some View {
+        #if os(tvOS)
+        // A show has few seasons: an explicit column count with larger posters that fill the
+        // measured width, rather than 220 pt cells inside wider adaptive tracks.
+        let metrics = tvGridMetrics(.televisionSeasons)
+        LazyVGrid(columns: tvGridColumns(metrics), spacing: CGFloat(metrics.rowSpacing)) {
+            ForEach(Array(children.enumerated()), id: \.element.containerRowIdentity) { _, child in
+                NavigationLink(value: child) {
+                    PosterCell(item: child, width: CGFloat(metrics.posterWidth))
+                }
+                .cardLink()
+                .videoCardContextMenu(for: child)
+            }
+        }
+        .padding(.horizontal, CGFloat(metrics.horizontalPadding))
+        .padding(.vertical, DS.Space.lg)
+        #else
         LazyVGrid(columns: columns, spacing: compactWidth ? DS.Space.lg : DS.Space.xxl) {
             ForEach(Array(children.enumerated()), id: \.element.containerRowIdentity) { _, child in
                 NavigationLink(value: child) {
@@ -173,6 +282,7 @@ struct ContainerBrowserView: View {
             }
         }
         .padding(DS.pagePadding(compact: compactWidth))
+        #endif
     }
 
     private var navigationTitle: String {
@@ -208,7 +318,7 @@ struct ContainerBrowserView: View {
                 .videoCardContextMenu(for: episode)
             }
         }
-        .padding(DS.pagePadding(compact: compactWidth))
+        .modifier(ContainerPagePadding(compactWidth: compactWidth))
     }
 
     private var collectionPagingSource: LibraryPagingSource {
@@ -335,6 +445,39 @@ struct ContainerBrowserView: View {
         AppDiagnostics.record(.browse, "container.children", fields: summary.fields)
         #if DEBUG
         NSLog("%@", "container.children \(summary.consoleLine)")
+        #endif
+    }
+}
+
+/// Page padding for the container browser's lists and collection body. Apple TV uses the shared
+/// TV page inset with a short top/bottom pad: the system overscan already insets the content, so
+/// the 80 pt page padding stacked on top of it left a wide empty border.
+private struct ContainerPagePadding: ViewModifier {
+    let compactWidth: Bool
+
+    func body(content: Content) -> some View {
+        #if os(tvOS)
+        content
+            .padding(.horizontal, TVPageHeader.pageInset)
+            .padding(.vertical, DS.Space.lg)
+        #else
+        content.padding(DS.pagePadding(compact: compactWidth))
+        #endif
+    }
+}
+
+extension View {
+    /// Apple TV: report the view's width so grids can derive an explicit column count.
+    @ViewBuilder
+    func measuringTVContentWidth(_ width: Binding<CGFloat>) -> some View {
+        #if os(tvOS)
+        onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            if abs(width.wrappedValue - newWidth) > 0.5 { width.wrappedValue = newWidth }
+        }
+        #else
+        self
         #endif
     }
 }
