@@ -297,6 +297,11 @@ paused.
   the startup-deadline one-shot. A second expiry before that, any other HTTP status, or a 404
   before the item ever played surfaces the normal Retry card
   (`playback.session_expired_reopen_skipped` records why).
+  Because the intent shares the quality-change plan, the reopen also re-arms the
+  startup-deadline one-shot and resets the final-target rebuild budget; it does not reset the
+  adaptive-bitrate policy. `specs/playback/restart` models it as `SessionExpiredReopen`: unattended
+  restarts in a row stay bounded at `1 + 2 * (1 + re-arms)` with the startup-deadline retry, and a
+  reopen never attaches over a newer intent.
 
 ### Transport-status presentation
 
@@ -796,7 +801,7 @@ records the design, the review rounds and every finding.
 | Module | Models |
 | --- | --- |
 | `base/` | An abstract server holding encoding jobs per session id and incarnation, with nondeterministic acknowledgement, latency, failure, session-id reuse and server-recreated jobs; the controller's state and steps as shared operators. |
-| `restart/` | The backend-agnostic controller core: generations, the current and cancelled-but-running tasks, seek hold, restart budgets, `PlaybackRestartIntent`, the proxy slot, Close, failure and Retry. |
+| `restart/` | The backend-agnostic controller core: generations, the current and cancelled-but-running tasks, seek hold, restart budgets, `PlaybackRestartIntent`, the Plex session-expiry one-shot reopen, the proxy slot, Close, failure and Retry. |
 | `plex/` | The in-place order: stop the superseded transcode with a bounded wait, detach, start under the reused session id, attach; the consent boundary. |
 | `emby/` | Detach, the acknowledged exact-session stop barrier, then negotiate; `priorSessionStopUnconfirmed`; the consent boundary. |
 | `jellyfin/` | Replace first, then the deferred prior stop and its reused-id skip; the documented overlap window. |
@@ -812,7 +817,8 @@ What the models check, across the backends:
   and late acknowledgements (`StopNeverKillsSuccessor`);
 - at most one live proxy listener, none after Close, and no upstream fetch after the proxy stops;
 - stale seek completions and stale replacements never win over newer intent; restarts without a
-  user action are bounded; pause intent survives resume-seeks and Retry; Close detaches the item
+  user action are bounded, including the session-expiry reopen, which stays one-shot until
+  sustained playback re-arms it; pause intent survives resume-seeks and Retry; Close detaches the item
   before server stops go out.
 
 Each model also has `Faithful-*-off` configs that reproduce historical bugs with their fix turned

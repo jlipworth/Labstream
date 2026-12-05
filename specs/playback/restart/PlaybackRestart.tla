@@ -16,6 +16,7 @@
 (*                                                                         *)
 (*   User      UserSeek, UserQuality, UserPause, Retry, Close              *)
 (*   Player    Fail, StallWatchdog, StartupDeadline, AbrSwitch,            *)
+(*             SessionExpiredReopen (Plex only), ExpiryRearm,              *)
 (*             ReadyToPlay, ResumeSeekComplete, SeekComplete,              *)
 (*             SeekHoldCeiling                                             *)
 (*   Timers    SeekSettle (finalTargetSettleTask), RetryProceeds and       *)
@@ -54,6 +55,8 @@ CONSTANTS
     AbrMaxChanges,    \* AdaptiveBitratePolicy.maxChangesPerWindow, inside one
                       \* change window
     AutoRestartBound, \* the most restarts in a row with no user action
+    ExpiryRearms,     \* times sustained playback may re-arm the session-expiry
+                      \* one-shot (a bound of the model, not of the code)
     RestartRoom,      \* generations a restart reserves: its own bump, its
                       \* load(), and one for a Close or failure after that
 
@@ -64,6 +67,7 @@ CONSTANTS
     UsesProxy,        \* a replacement may stand up a loopback proxy
     EnvFails,         \* a negotiation or the player may fail
     AutoRecovery,     \* the stall watchdog, startup-deadline retry and ABR
+    SessionExpiry,    \* the Plex session-expiry one-shot reopen (4dea9a26)
 
     \* The two shapes PlaybackController has for a session's cleanup.
     RejectedResultStopped,
@@ -94,6 +98,9 @@ CONSTANTS
         \* fails and the task returns without stopping the session.  FALSE
         \* is the proposed fix: the request runs without inheriting
         \* cancellation and the rejected result is stopped.
+    ExpiryOneShot,
+        \* PlexSessionExpiryReopenPolicy.evaluate consumes the allowance on
+        \* .reopen (isArmed = false).  FALSE: every expiry reopens.
 
     \* Proposed fixes.  FALSE is the code as it stands.
     FixProxyRecheck,
@@ -117,10 +124,12 @@ ASSUME /\ MaxUserActions \in Nat
        /\ AbrRungs \in Nat
        /\ AbrMaxChanges \in Nat
        /\ AutoRestartBound \in Nat
+       /\ ExpiryRearms \in Nat
        /\ RestartRoom \in {2, 3}
        /\ MaxGeneration >= 2
        /\ \A b \in {UserSeeks, UserPauses, ResumeSeeks, UsesProxy, EnvFails,
-                    AutoRecovery, RejectedResultStopped,
+                    AutoRecovery, SessionExpiry, ExpiryOneShot,
+                    RejectedResultStopped,
                     StopLatchPerSession, StopDetachesFirst,
                     AttachChecksGeneration, SeekClearChecksGeneration,
                     ResumeSeekGuarded, RetryPreservesPause,
@@ -153,7 +162,16 @@ VARIABLES
     seekRun,        \* ghost: seek rebuilds since the budget was last reset
     userLeft,       \* user actions left
     starts,         \* tasks started, all controllers: one session id each
-    breach          \* ghost: fencing breaks seen so far
+    breach,         \* ghost: fencing breaks seen so far
+    expiryArmed,    \* PlexSessionExpiryReopenPolicy.isArmed
+    expiryRun,      \* ghost: session-expiry reopens since sustained playback
+                    \* last re-armed the one-shot
+    rearmsLeft      \* re-arms the bound ExpiryRearms still allows
+
+\* The session-expiry one-shot.  Only SessionExpiredReopen and ExpiryRearm
+\* change these; every other action leaves them alone (the policy is not
+\* reset by Retry, a user restart or a failure: only by sustained playback).
+expiryVars == <<expiryArmed, expiryRun, rearmsLeft>>
 
 ownVars ==
     <<life, failed, cur, latch, retryGen, seekDone, resumeGen, resumeDone,
@@ -172,7 +190,7 @@ ownRejected ==
       playing, wantPause, pendingTarget, startupArmed, rung, abrLeft, autoRun,
       seekRun, userLeft, starts>>
 
-vars == <<serverVars, ctlVars, ownVars>>
+vars == <<serverVars, ctlVars, ownVars, expiryVars>>
 
 -----------------------------------------------------------------------------
 (* Vocabulary                                                              *)
@@ -238,6 +256,9 @@ TypeOK ==
     /\ userLeft \in [Controllers -> 0..MaxUserActions]
     /\ starts \in 0..Cardinality(SessionIds)
     /\ breach \in [Controllers -> SUBSET BreachKinds]
+    /\ expiryArmed \in [Controllers -> BOOLEAN]
+    /\ expiryRun \in [Controllers -> Nat]
+    /\ rearmsLeft \in [Controllers -> 0..ExpiryRearms]
     /\ \A c \in Controllers :
           /\ task[c] = NoTask \/ IsRTask(task[c])
           /\ \A t \in unwinding[c] : IsRTask(t)
@@ -265,6 +286,9 @@ Init ==
     /\ userLeft = [c \in Controllers |-> MaxUserActions]
     /\ starts = 0
     /\ breach = [c \in Controllers |-> {}]
+    /\ expiryArmed = [c \in Controllers |-> TRUE]
+    /\ expiryRun = [c \in Controllers |-> 0]
+    /\ rearmsLeft = [c \in Controllers |-> ExpiryRearms]
 
 -----------------------------------------------------------------------------
 (* Reading the controller                                                  *)
@@ -499,6 +523,7 @@ Reject(c, t, proxyNew, breachNew) ==
 
 \* start(), and beginStreaming or beginRemoteStream.
 Start(c) ==
+    /\ UNCHANGED expiryVars
     /\ life[c] = "new"
     /\ starts < Cardinality(SessionIds)
     /\ starts' = starts + 1
@@ -519,6 +544,7 @@ KeepOverlayErrorDuringRestart == FALSE
 HistoricalOverlayError == TRUE
 
 UserQuality(c) ==
+    /\ UNCHANGED expiryVars
     /\ life[c] = "open"
     /\ userLeft[c] > 0
     /\ RestartCore(c, FALSE)
@@ -559,6 +585,7 @@ UserSeekRebuild(c) ==
     /\ UNCHANGED seekDone
 
 UserSeek(c) ==
+    /\ UNCHANGED expiryVars
     /\ UserSeeks
     /\ life[c] = "open"
     /\ userLeft[c] > 0
@@ -574,6 +601,7 @@ UserSeek(c) ==
 
 \* requestPause and requestPlay.
 UserPause(c) ==
+    /\ UNCHANGED expiryVars
     /\ UserPauses
     /\ life[c] = "open"
     /\ userLeft[c] > 0
@@ -589,6 +617,7 @@ UserPause(c) ==
 
 \* retry(): start failureRetryTask, which first joins pendingStopTasks.
 Retry(c) ==
+    /\ UNCHANGED expiryVars
     /\ life[c] = "open"
     /\ failed[c]
     /\ retryGen[c] = 0
@@ -604,6 +633,7 @@ Retry(c) ==
 \* failureRetryTask after `await waitForPendingStopRequests()`:
 \* restartAtCurrentPosition with the explicitRetry plan.
 RetryProceeds(c) ==
+    /\ UNCHANGED expiryVars
     /\ retryGen[c] # 0
     /\ retryGen[c] = gen[c]
     /\ RetryJoinsPendingStops => PendingStopsJoined(c)
@@ -630,6 +660,7 @@ RetryProceeds(c) ==
 \* the guard with the slot still set, which is no step at all, and
 \* retry() refused every later tap (Faithful-RetryWedgedByAttach-off).
 RetryBails(c) ==
+    /\ UNCHANGED expiryVars
     /\ FixRetryBailClearsTask
     /\ retryGen[c] # 0
     /\ retryGen[c] # gen[c]
@@ -643,6 +674,7 @@ RetryBails(c) ==
 \* stop().  With StopDetachesFirst off (the order before #327) the server
 \* stops go out first and the item is released in a later step.
 Close(c) ==
+    /\ UNCHANGED expiryVars
     /\ life[c] = "open"
     /\ Terminal(c, FALSE, FixJoinCancelledTasks, CloseSendsFinalStop, TRUE)
     /\ life' = Upd(life, c, IF StopDetachesFirst THEN "closed" ELSE "closing")
@@ -653,6 +685,7 @@ Close(c) ==
                    autoRun, userLeft, starts>>
 
 CloseDetach(c) ==
+    /\ UNCHANGED expiryVars
     /\ life[c] = "closing"
     /\ life' = Upd(life, c, "closed")
     /\ item' = Upd(item, c, Detached(c))
@@ -670,6 +703,7 @@ CloseDetach(c) ==
 \* handlePlaybackFailure, surfaceReconnectTimeout,
 \* handleItemPreparationTimeout.
 Fail(c) ==
+    /\ UNCHANGED expiryVars
     /\ EnvFails
     /\ life[c] = "open"
     /\ ~failed[c]
@@ -680,6 +714,7 @@ Fail(c) ==
 \* lower rung and a change left in its window (intent adaptiveBitrate),
 \* then the Retry overlay.  The reset is not user intent.
 StallWatchdog(c) ==
+    /\ UNCHANGED expiryVars
     /\ AutoRecovery
     /\ life[c] = "open"
     /\ item[c] = "attached"
@@ -698,6 +733,7 @@ StallWatchdog(c) ==
 \* attemptStartupDeadlineRetry: one reopen per armed allowance, then the
 \* Retry overlay.  It is not a restart intent: nothing re-arms it here.
 StartupDeadline(c) ==
+    /\ UNCHANGED expiryVars
     /\ AutoRecovery
     /\ life[c] = "open"
     /\ item[c] = "attached"
@@ -716,6 +752,7 @@ StartupDeadline(c) ==
 \* unattended restarts goes on, bounded by AdaptiveBitratePolicy's
 \* maxChangesPerWindow (only reload and explicitRetry reset the policy).
 AbrSwitch(c) ==
+    /\ UNCHANGED expiryVars
     /\ AutoRecovery
     /\ life[c] = "open"
     /\ item[c] = "attached"
@@ -731,8 +768,79 @@ AbrSwitch(c) ==
     /\ breach' = Upd(breach, c, CancelBreach(c))
     /\ UNCHANGED <<failed, paused, latch, retryGen, userLeft>>
 
+\* The Plex session-expiry one-shot (attemptSessionExpiredReopen, commit
+\* 4dea9a26).  PMS reaped the transcode job, so the current item's segment
+\* requests fail with HTTP 404/410 (handlePlaybackFailure, or the
+\* delivery-error budget of the error-log observer).  Both callers first
+\* pass isCurrentObservedItem, so only the current item of the current
+\* generation reports it: itemGen = gen, which also means no restart is
+\* in flight.  attemptSessionExpiredReopen then needs !playbackError.isFailed
+\* and PlexSessionExpiryReopenPolicy.evaluate: Plex streaming, a session-gone
+\* status, hasObservedPlayback and an armed allowance.  An armed allowance
+\* is consumed and the controller calls restartAtCurrentPosition(intent:
+\* .sessionExpiredReopen).  Because playback has not failed, that is
+\* performRestartAtCurrentPosition directly (no failureRetryTask join) and
+\* then beginStreaming(stoppingPreviousTranscode: true): the same
+\* replacement as a quality change, with the playbackTask cancelled, the
+\* generation bumped, sentTranscodeStop cleared and the prior job stopped
+\* before the replacement starts.  Its plan is adaptiveBitrate's
+\* (resetFinalTarget, rearmStartupDeadlineRetry, removeObservers, the Plex
+\* control client preserved): not user intent, and the adaptive-bitrate
+\* policy is not reset.  Pause intent is kept.  An allowance already used
+\* surfaces the failure (Retry overlay).
+\*
+\* Plex only (isStreaming): the run must use the Plex cleanup shape.
+\* hasObservedPlayback is not a variable; the guard takes any current
+\* attached item, which only adds behaviours (load() resets the flag, so
+\* the code reopens only after the new item has played).
+PlexShape == ~RejectedResultStopped /\ ~StopLatchPerSession
+
+SessionExpiredReopen(c) ==
+    /\ SessionExpiry
+    /\ PlexShape
+    /\ life[c] = "open"
+    /\ ~failed[c]
+    /\ item[c] = "attached" /\ itemGen[c] = gen[c]
+    /\ IF expiryArmed[c]
+       THEN /\ RestartCore(c, FALSE)
+            /\ PlanResetG(c, FALSE)
+            /\ startupArmed' = Upd(startupArmed, c, TRUE)
+            /\ autoRun' = Upd(autoRun, c, autoRun[c] + 1)
+            /\ retryGen' = Upd(retryGen, c, 0)
+            /\ latch' = Upd(latch, c,
+                   IF FixRestartResetsStopLatch THEN FALSE ELSE latch[c])
+            /\ breach' = Upd(breach, c, CancelBreach(c))
+            /\ expiryArmed' = Upd(expiryArmed, c, ~ExpiryOneShot)
+            /\ expiryRun' = Upd(expiryRun, c, expiryRun[c] + 1)
+            /\ UNCHANGED <<failed, paused, userLeft, rung, abrLeft, rearmsLeft>>
+       ELSE /\ SurfaceFailure(c, FALSE)
+            /\ UNCHANGED expiryVars
+
+\* Sustained real playback re-arms the one-shot: the heartbeat observer
+\* (current item only) calls noteHealthyPlaybackTick while timeControlStatus
+\* is .playing, and healthyTicksToRearm (3) ticks set isArmed again.  Time
+\* is left out, so the three ticks are one step that can fire whenever the
+\* current item is playing.  That only adds behaviours: the code re-arms
+\* later, never sooner.  The ghost expiryRun is reset by the same period of
+\* playback.  It is the contract "one silent reopen per period of sustained
+\* playback" (PlexSessionExpiryReopenPolicy.swift), so it resets even where
+\* the code's allowance was never consumed.  Bounded by ExpiryRearms.
+ExpiryRearm(c) ==
+    /\ SessionExpiry
+    /\ PlexShape
+    /\ life[c] = "open"
+    /\ item[c] = "attached" /\ itemGen[c] = gen[c]
+    /\ playing[c]
+    /\ ~expiryArmed[c] \/ expiryRun[c] > 0
+    /\ rearmsLeft[c] > 0
+    /\ expiryArmed' = Upd(expiryArmed, c, TRUE)
+    /\ expiryRun' = Upd(expiryRun, c, 0)
+    /\ rearmsLeft' = Upd(rearmsLeft, c, rearmsLeft[c] - 1)
+    /\ UNCHANGED <<serverVars, ctlVars, ownVars>>
+
 \* The .readyToPlay observer issues the client resume seek, once per item.
 ReadyToPlay(c) ==
+    /\ UNCHANGED expiryVars
     /\ ResumeSeeks
     /\ life[c] = "open"
     /\ item[c] = "attached"
@@ -747,6 +855,7 @@ ReadyToPlay(c) ==
 \* The resume seek's completion: resumeAfterCompletedSeek, after
 \* isCurrentObservedItem.
 ResumeSeekComplete(c, g) ==
+    /\ UNCHANGED expiryVars
     /\ g \in resumeDone[c]
     /\ resumeDone' = Upd(resumeDone, c, resumeDone[c] \ {g})
     /\ LET isCurrent == item[c] = "attached" /\ itemGen[c] = g /\ gen[c] = g
@@ -763,6 +872,7 @@ ResumeSeekComplete(c, g) ==
 
 \* A native seek's completion handler: clearSeekHold(ifGeneration:).
 SeekComplete(c, g) ==
+    /\ UNCHANGED expiryVars
     /\ g \in seekDone[c]
     /\ seekDone' = Upd(seekDone, c, seekDone[c] \ {g})
     /\ LET releases ==
@@ -782,6 +892,7 @@ SeekComplete(c, g) ==
 \* clearSeekHoldIfLanded: the clock reached the target, or the 12-second
 \* ceiling passed.  The deadline is not a field: it can always fire.
 SeekHoldCeiling(c) ==
+    /\ UNCHANGED expiryVars
     /\ seekHold[c].held
     /\ seekHold' = Upd(seekHold, c, HoldClear(c))
     /\ UNCHANGED <<serverVars, gen, itemGen, item, task, unwinding, budget,
@@ -790,6 +901,7 @@ SeekHoldCeiling(c) ==
 \* finalTargetSettleTask wakes after its debounce.  The cooldown answer
 \* of the budget (.deferred) only re-arms the same timer and is left out.
 SeekSettle(c) ==
+    /\ UNCHANGED expiryVars
     /\ settle[c] # 0
     /\ IF settle[c] # gen[c]
        THEN \* isCurrentPlaybackLifecycle fails: a bare return.
@@ -870,6 +982,7 @@ NegotiateLands(c, t) ==
 \* The current task's request fails: its catch calls surfaceFailure,
 \* which does nothing when playback has already failed.
 NegotiateFails(c) ==
+    /\ UNCHANGED expiryVars
     /\ EnvFails
     /\ life[c] = "open"
     /\ task[c] # NoTask
@@ -991,6 +1104,7 @@ TaskRejectDone(c, t) ==
 
 \* A pendingStopTasks entry runs proxy.stop(generation:).
 ProxyStopRuns(c, g) ==
+    /\ UNCHANGED expiryVars
     /\ ProxyStopTicket(g) \in pendingStops[c]
     /\ g \in proxy[c].live
     /\ proxy' = Upd(proxy, c, [proxy[c] EXCEPT !.live = @ \ {g}])
@@ -1003,19 +1117,20 @@ ProxyStopRuns(c, g) ==
 ServerStep ==
     /\ \/ \E s \in SessionIds : ServerAck(s) \/ ServerFail(s)
        \/ ServerDelay
-    /\ UNCHANGED <<ctlVars, ownVars>>
+    /\ UNCHANGED <<ctlVars, ownVars, expiryVars>>
 
 TaskStep(c) ==
-    \/ TaskStopWaitDone(c)
-    \/ \E t \in Tasks(c) :
-          \/ NegotiateLands(c, t)
-          \/ TaskUnwindExit(c, t)
-          \/ TaskResume(c, t)
-          \/ ProxyStandUp(c, t)
-          \/ ProxyInstall(c, t)
-          \/ ProxyOwnStopped(c, t)
-          \/ TaskRejectDone(c, t)
-          \/ NegotiatedLost(c, t)
+    /\ UNCHANGED expiryVars
+    /\ \/ TaskStopWaitDone(c)
+       \/ \E t \in Tasks(c) :
+             \/ NegotiateLands(c, t)
+             \/ TaskUnwindExit(c, t)
+             \/ TaskResume(c, t)
+             \/ ProxyStandUp(c, t)
+             \/ ProxyInstall(c, t)
+             \/ ProxyOwnStopped(c, t)
+             \/ TaskRejectDone(c, t)
+             \/ NegotiatedLost(c, t)
 
 Next ==
     \/ ServerStep
@@ -1025,6 +1140,7 @@ Next ==
           \/ Close(c) \/ CloseDetach(c)
           \/ Fail(c) \/ NegotiateFails(c)
           \/ StallWatchdog(c) \/ StartupDeadline(c) \/ AbrSwitch(c)
+          \/ SessionExpiredReopen(c) \/ ExpiryRearm(c)
           \/ ReadyToPlay(c) \/ SeekSettle(c) \/ SeekHoldCeiling(c)
           \/ \E g \in Gens : SeekComplete(c, g) \/ ResumeSeekComplete(c, g)
           \/ TaskStep(c)
@@ -1038,7 +1154,7 @@ Spec == Init /\ [][Next]_vars
 Fairness ==
     /\ \A s \in SessionIds :
           WF_vars((ServerAck(s) \/ ServerFail(s))
-                  /\ UNCHANGED <<ctlVars, ownVars>>)
+                  /\ UNCHANGED <<ctlVars, ownVars, expiryVars>>)
     /\ \A c \in Controllers :
           /\ WF_vars(TaskStep(c))
           /\ WF_vars(RetryProceeds(c))
@@ -1098,6 +1214,13 @@ BoundedRestarts ==
     [][\A c \in Controllers :
            /\ seekRun'[c] <= RestartBudget
            /\ autoRun'[c] <= AutoRestartBound]_vars
+
+\* The session-expiry reopen is one-shot until sustained playback re-arms
+\* it: never two automatic expiry reopens without a period of real
+\* playback between them.  With BoundedRestarts (an expiry reopen counts
+\* in autoRun) this rules out a hidden restart loop.
+ExpiryReopenOneShot ==
+    \A c \in Controllers : expiryRun[c] <= 1
 
 \* The player never plays against the user's pause, a resume-seek
 \* completion resumes only its own current item, and nothing but the user
@@ -1279,6 +1402,10 @@ NeverBudgetExhausted ==
           /\ ~RebuildActive(c))
 NeverResumeFenced ==
     \A c \in Controllers : \A g \in resumeDone[c] : g = gen[c]
+\* A second session-expiry reopen after sustained playback re-armed it.
+NeverExpiryReopenAfterRearm ==
+    \A c \in Controllers :
+        ~(rearmsLeft[c] < ExpiryRearms /\ expiryRun[c] = 1)
 NeverSeekFenced ==
     \A c \in Controllers :
         \A g \in seekDone[c] : seekHold[c].held => g = seekHold[c].gen

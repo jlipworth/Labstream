@@ -411,3 +411,28 @@ flight, or a per-attempt token in `LoopbackOrigin`, would close them.
   first request complete and, on a wedge, a retry.
 - `Finding-UpstreamSessionNeverInvalidated` is a leak, not an ordering bug; file it low.
 - The concurrent stand-up findings are API hygiene with no app path.
+
+## Swift changes reviewed without a model change
+
+### 2026-12-04, PR #565 (`fix/tvos-batch-dec`)
+
+The model is unchanged. This module models `PlaybackController.swift` only as the caller of the
+proxy (`remoteHLSProxy`, its stand-up and its stop). None of the PR's controller changes touches
+the proxy slot, `standUpLoopback`, `proxy.stop(generation:)` or the proxy's `pendingStopTasks`:
+
+- `4dea9a26`: the session-expiry reopen is Plex only and goes through `beginStreaming`, whose proxy
+  stand-up is the existing `startStreaming` path the restart core already composes with this
+  module.
+- `e657a977`: `stop()` now calls `timeline.scrobbleOnExitIfWatched` after the stopped report and
+  posts `.labstreamVideoPlaybackDidStop`. The scrobble goes through `TimelineReporter`'s own send
+  queue, not `pendingStopTasks`, and neither call awaits, bumps `playbackGeneration`, touches
+  `playbackTask` or sends a session stop.
+- `6a3456dd`: the Home in-place refresh only observes that notification; nothing in the player
+  changes.
+- `c4ae200e`: `stop()` cancels `chapterThumbnailPrefetcher` and empties `chapterThumbnailCache`;
+  the prefetcher is armed on `.playing`. Both are side-asset fetches through
+  `SideAssetFetchCoordinator`, with no transcode session, generation or stop of their own.
+- `4dea9a26`, the paused keepalive: a separate `Task` that, while paused, sends a forced `.paused`
+  timeline every 10 s and, on Plex only, `TranscodeRequest.ping`. It is cancelled on Play, on a
+  surfaced failure and in `stop()`. It does not touch the generation, the playback task or the
+  stops; timeline reporting is outside this model.

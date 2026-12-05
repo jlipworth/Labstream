@@ -40,6 +40,9 @@ Each MainActor run between two awaits is one action. Functions are in
 | `StallWatchdog` | `handleStallTimeout`, `attemptAdaptiveBitrateFallback` |
 | `StartupDeadline` | `attemptStartupDeadlineRetry`, `handleStartupVariantAbandonment` |
 | `AbrSwitch` | `maybeAdaptBitrateAfterHealthyPlayback`, `applyAdaptiveBitrateDecision` |
+| `SessionExpiredReopen` | `attemptSessionExpiredReopen` (commit `4dea9a26`), called from `handlePlaybackFailure` and the delivery-error budget of the error-log observer, both behind `isCurrentObservedItem`; `PlexSessionExpiryReopenPolicy.evaluate` (`PMSKit/Sources/PMSKit/Playback/PlexSessionExpiryReopenPolicy.swift`); then `restartAtCurrentPosition(intent: .sessionExpiredReopen)`, which, because playback has not failed, is `performRestartAtCurrentPosition` and `beginStreaming(stoppingPreviousTranscode: true)`. An allowance already used surfaces the failure |
+| `ExpiryRearm` | `noteHealthyPlaybackTick` from the periodic heartbeat while `timeControlStatus == .playing`, `healthyTicksToRearm` (3) times |
+| `expiryArmed`, `expiryRun`, `rearmsLeft` | `PlexSessionExpiryReopenPolicy.isArmed`; a ghost counting expiry reopens since sustained playback last re-armed the one-shot; the model's bound on re-arms (`ExpiryRearms`) |
 | `RestartCore`, `PlanReset` | the synchronous part of `restartAtCurrentPosition`, `beginStreaming` and `reopenRemoteStream`; `PlaybackRestartPlan.preparationSteps` |
 | `Terminal`, `SurfaceFailure` | what `stop()` and `surfaceFailure` share; `sendTranscodeStop`, `stopRemoteSessionIfNeeded` |
 | `TaskStopWaitDone` | the wait in `stopPreviousTranscode`, or for the stop barrier in `reopenRemoteStream` |
@@ -69,6 +72,44 @@ final-target rebuild. Its places:
 | `awaitReject` | `stopRejectedRemoteStream` |
 
 Cancelling a task moves it to `unwinding`; it keeps taking steps until it returns.
+
+### The Plex session-expiry one-shot (2026-12-04, PR #565)
+
+Commit `4dea9a26` added the first automatic reopen on Plex delivery failures. When the current
+item's segment requests fail with HTTP 404 or 410, the item has played, playback has not failed
+and the allowance is armed, the controller reopens in place instead of showing the Retry
+overlay. The allowance is consumed and re-armed after three heartbeat ticks of real playback.
+
+Read against the Swift, the reopen takes the same route as a quality change from a playing
+stream. `attemptSessionExpiredReopen` requires `!playbackError.isFailed`, so
+`restartAtCurrentPosition` never takes the `failureRetryTask` join of #530 and calls
+`performRestartAtCurrentPosition` directly. With `recoveringFromFailure = false` that calls
+`beginStreaming(stoppingPreviousTranscode: true)`, which cancels `playbackTask`, bumps
+`playbackGeneration`, clears `sentTranscodeStop` and starts a task that stops the dead job
+(`stopPreviousTranscode`, bounded at 2 s) before it requests the replacement under the reused
+session id. So it goes through the same replacement order as the other restarts and bumps the
+generation as they do. The model's `SessionExpiredReopen` is therefore `RestartCore` with the
+plan of the unattended restarts: `PlanResetG(c, FALSE)`, the startup-deadline one-shot re-armed,
+the adaptive-bitrate policy left alone, pause intent kept, `failureRetryTask` cleared and
+`autoRun` incremented.
+
+Two choices only add behaviours. The guard takes any current attached item in place of
+`hasObservedPlayback`, and `ExpiryRearm` is one step that can fire whenever the current item
+plays, where the code needs about 30 s. Both actions require the Plex cleanup shape
+(`PlexShape`: both shape constants `FALSE`) and `SessionExpiry = TRUE`. Every config that predates
+the change sets `SessionExpiry = FALSE`, `ExpiryRearms = 0` and `ExpiryOneShot = TRUE`, so its
+state space is unchanged.
+
+What the change does to the bound: each expiry reopen re-arms the startup-deadline one-shot
+through the plan. With the startup-deadline retry on and no adaptive-bitrate rung, the most
+unattended restarts in a row is `1 + 2 * (1 + ExpiryRearms)` (`Current-SessionExpiry`: 5 with
+one re-arm, and a bound of 4 is violated; with no re-arm, 3 passes and 2 is violated). The re-arm
+is a rate limit (one reopen per about 30 s of real playback), not a count, so a stream whose job
+keeps being reaped between long stretches of playback keeps reopening. That matches the policy's
+contract ("re-arms only after sustained real playback"); `ExpiryRearms` is the model's bound on
+it, as `AbrMaxChanges` is for the adaptive-bitrate window. The reopen's plan also resets the seek
+budget, the same reset `Finding-UnattendedRestartResetsSeekBudget` reports for the other
+unattended restarts. The new configs keep seeks off for that reason.
 
 ### Two cleanup shapes
 
@@ -172,7 +213,8 @@ The configs are scoped around it the way the module already scopes suspect 1:
   one-line change because the model would need a closed-but-startable state.
 - **Left out:** the video-transcode consent boundary, Emby's copy fallback and copy reopen
   retry, the direct-play fallback, the deferred Jellyfin stop, the Emby stop barrier and
-  transaction tail, timeline reporting, `upNextTask`, and `ServerRecreate`. The reconnect,
+  transaction tail, timeline reporting (including the paused keepalive's forced `.paused`
+  timeline and Plex transcode ping, which change no modelled state), `upNextTask`, and `ServerRecreate`. The reconnect,
   preparation and Dolby Vision watchdogs are folded into `Fail`.
 
 ## Bounds
@@ -189,8 +231,10 @@ The configs are scoped around it the way the module already scopes suspect 1:
   always available once.
 - `RestartBudget` is `SeekRestartBudget.burstLimit` (5 in the app, 1 here). `AbrRungs` is the
   number of rungs below the user's cap.
-- `UserSeeks`, `UserPauses`, `ResumeSeeks`, `UsesProxy`, `EnvFails` and `AutoRecovery` switch
-  parts of the model off so a config can go deeper elsewhere.
+- `UserSeeks`, `UserPauses`, `ResumeSeeks`, `UsesProxy`, `EnvFails`, `AutoRecovery` and
+  `SessionExpiry` switch parts of the model off so a config can go deeper elsewhere.
+- `ExpiryRearms` bounds how often sustained playback re-arms the session-expiry one-shot. The
+  code has no such count; time limits it to one re-arm per about 30 s of playback.
 
 ## Properties
 
@@ -199,6 +243,7 @@ The configs are scoped around it the way the module already scopes suspect 1:
 | `GenerationFencing` | invariant | Only the current task attaches, and an attached item has no restart behind it. |
 | `SeekHoldFencing` | invariant | A seek completion releases only the hold it was issued for. |
 | `BoundedRestarts` | action property | Seek rebuilds since the last explicit user intent (Retry, a quality or track change, Close: `SeekRestartBudget.swift` 17) never exceed `RestartBudget`, and restarts in a row with no user action never exceed `AutoRestartBound`. **Violated by the code once automatic recovery and seeks are both on** (`Finding-UnattendedRestartResetsSeekBudget`). |
+| `ExpiryReopenOneShot` | invariant | Never two session-expiry reopens without a period of sustained playback between them (`PlexSessionExpiryReopenPolicy`'s contract). An expiry reopen also counts in `BoundedRestarts`' `autoRun`. |
 | `PauseIntent` | invariant | The player never plays against the user's pause, a resume-seek completion resumes only its own current item, and only the user changes the pause intent (Retry keeps it). |
 | `DetachBeforeStop` | invariant | No stop is on the wire for the session an attached item plays from. |
 | `ProxyOwnership` | invariant | Every listener is the one in the slot or is being stopped, and the slot is empty after Close and while a failure shows. **Violated by the code (suspect 1).** |
@@ -243,6 +288,8 @@ described above, proxies and failures on, automatic recovery off.
 | `Current-Core` | pass | pass | 17,083,877 | 63 s |
 | `Current-RetryRetry` | pass | pass | 881,348 | 5 s |
 | `Current-StartStreamingShape` | pass | pass | 1,619,920 | 6 s |
+| `Current-SessionExpiry` (2026-12-04) | pass | pass | 942,380 | 10 s |
+| `Current-SessionExpiryUser` (2026-12-04) | pass | pass | 25,576,911 | 123 s |
 | `Liveness-Core` | pass | pass | 485,983 | 71 s |
 | `Liveness-Proxy` | pass | pass | 86,295 | 10 s |
 | `Faithful-DetachBeforeStop-off` | `DetachBeforeStop` violated | violated | stops at first error | 1 s |
@@ -252,6 +299,7 @@ described above, proxies and failures on, automatic recovery off.
 | `Mutant-BudgetNotEnforced` | `BoundedRestarts` violated | violated | stops at first error | 1 s |
 | `Mutant-CleanupKeepsProxy` | `ProxyOwnershipOutsideYieldRace` violated | violated | stops at first error | 1 s |
 | `Mutant-CloseSkipsFinalStop` | `NoOrphansOutsideLostAnswer` violated | violated | stops at first error | 0 s |
+| `Mutant-ExpiryNotOneShot` (2026-12-04) | `ExpiryReopenOneShot` violated | violated | stops at first error | 1 s |
 | `Mutant-RestartRoomTwo` | `CloseStaysEnabled` violated | violated | stops at first error | 2 s |
 | `Mutant-ResumeUnguarded` | `PauseIntent` violated | violated | stops at first error | 1 s |
 | `Mutant-RetryDropsPause` | `PauseIntent` violated | violated | stops at first error | 1 s |
@@ -287,6 +335,17 @@ described above, proxies and failures on, automatic recovery off.
   cancelled at any await, and one cancelled at `oldProxyStop` goes on to write the slot.
 - `Current-RetryRetry` (review focus 5): three Retry or quality actions with failures,
   `MaxGeneration = 9`, no proxies, seeks, pauses or resume seeks.
+- `Current-SessionExpiry`: the session-expiry one-shot with the stall watchdog and
+  startup-deadline retry, the Plex cleanup shape, seven sessions, `MaxGeneration = 15`, no user,
+  no adaptive-bitrate rung, `ExpiryRearms = 1`, `AutoRestartBound = 5` (exact; see "The Plex
+  session-expiry one-shot"). Seven sessions leave room for a sixth restart, so the session bound
+  does not set the result. It checks what `Current-StartStreamingShape` does plus
+  `ExpiryReopenOneShot`.
+- `Current-SessionExpiryUser`: the session-expiry one-shot against two user actions (pauses,
+  quality changes, Retry) with failures and resume seeks, the Plex cleanup shape, four sessions,
+  `MaxGeneration = 10`, no automatic recovery, `ExpiryRearms = 1`, `AutoRestartBound = 2`
+  (exact: 1 is violated). `GenerationFencing` covers a reopen overtaken by a user restart or a
+  failure: the stale reopen task never attaches.
 - `Liveness-Core`: two Retry or quality actions, no proxies or seeks. `Liveness-Proxy`: one
   user action over two sessions with everything on. Both run with `CancelDropsAnswer = TRUE`
   and check `CloseCleansUpOutsideRaceAndLost`, `AbandonedSessionStoppedOutsideLost`,
@@ -322,6 +381,7 @@ excuses only the session whose answer was lost. For the others the broken proper
 | `Mutant-CleanupKeepsProxy` | `CleanupClearsProxySlot` | `ProxyOwnershipOutsideYieldRace` | Close leaves the proxy in the slot. |
 | `Mutant-CloseSkipsFinalStop` | `CloseSendsFinalStop` | `NoOrphansOutsideLostAnswer` | Close with a session playing and no stop. |
 | `Mutant-RetrySkipsJoin` | `RetryJoinsPendingStops` | `NoOrphansOutsideLostAnswer` | Retry restarts while the failed attempt's task is still unwinding. |
+| `Mutant-ExpiryNotOneShot` | `ExpiryOneShot` | `ExpiryReopenOneShot` | Start, attach, an expiry reopen (the dead job's stop is answered, the replacement lands and attaches), and a second expiry reopens again: `evaluate` never consumed the allowance (10 states). |
 | `Mutant-RestartRoomTwo` | `RestartRoom` (3 to 2) | `CloseStaysEnabled` | Round 1's bound: start, fail, Retry, fail, a quality change attaches at the bound, fail; the controller is open and cannot Close. |
 
 `ProxyOwnership`, `JoinCoversCleanup`, `SeekIntentSurvivesAttach`,
@@ -342,7 +402,9 @@ The module ends with witnesses, each the negation of a state one branch reaches.
 the only invariant with `Current-Core`'s constants, each is violated: `NeverTwoUnwinding`,
 `NeverYieldRace`, `NeverRejectWait`, `NeverOwnProxyStopped`, `NeverLateStopPassed`,
 `NeverRetryWaits`, `NeverRestartFromFailure`, `NeverStaleSettle`, `NeverAlreadyRebuilding`,
-`NeverTailRearms`, `NeverBudgetExhausted`, `NeverResumeFenced`, `NeverSeekFenced`. No config
+`NeverTailRearms`, `NeverBudgetExhausted`, `NeverResumeFenced`, `NeverSeekFenced`.
+`NeverExpiryReopenAfterRearm` (a second expiry reopen after a re-arm) is checked the same way
+with `Current-SessionExpiry`'s constants, and is violated (2026-12-04). No config
 lists them; to repeat one, copy `Current-Core.cfg`, replace its `INVARIANTS` and `PROPERTIES`
 with the witness and run TLC.
 

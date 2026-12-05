@@ -647,3 +647,24 @@ the fixed code by `Current-S1-*` and `Current-S2-*`.
   the selected backend whenever it has a saved session.
 - The Delete journal for server cleanup (`DownloadsCleanup`), admission after Resume All
   (`DownloadsAdmission`) and storage accounting (`DownloadsStorage`).
+
+## Swift changes reviewed without a model change
+
+### 2026-12-04, PR #565 (`fix/tvos-batch-dec`, commit `c4ae200e`)
+
+The model is unchanged. `SideAssetFetchCoordinator.swift` gained `SideAssetOwner.isBackground`.
+`dequeueNext` serves foreground owners first and offers an origin's slots to background owners
+only when no foreground owner has an admissible queued job there. `reassignQueueOwnerIfNeeded`
+moves a queued background job into the queue of an unparked foreground waiter that joins it.
+`SideAssetRequestPolicy` (rate and concurrency) is unchanged.
+
+The only background owner is `ChapterThumbnailPrefetcher.makeOwner()`
+(`Labstream/Shared/Player/ChapterThumbnailPrefetcher.swift`, the player's speculative chapter
+prefetch). The download owners this model has, `DownloadManager.sideAssetOwner` and
+`posterSideAssetOwner` (`Owners == {"attempt", "poster"}`), are built with the default
+`isBackground = false`. With download owners only, the foreground pass of `dequeueNext` is the
+old round-robin and the background pass finds nothing. The new branch of
+`reassignQueueOwnerIfNeeded` needs a background queue owner, so it is never taken either. Park,
+unpark and cancel are applied as before. Outside the model, a download that joins a queued
+prefetch job is promoted out of the background queue, so prefetch can delay it only by the slots
+it already holds. That is no worse than any other player owner at the same origin.
