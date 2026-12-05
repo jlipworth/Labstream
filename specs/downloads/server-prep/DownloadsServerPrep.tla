@@ -10,11 +10,16 @@
 (*                                                                         *)
 (*   Poller   one chain per attached poller ID: Attach, PlexPoll,          *)
 (*            EmbyPreflight, EmbyRecover, EmbyPrepoll, EmbyPoll, Dispatch, *)
-(*            Send, Respond, Handoff, HandoffRefused, PollFails, StaleExit *)
+(*            Send, Respond, Handoff, HandoffRefused, PollFails, StaleExit,*)
+(*            SessionExit                                                  *)
 (*   Server   ServerAccepts, ServerRejects, RequestLost, ResponseLost,     *)
 (*            JobFinishes, JobFails, JobVanishes, StrayFinishes            *)
 (*   Clocks   GraceElapses (Plex create visibility), RecoveryExpires (Emby *)
 (*            adoption deadline)                                           *)
+(*   Session  SessionLost, SessionReturns: the app's session for the row's *)
+(*            server (signed out, or pointed at another server)            *)
+(*   Lanes    SlotTaken, SlotFrees (static transfers); LaneFills,          *)
+(*            LaneFrees (the prep lane, read only by the old attach gate)  *)
 (*   User     UserPause, UserResume, UserRetry, UserDelete                 *)
 (*   Cleanup  RunnerRuns, StrayRunnerRuns: the journaled cancels           *)
 (*   Crash    Crash, Relaunch                                              *)
@@ -52,7 +57,8 @@
 (*    something to do does it within the day.  A poll with nothing to do   *)
 (*    lets the day run out, and then fails the row.                        *)
 (*  - The hand-off waits for a static transfer slot                        *)
-(*    (awaitStaticHandoffRoom, #414).  `slotFree` is the environment's:    *)
+(*    (awaitStaticHandoffRoom, #414).  While it waits the row no longer    *)
+(*    counts in the prep lane.  `slotFree` is the environment's:           *)
 (*    other downloads take and release the slot.  A start-time Emby reuse  *)
 (*    does not wait (waitsForTransferSlot: false).  The wait checks only   *)
 (*    currency, so a waiting row is unaffected by the render deadline.     *)
@@ -60,8 +66,17 @@
 (*    the deletion barrier and admission caps belong to other modules.     *)
 (*  - A replacement attempt starts only after the old attempt's chains     *)
 (*    have ended and no create request or response is outstanding.         *)
-(*  - Rows do not interact: the prep-lane cap and the shared Emby Convert  *)
-(*    coordinator are not modelled.                                        *)
+(*  - Rows do not interact.  Other rows are the environment: `slotFree`    *)
+(*    for the static lane and `laneRoom` for the prep lane.  The scanner   *)
+(*    never waits for prep-lane room (the fix for the 1.8.0 limbo), so     *)
+(*    `laneRoom` is read only with AttachNeedsLaneRoom, the old gate.      *)
+(*    DownloadsPrepLane models the lane itself: the per-server cap,        *)
+(*    request order and several rows.  The shared Emby Convert coordinator *)
+(*    is not modelled.                                                     *)
+(*  - A session that is signed out and one that points at another server   *)
+(*    are one fact (`session` is FALSE).  The scanner skips the row, and a *)
+(*    Plex poll loop that finds no session gives up its poller and keeps   *)
+(*    the row for the scanner (plexSessionUnavailable).                    *)
 (*                                                                         *)
 (* Lifecycle and history change only through Reduce (DownloadsReducer).    *)
 (* The exceptions are a replacement attempt, which is a new row built with *)
@@ -103,6 +118,12 @@ CONSTANTS
                         \* create was dispatched, so it cannot fail a row before its create
     SlotReturns,        \* a static slot another download took is released again (FALSE:
                         \* the static lane never drains; for Mutant-SlotNeverReturns)
+    AttachNeedsLaneRoom,
+                        \* the old gate (FALSE is the shipping behaviour): a poller attaches
+                        \* only while the prep lane has room.  The scanner now never waits
+                        \* for room (ServerPrepRefreshPolicy.reattachDecision)
+    LaneReturns,        \* a prep lane other rows filled frees again (FALSE: those rows'
+                        \* jobs never end; for Mutant-LaneNeverFrees)
     BoundEnvironment,   \* cap the environment for the liveness check
     EnvBudget           \* environment steps allowed when BoundEnvironment
 
@@ -136,8 +157,10 @@ VARIABLES
     stray,       \* [Rows -> {"none","active"}]  an unfinished job of a replaced identity
     render,      \* [Rows -> BOOLEAN]        a matching rendered version is visible
     post,        \* [Rows -> PostStates]     the create request and its response
-    \* ---- environment: the static transfer lane (other downloads) ----
+    \* ---- environment: the lanes (other downloads) and the backend session ----
     slotFree,    \* BOOLEAN                  a static transfer slot is free
+    laneRoom,    \* BOOLEAN                  the prep lane has room for this row
+    session,     \* BOOLEAN                  the app holds a session for the row's server
     \* ---- in memory (lost on Crash) ----
     up,          \* BOOLEAN                  the app process is alive
     poller,      \* [Rows -> Pollers \cup {NoPoller}]  ServerPrepAttemptTracker
@@ -154,7 +177,8 @@ clockVars == <<grace, expired, dayOut>>
 serverVars == <<job, stray, render, post>>
 memVars == <<poller, pc>>
 ghostVars == <<handoffs, posts>>
-vars == <<rowVars, journalVars, clockVars, serverVars, slotFree, up, memVars, ghostVars, env>>
+envVars == <<slotFree, laneRoom, session>>
+vars == <<rowVars, journalVars, clockVars, serverVars, envVars, up, memVars, ghostVars, env>>
 
 \* "cancelled" is a job the app removed; "none" is a job that never existed or
 \* that someone else removed.  Both read as absent.
@@ -220,6 +244,8 @@ Init ==
     /\ expired = Const(Rows, FALSE)
     /\ dayOut = Const(Rows, FALSE)
     /\ slotFree = TRUE
+    /\ laneRoom = TRUE
+    /\ session = TRUE
     /\ job = Const(Rows, "none")
     /\ stray = Const(Rows, "none")
     /\ render \in [Rows -> InitialRender]
@@ -237,10 +263,18 @@ Init ==
 \* The start chain (triggerOptimizeAndDownload, triggerConvertAndDownload) and
 \* the prep scanner (resumePendingServerPrepDownloads,
 \* resumePendingEmbyConvertDownloadsAsync).  Both begin a poller only when
-\* none is attached.
+\* none is attached.  The scanner never waits for lane room
+\* (ServerPrepRefreshPolicy.reattachDecision): a reattach into a full lane is
+\* reported and goes ahead.
 Attach(r, p) ==
     /\ up /\ exists[r] /\ mode[r] = "prep"
     /\ poller[r] = NoPoller /\ pc[r][p] = "idle"
+    \* The scanner skips a row whose backend session is missing.
+    /\ session
+    \* The old gate: after startup recovery a late attach needed room in the
+    \* prep lane.  A row in preparation is neither an occupant nor a waiting
+    \* request, so a lane other rows kept full left it unattached for good.
+    /\ AttachNeedsLaneRoom => laneRoom
     /\ IF IsPlex(r) THEN
           \* isPlexServerPrepResumeCandidate: a queued prep row.
           /\ Life(r) = "admitted"
@@ -292,7 +326,7 @@ Attach(r, p) ==
                /\ posts' = Upd(posts, r, 0)
                /\ UNCHANGED <<render, post, grace, dayOut, handoffs>>
           ELSE UNCHANGED <<serverVars, clockVars, ghostVars>>
-    /\ UNCHANGED <<slotFree, up, env>>
+    /\ UNCHANGED <<envVars, up, env>>
 
 \* A chain whose poller was detached (Pause, Delete, a failure, a newer
 \* poller) ends at its next currency check.  A chain waiting for the create
@@ -303,7 +337,17 @@ StaleExit(r, p) ==
     /\ ~Current(r, p)
     /\ ~(MutantHandoffUnchecked /\ pc[r][p] \in HandoffStates)
     /\ SetPc(r, p, "idle")
-    /\ UNCHANGED <<rowVars, journalVars, clockVars, serverVars, slotFree, up, poller, ghostVars, env>>
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, serverVars, envVars, up, poller, ghostVars, env>>
+
+\* A Plex poll finds no session for the row's server: it keeps the queued row
+\* and gives up its slot and its poller, and the scanner reattaches once the
+\* session is back (plexSessionUnavailable).  The row is not failed.
+SessionExit(r, p) ==
+    /\ up /\ IsPlex(r) /\ pc[r][p] = "poll" /\ Current(r, p)
+    /\ ~session
+    /\ poller' = Upd(poller, r, NoPoller)
+    /\ SetPc(r, p, "idle")
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, serverVars, envVars, up, ghostVars, env>>
 
 -----------------------------------------------------------------------------
 (* Plex optimize: pollForOptimizedPart                                     *)
@@ -322,6 +366,7 @@ PlexPollDue(r) ==
 
 PlexPoll(r, p) ==
     /\ up /\ IsPlex(r) /\ pc[r][p] = "poll" /\ Current(r, p)
+    /\ session
     /\ \/ \* A matching render is visible: adopt it, even past the render
           \* deadline.  B35 off: a fresh attempt creates first and looks only
           \* afterwards.
@@ -349,7 +394,7 @@ PlexPoll(r, p) ==
           /\ FixDeadlineAfterCreate => disp[r]
           /\ FailRow(r, p, "server")
           /\ UNCHANGED <<exists, mode, disp, ident>>
-    /\ UNCHANGED <<journalVars, clockVars, serverVars, slotFree, up, ghostVars, env>>
+    /\ UNCHANGED <<journalVars, clockVars, serverVars, envVars, up, ghostVars, env>>
 
 -----------------------------------------------------------------------------
 (* Emby Convert: runConvertAndDownload, recoverAndResumeEmbyConvertJob,     *)
@@ -364,7 +409,7 @@ EmbyPreflight(r, p) ==
        \/ \* Persist the baseline and go on to create.
           /\ ~render[r]
           /\ SetPc(r, p, "dispatch")
-    /\ UNCHANGED <<rowVars, journalVars, clockVars, serverVars, slotFree, up, poller, ghostVars, env>>
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, serverVars, envVars, up, poller, ghostVars, env>>
 
 EmbyRecover(r, p) ==
     /\ up /\ ~IsPlex(r) /\ pc[r][p] = "recover" /\ Current(r, p)
@@ -379,7 +424,7 @@ EmbyRecover(r, p) ==
           /\ JobAbsent(r)
           /\ FailRow(r, p, "network")
           /\ UNCHANGED <<exists, mode, disp, ident>>
-    /\ UNCHANGED <<journalVars, clockVars, serverVars, slotFree, up, ghostVars, env>>
+    /\ UNCHANGED <<journalVars, clockVars, serverVars, envVars, up, ghostVars, env>>
 
 \* Before the status loop: a converted version may already be visible.  The
 \* attempt then abandons its own job for it, with a journaled cancel (B50).
@@ -390,7 +435,7 @@ EmbyPrepoll(r, p) ==
           /\ SetPc(r, p, "found")
        \/ /\ SetPc(r, p, "poll")
           /\ UNCHANGED intent
-    /\ UNCHANGED <<rowVars, strayIntent, clockVars, serverVars, slotFree, up, poller, ghostVars, env>>
+    /\ UNCHANGED <<rowVars, strayIntent, clockVars, serverVars, envVars, up, poller, ghostVars, env>>
 
 EmbyPoll(r, p) ==
     /\ up /\ ~IsPlex(r) /\ pc[r][p] = "poll" /\ Current(r, p)
@@ -406,7 +451,7 @@ EmbyPoll(r, p) ==
           /\ intent' = Upd(intent, r, "none")
           /\ FailRow(r, p, "server")
           /\ UNCHANGED <<exists, mode, disp>>
-    /\ UNCHANGED <<strayIntent, clockVars, serverVars, slotFree, up, ghostVars, env>>
+    /\ UNCHANGED <<strayIntent, clockVars, serverVars, envVars, up, ghostVars, env>>
 
 -----------------------------------------------------------------------------
 (* The create request                                                      *)
@@ -422,7 +467,7 @@ Dispatch(r, p) ==
     /\ \/ UNCHANGED strayIntent
        \/ /\ IsPlex(r) /\ stray[r] = "active"
           /\ strayIntent' = Upd(strayIntent, r, "pending")
-    /\ UNCHANGED <<exists, rs, mode, ident, intent, clockVars, serverVars, slotFree, up, poller,
+    /\ UNCHANGED <<exists, rs, mode, ident, intent, clockVars, serverVars, envVars, up, poller,
                    ghostVars, env>>
 
 \* Hand the request to the network.  Both runners check currency after the
@@ -434,7 +479,7 @@ Send(r, p) ==
     /\ post' = Upd(post, r, "sent")
     /\ posts' = Bump(posts, r)
     /\ SetPc(r, p, "awaitPost")
-    /\ UNCHANGED <<rowVars, journalVars, clockVars, job, stray, render, slotFree, up, poller,
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, job, stray, render, envVars, up, poller,
                    handoffs, env>>
 
 \* The create response reaches the chain that sent it.
@@ -489,7 +534,7 @@ Respond(r, p) ==
                 \* leaveToCurrentOwner: a newer poller is recovering the job,
                 \* or the row already names it.
                 UNCHANGED <<rowVars, poller, job, intent>>
-    /\ UNCHANGED <<strayIntent, clockVars, stray, render, slotFree, up, ghostVars, env>>
+    /\ UNCHANGED <<strayIntent, clockVars, stray, render, envVars, up, ghostVars, env>>
 
 -----------------------------------------------------------------------------
 (* The hand-off to the static transfer                                     *)
@@ -500,8 +545,9 @@ Respond(r, p) ==
 \* replacement names no job.
 Handoff(r, p) ==
     /\ up /\ pc[r][p] \in HandoffStates
-    \* awaitStaticHandoffRoom: a finished render keeps its prep slot until a
-    \* static transfer slot is free.  The hand-off's own transfer then holds it.
+    \* awaitStaticHandoffRoom: a finished render waits until a static transfer
+    \* slot is free, outside the prep lane.  The hand-off's own transfer then
+    \* holds the slot.
     /\ pc[r][p] = "found" => slotFree
     /\ exists[r] /\ mode[r] = "prep"
     /\ MutantHandoffUnchecked \/ Current(r, p)
@@ -525,14 +571,14 @@ Handoff(r, p) ==
                      \* dispatched, as Emby does (B50).
                      IF AbandonJournalsCancel /\ IsPlex(r) /\ disp[r] /\ job[r] # "done"
                         THEN "pending" ELSE intent[r])
-    /\ UNCHANGED <<exists, strayIntent, clockVars, serverVars, slotFree, up, posts, env>>
+    /\ UNCHANGED <<exists, strayIntent, clockVars, serverVars, envVars, up, posts, env>>
 
 \* The hand-off is refused before it commits (the storage cap).
 HandoffRefused(r, p) ==
     /\ up /\ pc[r][p] \in HandoffStates /\ Current(r, p)
     /\ EnvOK /\ EnvStep
     /\ FailRow(r, p, "storage")
-    /\ UNCHANGED <<exists, mode, disp, ident, journalVars, clockVars, serverVars, slotFree, up, ghostVars>>
+    /\ UNCHANGED <<exists, mode, disp, ident, journalVars, clockVars, serverVars, envVars, up, ghostVars>>
 
 \* The poll gives up while the job may still be running: Plex after three
 \* rejected credentials, Emby after its unreachable budget or a failed fetch.
@@ -541,7 +587,7 @@ PollFails(r, p) ==
     /\ up /\ pc[r][p] \in {"poll", "prepoll", "recover", "preflight"} /\ Current(r, p)
     /\ EnvOK /\ EnvStep
     /\ FailRow(r, p, "auth")
-    /\ UNCHANGED <<exists, mode, disp, ident, journalVars, clockVars, serverVars, slotFree, up, ghostVars>>
+    /\ UNCHANGED <<exists, mode, disp, ident, journalVars, clockVars, serverVars, envVars, up, ghostVars>>
 
 -----------------------------------------------------------------------------
 (* The server, the network and the clocks                                  *)
@@ -550,45 +596,45 @@ ServerAccepts(r) ==
     /\ post[r] = "sent"
     /\ post' = Upd(post, r, "ok")
     /\ job' = Upd(job, r, "active")
-    /\ UNCHANGED <<rowVars, journalVars, clockVars, stray, render, slotFree, up, memVars, ghostVars, env>>
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, stray, render, envVars, up, memVars, ghostVars, env>>
 
 ServerRejects(r) ==
     /\ post[r] = "sent"
     /\ post' = Upd(post, r, "rejected")
-    /\ UNCHANGED <<rowVars, journalVars, clockVars, job, stray, render, slotFree, up, memVars,
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, job, stray, render, envVars, up, memVars,
                    ghostVars, env>>
 
 \* The request never arrives, or its response never comes back.
 RequestLost(r) ==
     /\ post[r] = "sent"
     /\ post' = Upd(post, r, "failed")
-    /\ UNCHANGED <<rowVars, journalVars, clockVars, job, stray, render, slotFree, up, memVars,
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, job, stray, render, envVars, up, memVars,
                    ghostVars, env>>
 
 ResponseLost(r) ==
     /\ post[r] = "ok"
     /\ EnvOK /\ EnvStep
     /\ post' = Upd(post, r, "failed")
-    /\ UNCHANGED <<rowVars, journalVars, clockVars, job, stray, render, slotFree, up, memVars, ghostVars>>
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, job, stray, render, envVars, up, memVars, ghostVars>>
 
 \* A response nobody waits for (the chain died with the process) is dropped.
 DropResponse(r) ==
     /\ post[r] \in {"ok", "rejected", "failed"}
     /\ \A p \in Pollers : pc[r][p] # "awaitPost"
     /\ post' = Upd(post, r, "none")
-    /\ UNCHANGED <<rowVars, journalVars, clockVars, job, stray, render, slotFree, up, memVars,
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, job, stray, render, envVars, up, memVars,
                    ghostVars, env>>
 
 JobFinishes(r) ==
     /\ job[r] = "active"
     /\ job' = Upd(job, r, "done")
     /\ render' = Upd(render, r, TRUE)
-    /\ UNCHANGED <<rowVars, journalVars, clockVars, stray, post, slotFree, up, memVars, ghostVars, env>>
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, stray, post, envVars, up, memVars, ghostVars, env>>
 
 JobFails(r) ==
     /\ job[r] = "active"
     /\ job' = Upd(job, r, "failed")
-    /\ UNCHANGED <<rowVars, journalVars, clockVars, stray, render, post, slotFree, up, memVars,
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, stray, render, post, envVars, up, memVars,
                    ghostVars, env>>
 
 \* Someone else removes the job (another client, a server restart).
@@ -596,18 +642,18 @@ JobVanishes(r) ==
     /\ job[r] \in {"active", "done", "failed"}
     /\ EnvOK /\ EnvStep
     /\ job' = Upd(job, r, "none")
-    /\ UNCHANGED <<rowVars, journalVars, clockVars, stray, render, post, slotFree, up, memVars, ghostVars>>
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, stray, render, post, envVars, up, memVars, ghostVars>>
 
 StrayFinishes(r) ==
     /\ stray[r] = "active"
     /\ stray' = Upd(stray, r, "none")
     /\ render' = Upd(render, r, TRUE)
-    /\ UNCHANGED <<rowVars, journalVars, clockVars, job, post, slotFree, up, memVars, ghostVars, env>>
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, job, post, envVars, up, memVars, ghostVars, env>>
 
 GraceElapses(r) ==
     /\ IsPlex(r) /\ disp[r] /\ ~grace[r] /\ post[r] # "sent"
     /\ grace' = Upd(grace, r, TRUE)
-    /\ UNCHANGED <<rowVars, journalVars, expired, dayOut, serverVars, slotFree, up, memVars, ghostVars, env>>
+    /\ UNCHANGED <<rowVars, journalVars, expired, dayOut, serverVars, envVars, up, memVars, ghostVars, env>>
 
 \* The Plex render deadline: a day after the prep began.  It does not pass
 \* while a current poll has something to do.
@@ -617,24 +663,54 @@ DayElapses(r) ==
     /\ post[r] # "sent"
     /\ ~PlexPollDue(r)
     /\ dayOut' = Upd(dayOut, r, TRUE)
-    /\ UNCHANGED <<rowVars, journalVars, grace, expired, serverVars, slotFree, up, memVars,
+    /\ UNCHANGED <<rowVars, journalVars, grace, expired, serverVars, envVars, up, memVars,
                    ghostVars, env>>
 
 \* Other downloads take and release the static transfer slot.
 SlotTaken ==
     /\ slotFree /\ EnvOK /\ EnvStep
     /\ slotFree' = FALSE
-    /\ UNCHANGED <<rowVars, journalVars, clockVars, serverVars, up, memVars, ghostVars>>
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, serverVars, laneRoom, session, up, memVars,
+                   ghostVars>>
 
 SlotFrees ==
     /\ ~slotFree /\ SlotReturns
     /\ slotFree' = TRUE
-    /\ UNCHANGED <<rowVars, journalVars, clockVars, serverVars, up, memVars, ghostVars, env>>
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, serverVars, laneRoom, session, up, memVars,
+                   ghostVars, env>>
+
+\* Other rows fill the prep lane and leave it.  Only the old attach gate reads
+\* the lane, so it moves only with AttachNeedsLaneRoom.
+LaneFills ==
+    /\ AttachNeedsLaneRoom /\ laneRoom /\ EnvOK /\ EnvStep
+    /\ laneRoom' = FALSE
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, serverVars, slotFree, session, up, memVars,
+                   ghostVars>>
+
+LaneFrees ==
+    /\ ~laneRoom /\ LaneReturns
+    /\ laneRoom' = TRUE
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, serverVars, slotFree, session, up, memVars,
+                   ghostVars, env>>
+
+\* The app loses its session for the row's server (sign-out, a switch to
+\* another server) and gets it back.
+SessionLost ==
+    /\ session /\ EnvOK /\ EnvStep
+    /\ session' = FALSE
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, serverVars, slotFree, laneRoom, up, memVars,
+                   ghostVars>>
+
+SessionReturns ==
+    /\ ~session
+    /\ session' = TRUE
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, serverVars, slotFree, laneRoom, up, memVars,
+                   ghostVars, env>>
 
 RecoveryExpires(r) ==
     /\ ~IsPlex(r) /\ disp[r] /\ ~ident[r] /\ ~expired[r] /\ post[r] # "sent"
     /\ expired' = Upd(expired, r, TRUE)
-    /\ UNCHANGED <<rowVars, journalVars, grace, dayOut, serverVars, slotFree, up, memVars, ghostVars, env>>
+    /\ UNCHANGED <<rowVars, journalVars, grace, dayOut, serverVars, envVars, up, memVars, ghostVars, env>>
 
 -----------------------------------------------------------------------------
 (* The user                                                                *)
@@ -646,7 +722,7 @@ UserPause(r) ==
     /\ EnvOK /\ EnvStep
     /\ Apply(r, EvPause("user"))
     /\ poller' = Upd(poller, r, NoPoller)
-    /\ UNCHANGED <<exists, mode, disp, ident, journalVars, clockVars, serverVars, slotFree, up, pc,
+    /\ UNCHANGED <<exists, mode, disp, ident, journalVars, clockVars, serverVars, envVars, up, pc,
                    ghostVars>>
 
 \* A replacement attempt: a new row with no server identity.  Any unfinished
@@ -682,7 +758,7 @@ UserResume(r) ==
        ELSE
           /\ NewAttempt(r)
           /\ UNCHANGED strayIntent
-    /\ UNCHANGED <<slotFree, up, memVars>>
+    /\ UNCHANGED <<envVars, up, memVars>>
 
 \* retry() for a failed prep row.  Emby resumes the job the row still names.
 \* Plex removes the row ("retry_replace") and starts over under a new queue
@@ -700,7 +776,7 @@ UserRetry(r) ==
                                 \* PROPOSED: journal the cancel of the abandoned job.
                                 IF AbandonJournalsCancel /\ job[r] = "active"
                                    THEN "pending" ELSE strayIntent[r])
-    /\ UNCHANGED <<slotFree, up, memVars>>
+    /\ UNCHANGED <<envVars, up, memVars>>
 
 \* delete(record:): the cancel of unfinished prep is journaled before the row
 \* goes (D2).  A handed-off row owes nothing: its render is the download.
@@ -722,7 +798,7 @@ UserDelete(r) ==
           /\ \/ UNCHANGED job
              \/ /\ PrepActive(r) /\ job[r] = "active"
                 /\ job' = Upd(job, r, "cancelled")
-    /\ UNCHANGED <<rs, mode, disp, ident, strayIntent, clockVars, stray, render, post, slotFree, up, pc,
+    /\ UNCHANGED <<rs, mode, disp, ident, strayIntent, clockVars, stray, render, post, envVars, up, pc,
                    ghostVars>>
 
 -----------------------------------------------------------------------------
@@ -736,14 +812,14 @@ RunnerRuns(r) ==
     /\ ~(JobAbsent(r) /\ post[r] = "sent")
     /\ intent' = Upd(intent, r, "none")
     /\ job' = Upd(job, r, IF job[r] = "active" THEN "cancelled" ELSE job[r])
-    /\ UNCHANGED <<rowVars, strayIntent, clockVars, stray, render, post, slotFree, up, memVars,
+    /\ UNCHANGED <<rowVars, strayIntent, clockVars, stray, render, post, envVars, up, memVars,
                    ghostVars, env>>
 
 StrayRunnerRuns(r) ==
     /\ up /\ strayIntent[r] = "pending"
     /\ strayIntent' = Upd(strayIntent, r, "none")
     /\ stray' = Upd(stray, r, "none")
-    /\ UNCHANGED <<rowVars, intent, clockVars, job, render, post, slotFree, up, memVars, ghostVars, env>>
+    /\ UNCHANGED <<rowVars, intent, clockVars, job, render, post, envVars, up, memVars, ghostVars, env>>
 
 -----------------------------------------------------------------------------
 (* Process death                                                           *)
@@ -754,7 +830,7 @@ Crash ==
     /\ up' = FALSE
     /\ poller' = Const(Rows, NoPoller)
     /\ pc' = Const(Rows, Const(Pollers, "idle"))
-    /\ UNCHANGED <<rowVars, journalVars, clockVars, serverVars, slotFree, ghostVars>>
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, serverVars, envVars, ghostVars>>
 
 \* Relaunch runs reconcile (relaunchObserved) for every prep row; the scanner
 \* (Attach) then reattaches.
@@ -768,12 +844,12 @@ Relaunch ==
                                            FALSE, FALSE, FALSE, TRUE))
                         IN IF IsApplied(t) THEN t.state ELSE rs[r]
                    ELSE rs[r]]
-    /\ UNCHANGED <<exists, mode, disp, ident, journalVars, clockVars, serverVars, slotFree,
+    /\ UNCHANGED <<exists, mode, disp, ident, journalVars, clockVars, serverVars, envVars,
                    memVars, ghostVars, env>>
 
 -----------------------------------------------------------------------------
 ChainStep(r, p) ==
-    \/ Attach(r, p) \/ StaleExit(r, p) \/ PlexPoll(r, p)
+    \/ Attach(r, p) \/ StaleExit(r, p) \/ SessionExit(r, p) \/ PlexPoll(r, p)
     \/ EmbyPreflight(r, p) \/ EmbyRecover(r, p) \/ EmbyPrepoll(r, p) \/ EmbyPoll(r, p)
     \/ Dispatch(r, p) \/ Send(r, p) \/ Respond(r, p) \/ Handoff(r, p)
 
@@ -781,7 +857,8 @@ CreateResolves(r) == ServerAccepts(r) \/ ServerRejects(r) \/ RequestLost(r)
 JobResolves(r) == JobFinishes(r) \/ JobFails(r)
 
 Next ==
-    \/ Crash \/ Relaunch \/ SlotTaken \/ SlotFrees
+    \/ Crash \/ Relaunch \/ SlotTaken \/ SlotFrees \/ LaneFills \/ LaneFrees
+    \/ SessionLost \/ SessionReturns
     \/ \E r \in Rows :
           \/ \E p \in Pollers : ChainStep(r, p) \/ HandoffRefused(r, p) \/ PollFails(r, p)
           \/ CreateResolves(r) \/ ResponseLost(r) \/ DropResponse(r)
@@ -794,11 +871,14 @@ Spec == Init /\ [][Next]_vars
 
 \* Liveness: every chain step, the cleanup runner and Relaunch are weakly
 \* fair; the server answers every create and ends every job; the clocks run
-\* out; a static slot another download took is released.  The hand-off is
-\* weakly fair only in the sense that it happens once a slot stays free.  The user, crashes, lost responses, vanishing jobs and poll failures
-\* are not fair; BoundEnvironment makes them finite.
+\* out; a static slot another download took is released, a prep lane other
+\* rows filled frees (when LaneReturns), and a lost session comes back.  The
+\* hand-off is weakly fair only in the sense that it happens once a slot stays
+\* free.  The user, crashes, lost responses, lost sessions, vanishing jobs and
+\* poll failures are not fair; BoundEnvironment makes them finite.
 Fairness ==
-    /\ WF_vars(Relaunch) /\ WF_vars(SlotFrees)
+    /\ WF_vars(Relaunch) /\ WF_vars(SlotFrees) /\ WF_vars(LaneFrees)
+    /\ WF_vars(SessionReturns)
     /\ \A r \in Rows :
           /\ WF_vars(CreateResolves(r)) /\ WF_vars(JobResolves(r))
           /\ WF_vars(DropResponse(r)) /\ WF_vars(StrayFinishes(r))
@@ -808,6 +888,7 @@ Fairness ==
           /\ WF_vars(\E p \in Pollers : Attach(r, p))
           /\ \A p \in Pollers :
                 /\ WF_vars(StaleExit(r, p)) /\ WF_vars(PlexPoll(r, p))
+                /\ WF_vars(SessionExit(r, p))
                 /\ WF_vars(EmbyPreflight(r, p)) /\ WF_vars(EmbyRecover(r, p))
                 /\ WF_vars(EmbyPrepoll(r, p)) /\ WF_vars(EmbyPoll(r, p))
                 /\ WF_vars(Dispatch(r, p)) /\ WF_vars(Send(r, p))
@@ -830,6 +911,7 @@ TypeOK ==
     /\ strayIntent \in [Rows -> {"none", "pending"}]
     /\ grace \in [Rows -> BOOLEAN] /\ expired \in [Rows -> BOOLEAN]
     /\ dayOut \in [Rows -> BOOLEAN] /\ slotFree \in BOOLEAN
+    /\ laneRoom \in BOOLEAN /\ session \in BOOLEAN
     /\ job \in [Rows -> JobStates]
     /\ stray \in [Rows -> {"none", "active"}]
     /\ render \in [Rows -> BOOLEAN]

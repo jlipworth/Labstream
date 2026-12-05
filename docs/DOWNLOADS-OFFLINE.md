@@ -184,6 +184,11 @@ Rules that follow from this:
 
 Finalization still rewrites HEVC `hev1` to `hvc1` before validation, and both terminal success
 states keep the local file. The opaque and static-range pipelines share the completion path.
+A working body is finalized under its attempt staging name (`.stage`), so the container is taken
+from the stable destination: it gates the `hev1` fixup and is forced on the AVFoundation playback
+probe as `AVURLAssetOverrideMIMETypeKey`. AVFoundation picks a local file's format by extension, so
+before this every first probe failed with -11828 and a row only reached complete through the
+follow-up revalidation of its stable path (which was also the only pass that ran the fixup).
 
 ### Truncation and checkpoint authority
 
@@ -737,24 +742,42 @@ bytes that moved meanwhile leave the stream and its error alone (#501).)
 Settings ▸ Downloads ▸
 **Simultaneous downloads** sets the total cap from 1 to 5 (default 3). The static-file lane is
 `max(1, total - 1)` and live-forward streams are capped at 1. Server preparation (Plex optimize or
-Emby Convert) is not a transfer and does not count toward the total (#414): up to 5 server jobs
-are submitted at once whatever the setting, so a queued batch renders on the server while the app
-is suspended, and the server's own transcoder settings decide how many render concurrently. The
+Emby Convert) is not a transfer and does not count toward the total (#414). It is bounded **per
+backend server** (`DownloadAdmissionServerKey`: backend plus server ID, else base URL), up to 25
+jobs per server whatever the setting, so a queued batch (a whole season) is on the server while the
+app is suspended and the server's own transcoder settings decide how many render concurrently.
+One server's jobs never take another server's slots: Emby Convert work cannot block Plex optimize
+work. Submissions reach each server at most 2 per admission pass, with the next pass 2 s later,
+and every prep poller on a server slows down once more than 5 share it
+(`ServerPrepRefreshPolicy.pollInterval`), so a long queue never raises the request rate a
+rate-limited server (CrowdSec) sees above the old 5-jobs-at-5-s worst case. The
 pure policy takes limits supplied by the manager-owned coordinator,
 which reads the persisted preference at every gate, including relaunch recovery. Explicit row
-actions are served before automatic ones; the origin orders requests and never lifts a cap.
+actions (taps, Resume, Retry, a season plan) are served before automatic ones, first come first
+served; the origin orders requests and never lifts a cap. Request order (origin and time) is saved
+to `admission-order-v1.json` in the cleanup-authority directory and reloaded at launch, so a batch
+queued last night keeps its place ahead of today's taps; entries for deleted rows are pruned and
+entries older than 30 days are dropped.
 
 Lowering the setting never cancels running transfers: existing work is grandfathered, and no
 new row enters until total and lane occupancy are below their limits. Raising it wakes an
 admission pass so waiting rows start as soon as the applicable lanes have room. The setting is
 available on visionOS, iOS/iPadOS and macOS; tvOS has no Downloads settings.
 
+- **Reattach is never gated.** The recovery scanner reattaches a poller to an admitted prep row
+  (a Plex prep row stays `admitted` for its whole render; an Emby Convert row is `serverPrep` with
+  a job) even when its server bucket is full: such a row is neither an occupant nor a waiting
+  request, so gating it on room other rows hold stranded it forever (1.8.0 build 1667 field
+  report). An over-cap reattach is grandfathered and logged as
+  `downloads.server_prep_reattach_over_cap`; `downloads.server_prep_refresh_kick` names its first
+  candidate row.
 - **Occupancy is observed.** A row uses its lane while its persisted lifecycle is `admitted`,
   `serverPrep` or `transferring`, it is not being deleted, and live work backs it (a start slot,
   a registered prep poller or a session-owned transfer). Pause, failure, finalizing and delete
   free the lane without any release call.
 - **Finished renders wait for a transfer slot (#414).** When a Plex render or an Emby Convert job
-  with a persisted job identity finishes, the row keeps its prep slot and reads **Ready — waiting
+  with a persisted job identity finishes, the row gives up its server-prep slot (the server is done
+  with it, so the next queued job can be submitted) and reads **Ready — waiting
   for a download slot…** (iPhone/iPad: **Queued**) until the static and total caps have room, then starts its byte transfer
   with the live backend session. Waiting renders go first come, first served, and ahead of new
   transfer starts (taps, Resume, Retry, automatic static resumes); new server jobs can still be
@@ -876,6 +899,7 @@ as such below and in the plan's "Round 2: independent review" section.
 | `session/DownloadsCapturePublication.tla` | The publication of one finished forward-only body, which the session model treats as one queued hop: the claim, the capture path, the working path's lease, and the publications that compete or wait (PR #505 review). |
 | `admission/DownloadsAdmission.tla` | The admission window: lanes, waiting rows, the pump, Pause All. |
 | `server-prep/DownloadsServerPrep.tla` | Server preparation: the Plex optimize and Emby Convert runners. |
+| `prep-lane/DownloadsPrepLane.tla` | The server-prep lane across servers: per-server caps, ungated reattach, finished renders off the lane, saved request order. |
 | `cleanup/DownloadsCleanup.tla` | Delete, the server-cleanup journal and a full volume. |
 | `wake/DownloadsWake.tla`, `wake/DownloadsWakeLaunchGate.tla` | Background wakes, completion handlers, startup admission; the launch recovery gate. |
 | `side-assets/DownloadsSideAssets.tla` | Posters, chapter images, trick-play and subtitles. |

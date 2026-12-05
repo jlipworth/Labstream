@@ -7174,10 +7174,15 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
 
         guard !Task.isCancelled else { return }
 
+        // A working body sits at its attempt staging name; the container comes from the stable path.
+        let containerExtension = DownloadCompletionValidation.containerExtension(
+            probedPathExtension: destination.pathExtension,
+            stablePathExtension: store.attemptWorkingFileLayout(for: attemptKey)?.stableURL.pathExtension)
+
         // #83/#127: rewrite a stream-copied HEVC MP4 from `hev1` to `hvc1` (AVFoundation black-screens
         // on `hev1`) BEFORE the playability probe. Gated on the CONTAINER, not the lane — any
         // mp4-family download can be `hev1`-tagged. `rewriteFile` no-ops on non-HEVC/non-`hev1` bodies.
-        if DownloadCompletionValidation.needsHEVCTagFixup(pathExtension: destination.pathExtension) {
+        if DownloadCompletionValidation.needsHEVCTagFixup(pathExtension: containerExtension) {
             let currency = checkpointCurrency(for: attemptKey)
             let identity = try? fileManager.attributesOfItem(atPath: destination.path)[.systemFileNumber] as? NSNumber
             guard case .acquired(let lease) = await store.acquirePathLease(for: attemptKey,
@@ -7238,7 +7243,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 return
             }
             defer { Task { await Self.playbackValidationLimiter.signal() } }
-            validation = await validateLocalPlayback(destination)
+            validation = await validateLocalPlayback(destination, containerExtension: containerExtension)
             guard !Task.isCancelled else { return }
             if !validation.played {
                 // #187: keep headset-idle finalization bounded. Multiple long AVPlayer probes in
@@ -7250,7 +7255,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     downloadLog.notice("playback-probe retry ratingKey=\(ratingKey, privacy: .public) reason=\(validation.reason, privacy: .public) nextTimeout=\(extraTimeout, privacy: .public)")
                     do { try await Task.sleep(for: .seconds(2)) } catch { return }
                     validation = await validateLocalPlayback(
-                        destination, timeoutSecondsOverride: extraTimeout)
+                        destination, containerExtension: containerExtension,
+                        timeoutSecondsOverride: extraTimeout)
                     guard !Task.isCancelled else { return }
                     if validation.played { break }
                 }
@@ -7621,20 +7627,30 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     /// - Parameter timeoutSecondsOverride: when set, overrides the policy's ready/play deadline.
     ///   Used by the GH #98 retry to give a busy device more time before condemning a complete file.
     /// - Returns: `detail` carries `AVPlayerItem.error` on an `item_failed` result, for diagnosis.
-    private func validateLocalPlayback(_ url: URL, timeoutSecondsOverride: Double? = nil)
+    private func validateLocalPlayback(_ url: URL, containerExtension: String,
+                                       timeoutSecondsOverride: Double? = nil)
         async -> (played: Bool, reason: String, durationMs: Int?, detail: String?) {
         if let injectedPlaybackValidator {
             let result = await injectedPlaybackValidator(url, timeoutSecondsOverride)
             return (result.played, result.reason, result.durationMs, result.detail)
         }
         return await Self.validateLocalPlaybackUsingAVFoundation(
-            url, timeoutSecondsOverride: timeoutSecondsOverride)
+            url, containerExtension: containerExtension, timeoutSecondsOverride: timeoutSecondsOverride)
     }
 
-    private static func validateLocalPlaybackUsingAVFoundation(
-        _ url: URL, timeoutSecondsOverride: Double? = nil
+    /// Internal for the hermetic staging-name probe test.
+    static func validateLocalPlaybackUsingAVFoundation(
+        _ url: URL, containerExtension: String? = nil, timeoutSecondsOverride: Double? = nil
     ) async -> (played: Bool, reason: String, durationMs: Int?, detail: String?) {
-        let asset = AVURLAsset(url: url)
+        // AVFoundation chooses a local file's format by extension; a staging name needs the
+        // container's MIME type forced or the probe fails with -11828.
+        var options: [String: Any] = [:]
+        if let containerExtension,
+           let mime = DownloadCompletionValidation.playbackProbeMIMEType(
+            probedPathExtension: url.pathExtension, containerExtension: containerExtension) {
+            options[AVURLAssetOverrideMIMETypeKey] = mime
+        }
+        let asset = AVURLAsset(url: url, options: options.isEmpty ? nil : options)
         let item = AVPlayerItem(asset: asset)
         let player = AVPlayer(playerItem: item)
         player.isMuted = true

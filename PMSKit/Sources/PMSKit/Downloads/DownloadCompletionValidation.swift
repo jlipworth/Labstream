@@ -32,6 +32,33 @@ public enum DownloadCompletionValidation {
         hevcFixupContainers.contains(pathExtension.lowercased())
     }
 
+    /// The container extension of a body being finalized. A nonterminal body lives at an attempt
+    /// staging name (`.attempt-stage-v1-<hash>.stage`, #425) whose extension says nothing about the
+    /// media, so the stable destination's extension wins whenever it is known.
+    public static func containerExtension(probedPathExtension: String,
+                                          stablePathExtension: String?) -> String {
+        if let stable = stablePathExtension, !stable.isEmpty { return stable }
+        return probedPathExtension
+    }
+
+    /// The MIME type to force on the local playback probe when the probed file's name does not
+    /// carry its container. AVFoundation picks a local file's format from its extension alone, so
+    /// probing the `.stage` name failed every first finalize with -11828 (cannot open) and only the
+    /// later revalidation of the stable path passed. nil when the name already matches or the
+    /// container is unknown (the probe then behaves as before).
+    public static func playbackProbeMIMEType(probedPathExtension: String,
+                                             containerExtension: String) -> String? {
+        let probed = probedPathExtension.lowercased()
+        let container = containerExtension.lowercased()
+        guard probed != container else { return nil }
+        return probeMIMETypes[container]
+    }
+
+    private static let probeMIMETypes: [String: String] = [
+        "mp4": "video/mp4", "m4v": "video/x-m4v", "mov": "video/quicktime",
+        "m4a": "audio/mp4", "ts": "video/mp2t", "mkv": "video/x-matroska",
+    ]
+
     /// A finished transfer whose HTTP response is an error page rather than a media body. Returns a
     /// privacy-safe failure reason (suitable for `.invalidDownload`), or nil when the response looks
     /// like real media. Mirrors the opaque pipeline's status + MIME guard so the rule is captured in

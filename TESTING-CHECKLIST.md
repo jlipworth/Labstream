@@ -473,11 +473,19 @@ background-session registration, or migration/recovery work.
       survives relaunch. During Pause All, one row's Resume starts only that row; the next Pause
       All parks it again. Start a season while the server is unreachable: rows wait and start once
       it is back, instead of failing.
+- [ ] Server-prep queue (1.8.0 build 1667 field report): queue 8–10 transcoded Plex episodes
+      and take the headset off for a few hours; on return every episode is already queued or
+      rendered on the server (none still **Waiting for a download slot…** unsubmitted). Then start
+      several Emby Convert downloads and queue more Plex episodes: Plex rows are submitted at once,
+      not held behind the Emby jobs. Relaunch with rows waiting: last night's rows keep their place
+      ahead of new taps. With diagnostics on, no `downloads.server_prep_refresh_kick` loop repeats
+      for the same `first_download_id` without an `optimize_resume`/`convert_resume` following it.
+      A finished download shows no transient `validation_failed` -11828 before complete.
 - [ ] In Settings ▸ Downloads on visionOS, iOS/iPadOS and macOS, **Simultaneous downloads**
       offers 1–5 and defaults to 3; tvOS has no Downloads section. At 1, 3 and 5, total admission
       respects the selection, static transfers are capped at `max(1, total - 1)`, live-forward
-      streams stay capped at 1, and server preparation does not use a transfer slot (up to 5
-      server jobs are submitted). Lower the setting during active
+      streams stay capped at 1, and server preparation does not use a transfer slot (up to 25
+      server jobs per backend server are submitted, two every couple of seconds). Lower the setting during active
       transfers: nothing is cancelled and waiting rows stay waiting until occupancy drops below
       the caps. Raise it: waiting rows start without another Resume action. Relaunch with waiting
       rows and verify the stored value still bounds admission after existing work is reattached.

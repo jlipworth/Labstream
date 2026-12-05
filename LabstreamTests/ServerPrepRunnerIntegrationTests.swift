@@ -118,6 +118,42 @@ struct ServerPrepRunnerIntegrationTests {
         #expect(fixture.manager.activeJobs.contains(key.ratingKey))
     }
 
+    // Field report (1.8.0 build 1667): an admitted Plex prep row with no poller sat in limbo
+    // because the scanner silently skipped it whenever the prep lane had no room. Even with
+    // zero room, the scanner now reattaches it (grandfathered over the cap).
+    @Test func orphanedPlexPrepRowReattachesEvenWithNoLaneRoom() async throws {
+        let fixture = try await PrepRunnerFixture()
+        fixture.manager.admission.serverPreparationsPerServerOverride = 0
+        defer { fixture.manager.admission.serverPreparationsPerServerOverride = nil }
+        let key = try await fixture.seed(.plex, active: false,
+                                         dispatchedAt: Date().timeIntervalSince1970 - 60)
+        #expect(!fixture.manager.admissionHasRoom(for: key.ratingKey, lane: .serverPreparation))
+        fixture.manager.resumePendingServerPrepDownloads()
+        #expect(fixture.manager.serverPrepPollerTaskForTesting(for: key) != nil)
+        try #require(await fixture.wait { fixture.wire.value.queueReads >= 1 })
+        #expect(fixture.wire.value.creates == 0)
+    }
+
+    // Field report: Emby Convert jobs on one server filled the shared prep lane, so a Plex row on
+    // another server waited for a slot it never needed. Prep slots are per server now.
+    @Test func anotherServersFullPrepLaneDoesNotBlockPlex() async throws {
+        let fixture = try await PrepRunnerFixture()
+        let manager = fixture.manager
+        let cap = try #require(manager.admission.limits.maximumByLane[.serverPreparation])
+        for index in 0..<cap {
+            _ = manager.admission.beginSupervision("emby:fill-\(index)", lane: .serverPreparation,
+                                                   origin: .user)
+        }
+        #expect(!manager.admissionHasRoom(for: "emby:another", lane: .serverPreparation))
+        #expect(manager.admissionHasRoom(for: "plex-new", lane: .serverPreparation))
+        let key = try await fixture.seed(.plex, active: false,
+                                         dispatchedAt: Date().timeIntervalSince1970 - 60)
+        #expect(manager.admissionHasRoom(for: key.ratingKey, lane: .serverPreparation))
+        manager.resumePendingServerPrepDownloads()
+        #expect(manager.serverPrepPollerTaskForTesting(for: key) != nil)
+        for index in 0..<cap { manager.admission.invalidate("emby:fill-\(index)") }
+    }
+
     // #414: a finished render past the 24-hour render deadline (it waited for a transfer slot,
     // then the app relaunched) is adopted, not failed as timed out.
     @Test func plexRelaunchAdoptsAFinishedRenderPastTheDeadline() async throws {

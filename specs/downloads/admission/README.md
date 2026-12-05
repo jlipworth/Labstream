@@ -49,7 +49,8 @@ supported ways past it:
   setting from 3 to 1 leaves up to three occupants.
 - **An Emby Convert request reuses a converted source** (`ReuseRows`). The start hands off to the
   static lane with `waitsForTransferSlot: false`, so static occupancy can be one over its cap.
-  Until it starts, the row is in the server-preparation lane, which this model does not cap.
+  Until it starts, the row is in the server-preparation lane, which this model does not cap
+  ([`DownloadsPrepLane`](../prep-lane/README.md) does).
 - **A pause's cancel lands later** (`AsyncCancel`, `cancelling`). `session.pause` drops its
   tracking before the `getAllTasks` completion cancels the task. The row is no longer an
   occupant, the pump may grant the slot, and for a moment the daemon holds one task more than
@@ -79,7 +80,7 @@ interchangeable, so safety runs use `SYMMETRY RowSymmetry`.
 | `LaneCapRespected` | invariant | occupancy is within the current cap; true only with a fixed setting and no reuse row |
 | `LiveTasksWithinCap` | invariant | the same for the tracked tasks alone |
 | `FirstStartGoesThroughWindow` | action | a row that carries the first-start intent is only ever started as a first start, by the pump (B65) |
-| `NoOrphanQueued` | invariant | after recovery, an `admitted` row always has a supervised start behind it (B66) |
+| `ActiveRowHasOwner` | invariant | after recovery, every row in an active lifecycle (`admitted`, `serverPrep`, `transferring`) has an owner that will move it: a supervised start or its transfer task (B66). It replaces `NoOrphanQueued`, which covered `admitted` only. A server-prep poller is the third kind of owner; this model has no prep rows, and `DownloadsPrepLane` checks what holds for them |
 | `NothingGrantedBeforeRecovery` | invariant | no supervised start exists before startup recovery finished |
 | `QueuePauseHolds` | invariant | during Pause All only a row the user resumed by hand is being started |
 | `ExemptOnlyWhilePaused` | invariant | exemptions exist only while the queue is paused |
@@ -110,7 +111,7 @@ proceeds and an outage ends, and that the user, crashes and faults take a bounde
 | `Faithful-B65-off-Cap` | `GrantRespectsObservedOccupancy` | the consequence: it starts beside a running row |
 | `Mutant-PauseErasesFirstStart` | `PauseKeepsFirstStart` | a pause drops the first-start intent |
 | `Mutant-StaleCap` | `GrantRespectsObservedOccupancy` | the pump grants against the highest setting it has seen |
-| `Faithful-B66-off` | `NoOrphanQueued` | a start without work forgets its request and stays queued |
+| `Faithful-B66-off` | `ActiveRowHasOwner` | a start without work forgets its request and stays queued |
 | `Faithful-B67-off` | `OutageDefersFirstStart` | an outage fails a first start |
 | `Mutant-NoBackoffWake` | `TEMPORAL` | without the wake timer a deferred row waits forever (`WaitingRowIsServed`, the one property it checks; the script reports any liveness violation as `TEMPORAL`) |
 | `Faithful-A1-off` | `RelaunchKeepsUnstartedRow` | relaunch fails a granted forward-only row cut before its task existed, or a paused first start (A1 before #475) |
@@ -194,12 +195,16 @@ changed since the snapshot (`forwardOnlyRowsAdmissionMayOwn` leaves out forward-
 
 ## Not covered
 
-- The server-preparation lane, lane switches before server work (P4.5) and the render handoff
-  into a static slot (#414). `DownloadsServerPrep` owns the prep runners.
-- The server-preparation lane's own cap (5) for a reuse row before it starts.
+- The server-preparation lane: its cap (25 per backend server), the two-per-pass submission
+  spacing, the scanner's reattach and the render handoff into a static slot (#414).
+  [`DownloadsPrepLane`](../prep-lane/README.md) models the lane and `DownloadsServerPrep` the
+  prep runners. A reuse row before it starts is uncapped here.
+- Lane switches before server work (P4.5).
 - Two tasks for one row: a row resumed while its old task's cancel is still pending is one
   element of each set here.
 - Request order (user before automatic, oldest first): the pump grants any maximal set that fits.
+  `DownloadsPrepLane` models the order for one origin, and that it survives a relaunch
+  (`GrantsInPersistedOrder`, the order file).
 - The admission persistence proof (`admissionPersistenceProofs`), write failures and the
   30-second persistence deadline. Index writes are atomic per action.
 - The stale continuation of a start whose supervision a pause ended. The model drops it at the

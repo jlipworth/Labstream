@@ -145,4 +145,25 @@ struct ServerPrepRefreshPolicyTests {
         #expect(!plan.kickEmbyOnly)
         #expect(plan.kickCounts == .init(plex: 1, emby: 1))
     }
+
+    /// Field report (1.8.0 build 1667): the scanner silently skipped an admitted Plex prep row
+    /// whenever the prep lane was full, so it never reattached. Reattach is never gated.
+    @Test func reattachNeverWaitsForLaneRoom() {
+        #expect(ServerPrepRefreshPolicy.reattachDecision(laneHasRoom: true) == .attach)
+        #expect(ServerPrepRefreshPolicy.reattachDecision(laneHasRoom: false) == .attachOverCap)
+    }
+
+    /// More queued jobs on one server never raise its aggregate poll rate above the old worst
+    /// case of 5 pollers at the base interval.
+    @Test func pollIntervalKeepsTheServerAggregateRateBounded() {
+        let base = 5.0
+        for pollers in [1, 2, 5] {
+            #expect(ServerPrepRefreshPolicy.pollInterval(base: base, pollersOnServer: pollers) == base)
+        }
+        for pollers in [6, 10, 25] {
+            let interval = ServerPrepRefreshPolicy.pollInterval(base: base, pollersOnServer: pollers)
+            #expect(Double(pollers) / interval <= Double(ServerPrepRefreshPolicy.pollersAtBaseInterval) / base + 1e-9)
+        }
+        #expect(ServerPrepRefreshPolicy.pollInterval(base: base, pollersOnServer: 0) == base)
+    }
 }

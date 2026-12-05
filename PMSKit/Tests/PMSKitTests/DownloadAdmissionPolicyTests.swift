@@ -8,28 +8,31 @@ struct DownloadAdmissionPolicyTests {
 
     private func request(_ id: String, _ lane: DownloadAdmissionLane,
                          _ origin: DownloadAdmissionOrigin = .automatic,
-                         at time: Double = 0, eligibleAt: Double? = nil) -> DownloadAdmissionRequest {
+                         at time: Double = 0, eligibleAt: Double? = nil,
+                         server: String? = nil) -> DownloadAdmissionRequest {
         DownloadAdmissionRequest(id: id, lane: lane, origin: origin, requestedAt: time,
-                                 eligibleAt: eligibleAt)
+                                 eligibleAt: eligibleAt, server: server)
     }
+
+    private let perPass = DownloadAdmissionLimits.serverPreparationSubmissionsPerPass
+    private let perServer = DownloadAdmissionLimits.maximumServerPreparationsPerServer
 
     @Test(arguments: DownloadAdmissionLimits.supportedTotals)
     func configuredTotalsDeriveAndEnforceEveryLane(total: Int) {
         let limits = DownloadAdmissionLimits(maximumTotal: total)
         #expect(limits.maximumTotal == total)
         #expect(limits.maximumByLane[.staticFile] == max(1, total - 1))
-        #expect(limits.maximumByLane[.serverPreparation] == DownloadAdmissionLimits.maximumServerPreparations)
+        #expect(limits.maximumByLane[.serverPreparation] == perServer)
         #expect(limits.maximumByLane[.liveForward] == 1)
         let requests = (1...6).map { request("s\($0)", .staticFile) }
             + (1...6).map { request("p\($0)", .serverPreparation) }
             + (1...2).map { request("l\($0)", .liveForward) }
         let granted = P.grants(limits: limits, occupants: [], requests: requests,
                                now: 1, queuePaused: false)
-        // #414: server jobs never use a transfer slot.
+        // #414: server jobs never use a transfer slot; a pass submits a few per server.
         #expect(granted.filter { $0.lane != .serverPreparation }.count == total)
-        #expect(granted.filter { $0.lane == .serverPreparation }.count
-            == DownloadAdmissionLimits.maximumServerPreparations)
-        for lane in DownloadAdmissionLane.allCases {
+        #expect(granted.filter { $0.lane == .serverPreparation }.count == perPass)
+        for lane in DownloadAdmissionLane.allCases where lane != .serverPreparation {
             let laneRequests = requests.filter { $0.lane == lane }
             let laneGrants = P.grants(limits: limits, occupants: [], requests: laneRequests,
                                      now: 1, queuePaused: false)
@@ -37,8 +40,12 @@ struct DownloadAdmissionPolicyTests {
             let fullLane = laneGrants.map { DownloadAdmissionOccupant(id: $0.id, lane: $0.lane) }
             #expect(!P.mayEnter(lane, id: "new", occupants: fullLane, limits: limits))
         }
+        let fullPrep = (1...perServer).map {
+            DownloadAdmissionOccupant(id: "q\($0)", lane: .serverPreparation)
+        }
+        #expect(!P.mayEnter(.serverPreparation, id: "new", occupants: fullPrep, limits: limits))
         let full = granted.map { DownloadAdmissionOccupant(id: $0.id, lane: $0.lane) }
-        for lane in DownloadAdmissionLane.allCases {
+        for lane in DownloadAdmissionLane.allCases where lane != .serverPreparation {
             #expect(!P.mayEnter(lane, id: "new", occupants: full, limits: limits))
         }
     }
@@ -71,13 +78,65 @@ struct DownloadAdmissionPolicyTests {
             + [request("s3", .staticFile, at: 9)]
         let granted = P.grants(limits: limits, occupants: occupants, requests: requests,
                                now: 10, queuePaused: false)
-        #expect(granted.map(\.id) == ["p1", "p2", "p3"])
-        // The fixed prep bound still holds.
-        let fullPrep = (1...DownloadAdmissionLimits.maximumServerPreparations)
+        // A pass submits `perPass`; the next pass (after the spacing) submits the rest.
+        #expect(granted.map(\.id) == ["p1", "p2"])
+        #expect(P.serverPrepSubmissionsWithheld(limits: limits, occupants: occupants,
+                                                requests: requests, grants: granted,
+                                                now: 10, queuePaused: false))
+        let afterFirst = occupants + granted.map { .init(id: $0.id, lane: $0.lane) }
+        #expect(P.grants(limits: limits, occupants: afterFirst, requests: requests,
+                         now: 12, queuePaused: false).map(\.id) == ["p3"])
+        // The per-server prep bound still holds.
+        let fullPrep = (1...perServer)
             .map { DownloadAdmissionOccupant(id: "p\($0)", lane: .serverPreparation) }
         #expect(P.grants(limits: limits, occupants: fullPrep,
                          requests: [request("p9", .serverPreparation), request("s1", .staticFile)],
                          now: 1, queuePaused: false).map(\.id) == ["s1"])
+    }
+
+    /// Field report (1.8.0 build 1667): Emby Convert jobs on one server filled the old global prep
+    /// lane, so Plex jobs on another server waited for a slot they never needed.
+    @Test func serverPrepCapIsPerServer() {
+        let embyFull = (1...perServer).map {
+            DownloadAdmissionOccupant(id: "e\($0)", lane: .serverPreparation, server: "emby|id:B")
+        }
+        let requests = [request("plex-1", .serverPreparation, at: 1, server: "plex|id:A"),
+                        request("emby-x", .serverPreparation, at: 2, server: "emby|id:B")]
+        let granted = P.grants(limits: limits, occupants: embyFull, requests: requests,
+                               now: 5, queuePaused: false)
+        #expect(granted.map(\.id) == ["plex-1"])
+        #expect(P.mayEnter(.serverPreparation, id: "plex-2", server: "plex|id:A",
+                           occupants: embyFull, limits: limits))
+        #expect(!P.mayEnter(.serverPreparation, id: "emby-y", server: "emby|id:B",
+                            occupants: embyFull, limits: limits))
+        // Nothing withheld for spacing: B is full, not throttled.
+        #expect(!P.serverPrepSubmissionsWithheld(limits: limits, occupants: embyFull,
+                                                 requests: [request("emby-x", .serverPreparation,
+                                                                    server: "emby|id:B")],
+                                                 grants: [], now: 5, queuePaused: false))
+    }
+
+    /// Ten episodes queued against one server all reach it (a few per pass), far past the old
+    /// bound of five; two servers are spaced independently.
+    @Test func tenQueuedEpisodesAllReachTheServer() {
+        var occupants: [DownloadAdmissionOccupant] = []
+        let requests = (1...10).map { request("a\($0)", .serverPreparation, at: Double($0),
+                                              server: "plex|id:A") }
+            + (1...2).map { request("b\($0)", .serverPreparation, at: Double($0),
+                                    server: "emby|id:B") }
+        var passes = 0
+        var now = 100.0
+        while true {
+            let grants = P.grants(limits: limits, occupants: occupants, requests: requests,
+                                  now: now, queuePaused: false)
+            if grants.isEmpty { break }
+            #expect(grants.filter { $0.server == "plex|id:A" }.count <= perPass)
+            occupants += grants.map { .init(id: $0.id, lane: $0.lane, server: $0.server) }
+            passes += 1
+            now += DownloadAdmissionLimits.serverPreparationSubmissionSpacing
+        }
+        #expect(occupants.count == 12)
+        #expect(passes == 5)
     }
 
     /// #414: a finished render takes a static and a transfer slot only when one is free; prep

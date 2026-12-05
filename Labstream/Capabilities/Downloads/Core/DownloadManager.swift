@@ -619,6 +619,7 @@ public final class DownloadManager {
         self.sideAssetFetchCoordinator = injectedSideAssetFetchCoordinator ?? .shared
         self.cleanupIntentJournal = injectedCleanupIntentJournal
             ?? DownloadCleanupIntentJournal(directory: store.durableCleanupAuthorityDirectory)
+        self.admission.attachOrderPersistence(directory: store.durableCleanupAuthorityDirectory)
         self.admission.onLimitsChange = { [weak self] in
             self?.scheduleAdmissionPump()
         }
@@ -2863,6 +2864,17 @@ public final class DownloadManager {
         staticRangeRecovery.markManualQueueResume(ratingKey)
     }
 
+    /// The pause between one server-prep poller's status checks: the base interval, stretched when
+    /// many jobs share the row's server so the server's aggregate poll rate stays bounded
+    /// (`ServerPrepRefreshPolicy.pollInterval`).
+    func serverPrepPollInterval(base: TimeInterval, ratingKey: String) -> TimeInterval {
+        let server = admissionServerKey(forID: ratingKey)
+        let pollers = admissionOccupants(store.records).filter {
+            $0.lane == .serverPreparation && $0.server == server
+        }.count
+        return ServerPrepRefreshPolicy.pollInterval(base: base, pollersOnServer: pollers)
+    }
+
     func hasRegisteredServerPrepPoller(ratingKey: String) -> Bool {
         serverPrepPollerTasks.keys.contains { $0.ratingKey == ratingKey }
     }
@@ -3566,11 +3578,10 @@ public final class DownloadManager {
         let identity = appModel.identity.emby
         for (snapshot, fence) in candidates {
             guard let record = currentEmbyRecoveryCandidate(snapshot, fence: fence) else { continue }
-            // P4: as for Plex, a late attach after startup recovery needs prep-lane room (Convert
-            // polling itself continues during Pause All, emby-33).
-            if admission.recoveryComplete,
-               !admissionHasRoom(for: record.ratingKey, lane: .serverPreparation,
-                                 exemptFromQueuePause: true) { continue }
+            // A Convert row with a persisted job was already admitted: reattaching resumes it and
+            // never waits for room other rows hold (Convert polling itself continues during Pause
+            // All, emby-33).
+            noteServerPrepReattach(record.ratingKey, backend: "Emby")
             guard let metadata = record.metadata,
                   metadata.resolvedBackendKind(ratingKey: record.ratingKey) == .emby,
                   let key = attemptKey(for: record) else { continue }
@@ -3793,11 +3804,9 @@ public final class DownloadManager {
         guard !candidates.isEmpty else { return }
 
         for record in candidates {
-            // P4: after startup recovery, attaching a row the coordinator never counted (its
-            // backend was unavailable at launch) needs room in the prep lane like any start.
-            if admission.recoveryComplete,
-               !admissionHasRoom(for: record.ratingKey, lane: .serverPreparation,
-                                 exemptFromQueuePause: true) { continue }
+            // An admitted Plex prep row reattaches without waiting for lane room: it is neither an
+            // occupant nor a waiting request, so gating it on room other rows hold stranded it.
+            noteServerPrepReattach(record.ratingKey, backend: "Plex")
             guard let metadata = record.metadata,
                   let targetName = metadata.optimizeTargetName,
                   let key = attemptKey(for: record) else { continue }
@@ -3865,6 +3874,22 @@ public final class DownloadManager {
                                                           pollerID: pollerID)
             }
             serverPrepPollerTasks[key] = task
+        }
+    }
+
+    /// Reattach is never gated (see `ServerPrepRefreshPolicy.reattachDecision`); a reattach into a
+    /// full server bucket is grandfathered and reported.
+    private func noteServerPrepReattach(_ ratingKey: String, backend: String) {
+        // A supervised row (a granted Resume) owns its lane already; `admissionHasRoom` answers
+        // false for it, which is not a full bucket.
+        guard admission.recoveryComplete, admission.supervised[ratingKey] == nil else { return }
+        let hasRoom = admissionHasRoom(for: ratingKey, lane: .serverPreparation,
+                                       exemptFromQueuePause: true)
+        if ServerPrepRefreshPolicy.reattachDecision(laneHasRoom: hasRoom) == .attachOverCap {
+            recordDownloadDiagnostic("downloads.server_prep_reattach_over_cap", fields: [
+                "download_id": .identifier(ratingKey),
+                "backend": .label(backend),
+            ])
         }
     }
 
@@ -4903,12 +4928,16 @@ public final class DownloadManager {
         } else if serverPrepRefreshPlan.shouldScheduleKick {
             serverPrepRefreshKickScheduled = true
             lastServerPrepRefreshKickAt = now
-            recordDownloadDiagnostic("downloads.server_prep_refresh_kick", fields: [
+            var kickFields: [String: DiagnosticFieldValue] = [
                 "candidate_count": .int(serverPrepRefreshPlan.candidateKeys.count),
                 "plex_count": .int(serverPrepRefreshPlan.kickCounts.plex),
                 "emby_count": .int(serverPrepRefreshPlan.kickCounts.emby),
                 "reason": .label("refresh_detected_unattached_prep"),
-            ])
+            ]
+            if let first = serverPrepRefreshPlan.candidateKeys.sorted().first {
+                kickFields["first_download_id"] = .identifier(first)
+            }
+            recordDownloadDiagnostic("downloads.server_prep_refresh_kick", fields: kickFields)
             Task { [weak self] in
                 await MainActor.run {
                     guard let self else { return }
@@ -5836,7 +5865,8 @@ public final class DownloadManager {
                 }
             }
             do {
-                try await Task.sleep(nanoseconds: UInt64(optimizePollInterval * 1_000_000_000))
+                let interval = serverPrepPollInterval(base: optimizePollInterval, ratingKey: ratingKey)
+                try await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
             } catch {
                 throw error
             }

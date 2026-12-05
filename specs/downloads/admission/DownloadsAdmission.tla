@@ -25,24 +25,27 @@
 (* the shipping behaviour.                                                 *)
 (*                                                                         *)
 (* Abstractions (README.md lists what is not covered):                     *)
-(*  - Two lanes, staticFile and liveForward.  The server-preparation lane, *)
-(*    lane switches (P4.5) and the render handoff (#414) are not modelled. *)
+(*  - Two lanes, staticFile and liveForward.  The server-preparation lane  *)
+(*    (its per-server cap, the scanner's reattach, request order and the   *)
+(*    render handoff, #414) is DownloadsPrepLane's.  Lane switches (P4.5)  *)
+(*    are not modelled.                                                    *)
 (*  - The simultaneous-downloads setting is the variable `cap`.  It starts *)
 (*    at MaxTotal and the user may switch it to any value in CapChoices    *)
 (*    while work is running.  Lowering it keeps the occupants: the         *)
 (*    coordinator only wakes the pump (onLimitsChange).                    *)
 (*  - ReuseRows are Emby Convert requests whose start finds a converted    *)
 (*    source to reuse.  Until it starts, such a row is in the server-      *)
-(*    preparation lane, which is not modelled as a cap (5, and outside the *)
-(*    total).  It then hands off to the static lane without waiting for a  *)
-(*    slot (handoffEmbyConvertedSource, waitsForTransferSlot: false).      *)
+(*    preparation lane, which is not capped here (25 per server, outside   *)
+(*    the total).  It then hands off to the static lane without waiting    *)
+(*    for a slot (handoffEmbyConvertedSource, waitsForTransferSlot: false).*)
 (*  - With AsyncCancel, a pause drops the app's tracking at once and the   *)
 (*    daemon's task ends in a later step (getAllTasks, then cancel):       *)
 (*    `cancelling` holds the tasks in between.                             *)
 (*  - A pump pass is one step that grants any maximal set of eligible      *)
 (*    requests that fits the caps.  The real order (user before automatic, *)
 (*    oldest first) picks one of those sets, so request origin and age are *)
-(*    not modelled.                                                        *)
+(*    not modelled here.  DownloadsPrepLane models the order, and that it  *)
+(*    survives a relaunch.                                                 *)
 (*  - Backoff is a flag per row (the request is not eligible yet) and one  *)
 (*    wake timer.  The deferral count is capped at MaxDeferrals (the code  *)
 (*    allows 6 transient failures).                                        *)
@@ -748,11 +751,17 @@ LiveTasksWithinCap ==
     /\ Cardinality({r \in Rows : live[r]}) <= cap
     /\ \A l \in LaneNames : Cardinality({r \in LaneRows(l) : live[r]}) <= LaneCapOf(l, cap)
 
-\* B66: once recovery is done, a queued (admitted) row always has a supervised
-\* start behind it.  Nothing else would ever move it.
-NoOrphanQueued ==
+\* B66, and the 1.8.0 limbo: once recovery is done, every row in an active
+\* lifecycle has an owner that will move it: a supervised start, or the
+\* transfer task behind it.  An active row with neither is not an occupant
+\* and not a waiting request, so the pump never looks at it again.  The third
+\* owner a row can have is a server-prep poller; this model has no prep rows,
+\* and for them the owner can be missing (a lost session).  DownloadsPrepLane
+\* checks what holds there: the scanner can always reattach such a row
+\* (SubmittedRowCanAttach) and does (NoLimbo).
+ActiveRowHasOwner ==
     up /\ recovered =>
-        \A r \in Rows : st[r].lifecycle = "admitted" => sup[r] # "none"
+        \A r \in Rows : st[r].lifecycle \in Active => (sup[r] # "none" \/ live[r])
 
 \* Nothing is granted before startup recovery finished.
 NothingGrantedBeforeRecovery == ~recovered => \A r \in Rows : sup[r] = "none"

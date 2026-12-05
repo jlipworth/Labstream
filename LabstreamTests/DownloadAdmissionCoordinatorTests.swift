@@ -55,6 +55,60 @@ struct DownloadAdmissionCoordinatorTests {
         #expect(!DownloadManager.isDefinitiveMissingItem(URLError(.timedOut)))
     }
 
+    /// Field report: after a relaunch, yesterday's queued rows lost their place (they became
+    /// automatic, requestedAt 0) and today's taps went first. Order now survives a relaunch.
+    @Test func requestOrderSurvivesARelaunch() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("admission-order-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var clock: TimeInterval = 1_000
+        let before = DownloadAdmissionCoordinator()
+        before.now = { clock }
+        before.attachOrderPersistence(directory: directory)
+        before.noteRequestsInOrder(["ep1", "ep2", "ep3"], origin: .user)
+        clock = 2_000
+        before.noteRequest("auto", origin: .automatic)
+        before.clearRequest("ep2")
+
+        let after = DownloadAdmissionCoordinator()
+        after.now = { clock + 10 }
+        after.attachOrderPersistence(directory: directory)
+        let ep1 = after.request(for: "ep1", lane: .serverPreparation)
+        let ep3 = after.request(for: "ep3", lane: .serverPreparation)
+        #expect(ep1.origin == .user && ep3.origin == .user)
+        #expect(ep1.requestedAt < ep3.requestedAt)
+        #expect(ep1.eligibleAt <= clock, "hydrated requests are eligible at once")
+        #expect(after.requestStates["ep2"] == nil)
+        #expect(after.request(for: "auto", lane: .staticFile).origin == .automatic)
+        // A tap made after the relaunch queues behind yesterday's user requests.
+        after.noteRequest("today", origin: .user)
+        let today = after.request(for: "today", lane: .serverPreparation)
+        let ordered = [today, ep3, ep1].sorted {
+            ($0.origin, $0.requestedAt, $0.id) < ($1.origin, $1.requestedAt, $1.id)
+        }
+        #expect(ordered.map(\.id) == ["ep1", "ep3", "today"])
+        // Rows that no longer exist are forgotten, on disk too.
+        after.pruneRequests(keeping: ["ep3"])
+        let third = DownloadAdmissionCoordinator()
+        third.now = { clock + 20 }
+        third.attachOrderPersistence(directory: directory)
+        #expect(Set(third.requestStates.keys) == ["ep3"])
+    }
+
+    @Test func staleSavedOrderIsDropped() {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("admission-order-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let before = DownloadAdmissionCoordinator()
+        before.now = { 0 }
+        before.attachOrderPersistence(directory: directory)
+        before.noteRequest("old", origin: .user)
+        let after = DownloadAdmissionCoordinator()
+        after.now = { DownloadAdmissionCoordinator.persistedOrderMaxAge + 1 }
+        after.attachOrderPersistence(directory: directory)
+        #expect(after.requestStates["old"] == nil)
+    }
+
     @Test func exemptionsAreRowScopedAndRevokedTogether() {
         let coordinator = DownloadAdmissionCoordinator()
         coordinator.exempt("a")

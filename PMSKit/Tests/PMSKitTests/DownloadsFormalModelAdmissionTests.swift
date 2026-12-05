@@ -112,8 +112,10 @@ struct DownloadsFormalModelAdmissionTests {
             "Labstream/Capabilities/Downloads/Core/DownloadAdmissionCoordinator.swift"))
         #expect(coordinator.contains(
             "// Only wake admission. Running work, generations and requests are untouched."))
-        #expect(coordinator.contains(
-            "DownloadAdmissionLimits(maximumTotal: PlaybackPreferences.simultaneousDownloads(defaults: defaults))"))
+        // `limits` is computed from the preference at every gate, never cached.
+        let limits = try #require(coordinator.range(of: "    var limits: DownloadAdmissionLimits {"))
+        #expect(coordinator[limits.upperBound...].prefix(200).contains(
+            "maximumTotal: PlaybackPreferences.simultaneousDownloads(defaults: defaults)"))
 
         let emby = try #require(Self.appFile(
             "Labstream/Capabilities/Downloads/Core/DownloadManager+EmbyConvert.swift"))
@@ -177,8 +179,9 @@ struct DownloadsFormalModelAdmissionTests {
         #expect(withdrawn?.history.admissionIntent == nil)
     }
 
-    /// B66 and B67 as the model states them (`NoOrphanQueued`, `OutageDefersFirstStart`): a
-    /// granted start that left no work goes back to waiting with its intent.
+    /// B66 and B67 as the model states them (`ActiveRowHasOwner`, `OutageDefersFirstStart`): a
+    /// granted start that left no work goes back to waiting with its intent, so no active row is
+    /// left without a supervised start or a task behind it.
     @Test("Model property: a granted start without work waits again")
     func grantedStartWithoutWorkWaitsAgain() {
         let facts = DownloadRowFacts(route: .forwardOnly)
