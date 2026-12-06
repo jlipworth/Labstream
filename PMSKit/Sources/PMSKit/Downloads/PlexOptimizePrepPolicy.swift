@@ -31,8 +31,16 @@ public enum PlexOptimizePrepPolicy {
             ? .failMissingCreate : .keepInspecting
     }
 
+    /// `ownJobID` is this attempt's Plex queue item id when known. Its render is adopted first,
+    /// whatever its bitrate; the tier matcher remains the fallback when the id is unknown.
     public static func candidate(from media: [Media], baselinePartIDs: Set<Int>,
-                                 targetName: String, sourceHeight: Int?) -> Part? {
+                                 targetName: String, sourceHeight: Int?,
+                                 ownJobID: Int? = nil) -> Part? {
+        if let ownJobID,
+           let part = OptimizedVersionMatch.ownJobCandidate(from: media, baselinePartIDs: baselinePartIDs,
+                                                            jobID: ownJobID) {
+            return part
+        }
         let settings = DownloadPresetPolicy.customDownloadProfile(named: targetName)?.settings
             ?? DownloadPresetPolicy.mediaSettings(forTargetName: targetName)
         return OptimizedVersionMatch.candidate(
