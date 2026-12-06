@@ -5638,6 +5638,9 @@ public final class DownloadManager {
         var successfulCompletionObservedAt: TimeInterval?
         var resolvedBackgroundProcessingKey = backgroundProcessingKey
         var bgKeyRetriesRemaining = 3
+        // This attempt's Plex queue item id, learned from the type-42 lookup. Its render folder
+        // proves ownership even when the encoder overshoots the requested bitrate tier.
+        var ownJobID: Int?
         guard let attemptKey = store.record(for: ratingKey).flatMap(attemptKey(for:)) else {
             throw CancellationError()
         }
@@ -5710,7 +5713,8 @@ public final class DownloadManager {
                 if let newPart = Self.optimizedDownloadCandidate(from: item.media ?? [],
                                                                  baselinePartIDs: baselinePartIDs,
                                                                  targetName: targetName,
-                                                                 sourceHeight: resolvedSourceHeight) {
+                                                                 sourceHeight: resolvedSourceHeight,
+                                                                 ownJobID: ownJobID) {
                     clearOptimizeProgress(ratingKey: ratingKey)
                     try Task.checkCancellation()
                     try assertCurrentOptimizeAttempt(attemptKey: attemptKey, metadata: metadata, targetName: targetName)
@@ -5805,7 +5809,8 @@ public final class DownloadManager {
                         try assertCurrentOptimizeAttempt(attemptKey: attemptKey, metadata: metadata, targetName: targetName)
                         if let part = Self.optimizedDownloadCandidate(
                             from: duplicate.item?.media ?? [], baselinePartIDs: baselinePartIDs,
-                            targetName: targetName, sourceHeight: resolvedSourceHeight) {
+                            targetName: targetName, sourceHeight: resolvedSourceHeight,
+                            ownJobID: ownJobID) {
                             return OptimizedPartObservation(part: part, session: liveSession)
                         }
                         recordDownloadDiagnostic("downloads.optimize_duplicate_pending", fields: [
@@ -5821,7 +5826,10 @@ public final class DownloadManager {
                     }
                 }
             }
-            if case .present(let status) = lookup, let status {
+            if case .present(_, let itemID?) = lookup {
+                ownJobID = itemID
+            }
+            if case .present(let status, _) = lookup, let status {
                 switch status.outcome {
                 case .failed:
                     downloadLog.error("optimizer-failed failed=\(status.itemsFailedCount ?? -1, privacy: .public) successful=\(status.itemsSuccessfulCount ?? -1, privacy: .public)")
@@ -5843,6 +5851,15 @@ public final class DownloadManager {
                             "metadata_grace_seconds": .int(
                                 Int(PlexOptimizeCompletionPolicy.metadataIndexingGraceSeconds)),
                         ])
+                    }
+                    if let ownJobID, let item = fetch.item, !baselinePartIDs.isEmpty,
+                       let part = OptimizedVersionMatch.ownJobCandidate(
+                        from: item.media ?? [], baselinePartIDs: baselinePartIDs, jobID: ownJobID) {
+                        clearOptimizeProgress(ratingKey: ratingKey)
+                        recordDownloadDiagnostic("downloads.optimize_adopt_own_job", fields: [
+                            "download_id": .identifier(ratingKey), "target": .label(targetName),
+                        ])
+                        return OptimizedPartObservation(part: part, session: liveSession)
                     }
                     if PlexOptimizeCompletionPolicy.missingPartAction(
                         outcome: .succeeded,
@@ -5900,9 +5917,11 @@ public final class DownloadManager {
     private static func optimizedDownloadCandidate(from media: [Media],
                                                    baselinePartIDs: Set<Int>,
                                                    targetName: String,
-                                                   sourceHeight: Int?) -> Part? {
+                                                   sourceHeight: Int?,
+                                                   ownJobID: Int? = nil) -> Part? {
         PlexOptimizePrepPolicy.candidate(from: media, baselinePartIDs: baselinePartIDs,
-                                         targetName: targetName, sourceHeight: sourceHeight)
+                                         targetName: targetName, sourceHeight: sourceHeight,
+                                         ownJobID: ownJobID)
     }
 
     func fetchCurrentMediaItem(ratingKey: String, server: URL, token: String,
@@ -5965,9 +5984,25 @@ public final class DownloadManager {
             enum CodingKeys: String, CodingKey { case item = "Item" }
         }
         struct Item: Decodable {
+            let id: Int?
             let title: String?
             let status: Status?
-            enum CodingKeys: String, CodingKey { case title; case status = "Status" }
+            enum CodingKeys: String, CodingKey { case id; case title; case status = "Status" }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                // The queue item id names the render's `Plex Versions/<label> <id>` folder. Decode it
+                // leniently (number or numeric string) so an unexpected shape never fails the lookup.
+                if let number = try? container.decodeIfPresent(Int.self, forKey: .id) {
+                    id = number
+                } else if let text = try? container.decodeIfPresent(String.self, forKey: .id) {
+                    id = Int(text)
+                } else {
+                    id = nil
+                }
+                title = try container.decodeIfPresent(String.self, forKey: .title)
+                status = try container.decodeIfPresent(Status.self, forKey: .status)
+            }
         }
         struct Status: Decodable {
             let itemsSuccessfulCount: Int?
@@ -5985,7 +6020,7 @@ public final class DownloadManager {
     }
 
     enum OptimizerQueueLookup {
-        case present(OptimizerQueueResponse.Status?)
+        case present(OptimizerQueueResponse.Status?, itemID: Int?)
         case inspectedAbsent
         case unavailable
 
@@ -6011,7 +6046,7 @@ public final class DownloadManager {
         guard let item = response.mediaContainer.item.last(where: { $0.title == queueTitle }) else {
             return .inspectedAbsent
         }
-        return .present(item.status)
+        return .present(item.status, itemID: item.id)
     }
 
     // MARK: - Server-side optimize progress (GET /activities)

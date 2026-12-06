@@ -24,6 +24,38 @@ public enum OptimizedVersionMatch {
         return file.contains("/plex versions/")
     }
 
+    /// A server-optimized `Part` that Plex rendered for the queue item `jobID`. PMS writes each
+    /// optimize output to `…/Plex Versions/<target label> <queue item id>/<file>`, so the folder's
+    /// trailing id proves the render belongs to the job this attempt created — independent of how
+    /// closely the encoder honoured the requested bitrate.
+    public static func isOwnJobPart(_ part: Part, jobID: Int) -> Bool {
+        guard let file = part.file else { return false }
+        let components = file.split(whereSeparator: { $0 == "/" || $0 == "\\" })
+        guard components.count >= 3,
+              components[components.count - 3].lowercased() == "plex versions",
+              let trailingToken = components[components.count - 2].split(separator: " ").last
+        else { return false }
+        return trailingToken == String(jobID)
+    }
+
+    /// The NEW, locally playable part rendered by this attempt's own queue item, if present.
+    /// Tier matching is intentionally skipped: Plex's optimizer may overshoot `maxVideoBitrate`
+    /// on demanding sources, and an own-job render is still exactly the output that was requested.
+    public static func ownJobCandidate(from media: [Media],
+                                       baselinePartIDs: Set<Int>,
+                                       jobID: Int) -> Part? {
+        for mediaItem in media {
+            if let part = mediaItem.part.first(where: { part in
+                !baselinePartIDs.contains(part.id)
+                    && isOwnJobPart(part, jobID: jobID)
+                    && OfflineDownloadDecision.isLocallyPlayableOriginal(part: part)
+            }) {
+                return part
+            }
+        }
+        return nil
+    }
+
     /// Whether an already-rendered `Media` is the same effective target the current attempt
     /// requested. `targetDimensions` / `targetVideoKbps` come from the resolved download settings
     /// (nil = no constraint on that axis); `isOriginalQuality` + `sourceHeight` enforce that an
