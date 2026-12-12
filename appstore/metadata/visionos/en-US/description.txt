@@ -1,6 +1,6 @@
 Labstream is an Apple-native client for Plex, Emby, and Jellyfin. It uses a shared custom player built on AVFoundation and uses native UI elements wherever possible. Labstream is only a client, so you need to set up your media server separately and have permission to use it.
 
-All major Apple platforms are supported, with varying levels of polish. Labstream started as a visionOS-only app and grew to cover iPhone, iPad, Apple TV, and Mac.
+All major Apple platforms are supported, with varying levels of polish. Labstream started as a visionOS-only app and grew to cover iPhone, iPad, Apple TV, and Mac. On Apple Vision Pro, Cinema mode expands playback into an immersive theater with the same playback controls.
 
 Labstream is open source at https://github.com/jlipworth/Labstream. Contributions are welcome, especially bug fixes, and so are UI refinements and feature ideas. Plex is currently the best-supported and most-tested backend.
 
