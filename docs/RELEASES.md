@@ -29,6 +29,21 @@ identity installed on the release Mac and backed up in the release 1Password vau
 build was archived from the same commit, validated, uploaded, processed to **VALID**, added to
 **Labstream Internal** and selected for the Mac 1.8.0 version. All four platforms now use 1669.
 
+On 2026-12-12 the maintainer ran the App Review journey from the review notes on a physical iPhone
+with the 1669 TestFlight build, signing in to the dedicated Jellyfin review account. It passed with no
+issues. The reviewer journey is the same on every platform, so this one run is the release's
+reviewer-path check; it does not replace physical acceptance on the other devices (#403). The same
+day a Mac TestFlight smoke of 1669 passed on the release Mac: the TestFlight app updated the install
+from 1663 to 1669 (TestFlight Beta Distribution signature), the app launched signed in to Plex and
+loaded Home, a title's details opened, and a trailer played after the "Allow video transcoding?"
+prompt (original playback is the known copy-lane limit on that Mac's SDR display), then the app quit
+cleanly with no crash report. The reviewer's Jellyfin sign-in was not repeated on the Mac. Also on
+2026-12-12, all four 1669 builds were confirmed in App Store Connect as using no non-exempt
+encryption (matching `ITSAppUsesNonExemptEncryption = false` in each archive), the published App
+Privacy label was confirmed to match the 1669 privacy manifests (seven data types linked to the user,
+none used for tracking), and the 24 screenshots (four per display class) were confirmed complete at
+full resolution.
+
 The previous build, **1.8.0 (build 1668)**, was archived on 2026-12-05 from branch
 `fix/server-prep-queue` at `0b0b1dec` ([#566](https://github.com/jlipworth/Labstream/pull/566),
 not yet merged when archived) for Apple Vision Pro, iPhone and iPad, and Apple TV (no Mac build).
@@ -103,9 +118,9 @@ runtime client identity reads the bundle version and falls back to `0.0.0`.
 | Product | Current source | Latest processed (internal TestFlight) | Selected for the App Store version | Open acceptance |
 | --- | --- | --- | --- | --- |
 | Apple Vision Pro (`Labstream`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | 1.8.0 (build 1669) | Physical TestFlight acceptance and review access. |
-| iPhone and iPad (`LabstreamMobile`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | 1.8.0 (build 1669) | Physical iPhone and iPad acceptance; Duo App Store screenshots. The maintainer has tested on a physical iPhone Duo (the 1649–1653 player-menu changes came from that testing). |
+| iPhone and iPad (`LabstreamMobile`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | 1.8.0 (build 1669) | Physical iPhone and iPad acceptance; Duo App Store screenshots. The App Review journey passed on a physical iPhone with the 1669 TestFlight build on 2026-12-12. The maintainer has tested on a physical iPhone Duo (the 1649–1653 player-menu changes came from that testing). |
 | Apple TV (`LabstreamTV`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | 1.8.0 (build 1669) | Physical Apple TV acceptance. |
-| Mac (`LabstreamMac`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | 1.8.0 (build 1669) | Sandbox and live-host acceptance. A 1.6.1 (build 2) TestFlight install passed launch and receipt/signature checks; no later Mac TestFlight install is recorded. |
+| Mac (`LabstreamMac`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | 1.8.0 (build 1669) | Sandbox and live-host acceptance. A 1.8.0 (build 1669) TestFlight install passed a launch, browse and playback smoke on 2026-12-12; the reviewer's Jellyfin sign-in was not repeated on the Mac. |
 
 ### 1.8.0 internal TestFlight builds
 
