@@ -2,17 +2,25 @@
 
 Labstream is a native Apple-platform client for **your own Plex Media Server, Jellyfin server, or Emby server**.
 
-The repository contains pre-release targets for Apple Vision Pro, iPhone/iPad, Apple TV, and Mac.
-That source coverage does not by itself assert availability in any binary distribution channel;
-there is no public App Store release yet. Platform-specific status and acceptance gates are in the
-[release guide](https://github.com/jlipworth/Labstream/blob/main/docs/RELEASES.md),
-[Mac target guide](https://github.com/jlipworth/Labstream/blob/main/docs/MACOS.md), and
-[tvOS target guide](https://github.com/jlipworth/Labstream/blob/main/docs/TVOS.md).
+Labstream runs on Apple Vision Pro, iPhone, iPad, Apple TV (streaming only, no downloads), and Mac.
+Which builds are available on each platform, and through which channel, is recorded in the
+[release guide](https://github.com/jlipworth/Labstream/blob/main/docs/RELEASES.md).
+
+## Get help
+
+| You want to… | Do this |
+| --- | --- |
+| Report a bug | In the app, choose **Report a problem** (see [Reporting a problem](#reporting-a-problem)). |
+| Ask a question | Check [Common questions](#common-questions), then ask in [Discussions ▸ Q&A](https://github.com/jlipworth/Labstream/discussions/categories/q-a). |
+| Suggest an idea | Post in [Discussions ▸ Ideas](https://github.com/jlipworth/Labstream/discussions/categories/ideas). |
+| Check known problems | Browse [open bug reports](https://github.com/jlipworth/Labstream/issues?q=is%3Aissue%20is%3Aopen%20label%3Abug). |
+| Contact us without a GitHub account, or privately | Email **[support@labstream.app](mailto:support@labstream.app)** (see [Contact](#contact)). |
+| Report a security vulnerability | Privately, as described in the [security policy](https://github.com/jlipworth/Labstream/blob/main/SECURITY.md); never in a public issue. |
 
 ## Requirements
 
 - Apple Vision Pro running **visionOS 26.0** or later; an iPhone/iPad running **iOS/iPadOS 26.1**
-  or later; Apple TV running **tvOS 26** or later; or an Apple-silicon Mac running **macOS 26**.
+  or later; Apple TV running **tvOS 26.0** or later; or an Apple-silicon Mac running **macOS 26.0** or later.
 - A reachable **Plex Media Server**, **Jellyfin server**, or **Emby server** you administer or have access to.
   Plex mode uses a Plex account for PIN/OAuth sign-in; Jellyfin supports a server URL with a
   username (password optional) or Quick Connect; Emby supports an Emby Connect PIN or a manual
@@ -53,25 +61,39 @@ in the [Settings reference](https://github.com/jlipworth/Labstream/blob/main/doc
 
 ## Reporting a problem
 
-Search [existing issues](https://github.com/jlipworth/Labstream/issues?q=is%3Aissue) first; if one
-matches, add your details there. Otherwise use the
-[bug report form](https://github.com/jlipworth/Labstream/issues/new?template=bug_report.yml).
-Include steps to reproduce, your device type (Apple Vision Pro, iPhone, iPad, Apple TV, or Mac),
-OS version, backend (Plex, Jellyfin, or Emby), and the app version and build from the **About**
-section of Settings. Ideas belong in
-[Discussions ▸ Ideas](https://github.com/jlipworth/Labstream/discussions/categories/ideas) and
-questions in [Discussions ▸ Q&A](https://github.com/jlipworth/Labstream/discussions/categories/q-a).
-
 **We want to hear about problems.** Labstream has no analytics, so your report is the only way a
-bug reaches us, and every report is read. The quickest route is **Report a problem** in the app
-(on the playback failure card, in **Settings ▸ About**, or under **Help** on Mac): it opens a short
-GitHub form with your app, device and server details and a redacted report already filled in.
+bug reaches us, and every report is read. A sentence or two is enough; you do not need to diagnose
+anything.
 
-For hard-to-reproduce issues, turn on **Settings ▸ Diagnostics ▸ Enable diagnostic logging**,
-reproduce the problem once, then tap **Report a problem**. The report is redacted before
-you see it (no tokens, hostnames, usernames, paths, or media titles); review it before sharing. The
+1. Open **Report a problem** in the app. It is on the card shown when playback fails, in
+   **Settings ▸ About** and **Settings ▸ Diagnostics**, and on Mac under
+   **Help ▸ Report a Problem…**.
+2. Say what happened.
+3. Choose **Open a GitHub issue**. A short form opens with your note, your app, device and server
+   details, and a redacted diagnostic report already filled in. Review it and press
+   **Submit new issue**. This needs a free GitHub account, and issues are public.
+
+**No GitHub account?** Choose **Share report…** on the same screen and send it to
+[support@labstream.app](mailto:support@labstream.app), or simply email a description with your
+device, OS version, backend (Plex, Jellyfin, or Emby) and the app version and build from
+**Settings ▸ About**.
+
+**On Apple TV**, Report a problem shows a QR code instead: scan it with your phone to open the same
+form with your note and details filled in. To include the diagnostic report, use
+**Settings ▸ Diagnostics ▸ Send log to iPhone** and attach the downloaded file to your issue or
+email.
+
+**Can't get past sign-in?** Report a problem needs a signed-in session, so email
+[support@labstream.app](mailto:support@labstream.app) or use the
+[bug report form](https://github.com/jlipworth/Labstream/issues/new?template=bug_report.yml).
+
+For a problem you can repeat, first turn on **Settings ▸ Diagnostics ▸ Enable diagnostic logging**,
+make the problem happen once, then report it. The report is redacted before you see it (no tokens,
+hostnames, usernames, paths, or media titles); review it before sharing. The
 [bug reporting guide](https://github.com/jlipworth/Labstream/blob/main/docs/REPORTING-BUGS.md)
-has the full steps, per-platform options, and what the report does and does not include.
+has the full steps, the longer manual form, and what the report does and does not include. If an
+[existing issue](https://github.com/jlipworth/Labstream/issues?q=is%3Aissue) already describes your
+problem, add your details there.
 
 ## Contact
 
