@@ -20,7 +20,7 @@ Which builds are available on each platform, and through which channel, is recor
 ## Requirements
 
 - Apple Vision Pro running **visionOS 26.0** or later; an iPhone/iPad running **iOS/iPadOS 26.1**
-  or later; Apple TV running **tvOS 26.0** or later; or an Apple-silicon Mac running **macOS 26.0** or later.
+  or later; Apple TV running **tvOS 26.0** or later; or a Mac (Apple silicon or Intel) running **macOS 26.0** or later.
 - A reachable **Plex Media Server**, **Jellyfin server**, or **Emby server** you administer or have access to.
   Plex mode uses a Plex account for PIN/OAuth sign-in; Jellyfin supports a server URL with a
   username (password optional) or Quick Connect; Emby supports an Emby Connect PIN or a manual
