@@ -1,10 +1,10 @@
 Labstream is a client for media servers that the user runs or is allowed to use (Plex, Jellyfin, or Emby). It does not include, sell, or subscribe to any media.
 
-For review, use the dedicated Jellyfin review server and non-admin account in the Sign-In Information fields. No personal server or account is needed.
+For review, use the dedicated Jellyfin review server and non-admin account. In the Sign-In Information, the User name field holds the server address and the username, in the form "<server address> · user: <username>", and the Password field holds the password. No personal server or account is needed.
 
 Sign in:
 1. Launch Labstream and choose Jellyfin.
-2. Enter the server address from the Sign-In Information fields, select Username / Password, enter the username and password, and select Sign in with Jellyfin.
+2. Enter the server address (the User name field before "· user:"), select Username / Password, enter the username (after "user:") and the password, and select Sign in with Jellyfin.
 
 Try the main journey:
 1. Open the Libraries tab, then Movies (if a Choose Libraries dialog appears, select Save Selection). Open Spring or Wing It! (open films by the Blender Foundation), then play it from the title's details.
