@@ -1,24 +1,18 @@
-Labstream is a native media client for the Plex, Jellyfin, or Emby server you administer or are authorized to access.
+Labstream is an Apple-native client for Plex, Emby, and Jellyfin. It uses a shared custom player built on AVFoundation and uses native UI elements wherever possible. Labstream is only a client, so you need to set up your media server separately and have permission to use it.
 
-Browse your libraries, search, play video and music, resume where you left off, and keep selected media offline on supported devices. Labstream uses a shared custom AVFoundation player while preserving platform-native navigation and controls.
+All major Apple platforms are supported, with varying levels of polish. Labstream started as a visionOS-only app and grew to cover iPhone, iPad, Apple TV, and Mac. On Apple Vision Pro, Cinema mode expands playback into an immersive theater with the same playback controls.
 
-Features:
+Labstream is open source at https://github.com/jlipworth/Labstream. Contributions are welcome, especially bug fixes, and so are UI refinements and feature ideas. Plex is currently the best-supported and most-tested backend.
 
-• Plex, Jellyfin, and Emby sign-in and server selection
+Downloads use a custom engine and are best-effort. Jellyfin has no server-side conversion for downloads, so Labstream makes up for it by saving the server's live transcode or remux stream to your device. Apple TV does not support downloads.
 
-• Home, library, search, details, seasons, and episodes
+Requirements:
+• A Plex, Emby, or Jellyfin server you can sign in to
+• iPhone or iPad with iOS or iPadOS 26.1 or later
+• Apple Vision Pro with visionOS 26.0 or later
+• Apple TV with tvOS 26.0 or later
+• Mac with macOS 26.0 or later
 
-• Video and music playback with subtitles, chapters, playback speed, and quality controls
+Need help or found a bug? Setup help, common questions, and how to report an issue are at https://labstream.app/support/, or email support@labstream.app.
 
-• Watch progress, Up Next, and episode autoplay
-
-• Offline downloads on iPhone, iPad, Mac, and Apple Vision Pro, with a resumable queue, whole-season downloads, up to five at a time, and optional server-side preparation through Plex optimize or Emby Convert
-
-• Native experiences for iPhone/iPad, Apple TV, Mac, and Apple Vision Pro
-
-• Local, opt-in diagnostics designed to redact credentials, servers, and media titles
-• Report a problem from inside the app: a short form, filled in for you, with a redacted report you review first
-
-Labstream does not bundle or sell media. A separate optional project-operated review/demo service hosts licensed sample media. You need a compatible media server and must have permission to access and stream its content. Apple TV is streaming-only. Labstream is open source and built on feedback: bug reports and ideas are welcome, and every report is read. It is unofficial, and not affiliated with or endorsed by Plex, the Jellyfin project, or Emby Media.
-
-Films shown in the screenshots are open films by the Blender Foundation, used under Creative Commons Attribution licenses. Credits: https://labstream.app/credits/
+Labstream is not affiliated with or endorsed by Plex, Emby, or Jellyfin.
