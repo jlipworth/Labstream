@@ -130,7 +130,7 @@ Labstream is unofficial and independent. It is not affiliated with, endorsed by,
 - Python 3.11+ and [`uv`](https://docs.astral.sh/uv/getting-started/installation/) for documentation and repository tooling checks.
 - A Plex, Jellyfin, or Emby server you control or have permission to access.
 
-`LabstreamMac` builds directly for an Apple-silicon Mac running macOS 26; it has no simulator lane.
+`LabstreamMac` runs on Apple silicon and Intel Macs with macOS 26 or later (the App Store build is universal). The development host helper builds for Apple silicon only, and there is no simulator lane.
 
 ### Build and smoke
 

@@ -8,13 +8,15 @@ body:
       value: |
         Thanks for taking the time to file a bug.
 
-        Labstream has no developer-operated backend and does not automatically send
-        diagnostics to the developer, so this issue is what we'll see — please
-        give us enough to reproduce it. The fastest, safest way to share context is the
-        built-in **diagnostic report** (Settings ▸ Diagnostics), which is redacted for
-        you. See the field near the bottom of this form.
+        **Easier option:** in the app, choose **Report a problem** (Settings ▸ About, the
+        playback failure card, or Help ▸ Report a Problem… on Mac). It opens a shorter form
+        with your app, device and server details and a redacted diagnostic report already
+        filled in. Use this longer form if you can't use the app's report.
 
-        Before filing, a quick scan of the [Support guide](https://github.com/jlipworth/Labstream/blob/main/SUPPORT.md)
+        Labstream does not send analytics or diagnostics to the developer automatically, so
+        this issue is what we'll see — please give us enough to reproduce it.
+
+        Before filing, a quick scan of the [Support guide](https://labstream.app/support/)
         may already answer common playback / sign-in / remote-access questions, and a quick
         [search of existing issues](https://github.com/jlipworth/Labstream/issues?q=is%3Aissue)
         avoids duplicates — if one matches, add your details there instead.
@@ -134,12 +136,11 @@ body:
       label: Diagnostic report (redacted)
       description: >
         In the app, go to **Settings ▸ Diagnostics**, turn on **Enable diagnostic
-        logging**, reproduce the problem once, then tap **Send feedback to developer**
-        (or **Copy diagnostic report** on visionOS, iPhone, iPad, or Mac) and paste
-        it here. Copy and Export are not available on Apple TV; use Send feedback
-        or Open a GitHub issue and review the on-screen preview. The report is
-        automatically redacted — it omits tokens, client identifiers, hostnames/IP
-        addresses, full URLs, usernames, library paths, filenames, and media titles.
+        logging**, reproduce the problem once, then tap **Copy diagnostic report** and paste
+        it here. On Apple TV, use **Send log to iPhone** in the same section and attach the
+        downloaded file instead. The report is automatically redacted — it omits tokens,
+        client identifiers, hostnames/IP addresses, full URLs, usernames, library paths,
+        filenames, and media titles.
         See the
         [Report a bug guide](https://github.com/jlipworth/Labstream/blob/main/docs/REPORTING-BUGS.md)
         for the full walkthrough. Optional, but it greatly speeds up a fix.

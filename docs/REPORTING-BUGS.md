@@ -1,7 +1,6 @@
 # Report a bug
 
-**We want your reports.** Labstream is an open-source project with no analytics and no
-developer-run backend, so a report from you is the only way a crash, a stuck download or a film
+**We want your reports.** Labstream is an open-source project with no analytics, so a report from you is the only way a crash, a stuck download or a film
 that will not play ever reaches us. Every report is read. A two-line report is useful; you do not
 need to diagnose anything.
 
@@ -29,7 +28,13 @@ log**, which reaches further back. The link works only while that screen is open
 file to your issue or email.
 
 **No GitHub account?** Use **Share report…** on the same screen and send it to
-[support@labstream.app](mailto:support@labstream.app), or just email a description.
+[support@labstream.app](mailto:support@labstream.app), or just email a description. On Apple TV,
+email the file from **Send log to iPhone** instead.
+
+**Can't get past sign-in?** Report a problem is reached from inside the signed-in app (Settings,
+the playback card, or the Mac Help menu), so email
+[support@labstream.app](mailto:support@labstream.app) or use
+[the longer form](#the-longer-form) instead.
 
 A link can only hold so much, so the form receives the report's summary (build, device, server,
 crash summaries, last playback) and as many of the most recent events as fit. The complete report
@@ -54,9 +59,8 @@ asks for your Labstream version and build (the **About** section at the bottom o
 platform and OS version, which backend you use (Plex / Jellyfin / Emby), and how badly the problem
 affects you.
 
-If you are testing Mac or Apple TV, say so explicitly and include macOS or tvOS as the platform.
-All platform targets remain pre-release, and reproducible source-build or TestFlight reports are
-useful when they identify the exact platform, version, and build.
+Say whether you installed from the App Store, TestFlight, or a source build. Reports from any of
+them are useful when they identify the exact platform, version, and build.
 
 ## What's in the diagnostic report — and what isn't
 

@@ -4,8 +4,8 @@ contact_links:
     url: https://github.com/jlipworth/Labstream/security/advisories/new
     about: Never post vulnerabilities, credentials, server details, or unreviewed logs in a public issue.
   - name: Support & troubleshooting
-    url: https://github.com/jlipworth/Labstream/blob/main/SUPPORT.md
-    about: Requirements, getting started, and answers to common playback / sign-in / remote-access questions. Check here first.
+    url: https://labstream.app/support/
+    about: Requirements, common playback / sign-in / remote-access questions, and how to reach support by email without a GitHub account. Check here first.
   - name: How to report a bug (with a redacted diagnostic report)
     url: https://github.com/jlipworth/Labstream/blob/main/docs/REPORTING-BUGS.md
     about: Step-by-step guide to capturing a privacy-safe diagnostic report before you open a bug.
