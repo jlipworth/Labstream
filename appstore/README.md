@@ -12,3 +12,8 @@ layout and the managed fields are described at the top of that script.
 - `review_notes.txt` is the App Review note. Re-check it on clean installs of the exact release
   candidate before submission (see `docs/plans/2026-09-15-store-demo-capture.md`).
 - `whats_new.txt` stays empty for the first public version and describes each later update.
+- The subtitle and name must not contain other developers' product names (Plex, Jellyfin, Emby):
+  App Review rejected "Plex, Jellyfin & Emby client" under guideline 4.1(c). Supported servers
+  can be described in the description, keywords, and review notes. The name and subtitle are
+  shared by all four platforms and cannot be changed while any platform's version is in review or
+  pending release (the API returns HTTP 409), so settle them before submitting.
