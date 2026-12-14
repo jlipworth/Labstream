@@ -95,6 +95,9 @@ The sandboxed production and development builds enable both outgoing network acc
 network-server entitlement required by the media compatibility proxy. The listener remains
 restricted to the loopback interface; it is not a LAN media server. Without the listener
 entitlement, proxy startup fails even when direct server browsing and playback work.
+App Review asked about this entitlement under guideline 2.4.5(i) on the 1.8.0 submission; answer
+such a question in App Store Connect by describing the loopback-only playback proxy. No new
+binary is needed.
 ## Local network permission and Debug launcher identity
 
 The host helper sets `ENABLE_DEBUG_DYLIB=NO`. Xcode's small Debug launcher was observed
