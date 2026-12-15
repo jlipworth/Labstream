@@ -122,6 +122,9 @@ class MetadataTests(unittest.TestCase):
                      "reviewer@example.com"):
             self.assertTrue(am.problems_for(notes, f"Sign in to {leak} now.", "ios"), leak)
         self.assertFalse(am.problems_for(notes, "Use the address in Sign-In Information, e.g. there.", "ios"))
+        self.assertFalse(am.problems_for(
+            notes, "The app includes com.apple.security.network.server for a loopback proxy.", "macos"))
+        self.assertTrue(am.problems_for(notes, "Use apple.com.example.net to sign in.", "macos"))
 
     def test_pull_does_not_copy_review_notes_with_an_address(self):
         code, out = self.pull(FakeClient(notes="Server: review.example.org"))

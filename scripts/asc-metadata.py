@@ -82,8 +82,11 @@ REVIEW_FIELDS = (Field("review_notes.txt", "notes", 4000, no_addresses=True),)
 
 ID_PATTERN = re.compile(r"\b\d{8,}\b|\b[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}\b")
 # URLs, IPv4 addresses, and dotted hostnames (including the domain of an email address).
+# Apple's reverse-DNS identifiers (com.apple.security.network.server) are entitlement names, not
+# servers, so a dotted name starting with "com.apple." is not treated as a hostname.
 ADDRESS_PATTERN = re.compile(
-    r"\b[a-z][a-z0-9+.-]*://\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b",
+    r"\b[a-z][a-z0-9+.-]*://\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b"
+    r"|(?<![\w.-])(?!com\.apple\.)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b",
     re.IGNORECASE,
 )
 

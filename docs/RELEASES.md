@@ -65,6 +65,12 @@ were withdrawn, the subtitle was changed to "Stream from your media servers", an
 were resubmitted with the same build 1669 at 22:07–22:09 UTC. All four are **Waiting for Review**
 again; iOS needs a new approval.
 
+**macOS rejected again on 2026-12-15, resubmitted the same day.** An automated App Review check
+rejected the macOS version again for `com.apple.security.network.server`: the reply in the message
+thread was not enough, and the explanation also has to be in the App Review Information notes. The
+macOS review notes now include it, a reply pointed to them, and macOS was resubmitted with build 1669
+at 13:41 UTC. The subtitle issue did not recur. iOS, tvOS and visionOS stayed in the queue.
+
 The previous build, **1.8.0 (build 1668)**, was archived on 2026-12-05 from branch
 `fix/server-prep-queue` at `0b0b1dec` ([#566](https://github.com/jlipworth/Labstream/pull/566),
 not yet merged when archived) for Apple Vision Pro, iPhone and iPad, and Apple TV (no Mac build).
