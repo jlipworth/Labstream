@@ -71,6 +71,14 @@ thread was not enough, and the explanation also has to be in the App Review Info
 macOS review notes now include it, a reply pointed to them, and macOS was resubmitted with build 1669
 at 13:41 UTC. The subtitle issue did not recur. iOS, tvOS and visionOS stayed in the queue.
 
+**iOS and visionOS released on 2026-12-18.** By 14:00 UTC App Review had approved iOS, tvOS and
+visionOS, and all three waited at **Pending Developer Release** (manual release). The maintainer
+released iOS and visionOS through the App Store Connect API; both reached **Ready for Sale** with
+build 1669. tvOS is approved but held at **Pending Developer Release**, and macOS is still
+**Waiting for Review** after the 2026-12-15 resubmission. If macOS is later rejected over code it
+shares with the other platforms, the fix needs a new build and a follow-up release on the platforms
+already released.
+
 The previous build, **1.8.0 (build 1668)**, was archived on 2026-12-05 from branch
 `fix/server-prep-queue` at `0b0b1dec` ([#566](https://github.com/jlipworth/Labstream/pull/566),
 not yet merged when archived) for Apple Vision Pro, iPhone and iPad, and Apple TV (no Mac build).
