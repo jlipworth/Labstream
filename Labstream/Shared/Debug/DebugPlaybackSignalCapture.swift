@@ -108,9 +108,16 @@ enum DebugPlaybackSignalCapture {
     /// Explicit DEBUG backend measurement. Refuses existing effects and restores only its own mix.
     @MainActor static func observeTapWindow(player: AVPlayer, runID: UUID, directory: URL,
                                             label: String, mode: String) async throws {
-        guard let item = player.currentItem, item.audioMix == nil, ["mixed", "asset"].contains(mode) else {
-            throw CaptureError.invalidTime
-        }
+        guard let item = player.currentItem else { throw CaptureError.itemChanged }
+        let (tap, mix) = try await installTap(player: player, item: item, mode: mode)
+        defer { if item.audioMix === mix { item.audioMix = nil } }
+        _ = try await observeTapWindow(player: player, runID: runID, directory: directory,
+                                       label: label, mode: mode, item: item, tap: tap, mix: mix)
+    }
+
+    @MainActor static func installTap(player: AVPlayer, item: AVPlayerItem,
+                                      mode: String) async throws -> (DebugPlaybackAudioTap, AVAudioMix) {
+        guard item.audioMix == nil, ["mixed", "asset"].contains(mode) else { throw CaptureError.invalidTime }
         var trackID: CMPersistentTrackID = 0
         if mode == "asset" {
             let tracks = try await item.asset.loadTracks(withMediaType: .audio)
@@ -121,15 +128,27 @@ enum DebugPlaybackSignalCapture {
         guard player.currentItem === item else { throw CaptureError.itemChanged }
         let tap = try DebugPlaybackAudioTap()
         let mix = try tap.installIfUnmixed(to: item, trackID: trackID)
+        do {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while tap.publishedRows == 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            return (tap, mix)
+        } catch {
+            if item.audioMix === mix { item.audioMix = nil }
+            throw error
+        }
+    }
+
+    /// The seek control reuses one tap so it can verify the epoch changed at each boundary.
+    @MainActor static func observeTapWindow(player: AVPlayer, runID: UUID, directory: URL,
+                                            label: String, mode: String, item: AVPlayerItem,
+                                            tap: DebugPlaybackAudioTap, mix: AVAudioMix) async throws -> Bool {
         var publishedTap = false
         defer {
-            if item.audioMix === mix { item.audioMix = nil }
             if !publishedTap { try? FileManager.default.removeItem(at: directory.appendingPathComponent("tap.json")) }
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while tap.publishedRows == 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        guard player.currentItem === item, item.audioMix === mix else { throw CaptureError.itemChanged }
         let epoch = tap.streamEpoch
         let firstRow = tap.publishedRows
         let startHost = CACurrentMediaTime()
@@ -148,6 +167,9 @@ enum DebugPlaybackSignalCapture {
         }
         DebugPlaybackEvidence.exportTapSummary(summary)
         publishedTap = true
+        return summary["audioCoverage"] as? String == "captured" && summary["overflow"] as? Bool == false
+            && summary["unsupportedFormat"] as? Bool == false && summary["invalidTime"] as? Bool == false
+            && (summary["audioMaxTimestampGapSeconds"] as? Double ?? .infinity) <= 0.005
     }
     #endif
 

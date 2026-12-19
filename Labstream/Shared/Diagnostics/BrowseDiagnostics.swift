@@ -9,7 +9,9 @@ import PMSKit
 enum BrowseDiagnostics {
     struct Summary {
         let fields: [String: DiagnosticFieldValue]
+        #if DEBUG
         let consoleLine: String
+        #endif
     }
 
     static func libraryGridPage(items: [MediaItem],
@@ -23,6 +25,7 @@ enum BrowseDiagnostics {
                                 limit: Int,
                                 total: Int?) -> Summary {
         let facts = facts(for: items)
+        let sampleText = sample(items, startingAt: startIndex, limit: 16)
         let fields: [String: DiagnosticFieldValue] = [
             "backend": .label(backend),
             "source_id": .identifier(sourceID),
@@ -38,8 +41,9 @@ enum BrowseDiagnostics {
             "unique_rows": .int(facts.uniqueRows),
             "duplicate_item_ids": .label(facts.duplicateItemIDs),
             "duplicate_rows": .label(facts.duplicateRows),
-            "sample": .label(sample(items, startingAt: startIndex, limit: 16)),
+            "sample": .label(sampleText),
         ]
+        #if DEBUG
         let line = [
             "backend=\(safeToken(backend))",
             "source=\(signature(sourceID))",
@@ -55,9 +59,12 @@ enum BrowseDiagnostics {
             "uniqueRows=\(facts.uniqueRows)",
             "dupIDs=\(facts.duplicateItemIDs)",
             "dupRows=\(facts.duplicateRows)",
-            "sample=\(sample(items, startingAt: startIndex, limit: 16))",
+            "sample=\(sampleText)",
         ].joined(separator: " ")
         return Summary(fields: fields, consoleLine: line)
+        #else
+        return Summary(fields: fields)
+        #endif
     }
 
     static func containerChildren(rawItems: [MediaItem],
@@ -66,6 +73,7 @@ enum BrowseDiagnostics {
                                   container: MediaItem,
                                   childrenAreEpisodes: Bool) -> Summary {
         let facts = facts(for: rawItems)
+        let sampleText = sample(rawItems, startingAt: 0, limit: 12)
         let fields: [String: DiagnosticFieldValue] = [
             "backend": .label(backend),
             "container_id": .identifier(container.ratingKey),
@@ -78,8 +86,9 @@ enum BrowseDiagnostics {
             "unique_rows": .int(facts.uniqueRows),
             "duplicate_item_ids": .label(facts.duplicateItemIDs),
             "duplicate_rows": .label(facts.duplicateRows),
-            "sample": .label(sample(rawItems, startingAt: 0, limit: 12)),
+            "sample": .label(sampleText),
         ]
+        #if DEBUG
         let line = [
             "backend=\(safeToken(backend))",
             "container=\(signature(container.ratingKey))",
@@ -92,9 +101,12 @@ enum BrowseDiagnostics {
             "uniqueRows=\(facts.uniqueRows)",
             "dupIDs=\(facts.duplicateItemIDs)",
             "dupRows=\(facts.duplicateRows)",
-            "sample=\(sample(rawItems, startingAt: 0, limit: 12))",
+            "sample=\(sampleText)",
         ].joined(separator: " ")
         return Summary(fields: fields, consoleLine: line)
+        #else
+        return Summary(fields: fields)
+        #endif
     }
 
     private struct Facts {

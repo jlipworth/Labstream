@@ -5,7 +5,7 @@ import PMSKit
 
 /// Launch-argument driven simulator probe for the Emby OFFLINE DOWNLOAD path.
 ///
-/// Mirrors `DebugPlexDownloadProbe`/`DebugEmbyPlaybackProbe`: it runs inside the signed-in app
+/// Mirrors `DebugPlexDownloadProbe`/`DebugMediaBrowserPlaybackProbe`: it runs inside the signed-in app
 /// process on the booted simulator, so it exercises the app's real `DownloadManager.downloadEmby`
 /// path (and the authoritative download-profile negotiation) against the live server, using the
 /// restored Keychain Emby session — no tokens exposed. The headless PMSKit `LiveEmbyDownloadProbe`
@@ -41,7 +41,7 @@ enum DebugEmbyDownloadProbe {
         AppDiagnostics.setEnabled(true)
         defer { AppDiagnostics.setEnabled(priorDiagnosticsEnabled) }
 
-        let rawQuery = DebugDownloadProbeSupport.value(after: "--vp-probe-query", in: arguments)
+        let rawQuery = DebugLaunchArguments.value(after: "--vp-probe-query", in: arguments)
         let trimmedQuery = rawQuery?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let query = trimmedQuery, !query.isEmpty else {
             log.error("probe.fail reason=missing_probe_query")
@@ -55,11 +55,10 @@ enum DebugEmbyDownloadProbe {
         let startOptimize = arguments.contains("--vp-probe-start-optimize")
         let refreshExisting = arguments.contains("--vp-probe-refresh-existing")
         let observeOnly = arguments.contains("--vp-probe-observe-record")
-        let resumeObserved = arguments.contains("--vp-probe-resume-observed")
         let keepRecord = arguments.contains("--vp-probe-keep-record")
         let deleteExisting = arguments.contains("--vp-probe-delete-existing")
-        let preset = DebugDownloadProbeSupport.value(after: "--vp-probe-download-preset", in: arguments) ?? "1080p 8 Mbps"
-        let observeSeconds = DebugDownloadProbeSupport.intValue(after: "--vp-probe-observe-seconds", in: arguments) ?? 30
+        let preset = DebugLaunchArguments.value(after: "--vp-probe-download-preset", in: arguments) ?? "1080p 8 Mbps"
+        let observeSeconds = DebugLaunchArguments.intValue(after: "--vp-probe-observe-seconds", in: arguments) ?? 30
 
         let querySummary = DiagnosticRedactor.probeQuerySummary(query)
         log.notice("probe.start backend=\(appModel.activeBackend.rawValue, privacy: .public) query=\(querySummary, privacy: .public) start=\(startDownload, privacy: .public) startOptimize=\(startOptimize, privacy: .public) refreshExisting=\(refreshExisting, privacy: .public)")
@@ -98,28 +97,8 @@ enum DebugEmbyDownloadProbe {
                 return
             }
             if observeOnly {
-                let before = await observeDetailed(recordKey: recordKey, manager: downloadManager,
-                                                   seconds: resumeObserved ? 1 : observeSeconds)
-                if resumeObserved {
-                    downloadManager.retry(ratingKey: recordKey)
-                    try? await Task.sleep(for: .milliseconds(500))
-                    let resumeStart = DebugDownloadProbeSupport.observation(forRecordKey: recordKey, in: downloadManager)
-                    let after = await observeDetailed(recordKey: recordKey, manager: downloadManager,
-                                                      seconds: observeSeconds)
-                    let resumedAtCheckpoint = before.bytes > 0 && resumeStart.bytes >= before.bytes
-                    let keptProgress = resumedAtCheckpoint
-                        && after.bytes >= before.bytes
-                        && after.progress >= max(0, before.progress * 0.95)
-                    log.notice("probe.resume_check keptProgress=\(keptProgress, privacy: .public) resumedAtCheckpoint=\(resumedAtCheckpoint, privacy: .public) paused=\(before.progress, privacy: .public) after=\(after.progress, privacy: .public) bytes=\(after.bytes, privacy: .public)")
-                    AppDiagnostics.record(.downloads, "probe.emby_download.resume_check", fields: [
-                        "download_id": .identifier(recordKey),
-                        "kept_progress": .bool(keptProgress),
-                        "resumed_at_checkpoint": .bool(resumedAtCheckpoint),
-                        "paused_bytes": .int(before.bytes),
-                        "resume_start_bytes": .int(resumeStart.bytes),
-                        "bytes": .int(after.bytes),
-                    ])
-                }
+                await DebugDownloadProbeSupport.observe(recordKey: recordKey, manager: downloadManager,
+                                                        seconds: observeSeconds, backend: .emby, log: log)
                 return
             }
 
@@ -180,7 +159,9 @@ enum DebugEmbyDownloadProbe {
             }
 
             await downloadManager.downloadEmby(item, choice: startOptimize ? .optimize(targetName: preset) : .original)
-            let progressed = await observe(recordKey: recordKey, manager: downloadManager, seconds: observeSeconds)
+            let progressed = await DebugDownloadProbeSupport.observe(
+                recordKey: recordKey, manager: downloadManager, seconds: observeSeconds,
+                backend: .emby, log: log).progressed
             // Never let the (large, non-resumable) transcode run to completion on the sim unless an
             // interruption/resume probe explicitly asks to keep the paused checkpoint for relaunch.
             if !keepRecord { downloadManager.delete(ratingKey: recordKey) }
@@ -220,29 +201,6 @@ enum DebugEmbyDownloadProbe {
     /// Observe the download record until it makes progress, completes, or fails. Returns whether the
     /// transfer demonstrably moved (status reached `.downloading` or bytes advanced) — the on-device
     /// signal that the app glue actually kicked off the transfer.
-    private static func observe(recordKey: String, manager: DownloadManager, seconds: Int) async -> Bool {
-        let result = await observeDetailed(recordKey: recordKey, manager: manager, seconds: seconds)
-        return result.status == "downloading" || result.bytes > 0 || result.progress > 0
-    }
-
-    private static func observeDetailed(recordKey: String, manager: DownloadManager, seconds: Int) async -> DebugDownloadProbeSupport.Observation {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
-        var latest = DebugDownloadProbeSupport.observation(forRecordKey: recordKey, in: manager)
-        while ContinuousClock.now < deadline {
-            latest = DebugDownloadProbeSupport.observation(forRecordKey: recordKey, in: manager)
-            log.notice("probe.observe status=\(latest.status, privacy: .public) progress=\(latest.progress, privacy: .public) bytes=\(latest.bytes, privacy: .public)")
-            AppDiagnostics.record(.downloads, "probe.emby_download.observe", fields: [
-                "status": .label(latest.status),
-                "progress_pct": .int(Int((latest.progress * 100).rounded())),
-                "bytes": .int(latest.bytes),
-            ])
-            let record = manager.records.first { $0.ratingKey == recordKey }
-            if record?.isComplete == true || record?.status == .failed { break }
-            try? await Task.sleep(for: .seconds(5))
-        }
-        return latest
-    }
-
     /// Safe #133 live probe: trigger the same item-refresh request used by the convert reuse path,
     /// then poll unfiltered PlaybackInfo for API-visible converted File sources. Logs only counts
     /// and generic source shape, not tokens or file paths.

@@ -150,20 +150,14 @@ nonisolated struct DebugPlaybackAudioTap: @unchecked Sendable {
               startHost.isFinite, endHost.isFinite, endHost >= startHost, endPTS >= startPTS else {
             throw NSError(domain: "SignalTapWindow", code: 1)
         }
-        var selected: [Row] = []
-        var raw = Data()
-        var rows: [[String: Double]] = []
+        let (selected, rows) = try saveWindow(to: directory, startRow: startRow, limit: limit, startHost: startHost) { row in
+            row.host >= startHost && row.host <= endHost && row.epoch == requiredEpoch
+                && row.pts >= startPTS && row.pts < startPTS + 8
+        }
         var squares = [0.0, 0.0]
         var peak = 0.0
-        for index in startRow..<limit {
-            let row = storage.rows[index]
-            guard row.host >= startHost, row.host <= endHost, row.epoch == requiredEpoch,
-                  row.pts >= startPTS, row.pts < startPTS + 8 else { continue }
-            selected.append(row)
-            rows.append(["pts": row.pts, "host": row.host - startHost, "frames": Double(row.count),
-                         "offset": Double(raw.count), "flags": Double(row.flags), "epoch": Double(row.epoch)])
+        for row in selected {
             let first = storage.samples.advanced(by: row.offset / 4)
-            raw.append(contentsOf: UnsafeRawBufferPointer(start: first, count: row.count * 8))
             for sample in 0..<row.count {
                 for channel in 0..<2 {
                     let value = Double(first[sample * 2 + channel])
@@ -190,33 +184,46 @@ nonisolated struct DebugPlaybackAudioTap: @unchecked Sendable {
             summary["audioPeak"] = peak
             summary["audioCoverage"] = stable && first.pts <= startPTS + 0.5 && final >= endPTS - 0.25 ? "captured" : "partial"
         }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Task.checkCancellation()
-        try raw.write(to: directory.appendingPathComponent("tap.f32le"), options: .atomic)
         if streamEpoch != requiredEpoch { summary["epochStable"] = false; summary["audioCoverage"] = "partial" }
         let manifest: [String: Any] = ["schema": 1, "runID": runID.uuidString, "window": window,
             "scope": summary["scope"]!, "sampleRate": 48000, "requestedDurationSeconds": 8,
             "channels": 2, "rows": rows, "summary": summary, "initialPosition": startPTS, "position": endPTS]
-        try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
-            .write(to: directory.appendingPathComponent("tap.json"), options: .atomic)
+        try writeManifest(manifest, to: directory)
         return summary
     }
 
     func save(to directory: URL, startHostTime: Double) throws {
-        let count = storage.published.load(ordering: .acquiring)
-        let rows = (0..<count).map { index -> [String: Double] in
-            let row = storage.rows[index]
-            return ["pts": row.pts, "host": row.host - startHostTime,
-                    "frames": Double(row.count), "offset": Double(row.offset),
-                    "flags": Double(row.flags), "epoch": Double(row.epoch)]
-        }
-        let frames = count == 0 ? 0 : storage.rows[count-1].offset/8 + storage.rows[count-1].count
-        try Data(bytes: storage.samples, count: frames * 8)
-            .write(to: directory.appendingPathComponent("tap.f32le"), options: .atomic)
+        // The standalone host needs the entire recording, including preroll and all epochs.
+        let (_, rows) = try saveWindow(to: directory, startRow: 0, limit: publishedRows,
+                                       startHost: startHostTime) { _ in true }
         let manifest: [String: Any] = ["schema": 1, "scope": postEffects ? "post-effects-mix-not-speakers" : "pre-effects-mix-not-speakers",
             "sampleRate": 48000, "channels": 2, "rows": rows,
             "overflow": storage.overflow.load(ordering: .relaxed),
             "unsupportedFormat": storage.unsupported.load(ordering: .relaxed)]
+        try writeManifest(manifest, to: directory)
+    }
+
+    private func saveWindow(to directory: URL, startRow: Int, limit: Int, startHost: Double,
+                            includes: (Row) -> Bool) throws -> ([Row], [[String: Double]]) {
+        var selected: [Row] = []
+        var raw = Data()
+        var rows: [[String: Double]] = []
+        for index in startRow..<limit {
+            let row = storage.rows[index]
+            guard includes(row) else { continue }
+            selected.append(row)
+            rows.append(["pts": row.pts, "host": row.host - startHost, "frames": Double(row.count),
+                         "offset": Double(raw.count), "flags": Double(row.flags), "epoch": Double(row.epoch)])
+            let first = storage.samples.advanced(by: row.offset / 4)
+            raw.append(contentsOf: UnsafeRawBufferPointer(start: first, count: row.count * 8))
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Task.checkCancellation()
+        try raw.write(to: directory.appendingPathComponent("tap.f32le"), options: .atomic)
+        return (selected, rows)
+    }
+
+    private func writeManifest(_ manifest: [String: Any], to directory: URL) throws {
         try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
             .write(to: directory.appendingPathComponent("tap.json"), options: .atomic)
     }

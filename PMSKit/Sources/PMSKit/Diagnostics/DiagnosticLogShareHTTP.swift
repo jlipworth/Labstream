@@ -1,3 +1,4 @@
+#if os(tvOS) || (os(macOS) && DEBUG)
 import Foundation
 
 /// The HTTP side of "Send log to iPhone" on Apple TV, with no sockets in it.
@@ -202,3 +203,4 @@ public enum DiagnosticLogShareHTTP {
             : String(format: "%.1f MB", Double(bytes) / 1_048_576)
     }
 }
+#endif

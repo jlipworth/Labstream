@@ -25,7 +25,7 @@ enum DebugPlaybackScenario {
     struct Blocked: Error { let reason: Reason }
 
     static func name(_ arguments: [String]) -> Name? {
-        Name(rawValue: DebugPlaybackProbeSupport.value(after: "--vp-probe-scenario", in: arguments) ?? "seek")
+        Name(rawValue: DebugLaunchArguments.value(after: "--vp-probe-scenario", in: arguments) ?? "seek")
     }
 
     static func admitted(_ arguments: [String], bitrateKbps: Int) -> Bool {
@@ -85,7 +85,7 @@ enum DebugPlaybackScenario {
         let tapRequested = arguments.contains("--vp-probe-observe-tap")
         guard tapRequested || arguments.contains("--vp-probe-observe-signals") else { return }
         guard !(tapRequested && arguments.contains("--vp-probe-observe-signals")),
-              let raw = DebugPlaybackProbeSupport.value(after: tapRequested ? "--vp-probe-observe-tap" : "--vp-probe-observe-signals", in: arguments),
+              let raw = DebugLaunchArguments.value(after: tapRequested ? "--vp-probe-observe-tap" : "--vp-probe-observe-signals", in: arguments),
               let runID = UUID(uuidString: raw) else { throw Blocked(reason: .invalidOptions) }
         #if os(visionOS) || os(macOS)
         if #available(visionOS 27, macOS 27, *) {
@@ -95,7 +95,7 @@ enum DebugPlaybackScenario {
                 do {
                     try await DebugPlaybackSignalCapture.observeTapWindow(player: player, runID: runID,
                         directory: directory, label: label,
-                        mode: DebugPlaybackProbeSupport.value(after: "--vp-probe-tap-track", in: arguments) ?? "mixed")
+                        mode: DebugLaunchArguments.value(after: "--vp-probe-tap-track", in: arguments) ?? "mixed")
                 } catch DebugPlaybackSignalCapture.CaptureError.unsupportedPCM {
                     throw Blocked(reason: .unsupportedTrack)
                 } catch DebugPlaybackSignalCapture.CaptureError.invalidTime {

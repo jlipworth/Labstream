@@ -5,24 +5,8 @@ import os
 import PMSKit
 
 /// Shared app-side scaffolding for DEBUG playback probes.
-///
-/// Jellyfin and Emby playback probes intentionally keep their backend-specific item
-/// resolution and remote stream opening in their own files. The launch-arg parsing,
-/// diagnostics guard, redacted query fields, playback readiness wait, progress hold, and
-/// probe error shape are backend-agnostic and live here to keep probe behavior from
-/// drifting.
 @MainActor
 enum DebugPlaybackProbeSupport {
-    enum StartupStage: String {
-        case contentTaskEntered, restoreSkipped, restoreBegin, restoreDone
-        case backendSwitchBegin, backendSwitchDone, jellyfinEntry, optionsReady, admitted
-        case discoveryPrepared, discoveryBlocked
-    }
-    static func recordStartupStage(_ stage: StartupStage) {
-        guard ProcessInfo.processInfo.arguments.contains("--vp-probe-jellyfin-playback") else { return }
-        Logger(subsystem: "org.labstream.Labstream", category: "PlaybackEvidence")
-            .notice("evidence.startup stage=\(stage.rawValue, privacy: .public) cancelled=\(Task.isCancelled, privacy: .public)")
-    }
     struct LaunchOptions {
         let query: String
         let bitrateKbps: Int
@@ -48,7 +32,7 @@ enum DebugPlaybackProbeSupport {
     }
 
     static func launchOptions(from arguments: [String], defaultBitrateKbps: Int) -> LaunchOptions? {
-        let rawQuery = value(after: "--vp-probe-query", in: arguments)
+        let rawQuery = DebugLaunchArguments.value(after: "--vp-probe-query", in: arguments)
         let trimmedQuery = rawQuery?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let query = trimmedQuery, !query.isEmpty else { return nil }
         let bounds: [(String, ClosedRange<Int>)] = [
@@ -59,15 +43,15 @@ enum DebugPlaybackProbeSupport {
             ("--vp-probe-bitrate-kbps", 0...1_000_000)
         ]
         for (flag, range) in bounds where arguments.contains(flag) {
-            guard let value = intValue(after: flag, in: arguments), range.contains(value) else { return nil }
+            guard let value = DebugLaunchArguments.intValue(after: flag, in: arguments), range.contains(value) else { return nil }
         }
         return LaunchOptions(
             query: query,
-            bitrateKbps: intValue(after: "--vp-probe-bitrate-kbps", in: arguments) ?? defaultBitrateKbps,
-            seekMs: intValue(after: "--vp-probe-seek-ms", in: arguments) ?? 16 * 60 * 1000,
-            postSeekHoldSeconds: intValue(after: "--vp-probe-post-seek-hold-seconds", in: arguments) ?? 20,
-            stallToleranceSeconds: intValue(after: "--vp-probe-stall-tolerance-seconds", in: arguments) ?? 20,
-            playableTimeoutSeconds: intValue(after: "--vp-probe-playable-timeout-seconds", in: arguments) ?? 45
+            bitrateKbps: DebugLaunchArguments.intValue(after: "--vp-probe-bitrate-kbps", in: arguments) ?? defaultBitrateKbps,
+            seekMs: DebugLaunchArguments.intValue(after: "--vp-probe-seek-ms", in: arguments) ?? 16 * 60 * 1000,
+            postSeekHoldSeconds: DebugLaunchArguments.intValue(after: "--vp-probe-post-seek-hold-seconds", in: arguments) ?? 20,
+            stallToleranceSeconds: DebugLaunchArguments.intValue(after: "--vp-probe-stall-tolerance-seconds", in: arguments) ?? 20,
+            playableTimeoutSeconds: DebugLaunchArguments.intValue(after: "--vp-probe-playable-timeout-seconds", in: arguments) ?? 45
         )
     }
 
@@ -108,8 +92,7 @@ enum DebugPlaybackProbeSupport {
             let matches = response.MediaSources.filter { $0.Id == sourceID && sourceID != nil }
             guard matches.count == 1 else { throw DebugPlaybackScenario.Blocked(reason: .invalidOptions) }
             let raw = matches[0]
-            return
-            ["itemID": item.ratingKey, "title": item.title, "mediaIndex": index,
+            return ["itemID": item.ratingKey, "title": item.title, "mediaIndex": index,
              "mediaSourceID": MediaBrowserPlaybackPreferencePolicy.mediaSourceID(for: item, mediaIndex: index) ?? "",
              "durationMs": source.duration ?? item.duration ?? 0,
              "videoCodec": source.videoCodec ?? "", "width": source.width ?? 0, "height": source.height ?? 0,
@@ -221,17 +204,6 @@ enum DebugPlaybackProbeSupport {
             try await Task.sleep(for: .seconds(1))
         }
         throw ProbeError.timeout("hold_sample_limit")
-    }
-
-    /// The argument immediately following `flag`, or nil if `flag` is absent or last.
-    static func value(after flag: String, in arguments: [String]) -> String? {
-        guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { return nil }
-        return arguments[index + 1]
-    }
-
-    /// `value(after:in:)` parsed as an `Int`, or nil.
-    static func intValue(after flag: String, in arguments: [String]) -> Int? {
-        value(after: flag, in: arguments).flatMap(Int.init)
     }
 
     enum ProbeError: Error, CustomStringConvertible {

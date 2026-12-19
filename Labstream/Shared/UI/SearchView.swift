@@ -258,7 +258,9 @@ struct SearchView: View {
                 display.publish(searchResults, for: searchKey, current: currentSearchAuthorityKey,
                                 isCancelled: Task.isCancelled)
                 loadState = .loaded
+                #if DEBUG || PERFORMANCE_AUDIT
                 span.end(fields: searchPerformanceFields(searchResults))
+                #endif
             } catch {
                 guard SearchRequestAuthority.accepts(capturedKey: searchKey,
                                                      currentKey: currentSearchAuthorityKey,
@@ -301,7 +303,9 @@ struct SearchView: View {
             display.publish(combined, for: searchKey, current: currentSearchAuthorityKey,
                             isCancelled: Task.isCancelled)
             loadState = .loaded
+            #if DEBUG || PERFORMANCE_AUDIT
             span.end(fields: searchPerformanceFields(combined))
+            #endif
         } catch {
             guard SearchRequestAuthority.accepts(capturedKey: searchKey,
                                                  currentKey: currentSearchAuthorityKey,
@@ -315,6 +319,7 @@ struct SearchView: View {
         }
     }
 
+    #if DEBUG || PERFORMANCE_AUDIT
     private func searchPerformanceFields(_ searchResults: SearchResults) -> [String: Any] {
         let counts = BrowsePerformanceMeasurementPolicy.aggregateCounts(
             searchResults.groups.map { group in
@@ -326,6 +331,7 @@ struct SearchView: View {
             "publication_count": 1,
         ]
     }
+    #endif
 }
 
 struct SearchLoadIdentity: Hashable {

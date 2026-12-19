@@ -20,7 +20,7 @@ enum DebugRawURLPlaybackProbe {
 
     static func runIfRequested() async {
         let arguments = ProcessInfo.processInfo.arguments
-        guard let raw = DebugPlaybackProbeSupport.value(after: "--vp-probe-play-url", in: arguments),
+        guard let raw = DebugLaunchArguments.value(after: "--vp-probe-play-url", in: arguments),
               let url = URL(string: raw) else { return }
 
         if arguments.contains("--vp-probe-observer-control") {
@@ -35,13 +35,8 @@ enum DebugRawURLPlaybackProbe {
                   url.password == nil else { log.error("probe.tap_control.invalid_url"); return }
         }
 
-        await run(url: url, headers: [:], arguments: arguments)
-    }
-
-    static func run(url: URL, headers: [String: String], arguments: [String]) async {
         log.notice("probe.start backend=rawurl")
-        let options: [String: Any]? = headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers]
-        let item = AVPlayerItem(asset: AVURLAsset(url: url, options: options))
+        let item = AVPlayerItem(url: url)
         let player = AVPlayer(playerItem: item)
         #if os(macOS)
         let view = AVPlayerView()
@@ -57,10 +52,10 @@ enum DebugRawURLPlaybackProbe {
         #endif
         defer { player.pause(); player.replaceCurrentItem(with: nil) }
         #if os(visionOS) || os(macOS)
-        if let runID = DebugPlaybackProbeSupport.value(after: "--vp-probe-capture-signals", in: arguments) {
+        if let runID = DebugLaunchArguments.value(after: "--vp-probe-capture-signals", in: arguments) {
             if #available(visionOS 27, macOS 27, *) {
                 do {
-                    try await DebugPlaybackSignalCapture.run(url: url, headers: headers, runID: runID, captureAudioTap: arguments.contains("--vp-probe-audio-tap"))
+                    try await DebugPlaybackSignalCapture.run(url: url, headers: [:], runID: runID)
                     log.notice("probe.signal_capture.complete")
                 } catch {
                     log.error("probe.signal_capture.failed reason=\(String(describing: error), privacy: .public)")
@@ -81,13 +76,13 @@ enum DebugRawURLPlaybackProbe {
             try? await Task.sleep(for: .milliseconds(500))
         }
 
-        if let rawID = DebugPlaybackProbeSupport.value(after: "--vp-probe-tap-control", in: arguments) {
+        if let rawID = DebugLaunchArguments.value(after: "--vp-probe-tap-control", in: arguments) {
             #if os(visionOS) || os(macOS)
             if #available(visionOS 27, macOS 27, *), let runID = UUID(uuidString: rawID),
                item.status == .readyToPlay, player.rate > 0, player.currentTime().seconds > 1 {
                 do {
                     try await runTapControl(player: player, item: item, runID: runID,
-                        mode: DebugPlaybackProbeSupport.value(after: "--vp-probe-tap-track", in: arguments) ?? "mixed")
+                        mode: DebugLaunchArguments.value(after: "--vp-probe-tap-track", in: arguments) ?? "mixed")
                     log.notice("probe.tap_control.complete")
                 } catch { log.error("probe.tap_control.failed") }
             } else { log.error("probe.tap_control.not_ready") }
@@ -95,7 +90,7 @@ enum DebugRawURLPlaybackProbe {
             return
         }
 
-        if let rawID = DebugPlaybackProbeSupport.value(after: "--vp-probe-observer-control", in: arguments) {
+        if let rawID = DebugLaunchArguments.value(after: "--vp-probe-observer-control", in: arguments) {
             #if os(visionOS) || os(macOS)
             if #available(visionOS 27, macOS 27, *), let runID = UUID(uuidString: rawID),
                item.status == .readyToPlay, player.rate > 0, item.currentTime().seconds > 1 {
@@ -123,7 +118,7 @@ enum DebugRawURLPlaybackProbe {
 
         // Optional client-side seek (seconds) once initial playback is up — exercises the
         // PMS transcoder seek-restart on this lane without the offset= start param.
-        if let seekSeconds = DebugPlaybackProbeSupport.intValue(after: "--vp-probe-rawurl-seek-s", in: arguments),
+        if let seekSeconds = DebugLaunchArguments.intValue(after: "--vp-probe-rawurl-seek-s", in: arguments),
            item.status == .readyToPlay {
             log.notice("probe.rawurl seeking_to_s=\(seekSeconds, privacy: .public)")
             player.seek(to: CMTime(seconds: Double(seekSeconds), preferredTimescale: 600), completionHandler: { _ in })
@@ -161,14 +156,14 @@ enum DebugRawURLPlaybackProbe {
             }
         }
         await DebugPlaybackFrameCapture.captureIfRequested(from: player, label: "rawurl", log: log)
-        let requiredPosition = Double(DebugPlaybackProbeSupport.intValue(after: "--vp-probe-rawurl-seek-s", in: arguments) ?? 0) + 1
+        let requiredPosition = Double(DebugLaunchArguments.intValue(after: "--vp-probe-rawurl-seek-s", in: arguments) ?? 0) + 1
         do {
             guard item.status == .readyToPlay, item.currentTime().seconds > requiredPosition else {
                 throw DebugPlaybackProbeSupport.ProbeError.timeout("rawurl_start")
             }
             try await DebugPlaybackProbeSupport.holdWithPlaybackProgress(player: player,
-                seconds: DebugPlaybackProbeSupport.intValue(after: "--vp-probe-post-seek-hold-seconds", in: arguments) ?? 15,
-                stallToleranceSeconds: DebugPlaybackProbeSupport.intValue(after: "--vp-probe-stall-tolerance-seconds", in: arguments) ?? 20,
+                seconds: DebugLaunchArguments.intValue(after: "--vp-probe-post-seek-hold-seconds", in: arguments) ?? 15,
+                stallToleranceSeconds: DebugLaunchArguments.intValue(after: "--vp-probe-stall-tolerance-seconds", in: arguments) ?? 20,
                 log: log)
             log.notice("probe.pass sustained_progress=true")
         } catch {
@@ -179,54 +174,15 @@ enum DebugRawURLPlaybackProbe {
     #if os(visionOS) || os(macOS)
     @available(visionOS 27, macOS 27, *)
     private static func runTapControl(player: AVPlayer, item: AVPlayerItem, runID: UUID, mode: String) async throws {
-        guard ["mixed", "asset"].contains(mode), item.audioMix == nil else {
-            throw DebugPlaybackSignalCapture.CaptureError.invalidTime
-        }
-        var trackID: CMPersistentTrackID = 0
-        if mode == "asset" {
-            let tracks = try await item.asset.loadTracks(withMediaType: .audio)
-            guard tracks.count == 1 else { throw DebugPlaybackSignalCapture.CaptureError.invalidTime }
-            trackID = tracks[0].trackID
-        }
-        try Task.checkCancellation()
-        guard player.currentItem === item else { throw DebugPlaybackSignalCapture.CaptureError.itemChanged }
-        let tap = try DebugPlaybackAudioTap()
-        let mix = try tap.installIfUnmixed(to: item, trackID: trackID)
-        defer { if item.audioMix === mix { item.audioMix = nil } }
         let root = URL.documentsDirectory.appendingPathComponent("ProbeSignalCaptures").appendingPathComponent(runID.uuidString)
-        func window(_ label: String, epoch: Int) async throws -> Bool {
-            var publishedTap = false
-            let directory = root.appendingPathComponent(label)
-            defer { if !publishedTap { try? FileManager.default.removeItem(at: directory.appendingPathComponent("tap.json")) } }
-            let firstRow = tap.publishedRows
-            let startHost = CACurrentMediaTime()
-            let startPTS = player.currentTime().seconds
-            try await DebugPlaybackSignalCapture.observe(player: player, runID: runID.uuidString,
-                directory: root.appendingPathComponent(label), captureDecodedAudio: false)
-            try Task.checkCancellation()
-            guard player.currentItem === item, item.audioMix === mix else {
-                throw DebugPlaybackSignalCapture.CaptureError.itemChanged
-            }
-            var summary = try tap.saveWindow(to: root.appendingPathComponent(label), startRow: firstRow,
-                startHost: startHost, endHost: CACurrentMediaTime(), startPTS: startPTS,
-                endPTS: player.currentTime().seconds, requiredEpoch: epoch, runID: runID, window: label)
-            summary.merge(["schemaVersion": 1, "runID": runID.uuidString, "window": label, "trackMode": mode,
-                "requestedSeconds": 8, "observedSeconds": player.currentTime().seconds - startPTS]) { a, _ in a }
-            try Task.checkCancellation()
-            guard player.currentItem === item, item.audioMix === mix, tap.streamEpoch == epoch else {
-                throw DebugPlaybackSignalCapture.CaptureError.sequenceChanged
-            }
-            DebugPlaybackEvidence.exportTapSummary(summary)
-            publishedTap = true
-            return summary["audioCoverage"] as? String == "captured" && summary["overflow"] as? Bool == false
-                && summary["unsupportedFormat"] as? Bool == false && summary["invalidTime"] as? Bool == false
-                && (summary["audioMaxTimestampGapSeconds"] as? Double ?? .infinity) <= 0.005
+        let (tap, mix) = try await DebugPlaybackSignalCapture.installTap(player: player, item: item, mode: mode)
+        defer { if item.audioMix === mix { item.audioMix = nil } }
+        func window(_ label: String) async throws -> Bool {
+            try await DebugPlaybackSignalCapture.observeTapWindow(
+                player: player, runID: runID, directory: root.appendingPathComponent(label),
+                label: label, mode: mode, item: item, tap: tap, mix: mix)
         }
-        let startDeadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while tap.publishedRows == 0, ContinuousClock.now < startDeadline {
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        guard try await window("tap-initial", epoch: tap.streamEpoch) else { return }
+        guard try await window("tap-initial") else { return }
         for (label, target) in [("tap-forward", 18.0), ("tap-backward", 3.0)] {
             let before = tap.streamEpoch
             let completion = OSAllocatedUnfairLock<Bool?>(initialState: nil)
@@ -246,7 +202,7 @@ enum DebugRawURLPlaybackProbe {
                     "preSeekEpoch": before, "streamEpoch": tap.streamEpoch])
                 continue
             }
-            _ = try await window(label, epoch: tap.streamEpoch)
+            _ = try await window(label)
         }
     }
 

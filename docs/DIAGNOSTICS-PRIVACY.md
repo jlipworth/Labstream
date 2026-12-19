@@ -21,7 +21,9 @@ flowchart TD
 
 ## Contract
 
-- Diagnostic event logging is off by default.
+- Diagnostic event logging is off by default. Only while enabled, `library_grid.page` and
+  `container.children` summarize page and episode counts, duplicates, and bounded row samples
+  with hashed identifiers and names.
 - Events stay local in a 300-event process ring and, while logging is enabled, one
   approximately 1 MB JSONL file plus up to three rotated archives. The same redacted event summary
   is also emitted to Apple's local unified log. The disk copy is already redacted and exists for

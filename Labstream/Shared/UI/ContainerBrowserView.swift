@@ -437,6 +437,7 @@ struct ContainerBrowserView: View {
                                                            backend: String) {
         let childrenAreEpisodes = container.kind == .season
         guard childrenAreEpisodes else { return }
+        guard AppDiagnostics.isEnabled else { return }
         let summary = BrowseDiagnostics.containerChildren(rawItems: loaded,
                                                           normalizedItems: normalized,
                                                           backend: backend,

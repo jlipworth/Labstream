@@ -182,9 +182,6 @@ struct PlatformRootShell: View {
   /// Settings stays here because compact width presents it as a sheet rather than a tab.
   private func applyDebugCaptureRoute() {
     guard DebugUITestLaunchConfiguration.usesBrowseFixture else { return }
-    if let raw = DebugUITestLaunchConfiguration.initialSettingsCategory {
-      settingsNavigation.category = SettingsCategory(rawValue: raw)
-    }
     if DebugUITestLaunchConfiguration.initialTab == "\(AppDestination.settings)" {
       if usesCompactTabSet {
         // Compact width has no Settings tab: the toolbar gear's sheet is the Settings surface.

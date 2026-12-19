@@ -25,25 +25,16 @@ enum DebugUITestLaunchConfiguration {
     /// scriptable everywhere, so these make folded/appResize and App Store layout captures possible.
     nonisolated static let initialTabFlag = "--ui-testing-initial-tab"
     nonisolated static let openFirstLibraryFlag = "--ui-testing-open-first-library"
-    /// With `--ui-testing-initial-tab settings`: the Settings category to show (raw value, e.g.
-    /// `audioSubtitles`). Regular width selects it; the compact sheet scrolls to it.
-    nonisolated static let settingsCategoryFlag = "--ui-testing-settings-category"
     nonisolated static let searchQueryFlag = "--ui-testing-search-query"
     /// Push a fixture item (movie, show, fixture season or episode, by rating key) onto Home at launch.
     nonisolated static let openItemFlag = "--ui-testing-open-item"
     nonisolated static func argumentValue(_ flag: String, in arguments: [String]) -> String? {
-        guard isEnabled(in: arguments),
-              let index = arguments.firstIndex(of: flag),
-              arguments.indices.contains(index + 1) else { return nil }
-        return arguments[index + 1]
+        guard isEnabled(in: arguments) else { return nil }
+        return DebugLaunchArguments.value(after: flag, in: arguments)
     }
 
     static var initialTab: String? {
         argumentValue(initialTabFlag, in: ProcessInfo.processInfo.arguments)
-    }
-
-    static var initialSettingsCategory: String? {
-        usesBrowseFixture ? argumentValue(settingsCategoryFlag, in: ProcessInfo.processInfo.arguments) : nil
     }
 
     static var opensFirstLibrary: Bool {
@@ -68,9 +59,8 @@ enum DebugUITestLaunchConfiguration {
 
     nonisolated static func initialBackend(in arguments: [String]) -> MediaBackendKind? {
         guard isEnabled(in: arguments) else { return nil }
-        guard let index = arguments.firstIndex(of: backendFlag),
-              arguments.indices.contains(index + 1) else { return .plex }
-        return MediaBackendKind(rawValue: arguments[index + 1]) ?? .plex
+        guard let raw = DebugLaunchArguments.value(after: backendFlag, in: arguments) else { return .plex }
+        return MediaBackendKind(rawValue: raw) ?? .plex
     }
 
     /// Deterministic launch surfaces for UI tests. `browse` seeds synthetic credentials and
@@ -93,9 +83,8 @@ enum DebugUITestLaunchConfiguration {
 
     nonisolated static func fixtureKind(in arguments: [String]) -> FixtureKind? {
         guard isEnabled(in: arguments),
-              let index = arguments.firstIndex(of: fixtureFlag),
-              arguments.indices.contains(index + 1) else { return nil }
-        return FixtureKind(rawValue: arguments[index + 1])
+              let raw = DebugLaunchArguments.value(after: fixtureFlag, in: arguments) else { return nil }
+        return FixtureKind(rawValue: raw)
     }
 
     static var usesBrowseFixture: Bool {
@@ -160,9 +149,7 @@ enum DebugUITestLaunchConfiguration {
     /// applies its landscape lock.
     nonisolated static func playerFixturePresentDelaySeconds(in arguments: [String]) -> Int {
         guard fixtureKind(in: arguments) == .player,
-              let index = arguments.firstIndex(of: playerPresentDelayFlag),
-              arguments.indices.contains(index + 1),
-              let seconds = Int(arguments[index + 1]) else { return 0 }
+              let seconds = DebugLaunchArguments.intValue(after: playerPresentDelayFlag, in: arguments) else { return 0 }
         return min(max(seconds, 0), 60)
     }
 
@@ -172,9 +159,8 @@ enum DebugUITestLaunchConfiguration {
 
     nonisolated static func playerFixtureAspect(in arguments: [String]) -> PlayerFixtureAspect {
         guard fixtureKind(in: arguments) == .player,
-              let index = arguments.firstIndex(of: playerAspectFlag),
-              arguments.indices.contains(index + 1) else { return .widescreen }
-        return PlayerFixtureAspect(rawValue: arguments[index + 1]) ?? .widescreen
+              let raw = DebugLaunchArguments.value(after: playerAspectFlag, in: arguments) else { return .widescreen }
+        return PlayerFixtureAspect(rawValue: raw) ?? .widescreen
     }
 
     static var playerFixtureAspect: PlayerFixtureAspect {

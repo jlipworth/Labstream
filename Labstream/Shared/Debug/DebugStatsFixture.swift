@@ -21,9 +21,8 @@ enum DebugStatsFixture {
     static var scenario: Scenario? {
         let arguments = ProcessInfo.processInfo.arguments
         guard DebugUITestLaunchConfiguration.fixtureKind == .player,
-              let index = arguments.firstIndex(of: scenarioFlag),
-              arguments.indices.contains(index + 1) else { return nil }
-        return Scenario(rawValue: arguments[index + 1])
+              let raw = DebugLaunchArguments.value(after: scenarioFlag, in: arguments) else { return nil }
+        return Scenario(rawValue: raw)
     }
 
     /// Call once per fixture launch, before the player is presented.

@@ -107,6 +107,7 @@ final class MetricKitDiagnostics: NSObject, MXMetricManagerSubscriber, @unchecke
         let date = payload.timeStampEnd
 
         for crash in payload.crashDiagnostics ?? [] {
+            let callStack = stack(from: crash.callStackTree)
             inputs.append(MetricKitDiagnosticInput(
                 kind: .crash,
                 date: date,
@@ -115,18 +116,19 @@ final class MetricKitDiagnostics: NSObject, MXMetricManagerSubscriber, @unchecke
                 signal: crash.signal.map { "signal \($0)" },
                 terminationReason: crash.terminationReason,
                 virtualMemoryRegionInfo: crash.virtualMemoryRegionInfo,
-                callStackFrames: stack(from: crash.callStackTree).frames,
-                appBinaryUUID: stack(from: crash.callStackTree).appBinaryUUID
+                callStackFrames: callStack.frames,
+                appBinaryUUID: callStack.appBinaryUUID
             ))
         }
 
         for hang in payload.hangDiagnostics ?? [] {
+            let callStack = stack(from: hang.callStackTree)
             inputs.append(MetricKitDiagnosticInput(
                 kind: .hang,
                 date: date,
                 hangDurationSeconds: hang.hangDuration.converted(to: .seconds).value,
-                callStackFrames: stack(from: hang.callStackTree).frames,
-                appBinaryUUID: stack(from: hang.callStackTree).appBinaryUUID
+                callStackFrames: callStack.frames,
+                appBinaryUUID: callStack.appBinaryUUID
             ))
         }
 
