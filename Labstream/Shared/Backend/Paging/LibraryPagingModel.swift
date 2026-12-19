@@ -109,6 +109,7 @@ final class LibraryPagingModel {
                              alphabetBuckets: [],
                              source: source,
                              identity: identity)
+            #if DEBUG || PERFORMANCE_AUDIT
             firstContentSpan.end(
                 result: BrowsePerformanceMeasurementPolicy.firstContentResult(itemCount: page.items.count),
                 fields: [
@@ -118,6 +119,7 @@ final class LibraryPagingModel {
                 "publication_count": 1,
                 "collapse_mode": "sparse",
             ])
+            #endif
             span.end(fields: [
                 "item_count": page.items.count,
                 "total_count": page.total,
@@ -141,6 +143,7 @@ final class LibraryPagingModel {
                 && activeIdentity == identity
                 && activeLoadGeneration == generation
             guard isCurrentIdentity else {
+                #if DEBUG || PERFORMANCE_AUDIT
                 firstContentSpan.end(result: BrowsePerformanceMeasurementPolicy.caughtErrorResult(
                     isCurrentIdentity: false,
                     taskIsCancelled: Task.isCancelled,
@@ -150,8 +153,10 @@ final class LibraryPagingModel {
                     taskIsCancelled: Task.isCancelled,
                     errorIsCancellation: error is CancellationError))
                 span.end(result: Task.isCancelled || error is CancellationError ? "cancelled" : "stale")
+                #endif
                 return
             }
+            #if DEBUG || PERFORMANCE_AUDIT
             firstContentSpan.end(result: BrowsePerformanceMeasurementPolicy.caughtErrorResult(
                 isCurrentIdentity: true,
                 taskIsCancelled: Task.isCancelled,
@@ -167,6 +172,7 @@ final class LibraryPagingModel {
                 taskIsCancelled: Task.isCancelled,
                 errorIsCancellation: error is CancellationError),
                      fields: ["error": performanceErrorLabel(error)])
+            #endif
             loadState = .failed(friendlyMessage(error))
             // Structured `async let` alphabet work is cancelled at scope exit. Do not wait
             // for slow rail probes after the first page fails (#96).
@@ -221,6 +227,7 @@ final class LibraryPagingModel {
             // We keep publishing the partial prefix immediately (unchanged perceived latency);
             // only the completion latch moves to after the loop.
             loadState = .loaded
+            #if DEBUG || PERFORMANCE_AUDIT
             firstContentSpan.end(
                 result: BrowsePerformanceMeasurementPolicy.firstContentResult(itemCount: total),
                 fields: [
@@ -230,6 +237,7 @@ final class LibraryPagingModel {
                 "publication_count": 1,
                 "collapse_mode": "collapsed",
             ])
+            #endif
 
             var loadedPages = 1
             var serverTotal = first.total
@@ -329,6 +337,7 @@ final class LibraryPagingModel {
                 && activeIdentity == identity
                 && activeLoadGeneration == generation
             guard isCurrentIdentity else {
+                #if DEBUG || PERFORMANCE_AUDIT
                 firstContentSpan.end(result: BrowsePerformanceMeasurementPolicy.caughtErrorResult(
                     isCurrentIdentity: false,
                     taskIsCancelled: Task.isCancelled,
@@ -338,6 +347,7 @@ final class LibraryPagingModel {
                     taskIsCancelled: Task.isCancelled,
                     errorIsCancellation: error is CancellationError))
                 span.end(result: Task.isCancelled || error is CancellationError ? "cancelled" : "stale")
+                #endif
                 return
             }
             // If we already showed the first page, keep what we have rather than wiping the
@@ -353,6 +363,7 @@ final class LibraryPagingModel {
                          ? "cancelled" : "partial",
                          fields: ["error": performanceErrorLabel(error)])
             } else {
+                #if DEBUG || PERFORMANCE_AUDIT
                 firstContentSpan.end(result: BrowsePerformanceMeasurementPolicy.caughtErrorResult(
                     isCurrentIdentity: true,
                     taskIsCancelled: Task.isCancelled,
@@ -368,6 +379,7 @@ final class LibraryPagingModel {
                     taskIsCancelled: Task.isCancelled,
                     errorIsCancellation: error is CancellationError),
                          fields: ["error": performanceErrorLabel(error)])
+                #endif
                 loadState = .failed(friendlyMessage(error))
             }
         }

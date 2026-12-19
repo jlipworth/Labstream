@@ -185,6 +185,7 @@ private func recordGridPageDiagnostics(_ items: [MediaItem],
                                        startIndex: Int,
                                        limit: Int,
                                        total: Int?) {
+    guard AppDiagnostics.isEnabled else { return }
     let summary = BrowseDiagnostics.libraryGridPage(items: items,
                                                     backend: backend,
                                                     sourceID: sourceID,

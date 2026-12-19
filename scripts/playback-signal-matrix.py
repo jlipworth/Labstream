@@ -170,6 +170,7 @@ def run(root, selected=None):
         baseline = json.loads((root/'host-results.json').read_text())[0]
         report.update(status='running', baseline=baseline,
                       hostSourceSHA256=digest(lab.ROOT/'Labstream/Shared/Debug/DebugPlaybackSignalCapture.swift'),
+                      audioTapSourceSHA256=digest(lab.ROOT/'Labstream/Shared/Debug/DebugPlaybackAudioTap.swift'),
                       analysisSourceSHA256=digest(Path(lab.__file__)),
                       manifestSHA256=digest(root/'matrix-manifest.json'))
     except Exception as error:

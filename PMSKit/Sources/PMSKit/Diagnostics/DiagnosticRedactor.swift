@@ -90,7 +90,8 @@ public enum DiagnosticRedactor {
     public static func redactedFieldValue(_ value: DiagnosticFieldValue,
                                           forKey key: String) -> DiagnosticFieldValue {
         switch value {
-        case .string(let raw):
+        case .string, .redacted:
+            let raw = value.description
             let lowerKey = key.lowercased()
             if lowerKey.contains("title")
                 || lowerKey.contains("filename")
@@ -105,8 +106,9 @@ public enum DiagnosticRedactor {
                 return .string("[omitted]")
             }
             if lowerKey.contains("url"), !lowerKey.contains("shape") {
-                return .string(URL(string: raw).map(urlShape) ?? redact(raw))
+                if let url = URL(string: raw) { return .string(urlShape(url)) }
             }
+            if case .redacted = value { return .string(raw) }
             return .string(redact(raw))
         case .int, .double, .bool:
             return value
@@ -242,6 +244,7 @@ public enum DiagnosticRedactor {
         }
     }
 
+    #if DEBUG
     /// Public-safe shape of a debug probe's media search query. Never includes the raw query.
     public static func probeQuerySummary(_ raw: String?) -> String {
         let normalized = normalizedProbeQuery(raw)
@@ -268,6 +271,21 @@ public enum DiagnosticRedactor {
         ]
     }
 
+    private static func normalizedProbeQuery(_ raw: String?) -> String {
+        (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func probeQueryLengthBucket(_ query: String) -> String {
+        switch query.count {
+        case 0: return "0"
+        case 1...8: return "1-8"
+        case 9...32: return "9-32"
+        case 33...80: return "33-80"
+        default: return "81+"
+        }
+    }
+    #endif
+
     public static func byteBucket(_ bytes: Int) -> String {
         switch bytes {
         case 0..<1_000_000: return "<1MB"
@@ -284,20 +302,6 @@ public enum DiagnosticRedactor {
         let leaf = raw.split(separator: ".").last.map(String.init) ?? raw
         let safe = fieldKey(leaf)
         return safe.count > 80 ? String(safe.prefix(80)) : safe
-    }
-
-    private static func normalizedProbeQuery(_ raw: String?) -> String {
-        (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func probeQueryLengthBucket(_ query: String) -> String {
-        switch query.count {
-        case 0: return "0"
-        case 1...8: return "1-8"
-        case 9...32: return "9-32"
-        case 33...80: return "33-80"
-        default: return "81+"
-        }
     }
 
     public static func stableIdentifier(for raw: String) -> String {

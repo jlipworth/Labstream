@@ -33,13 +33,13 @@ enum DebugJellyfinDownloadProbe {
         AppDiagnostics.setEnabled(true)
         defer { AppDiagnostics.setEnabled(prior) }
 
-        let query = DebugDownloadProbeSupport.value(after: "--vp-probe-query", in: args) ?? ""
-        let ratingKey = DebugDownloadProbeSupport.value(after: "--vp-probe-rating-key", in: args)
+        let query = DebugLaunchArguments.value(after: "--vp-probe-query", in: args) ?? ""
+        let ratingKey = DebugLaunchArguments.value(after: "--vp-probe-rating-key", in: args)
         let startDownload = args.contains("--vp-probe-start-download")
         let optimize = args.contains("--vp-probe-start-optimize")
-        let preset = DebugDownloadProbeSupport.value(after: "--vp-probe-download-preset", in: args) ?? "1080p 8 Mbps"
+        let preset = DebugLaunchArguments.value(after: "--vp-probe-download-preset", in: args) ?? "1080p 8 Mbps"
         let keepRecord = args.contains("--vp-probe-keep-record")
-        let observeSeconds = DebugDownloadProbeSupport.intValue(after: "--vp-probe-observe-seconds", in: args) ?? 60
+        let observeSeconds = DebugLaunchArguments.intValue(after: "--vp-probe-observe-seconds", in: args) ?? 60
 
         let querySummary = DiagnosticRedactor.probeQuerySummary(query)
         log.notice("probe.start backend=\(appModel.activeBackend.rawValue, privacy: .public) query=\(querySummary, privacy: .public) start=\(startDownload, privacy: .public) optimize=\(optimize, privacy: .public)")
@@ -80,7 +80,9 @@ enum DebugJellyfinDownloadProbe {
 
             let choice: DownloadManager.DownloadChoice = optimize ? .optimize(targetName: preset) : .original
             await downloadManager.downloadJellyfin(item, choice: choice)
-            let progressed = await observe(recordKey: recordKey, manager: downloadManager, seconds: observeSeconds)
+            let progressed = await DebugDownloadProbeSupport.observe(
+                recordKey: recordKey, manager: downloadManager, seconds: observeSeconds,
+                backend: .jellyfin, log: log).progressed
             if !keepRecord { downloadManager.delete(ratingKey: recordKey) }
             log.notice("probe.pass dry_run=false optimize=\(optimize, privacy: .public) progressed=\(progressed, privacy: .public)")
             AppDiagnostics.record(.downloads, "probe.jellyfin_download.pass", fields: [
@@ -110,24 +112,6 @@ enum DebugJellyfinDownloadProbe {
             return playable
         }
         throw ProbeError.itemNotFound(query)
-    }
-
-    private static func observe(recordKey: String, manager: DownloadManager, seconds: Int) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
-        var latest = DebugDownloadProbeSupport.observation(forRecordKey: recordKey, in: manager)
-        while ContinuousClock.now < deadline {
-            latest = DebugDownloadProbeSupport.observation(forRecordKey: recordKey, in: manager)
-            log.notice("probe.observe status=\(latest.status, privacy: .public) progress=\(latest.progress, privacy: .public) bytes=\(latest.bytes, privacy: .public)")
-            AppDiagnostics.record(.downloads, "probe.jellyfin_download.observe", fields: [
-                "status": .label(latest.status),
-                "progress_pct": .int(Int((latest.progress * 100).rounded())),
-                "bytes": .int(latest.bytes),
-            ])
-            let record = manager.records.first { $0.ratingKey == recordKey }
-            if record?.isComplete == true || record?.status == .failed { break }
-            try? await Task.sleep(for: .seconds(5))
-        }
-        return latest.status == "downloading" || latest.bytes > 0 || latest.progress > 0
     }
 
     private enum ProbeError: Error { case itemNotFound(String) }

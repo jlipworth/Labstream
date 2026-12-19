@@ -4,6 +4,15 @@ import Testing
 
 @MainActor
 struct DebugUITestLaunchConfigurationTests {
+    @Test func sharedProbeArgumentsPreserveFirstMatchAndRejectMissingNumbers() {
+        let args = ["Labstream", "--count", "2", "--count", "5", "--name", "a b", "--missing"]
+        #expect(DebugLaunchArguments.value(after: "--name", in: args) == "a b")
+        #expect(DebugLaunchArguments.value(after: "--missing", in: args) == nil)
+        #expect(DebugLaunchArguments.value(after: "--absent", in: args) == nil)
+        #expect(DebugLaunchArguments.intValue(after: "--count", in: args) == 2)
+        #expect(DebugLaunchArguments.intValue(after: "--name", in: args) == nil)
+    }
+
     @Test func disabledArgumentsDoNotSelectFixtureState() {
         let arguments = ["Labstream", "--ui-testing-backend", "emby",
                          "--ui-testing-fixture", "browse"]

@@ -1,5 +1,55 @@
 import Foundation
 
+/// Stable filenames for user-initiated diagnostic report export/share artifacts.
+///
+/// Keep the names in PMSKit so Settings export, Feedback share previews, and tests do not drift
+/// while the app target still owns platform wrappers such as `FileDocument` and `Transferable`.
+public enum DiagnosticReportArtifactMetadata {
+    public static let exportFilename = "Labstream-Diagnostic-Report"
+    public static let feedbackFilename = "Labstream-Feedback.txt"
+    /// The raw event log Apple TV serves beside the report (`DiagnosticLogShareHTTP`).
+    public static let eventLogFilename = "Labstream-Diagnostic-Events.jsonl"
+}
+
+/// Download state at report creation. Absent on Apple TV.
+public struct DownloadSummary: Sendable, Equatable {
+    public var backgroundSessionIdentifier: String?
+    public var storageLocation: String?
+    public var recordCount: Int?
+    public var activeCount: Int?
+    public var completeCount: Int?
+    public var queuePaused: Bool?
+    public var referencedBytes: Int?
+    public var directoryBytes: Int?
+    public var unreferencedBytes: Int?
+    public var orphanCandidateCount: Int?
+    public var orphanCandidateBytes: Int?
+
+    public init(backgroundSessionIdentifier: String? = nil,
+                storageLocation: String? = nil,
+                recordCount: Int? = nil,
+                activeCount: Int? = nil,
+                completeCount: Int? = nil,
+                queuePaused: Bool? = nil,
+                referencedBytes: Int? = nil,
+                directoryBytes: Int? = nil,
+                unreferencedBytes: Int? = nil,
+                orphanCandidateCount: Int? = nil,
+                orphanCandidateBytes: Int? = nil) {
+        self.backgroundSessionIdentifier = backgroundSessionIdentifier
+        self.storageLocation = storageLocation
+        self.recordCount = recordCount
+        self.activeCount = activeCount
+        self.completeCount = completeCount
+        self.queuePaused = queuePaused
+        self.referencedBytes = referencedBytes
+        self.directoryBytes = directoryBytes
+        self.unreferencedBytes = unreferencedBytes
+        self.orphanCandidateCount = orphanCandidateCount
+        self.orphanCandidateBytes = orphanCandidateBytes
+    }
+}
+
 public struct DiagnosticReportContext: Sendable, Equatable {
     public var product: String
     public var appVersion: String
@@ -24,17 +74,7 @@ public struct DiagnosticReportContext: Sendable, Equatable {
     public var connectionScheme: String?
     public var selectedQuality: String
     public var adaptiveBitrateEnabled: Bool?
-    public var backgroundDownloadSessionIdentifier: String?
-    public var downloadStorageLocation: String?
-    public var downloadRecordCount: Int?
-    public var activeDownloadCount: Int?
-    public var completeDownloadCount: Int?
-    public var downloadQueuePaused: Bool?
-    public var downloadReferencedBytes: Int?
-    public var downloadDirectoryBytes: Int?
-    public var downloadUnreferencedBytes: Int?
-    public var downloadOrphanCandidateCount: Int?
-    public var downloadOrphanCandidateBytes: Int?
+    public var downloads: DownloadSummary?
     public var loggingEnabled: Bool
 
     public init(product: String,
@@ -56,17 +96,7 @@ public struct DiagnosticReportContext: Sendable, Equatable {
                 connectionScheme: String? = nil,
                 selectedQuality: String,
                 adaptiveBitrateEnabled: Bool? = nil,
-                backgroundDownloadSessionIdentifier: String? = nil,
-                downloadStorageLocation: String? = nil,
-                downloadRecordCount: Int? = nil,
-                activeDownloadCount: Int? = nil,
-                completeDownloadCount: Int? = nil,
-                downloadQueuePaused: Bool? = nil,
-                downloadReferencedBytes: Int? = nil,
-                downloadDirectoryBytes: Int? = nil,
-                downloadUnreferencedBytes: Int? = nil,
-                downloadOrphanCandidateCount: Int? = nil,
-                downloadOrphanCandidateBytes: Int? = nil,
+                downloads: DownloadSummary? = nil,
                 loggingEnabled: Bool) {
         self.product = product
         self.appVersion = appVersion
@@ -87,17 +117,7 @@ public struct DiagnosticReportContext: Sendable, Equatable {
         self.connectionScheme = connectionScheme
         self.selectedQuality = selectedQuality
         self.adaptiveBitrateEnabled = adaptiveBitrateEnabled
-        self.backgroundDownloadSessionIdentifier = backgroundDownloadSessionIdentifier
-        self.downloadStorageLocation = downloadStorageLocation
-        self.downloadRecordCount = downloadRecordCount
-        self.activeDownloadCount = activeDownloadCount
-        self.completeDownloadCount = completeDownloadCount
-        self.downloadQueuePaused = downloadQueuePaused
-        self.downloadReferencedBytes = downloadReferencedBytes
-        self.downloadDirectoryBytes = downloadDirectoryBytes
-        self.downloadUnreferencedBytes = downloadUnreferencedBytes
-        self.downloadOrphanCandidateCount = downloadOrphanCandidateCount
-        self.downloadOrphanCandidateBytes = downloadOrphanCandidateBytes
+        self.downloads = downloads
         self.loggingEnabled = loggingEnabled
     }
 }
@@ -177,22 +197,23 @@ public enum DiagnosticReportRenderer {
         if let adaptiveBitrateEnabled = context.adaptiveBitrateEnabled {
             lines.append("- Adaptive Bitrate: \(adaptiveBitrateEnabled ? "enabled" : "disabled")")
         }
-        if context.downloadReferencedBytes != nil
-            || context.downloadDirectoryBytes != nil
-            || context.downloadOrphanCandidateCount != nil
-            || context.downloadRecordCount != nil
-            || context.backgroundDownloadSessionIdentifier != nil {
+        if let downloads = context.downloads,
+           downloads.referencedBytes != nil
+            || downloads.directoryBytes != nil
+            || downloads.orphanCandidateCount != nil
+            || downloads.recordCount != nil
+            || downloads.backgroundSessionIdentifier != nil {
             lines.append("")
             lines.append("Downloads")
-            lines.append("- Background session: \(safeIdentity(context.backgroundDownloadSessionIdentifier))")
-            lines.append("- Storage location: \(redact(context.downloadStorageLocation ?? "unknown"))")
-            lines.append("- Queue paused: \(context.downloadQueuePaused.map { $0 ? "yes" : "no" } ?? "unknown")")
-            lines.append("- Records: \(context.downloadRecordCount ?? 0) total, \(context.activeDownloadCount ?? 0) active, \(context.completeDownloadCount ?? 0) complete")
-            lines.append("- Referenced bytes: \(byteBucket(context.downloadReferencedBytes))")
-            lines.append("- Directory bytes: \(byteBucket(context.downloadDirectoryBytes))")
-            lines.append("- Unreferenced bytes: \(byteBucket(context.downloadUnreferencedBytes))")
-            let orphanCount = context.downloadOrphanCandidateCount ?? 0
-            lines.append("- Conservative orphan candidates: \(orphanCount) (\(byteBucket(context.downloadOrphanCandidateBytes)))")
+            lines.append("- Background session: \(safeIdentity(downloads.backgroundSessionIdentifier))")
+            lines.append("- Storage location: \(redact(downloads.storageLocation ?? "unknown"))")
+            lines.append("- Queue paused: \(downloads.queuePaused.map { $0 ? "yes" : "no" } ?? "unknown")")
+            lines.append("- Records: \(downloads.recordCount ?? 0) total, \(downloads.activeCount ?? 0) active, \(downloads.completeCount ?? 0) complete")
+            lines.append("- Referenced bytes: \(byteBucket(downloads.referencedBytes))")
+            lines.append("- Directory bytes: \(byteBucket(downloads.directoryBytes))")
+            lines.append("- Unreferenced bytes: \(byteBucket(downloads.unreferencedBytes))")
+            let orphanCount = downloads.orphanCandidateCount ?? 0
+            lines.append("- Conservative orphan candidates: \(orphanCount) (\(byteBucket(downloads.orphanCandidateBytes)))")
         }
         lines.append("")
         lines.append("Diagnostics")

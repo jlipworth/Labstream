@@ -5,7 +5,7 @@ import PMSKit
 /// App-owned opt-in diagnostics facade.
 ///
 /// The public app call-site API accepts only typed `DiagnosticFieldValue`s. String fields are
-/// redacted again by PMSKit before they enter the bounded ring buffer. The toggle is persisted,
+/// checked against key-specific privacy rules by PMSKit before they enter the bounded ring buffer. The toggle is persisted,
 /// but the report buffer itself is process-local and capped so it cannot grow without bound.
 enum AppDiagnostics {
     static let enabledDefaultsKey = "diagnosticLoggingEnabled"

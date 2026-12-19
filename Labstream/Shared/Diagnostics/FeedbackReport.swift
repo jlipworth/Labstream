@@ -40,33 +40,9 @@ enum FeedbackReport {
             connectionScheme: connectionScheme(appModel),
             selectedQuality: "Home: \(StreamingQuality.label(kbps: home)); Remote: \(StreamingQuality.label(kbps: remote))",
             adaptiveBitrateEnabled: adaptive,
-            backgroundDownloadSessionIdentifier: downloads?.backgroundSessionIdentifier,
-            downloadStorageLocation: downloads == nil ? nil : downloadStorageLocation,
-            downloadRecordCount: downloads?.recordCount,
-            activeDownloadCount: downloads?.activeCount,
-            completeDownloadCount: downloads?.completeCount,
-            downloadQueuePaused: downloads?.queuePaused,
-            downloadReferencedBytes: downloads?.referencedBytes,
-            downloadDirectoryBytes: downloads?.directoryBytes,
-            downloadUnreferencedBytes: downloads?.unreferencedBytes,
-            downloadOrphanCandidateCount: downloads?.orphanCandidateCount,
-            downloadOrphanCandidateBytes: downloads?.orphanCandidateBytes,
+            downloads: downloads,
             loggingEnabled: AppDiagnostics.isEnabled
         )
-    }
-
-    /// The download figures the report carries. Absent on Apple TV, which has no downloads.
-    struct DownloadSummary {
-        var backgroundSessionIdentifier: String
-        var recordCount: Int
-        var activeCount: Int
-        var completeCount: Int
-        var queuePaused: Bool
-        var referencedBytes: Int
-        var directoryBytes: Int
-        var unreferencedBytes: Int
-        var orphanCandidateCount: Int
-        var orphanCandidateBytes: Int
     }
 
     #if !os(tvOS)
@@ -74,6 +50,7 @@ enum FeedbackReport {
         let audit = manager.storageAudit
         let records = manager.records
         return DownloadSummary(backgroundSessionIdentifier: BackgroundDownloadSession.identifier,
+                               storageLocation: downloadStorageLocation,
                                recordCount: records.count,
                                activeCount: records.filter { $0.status.isActiveWork }.count,
                                completeCount: records.filter(\.isComplete).count,

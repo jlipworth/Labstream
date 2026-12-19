@@ -2,6 +2,29 @@ import XCTest
 @testable import PMSKit
 
 final class DiagnosticLoggingTests: XCTestCase {
+    func testTypedAndRawStringsApplyPrivacyRules() throws {
+        let secret = "password=private"
+        for field in [DiagnosticFieldValue.text(secret), .label(secret)] {
+            XCTAssertEqual(field.description, "password=[redacted]")
+            let encoded = try JSONEncoder().encode(field)
+            XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("private"))
+            XCTAssertEqual(try JSONDecoder().decode(DiagnosticFieldValue.self, from: encoded), field)
+        }
+        let event = DiagnosticEvent(category: .browse, name: "test", fields: [
+            "raw": .string(secret), "label": .label(secret), "text": .text(secret),
+            "title": .label("private"), "path": .string("private"),
+            "stream_url": .string("https://example.com/library/123?password=private")
+        ])
+        XCTAssertEqual(event.fields["raw"], .string("password=[redacted]"))
+        XCTAssertEqual(event.fields["label"], .label(secret))
+        XCTAssertEqual(event.fields["label"], event.fields["raw"])
+        XCTAssertEqual(event.fields["text"], event.fields["raw"])
+        XCTAssertEqual(event.fields["title"], .string("[omitted]"))
+        XCTAssertEqual(event.fields["path"], .string("[omitted]"))
+        XCTAssertEqual(event.fields["stream_url"], .string("scheme=https path=library/:id"))
+        XCTAssertFalse(event.jsonLine().contains("private"))
+    }
+
     func testStoreIsOffByDefaultAndBoundedWhenEnabled() {
         let store = DiagnosticLogStore(capacity: 2, clock: { Date(timeIntervalSince1970: 1_000) })
 
@@ -111,11 +134,12 @@ final class DiagnosticLoggingTests: XCTestCase {
                                               connectionScheme: "https",
                                               selectedQuality: "8 Mbps",
                                               adaptiveBitrateEnabled: false,
-                                              downloadReferencedBytes: 2_000_000,
-                                              downloadDirectoryBytes: 5_000_000,
-                                              downloadUnreferencedBytes: 3_000_000,
-                                              downloadOrphanCandidateCount: 2,
-                                              downloadOrphanCandidateBytes: 3_000_000,
+                                              downloads: DownloadSummary(
+                                                  referencedBytes: 2_000_000,
+                                                  directoryBytes: 5_000_000,
+                                                  unreferencedBytes: 3_000_000,
+                                                  orphanCandidateCount: 2,
+                                                  orphanCandidateBytes: 3_000_000),
                                               loggingEnabled: true)
         let report = DiagnosticReportRenderer.render(context: context,
                                                      events: store.snapshot(),
@@ -156,17 +180,18 @@ final class DiagnosticLoggingTests: XCTestCase {
                                               connectionScheme: "https",
                                               selectedQuality: "Home: 8 Mbps; Remote: 4 Mbps",
                                               adaptiveBitrateEnabled: true,
-                                              backgroundDownloadSessionIdentifier: "org.labstream.Labstream.dev.issue-228-macos.downloads.background",
-                                              downloadStorageLocation: "app-container/Application Support/Labstream/Downloads",
-                                              downloadRecordCount: 3,
-                                              activeDownloadCount: 1,
-                                              completeDownloadCount: 2,
-                                              downloadQueuePaused: false,
-                                              downloadReferencedBytes: 123_456_789,
-                                              downloadDirectoryBytes: 234_567_890,
-                                              downloadUnreferencedBytes: 111_111_111,
-                                              downloadOrphanCandidateCount: 4,
-                                              downloadOrphanCandidateBytes: 111_111_111,
+                                              downloads: DownloadSummary(
+                                                  backgroundSessionIdentifier: "org.labstream.Labstream.dev.issue-228-macos.downloads.background",
+                                                  storageLocation: "app-container/Application Support/Labstream/Downloads",
+                                                  recordCount: 3,
+                                                  activeCount: 1,
+                                                  completeCount: 2,
+                                                  queuePaused: false,
+                                                  referencedBytes: 123_456_789,
+                                                  directoryBytes: 234_567_890,
+                                                  unreferencedBytes: 111_111_111,
+                                                  orphanCandidateCount: 4,
+                                                  orphanCandidateBytes: 111_111_111),
                                               loggingEnabled: true)
 
         let report = DiagnosticReportRenderer.render(context: context,

@@ -142,7 +142,6 @@ class SourceTopologyTests(unittest.TestCase):
             "tvOS": (
                 "App/LabstreamTV.swift",
                 "Debug/TVInputEvidence.swift",
-                "Debug/TVPlayerFixture.swift",
                 "Player/TVPlayerChrome.swift",
                 "UI/TVRootShell.swift",
             ),
@@ -156,6 +155,11 @@ class SourceTopologyTests(unittest.TestCase):
                 self.assertEqual(matches, [path], path.name)
                 text = path.read_text()
                 self.assertNotRegex(text, r"(?m)^#if os\(")
+
+    def test_mobile_and_tv_share_player_fixture(self) -> None:
+        fixture = SOURCE_ROOT / "Shared/Debug/DebugPlayerFixtureView.swift"
+        self.assertEqual(list(SOURCE_ROOT.rglob(fixture.name)), [fixture])
+        self.assertTrue(fixture.read_text().startswith("#if DEBUG && (os(iOS) || os(tvOS))"))
 
     def test_each_platform_root_has_exactly_one_entrypoint(self) -> None:
         shared_entrypoints = [

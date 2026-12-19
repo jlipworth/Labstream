@@ -20,38 +20,34 @@ enum DebugPlexDownloadProbe {
         AppDiagnostics.setEnabled(true)
         defer { AppDiagnostics.setEnabled(priorDiagnosticsEnabled) }
 
-        let requestedRatingKey = DebugDownloadProbeSupport.value(after: "--vp-probe-rating-key", in: arguments)
+        let ratingKey = DebugLaunchArguments.value(after: "--vp-probe-rating-key", in: arguments)
             ?? ProcessInfo.processInfo.environment["LABSTREAM_PROBE_RATING_KEY"]
-        let query = DebugDownloadProbeSupport.value(after: "--vp-probe-query", in: arguments)
+        let query = DebugLaunchArguments.value(after: "--vp-probe-query", in: arguments)
             ?? ProcessInfo.processInfo.environment["LABSTREAM_PROBE_QUERY"]
-        let ratingKey = requestedRatingKey ?? "17183"
-        let mediaIndex = DebugDownloadProbeSupport.intValue(after: "--vp-probe-media-index", in: arguments) ?? 0
-        let partIndex = DebugDownloadProbeSupport.intValue(after: "--vp-probe-part-index", in: arguments) ?? 0
+        let mediaIndex = DebugLaunchArguments.intValue(after: "--vp-probe-media-index", in: arguments) ?? 0
+        let partIndex = DebugLaunchArguments.intValue(after: "--vp-probe-part-index", in: arguments) ?? 0
         let startDownload = arguments.contains("--vp-probe-start-download")
         let useExistingVersion = arguments.contains("--vp-probe-existing-version")
         let listVersions = arguments.contains("--vp-probe-list-versions")
         let rangeCheck = arguments.contains("--vp-probe-range-check")
-        let dumpSearch = arguments.contains("--vp-probe-dump-search")
         let pauseResume = arguments.contains("--vp-probe-pause-resume")
         let pauseOnly = arguments.contains("--vp-probe-pause-only")
         let deleteDuringTransfer = arguments.contains("--vp-probe-delete-during-transfer")
         let observeOnly = arguments.contains("--vp-probe-observe-record")
-        let resumeObserved = arguments.contains("--vp-probe-resume-observed")
         let deleteExisting = arguments.contains("--vp-probe-delete-existing")
         let deleteAfterObserve = arguments.contains("--vp-probe-delete-after-observe")
-        let preset = DebugDownloadProbeSupport.value(after: "--vp-probe-download-preset", in: arguments)
+        let preset = DebugLaunchArguments.value(after: "--vp-probe-download-preset", in: arguments)
             ?? PlaybackPreferences.defaultDownloadQuality
-        let pauseAfterSeconds = DebugDownloadProbeSupport.intValue(after: "--vp-probe-pause-after-seconds", in: arguments) ?? 8
-        let deleteAfterSeconds = DebugDownloadProbeSupport.intValue(
+        let pauseAfterSeconds = DebugLaunchArguments.intValue(after: "--vp-probe-pause-after-seconds", in: arguments) ?? 8
+        let deleteAfterSeconds = DebugLaunchArguments.intValue(
             after: "--vp-probe-delete-after-seconds", in: arguments) ?? 2
-        let observeSeconds = DebugDownloadProbeSupport.intValue(after: "--vp-probe-observe-seconds", in: arguments) ?? (startDownload ? 90 : 5)
+        let observeSeconds = DebugLaunchArguments.intValue(after: "--vp-probe-observe-seconds", in: arguments) ?? (startDownload ? 90 : 5)
 
-        log.notice("probe.start backend=\(appModel.activeBackend.rawValue, privacy: .public) ratingKey=\(ratingKey, privacy: .public) start=\(startDownload, privacy: .public) existing=\(useExistingVersion, privacy: .public) pauseResume=\(pauseResume, privacy: .public) observeOnly=\(observeOnly, privacy: .public)")
+        log.notice("probe.start backend=\(appModel.activeBackend.rawValue, privacy: .public) hasRatingKey=\(ratingKey != nil, privacy: .public) start=\(startDownload, privacy: .public) existing=\(useExistingVersion, privacy: .public) pauseResume=\(pauseResume, privacy: .public) observeOnly=\(observeOnly, privacy: .public)")
         var startFields: [String: DiagnosticFieldValue] = [
             "download_id": .identifier(ratingKey),
             "start": .bool(startDownload),
             "existing_version": .bool(useExistingVersion),
-            "dump_search": .bool(dumpSearch),
             "pause_resume": .bool(pauseResume),
             "observe_only": .bool(observeOnly),
         ]
@@ -71,8 +67,8 @@ enum DebugPlexDownloadProbe {
         }
 
         do {
-            let item = try await resolveItem(ratingKey: requestedRatingKey, query: query, appModel: appModel,
-                                             server: server, token: token, dumpSearch: dumpSearch)
+            let item = try await resolveItem(ratingKey: ratingKey, query: query, appModel: appModel,
+                                             server: server, token: token)
             let ratingKey = item.ratingKey
             if deleteExisting {
                 downloadManager.delete(ratingKey: ratingKey)
@@ -89,31 +85,9 @@ enum DebugPlexDownloadProbe {
             }
 
             if observeOnly {
-                let before = await observe(ratingKey: ratingKey, manager: downloadManager,
-                                           seconds: resumeObserved ? 1 : observeSeconds,
-                                           label: "observe_only")
-                if resumeObserved {
-                    downloadManager.retry(ratingKey: ratingKey)
-                    try? await Task.sleep(for: .milliseconds(500))
-                    let resumeStart = DebugDownloadProbeSupport.observation(forRecordKey: ratingKey, in: downloadManager)
-                    let after = await observe(ratingKey: ratingKey, manager: downloadManager,
-                                              seconds: observeSeconds, label: "resume_observed")
-                    let resumedAtCheckpoint = before.bytes > 0 && resumeStart.bytes >= before.bytes
-                    let keptProgress = resumedAtCheckpoint
-                        && after.bytes >= before.bytes
-                        && after.progress >= max(0, before.progress * 0.95)
-                    log.notice("probe.resume_check keptProgress=\(keptProgress, privacy: .public) resumedAtCheckpoint=\(resumedAtCheckpoint, privacy: .public) paused=\(before.progress, privacy: .public) after=\(after.progress, privacy: .public) bytes=\(after.bytes, privacy: .public)")
-                    AppDiagnostics.record(.downloads, "probe.plex_download.resume_check", fields: [
-                        "download_id": .identifier(ratingKey),
-                        "kept_progress": .bool(keptProgress),
-                        "resumed_at_checkpoint": .bool(resumedAtCheckpoint),
-                        "paused_pct": .int(Int((before.progress * 100).rounded())),
-                        "after_pct": .int(Int((after.progress * 100).rounded())),
-                        "paused_bytes": .int(before.bytes),
-                        "resume_start_bytes": .int(resumeStart.bytes),
-                        "bytes": .int(after.bytes),
-                    ])
-                }
+                await DebugDownloadProbeSupport.observe(recordKey: ratingKey, manager: downloadManager,
+                                                        seconds: observeSeconds, backend: .plex, log: log,
+                                                        label: "observe_only")
                 if deleteAfterObserve {
                     downloadManager.delete(ratingKey: ratingKey)
                     log.notice("probe.deleted_after_observe ratingKey=\(ratingKey, privacy: .public)")
@@ -127,7 +101,7 @@ enum DebugPlexDownloadProbe {
             let probe = await downloadManager.directPlayProbe(for: item, server: server, token: token,
                                                               mediaIndex: mediaIndex, partIndex: partIndex)
             let selectedMediaIndex = useExistingVersion
-                ? (explicitInt(after: "--vp-probe-media-index", in: arguments)
+                ? (DebugLaunchArguments.intValue(after: "--vp-probe-media-index", in: arguments)
                    ?? firstExistingVersionMediaIndex(item: item)
                    ?? mediaIndex)
                 : mediaIndex
@@ -200,8 +174,9 @@ enum DebugPlexDownloadProbe {
                     beforePause = DebugDownloadProbeSupport.observation(
                         forRecordKey: ratingKey, in: downloadManager)
                 } else {
-                    beforePause = await observe(ratingKey: ratingKey, manager: downloadManager,
-                                                seconds: pauseAfterSeconds, label: "pre_pause")
+                    beforePause = await DebugDownloadProbeSupport.observe(
+                        recordKey: ratingKey, manager: downloadManager, seconds: pauseAfterSeconds,
+                        backend: .plex, log: log, label: "pre_pause")
                 }
                 downloadManager.pause(ratingKey: ratingKey)
                 let paused = await waitForStatus(ratingKey: ratingKey, manager: downloadManager,
@@ -218,8 +193,9 @@ enum DebugPlexDownloadProbe {
                 downloadManager.retry(ratingKey: ratingKey)
                 try? await Task.sleep(for: .milliseconds(500))
                 let resumeStart = DebugDownloadProbeSupport.observation(forRecordKey: ratingKey, in: downloadManager)
-                let afterResume = await observe(ratingKey: ratingKey, manager: downloadManager,
-                                                seconds: observeSeconds, label: "post_resume")
+                let afterResume = await DebugDownloadProbeSupport.observe(
+                    recordKey: ratingKey, manager: downloadManager, seconds: observeSeconds,
+                    backend: .plex, log: log, label: "post_resume")
                 let resumedAtCheckpoint = pausedProgress.bytes > 0 && resumeStart.bytes >= pausedProgress.bytes
                 let keptProgress = resumedAtCheckpoint
                     && afterResume.bytes >= pausedProgress.bytes
@@ -236,8 +212,9 @@ enum DebugPlexDownloadProbe {
                     "bytes": .int(afterResume.bytes),
                 ])
             } else {
-                _ = await observe(ratingKey: ratingKey, manager: downloadManager,
-                                  seconds: observeSeconds, label: "started")
+                await DebugDownloadProbeSupport.observe(
+                    recordKey: ratingKey, manager: downloadManager, seconds: observeSeconds,
+                    backend: .plex, log: log, label: "started")
             }
             if deleteAfterObserve {
                 downloadManager.delete(ratingKey: ratingKey)
@@ -256,19 +233,13 @@ enum DebugPlexDownloadProbe {
     }
 
     private static func resolveItem(ratingKey: String?, query: String?, appModel: AppModel,
-                                    server: URL, token: String, dumpSearch: Bool = false) async throws -> MediaItem {
+                                    server: URL, token: String) async throws -> MediaItem {
         if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let episodeTarget = parseEpisodeTarget(query)
             let searchQuery = episodeTarget?.show ?? query
             let req = BrowseAPI.search(server: server, token: token, identity: appModel.identity, query: searchQuery)
             let response = try await appModel.client.send(req, as: HubsResponse.self)
             let matches = response.mediaContainer.hub.flatMap(\.metadata).filter { !$0.isContainer && !$0.isMusic }
-            if dumpSearch {
-                log.notice("probe.search count=\(matches.count, privacy: .public)")
-                for match in matches.prefix(40) {
-                    log.notice("probe.search_result ratingKey=\(match.ratingKey, privacy: .public) type=\(match.type, privacy: .public) show=\(match.grandparentTitle ?? "nil", privacy: .private) season=\(match.parentIndex ?? 0, privacy: .public) episode=\(match.index ?? 0, privacy: .public) title=\(match.title, privacy: .private)")
-                }
-            }
             if let target = episodeTarget,
                let episode = matches.first(where: {
                    $0.type == "episode"
@@ -284,9 +255,12 @@ enum DebugPlexDownloadProbe {
             if let skinny {
                 return try await fetchItem(ratingKey: skinny.ratingKey, appModel: appModel, server: server, token: token)
             }
-            throw ProbeError.itemNotFound(query)
+            throw ProbeError.itemNotFound
         }
-        return try await fetchItem(ratingKey: ratingKey ?? "17183", appModel: appModel, server: server, token: token)
+        guard let ratingKey, !ratingKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ProbeError.missingTarget
+        }
+        return try await fetchItem(ratingKey: ratingKey, appModel: appModel, server: server, token: token)
     }
 
     private static func parseEpisodeTarget(_ raw: String) -> (show: String, season: Int, episode: Int)? {
@@ -379,7 +353,7 @@ enum DebugPlexDownloadProbe {
                                      identity: appModel.identity, ratingKey: ratingKey)
         let response = try await appModel.client.send(req, as: MetadataResponse.self)
         if let item = response.mediaContainer.metadata.first { return item }
-        throw ProbeError.itemNotFound(ratingKey)
+        throw ProbeError.itemNotFound
     }
 
     private static func optimizeReason(direct: Bool, part: Part?) -> String {
@@ -387,34 +361,6 @@ enum DebugPlexDownloadProbe {
             return "container_not_playable"
         }
         return direct ? "not_original_eligible" : "needs_transcode"
-    }
-
-    private static func observe(ratingKey: String, manager: DownloadManager,
-                                seconds: Int, label: String) async -> DebugDownloadProbeSupport.Observation {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
-        var latest = DebugDownloadProbeSupport.observation(forRecordKey: ratingKey, in: manager)
-        while ContinuousClock.now < deadline {
-            let record = manager.records.first { $0.ratingKey == ratingKey }
-            let status = record.map { String(describing: $0.status) } ?? "missing"
-            let progress = record?.progress ?? 0
-            let bytes = record?.bytes ?? 0
-            latest = DebugDownloadProbeSupport.Observation(progress: progress, bytes: bytes, status: status)
-            log.notice("probe.observe label=\(label, privacy: .public) status=\(status, privacy: .public) progress=\(progress, privacy: .public) bytes=\(bytes, privacy: .public)")
-            AppDiagnostics.record(.downloads, "probe.plex_download.observe", fields: [
-                "download_id": .identifier(ratingKey),
-                "label": .label(label),
-                "status": .label(status),
-                "progress_pct": .int(Int((progress * 100).rounded())),
-                "bytes": .int(bytes),
-            ])
-            if record?.isComplete == true || record?.status == .failed { break }
-            try? await Task.sleep(for: .seconds(5))
-        }
-        AppDiagnostics.record(.downloads, "probe.plex_download.done", fields: [
-            "download_id": .identifier(ratingKey),
-            "label": .label(label),
-        ])
-        return latest
     }
 
     private static func waitForStatus(ratingKey: String, manager: DownloadManager,
@@ -438,19 +384,9 @@ enum DebugPlexDownloadProbe {
         return !manager.records.contains(where: { $0.ratingKey == ratingKey })
     }
 
-    private static func explicitInt(after flag: String, in arguments: [String]) -> Int? {
-        guard arguments.contains(flag) else { return nil }
-        return DebugDownloadProbeSupport.intValue(after: flag, in: arguments)
-    }
-
-    enum ProbeError: Error, CustomStringConvertible {
-        case itemNotFound(String)
-
-        var description: String {
-            switch self {
-            case .itemNotFound(let ratingKey): return "item not found for ratingKey \(ratingKey)"
-            }
-        }
+    private enum ProbeError: Error {
+        case missingTarget
+        case itemNotFound
     }
 }
 #endif

@@ -44,7 +44,7 @@ struct ContentView: View {
             }
             .environment(appModel)
         case .player:
-            TVPlayerFixtureView()
+            DebugPlayerFixtureView()
                 .environment(musicPlayer)
                 .environment(appModel)
         case .browse, .offline, nil:
@@ -52,7 +52,7 @@ struct ContentView: View {
         }
         #elseif os(iOS) && DEBUG
         if DebugUITestLaunchConfiguration.fixtureKind == .player {
-            MobilePlayerFixtureView()
+            DebugPlayerFixtureView()
                 .environment(musicPlayer)
                 .environment(appModel)
         } else {
@@ -121,15 +121,7 @@ struct ContentView: View {
             // Restore exactly once per app launch. The session objects are app-lifetime, so a window
             // reopened after Cinema already holds a live, connected session — re-running discovery
             // here would needlessly re-show "Connecting…" and re-probe the server.
-            #if DEBUG
-            DebugPlaybackProbeSupport.recordStartupStage(.contentTaskEntered)
-            #endif
-            guard !bootstrap.didStartRestore else {
-                #if DEBUG
-                DebugPlaybackProbeSupport.recordStartupStage(.restoreSkipped)
-                #endif
-                return
-            }
+            guard !bootstrap.didStartRestore else { return }
             bootstrap.didStartRestore = true
             #if DEBUG && (os(visionOS) || os(macOS))
             // Synthetic signal experiments must not depend on server authentication
@@ -142,13 +134,7 @@ struct ContentView: View {
                 return
             }
             #endif
-            #if DEBUG
-            DebugPlaybackProbeSupport.recordStartupStage(.restoreBegin)
-            #endif
             await authManager.restoreSession()
-            #if DEBUG
-            DebugPlaybackProbeSupport.recordStartupStage(.restoreDone)
-            #endif
             bootstrap.isRestoring = false
 #if DEBUG
             // Explicit playback probes must not wait behind unrelated inactive-download
@@ -157,17 +143,13 @@ struct ContentView: View {
             let hasPlaybackProbe = ["--vp-probe-plex-playback", "--vp-probe-jellyfin-playback", "--vp-probe-emby-playback"]
                 .contains { debugArgs.contains($0) }
             if (!hasPlaybackProbe || debugArgs.contains("--vp-probe-allow-live")),
-               let idx = debugArgs.firstIndex(of: "--vp-probe-backend"),
-               debugArgs.indices.contains(idx + 1),
-               let backend = MediaBackendKind(rawValue: debugArgs[idx + 1]),
+               let raw = DebugLaunchArguments.value(after: "--vp-probe-backend", in: debugArgs),
+               let backend = MediaBackendKind(rawValue: raw),
                backend != appModel.activeBackend {
-                DebugPlaybackProbeSupport.recordStartupStage(.backendSwitchBegin)
                 await authManager.switchBackend(backend)
-                DebugPlaybackProbeSupport.recordStartupStage(.backendSwitchDone)
             }
 
-            await DebugJellyfinPlaybackProbe.runIfRequested(appModel: appModel)
-            await DebugEmbyPlaybackProbe.runIfRequested(appModel: appModel)
+            await DebugMediaBrowserPlaybackProbe.runIfRequested(appModel: appModel)
             await DebugPlexPlaybackProbe.runIfRequested(appModel: appModel)
 #endif
             #if !os(tvOS)

@@ -3,75 +3,79 @@ import Foundation
 import os
 import PMSKit
 
-/// Launch-argument driven simulator probe for Jellyfin playback/seek bugs.
-///
-/// This intentionally runs inside the signed-in app process instead of from a host-side
-/// CLI so it can reuse the app's Keychain credentials and the same AVPlayer/
-/// PlaybackController path as the UI. It is inert unless explicitly launched with
-/// `--vp-probe-jellyfin-playback`.
-@MainActor
-enum DebugJellyfinPlaybackProbe {
-    private static let log = Logger(subsystem: "org.labstream.Labstream", category: "JellyfinProbe")
+private protocol PlaybackProbeService: MediaBrowserBrowseFacade {
+    func metadata(itemId: String) async throws -> MediaItem
+    func probeSourceBinding(itemId: String) async throws -> Data
+}
 
+extension JellyfinBrowseService: PlaybackProbeService {}
+extension EmbyBrowseService: PlaybackProbeService {}
+
+/// Use the requested backend's restored session and the same playback path as Detail.
+@MainActor
+enum DebugMediaBrowserPlaybackProbe {
     static func runIfRequested(appModel: AppModel) async {
         let arguments = ProcessInfo.processInfo.arguments
-        guard arguments.contains("--vp-probe-jellyfin-playback") else { return }
-        DebugPlaybackProbeSupport.recordStartupStage(.jellyfinEntry)
-
-        await DebugPlaybackProbeSupport.withTemporaryDiagnosticsEnabled {
-            await run(arguments: arguments, appModel: appModel)
+        if arguments.contains("--vp-probe-jellyfin-playback") {
+            await DebugPlaybackProbeSupport.withTemporaryDiagnosticsEnabled {
+                await run(arguments, appModel: appModel, backend: .jellyfin,
+                          service: JellyfinBrowseService(appModel: appModel), fields: JellyfinLibrary.fullItemFields)
+            }
+        }
+        if arguments.contains("--vp-probe-emby-playback") {
+            await DebugPlaybackProbeSupport.withTemporaryDiagnosticsEnabled {
+                await run(arguments, appModel: appModel, backend: .emby,
+                          service: EmbyBrowseService(appModel: appModel), fields: EmbyLibrary.fullItemFields)
+            }
         }
     }
 
-    private static func run(arguments: [String], appModel: AppModel) async {
+    private static func run(_ arguments: [String], appModel: AppModel, backend: MediaBackendKind,
+                            service: some PlaybackProbeService, fields: String) async {
+        let log = Logger(subsystem: "org.labstream.Labstream", category: backend.displayName + "Probe")
+        let name = backend.rawValue
         guard let options = DebugPlaybackProbeSupport.launchOptions(from: arguments,
                                                                     defaultBitrateKbps: 0) else {
             log.error("probe.fail reason=missing_probe_query")
             DebugPlaybackScenario.blocked(arguments, reason: .invalidOptions)
-            DebugPlaybackProbeSupport.recordMissingQuery(eventName: "probe.jellyfin.fail")
+            DebugPlaybackProbeSupport.recordMissingQuery(eventName: "probe.\(name).fail")
             return
         }
-        DebugPlaybackProbeSupport.recordStartupStage(.optionsReady)
         guard DebugPlaybackScenario.admitted(arguments, bitrateKbps: options.bitrateKbps) else { return }
-        DebugPlaybackProbeSupport.recordStartupStage(.admitted)
-        guard DebugPlaybackProbeSupport.prepareSourceBindingDiscovery(backend: "jellyfin", arguments: arguments) else {
-            DebugPlaybackProbeSupport.recordStartupStage(.discoveryBlocked)
+        guard DebugPlaybackProbeSupport.prepareSourceBindingDiscovery(backend: name, arguments: arguments) else {
             DebugPlaybackScenario.blocked(arguments, reason: .evidenceUnavailable)
             return
         }
-        DebugPlaybackProbeSupport.recordStartupStage(.discoveryPrepared)
         let query = options.query
         let bitrateKbps = options.bitrateKbps
         let seekMs = options.seekMs
 
         let querySummary = DebugPlaybackProbeSupport.querySummary(query)
         log.notice("probe.start backend=\(appModel.activeBackend.rawValue, privacy: .public) query=\(querySummary, privacy: .public) bitrate_kbps=\(bitrateKbps, privacy: .public) seek_ms=\(seekMs, privacy: .public)")
-        AppDiagnostics.record(.playback, "probe.jellyfin.start", fields: DebugPlaybackProbeSupport.startFields(
+        AppDiagnostics.record(.playback, "probe.\(name).start", fields: DebugPlaybackProbeSupport.startFields(
             backend: appModel.activeBackend.rawValue,
             query: query,
             bitrateKbps: bitrateKbps,
             seekMs: seekMs
         ))
 
-        guard appModel.activeBackend == .jellyfin, appModel.isBrowseReady else {
-            log.error("probe.fail reason=not_jellyfin_or_not_ready")
+        guard appModel.activeBackend == backend, appModel.isBrowseReady else {
+            log.error("probe.fail reason=not_\(name, privacy: .public)_or_not_ready")
             DebugPlaybackScenario.blocked(arguments, reason: .missingAuth)
             return
         }
 
-        let service = JellyfinBrowseService(appModel: appModel)
-        var controller: PlaybackController?
         var scenarioOwnsCleanup = false
         do {
-            let item = try await resolveItem(query: query, service: service,
-                expectedItemID: DebugPlaybackProbeSupport.value(after: "--vp-probe-expected-item-id", in: arguments))
+            let item = try await resolveItem(query: query, service: service, fields: fields,
+                expectedItemID: DebugLaunchArguments.value(after: "--vp-probe-expected-item-id", in: arguments))
             let detailed = try await service.metadata(itemId: item.ratingKey)
             if arguments.contains("--vp-probe-discover-source") {
                 let sourceData = try await service.probeSourceBinding(itemId: detailed.ratingKey)
-                if try DebugPlaybackProbeSupport.exportSourceBindingIfRequested(detailed, backend: "jellyfin",
+                if try DebugPlaybackProbeSupport.exportSourceBindingIfRequested(detailed, backend: name,
                     arguments: arguments, sourceData: sourceData) { return }
             }
-            let mediaIndex = DebugPlaybackProbeSupport.intValue(after: "--vp-probe-media-index", in: arguments) ?? 0
+            let mediaIndex = DebugLaunchArguments.intValue(after: "--vp-probe-media-index", in: arguments) ?? 0
             guard detailed.media?.indices.contains(mediaIndex) == true else {
                 throw DebugPlaybackScenario.Blocked(reason: .invalidOptions)
             }
@@ -80,14 +84,14 @@ enum DebugJellyfinPlaybackProbe {
                 ("--vp-probe-expected-source-id", MediaBrowserPlaybackPreferencePolicy.mediaSourceID(for: detailed, mediaIndex: mediaIndex))
             ] where arguments.contains(flag) {
                 guard PlaybackProbeSelection.matchesExpectedIdentity(
-                    DebugPlaybackProbeSupport.value(after: flag, in: arguments), actual: actual) else {
+                    DebugLaunchArguments.value(after: flag, in: arguments), actual: actual) else {
                     throw DebugPlaybackScenario.Blocked(reason: .invalidOptions)
                 }
             }
             log.notice("probe.item_resolved type=\(detailed.type, privacy: .public) duration_ms=\(detailed.duration ?? 0, privacy: .public) chapters=\((detailed.chapters?.count ?? 0), privacy: .public)")
 
             let opened = try await DetailPlaybackLauncher.open(item: detailed,
-                                                               backend: .jellyfin,
+                                                               backend: backend,
                                                                appModel: appModel,
                                                                mediaIndex: mediaIndex,
                                                                maxVideoBitrateKbps: bitrateKbps)
@@ -97,32 +101,24 @@ enum DebugJellyfinPlaybackProbe {
                 appModel: appModel,
                 maxVideoBitrateKbps: bitrateKbps,
                 qualityDefaultsKey: appModel.activeStreamingQualityDefaultsKey)
-            controller = playback
             scenarioOwnsCleanup = true
-            controller = nil // The named scenario owns cleanup from this point, including errors.
             try await DebugPlaybackScenario.run(playback, options: options, arguments: arguments,
-                backendIsCurrent: { appModel.activeBackend == .jellyfin && appModel.isBrowseReady }, log: log)
+                backendIsCurrent: { appModel.activeBackend == backend && appModel.isBrowseReady }, log: log)
             log.notice("probe.pass scenario_completed=true")
-            controller = nil
         } catch {
             if !scenarioOwnsCleanup { DebugPlaybackScenario.blocked(arguments, reason: .playbackFailed) }
             log.error("probe.fail error=\(DiagnosticRedactor.safeErrorSummary(error), privacy: .public)")
-            AppDiagnostics.record(.playback, "probe.jellyfin.fail", fields: [
+            AppDiagnostics.record(.playback, "probe.\(name).fail", fields: [
                 "error": .error(error),
             ])
-            controller?.stop()
         }
     }
 
-    private static func resolveItem(query: String, service: JellyfinBrowseService,
+    private static func resolveItem(query: String, service: some PlaybackProbeService, fields: String,
                                     expectedItemID: String?) async throws -> MediaItem {
-        let items = try await service.items(parentId: nil,
-                                            recursive: true,
-                                            limit: 20,
-                                            searchTerm: query,
-                                            sortBy: "SortName",
-                                            sortOrder: "Ascending",
-                                            includeItemTypes: "Movie,Episode")
+        let items = try await service.browseCore().items(MediaBrowserItemsQuery(
+            parentID: nil, recursive: true, limit: 20, searchTerm: query,
+            includeItemTypes: "Movie,Episode", fields: fields))
         let playable = items.filter { !$0.isContainer && !$0.isMusic }
         if let index = PlaybackProbeSelection.mediaBrowserItemIndex(
             items: playable, query: query, expectedItemID: expectedItemID) {
@@ -130,6 +126,5 @@ enum DebugJellyfinPlaybackProbe {
         }
         throw DebugPlaybackProbeSupport.ProbeError.itemNotFound(query)
     }
-
 }
 #endif

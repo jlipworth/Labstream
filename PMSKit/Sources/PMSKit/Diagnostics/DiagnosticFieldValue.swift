@@ -7,14 +7,38 @@ import Foundation
 /// Media titles and user/library names should still not be passed in the first place: the
 /// diagnostics API is for reproduction facts and shape-level identifiers only.
 public enum DiagnosticFieldValue: Codable, Equatable, Sendable, CustomStringConvertible {
+    // Keep raw strings distinct until the event applies its key-specific privacy rules.
     case string(String)
+    case redacted(RedactedText)
     case int(Int)
     case double(Double)
     case bool(Bool)
 
+    public struct RedactedText: Equatable, Sendable {
+        let value: String
+
+        fileprivate init(_ input: String) {
+            value = DiagnosticRedactor.redact(input)
+        }
+    }
+
+    // Redaction provenance is internal bookkeeping. Events and Codable round trips
+    // retain the same value semantics as their original typed fields.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case (.string, .string), (.redacted, .redacted), (.string, .redacted), (.redacted, .string):
+            lhs.description == rhs.description
+        case let (.int(a), .int(b)): a == b
+        case let (.double(a), .double(b)): a == b
+        case let (.bool(a), .bool(b)): a == b
+        default: false
+        }
+    }
+
     public var description: String {
         switch self {
         case .string(let value): value
+        case .redacted(let text): text.value
         case .int(let value): String(value)
         case .double(let value): Self.format(value)
         case .bool(let value): value ? "true" : "false"
@@ -38,6 +62,7 @@ public enum DiagnosticFieldValue: Codable, Equatable, Sendable, CustomStringConv
         var container = encoder.singleValueContainer()
         switch self {
         case .string(let value): try container.encode(value)
+        case .redacted(let text): try container.encode(text.value)
         case .int(let value): try container.encode(value)
         case .double(let value): try container.encode(value)
         case .bool(let value): try container.encode(value)
@@ -45,11 +70,11 @@ public enum DiagnosticFieldValue: Codable, Equatable, Sendable, CustomStringConv
     }
 
     public static func text(_ value: String?) -> DiagnosticFieldValue {
-        .string(DiagnosticRedactor.redact(value ?? "unknown"))
+        label(value)
     }
 
     public static func label(_ value: String?) -> DiagnosticFieldValue {
-        .string(DiagnosticRedactor.redact(value ?? "unknown"))
+        .redacted(RedactedText(value ?? "unknown"))
     }
 
     public static func urlShape(_ url: URL?) -> DiagnosticFieldValue {
@@ -71,14 +96,7 @@ public enum DiagnosticFieldValue: Codable, Equatable, Sendable, CustomStringConv
     }
 
     public static func millisecondsBucket(_ milliseconds: Int?) -> DiagnosticFieldValue {
-        guard let milliseconds, milliseconds > 0 else { return .string("0s") }
-        let seconds = milliseconds / 1000
-        switch seconds {
-        case 0..<10: return .string("<10s")
-        case 10..<60: return .string("\(seconds)s")
-        case 60..<600: return .string("\(seconds / 60)m")
-        default: return .string("\(seconds / 60)m+")
-        }
+        secondsBucket(milliseconds.map { Double($0) / 1000 })
     }
 
     public static func secondsBucket(_ seconds: Double?) -> DiagnosticFieldValue {

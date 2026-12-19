@@ -14,16 +14,6 @@ public enum MetricKitDiagnosticKind: String, Codable, Sendable, Equatable, CaseI
     case hang = "Hang"
     case cpuException = "CPU exception"
     case diskWriteException = "Disk-write exception"
-
-    public init?(rawValue: String) {
-        switch rawValue {
-        case "Crash": self = .crash
-        case "Hang": self = .hang
-        case "CPU exception": self = .cpuException
-        case "Disk-write exception": self = .diskWriteException
-        default: return nil
-        }
-    }
 }
 
 /// The fields the app glue lifts off a MetricKit diagnostic before any of MetricKit's framework

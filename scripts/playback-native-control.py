@@ -28,7 +28,8 @@ SOURCE_PATHS = (
     'Labstream/Shared/Debug/DebugPlaybackScenario.swift',
     'Labstream/Shared/Debug/DebugPlaybackEvidence.swift',
     'Labstream/Shared/Debug/DebugPlaybackProbeSupport.swift',
-    'Labstream/Shared/Debug/DebugJellyfinPlaybackProbe.swift',
+    'Labstream/Shared/Debug/DebugMediaBrowserPlaybackProbe.swift',
+    'Labstream/Shared/Debug/DebugLaunchArguments.swift',
     'Labstream/Shared/App/ContentView.swift',
     'Labstream/Shared/Player/PlaybackController.swift',
     'scripts/playback-signal-host.swift',
@@ -261,7 +262,7 @@ def run_control(app, exe, identity, fixture, mode, timeout, build_attestation=No
     run_id = str(uuid.uuid4()).upper()
     output = ROOT / 'build/av-quality/native-control-runs' / run_id
     output.mkdir(parents=True, exist_ok=False)
-    sources = {name: sha(ROOT / name) for name in SOURCE_PATHS if (ROOT / name).exists()}
+    sources = {name: sha(ROOT / name) for name in SOURCE_PATHS}
     verified_build = verify_build(build_attestation, exe, sources)
     files = fixture_files(fixture)
     if any((ROOT / name).stat().st_mtime > exe.stat().st_mtime for name in sources if name.endswith('.swift') and name.startswith('Labstream/')):

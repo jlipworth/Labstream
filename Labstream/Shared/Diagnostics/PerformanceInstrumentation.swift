@@ -1,6 +1,8 @@
 #if DEBUG || PERFORMANCE_AUDIT
 import Foundation
 import os
+import PMSKit
+#endif
 
 /// Lightweight, privacy-preserving performance instrumentation for Debug and PerformanceAudit.
 ///
@@ -29,6 +31,7 @@ enum PerformanceInstrumentation {
         case playbackItemLoad = "playback.item_load"
         case artworkLoad = "artwork.load"
 
+        #if DEBUG || PERFORMANCE_AUDIT
         var signpostName: StaticString {
             switch self {
             case .runtimeComposition: return "runtime.composition"
@@ -81,8 +84,12 @@ enum PerformanceInstrumentation {
                                                category: "Playback")
         private static let artworkLog = OSLog(subsystem: PerformanceInstrumentation.subsystem,
                                               category: "Artwork")
+        #endif
     }
+}
 
+#if DEBUG || PERFORMANCE_AUDIT
+extension PerformanceInstrumentation {
     static let subsystem = "org.labstream.Labstream"
     private static let logger = Logger(subsystem: subsystem, category: "Performance")
 
@@ -128,19 +135,7 @@ enum PerformanceInstrumentation {
     }
 
     static func sanitize(_ value: String) -> String {
-        var output = ""
-        output.reserveCapacity(value.count)
-        for scalar in value.unicodeScalars {
-            switch scalar.value {
-            case 48...57, 65...90, 97...122: // 0-9 A-Z a-z
-                output.unicodeScalars.append(scalar)
-            case 45, 46, 58, 95: // - . : _
-                output.unicodeScalars.append(scalar)
-            default:
-                output.append("_")
-            }
-        }
-        return output.isEmpty ? "none" : output
+        DiagnosticRedactor.safeLogToken(value)
     }
 
     private static func format(_ fields: [String: Any]) -> String {
@@ -188,34 +183,10 @@ struct PerformanceSpan {
     }
 }
 
-extension MediaBackendKind {
-    var performanceLabel: String { displayName }
-}
 #else
-
-import Foundation
-
 /// No-op performance instrumentation outside Debug and PerformanceAudit builds so release/user apps do not
 /// emit profiling logs or pay signpost/logging overhead.
-enum PerformanceInstrumentation {
-    enum Phase: String {
-        case runtimeComposition = "runtime.composition"
-        case sessionRestore = "session.restore"
-        case homeFirstContent = "home.first_content"
-        case homeLoad = "home.load"
-        case librariesLoad = "libraries.load"
-        case libraryGridFirstContent = "library_grid.first_content"
-        case libraryGridComplete = "library_grid.complete"
-        case libraryGridInitialPage = "library_grid.initial_page"
-        case libraryGridPage = "library_grid.page"
-        case searchLoad = "search.load"
-        case detailMetadata = "detail.metadata"
-        case playbackResolve = "playback.resolve"
-        case playbackStartup = "playback.startup"
-        case playbackItemLoad = "playback.item_load"
-        case artworkLoad = "artwork.load"
-    }
-
+extension PerformanceInstrumentation {
     static func begin(_ phase: Phase,
                       backend: String,
                       fields: @autoclosure () -> [String: Any] = [:]) -> PerformanceSpan {
@@ -237,12 +208,13 @@ struct PerformanceSpan {
              fields: @autoclosure () -> [String: Any] = [:]) {}
 }
 
+#endif
+
 extension MediaBackendKind {
     var performanceLabel: String { displayName }
 }
 
-#endif
-
+#if DEBUG || PERFORMANCE_AUDIT
 /// Pure measurement semantics shared by Home and Library instrumentation. This deliberately
 /// decides only span outcomes; callers retain their existing UI-state and error behavior.
 enum BrowsePerformanceMeasurementPolicy {
@@ -261,3 +233,4 @@ enum BrowsePerformanceMeasurementPolicy {
         return isCurrentIdentity ? "failure" : "superseded"
     }
 }
+#endif

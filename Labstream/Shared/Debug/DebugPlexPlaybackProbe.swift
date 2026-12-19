@@ -5,7 +5,7 @@ import PMSKit
 
 /// Launch-argument driven simulator probe for Plex playback/seek.
 ///
-/// Mirrors `DebugEmbyPlaybackProbe`: runs inside the signed-in app process on the booted
+/// Mirrors `DebugMediaBrowserPlaybackProbe`: runs inside the signed-in app process on the booted
 /// simulator, reuses the app's restored Plex server context, and drives the SAME
 /// `PlaybackController`/AVPlayer path as the UI — so "never loads" reproductions (#196)
 /// can be run and log-inspected hands-free instead of tapping through the sim.
@@ -59,7 +59,7 @@ enum DebugPlexPlaybackProbe {
         // on localhost) while keeping the restored token/session — for testing playback over
         // an unproxied path without re-authenticating.
         let server: URL
-        if let overrideURL = DebugPlaybackProbeSupport.value(after: "--vp-probe-server-url", in: arguments).flatMap(URL.init(string:)) {
+        if let overrideURL = DebugLaunchArguments.value(after: "--vp-probe-server-url", in: arguments).flatMap(URL.init(string:)) {
             server = overrideURL
             log.notice("probe.server_override active=true")
         } else {
@@ -75,10 +75,10 @@ enum DebugPlexPlaybackProbe {
             }
             return
         }
-        guard let ratingKey = DebugPlaybackProbeSupport.value(after: "--vp-probe-rating-key", in: arguments),
+        guard let ratingKey = DebugLaunchArguments.value(after: "--vp-probe-rating-key", in: arguments),
               !ratingKey.isEmpty, !ratingKey.hasPrefix("--"),
-              let mediaID = DebugPlaybackProbeSupport.intValue(after: "--vp-probe-media-id", in: arguments),
-              let partID = DebugPlaybackProbeSupport.intValue(after: "--vp-probe-part-id", in: arguments) else {
+              let mediaID = DebugLaunchArguments.intValue(after: "--vp-probe-media-id", in: arguments),
+              let partID = DebugLaunchArguments.intValue(after: "--vp-probe-part-id", in: arguments) else {
             log.error("probe.fail reason=missing_exact_source_binding")
             DebugPlaybackScenario.blocked(arguments, reason: .invalidOptions)
             return
