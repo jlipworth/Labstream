@@ -16,10 +16,6 @@ Name files `YYYY-MM-DD-<subsystem>-<purpose>.md`. Record the source revision, me
 
 ## Retained audits
 
-- [`2026-07-11-downloads-fault-injection-harness.md`](2026-07-11-downloads-fault-injection-harness.md) —
-  retained Phase-6 downloads fault-injection harness record. The parent audit plan,
-  state-machine extraction, and Phase-4 coverage matrix are archived in
-  [`docs/archive/downloads/`](../../archive/downloads/).
 - [`2026-09-13-emby-hevc-sdr-timeline.md`](2026-09-13-emby-hevc-sdr-timeline.md) — reproduced
   Emby HEVC 10-bit SDR quality-reopen boundary behind the shipped scoped mitigation
   ([#304](https://github.com/jlipworth/Labstream/issues/304)); the precise fragment/decoder

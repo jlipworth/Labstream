@@ -14,12 +14,6 @@
       "reason": "The mirrored maintainer skill documents prohibited Plex header and environment-variable terminology without containing a credential value."
     },
     {
-      "surface": "tracked",
-      "location": "docs/archive/research/*.md",
-      "category": "plex_token_marker",
-      "reason": "Archived protocol research necessarily names the public Plex authentication header; values remain redacted or synthetic."
-    },
-    {
       "surface": "history",
       "location": "PMSKit/Tests/**",
       "category": "private_lan_ip",

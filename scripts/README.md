@@ -176,8 +176,8 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   [App Store screenshot automation](../docs/APP-STORE-SCREENSHOTS.md).
 - `app-review-media-provenance.json` — checked-in public source, license, and catalog-hash
   provenance for the licensed App Review/storefront demo media; it is data, not a script, and
-  `tests/test_app_store_screenshots.py` guards its open capture gate. See the
-  [licensed-media capture plan](https://github.com/jlipworth/Labstream/blob/main/docs/plans/2026-09-15-store-demo-capture.md).
+  `tests/test_app_store_screenshots.py` guards its open capture gate. See
+  [App Store screenshot automation](../docs/APP-STORE-SCREENSHOTS.md).
 - `publication-audit.py` — audits tracked text, Git history, and optionally GitHub issue text for
   sensitive publication regressions without echoing matched secrets.
 - `publication-audit-allowlist.json` — checked-in, reasoned exceptions for synthetic fixtures and

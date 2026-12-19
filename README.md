@@ -20,13 +20,11 @@ Mac target.
 They share the SwiftUI app core, custom AVFoundation player, and
 `PMSKit` backend layer while owning platform-specific shells, input, and system integration.
 
-> **Distribution status:** Labstream is publicly distributed as source for local builds. The
-> repository records invitation-only internal TestFlight binaries, but there is no public App Store
-> release. It also records staged product metadata and initial privacy-safe screenshots. Platform
-> versions remain pre-release until their individual hardware, review-access, storefront, and App
-> Review gates pass.
-> The [release and App Store status](docs/RELEASES.md) page is the source of truth for exact source
-> versions, processed builds, and open gates.
+> **Distribution status:** **1.8.0 (build 1669)** is live on the App Store (**Ready for Sale**) for
+> iPhone/iPad and Apple Vision Pro (released 2026-12-18). Apple TV is approved (Pending Developer
+> Release) and Mac is in App Review. The source repository also supports local builds.
+> See [release and App Store status](docs/RELEASES.md) for exact source versions, processed builds,
+> and remaining platform/hardware gates.
 
 > **Development status:** This is an active, pre-release project rather than a compatibility
 > promise. Plex, Jellyfin, and Emby paths are implemented, but backend, server-version, media,

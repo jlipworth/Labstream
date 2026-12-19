@@ -242,13 +242,12 @@ Woodpecker provides the repository's default public, portable CI surface:
 - `.woodpecker/docs.yml` builds MkDocs strictly, runs `scripts/check-doc-links.py --site-dir site`
   and `scripts/check-docs-mermaid.py`, and deploys the static site on relevant pushes to `main`
   (or a manual run).
-- `.woodpecker/docs-pr.yml` performs the same strict build, rendered-link check, and Mermaid
-  structural check for pull requests without receiving a deployment key or running a deploy
-  command.
 - `.woodpecker/hygiene.yml` validates the trust boundary of both macOS pipelines with
   `scripts/validate-macos-pipeline.py` (`.woodpecker/macos.yml` and `.woodpecker/tla.yml`,
-  `--default-branch main`), then runs `scripts/ci-hygiene.sh`, including its Python tooling
-  tests, on pushes, pull requests, and manual runs.
+  `--default-branch main`), then runs `scripts/ci-hygiene.sh` — including Python tooling tests,
+  the strict MkDocs build, `scripts/check-doc-links.py --site-dir site`, and
+  `scripts/check-docs-mermaid.py` — on pushes, pull requests, and manual runs (without receiving a
+  deployment key).
 - `.woodpecker/tla.yml` model-checks the TLA+ specs (`scripts/check-tla-specs.sh`, default tier)
   and runs `scripts/check-tla-drift.py` on the macOS runner. Like `macos.yml` it is manual and
   `main`-only, and it is not operational until that runner is enrolled; the runner needs Homebrew

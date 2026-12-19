@@ -11,13 +11,25 @@ validator:
   against the controlled licensed review catalog. The exporter launches the installed app with no
   arguments at all, a person (or `live drive`) signs in and navigates normally, and each shot
   requires the same process to still be running. Simulator targets and the isolated Mac host app
-  share the commands. This is the only lane that can produce final images; see the
-  [licensed-media capture plan](https://github.com/jlipworth/Labstream/blob/main/docs/plans/2026-09-15-store-demo-capture.md).
+  share the commands. This is the only lane that can produce final images.
 
 The licensed catalog's public source and license provenance is checked in at
 [`scripts/app-review-media-provenance.json`](https://github.com/jlipworth/Labstream/blob/main/scripts/app-review-media-provenance.json)
 and covered by `scripts/tests/test_app_store_screenshots.py`. Raw runner evidence stays under the
 ignored `artifacts/` tree; an export contains only JPEGs and a sanitized checksum manifest.
+
+### Licensed open-film demo catalog (`open-films-v6`)
+
+The controlled Jellyfin review/storefront catalog hosts six complete Blender open films (`Spring`, `Wing It!`, `Big Buck Bunny`, `Sintel`, `Tears of Steel`, `Coffee Run`) with cropped frame artwork and unmodified encodes. Required license credits live in `scripts/app-review-media-provenance.json` and the server's `/attribution` page:
+
+| Film | License | Official licensing page | Required credit |
+| --- | --- | --- | --- |
+| _Big Buck Bunny_ (2008) | CC BY 3.0 | <https://peach.blender.org/about/> | (c) copyright 2008, Blender Foundation / www.bigbuckbunny.org |
+| _Sintel_ (2010) | CC BY 3.0 | <https://durian.blender.org/sharing/> | © copyright Blender Foundation \| durian.blender.org |
+| _Tears of Steel_ (2012) | CC BY 3.0 | <https://mango.blender.org/sharing/> | (CC) Blender Foundation \| mango.blender.org |
+| _Coffee Run_ (2020) | CC BY 4.0 | <https://studio.blender.org/projects/coffee-run/pages/licensing/> | (CC) Blender Foundation \| studio.blender.org |
+
+(_Spring_ and _Wing It!_ are CC BY 4.0 Blender Studio films; their exact source URLs, hashes, and credits are in `scripts/app-review-media-provenance.json`.)
 
 ## Apple requirements checked on 2026-11-05
 

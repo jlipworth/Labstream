@@ -137,10 +137,9 @@ iPhone, iPad and the iPhone Duo foldable.
 
 ## iPhone Duo design contract
 
-The full rationale, mockup sign-off and Apple sources live in the
-Design section of `docs/plans/2026-10-25-iphone-duo.md`. These are the rules current code
-holds to; layout keys on size class and measured safe area, never on pose name, idiom or
-`UIScreen`.
+These are the rules current code holds to (open hardware/screenshot gates are tracked in
+[#419](https://github.com/jlipworth/Labstream/issues/419)); layout keys on size class and
+measured safe area, never on pose name, idiom or `UIScreen`.
 
 **Poses.** The inner display's hinge runs across the short side of the folded phone, so each half
 of the inner display is about the size of the outer display.

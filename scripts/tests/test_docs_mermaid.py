@@ -201,11 +201,10 @@ class DocsMermaidRepositoryContractTests(unittest.TestCase):
         requirements = (REPO / "requirements.txt").read_text(encoding="utf-8").lower()
         self.assertNotIn("mermaid", requirements)
 
-    def test_pull_request_docs_pipeline_is_unprivileged(self):
-        pipeline = (REPO / ".woodpecker" / "docs-pr.yml").read_text(encoding="utf-8")
-        self.assertIn("event: pull_request", pipeline)
-        self.assertIn("mkdocs build --strict", pipeline)
-        self.assertIn("scripts/check-docs-mermaid.py", pipeline)
+    def test_pull_request_hygiene_pipeline_is_unprivileged(self):
+        pipeline = (REPO / ".woodpecker" / "hygiene.yml").read_text(encoding="utf-8")
+        self.assertIn("pull_request", pipeline)
+        self.assertIn("scripts/ci-hygiene.sh", pipeline)
         self.assertNotIn("from_secret", pipeline)
         self.assertNotIn("DEPLOY_KEY", pipeline)
         self.assertNotIn("gh-deploy", pipeline)

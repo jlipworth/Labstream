@@ -5,10 +5,10 @@ and P1–P7 implementation at `0e7bae0f` (`downloads/p7-mediabrowser-ux`), with 
 pre-release documentation checkpoint before the separate P7 review fixes/dead-facade cleanup
 and P7.7 release commit. It is not a live-server, simulator or device acceptance report.
 
-The source inventory is the overhaul plan's Appendix A and final per-phase journals, checked
-against the implementation and named test sources at this revision. The active
-[plan](../plans/2026-10-16-downloads-overhaul.md) owns remaining work; canonical contracts live in
-[Downloads and offline](../DOWNLOADS-OFFLINE.md) and [Persistence](../PERSISTENCE.md).
+The source inventory is the 1.8.0 overhaul Appendix A and final per-phase journals (archived in Git
+history), checked against the implementation and named test sources at this revision. Remaining
+acceptance work is tracked in [#403](https://github.com/jlipworth/Labstream/issues/403); canonical
+contracts live in [Downloads and offline](../DOWNLOADS-OFFLINE.md) and [Persistence](../PERSISTENCE.md).
 Raw private evidence is excluded. No new app tests, builds or live probes were run for this audit.
 
 ## Reading the dispositions
