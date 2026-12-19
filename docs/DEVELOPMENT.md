@@ -958,10 +958,9 @@ failures from signal mismatches and preserve explicit untested codec families.
 
 
 Set `SIGNAL_LAB_AUDIO_TAP=1` for the host suite to require a second audio check through
-an OS-27 mixed-track audio tap. It captures player-mix samples, not speakers. Use
-`scripts/playback-signal-compare.py` to compare pre/post-effects measurements and
-fixture controls; API timing offsets remain unresolved, so these results do not
-establish absolute A/V synchronization. The research notes retain observed limitations.
+an OS-27 mixed-track audio tap. It captures player-mix samples, not speakers; API timing
+offsets remain unresolved, so these results do not establish absolute A/V synchronization.
+The research notes retain observed limitations.
 
 
 For 5.1 tone fixtures and separately measured stereo downmixes, use
@@ -973,6 +972,5 @@ On visionOS 27 or macOS 27, admitted backend playback scenarios may add
 `--vp-probe-observe-signals <UUID>` to capture their existing controller player at
 initial and post-scenario points. The observer never starts, pauses, seeks or replaces
 the player item and does not install an audio-mix tap. Private output goes to
-`Documents/ProbeSignalCaptures/<UUID>/`. Summarize a copied capture using
-`uv run scripts/playback-observation-report.py <directory> --run-id <UUID>`;
-coverage and audio levels are evidence, not a quality verdict for unknown content.
+`Documents/ProbeSignalCaptures/<UUID>/`; coverage and audio levels are evidence, not a
+quality verdict for unknown content.

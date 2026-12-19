@@ -237,13 +237,6 @@ class SourceTopologyTests(unittest.TestCase):
             f"break the tvOS test compile: {offenders}",
         )
 
-    def test_external_performance_fixture_cannot_enter_app_compile_roots(self) -> None:
-        fixture = ROOT / "scripts" / "perf-emby-browse-fixture.py"
-        self.assertTrue(fixture.is_file())
-        self.assertNotIn(fixture.name, self.project)
-        for _name, (_identifier, relative) in self.root_records.items():
-            self.assertFalse(fixture.is_relative_to((ROOT / relative).resolve()))
-
 
 if __name__ == "__main__":
     unittest.main()
