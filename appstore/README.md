@@ -10,7 +10,7 @@ layout and the managed fields are described at the top of that script.
   in this directory; enter them only in App Store Connect's Sign-In Information. `check` fails on
   review notes containing a URL, hostname, or IP address.
 - `review_notes.txt` is the App Review note. Re-check it on clean installs of the exact release
-  candidate before submission (see `docs/plans/2026-09-15-store-demo-capture.md`).
+  candidate before submission (see `docs/APP-STORE-SCREENSHOTS.md`).
 - `whats_new.txt` stays empty for the first public version and describes each later update.
 - The subtitle and name must not contain other developers' product names (Plex, Jellyfin, Emby):
   App Review rejected "Plex, Jellyfin & Emby client" under guideline 4.1(c). Supported servers

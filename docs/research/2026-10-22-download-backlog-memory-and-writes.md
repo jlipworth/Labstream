@@ -17,8 +17,7 @@ before choosing a wider redesign.
 
 Read alongside the canonical [Downloads guide](../DOWNLOADS-OFFLINE.md),
 [architecture](../ARCHITECTURE.md#downloads-and-offline-ownership),
-[performance guidance](../COMPILE-PERFORMANCE.md),
-[overhaul plan](../plans/2026-10-16-downloads-overhaul.md), and
+[performance guidance](../COMPILE-PERFORMANCE.md), and
 [B83/B85 evidence](../evidence/2026-10-17-downloads-overhaul-bugs-vs-main.md).
 Current admission differs from historical plan shorthand: total transfers default
 to three (configurable one–five), static cap is `max(1, total - 1)`, live-forward

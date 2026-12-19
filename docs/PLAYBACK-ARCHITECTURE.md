@@ -62,9 +62,7 @@ sequenceDiagram
 
 ## Plex
 
-Plex uses the universal HLS endpoint with distinct video-copy and video-encoding intent.
-The client-first changes are under active acceptance (see the repository plan
-`docs/plans/2026-09-06-client-first-playback.md`);
+Plex uses the universal HLS endpoint with distinct video-copy and video-encoding intent;
 control-plane success is not a claim that live rendering or every platform has passed.
 
 1. **Original (Direct Stream).** Negotiate with `directPlay=0` and

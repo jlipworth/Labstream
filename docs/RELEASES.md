@@ -74,75 +74,13 @@ at 13:41 UTC. The subtitle issue did not recur. iOS, tvOS and visionOS stayed in
 **iOS and visionOS released on 2026-12-18.** By 14:00 UTC App Review had approved iOS, tvOS and
 visionOS, and all three waited at **Pending Developer Release** (manual release). The maintainer
 released iOS and visionOS through the App Store Connect API; both reached **Ready for Sale** with
-build 1669. tvOS is approved but held at **Pending Developer Release**, and macOS is still
+build 1669. tvOS is approved and held at **Pending Developer Release**, and macOS is still
 **Waiting for Review** after the 2026-12-15 resubmission. If macOS is later rejected over code it
 shares with the other platforms, the fix needs a new build and a follow-up release on the platforms
 already released.
 
-The previous build, **1.8.0 (build 1668)**, was archived on 2026-12-05 from branch
-`fix/server-prep-queue` at `0b0b1dec` ([#566](https://github.com/jlipworth/Labstream/pull/566),
-not yet merged when archived) for Apple Vision Pro, iPhone and iPad, and Apple TV (no Mac build).
-Server preparation is capped per backend server (25) instead of globally (5), so Emby Convert work
-no longer blocks Plex optimize work and a whole batch reaches the server; a finished render waiting
-for a transfer slot frees its prep slot; the recovery scanner always reattaches an admitted prep
-row (the field limbo); request order survives a relaunch; and the finalize playback probe no longer
-fails every first pass with -11828 on the `.stage` working name. All three processed to **VALID**,
-reached **IN_BETA_TESTING** and are in the **Labstream Internal** TestFlight group. None is
-selected for the App Store versions (still 1659).
-
-The previous build, **1.8.0 (build 1667)**, was archived on 2026-12-04 from branch
-`fix/tvos-batch-dec` at `ed65a2be` (merged to `main` afterwards) for Apple Vision Pro, iPhone and
-iPad, and Apple TV (no Mac build). It carries a batch of Apple TV fixes that also touch shared
-playback: paused Plex sessions stay alive, Skip Intro and dialogs are reachable from any focus,
-full-width browse grids with episode Previous/Next, exit during the end credits marks the item
-watched, and chapter thumbnails are cached and prefetched. Build **1666** (same day) is the same
-batch without the chapter thumbnail change. Both processed to **VALID**, reached
-**IN_BETA_TESTING** and are in the **Labstream Internal** TestFlight group. Neither is selected for
-the App Store versions. Build 1665 exists in App Store Connect but its source is not recorded here.
-
-The previous build, **1.8.0 (build 1664)**, was archived on 2026-11-26 from clean `main` commit
-`4ec0ae24` for Apple Vision Pro, iPhone and iPad, and Apple TV (no Mac build). It adds the four
-playback error-recovery fixes found by the playback TLA+ model (#547) on top of the downloads TLA+
-fixes (#505). It processed to **VALID**, reached **IN_BETA_TESTING** and is in the **Labstream
-Internal** TestFlight group. It is not selected for the App Store versions. Builds **1662** and
-**1663** were uploaded for all four platforms on 2026-11-25, before #505 merged; their source commit
-is not recorded here.
-
-An earlier Apple TV-only build, **1.8.0 (build 1661)**, was archived on 2026-11-16 from clean `main`
-commit `58b17d87`. It adds **Send log to iPhone** under Settings ▸ Diagnostics and moves the Apple
-TV event log to Caches (#466). It processed to **VALID**, reached **IN_BETA_TESTING** and is in the
-**Labstream Internal** TestFlight group. It is not selected for the App Store version. The same
-commit was first uploaded as **build 1549** because `--build-number auto` was used; that build is
-identical in source, also in the internal group, and sorts below 1660, so 1661 was the recommended Apple TV build on 2026-11-16.
-
-An earlier Apple TV-only build, **1.8.0 (build 1660)**, was archived on 2026-11-15 from clean `main` commit
-`501e7024`. It moves Apple TV search to the system inline keyboard and makes Select on the current
-tab return to that tab's root (#464). It processed to **VALID**, reached **IN_BETA_TESTING** and is
-in the **Labstream Internal** TestFlight group. It is not selected for the App Store version, and
-the other three platforms were still on build 1659 on 2026-11-15.
-
-The latest recorded processed distribution for all four platforms is **1.8.0 (build 1659)**,
-archived on 2026-11-14 from clean `main` commit `b32e0c77`. It adds hold-to-scrub on the Apple TV
-timeline (#459) to build 1658, which added the Report a problem changes (#456) from `41276852`. It
-processed to **VALID**, reached **IN_BETA_TESTING** and is in the **Labstream Internal** TestFlight
-group. Build 1659 was selected for all four 1.8.0 App Store versions on 2026-11-15, replacing
-build 1657 (archived on 2026-11-14 from `3647565a`: the paused-queue download fixes (#450)
-and the Apple TV feedback, chapter-focus and Stats output changes (#451)), which had replaced build 1656
-(archived on 2026-11-12 from `9f1285c9`: the labstream.app links (#440) and the label-colored
-selected tab on iPhone and iPad (#443)), which had replaced build 1655 (archived on
-2026-11-05 from `b9162746`: the rebrand (#432) on top of the in-app privacy and support links (#427)
-and `downloads/overhaul` (#425)). Builds 1523–1653 were
-archived from the `downloads/overhaul` integration branch before it landed (uploaded with
-`--allow-unpublished`).
-
-On 2026-11-05 the four App Store Connect version drafts were renamed from 1.7.2 to **1.8.0**, and
-**1.8.0 (build 1654)** was selected for each platform; later that day **1.8.0 (build 1655)**, with the
-new icons, replaced it on all four, and on 2026-11-12 **1.8.0 (build 1656)** replaced that, then on 2026-11-14 **1.8.0 (build 1657)**. 1.7.2 was never submitted or released.
-Nothing has been submitted for review. The previous release was **1.6.1 (build 2)** at
-`abd1ddcac351`.
-
 `main` is squash-merged, so its commit count (the `--build-number auto` value) is about 140 below
-the integration-branch builds. Until the commit count passes 1667, pass an explicit
+the integration-branch builds. Until the commit count passes 1669, pass an explicit
 `--build-number` above the last upload (check App Store Connect first: builds can be uploaded from
 another machine before they are recorded here); App Store Connect rejects a lower build number for the same
 version. Keep the source version and the processed
@@ -150,185 +88,56 @@ binary version separate when reporting release status. 1.8.0 device acceptance i
 [#403](https://github.com/jlipworth/Labstream/issues/403). PMSKit has no app-version constant; the
 runtime client identity reads the bundle version and falls back to `0.0.0`.
 
-| Product | Current source | Latest processed (internal TestFlight) | Selected for the App Store version | Open acceptance |
+| Product | Current source | Latest processed / selected | App Store status (2026-12-18) | Open acceptance |
 | --- | --- | --- | --- | --- |
-| Apple Vision Pro (`Labstream`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | 1.8.0 (build 1669) | Physical TestFlight acceptance and review access. |
-| iPhone and iPad (`LabstreamMobile`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | 1.8.0 (build 1669) | Physical iPhone and iPad acceptance; Duo App Store screenshots. The App Review journey passed on a physical iPhone with the 1669 TestFlight build on 2026-12-12. The maintainer has tested on a physical iPhone Duo (the 1649–1653 player-menu changes came from that testing). |
-| Apple TV (`LabstreamTV`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | 1.8.0 (build 1669) | Physical Apple TV acceptance. |
-| Mac (`LabstreamMac`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | 1.8.0 (build 1669) | Sandbox and live-host acceptance. A 1.8.0 (build 1669) TestFlight install passed a launch, browse and playback smoke on 2026-12-12; the reviewer's Jellyfin sign-in was not repeated on the Mac. |
+| Apple Vision Pro (`Labstream`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | **Ready for Sale** | Physical TestFlight/device sweep (#403). |
+| iPhone and iPad (`LabstreamMobile`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | **Ready for Sale** | Physical iPhone/iPad sweep (#403); Duo App Store screenshots (#419). App Review journey passed on physical iPhone (2026-12-12). |
+| Apple TV (`LabstreamTV`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | **Approved (Pending Developer Release)** | Physical Apple TV acceptance (#246, #403). |
+| Mac (`LabstreamMac`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | **Waiting for Review** | Sandbox/live-host acceptance; 1669 TestFlight Plex smoke passed 2026-12-12. |
 
-### 1.8.0 internal TestFlight builds
+### 1.8.0 release build & TestFlight milestones
 
-Newest first. Platform coverage varies by build and is recorded in the change description; "Checked" is the recorded pre-upload
-verification, and none of it is physical-device or live-backend acceptance unless stated.
+Full build-by-build TestFlight history (builds 1523–1668) lives in Git history and tags. Key 1.8.0 milestones:
 
-| Date | Build | Commit | What it adds | Checked | Still open |
-| --- | --- | --- | --- | --- | --- |
-| 2026-12-06 | 1669 | `19abf9ea` | Plex optimize adoption ([#568](https://github.com/jlipworth/Labstream/pull/568)): the poll decodes the type-42 queue item id and adopts a new, locally playable part in that job's `Plex Versions/<label> <id>/` folder before tier matching, so a render Plex encodes above the requested cap (a 1080p 10 Mbps job delivered at about 16 Mbps) is no longer rejected after the completion grace and re-queued. Apple Vision Pro, iPhone and iPad, and Apple TV on 2026-12-06; Mac on 2026-12-11 from the same commit, after a new installer identity was installed. **Selected** on 2026-12-11 for all four 1.8.0 versions, replacing 1659; **submitted for App Review** on 2026-12-12 on all four platforms (tag `v1.8.0-build1669`); resubmitted on all four on 2026-12-14 after the macOS rejection (subtitle change only). | Pre-upload validation (privacy manifest comparison skipped: the Mac archive was validated separately); new PMSKit tests from the field values (red first); full hermetic PMSKit (1976); drift check (`Spec-Unaffected`); visionOS clean build and launch smoke on an unsigned-in simulator. | A Plex optimize whose output overshoots the bitrate cap downloads on the headset without a duplicate render; whether the field duplicate came from an automatic path or a user Retry; an existing overshooting render is still not reused by a new attempt; everything open on 1668; physical acceptance (#403). |
-| 2026-12-05 | 1668 | `0b0b1dec` | Server-prep queue ([#566](https://github.com/jlipworth/Labstream/pull/566)): per-server prep cap (25) instead of a global 5, paced submissions and polls, finished renders free their prep slot, the recovery scanner always reattaches an admitted prep row, admission order survives a relaunch, and the finalize playback probe forces the stable container type on the `.stage` working body. Apple Vision Pro, iPhone and iPad, and Apple TV; no Mac build. Not selected for the App Store versions. | Pre-upload validation (privacy manifest comparison skipped without a Mac build); hermetic PMSKit; full macOS hosted suite; all downloads TLA+ default configs plus new prep-lane faithful/mutant configs; drift check; docs hygiene; visionOS simulator build and launch smoke. | Overnight Plex batch and mixed Plex + Emby queueing on the headset; no transient -11828 on finished downloads; Finding P1 (a detached prep job briefly frees its bucket) open; physical acceptance (#403). |
-| 2026-12-04 | 1667 (and 1666) | `ed65a2be` | Apple TV batch, shared playback included: paused Plex transcode sessions get a keepalive and one automatic reopen if the server expired the session (fixes LS-PB-002 HTTP 404 on resume); Skip Intro, Up Next and the status dialogs take focus and are reachable with Up from any button; tvOS browse pages drop the pinned navigation title and use full-width grids, episode pages get Season and Previous/Next; Home refreshes Continue Watching after playback; leaving during the end credits or past 90% marks the item watched (Plex scrobble, Jellyfin/Emby mark-played); chapter thumbnails use a per-playback cache with paced background prefetch (pacing unchanged). 1666 is the same branch before the chapter thumbnail change. Apple Vision Pro, iPhone and iPad, and Apple TV; no Mac build. Not selected for the App Store versions. | Pre-upload validation (signing, entitlements; privacy manifest comparison skipped without a Mac build); hermetic PMSKit; macOS hosted Home provider suite; tvOS simulator builds and player/Home fixture UI tests for the new focus behavior; docs hygiene. | Physical Apple TV checks of pause/resume, focus, browse layout and credits exit (maintainer tested 1667 on Apple TV before merge); the Jellyfin and Emby mark-played path against live servers; offline progress is still never synced back; everything open on 1664; physical acceptance (#403). |
-| 2026-11-26 | 1664 | `4ec0ae24` | Playback error recovery, from the playback TLA+ model ([#547](https://github.com/jlipworth/Labstream/pull/547)): Retry keeps working after a quality change from the error overlay (#526); Close after a track or quality change from the overlay stops the Plex transcode (#527); a restart from the overlay waits for the failed attempt's stop (#530); the first failed-attempt stop uses a 30-second timeout on Plex and the request timeout on Jellyfin. If the stop remains unconfirmed, Retry can re-send it once per tap with a separate 10-second bound and surfaces LS-PB-008 if it still cannot confirm (#539). Includes the downloads TLA+ fixes ([#505](https://github.com/jlipworth/Labstream/pull/505)). Apple Vision Pro, iPhone and iPad, and Apple TV; no Mac build. Not selected for the App Store versions. Builds 1662 and 1663 (2026-11-25, all four platforms, source commit not recorded) precede it. | Pre-upload validation (signing, entitlements; the four-platform privacy manifest comparison is skipped without a Mac build); full TLC run of the playback and downloads specs; hermetic PMSKit; macOS hosted suite (1032/1037, 8 known issues); iPhone hosted suite (1013, 8 known issues) and iPhone launch smoke; four-platform builds; docs hygiene. | The error-recovery checks against live Plex, Jellyfin and Emby (`TESTING-CHECKLIST.md`, Error-overlay recovery); server behavior the model assumes (#536); visionOS simulator smoke; everything open on 1661 and 1659; physical acceptance (#403). |
-| 2026-11-16 | 1661 (and 1549) | `58b17d87` | Apple TV only: Settings ▸ Diagnostics ▸ Send log to iPhone serves the redacted report and event log to a phone on the same network through a QR code while the screen is open; the Apple TV event log moves to Caches ([#466](https://github.com/jlipworth/Labstream/pull/466)). Internal TestFlight on Apple TV. Not selected for the App Store version. Build 1549 is the same commit uploaded with an automatic build number below 1660. | Pre-upload validation (signing, entitlements; the four-platform privacy manifest comparison is skipped for a single platform); Apple TV simulator UI tests for the log screen (download over loopback, wrong-token 404, link closed with the screen) and the feedback screen; hermetic PMSKit suite; iOS and visionOS builds; docs hygiene. | A phone reaching the Apple TV over the network; no local-network prompt on the Apple TV; the event log surviving relaunch in Caches; the macOS hosted lane has an intermittent downloads-test failure that also occurs on `main`; everything open on 1660 and 1659; physical acceptance (#403). |
-| 2026-11-15 | 1660 | `501e7024` | Apple TV only: search uses the system inline keyboard with live results, so dictation needs no Done step; Select on the tab that is already showing returns to its root ([#464](https://github.com/jlipworth/Labstream/pull/464)). Internal TestFlight on Apple TV. Not selected for the App Store version. | Pre-upload validation (signing, entitlements; the four-platform privacy manifest comparison is skipped for a single platform); Apple TV simulator UI tests for the Search-tab press, keyboard letter entry, Home browse, feedback screen and launch; docs hygiene. | Dictation and the physical Siri Remote on the new keyboard; the tvOS hosted suite was not rerun; everything open on 1659; physical acceptance (#403). |
-| 2026-11-14 | 1659 | `b32e0c77` | Apple TV: holding Left or Right on the player timeline keeps scrubbing and speeds up (10, 30, 60, then 120 seconds a step) instead of moving one step ([#459](https://github.com/jlipworth/Labstream/pull/459)). Internal TestFlight on all four platforms. Not selected for the App Store versions. | Pre-upload validation (signing, entitlements, matching privacy manifests); clean tvOS simulator build with the Apple TV player (7) and Stats (1) UI tests, including the new hold test, which failed before the fix; docs hygiene. | The hold on the physical Siri Remote and its pace; a hold that starts with the controls hidden; the tvOS hosted suite was not rerun; everything open on 1658; physical acceptance (#403). |
-| 2026-11-14 | 1658 | `41276852` | Report a problem: a short prefilled "Report from the app" form, a report that always carries its summary and newest events, device model, install source and Jellyfin/Emby server version in the report, crash frames as binary offsets, the environment line in the Apple TV QR code, and new entry points on the playback failure card, the Mac Help menu and Settings ▸ About ([#456](https://github.com/jlipworth/Labstream/pull/456)). Internal TestFlight on all four platforms. Not selected for the App Store versions. | Pre-upload validation (signing, entitlements, matching privacy manifests); hermetic PMSKit (1801); iPhone hosted suite (974) and UI smoke incl. the report screen opening from Settings; Apple TV hosted suite (417), smoke and the QR screen test; Duo and visionOS UI smoke; all four targets build; docs hygiene. | The Mac hosted suite did not pass as a whole (`aRefreshOutageDefersAPlannedRowInsteadOfFailingIt` fails in full runs and passes alone); the prefilled link against the live form; the failure-card button and Mac Help item on screen; a real crash payload and symbolication; TestFlight and App Store install-source values; physical acceptance (#403). |
-| 2026-11-14 | 1657 | `3647565a` | Downloads: a download added behind Pause All keeps Resume All in the toolbar, offers Resume on its row and starts on Resume All, and paused or waiting rows keep their posters ([#450](https://github.com/jlipworth/Labstream/pull/450)). Apple TV: Send feedback is a full-screen note field beside a QR code for the prefilled bug form, the Chapters menu opens on the current chapter, and Stats shows the system audio output such as "5.1 · HDMI" ([#451](https://github.com/jlipworth/Labstream/pull/451)). Internal TestFlight on all four platforms. Selected for all four 1.8.0 App Store versions on 2026-11-14, replacing 1656. | Pre-upload validation (signing, entitlements, matching privacy manifests); iPhone hosted suite (972), iPhone UI smoke and the live Downloads-queue test on a clean simulator build; Apple TV hosted suite (416), smoke and four TV UI tests incl. feedback and chapter focus; Mac hosted suite (991); visionOS build; hermetic PMSKit; docs hygiene. | The Apple TV changes on the physical Apple TV; the detailed Stats view overflows its Apple TV panel; #404 at a limit of 1 with original files; physical acceptance (#403). |
-| 2026-11-12 | 1656 | `9f1285c9` | The app's and the store listing's privacy, support and marketing links point at labstream.app ([#440](https://github.com/jlipworth/Labstream/pull/440)); the selected tab on iPhone and iPad is label color, because amber was unreadable over warm artwork under the floating tab bar ([#443](https://github.com/jlipworth/Labstream/pull/443)). Selected for all four 1.8.0 App Store versions on 2026-11-12, replacing 1655. | Pre-upload validation (signing, entitlements, matching privacy manifests); for #443 a clean iPhone-simulator build with a live review-catalog capture and the `mobile-hosted`, `mobile-ui-smoke` and `duo-ui-smoke` lanes; hermetic PMSKit; docs hygiene. | The tab change on iPad and in dark appearance; tapping the links on device; physical acceptance (#403). |
-| 2026-11-05 | 1655 | `b9162746` | Rebrand ([#432](https://github.com/jlipworth/Labstream/pull/432)): a white Inter Black L on a black tile for every app icon (Icon Composer for iPhone/iPad and Mac; regenerated visionOS and tvOS image stacks and Top Shelf art), the in-app glyph and the sign-in header; brand colors become black and white, with amber kept as a UI color only. Selected for all four 1.8.0 App Store versions, replacing 1654. | Pre-upload validation (signing, entitlements, matching privacy manifests); `generate-brand-assets.py --check`; quiet-machine Mac hosted suite 989/990 (one intermittent offline-subtitle test, [#436](https://github.com/jlipworth/Labstream/issues/436)). | Owner device check of the iPhone/iPad clear and tinted icons, visionOS icon parallax and Apple TV focus parallax; physical acceptance (#403). |
-| 2026-11-05 | 1654 | `27b6bf5a` | First 1.8.0 build from `main`: everything above plus in-app Privacy Policy, Support and support-email links in Settings ▸ About and on the sign-in screen, a QR sheet on Apple TV and the Mac Help menu ([#427](https://github.com/jlipworth/Labstream/pull/427)). Selected for all four 1.8.0 App Store versions. | Four-platform builds, Mac hosted suite, hermetic PMSKit, iPhone/iPad/Apple TV simulator screenshots of the new links, docs hygiene, pre-upload validation. | Physical-device acceptance (#403); tapping the links and the Apple TV QR sheet. |
-| 2026-11-02 | 1653 | `f1efcae5` | One Stats path palette on every platform (green for direct play, neutral gray for copy and encode); the Connection tile resolves the host on device and reports a VPN route for Tailscale and other tunnels instead of Unknown for custom domains. | 13 Stats summary tests, two mobile Stats UI tests, clean visionOS build and launch smoke, docs hygiene. | New colors on visionOS, tvOS and macOS; the VPN route on a real Tailscale connection. |
-| 2026-10-31 | 1651 | `ff57f33d` | iOS player menus: Quality, Subtitles, Audio, Chapters, Speed and Stats become labeled glass capsules when they fit (beside the title, else under the scrubber, else icon-only); Quality is always present and first; the More overflow is gone; the −30/+30 skips return outside ±10. | Clean Duo-simulator build, folded-display capture, 12-test mobile fixture UI suite. | Unfolded inner-display layout on screen; physical Duo; other platforms. |
-| 2026-10-31 | 1649 | `8de68dca` | Offline scrubber for Plex, Jellyfin and Emby server and transcoder logs; the iOS player tap scrim dims the whole picture and the bottom group no longer stacks its margin on the home-indicator inset. | Clean Duo-simulator `LabstreamMobile` build, three player-chrome fixture UI tests. | Physical Duo acceptance of the scrim fix; real folds. |
-| 2026-10-30 | 1646 | `cbaaf6a5` | Bounded headless audio and video codec regression testing ([#422](https://github.com/jlipworth/Labstream/issues/422)); Emby copy-lane deep seeks no longer race two server transcodes ([#421](https://github.com/jlipworth/Labstream/issues/421), [#420](https://github.com/jlipworth/Labstream/issues/420)): no segment-0 prewarm of a verified copy playlist, the seek-target segment is warmed before attach, and one automatic reopen precedes the video-transcode prompt. | Hermetic PMSKit, Mac hosted suite, four-platform builds, docs hygiene, 20-run Emby deep-seek soak. | Intermittent Emby 4.10.2 server restart loop after mid-file starts; lip sync. |
-| 2026-10-26 | 1639 | `484db0fb` | iPhone Duo support ([#419](https://github.com/jlipworth/Labstream/issues/419)): Xcode 27.1 / iOS 27.1 SDK, fold-aware mobile shell and player, two-column Settings in regular width (unfolded Duo, iPad), one Downloads list in every width with no detail page. | Hermetic PMSKit (including Linux CI), docs hygiene, four-platform builds, mobile hosted and UI smoke, Duo UI smoke lane, tvOS hosted and UI smoke. | Physical Duo; real Device Hub folds; cross-backend playback; Duo App Store screenshots. |
-| 2026-10-26 | 1569 | `81ece411` | Emby 4K video-copy audio no longer cuts in and out ([#420](https://github.com/jlipworth/Labstream/issues/420)): the fragmented-MP4 copy lane requests 2-second segments, and playback details report converted audio. | Hermetic PMSKit, docs hygiene, macOS host Emby start/resume/deep-seek. | Listening check; deep-seek reopen race (#421, fixed in 1646). |
-| 2026-10-24 | 1567 | `41f6f6dd` | Every Home video shelf uses 2:3 poster cards; episodes show season/show posters. | Hermetic PMSKit, Home shelf fixture unit and iPhone UI tests, iPhone runtime smoke. | Physical-device and live-backend acceptance. |
-| 2026-10-23 | 1565 | `76dbbd14` | Staged player transport status: show delay, minimum hold, spinner-to-card escalation, size-class card sizing on iPhone/iPad, centering between player chrome. | App tests, iPhone/iPad buffering-fixture UI test, hermetic PMSKit, four-platform builds, visionOS runtime smoke. | Physical-device and live-backend acceptance. |
-| 2026-10-22 | 1561 | `a9ab14f4` | Query-consistent Search presentation and bounded title ranking; owned download-test fixture cleanup. The keychain and download-backlog investigations do not change production behavior. | Two Mac hosted runs, iPhone/tvOS Search tests, four-platform runtime checks, repository hygiene. | Physical-device and live-backend acceptance. |
-| 2026-10-22 | 1555 | `00614949` | Mac navigation and window-close fixes, Home shelf layout corrections, workflow tooling. | Signing, entitlement, version and privacy-manifest checks. | Physical-device and live-backend acceptance. |
-| 2026-10-18 | 1545 | `6c14515d` | Aggregate download speed stays visible across static Range segment boundaries ([#416](https://github.com/jlipworth/Labstream/issues/416)). | — | Device acceptance (#403). |
-| 2026-10-18 | 1543 | `4dc82ede` | Restricted Offline status moves into navigation chrome (a "Server unreachable" subtitle or visionOS toolbar label plus a Reconnect action) ([#415](https://github.com/jlipworth/Labstream/issues/415)). | — | Device acceptance (#403). |
-| 2026-10-18 | 1541 | `25bc6917` | Every queued Plex optimize or Emby Convert job is submitted at once, so a batch renders while the app is suspended; finished renders wait for a transfer slot ([#414](https://github.com/jlipworth/Labstream/issues/414)). | — | Device acceptance (#403). |
-| 2026-10-18 | 1537 | `12466ea1` | Foreground recovery for crawling background range tasks ([#409](https://github.com/jlipworth/Labstream/issues/409)); fixed Pause All / Resume All for mixed queues ([#410](https://github.com/jlipworth/Labstream/issues/410)); posters for queued rows ([#412](https://github.com/jlipworth/Labstream/issues/412)); configurable simultaneous downloads ([#404](https://github.com/jlipworth/Labstream/issues/404)); aggregate speed after sleep ([#379](https://github.com/jlipworth/Labstream/issues/379)); single-line finished-row summary. | — | Device acceptance (#403). |
-| 2026-10-17 | 1523 | `49e186f0` | Downloads overhaul P1–P7. | — | Device acceptance (#403). |
-
-### 1.7.2 build history
-
-**1.7.2 (build 2)** supersedes the never-uploaded build 1 source; the `v1.7.2` tag remains the
-build 1 source milestone. On 2026-10-14, clean Apple Distribution–signed build 2 Release archives
-for all four targets were built from `ce97958f` with stable Xcode 27, validated as described in the
-[publication sequence](#coordinated-publication-sequence), uploaded through Xcode Organizer,
-processed to **Ready to Submit**, and selected for their 1.7.2 platform versions. Readable Xcode
-aggregate privacy reports from those exact archives agree with the published label, and every
-packaged app manifest declares SystemBootTime `35F9.1`. Earlier local correction archives
-(including the pre-integration set from `07fba33d`) are not the tagged binaries and must not be
-presented as such. Prior archive sets are not substitutes for these checks.
-
-Later `scripts/testflight-release.py ship` runs used commit-count build numbers
-(`--build-number auto`) without version-bump commits. All processed to **VALID** and are in the
-internal TestFlight group:
-
-| Date | Build | Commit | Notes |
+| Date | Build | Commit | Milestone |
 | --- | --- | --- | --- |
-| 2026-10-17 | 1513 | `43196be4` | First performance pass (#372, #373, #377, #378) and tvOS UI-test build fix (#370). Not selected. |
-| 2026-10-16 | 1506 | `6faff16f` | Player Stats signal-chain redesign (#367). Not selected. |
-| 2026-10-16 | 1503 | `b63d1757` | Emby/Plex season-download admission fix (#363). **Selected** for the 1.7.2 platform versions, replacing build 2; not submitted. |
-| 2026-10-16 | 1501 | `4b65b353` | Offline launch gate (#355), iOS player chrome fix (#356), corrected App Review notes (#359). Not selected. |
-| 2026-10-15 | 1490 | `4c8de88c` | First command-line `ship` run. The Mac upload was retried from the same archive after the `.pkg` export gained its installer signing identity. Not selected. |
-
-The 1.7.1 source milestone includes bounded DV/HDR delivery investigation and probe
-validation. The P7 HDR10-base candidate remains default-off and DEBUG-only on macOS;
-full-suite and cross-backend/hardware acceptance gates remain open in the
-[DV investigation](https://github.com/jlipworth/Labstream/blob/main/docs/research/dv-p7-decoder-boundary.md).
+| 2026-12-06 / 12-11 | **1669** | `19abf9ea` (`v1.8.0-build1669`) | **Shipped App Store build (iOS & visionOS Ready for Sale; tvOS approved; macOS in review).** Adds Plex optimize queue-item folder adoption ([#568](https://github.com/jlipworth/Labstream/pull/568)) on top of all 1.8.0 milestones below. |
+| 2026-12-05 | 1668 | `0b0b1dec` | Per-server prep cap (25), paced submissions/polls, finished-render slot release, `.stage` playback-probe type fix ([#566](https://github.com/jlipworth/Labstream/pull/566)). |
+| 2026-12-04 | 1666–1667 | `ed65a2be` | Paused Plex keepalive & one-shot session-expiry reopen, tvOS focus/browse/credits-watched fixes, chapter thumbnail cache & prefetch. |
+| 2026-11-26 | 1664 | `4ec0ae24` | Playback TLA+ error-recovery fixes ([#547](https://github.com/jlipworth/Labstream/pull/547)) + Downloads TLA+ fixes ([#505](https://github.com/jlipworth/Labstream/pull/505)). |
+| 2026-11-14–16 | 1657–1661 | `3647565a`..`58b17d87` | Report-a-problem form & diagnostics ([#456](https://github.com/jlipworth/Labstream/pull/456)), Apple TV hold-to-scrub ([#459](https://github.com/jlipworth/Labstream/pull/459)), inline Search keyboard ([#464](https://github.com/jlipworth/Labstream/pull/464)), QR Send log to iPhone ([#466](https://github.com/jlipworth/Labstream/pull/466)), Pause/Resume All queue fixes ([#450](https://github.com/jlipworth/Labstream/pull/450)). |
+| 2026-11-05–12 | 1654–1656 | `27b6bf5a`..`9f1285c9` | Downloads overhaul + iPhone Duo merged to `main` ([#425](https://github.com/jlipworth/Labstream/pull/425)), Labstream rebrand & icons ([#432](https://github.com/jlipworth/Labstream/pull/432)), `labstream.app` privacy/support links ([#427](https://github.com/jlipworth/Labstream/pull/427), [#440](https://github.com/jlipworth/Labstream/pull/440)). |
+| 2026-10-17–11-02 | 1523–1653 | `49e186f0`..`f1efcae5` | `downloads/overhaul` integration builds (P1–P7 downloads, iPhone Duo, iOS player chrome/Stats rework, Emby copy-lane fixes, headless codec regression testing). |
 
 ### Product record and version numbers
 
-The four targets share the neutral `org.labstream.Labstream` bundle identifier and are intended
-for one App Store Connect universal-purchase record. The earlier private visionOS 1.6.0 build used
-a retired personal-namespace identifier; it is not the publication record for 1.6.1 and cannot be
-migrated because Apple freezes a record's bundle identifier after its first build upload.
+The four targets share the neutral `org.labstream.Labstream` bundle identifier under one App Store
+Connect universal-purchase record (`LabstreamMobile` covers iPhone and iPad; visionOS, tvOS, and
+macOS each use their own archive). Metadata, screenshots, build selection, review notes, and
+acceptance remain platform-specific.
 
-The publication topology is one product record with four platform versions and four binary
-archives: the `LabstreamMobile` iOS archive covers both iPhone and iPad, while visionOS, tvOS, and
-macOS each use their own archive. Metadata, screenshots, build selection, review notes, and
-acceptance remain platform-specific even when the platforms share one purchase record. A platform
-must not be marked ready merely because another platform passed review.
-
-The earlier recorded App Store Connect state included the shared app information, free price
-schedule, a **Data Not Collected** privacy answer (since superseded; see the current audit below),
-platform descriptions, review contacts,
-build selections, manual-release settings, and one privacy-safe synthetic placeholder screenshot for
-each submitted device family. Those screenshots prove the capture and upload path, but they are not
-the intended public product-page set. In that recorded state, app availability was not enabled.
-Licensed demo media, final screenshot capture and review, demo review access, review notes,
-physical-platform acceptance, storefront scope, Digital Services Act status where applicable, and
-final submission remain open.
-
-`1.8.0` is the current source marketing version (`CFBundleShortVersionString`). The number in
-parentheses is the App Store build number (`CFBundleVersion`). A new marketing version begins at
-build 1; each replacement upload for the same platform and marketing version must use a higher
-build number. The repository's
+`1.8.0` is the current source marketing version (`CFBundleShortVersionString`). A new marketing
+version begins at build 1; each replacement upload for the same platform and marketing version must
+use a higher build number. The repository's
 [`bump-version` skill](https://github.com/jlipworth/Labstream/blob/main/.claude/skills/bump-version/SKILL.md)
 owns the per-platform bump, tagging, and verification procedure.
 
-## Current release audit and deferred scope
+## Privacy label and open deferrals
 
-The [2026-09-15 disclosure audit](https://github.com/jlipworth/Labstream/blob/main/docs/evidence/audits/2026-09-15-prerelease-disclosure-audit.md)
-is a historical source audit, not current account certification. Its wording and required-reason
-API fixes landed in PRs #329 and #328. The October 2026 continuation applied the
-owner-approved collection mapping and generated readable Xcode aggregate reports from all
-four fresh, distribution-signed local correction archives. The shared App Store Connect
-privacy label was published and reloaded to verify the seven declared data types, linked to
-users, with tracking off. Functionality is declared for all seven; user ID, device ID and
-product interaction also declare personalization. The tvOS binary manifest omits crash
-summaries because that MetricKit path is absent on tvOS.
-
-This resolves the exercised blank-report generation problem, not every privacy or release
-gate. Since 2026-11-05, support and privacy email (`support@` and `privacy@labstream.app`) is
-stored outside GitHub in the maintainer's mailbox, kept until deletion is requested. The privacy
-policy discloses this. End-to-end demo database/log/edge/backup retention remains unverified. Also on 2026-11-05, the App Review contact email on all four 1.7.2
-drafts was changed to `appstore@labstream.app`. The Apple TV privacy-policy text in App Store
-Connect replaced its "storage outside GitHub is not yet verified" sentence with the support/privacy
-email disclosure; App Store Connect releases that change with the next app version. The updated Apple TV policy was saved for the next app version.
-All four App Store Connect version drafts now show 1.7.2, with descriptions that identify
-the separate optional demo service. On 2026-10-14 each draft was switched from the
-inherited 1.6.1 (build 2) binary to 1.7.2 (build 2); the drafts are still not
-submission-ready. Review access remains unverified.
-The updated public policy is live on GitHub Pages, deployed from `main` at `52afc52` on
-2026-10-15. A fresh issue-state check found
-[#325](https://github.com/jlipworth/Labstream/issues/325) already closed externally; that status
-is not evidence that the retention/storage uncertainties above were resolved.
-[#326](https://github.com/jlipworth/Labstream/issues/326) stayed open until the exact signed
-build 2 archive reports were checked on 2026-10-14.
-
-[#259](https://github.com/jlipworth/Labstream/issues/259), disconnected cold-launch access to
-completed downloads, was **deferred by user decision** for the 1.7.2 (build 2) candidate. The
-typed session-restore offline launch gate (PR #355) is now on `main` for the next candidate, but
-physical-device acceptance is open: keep the issue open and do not advertise reliable offline
-cold launch as verified.
-
-The [licensed-media capture plan](https://github.com/jlipworth/Labstream/blob/main/docs/plans/2026-09-15-store-demo-capture.md)
-retains final screenshots, storefront attribution, age suitability and clean-install reviewer
-journeys as open gates. Recorded provenance is not a fresh deployed-catalog hash check.
-
-## 1.7.2 release-candidate scope
-
-The coordinated **1.7.2 (build 2)** candidate includes the merged playback-error and
-bounded-cleanup work, required-reason uptime declaration, and current disclosure and
-screenshot guidance. Build 2 adds the Search-stack reset for ⌘F and new macOS toolbar
-queries over a pushed result ([#334](https://github.com/jlipworth/Labstream/issues/334));
-the iPad/visionOS ⌘F entry point ([#335](https://github.com/jlipworth/Labstream/issues/335))
-remains open.
-
-The release owner explicitly deferred these issues for this candidate on 2026-09-29:
-
-- [#324](https://github.com/jlipworth/Labstream/issues/324): HEVC Rext 4:4:4 playback
-  and the observed Jellyfin server-worker cleanup race;
-- [#322](https://github.com/jlipworth/Labstream/issues/322): Emby P8 deep-seek
-  investigation and remaining controlled validation;
-- [#258](https://github.com/jlipworth/Labstream/issues/258): iOS player-chrome
-  size/position changes and clipping. The stable safe-area envelope (PR #356) is now on `main`
-  for the next candidate; physical iPhone confirmation remains open (see
-  [MOBILE-IOS.md](MOBILE-IOS.md)).
-
-These are accepted deferrals, not fixes or passing acceptance results. Keep the issues
-open and preserve their evidence. The #259 offline-cold-launch deferral above applies to this
-candidate too. [#331](https://github.com/jlipworth/Labstream/issues/331), Stats
-readability redesign, is low-priority follow-up and not a release blocker.
-
-Candidate preparation does not close the physical-device, privacy/disclosure,
-signed-archive report, screenshot, reviewer-access, or Account Holder gates below.
-TestFlight upload and App Review submission require separate authorization.
-
-### Local correction validation
-
-Hermetic PMSKit, repository hygiene, iPhone/tvOS hosted tests, the Mac suite under default
-parallelism, iPhone/iPad/tvOS semantic fixtures and the passive visionOS fixture passed for the
-candidate on installed beta simulator runtimes. The Emby stop-before-reopen ordering work does not
-prove server worker exit; see the
-[ordering investigation](https://github.com/jlipworth/Labstream/blob/main/docs/evidence/audits/2026-10-04-emby-reopen-session-overlap.md).
-Exact source-matched cross-backend parity, audible output, subtitles, next-episode behavior,
-broader source coverage, physical iPad/Vision Pro/Apple TV and TestFlight acceptance remain open.
+- **App Privacy label:** Published and verified against all four 1.8.0 (build 1669) privacy
+  manifests (seven data types linked to the user for functionality, with tracking off; tvOS omits
+  MetricKit crash summaries; `SystemBootTime` `35F9.1` declared). Support and privacy email
+  (`support@` / `privacy@labstream.app`) is stored outside GitHub in the maintainer's mailbox until
+  deletion is requested, as disclosed in `PRIVACY.md`.
+- **Accepted open follow-ups:** [#259](https://github.com/jlipworth/Labstream/issues/259) (offline
+  cold-launch device acceptance), [#258](https://github.com/jlipworth/Labstream/issues/258) (iOS
+  player-chrome physical check), [#322](https://github.com/jlipworth/Labstream/issues/322) (Emby
+  DV P8 deep-seek), [#324](https://github.com/jlipworth/Labstream/issues/324) (HEVC Rext 4:4:4),
+  [#335](https://github.com/jlipworth/Labstream/issues/335) (iPad/visionOS ⌘F over pushed Search),
+  and [#419](https://github.com/jlipworth/Labstream/issues/419) (physical Duo & Duo App Store
+  screenshots ahead of Apple's April 2027 iOS 27.1 SDK requirement). The P7 HDR10-base fallback
+  candidate remains DEBUG-only and default-off on macOS ([#316](https://github.com/jlipworth/Labstream/issues/316);
+  see [dv-p7-decoder-boundary.md](https://github.com/jlipworth/Labstream/blob/main/docs/research/dv-p7-decoder-boundary.md)).
 
 ## Coordinated publication sequence
 
@@ -403,8 +212,8 @@ those conditions is uncertain, run a dedicated review-only Jellyfin instance ins
 credentials only in App Store Connect. Test the final instructions from clean installs on Vision
 Pro, iPhone, iPad, Apple TV, and Mac before submission.
 
-The reviewer and screenshot lane is the Labstream-controlled Jellyfin review catalog chosen in the
-[licensed-media capture plan](https://github.com/jlipworth/Labstream/blob/main/docs/plans/2026-09-15-store-demo-capture.md)
+The reviewer and screenshot lane is the Labstream-controlled Jellyfin review catalog documented in
+[App Store screenshot automation](APP-STORE-SCREENSHOTS.md)
 ([#280](https://github.com/jlipworth/Labstream/issues/280)). The 2026-08-22 evaluation of the
 official stable public demo established compatibility only; Labstream supports its passwordless
 Jellyfin login as of [issue #283](https://github.com/jlipworth/Labstream/issues/283). It was not

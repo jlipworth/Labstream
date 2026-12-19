@@ -1,11 +1,9 @@
 # DownloadsSessionCore: module notes
 
 `DownloadsSessionCore.tla` is the pilot model: one row from `admitted` to a terminal lifecycle
-through the session, the finalizer, the stash sweep and relaunch recovery, with process death. Its
-design, properties and the F1 to F3 traces (F2 is fixed: `Faithful-F2-off`) are in
-[docs/archive/plans/2026-11-24-downloads-tla-model.md](../../../docs/archive/plans/2026-11-24-downloads-tla-model.md).
+through the session, the finalizer, the stash sweep and relaunch recovery, with process death.
 This page holds what the second review round changed, the F1 and F3 fixes and the current
-results.
+results (historical plan notes live in Git history).
 
 ```sh
 TLC_WORKERS=2 TLC_HEAP=2g scripts/check-tla-specs.sh specs/downloads/session
