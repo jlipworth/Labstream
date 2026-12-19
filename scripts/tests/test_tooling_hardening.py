@@ -39,7 +39,7 @@ class ToolingHardeningTests(unittest.TestCase):
         subprocess.run(["git", "commit", "-q", "-m", "baseline"], cwd=root, check=True)
 
     def copy_deploy_scripts(self, root: Path, name: str):
-        for helper in (name, "build-version-args.sh", "provisioning-profile-info.py"):
+        for helper in (name, "deploy-device.sh", "build-version-args.sh", "provisioning-profile-info.py"):
             self.copy_script(root, helper)
         self.commit_all(root)
         return root / "scripts" / name

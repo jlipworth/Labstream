@@ -27,8 +27,7 @@ Neither command proves visible playback, hardware decoding, or server-job cleanu
 
 Use Computer Use to select the exact isolated Mac app, launched with
 `--ui-testing --ui-testing-fixture player`. Optional buffering/consent variants use
-`--ui-testing-player-buffering` or `--ui-testing-player-consent`. The bounded CUA helper is
-`scripts/cua/playback-fixture.js`; its checked identity is `agent-player-290`.
+`--ui-testing-player-buffering` or `--ui-testing-player-consent`.
 
 Command-Shift-K reveals controls without changing playback or approving encoding. Stable IDs
 include `playback.playPause`, `playback.timeline`, `playback.close`, `playback.menu.<kind>`,

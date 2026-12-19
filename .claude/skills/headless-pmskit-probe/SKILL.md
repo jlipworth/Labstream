@@ -26,7 +26,7 @@ shape: token placement and the full `X-Plex-*` identity set come from PMSKit. Ha
 ```sh
 cp scripts/plex-live.env.example scripts/plex-live.env   # gitignored — holds token + real host
 $EDITOR scripts/plex-live.env                            # PLEX_LIVE_SERVER / _TOKEN / _METADATA_KEY
-./scripts/live-decision-probe.sh                         # sources env, runs the gated test, greps >>> LIVE
+./scripts/live-probe.sh decision                         # sources env, runs the gated test, greps >>> LIVE
 ```
 
 The existing probe is `PMSKit/Tests/PMSKitTests/LiveDecisionProbeTests.swift`. It is **opt-in**:

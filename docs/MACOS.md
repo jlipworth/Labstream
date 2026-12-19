@@ -172,12 +172,6 @@ scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj \
   CODE_SIGN_ENTITLEMENTS=Config/LabstreamMacDevelopment.entitlements
 ```
 
-The current repeatable Mac sweep is:
-
-```sh
-scripts/validate-macos-228.sh
-```
-
 For the credential-free semantic app loop itself, run:
 
 ```sh

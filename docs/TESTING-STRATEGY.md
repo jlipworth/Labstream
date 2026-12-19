@@ -188,41 +188,6 @@ passes. Live probes remain separate opt-in commands. Timing benchmarks must like
 optimized benchmark target/lane and must not be added to smoke, affected, or ordinary hosted
 correctness suites.
 
-### PerformanceAudit comparison gate
-
-Release-parity `PerformanceAudit` runs use the manifest/raw/summary contract documented in
-the [scripts catalog](SCRIPTS.md#paired-performance-comparison). A comparison regenerates
-every strict summary from its exact checksummed raw artifact, uses the closed phase/backend
-correctness fields, freezes the minimum detectable effect from control-only evidence, and compares
-seeded pairs through `scripts/perf-compare.py`. Warmup failures, missing/foreign spans, changed work
-counts, reused run IDs, privacy-unsafe fields, invalid schedules, thermal/battery mismatch, storage
-drift, or excessive pair gaps fail closed. Static inspection and unpaired timings are not
-performance proof. Frozen-before-candidate timing remains operator-attested until the manifest
-schema itself carries the frozen checksum.
-
-Ordinary launch and Home/catalog/Search/artwork **latency** comparisons use a control-only
-calibration freeze followed by separately collected seeded control/candidate pairs. A launch run
-selects one closed attribution profile (`runtime.composition`, `runtime.download_manager`,
-`runtime.download_store`, `runtime.download_transport_construct`, or
-`runtime.download_transport_submission`) before capture. Browse artwork is admitted only for the
-scoped `library_first_poster` span: one unique loaded AX image, one selected successful span, and at
-least one successful fixture image response. That milestone does not claim that a viewport or every
-poster loaded, nor does it establish a cache state.
-
-Mac **idle** thresholds use a different two-run protocol. First complete one 1+5 paired pilot with
-120-second arms, then run `perf-idle-compare.py freeze` on that result. The freeze derives thresholds
-from the pilot's five measured control arms and binds their runner, manifests, control commit, and
-product checksum. Record the printed threshold checksum before capturing a fresh, non-overlapping
-1+5 paired verdict result with the same control product; only then run the idle comparison. Reusing
-pilot evidence or comparison/order identities, or changing the control commit/product, fails closed.
-The latency comparator's frozen MDE and pair-gap threshold are not idle thresholds: idle has
-duration-normalized CPU/wakeup MDEs, and its start-gap tolerance must exceed the 120-second capture
-window.
-
-These paragraphs describe supported tooling and admission contracts, not completed measurements.
-A planned, paused, or capture-only run remains `insufficient_data` until its required calibration,
-fresh pairs, comparator output, and correctness/covariate gates all complete.
-
 ### Shared data-plane contracts
 
 Phase 2 data-plane changes have deterministic contracts at their owning layer: opaque browse
@@ -444,8 +409,8 @@ physical background-transfer acceptance.
 
 ## macOS host checks
 
-macOS has no simulator lane; the repeatable host sweep (`scripts/validate-macos-228.sh`), its
-coverage, and its limits are documented in [macOS validation](MACOS.md#validation).
+macOS has no simulator lane; the hosted unit-test command, `agent-macos-run.sh` semantic loop,
+and host-validation limits are documented in [macOS validation](MACOS.md#validation).
 
 ### Bounded playback troubleshooting
 
