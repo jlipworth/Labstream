@@ -1,4 +1,4 @@
-#if os(tvOS) || (os(macOS) && DEBUG)
+#if os(tvOS) || ((os(macOS) || os(Linux)) && DEBUG)
 import Foundation
 
 /// The HTTP side of "Send log to iPhone" on Apple TV, with no sockets in it.
