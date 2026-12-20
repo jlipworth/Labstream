@@ -79,7 +79,7 @@ supported). Each config entry declares `expect` (`pass`, `violation <InvariantOr
 | `Liveness` | A fairness run of the code as it stands. Never uses `SYMMETRY`. | pass |
 | `Faithful` | One shipped fix turned off. Shows the model can see that bug. | be violated |
 | `Mutant` | A deliberately injected bug, for a subsystem with no historical one, or the mutation that once slipped past a check, kept so the check's strength stays tested. | be violated |
-| `Finding` | An open defect the model found on the current design. A finding that holds only if a server behaves a particular way says so in its header ("conditional on …"), and a config that passes only under such an assumption is reported as "pass (given …)". | be violated until fixed |
+| `Finding` | An open defect the model found on the current design. Conditional server assumptions and traces are documented in each module's `README.md` (and optional `note` metadata in `configs.json`). | be violated until fixed |
 | `Proposed` | Proposed fixes turned on. | pass |
 | `Projection` | Proves the reducer fields a module leaves out never affect the ones it keeps. Runs `DownloadsReducerConformance` from `base/`. | pass |
 | `Deep` | Larger bounds, `TIER: deep`. Skipped unless `--deep`, `--deep-only` or `TLC_TIER` asks, or the file is named. | pass |

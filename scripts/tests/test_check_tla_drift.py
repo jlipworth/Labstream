@@ -137,6 +137,70 @@ class TlaDriftTests(unittest.TestCase):
         status, output = self.run_check()
         self.assertEqual(status, 0, output)
 
+    def test_unrelated_manifest_entry_edit_does_not_cover_shared_module(self):
+        self.write(
+            "specs/downloads/core/configs.json",
+            '{"defaults":{"spec":"Core","constants":{"A":"1"}},"configs":{'
+            '"Current-Core":{"expect":"pass"},'
+            '"Projection-Core":{"spec":"Reducer","expect":"pass"}}}\n',
+        )
+        self.commit("baseline manifest with local and shared entries")
+        # Change only the local Core entry while touching Reducer.swift -> must still flag drift on Reducer.tla.
+        self.append(REDUCER)
+        self.write(
+            "specs/downloads/core/configs.json",
+            '{"defaults":{"spec":"Core","constants":{"A":"1"}},"configs":{'
+            '"Current-Core":{"expect":"pass","tier":"deep"},'
+            '"Projection-Core":{"spec":"Reducer","expect":"pass"}}}\n',
+        )
+        self.commit("edit local manifest entry alongside reducer change")
+        status, output = self.run_check("HEAD~1...HEAD")
+        self.assertEqual(status, 1, output)
+        self.assertIn("specs/downloads/base/Reducer.tla", output)
+
+    def test_manifest_shared_entry_deletion_repointing_and_inherited_default_change_count(self):
+        self.write(
+            "specs/downloads/core/configs.json",
+            '{"defaults":{"spec":"Reducer","constants":{"Bound":"1"}},"configs":{'
+            '"Projection-One":{"expect":"pass"},'
+            '"Projection-Two":{"expect":"pass"}}}\n',
+        )
+        self.commit("baseline manifest with shared defaults")
+
+        # 1. Changing an inherited default that affects the shared entry covers Reducer.tla.
+        self.append(REDUCER)
+        self.write(
+            "specs/downloads/core/configs.json",
+            '{"defaults":{"spec":"Reducer","constants":{"Bound":"2"}},"configs":{'
+            '"Projection-One":{"expect":"pass"},'
+            '"Projection-Two":{"expect":"pass"}}}\n',
+        )
+        self.commit("bump shared manifest default with reducer change")
+        status, output = self.run_check("HEAD~1...HEAD")
+        self.assertEqual(status, 0, output)
+
+        # 2. Deleting a shared entry covers Reducer.tla.
+        self.append(REDUCER)
+        self.write(
+            "specs/downloads/core/configs.json",
+            '{"defaults":{"spec":"Reducer","constants":{"Bound":"2"}},"configs":{'
+            '"Projection-One":{"expect":"pass"}}}\n',
+        )
+        self.commit("delete shared manifest entry with reducer change")
+        status, output = self.run_check("HEAD~1...HEAD")
+        self.assertEqual(status, 0, output)
+
+        # 3. Repointing a shared entry away from Reducer covers Reducer.tla.
+        self.append(REDUCER)
+        self.write(
+            "specs/downloads/core/configs.json",
+            '{"defaults":{"spec":"Reducer","constants":{"Bound":"2"}},"configs":{'
+            '"Projection-One":{"spec":"Core","expect":"pass"}}}\n',
+        )
+        self.commit("repoint shared manifest entry with reducer change")
+        status, output = self.run_check("HEAD~1...HEAD")
+        self.assertEqual(status, 0, output)
+
     def test_every_owning_module_must_change(self):
         self.append(REDUCER)
         self.append("specs/downloads/base/Reducer.tla", "\\* updated\n")

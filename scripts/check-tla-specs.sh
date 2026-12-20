@@ -127,26 +127,6 @@ cfg_header() {
   ' "$1"
 }
 
-# Absolute path of an existing file or directory.
-absolute() {
-  if [[ -d "$1" ]]; then
-    (cd "$1" && pwd)
-  else
-    printf '%s/%s\n' "$(cd "$(dirname "$1")" && pwd)" "$(basename "$1")"
-  fi
-}
-
-collect() {
-  local target
-  for target in "$@"; do
-    if [[ -d "$target" ]]; then
-      find "$target" -type f \( -name '*.tla' -o -name '*.cfg' \) | sort
-    else
-      printf '%s\n' "$target"
-    fi
-  done
-}
-
 GENERATED_DIR="$CACHE_DIR/generated"
 REDUCER_TABLE_SHA="$SPECS_DIR/downloads/base/DownloadsReducerTable.sha256"
 REDUCER_TABLE_GEN="$GENERATED_DIR/DownloadsReducerTable.tla"
@@ -206,25 +186,12 @@ tla_library_path() {
   fi
 }
 
-# The .tla file a config checks: beside the config, else in the area's base folder.
-config_module() {
-  local dir spec lib
-  dir="$(dirname "$1")"
-  spec="$(cfg_header "$1" SPEC)"
-  spec="${spec:-$(basename "$1" .cfg)}"
-  lib="$(tla_library_path "$dir")"
-  if [[ ! -f "$dir/$spec.tla" && -n "$lib" && -f "$lib/$spec.tla" ]]; then
-    printf '%s\n' "$lib/$spec.tla"
-  else
-    printf '%s\n' "$dir/$spec.tla"
-  fi
-}
-
 # Where a spec or config's logs go: build/tla/<path under specs/, without the extension>.
 # Files outside specs/ use the run's temporary directory.
 output_path() {
   local file="${1%.*}"
   case "$file" in
+    *"/.."*|*"/../"*|".."*) die "refusing unsafe output path: $1" ;;
     "$SPECS_DIR"/*) printf '%s\n' "$CACHE_DIR/${file#"$SPECS_DIR"/}" ;;
     *) printf '%s\n' "$WORK/$(printf '%s' "$file" | shasum | cut -c 1-12)-$(basename "$file")" ;;
   esac

@@ -38,11 +38,13 @@ repository could not be read (that is an error, never a pass).
 from __future__ import annotations
 
 import argparse
-import json
 import pathlib
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import tla_configs  # noqa: E402
 
 DEFAULT_RANGE = "origin/main...HEAD"
 TRAILER = "Spec-Unaffected"
@@ -128,26 +130,11 @@ def config_module(tree: CommitTree, config: str) -> str:
     return shared if not tree.exists(beside) and tree.exists(shared) else beside
 
 
-def manifest_modules(tree: CommitTree, manifest: str) -> set[str]:
-    """The modules referenced by a configs.json manifest."""
-    data = json.loads(tree.read(manifest))
-    defaults = data.get("defaults", {})
-    presets = data.get("presets", {})
-    configs = data.get("configs", {})
-    folder = pathlib.PurePosixPath(manifest).parent
-    modules: set[str] = set()
-    for name, entry in configs.items():
-        if "preset" in entry and entry["preset"] in presets:
-            declared = entry.get("spec", presets[entry["preset"]].get("spec"))
-        elif "spec" in entry:
-            declared = entry["spec"]
-        else:
-            declared = defaults.get("spec")
-        tla_name = f"{declared or name}.tla"
-        beside = (folder / tla_name).as_posix()
-        shared = (folder.parent / SHARED_FOLDER / tla_name).as_posix()
-        modules.add(shared if not tree.exists(beside) and tree.exists(shared) else beside)
-    return modules
+def _manifest_entries(tree: CommitTree, manifest: str) -> dict[str, tuple[str, str]]:
+    try:
+        return tla_configs.manifest_effective_entries(manifest, tree.read(manifest), tree.exists)
+    except tla_configs.ConfigError as exc:
+        raise DriftError(str(exc)) from exc
 
 
 def spec_artifacts(head: CommitTree, base: CommitTree | None = None,
@@ -157,7 +144,9 @@ def spec_artifacts(head: CommitTree, base: CommitTree | None = None,
     A path ending in `/` is a folder: any file under it counts. That is the module's own folder,
     unless the module sits in a shared folder; then only it and the configs that run it count.
     A changed config also counts for the module it ran in the base commit, so deleting, moving
-    or re-pointing a config is a change to the module it used to check.
+    or re-pointing a config is a change to the module it used to check. For `configs.json`
+    manifests, effective resolved entries are compared between base and head so unrelated edits
+    to one entry never satisfy drift for another shared module.
     """
     artifacts = {}
     for module in head.spec_files(".tla"):
@@ -170,21 +159,30 @@ def spec_artifacts(head: CommitTree, base: CommitTree | None = None,
         module = config_module(head, config)
         if module in artifacts:
             artifacts[module].add(config)
-    for manifest in head.spec_files("/configs.json"):
-        for module in manifest_modules(head, manifest):
-            if module in artifacts:
-                artifacts[module].add(manifest)
     if base is not None:
         for config in base.spec_files(".cfg"):
             if config in changed:
                 module = config_module(base, config)
                 if module in artifacts:
                     artifacts[module].add(config)
-        for manifest in base.spec_files("/configs.json"):
-            if manifest in changed:
-                for module in manifest_modules(base, manifest):
-                    if module in artifacts:
-                        artifacts[module].add(manifest)
+
+    manifest_paths = set(head.spec_files("/configs.json"))
+    if base is not None:
+        manifest_paths |= set(base.spec_files("/configs.json"))
+    for manifest in sorted(manifest_paths):
+        if base is not None and manifest not in changed:
+            continue
+        head_entries = _manifest_entries(head, manifest) if head.exists(manifest) else {}
+        base_entries = _manifest_entries(base, manifest) if (base is not None and base.exists(manifest)) else {}
+        for logical in sorted(set(head_entries) | set(base_entries)):
+            h_val = head_entries.get(logical)
+            b_val = base_entries.get(logical)
+            if base is not None and h_val == b_val:
+                continue
+            if h_val is not None and h_val[0] in artifacts:
+                artifacts[h_val[0]].add(manifest)
+            if b_val is not None and b_val[0] in artifacts:
+                artifacts[b_val[0]].add(manifest)
     return artifacts
 
 
