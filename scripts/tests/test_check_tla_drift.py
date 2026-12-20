@@ -127,6 +127,16 @@ class TlaDriftTests(unittest.TestCase):
         status, output = self.run_check()
         self.assertEqual(status, 0, output)
 
+    def test_a_manifest_that_runs_a_shared_module_counts(self):
+        self.append(REDUCER)
+        self.write(
+            "specs/downloads/core/configs.json",
+            '{"defaults":{"spec":"Core"},"configs":{"Projection-Core":{"spec":"Reducer","expect":"pass"}}}\n',
+        )
+        self.commit("change the reducer and add a manifest running it")
+        status, output = self.run_check()
+        self.assertEqual(status, 0, output)
+
     def test_every_owning_module_must_change(self):
         self.append(REDUCER)
         self.append("specs/downloads/base/Reducer.tla", "\\* updated\n")

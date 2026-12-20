@@ -1,0 +1,274 @@
+{
+  "defaults": {
+    "spec": "PlaybackEmby",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "constants": {
+      "Controllers": "{c1}",
+      "SessionIds": "{s1, s2, s3}",
+      "MaxGeneration": "12",
+      "RecreateCountsAgainstServer": "TRUE",
+      "IdsNeverShared": "TRUE",
+      "StopEndsAllUnderId": "FALSE",
+      "MaxUserActions": "2",
+      "EnvFails": "TRUE",
+      "RestartFromFailure": "TRUE",
+      "ConsentPossible": "FALSE",
+      "StopsCanFail": "TRUE",
+      "StopsCanBeLate": "FALSE",
+      "ServerRecreates": "TRUE",
+      "IdReuse": "\"live\"",
+      "AbandonedNegotiateCanLand": "FALSE",
+      "StopsBeforeNegotiate": "TRUE",
+      "WaitsForStopAck": "TRUE",
+      "BlocksOnUnconfirmedStop": "TRUE",
+      "JoinsPredecessor": "TRUE",
+      "RejectedIsStopped": "TRUE",
+      "ConsentStopsSession": "TRUE",
+      "ConsentRequiresAck": "TRUE",
+      "ConsentRejectsNegotiated": "TRUE",
+      "DetachesBeforeStop": "TRUE",
+      "CloseStopsSession": "TRUE",
+      "RetryJoinsPendingStops": "TRUE",
+      "StopTimesOut": "TRUE",
+      "FixCloseJoinsTask": "FALSE"
+    },
+    "invariants": [
+      "TypeOK",
+      "OneEncoder",
+      "NoEncoderWhileUnconfirmed",
+      "BarrierPreconditions",
+      "NoAuthorityAtPrepare",
+      "DetachedWhileStopping",
+      "ConsentBoundary",
+      "NoOrphans",
+      "GenerationsSuffice"
+    ]
+  },
+  "configs": {
+    "Current-CloseAtConsent": {
+      "expect": "pass",
+      "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE", "IdReuse": "\"never\"" }
+    },
+    "Current-LateAck": {
+      "expect": "pass",
+      "constants": { "StopsCanBeLate": "TRUE", "IdReuse": "\"never\"" },
+      "invariants_add": ["TimedOutTicketNeverSucceeds"]
+    },
+    "Current-LateAckConsent": {
+      "expect": "pass",
+      "constants": {
+        "MaxUserActions": "1",
+        "ConsentPossible": "TRUE",
+        "StopsCanBeLate": "TRUE",
+        "IdReuse": "\"never\""
+      }
+    },
+    "Current-LateAckLive": {
+      "expect": "pass",
+      "constants": { "StopEndsAllUnderId": "TRUE", "MaxUserActions": "1", "StopsCanBeLate": "TRUE" }
+    },
+    "Current-RejectedPlaybackInfo": {
+      "expect": "pass",
+      "constants": {
+        "SessionIds": "{s1, s2}",
+        "StopsCanBeLate": "TRUE",
+        "ServerRecreates": "FALSE",
+        "IdReuse": "\"never\""
+      },
+      "invariants_add": ["TimedOutTicketNeverSucceeds"]
+    },
+    "Current-Reopen": {
+      "expect": "pass",
+      "constants": {
+        "SessionIds": "{s1, s2, s3, s4}",
+        "MaxGeneration": "15",
+        "MaxUserActions": "3",
+        "IdReuse": "\"never\""
+      }
+    },
+    "Current-ReopenLive": {
+      "expect": "pass",
+      "constants": { "StopEndsAllUnderId": "TRUE" },
+      "invariants_add": ["StopNeverKillsSuccessor"]
+    },
+    "Deep-BackToBack": {
+      "expect": "pass",
+      "tier": "deep",
+      "constants": {
+        "Controllers": "{c1, c2}",
+        "IdsNeverShared": "FALSE",
+        "StopEndsAllUnderId": "TRUE",
+        "MaxUserActions": "1",
+        "RestartFromFailure": "FALSE",
+        "StopsCanFail": "FALSE",
+        "IdReuse": "\"stopped\""
+      },
+      "invariants_add": ["StopNeverKillsSuccessor"]
+    },
+    "Faithful-EmbyOverlap-off": {
+      "expect": "violation OneEncoder",
+      "constants": { "StopsBeforeNegotiate": "FALSE" },
+      "invariants": ["OneEncoder"]
+    },
+    "Finding-AbandonedNegotiateOrphans": {
+      "expect": "violation NoOrphans",
+      "constants": { "AbandonedNegotiateCanLand": "TRUE" },
+      "invariants": ["NoOrphans"]
+    },
+    "Finding-AcknowledgedJobSurvives": {
+      "expect": "violation OneEncoder",
+      "constants": {
+        "SessionIds": "{s1, s2, s3, s4}",
+        "MaxGeneration": "15",
+        "MaxUserActions": "3",
+        "IdReuse": "\"never\""
+      },
+      "overrides": { "AckCanLeaveJob": "AllowSurvivingJob" },
+      "invariants": ["OneEncoder"]
+    },
+    "Finding-BackToBackStaleStop": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": {
+        "Controllers": "{c1, c2}",
+        "IdsNeverShared": "FALSE",
+        "MaxUserActions": "1",
+        "RestartFromFailure": "FALSE",
+        "ConsentPossible": "TRUE",
+        "IdReuse": "\"stopped\""
+      },
+      "invariants": ["StopNeverKillsSuccessor"]
+    },
+    "Finding-LateStopKillsReusedId": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": { "StopsCanBeLate": "TRUE", "IdReuse": "\"stopped\"" },
+      "invariants": ["StopNeverKillsSuccessor"]
+    },
+    "Finding-StopNoJoin": {
+      "expect": "violation JoinCoversCleanup",
+      "invariants": ["JoinCoversCleanup"]
+    },
+    "Liveness-BoundedWait": {
+      "expect": "pass",
+      "specification": "ClockFairSpec",
+      "constants": {
+        "MaxGeneration": "11",
+        "MaxUserActions": "1",
+        "ConsentPossible": "TRUE",
+        "StopsCanBeLate": "TRUE",
+        "ServerRecreates": "FALSE",
+        "IdReuse": "\"never\""
+      },
+      "invariants": [],
+      "properties": ["ReopenSettles", "CloseCleansUp"]
+    },
+    "Liveness-Reopen": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "MaxGeneration": "11", "MaxUserActions": "1", "ConsentPossible": "TRUE" },
+      "invariants": [],
+      "properties": ["ReopenSettles", "CloseCleansUp"]
+    },
+    "Mutant-CloseSkipsFinalStop": {
+      "expect": "violation NoOrphans",
+      "constants": { "CloseStopsSession": "FALSE" },
+      "invariants": ["NoOrphans"]
+    },
+    "Mutant-CloseUnboundedStopWait": {
+      "expect": "violation TEMPORAL CloseCleansUp",
+      "specification": "ClockFairSpec",
+      "constants": {
+        "MaxGeneration": "11",
+        "MaxUserActions": "1",
+        "ConsentPossible": "TRUE",
+        "StopsCanBeLate": "TRUE",
+        "ServerRecreates": "FALSE",
+        "IdReuse": "\"never\"",
+        "StopTimesOut": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["CloseCleansUp"]
+    },
+    "Mutant-ConsentAttachesNegotiated": {
+      "expect": "violation ConsentBoundary",
+      "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE", "ConsentRejectsNegotiated": "FALSE" },
+      "invariants": ["ConsentBoundary"]
+    },
+    "Mutant-ConsentIgnoresAck": {
+      "expect": "violation ConsentBoundary",
+      "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE", "ConsentRequiresAck": "FALSE" },
+      "invariants": ["ConsentBoundary"]
+    },
+    "Mutant-ConsentSkipsStop": {
+      "expect": "violation ConsentBoundary",
+      "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE", "ConsentStopsSession": "FALSE" },
+      "invariants": ["ConsentBoundary"]
+    },
+    "Mutant-NoTransactionTail": {
+      "expect": "violation PendingTicketNeverReplaced",
+      "constants": { "JoinsPredecessor": "FALSE" },
+      "invariants": ["PendingTicketNeverReplaced"]
+    },
+    "Mutant-NoTransactionTail-FailedTicket": {
+      "expect": "violation FailedTicketNeverReplaced",
+      "constants": { "JoinsPredecessor": "FALSE" },
+      "invariants": ["FailedTicketNeverReplaced"]
+    },
+    "Mutant-ProceedsUnconfirmed": {
+      "expect": "violation NoEncoderWhileUnconfirmed",
+      "constants": { "BlocksOnUnconfirmedStop": "FALSE" },
+      "invariants": ["NoEncoderWhileUnconfirmed"]
+    },
+    "Mutant-RejectedNotStopped": {
+      "expect": "violation NoOrphans",
+      "constants": { "RejectedIsStopped": "FALSE" },
+      "invariants": ["NoOrphans"]
+    },
+    "Mutant-StopBeforeDetach": {
+      "expect": "violation DetachedWhileStopping",
+      "constants": { "DetachesBeforeStop": "FALSE" },
+      "invariants": ["DetachedWhileStopping"]
+    },
+    "Mutant-StopNotAwaited": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": { "WaitsForStopAck": "FALSE" },
+      "invariants": ["StopNeverKillsSuccessor"]
+    },
+    "Mutant-UnboundedStopWait": {
+      "expect": "violation TEMPORAL ReopenSettles",
+      "specification": "ClockFairSpec",
+      "constants": {
+        "MaxUserActions": "1",
+        "StopsCanBeLate": "TRUE",
+        "ServerRecreates": "FALSE",
+        "IdReuse": "\"never\"",
+        "StopTimesOut": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["ReopenSettles"]
+    },
+    "Proposed-CloseJoinsTask": {
+      "expect": "pass",
+      "constants": {
+        "MaxGeneration": "15",
+        "ConsentPossible": "TRUE",
+        "IdReuse": "\"never\"",
+        "FixCloseJoinsTask": "TRUE"
+      },
+      "invariants_add": ["JoinCoversCleanup"]
+    },
+    "Proposed-Liveness": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "MaxGeneration": "11",
+        "MaxUserActions": "1",
+        "ConsentPossible": "TRUE",
+        "ServerRecreates": "FALSE",
+        "FixCloseJoinsTask": "TRUE"
+      },
+      "invariants": [],
+      "properties": ["ReopenSettles", "CloseCleansUp"]
+    }
+  }
+}

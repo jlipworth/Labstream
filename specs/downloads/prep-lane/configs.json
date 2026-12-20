@@ -1,0 +1,129 @@
+{
+  "defaults": {
+    "spec": "DownloadsPrepLane",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "symmetry": "RowSymmetry",
+    "constants": {
+      "Rows": "{a1, a2, b1}",
+      "RowsOnA": "{a1, a2}",
+      "SA": "SA",
+      "SB": "SB",
+      "PrepCap": "1",
+      "StaticCap": "1",
+      "CapPerServer": "TRUE",
+      "ReattachNeedsRoom": "FALSE",
+      "HandoffWaitHoldsPrepSlot": "FALSE",
+      "PersistOrder": "TRUE",
+      "FairServers": "{SA, SB}",
+      "FairStatic": "TRUE",
+      "BoundEnvironment": "FALSE",
+      "EnvBudget": "0"
+    }
+  },
+  "configs": {
+    "Current-CapTwo": {
+      "expect": "pass",
+      "constants": { "Rows": "{a1, a2, a3, b1}", "RowsOnA": "{a1, a2, a3}", "PrepCap": "2" },
+      "invariants": [
+        "TypeOK",
+        "SubmittedRowCanAttach",
+        "SubmittedWithinServerCap",
+        "TransfersWithinCap",
+        "OrderIsKnown",
+        "RequestsAreWaitingRows"
+      ],
+      "properties": ["GrantRespectsPrepCap", "GrantsInPersistedOrder"]
+    },
+    "Current-TwoServers": {
+      "expect": "pass",
+      "constants": { "Rows": "{a1, a2, b1, b2}" },
+      "invariants": [
+        "TypeOK",
+        "SubmittedRowCanAttach",
+        "SubmittedWithinServerCap",
+        "TransfersWithinCap",
+        "OrderIsKnown",
+        "RequestsAreWaitingRows"
+      ],
+      "properties": ["GrantRespectsPrepCap", "GrantsInPersistedOrder"]
+    },
+    "Faithful-Q1-off": {
+      "expect": "violation SubmittedRowCanAttach",
+      "constants": { "CapPerServer": "FALSE", "ReattachNeedsRoom": "TRUE" },
+      "invariants": ["SubmittedRowCanAttach"]
+    },
+    "Faithful-Q1-off-Liveness": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "symmetry": null,
+      "constants": {
+        "Rows": "{a1, b1}",
+        "RowsOnA": "{a1}",
+        "CapPerServer": "FALSE",
+        "ReattachNeedsRoom": "TRUE",
+        "FairServers": "{SA}",
+        "BoundEnvironment": "TRUE",
+        "EnvBudget": "2"
+      },
+      "properties": ["NoLimbo"]
+    },
+    "Finding-P1-DetachedJobFreesItsSlot": {
+      "expect": "violation PreparingJobsWithinCap",
+      "invariants": ["PreparingJobsWithinCap"]
+    },
+    "Liveness-Drain": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "symmetry": null,
+      "constants": { "BoundEnvironment": "TRUE", "EnvBudget": "3" },
+      "invariants": ["TypeOK"],
+      "properties": ["NoLimbo", "EveryRowSettles"]
+    },
+    "Liveness-TwoServers": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "symmetry": null,
+      "constants": { "FairServers": "{SA}", "FairStatic": "FALSE", "BoundEnvironment": "TRUE", "EnvBudget": "3" },
+      "invariants": ["TypeOK"],
+      "properties": ["NoLimbo", "ServerIsolation", "PrepIndependentOfTransfers"]
+    },
+    "Mutant-GlobalCap": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "symmetry": null,
+      "constants": {
+        "Rows": "{a1, b1}",
+        "RowsOnA": "{a1}",
+        "CapPerServer": "FALSE",
+        "FairServers": "{SA}",
+        "BoundEnvironment": "TRUE",
+        "EnvBudget": "2"
+      },
+      "properties": ["ServerIsolation"]
+    },
+    "Mutant-HandoffHoldsPrepSlot": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "symmetry": null,
+      "constants": {
+        "Rows": "{a1, a2}",
+        "HandoffWaitHoldsPrepSlot": "TRUE",
+        "FairStatic": "FALSE",
+        "BoundEnvironment": "TRUE",
+        "EnvBudget": "2"
+      },
+      "properties": ["PrepIndependentOfTransfers"]
+    },
+    "Mutant-OrderInMemory": {
+      "expect": "violation GrantsInPersistedOrder",
+      "constants": { "PersistOrder": "FALSE" },
+      "properties": ["GrantsInPersistedOrder"]
+    },
+    "Mutant-ReattachNeedsRoom": {
+      "expect": "violation SubmittedRowCanAttach",
+      "constants": { "ReattachNeedsRoom": "TRUE" },
+      "invariants": ["SubmittedRowCanAttach"]
+    }
+  }
+}

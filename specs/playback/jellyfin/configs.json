@@ -1,0 +1,498 @@
+{
+  "defaults": {
+    "spec": "PlaybackJellyfin",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "constants": {
+      "Controllers": "{c1}",
+      "SessionIds": "{s1, s2, s3}",
+      "MaxGeneration": "12",
+      "RecreateCountsAgainstServer": "TRUE",
+      "IdsNeverShared": "TRUE",
+      "StopEndsAllUnderId": "FALSE",
+      "MaxUserActions": "2",
+      "EnvFails": "TRUE",
+      "RestartFromFailure": "TRUE",
+      "ConsentPossible": "FALSE",
+      "StopsCanFail": "TRUE",
+      "StopsCanBeLate": "FALSE",
+      "QuickReopen": "FALSE",
+      "QuickRetry": "FALSE",
+      "IdReuse": "\"never\"",
+      "ReusedIdReplacesJob": "FALSE",
+      "SkipsReusedIdStop": "TRUE",
+      "DefersPriorStop": "TRUE",
+      "RejectedIsStopped": "TRUE",
+      "ConsentStopsSession": "TRUE",
+      "ConsentRejectsNegotiated": "TRUE",
+      "CloseStopsSession": "TRUE",
+      "RetryJoinsPendingStops": "TRUE",
+      "RetryNeedsConfirmedStop": "TRUE",
+      "FailureRestartJoinsPendingStops": "TRUE",
+      "StopTimesOut": "TRUE",
+      "WindowEndsWithCleanup": "TRUE",
+      "FixCloseJoinsTask": "FALSE",
+      "FixTracksDeferredStop": "FALSE",
+      "FixConsentStopFenced": "FALSE"
+    },
+    "invariants": ["TypeOK", "StopNeverKillsSuccessor"]
+  },
+  "configs": {
+    "Current-Consent": {
+      "expect": "pass",
+      "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE" },
+      "invariants": ["TypeOK", "OneEncoder", "ConsentBoundary", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+    },
+    "Current-LateFail": {
+      "expect": "pass",
+      "constants": { "StopsCanBeLate": "TRUE" },
+      "invariants": ["TypeOK", "OneEncoder", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+    },
+    "Current-LateRetry": {
+      "expect": "pass",
+      "constants": { "RestartFromFailure": "FALSE", "StopsCanBeLate": "TRUE" },
+      "invariants": [
+        "TypeOK",
+        "OneEncoder",
+        "StopNeverKillsSuccessor",
+        "NoOrphans",
+        "GenerationsSuffice",
+        "IdsSuffice"
+      ]
+    },
+    "Current-LateStops": {
+      "expect": "pass",
+      "constants": {
+        "SessionIds": "{s1, s2, s3, s4}",
+        "MaxGeneration": "15",
+        "MaxUserActions": "3",
+        "EnvFails": "FALSE",
+        "RestartFromFailure": "FALSE",
+        "StopsCanBeLate": "TRUE"
+      },
+      "invariants": ["TypeOK", "OneEncoder", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+    },
+    "Current-OverlayRetryReusedId": {
+      "expect": "pass",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "QuickRetry": "TRUE",
+        "IdReuse": "\"latest\"",
+        "ReusedIdReplacesJob": "TRUE"
+      }
+    },
+    "Current-QuickReopen": {
+      "expect": "pass",
+      "constants": { "QuickReopen": "TRUE", "QuickRetry": "TRUE" },
+      "invariants": ["TypeOK", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+    },
+    "Current-QuickRetry": {
+      "expect": "pass",
+      "constants": { "QuickRetry": "TRUE" },
+      "invariants": ["TypeOK", "OneEncoder", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+    },
+    "Current-Reopen": {
+      "expect": "pass",
+      "constants": { "SessionIds": "{s1, s2, s3, s4}", "MaxGeneration": "15", "MaxUserActions": "3" },
+      "invariants": ["TypeOK", "OneEncoder", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+    },
+    "Current-ReopenSmall": {
+      "expect": "pass",
+      "invariants": ["TypeOK", "OneEncoder", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+    },
+    "Current-RestartFromFailure": {
+      "expect": "pass",
+      "constants": { "MaxUserActions": "1", "QuickReopen": "TRUE" },
+      "invariants": ["TypeOK", "OneEncoder", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+    },
+    "Current-RestartFromFailure-ReusedId": {
+      "expect": "pass",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "MaxUserActions": "1",
+        "QuickReopen": "TRUE",
+        "IdReuse": "\"latest\"",
+        "ReusedIdReplacesJob": "TRUE"
+      },
+      "invariants_add": ["NoOrphans"]
+    },
+    "Current-ReusedId": {
+      "expect": "pass",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "RestartFromFailure": "FALSE",
+        "QuickRetry": "TRUE",
+        "IdReuse": "\"latest\"",
+        "ReusedIdReplacesJob": "TRUE"
+      },
+      "invariants": [
+        "TypeOK",
+        "OneEncoder",
+        "StopNeverKillsSuccessor",
+        "NoOrphans",
+        "GenerationsSuffice",
+        "IdsSuffice"
+      ]
+    },
+    "Deep-BackToBack": {
+      "expect": "pass",
+      "tier": "deep",
+      "constraints": ["NoRestop"],
+      "constants": {
+        "Controllers": "{c1, c2}",
+        "SessionIds": "{s1, s2, s3, s4}",
+        "MaxGeneration": "10",
+        "IdsNeverShared": "FALSE",
+        "StopEndsAllUnderId": "TRUE",
+        "MaxUserActions": "1",
+        "RestartFromFailure": "FALSE",
+        "IdReuse": "\"stopped\""
+      },
+      "invariants": [
+        "TypeOK",
+        "OneEncoder",
+        "StopNeverKillsSuccessor",
+        "NoOrphans",
+        "GenerationsSuffice",
+        "IdsSuffice"
+      ]
+    },
+    "Faithful-JellyfinReusedIdStop-off": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "RestartFromFailure": "FALSE",
+        "QuickRetry": "TRUE",
+        "IdReuse": "\"latest\"",
+        "ReusedIdReplacesJob": "TRUE",
+        "SkipsReusedIdStop": "FALSE"
+      }
+    },
+    "Faithful-OverlayRetryKillsReplacement-off": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "QuickRetry": "TRUE",
+        "IdReuse": "\"latest\"",
+        "ReusedIdReplacesJob": "TRUE"
+      },
+      "overrides": { "KeepOverlayErrorDuringRestart": "HistoricalOverlayError" }
+    },
+    "Faithful-RestartFromFailureOverlap-off": {
+      "expect": "violation OneEncoder",
+      "constants": { "MaxUserActions": "1", "QuickReopen": "TRUE", "FailureRestartJoinsPendingStops": "FALSE" },
+      "invariants": ["TypeOK", "OneEncoder"]
+    },
+    "Faithful-RestartFromFailureStaleStop-off": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "QuickReopen": "TRUE",
+        "IdReuse": "\"latest\"",
+        "ReusedIdReplacesJob": "TRUE",
+        "FailureRestartJoinsPendingStops": "FALSE"
+      }
+    },
+    "Faithful-RetryAfterTimedOutStop-ReusedId-off": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "RestartFromFailure": "FALSE",
+        "StopsCanBeLate": "TRUE",
+        "QuickRetry": "TRUE",
+        "IdReuse": "\"latest\"",
+        "ReusedIdReplacesJob": "TRUE",
+        "RetryNeedsConfirmedStop": "FALSE"
+      },
+      "invariants": [
+        "TypeOK",
+        "OneEncoder",
+        "StopNeverKillsSuccessor",
+        "NoOrphans",
+        "GenerationsSuffice",
+        "IdsSuffice"
+      ]
+    },
+    "Faithful-RetryAfterTimedOutStop-off": {
+      "expect": "violation OneEncoder",
+      "constants": {
+        "RestartFromFailure": "FALSE",
+        "StopsCanBeLate": "TRUE",
+        "RetryNeedsConfirmedStop": "FALSE"
+      },
+      "invariants": [
+        "TypeOK",
+        "OneEncoder",
+        "StopNeverKillsSuccessor",
+        "NoOrphans",
+        "GenerationsSuffice",
+        "IdsSuffice"
+      ]
+    },
+    "Finding-BackToBackStaleStop": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": {
+        "Controllers": "{c1, c2}",
+        "MaxGeneration": "10",
+        "IdsNeverShared": "FALSE",
+        "StopEndsAllUnderId": "TRUE",
+        "MaxUserActions": "1",
+        "RestartFromFailure": "FALSE",
+        "IdReuse": "\"latest\"",
+        "ReusedIdReplacesJob": "TRUE"
+      }
+    },
+    "Finding-ConsentClobbersDidStop": {
+      "expect": "violation NoOrphans",
+      "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE", "QuickReopen": "TRUE" },
+      "invariants": ["TypeOK", "NoOrphans"]
+    },
+    "Finding-ConsentClobbersDidStop-PlayerFailure": {
+      "expect": "violation NoOrphans",
+      "constraints": ["NoInitialConsent"],
+      "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE", "QuickReopen": "TRUE" },
+      "invariants": ["TypeOK", "NoOrphans"]
+    },
+    "Finding-DeferredStopNotJoined": {
+      "expect": "violation JoinCoversCleanup",
+      "constants": { "FixCloseJoinsTask": "TRUE" },
+      "invariants": ["TypeOK", "JoinCoversCleanup"]
+    },
+    "Finding-DeferredStopUnfenced": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constraints": ["NoRejection"],
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "EnvFails": "FALSE",
+        "QuickReopen": "TRUE",
+        "IdReuse": "\"live\"",
+        "ReusedIdReplacesJob": "TRUE"
+      }
+    },
+    "Finding-DeferredStopUnfenced-Retry": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constraints": ["NoRejection"],
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "RestartFromFailure": "FALSE",
+        "QuickRetry": "TRUE",
+        "IdReuse": "\"live\"",
+        "ReusedIdReplacesJob": "TRUE"
+      }
+    },
+    "Finding-RejectedStopKillsReusedId": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "RestartFromFailure": "FALSE",
+        "QuickReopen": "TRUE",
+        "IdReuse": "\"latest\"",
+        "ReusedIdReplacesJob": "TRUE"
+      }
+    },
+    "Finding-RetryAfterTimedOutRejectStop-ReusedId": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "RestartFromFailure": "FALSE",
+        "StopsCanBeLate": "TRUE",
+        "QuickRetry": "TRUE",
+        "IdReuse": "\"latest\"",
+        "ReusedIdReplacesJob": "TRUE"
+      },
+      "invariants": [
+        "TypeOK",
+        "OneEncoder",
+        "StopNeverKillsSuccessor",
+        "NoOrphans",
+        "GenerationsSuffice",
+        "IdsSuffice"
+      ]
+    },
+    "Finding-RetryRestopDoesNotFence-ReusedId": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "MaxUserActions": "1",
+        "RestartFromFailure": "FALSE",
+        "StopsCanBeLate": "TRUE",
+        "QuickRetry": "TRUE",
+        "IdReuse": "\"latest\"",
+        "ReusedIdReplacesJob": "TRUE"
+      },
+      "invariants": [
+        "TypeOK",
+        "OneEncoder",
+        "StopNeverKillsSuccessor",
+        "NoOrphans",
+        "GenerationsSuffice",
+        "IdsSuffice"
+      ]
+    },
+    "Finding-RetryRestopKillsOtherPlayback": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": {
+        "Controllers": "{c1, c2}",
+        "SessionIds": "{s1, s2, s3, s4}",
+        "MaxGeneration": "10",
+        "IdsNeverShared": "FALSE",
+        "StopEndsAllUnderId": "TRUE",
+        "MaxUserActions": "1",
+        "RestartFromFailure": "FALSE",
+        "IdReuse": "\"stopped\""
+      },
+      "invariants": [
+        "TypeOK",
+        "OneEncoder",
+        "StopNeverKillsSuccessor",
+        "NoOrphans",
+        "GenerationsSuffice",
+        "IdsSuffice"
+      ]
+    },
+    "Finding-SameIdSkipLeavesPrior": {
+      "expect": "violation OneEncoder",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "RestartFromFailure": "FALSE",
+        "QuickRetry": "TRUE",
+        "IdReuse": "\"latest\""
+      },
+      "invariants": ["TypeOK", "OneEncoder"]
+    },
+    "Finding-StopNoJoin": {
+      "expect": "violation JoinCoversCleanup",
+      "invariants": ["TypeOK", "JoinCoversCleanup"]
+    },
+    "Finding-ThirdEncoder": {
+      "expect": "violation OneEncoder",
+      "constants": { "QuickReopen": "TRUE" },
+      "invariants": ["TypeOK", "OneEncoder"]
+    },
+    "Finding-ThirdEncoder-Attached": {
+      "expect": "violation OneEncoderWhilePlaying",
+      "constants": { "EnvFails": "FALSE", "RestartFromFailure": "FALSE", "QuickReopen": "TRUE" },
+      "invariants": ["TypeOK", "OneEncoderWhilePlaying"]
+    },
+    "Liveness-BoundedWait": {
+      "expect": "pass",
+      "specification": "ClockFairSpec",
+      "constants": {
+        "SessionIds": "{s1, s2}",
+        "MaxGeneration": "10",
+        "MaxUserActions": "1",
+        "ConsentPossible": "TRUE",
+        "StopsCanBeLate": "TRUE"
+      },
+      "invariants": [],
+      "properties": ["ReopenSettles", "CloseCleansUp"]
+    },
+    "Liveness-Reopen": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "SessionIds": "{s1, s2}",
+        "MaxGeneration": "10",
+        "MaxUserActions": "1",
+        "ConsentPossible": "TRUE"
+      },
+      "invariants": [],
+      "properties": ["ReopenSettles", "CloseCleansUp", "WindowCloses"]
+    },
+    "Mutant-CloseSkipsFinalStop": {
+      "expect": "violation NoOrphans",
+      "constants": { "CloseStopsSession": "FALSE" },
+      "invariants": ["TypeOK", "NoOrphans"]
+    },
+    "Mutant-ConsentAttachesNegotiated": {
+      "expect": "violation ConsentBoundary",
+      "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE", "ConsentRejectsNegotiated": "FALSE" },
+      "invariants": ["TypeOK", "ConsentBoundary"]
+    },
+    "Mutant-ConsentSkipsStop": {
+      "expect": "violation ConsentBoundary",
+      "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE", "ConsentStopsSession": "FALSE" },
+      "invariants": ["TypeOK", "ConsentBoundary"]
+    },
+    "Mutant-NoDeferredStop": {
+      "expect": "violation OneEncoder",
+      "constants": { "DefersPriorStop": "FALSE" },
+      "invariants": ["TypeOK", "OneEncoder"]
+    },
+    "Mutant-RejectedNotStopped": {
+      "expect": "violation NoOrphans",
+      "constants": { "RejectedIsStopped": "FALSE" },
+      "invariants": ["TypeOK", "NoOrphans"]
+    },
+    "Mutant-RetrySkipsJoin": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "RestartFromFailure": "FALSE",
+        "QuickRetry": "TRUE",
+        "IdReuse": "\"latest\"",
+        "ReusedIdReplacesJob": "TRUE",
+        "RetryJoinsPendingStops": "FALSE"
+      }
+    },
+    "Mutant-RetrySkipsJoin-Overlap": {
+      "expect": "violation OneEncoder",
+      "constants": { "QuickRetry": "TRUE", "RetryJoinsPendingStops": "FALSE" },
+      "invariants": ["TypeOK", "OneEncoder"]
+    },
+    "Mutant-UnboundedStopWait": {
+      "expect": "violation TEMPORAL",
+      "specification": "ClockFairSpec",
+      "constants": {
+        "SessionIds": "{s1, s2}",
+        "MaxGeneration": "10",
+        "MaxUserActions": "1",
+        "ConsentPossible": "TRUE",
+        "StopsCanBeLate": "TRUE",
+        "StopTimesOut": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["ReopenSettles"]
+    },
+    "Mutant-WindowStaysOpen": {
+      "expect": "violation TEMPORAL WindowCloses",
+      "specification": "FairSpec",
+      "constants": {
+        "SessionIds": "{s1, s2}",
+        "MaxGeneration": "10",
+        "MaxUserActions": "1",
+        "ConsentPossible": "TRUE",
+        "WindowEndsWithCleanup": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["ReopenSettles", "CloseCleansUp", "WindowCloses"]
+    },
+    "Proposed-CloseJoins": {
+      "expect": "pass",
+      "constants": { "FixCloseJoinsTask": "TRUE", "FixTracksDeferredStop": "TRUE" },
+      "invariants": ["TypeOK", "OneEncoder", "NoOrphans", "JoinCoversCleanup", "GenerationsSuffice", "IdsSuffice"]
+    },
+    "Proposed-ConsentStopFenced": {
+      "expect": "pass",
+      "constants": {
+        "MaxGeneration": "15",
+        "ConsentPossible": "TRUE",
+        "QuickReopen": "TRUE",
+        "FixConsentStopFenced": "TRUE"
+      },
+      "invariants": ["TypeOK", "ConsentBoundary", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+    },
+    "Proposed-TracksDeferredStop": {
+      "expect": "pass",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "RestartFromFailure": "FALSE",
+        "QuickRetry": "TRUE",
+        "IdReuse": "\"live\"",
+        "ReusedIdReplacesJob": "TRUE",
+        "FixTracksDeferredStop": "TRUE"
+      },
+      "invariants_add": ["GenerationsSuffice", "IdsSuffice"]
+    }
+  }
+}

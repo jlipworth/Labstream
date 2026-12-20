@@ -1,0 +1,463 @@
+{
+  "defaults": {
+    "spec": "PlaybackRestart",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "constants": {
+      "Controllers": "{c1}",
+      "SessionIds": "{s1, s2, s3}",
+      "MaxGeneration": "7",
+      "RecreateCountsAgainstServer": "TRUE",
+      "IdsNeverShared": "TRUE",
+      "StopEndsAllUnderId": "FALSE",
+      "MaxUserActions": "2",
+      "RestartBudget": "1",
+      "AbrRungs": "0",
+      "AbrMaxChanges": "2",
+      "AutoRestartBound": "1",
+      "ExpiryRearms": "0",
+      "RestartRoom": "3",
+      "UserSeeks": "TRUE",
+      "UserPauses": "TRUE",
+      "ResumeSeeks": "TRUE",
+      "UsesProxy": "TRUE",
+      "EnvFails": "TRUE",
+      "AutoRecovery": "FALSE",
+      "SessionExpiry": "FALSE",
+      "RejectedResultStopped": "TRUE",
+      "StopLatchPerSession": "TRUE",
+      "StopDetachesFirst": "TRUE",
+      "AttachChecksGeneration": "TRUE",
+      "SeekClearChecksGeneration": "TRUE",
+      "ResumeSeekGuarded": "TRUE",
+      "RetryPreservesPause": "TRUE",
+      "EscalateOnExhaustedBudget": "TRUE",
+      "StartupRetryOneShot": "TRUE",
+      "CleanupClearsProxySlot": "TRUE",
+      "CloseSendsFinalStop": "TRUE",
+      "RetryJoinsPendingStops": "TRUE",
+      "CancelDropsAnswer": "TRUE",
+      "ExpiryOneShot": "TRUE",
+      "FixProxyRecheck": "FALSE",
+      "FixJoinCancelledTasks": "FALSE",
+      "FixSettleSurvivesAttach": "FALSE",
+      "FixRestartResetsStopLatch": "TRUE",
+      "FixRetryBailClearsTask": "TRUE"
+    },
+    "invariants": ["TypeOK"]
+  },
+  "configs": {
+    "Current-AutoRecovery": {
+      "expect": "pass",
+      "constants": {
+        "SessionIds": "{s1, s2, s3, s4, s5, s6}",
+        "MaxGeneration": "13",
+        "MaxUserActions": "0",
+        "AbrRungs": "1",
+        "AutoRestartBound": "5",
+        "UserSeeks": "FALSE",
+        "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE",
+        "UsesProxy": "FALSE",
+        "EnvFails": "FALSE",
+        "AutoRecovery": "TRUE"
+      },
+      "invariants": [
+        "TypeOK",
+        "GenerationFencing",
+        "SeekHoldFencing",
+        "PauseIntent",
+        "DetachBeforeStop",
+        "ProxyOwnershipOutsideYieldRace",
+        "NoOrphansOutsideLostAnswer",
+        "CloseStaysEnabled"
+      ],
+      "properties": ["BoundedRestarts"]
+    },
+    "Current-CancelPastCheck": {
+      "expect": "pass",
+      "constants": {
+        "SessionIds": "{s1, s2, s3, s4}",
+        "MaxUserActions": "3",
+        "UserSeeks": "FALSE",
+        "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE",
+        "EnvFails": "FALSE"
+      },
+      "invariants": [
+        "TypeOK",
+        "GenerationFencing",
+        "SeekHoldFencing",
+        "PauseIntent",
+        "DetachBeforeStop",
+        "ProxyOwnershipOutsideYieldRace",
+        "NoOrphansOutsideLostAnswer",
+        "CloseStaysEnabled"
+      ],
+      "properties": ["BoundedRestarts"]
+    },
+    "Current-Core": {
+      "expect": "pass",
+      "invariants": [
+        "TypeOK",
+        "GenerationFencing",
+        "SeekHoldFencing",
+        "PauseIntent",
+        "DetachBeforeStop",
+        "ProxyOwnershipOutsideYieldRace",
+        "NoOrphansOutsideLostAnswer",
+        "CloseStaysEnabled"
+      ],
+      "properties": ["BoundedRestarts"]
+    },
+    "Current-RetryRetry": {
+      "expect": "pass",
+      "constants": {
+        "MaxGeneration": "9",
+        "MaxUserActions": "3",
+        "UserSeeks": "FALSE",
+        "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE",
+        "UsesProxy": "FALSE"
+      },
+      "invariants": [
+        "TypeOK",
+        "GenerationFencing",
+        "SeekHoldFencing",
+        "PauseIntent",
+        "DetachBeforeStop",
+        "ProxyOwnershipOutsideYieldRace",
+        "NoOrphansOutsideLostAnswer",
+        "CloseStaysEnabled"
+      ],
+      "properties": ["BoundedRestarts"]
+    },
+    "Current-SessionExpiry": {
+      "expect": "pass",
+      "constants": {
+        "SessionIds": "{s1, s2, s3, s4, s5, s6, s7}",
+        "MaxGeneration": "15",
+        "MaxUserActions": "0",
+        "AbrMaxChanges": "0",
+        "AutoRestartBound": "5",
+        "ExpiryRearms": "1",
+        "UserSeeks": "FALSE",
+        "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE",
+        "UsesProxy": "FALSE",
+        "EnvFails": "FALSE",
+        "AutoRecovery": "TRUE",
+        "SessionExpiry": "TRUE",
+        "RejectedResultStopped": "FALSE",
+        "StopLatchPerSession": "FALSE"
+      },
+      "invariants": [
+        "TypeOK",
+        "GenerationFencing",
+        "SeekHoldFencing",
+        "PauseIntent",
+        "DetachBeforeStop",
+        "ProxyOwnershipOutsideYieldRace",
+        "CloseStaysEnabled",
+        "ExpiryReopenOneShot"
+      ],
+      "properties": ["BoundedRestarts"]
+    },
+    "Current-SessionExpiryUser": {
+      "expect": "pass",
+      "constants": {
+        "SessionIds": "{s1, s2, s3, s4}",
+        "MaxGeneration": "10",
+        "AutoRestartBound": "2",
+        "ExpiryRearms": "1",
+        "UserSeeks": "FALSE",
+        "UsesProxy": "FALSE",
+        "SessionExpiry": "TRUE",
+        "RejectedResultStopped": "FALSE",
+        "StopLatchPerSession": "FALSE"
+      },
+      "invariants": [
+        "TypeOK",
+        "GenerationFencing",
+        "SeekHoldFencing",
+        "PauseIntent",
+        "DetachBeforeStop",
+        "ProxyOwnershipOutsideYieldRace",
+        "CloseStaysEnabled",
+        "ExpiryReopenOneShot"
+      ],
+      "properties": ["BoundedRestarts"]
+    },
+    "Current-StartStreamingShape": {
+      "expect": "pass",
+      "constants": { "RejectedResultStopped": "FALSE", "StopLatchPerSession": "FALSE" },
+      "invariants": [
+        "TypeOK",
+        "GenerationFencing",
+        "SeekHoldFencing",
+        "PauseIntent",
+        "DetachBeforeStop",
+        "ProxyOwnershipOutsideYieldRace",
+        "CloseStaysEnabled"
+      ],
+      "properties": ["BoundedRestarts"]
+    },
+    "Faithful-DetachBeforeStop-off": {
+      "expect": "violation DetachBeforeStop",
+      "constants": { "StopDetachesFirst": "FALSE" },
+      "invariants_add": ["DetachBeforeStop"]
+    },
+    "Faithful-RestartAfterFailureSkipsFinalStop-off": {
+      "expect": "violation NoOrphansOutsideLostAnswer",
+      "constants": { "StopLatchPerSession": "FALSE", "FixRestartResetsStopLatch": "FALSE" },
+      "invariants_add": ["NoOrphansOutsideLostAnswer"]
+    },
+    "Faithful-RetryWedgedByAttach-off": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": {
+        "UserSeeks": "FALSE",
+        "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE",
+        "UsesProxy": "FALSE",
+        "CancelDropsAnswer": "FALSE",
+        "FixRetryBailClearsTask": "FALSE"
+      },
+      "overrides": { "KeepOverlayErrorDuringRestart": "HistoricalOverlayError" },
+      "properties": ["RetryRuns"]
+    },
+    "Finding-CancelledReopenLosesAnswer": {
+      "expect": "violation NoOrphans",
+      "invariants_add": ["NoOrphans"]
+    },
+    "Finding-CancelledReopenLosesAnswer-JoinFix": {
+      "expect": "violation JoinCoversCleanup",
+      "constants": {
+        "FixProxyRecheck": "TRUE",
+        "FixJoinCancelledTasks": "TRUE",
+        "FixSettleSurvivesAttach": "TRUE"
+      },
+      "invariants_add": ["JoinCoversCleanup"]
+    },
+    "Finding-ProxyAfterCleanup": {
+      "expect": "violation ProxyOwnership",
+      "invariants_add": ["ProxyOwnership"]
+    },
+    "Finding-ProxyAfterCleanup-Liveness": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": {
+        "SessionIds": "{s1, s2}",
+        "MaxGeneration": "6",
+        "MaxUserActions": "1",
+        "CancelDropsAnswer": "FALSE"
+      },
+      "properties": ["CloseCleansUp"]
+    },
+    "Finding-SeekDroppedByAttach": {
+      "expect": "violation SeekIntentSurvivesAttach",
+      "invariants_add": ["SeekIntentSurvivesAttach"]
+    },
+    "Finding-StopNoJoin": {
+      "expect": "violation JoinCoversCleanup",
+      "invariants_add": ["JoinCoversCleanup"]
+    },
+    "Finding-StopNoJoin-LateStart": {
+      "expect": "violation NoOrphans",
+      "constants": {
+        "MaxUserActions": "0",
+        "UsesProxy": "FALSE",
+        "EnvFails": "FALSE",
+        "RejectedResultStopped": "FALSE"
+      },
+      "invariants_add": ["NoOrphans"]
+    },
+    "Finding-UnattendedRestartResetsSeekBudget": {
+      "expect": "violation BoundedRestarts",
+      "constants": {
+        "SessionIds": "{s1, s2, s3, s4}",
+        "MaxGeneration": "10",
+        "AbrRungs": "1",
+        "AutoRestartBound": "9",
+        "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE",
+        "UsesProxy": "FALSE",
+        "EnvFails": "FALSE",
+        "AutoRecovery": "TRUE"
+      },
+      "invariants": [],
+      "properties": ["BoundedRestarts"]
+    },
+    "Liveness-Core": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "UserSeeks": "FALSE", "UserPauses": "FALSE", "ResumeSeeks": "FALSE", "UsesProxy": "FALSE" },
+      "properties": [
+        "CloseCleansUpOutsideRaceAndLost",
+        "AbandonedSessionStoppedOutsideLost",
+        "RetryRuns",
+        "SeekHoldReleased"
+      ]
+    },
+    "Liveness-Proxy": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "SessionIds": "{s1, s2}", "MaxGeneration": "6", "MaxUserActions": "1" },
+      "properties": [
+        "CloseCleansUpOutsideRaceAndLost",
+        "AbandonedSessionStoppedOutsideLost",
+        "RetryRuns",
+        "SeekHoldReleased"
+      ]
+    },
+    "Mutant-AttachUnfenced": {
+      "expect": "violation GenerationFencing",
+      "constants": { "AttachChecksGeneration": "FALSE" },
+      "invariants_add": ["GenerationFencing"]
+    },
+    "Mutant-BudgetNotEnforced": {
+      "expect": "violation BoundedRestarts",
+      "constants": { "UsesProxy": "FALSE", "EnvFails": "FALSE", "EscalateOnExhaustedBudget": "FALSE" },
+      "properties": ["BoundedRestarts"]
+    },
+    "Mutant-CleanupKeepsProxy": {
+      "expect": "violation ProxyOwnershipOutsideYieldRace",
+      "constants": { "CleanupClearsProxySlot": "FALSE" },
+      "invariants_add": ["ProxyOwnershipOutsideYieldRace"]
+    },
+    "Mutant-CloseSkipsFinalStop": {
+      "expect": "violation NoOrphansOutsideLostAnswer",
+      "constants": { "CloseSendsFinalStop": "FALSE" },
+      "invariants_add": ["NoOrphansOutsideLostAnswer"]
+    },
+    "Mutant-ExpiryNotOneShot": {
+      "expect": "violation ExpiryReopenOneShot",
+      "constants": {
+        "MaxGeneration": "9",
+        "MaxUserActions": "0",
+        "AutoRestartBound": "9",
+        "ExpiryRearms": "1",
+        "UserSeeks": "FALSE",
+        "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE",
+        "UsesProxy": "FALSE",
+        "EnvFails": "FALSE",
+        "SessionExpiry": "TRUE",
+        "RejectedResultStopped": "FALSE",
+        "StopLatchPerSession": "FALSE",
+        "ExpiryOneShot": "FALSE"
+      },
+      "invariants_add": ["ExpiryReopenOneShot"]
+    },
+    "Mutant-RestartRoomTwo": {
+      "expect": "violation CloseStaysEnabled",
+      "constants": { "RestartRoom": "2" },
+      "invariants": ["CloseStaysEnabled"]
+    },
+    "Mutant-ResumeUnguarded": {
+      "expect": "violation PauseIntent",
+      "constants": { "ResumeSeekGuarded": "FALSE" },
+      "invariants_add": ["PauseIntent"]
+    },
+    "Mutant-RetryDropsPause": {
+      "expect": "violation PauseIntent",
+      "constants": { "RetryPreservesPause": "FALSE" },
+      "invariants_add": ["PauseIntent"]
+    },
+    "Mutant-RetrySkipsJoin": {
+      "expect": "violation NoOrphansOutsideLostAnswer",
+      "constants": { "RetryJoinsPendingStops": "FALSE" },
+      "invariants_add": ["NoOrphansOutsideLostAnswer"]
+    },
+    "Mutant-SeekClearUnfenced": {
+      "expect": "violation SeekHoldFencing",
+      "constants": { "SeekClearChecksGeneration": "FALSE" },
+      "invariants_add": ["SeekHoldFencing"]
+    },
+    "Mutant-StartupRetryRearms": {
+      "expect": "violation BoundedRestarts",
+      "constants": {
+        "MaxUserActions": "0",
+        "UsesProxy": "FALSE",
+        "EnvFails": "FALSE",
+        "AutoRecovery": "TRUE",
+        "StartupRetryOneShot": "FALSE"
+      },
+      "properties": ["BoundedRestarts"]
+    },
+    "Proposed-ControllerLatch": {
+      "expect": "pass",
+      "constants": {
+        "StopLatchPerSession": "FALSE",
+        "CancelDropsAnswer": "FALSE",
+        "FixProxyRecheck": "TRUE",
+        "FixJoinCancelledTasks": "TRUE",
+        "FixSettleSurvivesAttach": "TRUE"
+      },
+      "invariants": [
+        "TypeOK",
+        "GenerationFencing",
+        "SeekIntentSurvivesAttach",
+        "SeekHoldFencing",
+        "PauseIntent",
+        "DetachBeforeStop",
+        "ProxyOwnership",
+        "NoOrphans",
+        "JoinCoversCleanup",
+        "CloseStaysEnabled"
+      ],
+      "properties": ["BoundedRestarts"]
+    },
+    "Proposed-Fixes": {
+      "expect": "pass",
+      "constants": {
+        "CancelDropsAnswer": "FALSE",
+        "FixProxyRecheck": "TRUE",
+        "FixJoinCancelledTasks": "TRUE",
+        "FixSettleSurvivesAttach": "TRUE"
+      },
+      "invariants": [
+        "TypeOK",
+        "GenerationFencing",
+        "SeekIntentSurvivesAttach",
+        "SeekHoldFencing",
+        "PauseIntent",
+        "DetachBeforeStop",
+        "ProxyOwnership",
+        "NoOrphans",
+        "JoinCoversCleanup",
+        "CloseStaysEnabled"
+      ],
+      "properties": ["BoundedRestarts"]
+    },
+    "Proposed-Liveness": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "UserSeeks": "FALSE",
+        "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE",
+        "UsesProxy": "FALSE",
+        "CancelDropsAnswer": "FALSE",
+        "FixProxyRecheck": "TRUE",
+        "FixJoinCancelledTasks": "TRUE",
+        "FixSettleSurvivesAttach": "TRUE"
+      },
+      "properties": ["CloseCleansUp", "AbandonedSessionStopped", "RetryRuns", "SeekHoldReleased"]
+    },
+    "Proposed-LivenessProxy": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "SessionIds": "{s1, s2}",
+        "MaxGeneration": "6",
+        "MaxUserActions": "1",
+        "CancelDropsAnswer": "FALSE",
+        "FixProxyRecheck": "TRUE",
+        "FixJoinCancelledTasks": "TRUE",
+        "FixSettleSurvivesAttach": "TRUE"
+      },
+      "properties": ["CloseCleansUp", "AbandonedSessionStopped", "RetryRuns", "SeekHoldReleased"]
+    }
+  }
+}

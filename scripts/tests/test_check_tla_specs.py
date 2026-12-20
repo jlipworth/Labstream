@@ -10,6 +10,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "check-tla-specs.sh"
 SPECS = REPO / "specs"
+sys.path.insert(0, str(REPO / "scripts"))
+import tla_configs  # noqa: E402
 
 
 def header(config: Path, key: str) -> str | None:
@@ -230,7 +232,8 @@ exit "${status:-13}"
         clean = {key: value for key, value in os.environ.items() if not key.startswith("TLC_")}
         result = subprocess.run(["bash", str(script), *args], capture_output=True, text=True,
                                 env={**clean, "JAVA": str(fake), "FAKE_JAVA_LOG": str(log),
-                                     "TLA_CACHE_DIR": str(jar.parent)})
+                                     "TLA_CACHE_DIR": str(jar.parent),
+                                     "TLA_CONFIGS_PY": str(REPO / "scripts" / "tla_configs.py")})
         return result, log.read_text(encoding="utf-8").splitlines()
 
     def test_runs_use_the_folder_and_the_shared_library_path(self):
@@ -476,6 +479,41 @@ exit "${status:-13}"
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("FAIL  tlc", result.stdout)
 
+    def test_configs_json_manifest_lists_materializes_and_runs_virtual_cfg(self):
+        import json
+        gamma = self.area / "gamma"
+        gamma.mkdir(parents=True, exist_ok=True)
+        (gamma / "Gamma.tla").write_text("---- MODULE Gamma ----\n====\n", encoding="utf-8")
+        manifest = {
+            "defaults": {
+                "spec": "Gamma",
+                "specification": "Spec",
+                "check_deadlock": False,
+                "constants": {"Rows": "{r1}", "Flag": "TRUE"},
+                "invariants": ["TypeOK", "Safe"],
+            },
+            "configs": {
+                "Current-Small": {"expect": "pass"},
+                "Deep-Large": {"expect": "pass", "tier": "deep", "constants": {"Rows": "{r1, r2}"}},
+                "Mutant-FlagOff": {
+                    "expect": "violation Safe",
+                    "constants": {"Flag": "FALSE"},
+                    "invariants_remove": ["TypeOK"],
+                },
+            },
+        }
+        (gamma / "configs.json").write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertEqual(self.listed(str(gamma)), ["gamma/Current-Small.cfg", "gamma/Mutant-FlagOff.cfg"])
+        self.assertEqual(self.listed("--deep-only", str(gamma)), ["gamma/Deep-Large.cfg"])
+        # Virtual .cfg path resolves directly into configs.json regardless of tier.
+        self.assertEqual(self.listed(str(gamma / "Deep-Large.cfg")), ["gamma/Deep-Large.cfg"])
+        # Materialized .cfg preserves defaults, overrides, and invariants_remove.
+        resolved = {c.name: c for c in tla_configs.load_manifest(gamma / "configs.json")}
+        self.assertEqual(dict(resolved["Mutant-FlagOff"].constants), {"Rows": "{r1}", "Flag": "FALSE"})
+        self.assertEqual(resolved["Mutant-FlagOff"].invariants, ("Safe",))
+        self.assertIn("SPECIFICATION Spec", resolved["Current-Small"].render_cfg())
+        self.assertIn("Flag = FALSE", resolved["Mutant-FlagOff"].render_cfg())
+
 
 def real_java() -> str | None:
     """A JDK the runner would use, when the pinned jar is already cached. Never downloads."""
@@ -571,35 +609,33 @@ Broken == x + "one" = 2
 class RepositorySpecConventionTests(unittest.TestCase):
     """The conventions DownloadsBase.tla asks every config to follow."""
 
-    def configs(self) -> list[Path]:
-        configs = sorted(SPECS.rglob("*.cfg"))
+    def configs(self) -> list[tla_configs.ResolvedConfig]:
+        configs = tla_configs.iter_configs(SPECS)
         self.assertTrue(configs)
         return configs
 
     def test_every_config_declares_a_module_and_an_expectation(self):
         for config in self.configs():
-            spec = header(config, "SPEC")
-            self.assertIsNotNone(spec, f"{config.name}: no `\\* SPEC:` header")
+            where = str(config.logical_path.relative_to(SPECS))
+            self.assertTrue(config.spec, f"{where}: no spec")
             # The module sits beside the config, or is shared from the area's base folder.
-            homes = [config.parent, config.parent.parent / "base"]
-            self.assertTrue(any((home / f"{spec}.tla").is_file() for home in homes),
-                            f"{config.relative_to(SPECS)}: no {spec}.tla")
-            expect = header(config, "EXPECT")
-            self.assertIsNotNone(expect, f"{config.name}: no `\\* EXPECT:` header")
-            self.assertRegex(expect, r"^(pass|violation [A-Za-z0-9_]+|violation TEMPORAL [A-Za-z0-9_]+)$",
-                             config.name)
-            self.assertIn(header(config, "TIER") or "default", {"default", "deep"}, config.name)
+            homes = [config.folder, config.folder.parent / "base"]
+            self.assertTrue(any((home / f"{config.spec}.tla").is_file() for home in homes),
+                            f"{where}: no {config.spec}.tla")
+            self.assertTrue(config.expect, f"{where}: no expect")
+            self.assertRegex(config.expect, r"^(pass|violation [A-Za-z0-9_]+|violation TEMPORAL [A-Za-z0-9_]+)$",
+                             where)
+            self.assertIn(config.tier, {"default", "deep"}, where)
 
     def test_a_temporal_expectation_over_several_properties_names_one(self):
         # TLC does not name the liveness property that failed, so the config must (the runner
         # then checks that property alone and the others without it).
         for config in self.configs():
-            expect = header(config, "EXPECT")
-            if not expect.startswith("violation TEMPORAL"):
+            if not config.expect.startswith("violation TEMPORAL"):
                 continue
-            properties = cfg_properties(config)
-            named = expect.removeprefix("violation TEMPORAL").strip()
-            where = str(config.relative_to(SPECS))
+            properties = list(config.properties)
+            named = config.expect.removeprefix("violation TEMPORAL").strip()
+            where = str(config.logical_path.relative_to(SPECS))
             if named:
                 self.assertIn(named, properties, where)
             else:
@@ -611,39 +647,37 @@ class RepositorySpecConventionTests(unittest.TestCase):
         self.assertEqual(loose, [], "specs/downloads/ holds module folders only")
         for folder in sorted(path for path in (SPECS / "downloads").iterdir() if path.is_dir()):
             self.assertTrue(list(folder.glob("*.tla")), f"{folder.name}: no module")
-            self.assertTrue(list(folder.glob("*.cfg")), f"{folder.name}: no config")
+            self.assertTrue(tla_configs.iter_configs(folder), f"{folder.name}: no config")
 
     def test_a_config_name_starts_with_its_kind_or_a_helper_module(self):
         kinds = {"Current", "Liveness", "Faithful", "Mutant", "Finding", "Proposed", "Deep", "Projection"}
         for config in self.configs():
-            first = config.stem.split("-")[0]
-            if first in kinds or config.name == "Reducer-Conformance.cfg":
+            first = config.name.split("-")[0]
+            if first in kinds or config.name == "Reducer-Conformance":
                 continue
             # A helper module's configs carry its name without the area prefix:
             # downloads/wake/WakeLaunchGate-Current-Gate.cfg, playback/base/BaseSmoke-Current-Smoke.cfg.
-            area = config.relative_to(SPECS).parts[0].capitalize()
-            self.assertEqual(f"{area}{first}", header(config, "SPEC"), config.relative_to(SPECS))
-            self.assertIn(config.stem.split("-")[1], kinds, config.relative_to(SPECS))
+            area = config.logical_path.relative_to(SPECS).parts[0].capitalize()
+            self.assertEqual(f"{area}{first}", config.spec, config.logical_path.relative_to(SPECS))
+            self.assertIn(config.name.split("-")[1], kinds, config.logical_path.relative_to(SPECS))
 
     def test_expectation_matches_the_kind_in_the_name(self):
         for config in self.configs():
-            expect = header(config, "EXPECT")
-            kinds = set(config.stem.split("-"))
+            kinds = set(config.name.split("-"))
             if kinds & {"Faithful", "Mutant", "Finding"}:
-                self.assertTrue(expect.startswith("violation "), config.name)
+                self.assertTrue(config.expect.startswith("violation "), config.name)
             elif kinds & {"Current", "Liveness", "Proposed"}:
-                self.assertEqual(expect, "pass", config.name)
+                self.assertEqual(config.expect, "pass", config.name)
 
     def test_liveness_configs_do_not_use_symmetry(self):
         for config in self.configs():
-            text = config.read_text(encoding="utf-8")
-            if "Liveness" in config.stem or re.search(r"^SPECIFICATION\s+FairSpec", text, re.M):
-                self.assertNotRegex(text, r"(?m)^SYMMETRY", f"{config.name}: SYMMETRY is unsound for liveness")
+            if "Liveness" in config.name or (config.specification and config.specification.startswith("FairSpec")):
+                self.assertIsNone(config.symmetry, f"{config.name}: SYMMETRY is unsound for liveness")
 
     def test_every_faithful_or_mutant_config_has_a_passing_counterpart_module(self):
-        modules = {header(config, "SPEC") for config in self.configs()
-                   if set(config.stem.split("-")) & {"Faithful", "Mutant"}}
-        passing = {header(config, "SPEC") for config in self.configs() if header(config, "EXPECT") == "pass"}
+        modules = {config.spec for config in self.configs()
+                   if set(config.name.split("-")) & {"Faithful", "Mutant"}}
+        passing = {config.spec for config in self.configs() if config.expect == "pass"}
         self.assertLessEqual(modules, passing)
 
 

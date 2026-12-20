@@ -1,0 +1,368 @@
+{
+  "defaults": {
+    "spec": "DownloadsSessionCore",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "constants": {
+      "Rows": "{r1}",
+      "ForwardRows": "{r1}",
+      "MaxAttempt": "2",
+      "Outcomes": "{\"complete\", \"truncated\"}",
+      "FixB02": "TRUE",
+      "FixB03": "TRUE",
+      "FixB09": "TRUE",
+      "FixB10": "TRUE",
+      "FixB12": "TRUE",
+      "FixReplay": "TRUE",
+      "FixPauseReconcile": "TRUE",
+      "DurableCapture": "TRUE",
+      "FixPauseKeepsBody": "TRUE",
+      "FixProgressKeepsFinished": "TRUE",
+      "FixVerdictBeforeRename": "FALSE",
+      "ForegroundReattach": "TRUE",
+      "BoundEnvironment": "FALSE",
+      "EnvBudget": "0"
+    },
+    "invariants": [
+      "TypeOK",
+      "CompleteHasPublishedBody",
+      "FinalizingHasBody",
+      "QueuedBodyNotSwept",
+      "StaleCallbackInert",
+      "FinishedBodyNotLost"
+    ]
+  },
+  "presets": {
+    "DownloadsCapturePublication": {
+      "spec": "DownloadsCapturePublication",
+      "specification": "Spec",
+      "check_deadlock": false,
+      "constants": {
+        "Start": "\"finish\"",
+        "FixClaimBeforeCapture": "TRUE",
+        "FixIdempotentPublication": "TRUE",
+        "FixParkedRetry": "TRUE",
+        "RecheckBeforePark": "TRUE",
+        "Backstop": "TRUE",
+        "MaxRecovery": "1",
+        "MaxOther": "2"
+      },
+      "invariants": ["TypeOK"]
+    },
+    "DownloadsSessionRowMapCheck": {
+      "spec": "DownloadsSessionRowMapCheck",
+      "specification": "Spec",
+      "check_deadlock": false,
+      "constants": {
+        "UsedEventTypes": "{\"pause\", \"retry\", \"admissionGranted\", \"transferStarted\", \"transferProgress\", \"transferRebuilding\", \"taskAdopted\", \"transferFailed\", \"stallDetected\", \"bodyCaptured\", \"bodyAtWorking\", \"finalizeOutcome\", \"promotionCommitted\", \"promotionAbandoned\", \"relaunchObserved\"}",
+        "DropFromRow": "\"none\""
+      }
+    }
+  },
+  "configs": {
+    "CapturePublication-Current-Finish": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "pass",
+      "constants": { "MaxRecovery": "2" },
+      "invariants": ["TypeOK", "BodyKept", "RowNotFailed", "ClaimHasOwner", "OnePublication"]
+    },
+    "CapturePublication-Current-Redelivery": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "pass",
+      "constants": { "Start": "\"redelivery\"", "MaxRecovery": "2" },
+      "invariants": ["TypeOK", "BodyKept", "RowNotFailed", "ClaimHasOwner", "OnePublication"]
+    },
+    "CapturePublication-Current-Relaunch": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "pass",
+      "constants": { "Start": "\"relaunch\"", "MaxRecovery": "3" },
+      "invariants": ["TypeOK", "BodyKept", "RowNotFailed", "ClaimHasOwner", "OnePublication"]
+    },
+    "CapturePublication-Faithful-ClaimFirst-off": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "violation OnePublication",
+      "constants": { "FixClaimBeforeCapture": "FALSE", "MaxOther": "0" },
+      "invariants": ["OnePublication"]
+    },
+    "CapturePublication-Faithful-Duplicate-off": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "violation BodyKept",
+      "constants": { "FixClaimBeforeCapture": "FALSE", "FixIdempotentPublication": "FALSE", "MaxOther": "0" },
+      "invariants": ["BodyKept"]
+    },
+    "CapturePublication-Faithful-ParkedRetry-off": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "violation ClaimHasOwner",
+      "constants": { "Start": "\"relaunch\"", "FixParkedRetry": "FALSE", "MaxRecovery": "2", "MaxOther": "1" },
+      "invariants": ["ClaimHasOwner"]
+    },
+    "CapturePublication-Liveness-BackstopOnly": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "RecheckBeforePark": "FALSE", "MaxRecovery": "0", "MaxOther": "1" },
+      "properties": ["EventuallyPublished"]
+    },
+    "CapturePublication-Liveness-Finish": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "Backstop": "FALSE" },
+      "properties": ["EventuallyPublished"]
+    },
+    "CapturePublication-Liveness-Redelivery": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "Start": "\"redelivery\"", "Backstop": "FALSE" },
+      "properties": ["EventuallyPublished"]
+    },
+    "CapturePublication-Mutant-MissedWake": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": { "RecheckBeforePark": "FALSE", "Backstop": "FALSE", "MaxRecovery": "0", "MaxOther": "1" },
+      "properties": ["EventuallyPublished"]
+    },
+    "Current-Forward": {
+      "expect": "pass",
+      "properties": [
+        "NoStartWhileUserPaused",
+        "ReplayedOutcomeIsNoOp",
+        "WorkingBodyKept",
+        "UserPauseSticky",
+        "FinishedBodySurvivesPause"
+      ]
+    },
+    "Current-Static": {
+      "expect": "pass",
+      "constants": { "ForwardRows": "{}" },
+      "properties": [
+        "NoStartWhileUserPaused",
+        "ReplayedOutcomeIsNoOp",
+        "WorkingBodyKept",
+        "UserPauseSticky",
+        "FinishedBodySurvivesPause"
+      ]
+    },
+    "Current-TwoForward": {
+      "expect": "pass",
+      "symmetry": "RowSymmetry",
+      "constants": { "Rows": "{r1, r2}", "ForwardRows": "{r1, r2}", "MaxAttempt": "1" },
+      "properties": [
+        "NoStartWhileUserPaused",
+        "ReplayedOutcomeIsNoOp",
+        "WorkingBodyKept",
+        "UserPauseSticky",
+        "FinishedBodySurvivesPause"
+      ]
+    },
+    "Current-TwoRows": {
+      "expect": "pass",
+      "constants": { "Rows": "{r1, r2}", "MaxAttempt": "1", "Outcomes": "{\"complete\"}" },
+      "properties": [
+        "NoStartWhileUserPaused",
+        "ReplayedOutcomeIsNoOp",
+        "WorkingBodyKept",
+        "UserPauseSticky",
+        "FinishedBodySurvivesPause"
+      ]
+    },
+    "Deep-TwoStatic": {
+      "expect": "pass",
+      "tier": "deep",
+      "symmetry": "RowSymmetry",
+      "constants": { "Rows": "{r1, r2}", "ForwardRows": "{}", "MaxAttempt": "1", "Outcomes": "{\"complete\"}" },
+      "properties": [
+        "NoStartWhileUserPaused",
+        "ReplayedOutcomeIsNoOp",
+        "WorkingBodyKept",
+        "UserPauseSticky",
+        "FinishedBodySurvivesPause"
+      ]
+    },
+    "Faithful-B02-off": {
+      "expect": "violation NoStartWhileUserPaused",
+      "constants": { "ForwardRows": "{}", "FixB02": "FALSE" },
+      "invariants": [],
+      "properties": ["NoStartWhileUserPaused"]
+    },
+    "Faithful-B03-off": {
+      "expect": "violation QueuedBodyNotSwept",
+      "constants": { "ForwardRows": "{}", "FixB03": "FALSE" },
+      "invariants": ["QueuedBodyNotSwept"]
+    },
+    "Faithful-B09-off": {
+      "expect": "violation UserPauseSticky",
+      "constants": { "ForwardRows": "{}", "FixB09": "FALSE" },
+      "invariants": [],
+      "properties": ["UserPauseSticky"]
+    },
+    "Faithful-B10-off": {
+      "expect": "violation WorkingBodyKept",
+      "constants": { "FixB10": "FALSE", "ForegroundReattach": "FALSE" },
+      "invariants": [],
+      "properties": ["WorkingBodyKept"]
+    },
+    "Faithful-B12-off": {
+      "expect": "violation StaleCallbackInert",
+      "constants": { "FixB12": "FALSE" },
+      "invariants": ["StaleCallbackInert"]
+    },
+    "Faithful-F1-off": {
+      "expect": "violation FinishedBodyNotLost",
+      "constants": {
+        "MaxAttempt": "1",
+        "Outcomes": "{\"complete\"}",
+        "DurableCapture": "FALSE",
+        "ForegroundReattach": "FALSE"
+      },
+      "invariants": ["FinishedBodyNotLost"]
+    },
+    "Faithful-F2-off": {
+      "expect": "violation UserPauseSticky",
+      "constants": {
+        "ForwardRows": "{}",
+        "MaxAttempt": "1",
+        "Outcomes": "{\"complete\"}",
+        "FixPauseReconcile": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["UserPauseSticky"]
+    },
+    "Faithful-F3-off": {
+      "expect": "violation FinishedBodySurvivesPause",
+      "constants": {
+        "MaxAttempt": "1",
+        "Outcomes": "{\"complete\"}",
+        "DurableCapture": "FALSE",
+        "FixPauseKeepsBody": "FALSE",
+        "ForegroundReattach": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["FinishedBodySurvivesPause"]
+    },
+    "Faithful-F3-off-Progress": {
+      "expect": "violation FinishedBodySurvivesPause",
+      "constants": {
+        "ForwardRows": "{}",
+        "MaxAttempt": "1",
+        "Outcomes": "{\"complete\"}",
+        "FixProgressKeepsFinished": "FALSE",
+        "ForegroundReattach": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["FinishedBodySurvivesPause"]
+    },
+    "Faithful-F3-off-Static": {
+      "expect": "violation FinishedBodySurvivesPause",
+      "constants": {
+        "ForwardRows": "{}",
+        "MaxAttempt": "1",
+        "Outcomes": "{\"complete\"}",
+        "FixPauseKeepsBody": "FALSE",
+        "ForegroundReattach": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["FinishedBodySurvivesPause"]
+    },
+    "Faithful-Replay-off": {
+      "expect": "violation ReplayedOutcomeIsNoOp",
+      "constants": { "FixReplay": "FALSE" },
+      "invariants": [],
+      "properties": ["ReplayedOutcomeIsNoOp"]
+    },
+    "Finding-F4-FinalizingRowWithoutBody": {
+      "expect": "violation FinalizingAlwaysHasBody",
+      "constants": { "MaxAttempt": "1", "ForegroundReattach": "FALSE" },
+      "invariants": ["FinalizingAlwaysHasBody"]
+    },
+    "Finding-F4-VerdictRenameCrash": {
+      "expect": "violation VerdictSurvivesCrash",
+      "constants": { "MaxAttempt": "1", "ForegroundReattach": "FALSE" },
+      "invariants": [],
+      "properties": ["VerdictSurvivesCrash"]
+    },
+    "Liveness-Forward": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "BoundEnvironment": "TRUE", "EnvBudget": "5" },
+      "invariants": ["TypeOK"],
+      "properties": ["AdmittedEventuallyStable"]
+    },
+    "Liveness-Static": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "ForwardRows": "{}", "BoundEnvironment": "TRUE", "EnvBudget": "5" },
+      "invariants": ["TypeOK"],
+      "properties": ["AdmittedEventuallyStable"]
+    },
+    "Projection-SessionCore": {
+      "spec": "DownloadsReducerConformance",
+      "expect": "pass",
+      "specification": "Spec",
+      "check_deadlock": false,
+      "constants": {
+        "TrackedFields": "{\"lifecycle\", \"pauseCause\", \"bodyCondemned\", \"strikes\", \"source\", \"counted\"}",
+        "UsedEventTypes": "{\"pause\", \"retry\", \"admissionGranted\", \"transferStarted\", \"transferProgress\", \"transferRebuilding\", \"taskAdopted\", \"transferFailed\", \"stallDetected\", \"bodyCaptured\", \"bodyAtWorking\", \"finalizeOutcome\", \"promotionCommitted\", \"promotionAbandoned\", \"relaunchObserved\"}",
+        "Mutation": "\"none\""
+      },
+      "invariants": ["ProjectionSound"]
+    },
+    "Proposed-F4-VerdictBeforeRename": {
+      "expect": "pass",
+      "constants": { "FixVerdictBeforeRename": "TRUE" },
+      "invariants_add": ["FinalizingAlwaysHasBody"],
+      "properties": [
+        "NoStartWhileUserPaused",
+        "ReplayedOutcomeIsNoOp",
+        "WorkingBodyKept",
+        "FinishedBodySurvivesPause",
+        "VerdictSurvivesCrash"
+      ]
+    },
+    "Proposed-Forward": {
+      "expect": "pass",
+      "constants": { "FixVerdictBeforeRename": "TRUE" },
+      "invariants_add": ["FinalizingAlwaysHasBody"],
+      "properties": [
+        "NoStartWhileUserPaused",
+        "ReplayedOutcomeIsNoOp",
+        "WorkingBodyKept",
+        "FinishedBodySurvivesPause",
+        "UserPauseSticky",
+        "VerdictSurvivesCrash"
+      ]
+    },
+    "Proposed-Static": {
+      "expect": "pass",
+      "constants": { "ForwardRows": "{}", "FixVerdictBeforeRename": "TRUE" },
+      "invariants_add": ["FinalizingAlwaysHasBody"],
+      "properties": [
+        "NoStartWhileUserPaused",
+        "ReplayedOutcomeIsNoOp",
+        "WorkingBodyKept",
+        "FinishedBodySurvivesPause",
+        "UserPauseSticky",
+        "VerdictSurvivesCrash"
+      ]
+    },
+    "SessionRowMapCheck-Current-RowMap": {
+      "preset": "DownloadsSessionRowMapCheck",
+      "expect": "pass",
+      "invariants": ["RowMapSound", "RowMapCovers"]
+    },
+    "SessionRowMapCheck-Mutant-RowDropsCondemned": {
+      "preset": "DownloadsSessionRowMapCheck",
+      "expect": "violation RowMapSound",
+      "constants": { "DropFromRow": "\"bodyCondemned\"" },
+      "invariants": ["RowMapSound"]
+    },
+    "SessionRowMapCheck-Mutant-RowDropsCounted": {
+      "preset": "DownloadsSessionRowMapCheck",
+      "expect": "violation RowMapSound",
+      "constants": { "DropFromRow": "\"counted\"" },
+      "invariants": ["RowMapSound"]
+    }
+  }
+}

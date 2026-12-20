@@ -1,0 +1,176 @@
+{
+  "defaults": {
+    "spec": "DownloadsStorage",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "constants": {
+      "Rows": "{r1}",
+      "ForwardRows": "{}",
+      "UnknownRows": "{}",
+      "Size": "2",
+      "SideMax": "1",
+      "Disk": "6",
+      "MaxForeign": "4",
+      "Limit": "3",
+      "Headroom": "1",
+      "FixB01": "TRUE",
+      "FixB24": "TRUE",
+      "FixB24R": "TRUE",
+      "FixB26": "TRUE",
+      "FixB31": "TRUE",
+      "FixB19": "TRUE",
+      "MutantAuditSkips": "{}",
+      "FixB86": "TRUE",
+      "FixParkGate": "FALSE",
+      "BackendFlaps": "FALSE",
+      "CrashEnabled": "TRUE",
+      "r1": "r1"
+    },
+    "invariants": [
+      "TypeOK",
+      "CountedOnce",
+      "RetryCountedOnce",
+      "CapRefusalJustified",
+      "CapHonoured",
+      "PreflightRefusalJustified",
+      "UnknownStaysUnknown",
+      "AuditCountsHiddenStaging",
+      "AuditBalances",
+      "NoOrphanAfterStartup",
+      "ParkedFailureSaysStorage",
+      "ParkIsDurable",
+      "NoBlindRedrive"
+    ]
+  },
+  "configs": {
+    "Current-Mixed": {
+      "expect": "pass",
+      "constants": { "Rows": "{r1, r2}", "ForwardRows": "{r1}", "r2": "r2" },
+      "properties": [
+        "StorageFullClassified",
+        "StorageFailureKeepsCheckpoint",
+        "PausedRowKeepsBytes",
+        "OrphansOnlyReclaimedAtStartup"
+      ]
+    },
+    "Current-ParkHolds": {
+      "expect": "pass",
+      "symmetry": "RowSymmetry",
+      "constants": { "Rows": "{r1, r2}", "r2": "r2" },
+      "properties": [
+        "StorageFullClassified",
+        "StorageFailureKeepsCheckpoint",
+        "PausedRowKeepsBytes",
+        "OrphansOnlyReclaimedAtStartup"
+      ]
+    },
+    "Current-ThreeStatic": {
+      "expect": "pass",
+      "symmetry": "RowSymmetry",
+      "constants": {
+        "Rows": "{r1, r2, r3}",
+        "SideMax": "0",
+        "MaxForeign": "2",
+        "Limit": "4",
+        "r2": "r2",
+        "r3": "r3"
+      },
+      "properties": [
+        "StorageFullClassified",
+        "StorageFailureKeepsCheckpoint",
+        "PausedRowKeepsBytes",
+        "OrphansOnlyReclaimedAtStartup"
+      ]
+    },
+    "Current-TwoStatic": {
+      "expect": "pass",
+      "symmetry": "RowSymmetry",
+      "constants": { "Rows": "{r1, r2}", "BackendFlaps": "TRUE", "r2": "r2" },
+      "invariants_remove": ["ParkedFailureSaysStorage", "ParkIsDurable", "NoBlindRedrive"],
+      "properties": [
+        "StorageFullClassified",
+        "StorageFailureKeepsCheckpoint",
+        "PausedRowKeepsBytes",
+        "OrphansOnlyReclaimedAtStartup"
+      ]
+    },
+    "Current-Unknown": {
+      "expect": "pass",
+      "constants": { "Rows": "{r1, r2}", "UnknownRows": "{r1}", "r2": "r2" },
+      "properties": [
+        "StorageFullClassified",
+        "StorageFailureKeepsCheckpoint",
+        "PausedRowKeepsBytes",
+        "OrphansOnlyReclaimedAtStartup"
+      ]
+    },
+    "Current-Unlimited": {
+      "expect": "pass",
+      "symmetry": "RowSymmetry",
+      "constants": { "Rows": "{r1, r2}", "Limit": "0", "Headroom": "0", "r2": "r2" },
+      "properties": [
+        "StorageFullClassified",
+        "StorageFailureKeepsCheckpoint",
+        "PausedRowKeepsBytes",
+        "OrphansOnlyReclaimedAtStartup"
+      ]
+    },
+    "Faithful-B01-off": {
+      "expect": "violation PreflightRefusalJustified",
+      "constants": { "FixB01": "FALSE" },
+      "invariants": ["PreflightRefusalJustified"]
+    },
+    "Faithful-B19-off": {
+      "expect": "violation AuditCountsHiddenStaging",
+      "constants": { "FixB19": "FALSE" },
+      "invariants": ["AuditCountsHiddenStaging"]
+    },
+    "Faithful-B24-off": {
+      "expect": "violation RetryCountedOnce",
+      "constants": { "FixB24": "FALSE" },
+      "invariants": ["RetryCountedOnce"]
+    },
+    "Faithful-B24R-off": {
+      "expect": "violation CapHonoured",
+      "constants": { "Rows": "{r1, r2}", "FixB24R": "FALSE", "CrashEnabled": "FALSE", "r2": "r2" },
+      "invariants": ["CapHonoured"]
+    },
+    "Faithful-B26-off": {
+      "expect": "violation StorageFullClassified",
+      "constants": { "ForwardRows": "{r1}", "FixB26": "FALSE" },
+      "invariants": [],
+      "properties": ["StorageFullClassified"]
+    },
+    "Faithful-B31-off": {
+      "expect": "violation ParkedFailureSaysStorage",
+      "constants": { "FixB31": "FALSE" },
+      "invariants": ["NoBlindRedrive", "ParkedFailureSaysStorage"]
+    },
+    "Faithful-B86-off": {
+      "expect": "violation NoOrphanAfterStartup",
+      "constants": { "FixB86": "FALSE" },
+      "invariants": ["NoOrphanAfterStartup"]
+    },
+    "Finding-S1-RequeueErasesPark": {
+      "expect": "violation NoBlindRedrive",
+      "constants": { "BackendFlaps": "TRUE" },
+      "invariants": ["NoBlindRedrive"]
+    },
+    "Mutant-AuditSkipsHeld": {
+      "expect": "violation AuditCountsHiddenStaging",
+      "constants": { "MutantAuditSkips": "{\"held\"}" },
+      "invariants": ["AuditCountsHiddenStaging"]
+    },
+    "Proposed-S1-DurableParkGate": {
+      "expect": "pass",
+      "symmetry": "RowSymmetry",
+      "constants": { "Rows": "{r1, r2}", "FixParkGate": "TRUE", "BackendFlaps": "TRUE", "r2": "r2" },
+      "properties": [
+        "StorageFullClassified",
+        "StorageFailureKeepsCheckpoint",
+        "PausedRowKeepsBytes",
+        "OrphansOnlyReclaimedAtStartup"
+      ]
+    }
+  }
+}

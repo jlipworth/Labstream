@@ -1,0 +1,31 @@
+{
+  "defaults": {
+    "spec": "DownloadsReducerConformance",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "constants": {
+      "TrackedFields": "{}",
+      "UsedEventTypes": "{}",
+      "Mutation": "\"deletionGuardStaticOnly\""
+    },
+    "invariants": ["TableMatches"]
+  },
+  "configs": {
+    "Mutant-DeletionGuardStaticOnly": {
+      "expect": "violation TableMatches"
+    },
+    "Mutant-IneligibleSnapshotFailsFinalizing": {
+      "expect": "violation TableMatches",
+      "constants": { "Mutation": "\"ineligibleSnapshotFailsFinalizing\"" }
+    },
+    "Mutant-PendingHeadIgnoredWithLiveTask": {
+      "expect": "violation TableMatches",
+      "constants": { "Mutation": "\"pendingHeadIgnoredWithLiveTask\"" }
+    },
+    "Reducer-Conformance": {
+      "expect": "pass",
+      "constants": { "Mutation": "\"none\"" },
+      "invariants_add": ["TableCovers", "RelaunchLocal", "EventsIgnoreFacts"]
+    }
+  }
+}

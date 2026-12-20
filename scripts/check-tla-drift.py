@@ -38,6 +38,7 @@ repository could not be read (that is an error, never a pass).
 from __future__ import annotations
 
 import argparse
+import json
 import pathlib
 import re
 import subprocess
@@ -127,6 +128,28 @@ def config_module(tree: CommitTree, config: str) -> str:
     return shared if not tree.exists(beside) and tree.exists(shared) else beside
 
 
+def manifest_modules(tree: CommitTree, manifest: str) -> set[str]:
+    """The modules referenced by a configs.json manifest."""
+    data = json.loads(tree.read(manifest))
+    defaults = data.get("defaults", {})
+    presets = data.get("presets", {})
+    configs = data.get("configs", {})
+    folder = pathlib.PurePosixPath(manifest).parent
+    modules: set[str] = set()
+    for name, entry in configs.items():
+        if "preset" in entry and entry["preset"] in presets:
+            declared = entry.get("spec", presets[entry["preset"]].get("spec"))
+        elif "spec" in entry:
+            declared = entry["spec"]
+        else:
+            declared = defaults.get("spec")
+        tla_name = f"{declared or name}.tla"
+        beside = (folder / tla_name).as_posix()
+        shared = (folder.parent / SHARED_FOLDER / tla_name).as_posix()
+        modules.add(shared if not tree.exists(beside) and tree.exists(shared) else beside)
+    return modules
+
+
 def spec_artifacts(head: CommitTree, base: CommitTree | None = None,
                    changed: set[str] = frozenset()) -> dict[str, set[str]]:
     """Module (at the head commit) -> the paths whose change counts as changing it.
@@ -147,12 +170,21 @@ def spec_artifacts(head: CommitTree, base: CommitTree | None = None,
         module = config_module(head, config)
         if module in artifacts:
             artifacts[module].add(config)
+    for manifest in head.spec_files("/configs.json"):
+        for module in manifest_modules(head, manifest):
+            if module in artifacts:
+                artifacts[module].add(manifest)
     if base is not None:
         for config in base.spec_files(".cfg"):
             if config in changed:
                 module = config_module(base, config)
                 if module in artifacts:
                     artifacts[module].add(config)
+        for manifest in base.spec_files("/configs.json"):
+            if manifest in changed:
+                for module in manifest_modules(base, manifest):
+                    if module in artifacts:
+                        artifacts[module].add(manifest)
     return artifacts
 
 
