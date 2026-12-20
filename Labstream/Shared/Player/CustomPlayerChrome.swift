@@ -195,7 +195,7 @@ struct CustomPlayerChrome: View {
 
             offlineSubtitleOverlay
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .padding(.horizontal, isCompactMobileChrome ? 18 : 80)
+                .padding(.horizontal, 80)
                 .padding(.bottom, subtitleBottomPadding)
                 .animation(.easeInOut(duration: 0.2), value: chromeVisible)
                 .allowsHitTesting(false)
@@ -232,7 +232,7 @@ struct CustomPlayerChrome: View {
                         #if os(tvOS)
                         .focusSection()
                         #endif
-                        .padding(.horizontal, isCompactMobileChrome ? 14 : 34)
+                        .padding(.horizontal, 34)
                         .padding(.bottom, 14)
                 }
 
@@ -496,44 +496,30 @@ struct CustomPlayerChrome: View {
         #endif
     }
 
+    #if os(iOS)
     var isCompactMobileChrome: Bool {
-        #if os(iOS)
         mobileChromeLayout.usesCompactChrome
-        #else
-        false
-        #endif
     }
 
     var isPhoneLandscapeChrome: Bool {
-        #if os(iOS)
         mobileChromeLayout.isPhoneLandscape
-        #else
-        false
-        #endif
     }
+    #endif
 
+    #if !os(iOS)
     var bottomChromeHorizontalInset: CGFloat {
         #if os(macOS)
         22
         #elseif os(tvOS)
         56
         #else
-        if isPhoneLandscapeChrome {
-            8
-        } else if isCompactMobileChrome {
-            12
-        } else {
-            34
-        }
+        34
         #endif
     }
+    #endif
 
     var bottomChromeBottomInset: CGFloat {
-        #if os(macOS)
-        18
-        #elseif os(tvOS)
-        44
-        #else
+        #if os(iOS)
         if isPhoneLandscapeChrome {
             8
         } else if isCompactMobileChrome {
@@ -541,15 +527,25 @@ struct CustomPlayerChrome: View {
         } else {
             28
         }
+        #elseif os(macOS)
+        18
+        #elseif os(tvOS)
+        44
+        #else
+        28
         #endif
     }
 
     var subtitleBottomPadding: CGFloat {
+        #if os(iOS)
         if chromeVisible {
             isPhoneLandscapeChrome ? 116 : 168
         } else {
             isPhoneLandscapeChrome ? 42 : 64
         }
+        #else
+        chromeVisible ? 168 : 64
+        #endif
     }
 
     @ViewBuilder var offlineSubtitleOverlay: some View {
@@ -617,6 +613,7 @@ struct CustomPlayerChrome: View {
         }
     }
 
+    #if !os(iOS)
     var topChrome: some View {
         VStack {
             HStack(spacing: 14) {
@@ -675,15 +672,10 @@ struct CustomPlayerChrome: View {
         #if os(macOS)
         16
         #else
-        if isPhoneLandscapeChrome {
-            12
-        } else if isCompactMobileChrome {
-            16
-        } else {
-            28
-        }
+        28
         #endif
     }
+    #endif
 
     /// The chrome ignores the top safe area on iOS (see `CustomPlayerView`), so on a viewport whose
     /// safe area reaches deeper than the authored inset (a portrait phone-class display, or the
@@ -693,15 +685,15 @@ struct CustomPlayerChrome: View {
         #if os(iOS)
         CGFloat(PlayerTopSafeInsetLatch.topChromePadding(authored: Double(topChromeTopInset),
                                                          latchedTopInset: Double(mobileLatchedTopSafeInset)))
+        #elseif os(macOS)
+        14
         #else
-        topChromeTopInset
+        28
         #endif
     }
 
+    #if os(iOS)
     var topChromeTopInset: CGFloat {
-        #if os(macOS)
-        14
-        #else
         if isPhoneLandscapeChrome {
             6
         } else if isCompactMobileChrome {
@@ -709,8 +701,8 @@ struct CustomPlayerChrome: View {
         } else {
             28
         }
-        #endif
     }
+    #endif
 
 
 
@@ -768,6 +760,7 @@ struct CustomPlayerChrome: View {
     #endif
 
 
+    #if !os(iOS)
     @ViewBuilder
     var controls: some View {
         #if os(macOS)
@@ -780,166 +773,12 @@ struct CustomPlayerChrome: View {
             .labstreamOverlayPlatter(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             .foregroundStyle(.white)
             .colorScheme(.dark)
-        #else
-        if isCompactMobileChrome {
-            compactControls
-                .padding(.horizontal, 14)
-                .padding(.vertical, 14)
-                .labstreamOverlayPlatter(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        } else {
-            regularControls
-                .padding(.horizontal, 18)
-                .padding(.vertical, 16)
-                .labstreamOverlayPlatter(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        }
+        #elseif os(visionOS)
+        regularControls
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .labstreamOverlayPlatter(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         #endif
-    }
-
-
-
-    var regularControls: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            regularControlsHeader
-
-            if scrubState.isDragging, trickPlayProvider != nil {
-                trickPlayPreview
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            HStack(spacing: 16) {
-                #if os(visionOS)
-                playPauseButton
-                #endif
-
-                skipControls
-
-                Text(format(ms: scrubState.displayedPositionMs))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(width: 62, alignment: .trailing)
-
-                timelineSlider
-
-                Text(format(ms: scrubState.durationMs))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(width: 62, alignment: .leading)
-            }
-        }
-    }
-
-    @ViewBuilder
-    var regularControlsHeader: some View {
-        HStack(alignment: .center, spacing: 10) {
-            regularTitleLabel
-
-            Spacer(minLength: 6)
-
-            cinemaButton
-                .fixedSize(horizontal: true, vertical: false)
-
-            cinemaScreenButton
-                .fixedSize(horizontal: true, vertical: false)
-
-            menuStrip
-                .fixedSize(horizontal: true, vertical: false)
-        }
-    }
-
-    var regularTitleLabel: some View {
-        Text(title)
-            .font(.headline)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            // Keep the title present, but do not let it reserve half the row on iPad:
-            // the one-tap menu pills are the interactive controls and need the width.
-            .frame(minWidth: 120, idealWidth: 260, maxWidth: 360, alignment: .leading)
-            .accessibilityLabel(title)
-    }
-
-
-
-    var compactControls: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 10) {
-                Text(title)
-                    .font(.headline)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .layoutPriority(1)
-                    .accessibilityLabel(title)
-
-                Spacer(minLength: 8)
-            }
-
-            if scrubState.isDragging, trickPlayProvider != nil {
-                trickPlayPreview
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            HStack(spacing: 12) {
-                #if os(visionOS)
-                playPauseButton
-                #endif
-
-                compactScrubberColumn
-            }
-
-            // Two skips (-10/+30; hardware keys are ←/→ 30 s, Shift-←/→ 10 s); the four-skip
-            // strip stays exclusive to the regular/iPad layout. The labeled pill strip
-            // (~660 pt ideal) shares the row only when it fully fits (roomy landscape);
-            // otherwise it drops to its own full-width row, where it scrolls horizontally
-            // on a portrait phone. Fixed ideal widths keep ViewThatFits deterministic.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    skipButton(seconds: -10)
-                    skipButton(seconds: 30)
-                    Spacer(minLength: 8)
-                    menuStrip
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        skipButton(seconds: -10)
-                        skipButton(seconds: 30)
-                        Spacer(minLength: 0)
-                    }
-                    menuStrip
-                }
-            }
-        }
-    }
-
-    var compactScrubberColumn: some View {
-        VStack(spacing: 4) {
-            timelineSlider
-
-            HStack {
-                Text(format(ms: scrubState.displayedPositionMs))
-                Spacer()
-                Text(format(ms: scrubState.durationMs))
-            }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.secondary)
-        }
-    }
-
-    #if os(visionOS)
-    var playPauseButton: some View {
-        Button(action: {
-            revealChrome()
-            controller.togglePlayback()
-            scheduleChromeHideIfNeeded()
-        }) {
-            Image(systemName: controller.transport.showsPausedControl ? "play.fill" : "pause.fill")
-                .font(.title2.weight(.semibold))
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.borderedProminent)
-        .accessibilityLabel(controller.transport.showsPausedControl ? "Play" : "Pause")
-        .accessibilityHint("Toggles playback")
     }
     #endif
 
@@ -991,15 +830,11 @@ struct CustomPlayerChrome: View {
         .accessibilityLabel("Scrub preview")
     }
 
+    #if !os(tvOS)
     /// Shared slider surface. Continuous hover is deliberately attached to its padded container,
     /// not an overlay, so pointer previews never steal click/drag hit testing from `Slider`.
     var timelineSlider: some View {
         GeometryReader { geometry in
-            #if os(tvOS)
-            ProgressView(value: scrubberBinding.wrappedValue, total: 1)
-                .disabled(scrubState.durationMs <= 0)
-                .frame(maxHeight: .infinity)
-            #else
             Slider(value: scrubberBinding, in: 0...1) { editing in
                 handleScrubEditingChanged(editing)
             }
@@ -1038,134 +873,10 @@ struct CustomPlayerChrome: View {
                         .zIndex(20)
                 }
             }
-            #endif
         }
         .frame(minWidth: 40, minHeight: 32, idealHeight: 32, maxHeight: 32)
     }
-
-    var skipControls: some View {
-        HStack(spacing: 8) {
-            skipButton(seconds: -30)
-            skipButton(seconds: -10)
-            skipButton(seconds: 10)
-            skipButton(seconds: 30)
-        }
-    }
-
-    func skipButton(seconds: Int) -> some View {
-        let isForward = seconds > 0
-        let amount = abs(seconds)
-        // Keep every visible skip target at least 44pt; the old 38pt regular/visionOS
-        // square was too small for reliable gaze/pinch acquisition.
-        let side: CGFloat = 44
-        return Button {
-            performRelativeSkip(seconds: seconds)
-        } label: {
-            Label(isForward ? "Forward \(amount) seconds" : "Back \(amount) seconds",
-                  systemImage: isForward ? "goforward.\(amount)" : "gobackward.\(amount)")
-                .labelStyle(.iconOnly)
-                .font(.title3.weight(.semibold))
-                .frame(width: side, height: side)
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.regular)
-        .disabled(scrubState.durationMs <= 0)
-        .accessibilityLabel(isForward ? "Skip forward \(amount) seconds" : "Skip back \(amount) seconds")
-    }
-
-    @ViewBuilder var cinemaButton: some View {
-        #if os(visionOS)
-        if !CustomCinemaMode.isUserVisible {
-            EmptyView()
-        } else if cinemaSession.presentationState == .open {
-            Button {
-                revealChrome(keepVisible: true)
-                Task { @MainActor in await toggleCinemaMode() }
-            } label: {
-                Label("Exit Cinema", systemImage: "rectangle.on.rectangle.slash")
-                    .labelStyle(.titleAndIcon)
-                    .font(.callout.weight(.semibold))
-                    .frame(minWidth: 112)
-                    .padding(.horizontal, 6)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(!cinemaSession.hasActivePlayer || cinemaSession.presentationState == .inTransition)
-        } else {
-            Button {
-                revealChrome(keepVisible: true)
-                Task { @MainActor in await toggleCinemaMode() }
-            } label: {
-                Label("Cinema", systemImage: "theatermasks")
-                    .labelStyle(.titleAndIcon)
-                    .font(.callout.weight(.semibold))
-                    .frame(minWidth: 82)
-                    .padding(.horizontal, 6)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(!cinemaSession.hasActivePlayer || cinemaSession.presentationState == .inTransition)
-        }
-        #else
-        EmptyView()
-        #endif
-    }
-
-
-    @ViewBuilder var cinemaScreenButton: some View {
-        #if os(visionOS)
-        if CustomCinemaMode.isUserVisible && cinemaSession.presentationState == .open {
-            Button {
-                openMenu(.screen)
-            } label: {
-                Label("Screen position", systemImage: "rectangle.arrowtriangle.2.outward")
-                    .labelStyle(.iconOnly)
-                    .font(.callout.weight(.semibold))
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(!cinemaSession.hasActivePlayer || cinemaSession.presentationState == .inTransition)
-            .accessibilityLabel("Screen position")
-            .help("Adjust Cinema screen position")
-        }
-        #else
-        EmptyView()
-        #endif
-    }
-
-
-    @ViewBuilder var menuStrip: some View {
-        #if os(visionOS)
-        HStack(spacing: 8) {
-            ForEach(availableMenus) { menu in
-                Button {
-                    openMenu(menu)
-                } label: {
-                    Label(menu.shortTitle, systemImage: menu.systemImage)
-                        .labelStyle(.titleAndIcon)
-                        .font(.callout.weight(.semibold))
-                        .frame(minWidth: menu.minChromeWidth)
-                        .padding(.horizontal, 6)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-        }
-        #else
-        HStack(spacing: 8) {
-            ForEach(availableMenus) { menu in
-                Button {
-                    openMenu(menu)
-                } label: {
-                    Label(menu.shortTitle, systemImage: menu.systemImage)
-                        .labelStyle(.titleAndIcon)
-                        .frame(minWidth: menu.minChromeWidth)
-                }
-            }
-        }
-        #endif
-    }
+    #endif
 
 
     var availableMenus: [CustomPlayerMenuKind] {
@@ -1215,7 +926,11 @@ struct CustomPlayerChrome: View {
             .accessibilityIdentifier("playback.upNext.playNow")
             #endif
         }
+        #if os(iOS)
         .padding(isCompactMobileChrome ? 14 : 18)
+        #else
+        .padding(18)
+        #endif
         .labstreamOverlayPlatter(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
@@ -1456,6 +1171,7 @@ struct CustomPlayerChrome: View {
     /// 390-pt screen, so clamp every menu to the available width there. Returns nil for menus that
     /// keep their authored fixed size (regular width / visionOS).
     var menuHorizontalInset: CGFloat {
+        #if os(iOS)
         if isPhoneLandscapeChrome {
             8
         } else if isCompactMobileChrome {
@@ -1463,11 +1179,15 @@ struct CustomPlayerChrome: View {
         } else {
             54
         }
+        #else
+        54
+        #endif
     }
 
     /// Keep floating menus comfortably above the safe area. Bottom transport chrome is hidden while
     /// a menu is open, so this is a modest edge clearance rather than another full chrome height.
     var menuBottomClearance: CGFloat {
+        #if os(iOS)
         if isPhoneLandscapeChrome {
             8
         } else if isCompactMobileChrome {
@@ -1475,9 +1195,13 @@ struct CustomPlayerChrome: View {
         } else {
             34
         }
+        #else
+        34
+        #endif
     }
 
     var menuTopClearance: CGFloat {
+        #if os(iOS)
         if isPhoneLandscapeChrome {
             12
         } else if isCompactMobileChrome {
@@ -1485,6 +1209,9 @@ struct CustomPlayerChrome: View {
         } else {
             48
         }
+        #else
+        48
+        #endif
     }
 
     func menuPopoverHeightLimit(availableHeight: CGFloat) -> CGFloat {
@@ -1516,11 +1243,9 @@ struct CustomPlayerChrome: View {
         return nil
         #else
         if menu == .chapters {
-            return min(1680, max(isCompactMobileChrome ? 0 : 720, fit))
+            return min(1680, max(720, fit))
         }
-        guard isCompactMobileChrome else { return nil }
-        // Compress the fixed-width menus to fit the phone-width bottom sheet.
-        return min(menu.popoverSize.width, fit)
+        return nil
         #endif
     }
 

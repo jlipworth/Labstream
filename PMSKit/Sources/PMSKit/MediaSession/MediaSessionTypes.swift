@@ -15,16 +15,18 @@ public struct MediaSessionHandle: Sendable, Equatable {
     }
 }
 
-/// Observable session state for UI/diagnostics/tests. No AVFoundation leakage.
-public struct MediaSessionStatus: Sendable, Equatable {
-    public let generation: Int
-    public let isOpen: Bool
+#if DEBUG
+/// Observable session state for diagnostics/tests. No AVFoundation leakage.
+struct MediaSessionStatus: Sendable, Equatable {
+    let generation: Int
+    let isOpen: Bool
     /// How many times the upstream socket has been rotated this session (#33 recovery count).
-    public let rotateCount: Int
+    let rotateCount: Int
 
-    public init(generation: Int, isOpen: Bool, rotateCount: Int) {
+    init(generation: Int, isOpen: Bool, rotateCount: Int) {
         self.generation = generation
         self.isOpen = isOpen
         self.rotateCount = rotateCount
     }
 }
+#endif

@@ -9,24 +9,27 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 class ReleaseIntegrationGuards(unittest.TestCase):
     def test_p7_candidate_activation_stays_debug_macos_only(self):
-        source = (ROOT / 'Labstream/Shared/Player/PlaybackController.swift').read_text()
-        conditions = []
+        controller_files = sorted((ROOT / 'Labstream/Shared/Player').glob('PlaybackController*.swift'))
+        self.assertTrue(controller_files)
+        combined_source = '\n'.join(path.read_text() for path in controller_files)
         activations = 0
-        for line in source.splitlines():
-            stripped = line.strip()
-            if stripped.startswith('#if '):
-                conditions.append(stripped[4:])
-            elif stripped.startswith(('#else', '#elseif')) and conditions:
-                conditions[-1] = 'alternate branch'
-            elif stripped == '#endif':
-                conditions.pop()
-            if re.search(r'p7HDR10Fallback:\s*true', line):
-                activations += 1
-                self.assertIn('DEBUG && os(macOS)', conditions)
+        for path in controller_files:
+            conditions = []
+            for line in path.read_text().splitlines():
+                stripped = line.strip()
+                if stripped.startswith('#if '):
+                    conditions.append(stripped[4:])
+                elif stripped.startswith(('#else', '#elseif')) and conditions:
+                    conditions[-1] = 'alternate branch'
+                elif stripped == '#endif':
+                    conditions.pop()
+                if re.search(r'p7HDR10Fallback:\s*true', line):
+                    activations += 1
+                    self.assertIn('DEBUG && os(macOS)', conditions)
         self.assertEqual(activations, 1)
-        self.assertIn('--vp-probe-p7-hdr10-candidate', source)
-        self.assertIn('--vp-probe-allow-live', source)
-        self.assertNotIn('useHDR10BaseLayer', source)
+        self.assertIn('--vp-probe-p7-hdr10-candidate', combined_source)
+        self.assertIn('--vp-probe-allow-live', combined_source)
+        self.assertNotIn('useHDR10BaseLayer', combined_source)
 
     def test_automatic_p7_rewriter_is_retired(self):
         self.assertFalse((ROOT / 'PMSKit/Sources/PMSKit/MediaSession/HDR10BaseLayerInitSegment.swift').exists())

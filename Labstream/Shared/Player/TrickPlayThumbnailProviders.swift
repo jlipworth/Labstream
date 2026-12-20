@@ -177,38 +177,23 @@ struct JellyfinTrickPlayTileCache {
     }
 }
 
-/// Jellyfin image-tile trick-play provider.
-///
-/// Jellyfin exposes generated trickplay as an image-only HLS playlist plus 10x10 JPEG tile sheets.
-/// This provider loads the playlist once, fetches only the sheet needed for the current scrub
-/// target, crops the relevant tile, and returns that JPEG without touching playback streams.
-actor JellyfinTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
-    private let itemId: String
-    private let mediaSourceId: String
-    private let server: URL
-    private let token: String
-    private let identity: JellyfinClientIdentity
-    private let width: Int
-    private let session: URLSession
+/// Shared Jellyfin tile-sheet trick-play engine used by both online and offline providers,
+/// mirroring `BIFBackedTrickPlayThumbnailProvider`. Owns single-flight playlist loading,
+/// bounded LRU decoded-sheet caching, off-main eager ImageIO decode, and tile cropping.
+private actor JellyfinTileSheetTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
+    typealias PlaylistLoader = @Sendable () async throws -> JellyfinTrickPlayPlaylist?
+    typealias TileDataLoader = @Sendable (String) async throws -> Data
 
+    private let playlistLoader: PlaylistLoader
+    private let tileDataLoader: TileDataLoader
     private var loadedPlaylist: JellyfinTrickPlayPlaylist?
     private var playlistTask: Task<JellyfinTrickPlayPlaylist?, Never>?
     private var tileCache = JellyfinTrickPlayTileCache()
 
-    init?(item: MediaItem,
-          server: URL?,
-          token: String?,
-          identity: JellyfinClientIdentity,
-          width: Int = 320,
-          session: URLSession = SideAssetTransportPolicy.sharedSession) {
-        guard let server, let token, !token.isEmpty else { return nil }
-        self.itemId = item.ratingKey
-        self.mediaSourceId = Self.mediaSourceId(from: item) ?? item.ratingKey
-        self.server = server
-        self.token = token
-        self.identity = identity
-        self.width = width
-        self.session = session
+    init(playlistLoader: @escaping PlaylistLoader,
+         tileDataLoader: @escaping TileDataLoader) {
+        self.playlistLoader = playlistLoader
+        self.tileDataLoader = tileDataLoader
     }
 
     func thumbnail(nearMs targetMs: Int) async -> TrickPlayThumbnail? {
@@ -222,26 +207,8 @@ actor JellyfinTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
     private func playlist() async -> JellyfinTrickPlayPlaylist? {
         if let loadedPlaylist { return loadedPlaylist }
         if playlistTask == nil {
-            let server = server, token = token, identity = identity, itemId = itemId, mediaSourceId = mediaSourceId, width = width, session = session
-            playlistTask = Task {
-                do {
-                    let req = try JellyfinLibrary.trickPlayPlaylistRequest(server: server,
-                                                                           token: token,
-                                                                           identity: identity,
-                                                                           itemId: itemId,
-                                                                           mediaSourceId: mediaSourceId,
-                                                                           width: width)
-                    let data = try await SideAssetFetchCoordinator.shared.fetch(
-                        request: req,
-                        owner: SideAssetOwner(rawValue: "player-trickplay"),
-                        session: session
-                    )
-                    guard let text = String(data: data, encoding: .utf8) else { return nil }
-                    return try JellyfinTrickPlayPlaylistParser.parse(text)
-                } catch {
-                    return nil
-                }
-            }
+            let loader = playlistLoader
+            playlistTask = Task { try? await loader() }
         }
         let value = await playlistTask?.value
         loadedPlaylist = value ?? nil
@@ -251,18 +218,7 @@ actor JellyfinTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
     private func tileImage(for tile: JellyfinTrickPlayTile) async -> DecodedImage? {
         if let cached = tileCache.image(for: tile.uri) { return cached }
         do {
-            let req = try JellyfinLibrary.trickPlayTileRequest(server: server,
-                                                               token: token,
-                                                               identity: identity,
-                                                               itemId: itemId,
-                                                               mediaSourceId: mediaSourceId,
-                                                               width: width,
-                                                               tileURI: tile.uri)
-            let data = try await SideAssetFetchCoordinator.shared.fetch(
-                request: req,
-                owner: SideAssetOwner(rawValue: "player-trickplay"),
-                session: session
-            )
+            let data = try await tileDataLoader(tile.uri)
             guard let image = await DecodedImage.decodeEagerlyOffMain(data: data) else { return nil }
             guard !Task.isCancelled else { return nil }
             tileCache.insert(image, for: tile.uri)
@@ -270,6 +226,61 @@ actor JellyfinTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
         } catch {
             return nil
         }
+    }
+}
+
+/// Jellyfin image-tile trick-play provider.
+///
+/// Jellyfin exposes generated trickplay as an image-only HLS playlist plus 10x10 JPEG tile sheets.
+/// This provider loads the playlist once, fetches only the sheet needed for the current scrub
+/// target, crops the relevant tile, and returns that JPEG without touching playback streams.
+actor JellyfinTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
+    private let provider: JellyfinTileSheetTrickPlayThumbnailProvider
+
+    init?(item: MediaItem,
+          server: URL?,
+          token: String?,
+          identity: JellyfinClientIdentity,
+          width: Int = 320,
+          session: URLSession = SideAssetTransportPolicy.sharedSession) {
+        guard let server, let token, !token.isEmpty else { return nil }
+        let itemId = item.ratingKey
+        let mediaSourceId = Self.mediaSourceId(from: item) ?? item.ratingKey
+        self.provider = JellyfinTileSheetTrickPlayThumbnailProvider(
+            playlistLoader: {
+                let req = try JellyfinLibrary.trickPlayPlaylistRequest(server: server,
+                                                                       token: token,
+                                                                       identity: identity,
+                                                                       itemId: itemId,
+                                                                       mediaSourceId: mediaSourceId,
+                                                                       width: width)
+                let data = try await SideAssetFetchCoordinator.shared.fetch(
+                    request: req,
+                    owner: SideAssetOwner(rawValue: "player-trickplay"),
+                    session: session
+                )
+                guard let text = String(data: data, encoding: .utf8) else { return nil }
+                return try JellyfinTrickPlayPlaylistParser.parse(text)
+            },
+            tileDataLoader: { uri in
+                let req = try JellyfinLibrary.trickPlayTileRequest(server: server,
+                                                                   token: token,
+                                                                   identity: identity,
+                                                                   itemId: itemId,
+                                                                   mediaSourceId: mediaSourceId,
+                                                                   width: width,
+                                                                   tileURI: uri)
+                return try await SideAssetFetchCoordinator.shared.fetch(
+                    request: req,
+                    owner: SideAssetOwner(rawValue: "player-trickplay"),
+                    session: session
+                )
+            }
+        )
+    }
+
+    func thumbnail(nearMs targetMs: Int) async -> TrickPlayThumbnail? {
+        await provider.thumbnail(nearMs: targetMs)
     }
 
     private static func mediaSourceId(from item: MediaItem) -> String? {
@@ -283,7 +294,6 @@ actor JellyfinTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
     }
 }
 
-
 /// Local Jellyfin tile-sheet provider for offline downloads.
 ///
 /// The cached playlist is a sanitized copy of Jellyfin's trickplay m3u8 whose tile lines are
@@ -291,50 +301,24 @@ actor JellyfinTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
 /// requested tile from those local sheets using the same timing math as the online provider, so
 /// preview times align with the downloaded media timeline.
 actor LocalJellyfinTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
-    private let playlistURL: URL
-    private var loadedPlaylist: JellyfinTrickPlayPlaylist?
-    private var playlistTask: Task<JellyfinTrickPlayPlaylist?, Never>?
-    private var tileCache = JellyfinTrickPlayTileCache()
+    private let provider: JellyfinTileSheetTrickPlayThumbnailProvider
 
     init?(playlistURL: URL?) {
         guard let playlistURL else { return nil }
-        self.playlistURL = playlistURL
+        let baseDirectory = playlistURL.deletingLastPathComponent()
+        self.provider = JellyfinTileSheetTrickPlayThumbnailProvider(
+            playlistLoader: {
+                let text = try String(contentsOf: playlistURL, encoding: .utf8)
+                return try JellyfinTrickPlayPlaylistParser.parse(text)
+            },
+            tileDataLoader: { uri in
+                try Data(contentsOf: baseDirectory.appendingPathComponent(uri))
+            }
+        )
     }
 
     func thumbnail(nearMs targetMs: Int) async -> TrickPlayThumbnail? {
-        guard let playlist = await playlist(), let frame = playlist.frame(nearMs: targetMs) else { return nil }
-        guard let sheet = await tileImage(for: frame.tile) else { return nil }
-        guard let cropped = JellyfinTrickPlayTileRenderer.crop(sheet: sheet, frame: frame),
-              let data = cropped.jpegData(compressionQuality: 0.82) else { return nil }
-        return TrickPlayThumbnail(timeMs: frame.timeMs, imageData: data, contentType: "image/jpeg")
-    }
-
-    private func playlist() async -> JellyfinTrickPlayPlaylist? {
-        if let loadedPlaylist { return loadedPlaylist }
-        if playlistTask == nil {
-            let playlistURL = playlistURL
-            playlistTask = Task {
-                do {
-                    let text = try String(contentsOf: playlistURL, encoding: .utf8)
-                    return try JellyfinTrickPlayPlaylistParser.parse(text)
-                } catch {
-                    return nil
-                }
-            }
-        }
-        let value = await playlistTask?.value
-        loadedPlaylist = value ?? nil
-        return value ?? nil
-    }
-
-    private func tileImage(for tile: JellyfinTrickPlayTile) async -> DecodedImage? {
-        if let cached = tileCache.image(for: tile.uri) { return cached }
-        let url = playlistURL.deletingLastPathComponent().appendingPathComponent(tile.uri)
-        guard let data = try? Data(contentsOf: url),
-              let image = await DecodedImage.decodeEagerlyOffMain(data: data),
-              !Task.isCancelled else { return nil }
-        tileCache.insert(image, for: tile.uri)
-        return image
+        await provider.thumbnail(nearMs: targetMs)
     }
 }
 
@@ -464,6 +448,52 @@ actor EmbyTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
     }
 }
 
+/// Shared sparse chapter-frame provider backing both online and offline Emby chapter fallbacks,
+/// mirroring `BIFBackedTrickPlayThumbnailProvider`.
+private actor SparseChapterTrickPlayThumbnailProvider<Payload: Sendable>: TrickPlayThumbnailProviding {
+    struct Frame: Sendable {
+        let timeMs: Int
+        let cacheKey: Int
+        let payload: Payload
+    }
+
+    private let frames: [Frame]
+    private let frameTimesMs: [Int]
+    private let dataLoader: @Sendable (Payload) async throws -> Data?
+    private var imageCache = CostBoundedLRU<Int, Data>(
+        costLimit: TrickPlayCacheBudget.encodedGeneratedFrames,
+        countLimit: TrickPlayCacheBudget.encodedGeneratedFrameEntries
+    )
+
+    init?(frames: [Frame], dataLoader: @escaping @Sendable (Payload) async throws -> Data?) {
+        let sorted = frames.sorted { $0.timeMs < $1.timeMs }
+        guard !sorted.isEmpty else { return nil }
+        self.frames = sorted
+        self.frameTimesMs = sorted.map(\.timeMs)
+        self.dataLoader = dataLoader
+    }
+
+    func thumbnail(nearMs targetMs: Int) async -> TrickPlayThumbnail? {
+        guard let index = SparseTrickPlayFrameSelectionPolicy.frameIndex(
+            nearMs: targetMs,
+            sortedFrameTimesMs: frameTimesMs
+        ) else { return nil }
+        let frame = frames[index]
+        if let data = imageCache.value(for: frame.cacheKey) {
+            return TrickPlayThumbnail(timeMs: frame.timeMs, imageData: data, contentType: "image/jpeg")
+        }
+        do {
+            guard let data = try await dataLoader(frame.payload),
+                  !Task.isCancelled,
+                  DecodedImage(data: data) != nil else { return nil }
+            imageCache.insert(data, for: frame.cacheKey, cost: data.count)
+            return TrickPlayThumbnail(timeMs: frame.timeMs, imageData: data, contentType: "image/jpeg")
+        } catch {
+            return nil
+        }
+    }
+}
+
 /// Coarse Emby chapter-image fallback used only after generated previews are unavailable.
 ///
 /// The item's chapter markers carry a synthetic `emby://item/{id}/Chapter/{index}?tag=` ref and a
@@ -471,24 +501,7 @@ actor EmbyTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
 ///
 /// It remains playback-passive and never touches the media session.
 actor EmbyChapterTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
-    private struct Frame: Sendable {
-        let timeMs: Int
-        let syntheticRef: String
-        let index: Int
-    }
-
-    private let frames: [Frame]
-    private let server: URL
-    private let token: String
-    private let identity: EmbyClientIdentity
-    private let userId: String?
-    private let session: URLSession
-    private let coordinator: SideAssetFetchCoordinator
-
-    private var imageCache = CostBoundedLRU<Int, Data>(
-        costLimit: TrickPlayCacheBudget.encodedGeneratedFrames,
-        countLimit: TrickPlayCacheBudget.encodedGeneratedFrameEntries
-    )
+    private let provider: SparseChapterTrickPlayThumbnailProvider<String>
 
     init?(item: MediaItem,
           server: URL?,
@@ -498,67 +511,33 @@ actor EmbyChapterTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
           session: URLSession = SideAssetTransportPolicy.sharedSession,
           coordinator: SideAssetFetchCoordinator = .shared) {
         guard let server, let token, !token.isEmpty else { return nil }
-        let frames = (item.chapters ?? []).compactMap { chapter -> Frame? in
+        let frames = (item.chapters ?? []).compactMap { chapter -> SparseChapterTrickPlayThumbnailProvider<String>.Frame? in
             guard let thumb = chapter.thumb,
                   let parsed = MediaBrowserSyntheticChapterImageRef.parse(thumb, scheme: EmbyFlavor.syntheticScheme) else { return nil }
-            return Frame(timeMs: max(0, chapter.startTimeOffset ?? 0),
-                         syntheticRef: thumb,
-                         index: parsed.index)
-        }.sorted { $0.timeMs < $1.timeMs }
-        // No chapters carry images (e.g. container-derived chapters without thumbnails) → nothing
-        // to preview; let the player fall back to the timecode-only scrubber.
-        guard !frames.isEmpty else { return nil }
-        self.frames = frames
-        self.server = server
-        self.token = token
-        self.identity = identity
-        self.userId = userId
-        self.session = session
-        self.coordinator = coordinator
-    }
-
-    func thumbnail(nearMs targetMs: Int) async -> TrickPlayThumbnail? {
-        guard let frame = nearestFrame(to: targetMs) else { return nil }
-        if let data = imageCache.value(for: frame.index) {
-            return TrickPlayThumbnail(timeMs: frame.timeMs, imageData: data, contentType: "image/jpeg")
+            return .init(timeMs: max(0, chapter.startTimeOffset ?? 0),
+                         cacheKey: parsed.index,
+                         payload: thumb)
         }
-        do {
-            guard let req = try EmbyLibrary.chapterImageRequest(syntheticRef: frame.syntheticRef,
+        guard let provider = SparseChapterTrickPlayThumbnailProvider(frames: frames, dataLoader: { syntheticRef in
+            guard let req = try EmbyLibrary.chapterImageRequest(syntheticRef: syntheticRef,
                                                                 server: server,
                                                                 token: token,
                                                                 identity: identity,
                                                                 userId: userId,
                                                                 width: 480,
                                                                 height: 270) else { return nil }
-            let data = try await coordinator.fetch(
+            return try await coordinator.fetch(
                 request: req,
                 owner: SideAssetOwner(rawValue: "player-trickplay"),
                 session: session
             )
-            guard !Task.isCancelled, DecodedImage(data: data) != nil else { return nil }
-            insert(data, for: frame.index)
-            return TrickPlayThumbnail(timeMs: frame.timeMs, imageData: data, contentType: "image/jpeg")
-        } catch {
-            // Unavailable chapter images are expected; keep silent and graceful and never log the
-            // URL (it carries the auth token on the live request).
-            return nil
-        }
+        }) else { return nil }
+        self.provider = provider
     }
 
-    /// The chapter the scrub target falls within: the last chapter whose start is at or before the
-    /// target, falling back to the first chapter for targets before the first marker.
-    private func nearestFrame(to targetMs: Int) -> Frame? {
-        guard let index = SparseTrickPlayFrameSelectionPolicy.frameIndex(
-            nearMs: targetMs,
-            sortedFrameTimesMs: frames.map(\.timeMs)
-        ) else { return nil }
-        return frames[index]
+    func thumbnail(nearMs targetMs: Int) async -> TrickPlayThumbnail? {
+        await provider.thumbnail(nearMs: targetMs)
     }
-
-    private func insert(_ data: Data, for index: Int) {
-        imageCache.insert(data, for: index, cost: data.count)
-    }
-
 }
 
 /// Local Emby chapter-image trick-play provider for offline downloads (#89).
@@ -566,59 +545,24 @@ actor EmbyChapterTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
 /// Cached chapter images remain the offline fallback when a cached Emby BIF is absent or invalid.
 /// This mirrors the online coarse provider but loads JPEGs from disk with no network dependency.
 actor LocalEmbyChapterTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
-    private struct Frame: Sendable {
-        let timeMs: Int
-        let chapterIndex: Int
-    }
+    private let provider: SparseChapterTrickPlayThumbnailProvider<URL>
 
-    private let frames: [Frame]
-    private let imageURLsByChapterIndex: [Int: URL]
-    private var imageCache = CostBoundedLRU<Int, Data>(
-        costLimit: TrickPlayCacheBudget.encodedGeneratedFrames,
-        countLimit: TrickPlayCacheBudget.encodedGeneratedFrameEntries
-    )
-
-    /// - Parameters:
-    ///   - chapters: the offline chapter markers (each carries a `startTimeOffset`), in the same
-    ///     order the download-time cache enumerated them.
-    ///   - imageURLsByChapterIndex: cached chapter image files keyed by chapter index.
-    /// Returns nil when no chapter has both a start time and a cached image — there is nothing to
-    /// preview, so the player falls back to the timecode-only scrubber.
     init?(chapters: [OfflineChapter], imageURLsByChapterIndex: [Int: URL]) {
         guard !imageURLsByChapterIndex.isEmpty else { return nil }
-        let frames = chapters.enumerated().compactMap { index, chapter -> Frame? in
-            guard imageURLsByChapterIndex[index] != nil else { return nil }
-            return Frame(timeMs: max(0, chapter.startTimeOffset ?? 0), chapterIndex: index)
-        }.sorted { $0.timeMs < $1.timeMs }
-        guard !frames.isEmpty else { return nil }
-        self.frames = frames
-        self.imageURLsByChapterIndex = imageURLsByChapterIndex
+        let frames = chapters.enumerated().compactMap { index, chapter -> SparseChapterTrickPlayThumbnailProvider<URL>.Frame? in
+            guard let url = imageURLsByChapterIndex[index] else { return nil }
+            return .init(timeMs: max(0, chapter.startTimeOffset ?? 0),
+                         cacheKey: index,
+                         payload: url)
+        }
+        guard let provider = SparseChapterTrickPlayThumbnailProvider(frames: frames, dataLoader: { url in
+            try Data(contentsOf: url)
+        }) else { return nil }
+        self.provider = provider
     }
 
     func thumbnail(nearMs targetMs: Int) async -> TrickPlayThumbnail? {
-        guard let frame = nearestFrame(to: targetMs) else { return nil }
-        if let data = imageCache.value(for: frame.chapterIndex) {
-            return TrickPlayThumbnail(timeMs: frame.timeMs, imageData: data, contentType: "image/jpeg")
-        }
-        guard let url = imageURLsByChapterIndex[frame.chapterIndex],
-              let data = try? Data(contentsOf: url),
-              DecodedImage(data: data) != nil else { return nil }
-        insert(data, for: frame.chapterIndex)
-        return TrickPlayThumbnail(timeMs: frame.timeMs, imageData: data, contentType: "image/jpeg")
-    }
-
-    /// The chapter the scrub target falls within: the last chapter whose start is at or before the
-    /// target, falling back to the first for targets before the first marker. Matches the online provider.
-    private func nearestFrame(to targetMs: Int) -> Frame? {
-        guard let index = SparseTrickPlayFrameSelectionPolicy.frameIndex(
-            nearMs: targetMs,
-            sortedFrameTimesMs: frames.map(\.timeMs)
-        ) else { return nil }
-        return frames[index]
-    }
-
-    private func insert(_ data: Data, for index: Int) {
-        imageCache.insert(data, for: index, cost: data.count)
+        await provider.thumbnail(nearMs: targetMs)
     }
 }
 

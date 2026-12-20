@@ -17,17 +17,28 @@ public enum JellyfinVideoCopyPolicy {
     }
 
     public static func copyURL(_ url: URL) -> URL? {
-        guard var c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+        guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
               ["http", "https"].contains(c.scheme?.lowercased() ?? ""),
               c.host != nil, c.user == nil, c.password == nil,
               url.pathExtension.lowercased() == "m3u8" else { return nil }
-        let replacements = ["VideoCodec": "copy", "AllowVideoStreamCopy": "true",
-                            "SegmentContainer": "mp4", "EnableAdaptiveBitrateStreaming": "false"]
-        var items = c.queryItems ?? []
-        items.removeAll { item in replacements.keys.contains { $0.caseInsensitiveCompare(item.name) == .orderedSame } }
-        items += replacements.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
-        c.queryItems = items
-        return c.url
+        return replacingQueryItems(in: url, setting: [
+            ("AllowVideoStreamCopy", "true"),
+            ("EnableAdaptiveBitrateStreaming", "false"),
+            ("SegmentContainer", "mp4"),
+            ("VideoCodec", "copy"),
+        ])
+    }
+
+    static func replacingQueryItems(in url: URL,
+                                    removing: Set<String> = [],
+                                    setting: [(String, String)] = []) -> URL? {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let drop = removing.union(setting.map { $0.0.lowercased() })
+        var items = components.queryItems ?? []
+        items.removeAll { drop.contains($0.name.lowercased()) }
+        items.append(contentsOf: setting.map { URLQueryItem(name: $0.0, value: $0.1) })
+        components.queryItems = items
+        return components.url
     }
 
     /// Jellyfin adds SDR encode alternatives to HDR-copy masters. Select only the primary

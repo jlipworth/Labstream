@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 /// Narrow initialization-only candidate for the native P7 decoder-admission failure (#316).
@@ -152,3 +153,4 @@ enum P7HDR10Initialization {
         return output
     }
 }
+#endif

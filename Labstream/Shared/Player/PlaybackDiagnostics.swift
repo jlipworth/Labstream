@@ -189,8 +189,6 @@ final class PlaybackDiagnostics {
     var averageVideoBitrateKbps: Double = 0
     /// Cumulative bytes transferred in the current access-log event.
     var transferredBytes: Int64 = 0
-    /// Cumulative active network transfer time in the current access-log event.
-    var transferDurationSeconds: Double = 0
     /// Cumulative dropped video frames reported by the access log.
     var droppedFrames: Int = 0
     /// Cumulative stall count reported by the access log.
@@ -480,7 +478,6 @@ final class PlaybackDiagnostics {
         indicatedAverageBitrateKbps = 0
         averageVideoBitrateKbps = 0
         transferredBytes = 0
-        transferDurationSeconds = 0
         droppedFrames = 0
         stalls = 0
         likelyToKeepUp = false
@@ -526,7 +523,6 @@ final class PlaybackDiagnostics {
         if event.indicatedAverageBitrate > 0 { indicatedAverageBitrateKbps = event.indicatedAverageBitrate / 1000 }
         if event.averageVideoBitrate > 0 { averageVideoBitrateKbps = event.averageVideoBitrate / 1000 }
         if event.numberOfBytesTransferred >= 0 { transferredBytes = event.numberOfBytesTransferred }
-        if event.transferDuration >= 0 { transferDurationSeconds = event.transferDuration }
 
         let progress = AccessLogProgressSignature(event: event)
         let progressAdvanced = progress.isAhead(of: lastAccessLogProgress)

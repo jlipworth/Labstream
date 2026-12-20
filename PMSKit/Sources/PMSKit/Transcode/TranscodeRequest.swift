@@ -243,18 +243,6 @@ public struct TranscodeRequest: Sendable, Equatable {
                     headers: PlexHeaders.standard(identity: identity, token: token))
     }
 
-    /// The **direct-play start URL** (#7 Step 3): `start.m3u8` with the exact param set the
-    /// direct-play decision probe used (`directPlay=1` + the direct-play-capable profile).
-    /// Only ever loaded after `directPlayProbeDecisionURL()`'s response shows PMS will copy
-    /// the video stream (`DecisionResponse.savesVideoEncode`) — decision and start MUST stay
-    /// param-identical or PMS may decide one thing and serve another (research/15 risk #8),
-    /// which the shared `directPlayQueryItems()` guarantees structurally. Delivery is still
-    /// HLS via the universal transcoder, so subtitles/resume/timeline paths are unchanged —
-    /// PMS just remuxes (codec copy) instead of re-encoding.
-    public func directPlayStartM3U8URL() -> URL {
-        buildURL(path: "/video/:/transcode/universal/start.m3u8", queryItems: directPlayQueryItems())
-    }
-
     /// `sharedQueryItems()` with the two direct-play deltas applied: `directPlay` 0→1 and the
     /// `X-Plex-Client-Profile-Extra` swapped for the direct-play-capable profile. Everything
     /// else (path/protocol/session/token/cap/indices/profile name `Generic`/subtitles/offset/

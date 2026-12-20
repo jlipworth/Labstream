@@ -190,7 +190,7 @@ func nonZeroMediaAndPartIndicesTravelIndependently(mediaIndex: Int, partIndex: I
     // Streaming carries the resume offset (so PMS primes the transcoder + emits EXT-X-START).
     #expect(v(queryItems(req.startM3U8URL()), "offset") == "1860")
     #expect(v(queryItems(req.decisionURL()), "offset") == "1860")
-    #expect(v(queryItems(req.directPlayStartM3U8URL()), "offset") == "1860")
+    #expect(v(queryItems(req.directPlayProbeDecisionURL()), "offset") == "1860")
     // Absent/zero offset must not emit the param at all.
     let noOffset = TranscodeRequest(server: server, token: "tok", identity: id,
                                     metadataKey: "/library/metadata/101",
@@ -280,33 +280,6 @@ func nonZeroMediaAndPartIndicesTravelIndependently(mediaIndex: Int, partIndex: I
     // The two intentional deltas.
     #expect(v(probe, "directPlay") == "1")
     #expect(v(decision, "directPlay") == "0")
-}
-
-// MARK: - Direct-play start (issue #7 Step 3) — the playback URL the probe gates
-
-@Test func directPlayStartURLMirrorsProbeParamsOnStartPath() {
-    let req = TranscodeRequest(server: server, token: "tok", identity: id,
-                               metadataKey: "/library/metadata/101",
-                               maxVideoBitrateKbps: 8000, sessionID: "S",
-                               mediaIndex: 1, partIndex: 2)
-    let start = queryItems(req.directPlayStartM3U8URL())
-    let probe = queryItems(req.directPlayProbeDecisionURL())
-    func v(_ items: [URLQueryItem], _ n: String) -> String? { items.first { $0.name == n }?.value }
-    #expect(req.directPlayStartM3U8URL().path == "/video/:/transcode/universal/start.m3u8")
-    // Decision/start consistency (research/15 risk #8): what PMS decided on is what
-    // the player then requests — every param identical except hasMDE.
-    for name in ["path", "protocol", "maxVideoBitrate", "session", "X-Plex-Token",
-                 "mediaIndex", "partIndex", "directPlay", "directStream",
-                 "X-Plex-Client-Profile-Name", "X-Plex-Client-Profile-Extra"] {
-        #expect(v(start, name) == v(probe, name))
-    }
-    #expect(v(start, "directPlay") == "1")
-    #expect(v(start, "hasMDE") == nil)
-    #expect(v(start, "X-Plex-Client-Profile-Name") == "Generic")
-    #expect(v(start, "X-Plex-Client-Profile-Extra")?.contains("add-direct-play-profile") == true)
-    // Exactly one of each overridden param survives.
-    #expect(start.filter { $0.name == "directPlay" }.count == 1)
-    #expect(start.filter { $0.name == "X-Plex-Client-Profile-Extra" }.count == 1)
 }
 
 // MARK: - Regression guards (production path must stay byte-identical)

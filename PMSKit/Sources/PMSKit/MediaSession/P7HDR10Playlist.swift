@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 /// Admission for the narrow, unencrypted single-rendition fMP4 candidate. Multi-variant,
@@ -86,3 +87,4 @@ enum P7HDR10Playlist {
         return start..<(min(end, length - 1) + 1)
     }
 }
+#endif
