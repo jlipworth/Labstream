@@ -86,6 +86,25 @@ struct DownloadIndexCodingTests {
             data: data(#"{"schemaVersion":5,"rows":[],"x":"\q"}"#)) == .unreadable)
         #expect(DownloadIndexCoding.startupProbe(
             data: data(#"[{"title":"\q"}]"#)) == .unreadable)
+
+        // Duplicate top-level envelope keys and trailing commas anywhere in the document must
+        // fail closed as unreadable rather than authorizing destructive reset or passing as current.
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":4,"rows":[],"rows":[{"deletionPending":true}]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":6,"schemaVersion":4,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":4,"schemaVersion":4,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"rows":[],"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":4,"rows":[],}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":5,"rows":[],}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":4,"rows":[{"a":1,}]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"[{"title":"x"},]"#)) == .unreadable)
     }
 
     // MARK: - Round trip + envelope

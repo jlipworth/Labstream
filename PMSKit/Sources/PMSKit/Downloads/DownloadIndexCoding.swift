@@ -65,7 +65,8 @@ public enum DownloadIndexCoding {
         // Validate the entire JSON document before classifying or authorizing reset. `JSONDecoder`
         // skips unparsed fields and can silently accept malformed syntax inside `rows` or extra
         // keys, and rounds near-integer decimals like `4.0000000000000001`.
-        guard let jsonObject = try? JSONSerialization.jsonObject(with: data) else {
+        guard let jsonObject = try? JSONSerialization.jsonObject(with: data),
+              !containsTrailingComma(in: data) else {
             return .unreadable
         }
         if jsonObject is [Any] {
@@ -82,11 +83,11 @@ public enum DownloadIndexCoding {
         case .bareArray:
             return .unsupported(schemaVersion: 1)
         case .envelope(let version):
+            guard validateTopLevelEnvelope(in: data, expectSchemaVersion: version != nil) else {
+                return .unreadable
+            }
             guard let version else {
                 return .unsupported(schemaVersion: nil)
-            }
-            guard topLevelSchemaVersionIsExactInteger(in: data) else {
-                return .unreadable
             }
             if version == currentSchemaVersion { return .current }
             if version > currentSchemaVersion { return .unreadable }
@@ -94,10 +95,52 @@ public enum DownloadIndexCoding {
         }
     }
 
-    /// Verifies that every top-level `"schemaVersion"` value token in an already-validated JSON
-    /// object is a raw integer token (`^-?[0-9]+$`), rejecting decimals (`4.0`,
-    /// `4.0000000000000001`) and exponents (`4e0`) identically on Darwin and Linux.
-    private static func topLevelSchemaVersionIsExactInteger(in data: Data) -> Bool {
+    /// Rejects non-RFC-8259 trailing commas anywhere in an already-parsed JSON document
+    /// (Foundation's `JSONSerialization` can tolerate trailing commas in objects and arrays).
+    private static func containsTrailingComma(in data: Data) -> Bool {
+        let bytes = Array(data)
+        let count = bytes.count
+        var i = 0
+        while i < count {
+            let b = bytes[i]
+            if b == 0x22 { // '"'
+                i += 1
+                while i < count {
+                    let c = bytes[i]
+                    if c == 0x5C { // backslash escape
+                        i += 2
+                        continue
+                    }
+                    if c == 0x22 {
+                        i += 1
+                        break
+                    }
+                    i += 1
+                }
+                continue
+            }
+            if b == 0x2C { // ','
+                var j = i + 1
+                while j < count
+                    && (bytes[j] == 0x20 || bytes[j] == 0x09 || bytes[j] == 0x0A || bytes[j] == 0x0D) {
+                    j += 1
+                }
+                if j < count && (bytes[j] == 0x7D || bytes[j] == 0x5D) { // '}' or ']'
+                    return true
+                }
+            }
+            i += 1
+        }
+        return false
+    }
+
+    /// Verifies that an already-validated JSON object envelope has exactly one `"rows"` key,
+    /// zero or one `"schemaVersion"` key (matching `expectSchemaVersion`), and that any
+    /// `"schemaVersion"` value token is a raw integer (`^-?[0-9]+$`), rejecting duplicate keys,
+    /// decimals (`4.0`, `4.0000000000000001`), and exponents (`4e0`) identically on Darwin/Linux.
+    private static func validateTopLevelEnvelope(
+        in data: Data, expectSchemaVersion: Bool
+    ) -> Bool {
         let bytes = Array(data)
         let count = bytes.count
         var i = 0
@@ -187,27 +230,38 @@ public enum DownloadIndexCoding {
         skipWhitespace()
         guard i < count, bytes[i] == 0x7B else { return false } // '{'
         i += 1
-        var sawSchemaVersion = false
+        var schemaVersionCount = 0
+        var rowsCount = 0
+        let expectedSchemaVersionCount = expectSchemaVersion ? 1 : 0
         while i < count {
             skipWhitespace()
-            if i < count, bytes[i] == 0x7D { return sawSchemaVersion } // '}'
+            if i < count, bytes[i] == 0x7D { // '}'
+                return rowsCount == 1 && schemaVersionCount == expectedSchemaVersionCount
+            }
             guard let keyRange = scanString() else { return false }
             skipWhitespace()
             guard i < count, bytes[i] == 0x3A else { return false } // ':'
             i += 1
             skipWhitespace()
             guard let valRange = scanValue() else { return false }
-            if let key = try? JSONDecoder().decode(String.self, from: Data(bytes[keyRange])),
-               key == "schemaVersion" {
-                sawSchemaVersion = true
-                guard isExactIntegerToken(bytes[valRange]) else { return false }
+            if let key = try? JSONDecoder().decode(String.self, from: Data(bytes[keyRange])) {
+                if key == "schemaVersion" {
+                    schemaVersionCount += 1
+                    guard schemaVersionCount == 1,
+                          isExactIntegerToken(bytes[valRange]) else { return false }
+                } else if key == "rows" {
+                    rowsCount += 1
+                    guard rowsCount == 1 else { return false }
+                }
             }
             skipWhitespace()
             if i < count, bytes[i] == 0x2C { // ','
                 i += 1
                 continue
             }
-            if i < count, bytes[i] == 0x7D { return sawSchemaVersion }
+            if i < count, bytes[i] == 0x7D {
+                return rowsCount == 1 && schemaVersionCount == expectedSchemaVersionCount
+            }
             return false
         }
         return false
