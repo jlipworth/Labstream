@@ -172,6 +172,16 @@ struct UIMusicSimplificationRegressionTests {
             fetchedLibraries: [Self.libraryA, Self.libraryB],
             loadedIdentity: firstIdentity,
             activeIdentity: switchedIdentity) == Self.libraryA.id)
+
+        // When BrowseNavigationStack recreates the view on a backend/session switch
+        // (`loadedIdentity == nil`), an external selection whose raw ID overlaps the new
+        // catalog also resets to the new catalog's first library.
+        #expect(MusicLibraryCatalogPolicy.resolvedSelectedLibraryID(
+            backend: backend,
+            currentSelection: Self.libraryB.id,
+            fetchedLibraries: [Self.libraryA, Self.libraryB],
+            loadedIdentity: nil,
+            activeIdentity: switchedIdentity) == Self.libraryA.id)
     }
 
     @Test func supersededCatalogCannotPublish() {

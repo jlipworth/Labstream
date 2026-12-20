@@ -206,11 +206,12 @@ enum MusicLibraryCatalogPolicy {
         case .plex:
             resetForIdentitySwitch = false
         case .jellyfin, .emby:
-            if let loadedIdentity {
-                resetForIdentitySwitch = loadedIdentity.browse != activeIdentity.browse
-            } else {
-                resetForIdentitySwitch = false
-            }
+            // Reset both on in-place browse-identity switches and when the view was recreated
+            // (loadedIdentity == nil, e.g. BrowseNavigationStack recreation on backend/session
+            // switches on macOS where MacRootShell holds an external selection whose raw ID
+            // can overlap the new server's library IDs). Visibility-only filter changes keep
+            // loadedIdentity.browse == activeIdentity.browse and preserve the selection.
+            resetForIdentitySwitch = loadedIdentity?.browse != activeIdentity.browse
         }
 
         if let currentSelection,
