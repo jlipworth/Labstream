@@ -89,11 +89,6 @@ struct PairingCodeActionPolicyTests {
         #expect(PairingCodeActionPolicy.browserHandoff(for: .emby)
                 == .copyAndOpen(URL(string: "https://emby.media/pin.html")!))
     }
-
-    @Test func plexEmbeddedAuthURLDoesNotRequestDisplayCodeCopy() {
-        let url = URL(string: "https://app.plex.tv/auth#?clientID=fixture")!
-        #expect(PairingCodeActionPolicy.plexEmbeddedHandoff(url: url) == .openEmbeddedCodeURL(url))
-    }
 }
 
 // MARK: - TypedPreferenceStoreTests

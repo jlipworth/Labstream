@@ -221,30 +221,20 @@ struct MobileShowBrowser: View {
         }
     }
 
-    @ViewBuilder
     private func seasonsSection(highlightedSeasonKey: String?, columnWidth: CGFloat) -> some View {
-        switch loadState {
-        case .idle, .loading:
-            ProgressView("Loading…")
-                .controlSize(.large)
-                .frame(maxWidth: .infinity, minHeight: 200)
-        case .failed(let message):
-            ContentUnavailableView("Couldn’t load \(show.title)",
-                                   systemImage: "exclamationmark.triangle",
-                                   description: Text(message))
-                .frame(maxWidth: .infinity, minHeight: 240)
-        case .loaded:
-            if seasons.isEmpty {
-                ContentUnavailableView("No seasons", systemImage: "tv",
-                                       description: Text("Nothing to show for \(show.title)."))
-                    .frame(maxWidth: .infinity, minHeight: 240)
-            } else {
-                VStack(alignment: .leading, spacing: DS.Space.sm) {
-                    Text("Seasons")
-                        .font(.title3.weight(.semibold))
-                        .padding(.horizontal, padding)
-                    seasonGrid(highlightedSeasonKey: highlightedSeasonKey, columnWidth: columnWidth)
-                }
+        BrowseStateContainer(state: loadState,
+                             isEmpty: seasons.isEmpty,
+                             errorTitle: "Couldn’t load \(show.title)",
+                             emptyTitle: "No seasons",
+                             emptySystemImage: "tv",
+                             emptyDescription: "Nothing to show for \(show.title).",
+                             minHeight: 240,
+                             loadingMinHeight: 200) {
+            VStack(alignment: .leading, spacing: DS.Space.sm) {
+                Text("Seasons")
+                    .font(.title3.weight(.semibold))
+                    .padding(.horizontal, padding)
+                seasonGrid(highlightedSeasonKey: highlightedSeasonKey, columnWidth: columnWidth)
             }
         }
     }
@@ -456,32 +446,21 @@ struct MobileSeasonEpisodesView: View {
         .task(id: season.ratingKey) { await load() }
     }
 
-    @ViewBuilder
     private var list: some View {
-        switch loadState {
-        case .idle, .loading:
-            ProgressView("Loading…")
-                .controlSize(.large)
-                .frame(maxWidth: .infinity, minHeight: 240)
-        case .failed(let message):
-            ContentUnavailableView("Couldn’t load \(season.title)",
-                                   systemImage: "exclamationmark.triangle",
-                                   description: Text(message))
-                .frame(maxWidth: .infinity, minHeight: 240)
-        case .loaded:
-            if episodes.isEmpty {
-                ContentUnavailableView("No episodes", systemImage: "tv",
-                                       description: Text("Nothing to show for \(season.title)."))
-                    .frame(maxWidth: .infinity, minHeight: 240)
-            } else {
-                LazyVStack(alignment: .leading, spacing: DS.Space.md) {
-                    ForEach(episodes, id: \.containerRowIdentity) { episode in
-                        row(for: episode)
-                            .id(episode.ratingKey)
-                    }
+        BrowseStateContainer(state: loadState,
+                             isEmpty: episodes.isEmpty,
+                             errorTitle: "Couldn’t load \(season.title)",
+                             emptyTitle: "No episodes",
+                             emptySystemImage: "tv",
+                             emptyDescription: "Nothing to show for \(season.title).",
+                             minHeight: 240) {
+            LazyVStack(alignment: .leading, spacing: DS.Space.md) {
+                ForEach(episodes, id: \.containerRowIdentity) { episode in
+                    row(for: episode)
+                        .id(episode.ratingKey)
                 }
-                .scrollTargetLayout()
             }
+            .scrollTargetLayout()
         }
     }
 

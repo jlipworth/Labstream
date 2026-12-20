@@ -1,12 +1,11 @@
 import SwiftUI
 import PMSKit
 
-/// Music tab root: the Plexamp-style entry point for the server's music libraries
-/// (`artist`-type sections). One music section renders inline; multiple sections get
-/// a picker; zero sections shows a friendly empty state.
+/// Music tab root across Plex, Jellyfin, and Emby: one music library renders inline,
+/// multiple libraries get a picker, and zero libraries shows a friendly empty state.
 ///
-/// This view also owns the music navigation routing: artist and album items pushed
-/// from anywhere in this stack resolve through the shared `musicDestination(for:)`.
+/// This view also owns the music navigation routing: artist, album, and playlist items
+/// pushed from anywhere in this stack resolve through `musicDestination(for:sectionKey:)`.
 struct MusicLibraryView: View {
     let macPivot: MusicPivot?
     let allowedLibraryIDs: Set<String>?
@@ -14,11 +13,11 @@ struct MusicLibraryView: View {
     private let externalSelectedLibraryID: Binding<String?>?
     @Environment(AppModel.self) private var appModel
 
-    @State private var sections: [PlexSection] = []
+    @State private var libraries: [MusicLibrary] = []
     @State private var loadState: BrowseLoadState = .idle
-    /// Key of the section the user is browsing (only meaningful with 2+ sections).
-    @State private var selectedSectionKey: String?
-    /// Server identity the current sections were loaded from (pop-back no-op guard).
+    /// ID of the library the user is browsing (only meaningful with 2+ libraries).
+    @State private var selectedLibraryID: String?
+    /// Server/backend identity the current libraries were loaded from (pop-back no-op guard).
     /// Includes selected Plex server id because multiple servers can share the same base URL.
     @State private var loadedIdentity: MusicCatalogLoadIdentity?
     @State private var loadGeneration = 0
@@ -34,62 +33,39 @@ struct MusicLibraryView: View {
     }
 
     var body: some View {
-        switch appModel.activeBackend {
-        case .plex:
-            plexBody
-        case .jellyfin, .emby:
-            // Jellyfin/Emby music browses through the shared MusicProvider (#111).
-            MediaBrowserMusicView(macPivot: macPivot,
-                                  selectedLibraryID: externalSelectedLibraryID,
-                                  allowedLibraryIDs: allowedLibraryIDs,
-                                  catalogRepository: catalogRepository)
-        }
-    }
-
-    @ViewBuilder
-    private var plexBody: some View {
-        Group {
-            switch loadState {
-            case .idle, .loading:
-                ProgressView("Loading…")
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .failed(let message):
-                ContentUnavailableView("Couldn’t load Music",
-                                       systemImage: "exclamationmark.triangle",
-                                       description: Text(message))
-            case .loaded:
-                if sections.isEmpty {
-                    ContentUnavailableView("No Music Libraries",
-                                           systemImage: "music.note",
-                                           description: Text("This server has no music libraries."))
-                } else if let section = selectedSection {
-                    MusicHomeView(section: section,
-                                  requestedPivot: macPivot,
-                                  catalogRepository: catalogRepository)
-                        .id("\(section.key):\(macPivot?.rawValue ?? "adaptive")")
-                }
+        BrowseStateContainer(state: loadState,
+                             isEmpty: libraries.isEmpty,
+                             errorTitle: "Couldn’t load Music",
+                             emptyTitle: "No Music Libraries",
+                             emptySystemImage: "music.note",
+                             emptyDescription: "This server has no music libraries.",
+                             minHeight: nil) {
+            if let library = selectedLibrary {
+                MusicHomeView(library: library,
+                              requestedPivot: macPivot,
+                              catalogRepository: catalogRepository)
+                    .id("\(appModel.activeBackend.rawValue):\(library.id):\(macPivot?.rawValue ?? "adaptive")")
             }
         }
         // tvOS suppresses the top-level title (helper is a no-op there); other platforms
         // keep main's pivot-aware dynamic title.
         .labstreamTopLevelNavigationTitle(macPivot == nil || macPivot == .home ? "Music" : macPivot?.rawValue ?? "Music")
         .toolbar {
-            // Library switcher only when the server has more than one music section.
-            if sections.count > 1 {
+            // Library switcher only when the server has more than one music library.
+            if libraries.count > 1 {
                 #if os(macOS)
                 ToolbarItem {
-                    musicSectionPicker
+                    musicLibraryPicker
                 }
                 #else
                 ToolbarItem(placement: .topBarTrailing) {
-                    musicSectionPicker
+                    musicLibraryPicker
                 }
                 #endif
             }
         }
         .navigationDestination(for: MediaItem.self) { item in
-            musicDestination(for: item, sectionKey: selectedSection?.key)
+            musicDestination(for: item, sectionKey: selectedLibrary?.id)
         }
         .navigationDestination(for: RailViewAllDestination.self) { destination in
             RailViewAllView(destination: destination)
@@ -98,10 +74,10 @@ struct MusicLibraryView: View {
         .refreshable { await load(force: true) }
     }
 
-    private var musicSectionPicker: some View {
-        Picker("Library", selection: selectedSectionBinding) {
-            ForEach(sections) { section in
-                Text(section.title).tag(Optional(section.key))
+    private var musicLibraryPicker: some View {
+        Picker("Library", selection: selectedLibraryBinding) {
+            ForEach(libraries) { library in
+                Text(library.title).tag(Optional(library.id))
             }
         }
         .pickerStyle(.menu)
@@ -111,36 +87,37 @@ struct MusicLibraryView: View {
         MusicCatalogLoadIdentity(appModel: appModel, allowedLibraryIDs: allowedLibraryIDs)
     }
 
-    /// The section to browse: the explicit selection, else the first music section.
-    private var selectedSection: PlexSection? {
-        sections.first { $0.key == selectedSectionBinding.wrappedValue } ?? sections.first
+    /// The library to browse: the explicit selection, else the first music library.
+    private var selectedLibrary: MusicLibrary? {
+        libraries.first { $0.id == selectedLibraryBinding.wrappedValue } ?? libraries.first
     }
 
-    private var selectedSectionBinding: Binding<String?> {
-        externalSelectedLibraryID ?? $selectedSectionKey
+    private var selectedLibraryBinding: Binding<String?> {
+        externalSelectedLibraryID ?? $selectedLibraryID
     }
 
     private func load(force: Bool = false) async {
         // `.task` re-fires every time the stack pops back to this root view; without
         // this guard the reload tears down MusicHomeView and resets the pivot/scroll
         // state the user is popping back TO (live bug: Back always landed on a fresh
-        // Home pivot). Only pull-to-refresh and a real server change refetch.
+        // Home pivot). Only pull-to-refresh and a real backend/server change refetch.
         let activeIdentity = loadIdentity
         if !force, loadedIdentity == activeIdentity, case .loaded = loadState { return }
+        let identityChanged = loadedIdentity != activeIdentity
         loadGeneration += 1
         let generation = loadGeneration
-        if case .loaded = loadState {} else { loadState = .loading }
+        if identityChanged { loadState = .loading }
+        else if case .loaded = loadState {} else { loadState = .loading }
         do {
             let snapshot = try await catalogRepository.catalog(appModel: appModel,
                                                                forceRefresh: force)
-            let libraries = snapshot.descriptors.compactMap(\.plexSection)
+            let fetched = MusicCatalogPolicy.musicLibraries(from: snapshot.descriptors)
+                .filter { allowedLibraryIDs?.contains($0.id) ?? true }
             guard generation == loadGeneration, loadIdentity == activeIdentity, !Task.isCancelled else { return }
-            sections = libraries.filter { section in
-                section.isMusic && (allowedLibraryIDs?.contains(section.key) ?? true)
-            }
-            let currentSelection = selectedSectionBinding.wrappedValue
-            if currentSelection == nil || !sections.contains(where: { $0.key == currentSelection }) {
-                selectedSectionBinding.wrappedValue = sections.first?.key
+            libraries = fetched
+            let currentSelection = selectedLibraryBinding.wrappedValue
+            if currentSelection == nil || identityChanged || !fetched.contains(where: { $0.id == currentSelection }) {
+                selectedLibraryBinding.wrappedValue = fetched.first?.id
             }
             loadedIdentity = activeIdentity
             loadState = .loaded
@@ -172,19 +149,20 @@ func musicDestination(for item: MediaItem, sectionKey: String?) -> some View {
 
 // MARK: - Pivot shell
 
-/// One music section: pivot control on top, the selected pivot below. Replaces the
-/// old single-scroll MusicSectionBrowseView (rail + full artist dump).
+/// One music library: pivot control on top, the selected pivot below. Shared by Plex,
+/// Jellyfin, and Emby — only the `.home` pivot differs by backend.
 private struct MusicHomeView: View {
-    let section: PlexSection
+    let library: MusicLibrary
     let requestedPivot: MusicPivot?
     let catalogRepository: LibraryCatalogRepository
 
+    @Environment(AppModel.self) private var appModel
     @State private var pivot: MusicPivot = .home
 
-    init(section: PlexSection,
+    init(library: MusicLibrary,
          requestedPivot: MusicPivot? = nil,
          catalogRepository: LibraryCatalogRepository) {
-        self.section = section
+        self.library = library
         self.requestedPivot = requestedPivot
         self.catalogRepository = catalogRepository
         _pivot = State(initialValue: requestedPivot ?? .home)
@@ -207,17 +185,26 @@ private struct MusicHomeView: View {
         // Each pivot owns its load state and scroll position; the parent identity resets when the
         // explicit Mac source-list destination or selected library changes.
         switch pivot {
-        case .home: MusicHomePivot(section: section)
+        case .home:
+            switch appModel.activeBackend {
+            case .plex:
+                MusicHomePivot(library: library).id("home")
+            case .jellyfin, .emby:
+                MediaBrowserMusicHome(library: library).id("home")
+            }
         case .artists:
-            MusicPagedGrid(libraryID: section.key, libraryTitle: section.title, kind: .artists)
+            MusicPagedGrid(libraryID: library.id, libraryTitle: library.title, kind: .artists)
+                .id("artists")
         case .albums:
-            MusicPagedGrid(libraryID: section.key, libraryTitle: section.title, kind: .albums)
-        case .playlists: MusicPlaylistsPivot(catalogRepository: catalogRepository)
+            MusicPagedGrid(libraryID: library.id, libraryTitle: library.title, kind: .albums)
+                .id("albums")
+        case .playlists:
+            MusicPlaylistsPivot(catalogRepository: catalogRepository).id("playlists")
         }
     }
 }
 
-// MARK: - Home pivot (hub rails + Shuffle Library)
+// MARK: - Home pivot (Plex hub rails + Shuffle Library)
 
 /// Server-driven hub rails with the never-a-blank-screen ladder (MUSIC-DESIGN §3.1):
 ///   1. `/hubs/sections/{key}` hubs, rendered generically in server order;
@@ -225,7 +212,7 @@ private struct MusicHomeView: View {
 ///   3. hubs failed entirely → the old layout (Recently Added rail + Artists nudge).
 private struct MusicHomePivot: View {
     @Environment(\.labstreamCompactWidth) private var compactWidth
-    let section: PlexSection
+    let library: MusicLibrary
 
     @Environment(AppModel.self) private var appModel
     @Environment(MusicPlayerController.self) private var player
@@ -245,43 +232,35 @@ private struct MusicHomePivot: View {
 
     var body: some View {
         ScrollView {
-            switch loadState {
-            case .idle, .loading:
-                MusicSkeleton()
-            case .failed(let message):
-                ContentUnavailableView("Couldn’t load \(section.title)",
-                                       systemImage: "exclamationmark.triangle",
-                                       description: Text(message))
-                    .frame(maxWidth: .infinity, minHeight: 360)
-            case .loaded:
-                if hubs.isEmpty && historyTracks.isEmpty && fallbackAlbums.isEmpty {
-                    ContentUnavailableView("Empty library",
-                                           systemImage: "music.note",
-                                           description: Text("No music in \(section.title)."))
-                        .frame(maxWidth: .infinity, minHeight: 360)
-                } else {
-                    LazyVStack(alignment: .leading, spacing: DS.Space.xxxl) {
-                        if !historyTracks.isEmpty {
-                            MusicTrackRail(title: "Recently Played", tracks: historyTracks)
-                        }
-                        ForEach(hubs) { hub in
-                            MusicRail(title: hub.title, items: hub.metadata)
-                        }
-                        if !fallbackAlbums.isEmpty {
-                            MusicRail(title: "Recently Added", items: fallbackAlbums,
-                                      destination: RailViewAllDestination(
-                                        title: "Recently Added", backend: .plex,
-                                        sessionIdentity: appModel.activeBrowseSessionKey,
-                                        query: .albums(libraryID: section.key)))
-                            Text("Browse everything from the Artists and Albums pivots above.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, DS.Scroll.railHorizontalMargin(compact: compactWidth))
-                        }
-                        shuffleButton
+            BrowseStateContainer(state: loadState,
+                                 isEmpty: hubs.isEmpty && historyTracks.isEmpty && fallbackAlbums.isEmpty,
+                                 errorTitle: "Couldn’t load \(library.title)",
+                                 emptyTitle: "Empty library",
+                                 emptySystemImage: "music.note",
+                                 emptyDescription: "No music in \(library.title).",
+                                 loading: { MusicSkeleton() }) {
+                LazyVStack(alignment: .leading, spacing: DS.Space.xxxl) {
+                    if !historyTracks.isEmpty {
+                        MusicTrackRail(title: "Recently Played", tracks: historyTracks,
+                                       hydratesFullMetadata: true)
                     }
-                    .padding(.vertical, DS.Space.xl)
+                    ForEach(hubs) { hub in
+                        MusicRail(title: hub.title, items: hub.metadata)
+                    }
+                    if !fallbackAlbums.isEmpty {
+                        MusicRail(title: "Recently Added", items: fallbackAlbums,
+                                  destination: RailViewAllDestination(
+                                    title: "Recently Added", backend: .plex,
+                                    sessionIdentity: appModel.activeBrowseSessionKey,
+                                    query: .albums(libraryID: library.id)))
+                        Text("Browse everything from the Artists and Albums pivots above.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, DS.Scroll.railHorizontalMargin(compact: compactWidth))
+                    }
+                    shuffleButton
                 }
+                .padding(.vertical, DS.Space.xl)
             }
         }
         .task { await load() }
@@ -330,7 +309,7 @@ private struct MusicHomePivot: View {
         do {
             // Rung 1 — server hubs, rendered generically. v1 keeps artist/album hub
             // items only (track rows need play affordances first — v2); empty hubs drop.
-            let sectionHubs = try await service.musicSectionHubs(sectionKey: section.key)
+            let sectionHubs = try await service.musicSectionHubs(sectionKey: library.id)
             guard generation == loadGeneration, !Task.isCancelled else { return }
             hubs = sectionHubs.compactMap { hub in
                 // The played hub carries ARTISTS; our history-songs rail replaces it.
@@ -360,7 +339,7 @@ private struct MusicHomePivot: View {
     /// Play history → unique recently-played SONGS, newest first. History rows are
     /// skinny (no Media/Part) — the rail re-fetches full metadata on tap to play.
     private func loadHistoryTracks(service: PlexBrowseService) async -> [MediaItem] {
-        guard let history = try? await service.playHistory(librarySectionID: section.key, count: 40)
+        guard let history = try? await service.playHistory(librarySectionID: library.id, count: 40)
         else { return [] }
 
         var seen = Set<String>()
@@ -375,7 +354,7 @@ private struct MusicHomePivot: View {
 
     private func loadFallback(service: PlexBrowseService, generation: Int) async {
         do {
-            let albums = try await service.recentlyAddedAlbums(sectionKey: section.key)
+            let albums = try await service.recentlyAddedAlbums(sectionKey: library.id)
             guard generation == loadGeneration, !Task.isCancelled else { return }
             fallbackAlbums = albums
             loadState = .loaded
@@ -393,7 +372,7 @@ private struct MusicHomePivot: View {
         shuffleError = nil
         defer { isShuffling = false }
         do {
-            let tracks = try await service.randomTracks(sectionKey: section.key)
+            let tracks = try await service.randomTracks(sectionKey: library.id)
             guard !tracks.isEmpty else {
                 shuffleError = "No tracks to shuffle."
                 return
@@ -401,6 +380,59 @@ private struct MusicHomePivot: View {
             player.playAlbumShuffled(tracks: tracks)
         } catch {
             shuffleError = friendlyMessage(error)
+        }
+    }
+}
+
+/// MediaBrowser music Home: horizontal rails of Recently Added albums, Recently Played
+/// tracks, and Favorite albums (#111). Empty rails are hidden by the provider; a Home with
+/// no rails at all shows a friendly empty state. Album cells navigate to the album detail;
+/// track cells play the rail starting at the tap, through the shared `MusicPlayerController`.
+private struct MediaBrowserMusicHome: View {
+    let library: MusicLibrary
+
+    @Environment(AppModel.self) private var appModel
+
+    @State private var rails: [MusicHomeRail] = []
+    @State private var loadState: BrowseLoadState = .idle
+
+    var body: some View {
+        ScrollView {
+            BrowseStateContainer(state: loadState,
+                                 isEmpty: rails.isEmpty,
+                                 loadingTitle: nil,
+                                 errorTitle: "Couldn’t load Home",
+                                 emptyTitle: "Nothing here yet",
+                                 emptySystemImage: "music.note",
+                                 emptyDescription: "Recently added, recently played, and favorites will appear here.") {
+                LazyVStack(alignment: .leading, spacing: DS.Space.xxxl) {
+                    ForEach(rails) { rail in
+                        switch rail.style {
+                        case .albums:
+                            MusicRail(title: rail.title, items: rail.items,
+                                      destination: rail.destination)
+                        case .tracks:
+                            MusicTrackRail(title: rail.title, tracks: rail.items,
+                                           hydratesFullMetadata: false)
+                        }
+                    }
+                }
+                .padding(.vertical, DS.Space.xl)
+            }
+        }
+        .task { await load() }
+        .refreshable { await load(force: true) }
+    }
+
+    private func load(force: Bool = false) async {
+        if !force, case .loaded = loadState { return }
+        if case .loaded = loadState {} else { loadState = .loading }
+        do {
+            rails = try await MediaBrowserMusicProvider(appModel: appModel)
+                .musicHomeRails(libraryID: library.id)
+            loadState = .loaded
+        } catch {
+            loadState = .failed(friendlyMessage(error))
         }
     }
 }
@@ -413,115 +445,74 @@ struct MusicRail: View {
     var destination: RailViewAllDestination? = nil
 
     @Environment(\.labstreamCompactWidth) private var compactWidth
-    /// Measured rail viewport (content region): whole square cells plus a cue (rule 7).
-    @State private var railViewportWidth: CGFloat?
-    @State private var firstVisibleItemID: String?
-
-    private var railArtSize: CGFloat {
-        DS.Poster.measuredRailWidth(viewport: railViewportWidth,
-                                    compact: compactWidth,
-                                    margin: DS.Scroll.railHorizontalMargin(compact: compactWidth),
-                                    gutter: compactWidth ? DS.Space.md : DS.Space.xl)
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compactWidth ? DS.Space.sm : DS.Space.lg) {
-            RailSectionHeader(title: title, destination: destination)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: compactWidth ? DS.Space.md : DS.Space.xl) {
-                    ForEach(items.prefix(20)) { item in
-                        NavigationLink(value: item) {
-                            SquareArtCell(item: item,
-                                          size: railArtSize,
-                                          subtitle: item.parentTitle)
-                        }
-                        .cardLink()
-                    }
+        MediaRailContainer(title: title, destination: destination) { viewportWidth in
+            let railArtSize = DS.Poster.measuredRailWidth(
+                viewport: viewportWidth,
+                compact: compactWidth,
+                margin: DS.Scroll.railHorizontalMargin(compact: compactWidth),
+                gutter: compactWidth ? DS.Space.md : DS.Space.xl)
+            ForEach(items.prefix(20)) { item in
+                NavigationLink(value: item) {
+                    SquareArtCell(item: item,
+                                  size: railArtSize,
+                                  subtitle: item.parentTitle)
                 }
-                .railScrollTargetLayout()
-                .padding(.vertical, DS.Space.sm)
+                .cardLink()
             }
-            // contentMargins, not .padding on the lazy content — see the hit-region
-            // gotcha in docs/DEVELOPMENT.md (padding shifts gaze/hit shapes left).
-            .mediaRailScrollStyle(horizontalMargin: DS.Scroll.railHorizontalMargin(compact: compactWidth))
-            .railScrollAnchor($firstVisibleItemID)
-            .railViewportWidth($railViewportWidth)
-            #if os(tvOS)
-            // Declared focus row (see HubRail): whole-rail target for vertical moves.
-            .focusSection()
-            #endif
         }
     }
 }
 
 /// Horizontal rail of recently-played SONGS. Tap REPLAYS (Plexamp's Recent Plays
-/// behavior — items replay, they don't navigate). History rows are skinny (no
-/// Media/Part), so a tap fetches full metadata for the whole rail in one
-/// comma-keyed request and queues it starting from the tapped song.
+/// behavior — items replay, they don't navigate). When `hydratesFullMetadata` is true
+/// (Plex play history rows are skinny), a tap fetches full metadata for the rail in one
+/// comma-keyed request; otherwise (MediaBrowser), the tracks play directly.
 private struct MusicTrackRail: View {
     let title: String
     let tracks: [MediaItem]
+    let hydratesFullMetadata: Bool
 
     @Environment(AppModel.self) private var appModel
     @Environment(MusicPlayerController.self) private var player
+    @Environment(\.labstreamCompactWidth) private var compactWidth
 
     @State private var isStarting = false
 
-    @Environment(\.labstreamCompactWidth) private var compactWidth
-    /// Measured rail viewport (content region): whole square cells plus a cue (rule 7).
-    @State private var railViewportWidth: CGFloat?
-    @State private var firstVisibleItemID: String?
-
-    private var railArtSize: CGFloat {
-        DS.Poster.measuredRailWidth(viewport: railViewportWidth,
-                                    compact: compactWidth,
-                                    margin: DS.Scroll.railHorizontalMargin(compact: compactWidth),
-                                    gutter: compactWidth ? DS.Space.md : DS.Space.xl)
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: compactWidth ? DS.Space.sm : DS.Space.lg) {
-            Text(title)
-                .font(DS.railSectionTitleFont(compact: compactWidth))
-                .padding(.horizontal, DS.Scroll.railHorizontalMargin(compact: compactWidth))
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: compactWidth ? DS.Space.md : DS.Space.xl) {
-                    ForEach(tracks.prefix(20)) { track in
-                        Button {
-                            Task { await play(from: track) }
-                        } label: {
-                            SquareArtCell(item: displayItem(for: track),
-                                          size: railArtSize,
-                                          subtitle: track.grandparentTitle)
-                        }
-                        .cardLink()
-                        .disabled(isStarting)
+        let visibleTracks = Array(tracks.prefix(20))
+        MediaRailContainer(title: title) { viewportWidth in
+            let railArtSize = DS.Poster.measuredRailWidth(
+                viewport: viewportWidth,
+                compact: compactWidth,
+                margin: DS.Scroll.railHorizontalMargin(compact: compactWidth),
+                gutter: compactWidth ? DS.Space.md : DS.Space.xl)
+            ForEach(Array(visibleTracks.enumerated()), id: \.element.id) { index, track in
+                Button {
+                    if hydratesFullMetadata {
+                        Task { await playHydrated(from: track) }
+                    } else {
+                        player.play(tracks: visibleTracks, startingAt: index)
                     }
+                } label: {
+                    SquareArtCell(item: hydratesFullMetadata ? displayItem(for: track) : track,
+                                  size: railArtSize,
+                                  subtitle: track.grandparentTitle)
                 }
-                .railScrollTargetLayout()
-                .padding(.vertical, DS.Space.sm)
+                .cardLink()
+                .disabled(isStarting)
             }
-            // contentMargins, not .padding on the lazy content — see the hit-region
-            // gotcha in docs/DEVELOPMENT.md (padding shifts gaze/hit shapes left).
-            .mediaRailScrollStyle(horizontalMargin: DS.Scroll.railHorizontalMargin(compact: compactWidth))
-            .railScrollAnchor($firstVisibleItemID)
-            .railViewportWidth($railViewportWidth)
-            #if os(tvOS)
-            // Declared focus row (see HubRail): whole-rail target for vertical moves.
-            .focusSection()
-            #endif
         }
     }
 
-    /// Track cells show the resolved music art (album cover; track thumbs 404 here).
+    /// Track cells show the resolved music art (album cover; track thumbs 404 on Plex).
     private func displayItem(for track: MediaItem) -> MediaItem {
         MediaItem(ratingKey: track.ratingKey, title: track.title,
                   type: track.type, thumb: track.musicArtPath)
     }
 
-    private func play(from tapped: MediaItem) async {
+    private func playHydrated(from tapped: MediaItem) async {
         guard let service = try? PlexBrowseService(appModel: appModel) else { return }
         isStarting = true
         defer { isStarting = false }
@@ -559,25 +550,16 @@ struct MusicPlaylistsPivot: View {
 
     var body: some View {
         ScrollView {
-            switch loadState {
-            case .idle, .loading:
-                MusicSkeleton()
-            case .failed(let message):
-                ContentUnavailableView("Couldn’t load Playlists",
-                                       systemImage: "exclamationmark.triangle",
-                                       description: Text(message))
-                    .frame(maxWidth: .infinity, minHeight: 360)
-            case .loaded:
-                if playlists.isEmpty {
-                    ContentUnavailableView("No Playlists",
-                                           systemImage: "music.note.list",
-                                           description: Text("This server has no audio playlists."))
-                        .frame(maxWidth: .infinity, minHeight: 360)
-                } else {
-                    playlistList
-                        .padding(.horizontal, compactWidth ? DS.pagePadding(compact: true) : DS.Space.xxl)
-                        .padding(.vertical, DS.Space.xl)
-                }
+            BrowseStateContainer(state: loadState,
+                                 isEmpty: playlists.isEmpty,
+                                 errorTitle: "Couldn’t load Playlists",
+                                 emptyTitle: "No Playlists",
+                                 emptySystemImage: "music.note.list",
+                                 emptyDescription: "This server has no audio playlists.",
+                                 loading: { MusicSkeleton() }) {
+                playlistList
+                    .padding(.horizontal, compactWidth ? DS.pagePadding(compact: true) : DS.Space.xxl)
+                    .padding(.vertical, DS.Space.xl)
             }
         }
         .task(id: loadIdentity) { await load() }

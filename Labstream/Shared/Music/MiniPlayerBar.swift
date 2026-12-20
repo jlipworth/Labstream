@@ -40,33 +40,20 @@ struct VisionNowPlayingPanel: View {
             // Player-level dismissal follows Labstream's visionOS video-player
             // convention: Close is the leading navigation/cancellation affordance.
             .overlay(alignment: .topLeading) {
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
-                        .font(.body.weight(.semibold))
-                        .padding(DS.Space.md)
-                }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.circle)
-                .frame(minWidth: 60, minHeight: 60)
-                .padding(DS.Space.lg)
-                .accessibilityLabel("Close")
+                NowPlayingOverlayButton(systemImage: "xmark",
+                                        accessibilityLabel: "Close",
+                                        minHitSide: 60,
+                                        action: onDismiss)
             }
             // Stop is a playback action, not navigation, so it occupies the
             // trailing utility-action position rather than displacing Close.
             .overlay(alignment: .topTrailing) {
-                Button {
+                NowPlayingOverlayButton(systemImage: "stop.fill",
+                                        accessibilityLabel: "Stop music",
+                                        minHitSide: 60) {
                     player.stop()
                     onDismiss()
-                } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.body.weight(.semibold))
-                        .padding(DS.Space.md)
                 }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.circle)
-                .frame(minWidth: 60, minHeight: 60)
-                .padding(DS.Space.lg)
-                .accessibilityLabel("Stop music")
             }
     }
 }
@@ -129,37 +116,19 @@ struct MiniPlayerBar: View {
     private var nowPlayingPanel: some View {
         NowPlayingView(scrollToQueue: presentation.scrollToQueue)
             .frame(width: 620, height: 700)
-            .overlay(alignment: .topTrailing) { closeButton }
-            .overlay(alignment: .topLeading) { stopButton }
+            .overlay(alignment: .topTrailing) {
+                NowPlayingOverlayButton(systemImage: "xmark", accessibilityLabel: "Close") {
+                    presentation.dismiss()
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                NowPlayingOverlayButton(systemImage: "stop.fill", accessibilityLabel: "Stop music") {
+                    player.stop()
+                    presentation.dismiss()
+                }
+            }
     }
     #endif
-
-    private var closeButton: some View {
-        Button { presentation.dismiss() } label: {
-            Image(systemName: "xmark")
-                .font(.body.weight(.semibold))
-                .padding(DS.Space.md)
-        }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.circle)
-        .padding(DS.Space.lg)
-        .accessibilityLabel("Close")
-    }
-
-    private var stopButton: some View {
-        Button {
-            player.stop()
-            presentation.dismiss()
-        } label: {
-            Image(systemName: "stop.fill")
-                .font(.body.weight(.semibold))
-                .padding(DS.Space.md)
-        }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.circle)
-        .padding(DS.Space.lg)
-        .accessibilityLabel("Stop music")
-    }
 
     @ViewBuilder
     private func bar(for current: MediaItem) -> some View {
@@ -239,7 +208,7 @@ struct MiniPlayerBar: View {
                 .buttonStyle(.plain)
                 .help("Open Now Playing")
 
-                MacMiniPlayerScrubber()
+                MusicPlaybackScrubber(style: .compactMacBar)
             }
             .frame(minWidth: 180, idealWidth: 280, maxWidth: 360)
 
@@ -485,12 +454,12 @@ struct MiniPlayerBar: View {
 
     private func moreMenu(for current: MediaItem) -> some View {
         Menu {
-            if let artist = artistItem(for: current) {
+            if let artist = current.navigableMusicArtist {
                 Button { navigate(to: artist) } label: {
                     Label("Go to Artist", systemImage: "music.mic")
                 }
             }
-            if let album = albumItem(for: current) {
+            if let album = current.navigableMusicAlbum() {
                 Button { navigate(to: album) } label: {
                     Label("Go to Album", systemImage: "square.stack")
                 }
@@ -529,20 +498,6 @@ struct MiniPlayerBar: View {
         case .all: "Repeat All"
         case .one: "Repeat One"
         }
-    }
-
-    private func artistItem(for track: MediaItem) -> MediaItem? {
-        guard let key = track.grandparentRatingKey,
-              let title = track.grandparentTitle else { return nil }
-        return MediaItem(ratingKey: key, title: title, type: "artist",
-                         thumb: track.grandparentThumb)
-    }
-
-    private func albumItem(for track: MediaItem) -> MediaItem? {
-        guard let key = track.parentRatingKey,
-              let title = track.parentTitle else { return nil }
-        return MediaItem(ratingKey: key, title: title, type: "album",
-                         thumb: track.parentThumb)
     }
 
     private func navigate(to item: MediaItem) {
@@ -591,41 +546,6 @@ private struct MiniPlayerProgressHairline: View {
         .allowsHitTesting(false)
     }
 }
-
-#if os(macOS)
-/// The Mac bar's playhead slider. Its own view so the 0.5 s `elapsedSeconds` tick
-/// invalidates only the slider, not the whole bar.
-private struct MacMiniPlayerScrubber: View {
-    @Environment(MusicPlayerController.self) private var player
-    @State private var isScrubbing = false
-    @State private var scrubSeconds: Double = 0
-
-    var body: some View {
-        Slider(value: Binding(
-            get: { isScrubbing ? scrubSeconds : player.elapsedSeconds },
-            set: { scrubSeconds = $0 }
-        ), in: 0...max(player.durationSeconds, 1), onEditingChanged: { editing in
-            if editing {
-                scrubSeconds = player.elapsedSeconds
-                isScrubbing = true
-            } else {
-                player.seek(to: scrubSeconds)
-                isScrubbing = false
-            }
-        })
-        .controlSize(.small)
-        .accessibilityLabel("Playback position")
-        .accessibilityValue(timeValue)
-        .help("Scrub track")
-    }
-
-    private var timeValue: String {
-        let current = Int(isScrubbing ? scrubSeconds : player.elapsedSeconds)
-        let duration = Int(player.durationSeconds)
-        return "\(current / 60):\(String(format: "%02d", current % 60)) of \(duration / 60):\(String(format: "%02d", duration % 60))"
-    }
-}
-#endif
 
 #if os(iOS)
 extension View {

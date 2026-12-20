@@ -381,13 +381,14 @@ struct SettingsView: View {
 
     private var playbackFooter: String {
         let active = "Current \(appModel.activeStreamingQualityScopeLabel) cap: \(StreamingQuality.label(kbps: appModel.activeStreamingQualityKbps))."
+        let spotlightNote = "Spotlight & Siri suggestions can expose browsed media titles to system surfaces; turn them off to stop new indexing and clear Labstream's Spotlight index."
         switch appModel.activeBackend {
         case .plex:
-            return active + " Home/Local applies when the selected Plex connection is advertised as local; Internet/Remote applies otherwise. These are maximum/default caps, not a Direct Play guarantee. Adaptive Bitrate may reopen the stream at a lower or higher capped quality after sustained stalls or healthy playback. Spotlight & Siri suggestions can expose browsed media titles to system surfaces; turn them off to stop new indexing and clear Labstream's Spotlight index."
-        case .jellyfin:
-            return active + " Jellyfin currently uses the Internet/Remote cap. Adaptive Bitrate may reopen transcoded streams at a lower or higher capped quality after sustained stalls or healthy playback. Spotlight & Siri suggestions can expose browsed media titles to system surfaces; turn them off to stop new indexing and clear Labstream's Spotlight index. Skip modes are honored when marker data exists."
-        case .emby:
-            return active + " Emby currently uses the Internet/Remote cap. Adaptive Bitrate may reopen transcoded streams at a lower or higher capped quality after sustained stalls or healthy playback. Spotlight & Siri suggestions can expose browsed media titles to system surfaces; turn them off to stop new indexing and clear Labstream's Spotlight index."
+            return "\(active) Home/Local applies when the selected Plex connection is advertised as local; Internet/Remote applies otherwise. These are maximum/default caps, not a Direct Play guarantee. Adaptive Bitrate may reopen the stream at a lower or higher capped quality after sustained stalls or healthy playback. \(spotlightNote)"
+        case .jellyfin, .emby:
+            let backendName = appModel.activeBackend.displayName
+            let skipNote = appModel.activeBackend == .jellyfin ? " Skip modes are honored when marker data exists." : ""
+            return "\(active) \(backendName) currently uses the Internet/Remote cap. Adaptive Bitrate may reopen transcoded streams at a lower or higher capped quality after sustained stalls or healthy playback. \(spotlightNote)\(skipNote)"
         }
     }
 
@@ -543,37 +544,22 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(rediscovering || selectingPlexServerID != nil || checkingPlexServers)
-            case .jellyfin:
-                if let url = appModel.jellyfinServerBaseURL {
+            case .jellyfin, .emby:
+                let backend = appModel.activeBackend
+                if let url = appModel.mediaBrowserServerBaseURL(for: backend) {
                     LabeledContent("Connection", value: url.absoluteString)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                if let userID = appModel.jellyfinUserID {
+                if let userID = appModel.mediaBrowserUserID(for: backend) {
                     LabeledContent("User ID", value: userID)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
                 Button(role: .destructive) {
-                    confirmingDifferentServerSignIn = .jellyfin
+                    confirmingDifferentServerSignIn = backend
                 } label: {
-                    Label("Sign in to a different Jellyfin server", systemImage: "arrow.triangle.2.circlepath")
-                }
-            case .emby:
-                if let url = appModel.embyServerBaseURL {
-                    LabeledContent("Connection", value: url.absoluteString)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                if let userID = appModel.embyUserID {
-                    LabeledContent("User ID", value: userID)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Button(role: .destructive) {
-                    confirmingDifferentServerSignIn = .emby
-                } label: {
-                    Label("Sign in to a different Emby server", systemImage: "arrow.triangle.2.circlepath")
+                    Label("Sign in to a different \(backend.displayName) server", systemImage: "arrow.triangle.2.circlepath")
                 }
             }
         } header: {
@@ -795,7 +781,9 @@ struct SettingsView: View {
                     await artworkPipeline.clear()
                     clearingImageCache = false
                     clearedImageCache = true
-                    scheduleClearedImageCacheReset()
+                    scheduleTransientFeedbackReset(
+                        resetID: $clearedImageCacheResetID,
+                        flag: $clearedImageCache)
                 }
             } label: {
                 if clearedImageCache {
@@ -813,7 +801,11 @@ struct SettingsView: View {
                 SpotlightIndexer.deleteAll { ok in
                     Task { @MainActor in
                         clearedSpotlightIndex = ok
-                        if ok { scheduleClearedSpotlightIndexReset() }
+                        if ok {
+                            scheduleTransientFeedbackReset(
+                                resetID: $clearedSpotlightIndexResetID,
+                                flag: $clearedSpotlightIndex)
+                        }
                         AppDiagnostics.record(.settingsUI, "spotlight_index.clear_requested", fields: [
                             "accepted": .bool(ok),
                         ])
@@ -840,25 +832,14 @@ struct SettingsView: View {
     }
 
 
-    private func scheduleClearedImageCacheReset() {
-        let resetID = UUID()
-        clearedImageCacheResetID = resetID
+    private func scheduleTransientFeedbackReset(resetID: Binding<UUID?>, flag: Binding<Bool>) {
+        let token = UUID()
+        resetID.wrappedValue = token
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard clearedImageCacheResetID == resetID else { return }
-            clearedImageCache = false
-            clearedImageCacheResetID = nil
-        }
-    }
-
-    private func scheduleClearedSpotlightIndexReset() {
-        let resetID = UUID()
-        clearedSpotlightIndexResetID = resetID
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard clearedSpotlightIndexResetID == resetID else { return }
-            clearedSpotlightIndex = false
-            clearedSpotlightIndexResetID = nil
+            try? await Task.sleep(for: .seconds(3))
+            guard resetID.wrappedValue == token else { return }
+            flag.wrappedValue = false
+            resetID.wrappedValue = nil
         }
     }
 
@@ -885,7 +866,9 @@ struct SettingsView: View {
                 ])
                 PlatformPasteboard.copy(diagnosticReportText)
                 copiedDiagnostics = true
-                scheduleCopiedDiagnosticsReset()
+                scheduleTransientFeedbackReset(
+                    resetID: $copiedDiagnosticsResetID,
+                    flag: $copiedDiagnostics)
             } label: {
                 if copiedDiagnostics {
                     Label("Copied diagnostic report", systemImage: "checkmark")
@@ -999,28 +982,10 @@ struct SettingsView: View {
         #endif
     }
 
-    private func scheduleCopiedDiagnosticsReset() {
-        let resetID = UUID()
-        copiedDiagnosticsResetID = resetID
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard copiedDiagnosticsResetID == resetID else { return }
-            copiedDiagnostics = false
-            copiedDiagnosticsResetID = nil
-        }
-    }
-
     // MARK: Account
 
     private var signOutConfirmationMessage: String {
-        switch appModel.activeBackend {
-        case .plex:
-            return "Signing back in requires authorizing this device with plex.tv again."
-        case .jellyfin:
-            return "Signing back in requires connecting to your Jellyfin server again."
-        case .emby:
-            return "Signing back in requires connecting to your Emby server again."
-        }
+        SignOutConfirmationCopy.singleBackendMessage(for: appModel.activeBackend)
     }
 
     private var differentServerConfirmationBinding: Binding<Bool> {
@@ -1071,9 +1036,7 @@ struct SettingsView: View {
                 } label: {
                     Label("Refresh account identity", systemImage: "person.crop.circle.badge.checkmark")
                 }
-            case .jellyfin:
-                EmptyView()
-            case .emby:
+            case .jellyfin, .emby:
                 EmptyView()
             }
 
@@ -1165,10 +1128,7 @@ struct SettingsView: View {
     }
 
     private var signOutAllConfirmationMessage: String {
-        let affected = MediaBackendSignOutAllPresentation.affectedBackendsDescription(
-            authManager.savedAuthenticatedBackends
-        )
-        return "This signs out of \(affected). Downloaded media will remain on this device and can be used again after signing back in."
+        SignOutConfirmationCopy.allBackendsMessage(for: authManager.savedAuthenticatedBackends)
     }
 
     private func handleSignOutAllConfirmation(
@@ -1203,6 +1163,25 @@ private enum MacSettingsSignInHandoff {
     }
 }
 #endif
+
+/// Shared sign-out confirmation copy used by `SettingsView` and `MacRootShell`.
+enum SignOutConfirmationCopy {
+    static func singleBackendMessage(for backend: MediaBackendKind) -> String {
+        switch backend {
+        case .plex:
+            "Signing back in requires authorizing this device with plex.tv again."
+        case .jellyfin:
+            "Signing back in requires connecting to your Jellyfin server again."
+        case .emby:
+            "Signing back in requires connecting to your Emby server again."
+        }
+    }
+
+    static func allBackendsMessage(for savedBackends: [MediaBackendKind]) -> String {
+        let affected = MediaBackendSignOutAllPresentation.affectedBackendsDescription(savedBackends)
+        return "This signs out of \(affected). Downloaded media will remain on this device and can be used again after signing back in."
+    }
+}
 
 /// Value-based Settings navigation, so the iPhone/iPad shell can carry the Settings path between
 /// the compact sheet and the regular-width tab across a size-class change.

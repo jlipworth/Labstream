@@ -106,23 +106,13 @@ struct ContainerBrowserView: View {
 
     private var containerScroll: some View {
         ScrollView {
-            switch loadState {
-            case .idle, .loading:
-                ProgressView("Loading…")
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity, minHeight: 360)
-            case .failed(let message):
-                ContentUnavailableView("Couldn’t load \(container.title)",
-                                       systemImage: "exclamationmark.triangle",
-                                       description: Text(message))
-                    .frame(maxWidth: .infinity, minHeight: 360)
-            case .loaded:
-                if children.isEmpty {
-                    ContentUnavailableView(emptyTitle,
-                                           systemImage: emptySystemImage,
-                                           description: Text(emptyDescription))
-                        .frame(maxWidth: .infinity, minHeight: 360)
-                } else if childrenAreEpisodes {
+            BrowseStateContainer(state: loadState,
+                                 isEmpty: children.isEmpty,
+                                 errorTitle: "Couldn’t load \(container.title)",
+                                 emptyTitle: emptyTitle,
+                                 emptySystemImage: emptySystemImage,
+                                 emptyDescription: emptyDescription) {
+                if childrenAreEpisodes {
                     episodeList
                 } else {
                     posterGrid
@@ -165,47 +155,41 @@ struct ContainerBrowserView: View {
 
     private var collectionBody: some View {
         ScrollView {
-            switch collectionPaging.loadState {
-            case .idle, .loading:
-                ProgressView("Loading collection…")
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity, minHeight: 360)
-            case .failed(let message):
-                ContentUnavailableView("Couldn’t load \(container.title)",
-                                       systemImage: "exclamationmark.triangle",
-                                       description: Text(message))
-                    .frame(maxWidth: .infinity, minHeight: 360)
-            case .loaded:
-                if collectionPaging.slots.isEmpty {
-                    VStack(spacing: DS.Space.xl) {
-                        CollectionDetailHeader(collection: container, total: nil)
-                        ContentUnavailableView(emptyTitle,
-                                               systemImage: emptySystemImage,
-                                               description: Text(emptyDescription))
-                            .frame(maxWidth: .infinity, minHeight: 280)
-                    }
-                    .modifier(ContainerPagePadding(compactWidth: compactWidth))
-                } else {
-                    VStack(alignment: .leading, spacing: collectionStackSpacing) {
-                        CollectionDetailHeader(collection: container, total: collectionPaging.total)
-                        LazyVGrid(columns: collectionColumns, spacing: collectionRowSpacing) {
-                            ForEach(Array(collectionPaging.slots.enumerated()), id: \.offset) { index, slot in
-                                if let item = slot {
-                                    NavigationLink(value: item) {
-                                        PosterCell(item: item, width: collectionPosterWidth)
-                                    }
-                                    .cardLink()
-                                    .id(index)
-                                } else {
-                                    LibraryPlaceholderPoster(width: collectionPosterWidth)
-                                        .id(index)
-                                        .task { await prefetchCollectionPage(containing: index) }
+            BrowseStateContainer(state: collectionPaging.loadState,
+                                 isEmpty: collectionPaging.slots.isEmpty,
+                                 errorTitle: "Couldn’t load \(container.title)",
+                                 loading: {
+                                     BrowseLoadingPlaceholder(title: "Loading collection…", minHeight: 360)
+                                 },
+                                 empty: {
+                                     VStack(spacing: DS.Space.xl) {
+                                         CollectionDetailHeader(collection: container, total: nil)
+                                         BrowseUnavailablePlaceholder(title: emptyTitle,
+                                                                      systemImage: emptySystemImage,
+                                                                      description: emptyDescription,
+                                                                      minHeight: 280)
+                                     }
+                                     .modifier(ContainerPagePadding(compactWidth: compactWidth))
+                                 }) {
+                VStack(alignment: .leading, spacing: collectionStackSpacing) {
+                    CollectionDetailHeader(collection: container, total: collectionPaging.total)
+                    LazyVGrid(columns: collectionColumns, spacing: collectionRowSpacing) {
+                        ForEach(Array(collectionPaging.slots.enumerated()), id: \.offset) { index, slot in
+                            if let item = slot {
+                                NavigationLink(value: item) {
+                                    PosterCell(item: item, width: collectionPosterWidth)
                                 }
+                                .cardLink()
+                                .id(index)
+                            } else {
+                                LibraryPlaceholderPoster(width: collectionPosterWidth)
+                                    .id(index)
+                                    .task { await prefetchCollectionPage(containing: index) }
                             }
                         }
                     }
-                    .modifier(ContainerPagePadding(compactWidth: compactWidth))
                 }
+                .modifier(ContainerPagePadding(compactWidth: compactWidth))
             }
         }
         #if os(tvOS)
@@ -272,16 +256,16 @@ struct ContainerBrowserView: View {
         .padding(.horizontal, CGFloat(metrics.horizontalPadding))
         .padding(.vertical, DS.Space.lg)
         #else
-        LazyVGrid(columns: columns, spacing: compactWidth ? DS.Space.lg : DS.Space.xxl) {
+        LazyVGrid(columns: columns, spacing: DS.Space.xxl) {
             ForEach(Array(children.enumerated()), id: \.element.containerRowIdentity) { _, child in
                 NavigationLink(value: child) {
-                    PosterCell(item: child, width: DS.Poster.gridMin(compact: compactWidth))
+                    PosterCell(item: child, width: DS.Poster.gridMin(compact: false))
                 }
                 .cardLink()
                 .videoCardContextMenu(for: child)
             }
         }
-        .padding(DS.pagePadding(compact: compactWidth))
+        .padding(DS.pagePadding(compact: false))
         #endif
     }
 
@@ -530,21 +514,20 @@ extension Array where Element == MediaItem {
     }
 }
 
-/// A wide episode row used inside a season: thumbnail + "S{x}E{y} · Title" + summary,
-/// with a continue-watching sliver when the episode carries a resume offset.
+/// A wide episode row used inside a season on non-iOS platforms: thumbnail +
+/// "S{x}E{y} · Title" + summary, with a continue-watching sliver when the episode carries
+/// a resume offset.
 struct EpisodeRow: View {
     let episode: MediaItem
-    @Environment(\.labstreamCompactWidth) private var compactWidth
+
+    private static let thumbWidth: CGFloat = 200
+    private static let thumbHeight = round(thumbWidth * 9 / 16)
 
     var body: some View {
-        // Shrink the 16:9 thumbnail on compact width so the title/summary column
-        // isn't squeezed to a sliver on a narrow phone.
-        let thumbWidth: CGFloat = compactWidth ? 128 : 200
-        let thumbHeight = round(thumbWidth * 9 / 16)
-        HStack(alignment: .top, spacing: compactWidth ? DS.Space.md : DS.Space.lg) {
+        HStack(alignment: .top, spacing: DS.Space.lg) {
             PosterImage(path: episode.thumb ?? episode.parentThumb,
-                        width: thumbWidth,
-                        height: thumbHeight,
+                        width: Self.thumbWidth,
+                        height: Self.thumbHeight,
                         cornerRadius: DS.Radius.poster)
                 .overlay(alignment: .bottom) { progressSliver }
 

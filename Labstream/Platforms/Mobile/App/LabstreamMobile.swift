@@ -17,10 +17,8 @@ struct LabstreamMobile: App {
         let runtime = AppRuntime.make()
         _runtime = State(initialValue: runtime)
         #if DEBUG
-        if let runtime {
-            DebugUITestLaunchConfiguration.configure(appModel: runtime.appModel,
-                                                     bootstrap: runtime.bootstrap)
-        }
+        DebugUITestLaunchConfiguration.configure(appModel: runtime.appModel,
+                                                 bootstrap: runtime.bootstrap)
         #endif
     }
 
@@ -36,7 +34,7 @@ struct LabstreamMobile: App {
                     // DEBUG-only capture route for folded-landscape evidence (no-op otherwise).
                     .debugCaptureOrientation()
             } else {
-                SecureStorageUnavailableView()
+                EmptyView()
             }
         }
     }

@@ -30,19 +30,10 @@ struct LibrariesView: View {
     @State private var tvRememberedCard: String?
 
     var body: some View {
-        Group {
-            switch loadState {
-            case .idle, .loading:
-                ProgressView("Loading…")
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .failed(let message):
-                ContentUnavailableView("Couldn’t load libraries",
-                                       systemImage: "exclamationmark.triangle",
-                                       description: Text(message))
-            case .loaded:
-                librariesList
-            }
+        BrowseStateContainer(state: loadState,
+                             errorTitle: "Couldn’t load libraries",
+                             minHeight: nil) {
+            librariesList
         }
         .labstreamTopLevelNavigationTitle("Libraries")
         .navigationDestination(for: LibraryRootItem.Destination.self) { destination in
@@ -535,42 +526,38 @@ struct LibraryGridView: View {
 
                     ScrollView {
                         VStack(alignment: .leading, spacing: DS.Space.lg) {
-                            switch paging.loadState {
-                            case .idle, .loading:
-                                SkeletonGrid(availableWidth: geometry.size.width)
-                            case .failed(let message):
-                                ContentUnavailableView("Couldn’t load \(source.title)",
-                                                       systemImage: "exclamationmark.triangle",
-                                                       description: Text(message))
-                                    .frame(maxWidth: .infinity, minHeight: 360)
-                            case .loaded:
-                                if paging.slots.isEmpty {
-                                    emptyState
-                                } else {
-                                    let metrics = gridMetrics(availableWidth: geometry.size.width,
-                                                              globalMinX: geometry.frame(in: .global).minX)
-                                    LazyVGrid(columns: gridColumns(metrics: metrics),
-                                              spacing: metrics?.rowSpacing ?? regularGridRowSpacing) {
-                                        ForEach(Array(paging.slots.enumerated()), id: \.offset) { index, slot in
-                                            LibraryGridSlot(index: index,
-                                                            item: slot,
-                                                            width: metrics?.posterWidth ?? regularPosterWidth,
-                                                            usesDenseLabels: metrics != nil || usesTelevisionGrid) {
-                                                await prefetchPage(containing: index)
-                                            }
-                                            // Keep the stable sparse-grid offset as the scroll target for
-                                            // the A–Z rail while giving the loaded/placeholder subtrees
-                                            // different identities below. Without the inner identity split,
-                                            // SwiftUI can recycle a placeholder view after a fast alphabet
-                                            // jump and leave the slot blank/missing metadata once the page
-                                            // arrives.
-                                            .id(index)
+                            BrowseStateContainer(state: paging.loadState,
+                                                 isEmpty: paging.slots.isEmpty,
+                                                 errorTitle: "Couldn’t load \(source.title)",
+                                                 loading: {
+                                                     SkeletonGrid(availableWidth: geometry.size.width)
+                                                 },
+                                                 empty: {
+                                                     emptyState
+                                                 }) {
+                                let metrics = gridMetrics(availableWidth: geometry.size.width,
+                                                          globalMinX: geometry.frame(in: .global).minX)
+                                LazyVGrid(columns: gridColumns(metrics: metrics),
+                                          spacing: metrics?.rowSpacing ?? regularGridRowSpacing) {
+                                    ForEach(Array(paging.slots.enumerated()), id: \.offset) { index, slot in
+                                        LibraryGridSlot(index: index,
+                                                        item: slot,
+                                                        width: metrics?.posterWidth ?? regularPosterWidth,
+                                                        usesDenseLabels: metrics != nil || usesTelevisionGrid) {
+                                            await prefetchPage(containing: index)
                                         }
+                                        // Keep the stable sparse-grid offset as the scroll target for
+                                        // the A–Z rail while giving the loaded/placeholder subtrees
+                                        // different identities below. Without the inner identity split,
+                                        // SwiftUI can recycle a placeholder view after a fast alphabet
+                                        // jump and leave the slot blank/missing metadata once the page
+                                        // arrives.
+                                        .id(index)
                                     }
-                                    .padding(.horizontal, metrics?.horizontalPadding ?? regularGridHorizontalPadding)
-                                    .padding(.vertical, gridVerticalPadding(metrics: metrics))
-                                    .padding(.trailing, metrics?.trailingReservation ?? regularGridTrailingReservation)
                                 }
+                                .padding(.horizontal, metrics?.horizontalPadding ?? regularGridHorizontalPadding)
+                                .padding(.vertical, gridVerticalPadding(metrics: metrics))
+                                .padding(.trailing, metrics?.trailingReservation ?? regularGridTrailingReservation)
                             }
                         }
                     }
@@ -656,10 +643,7 @@ struct LibraryGridView: View {
         return MobileLibraryGridLayout.metrics(availableWidth: Double(availableWidth),
                                                style: .television)
         #else
-        guard compactWidth else { return nil }
-        let reservation = nonVisionAlphabetRailVisible ? LibraryAlphabetRail.compactGridTrailingReservation : 0
-        return MobileLibraryGridLayout.metrics(availableWidth: Double(availableWidth),
-                                               trailingReservation: Double(reservation))
+        return nil
         #endif
     }
 
@@ -832,77 +816,62 @@ struct LibraryGridView: View {
     }
 
     private var sortMenu: some View {
-        Menu {
-            Picker("Sort", selection: $sort) {
-                ForEach(availableSorts) { option in
-                    Text(option.label).tag(option)
-                }
-            }
-        } label: {
-            Label(sort.label, systemImage: "arrow.up.arrow.down")
-                .font(.callout)
-        }
-        .buttonStyle(.bordered)
-        #if os(tvOS)
-        .controlSize(.small)
-        .fixedSize()
-        #endif
+        browseMenu(title: "Sort", selection: $sort, options: availableSorts,
+                   label: sort.label, systemImage: "arrow.up.arrow.down")
     }
 
     private var filterMenu: some View {
+        browseMenu(title: "Filter", selection: $filter, options: availableFilters,
+                   label: "Filter", systemImage: "line.3.horizontal.decrease.circle")
+    }
+
+    private func browseMenu<Option: Identifiable & Hashable>(
+        title: String,
+        selection: Binding<Option>,
+        options: [Option],
+        label: String,
+        systemImage: String
+    ) -> some View where Option: BrowseMenuOption {
         Menu {
-            Picker("Filter", selection: $filter) {
-                ForEach(availableFilters) { option in
+            Picker(title, selection: selection) {
+                ForEach(options) { option in
                     Text(option.label).tag(option)
                 }
             }
         } label: {
-            Label("Filter", systemImage: "line.3.horizontal.decrease.circle")
+            Label(label, systemImage: systemImage)
                 .font(.callout)
         }
-        .buttonStyle(.bordered)
-        #if os(tvOS)
-        .controlSize(.small)
-        .fixedSize()
-        #endif
+        .libraryBrowseControlStyle()
     }
 
     private var activeSortChip: some View {
-        Button {
+        activeClearChip(title: sort.label, accessibilityLabel: "Clear \(sort.label) sort") {
             sort = .titleAscending
-        } label: {
-            HStack(spacing: DS.Space.xs) {
-                Text(sort.label)
-                Image(systemName: "xmark.circle.fill")
-                    .imageScale(.small)
-            }
-            .font(.callout)
         }
-        .buttonStyle(.bordered)
-        #if os(tvOS)
-        .controlSize(.small)
-        .fixedSize()
-        #endif
-        .accessibilityLabel("Clear \(sort.label) sort")
     }
 
     private var activeFilterChip: some View {
-        Button {
+        activeClearChip(title: filter.label, accessibilityLabel: "Clear \(filter.label) filter") {
             filter = .all
-        } label: {
+        }
+    }
+
+    private func activeClearChip(
+        title: String,
+        accessibilityLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
             HStack(spacing: DS.Space.xs) {
-                Text(filter.label)
+                Text(title)
                 Image(systemName: "xmark.circle.fill")
                     .imageScale(.small)
             }
             .font(.callout)
         }
-        .buttonStyle(.bordered)
-        #if os(tvOS)
-        .controlSize(.small)
-        .fixedSize()
-        #endif
-        .accessibilityLabel("Clear \(filter.label) filter")
+        .libraryBrowseControlStyle()
+        .accessibilityLabel(accessibilityLabel)
     }
 
     private var emptyState: some View {
@@ -1173,36 +1142,32 @@ private struct SkeletonGrid: View {
     @Environment(\.labstreamCompactWidth) private var compactWidth
     let availableWidth: CGFloat
 
-    var body: some View {
+    private var measuredMetrics: MobileLibraryGridLayout.Metrics? {
         #if os(tvOS)
-        let metrics = MobileLibraryGridLayout.metrics(availableWidth: Double(availableWidth),
-                                                      style: .television)
-        let columns = Array(repeating: GridItem(.fixed(metrics.posterWidth), spacing: metrics.gutter),
-                            count: metrics.columnCount)
-        let width = metrics.posterWidth
-        let horizontalPadding = metrics.horizontalPadding
-        let verticalPadding: CGFloat = DS.Space.lg
-        let rowSpacing = metrics.rowSpacing
+        MobileLibraryGridLayout.metrics(availableWidth: Double(availableWidth), style: .television)
+        #elseif os(iOS)
+        MobileLibraryGridLayout.metrics(availableWidth: Double(availableWidth),
+                                        style: compactWidth ? .compact : .regular)
         #else
-        #if os(iOS)
-        let metrics: MobileLibraryGridLayout.Metrics? = MobileLibraryGridLayout.metrics(
-            availableWidth: Double(availableWidth),
-            style: compactWidth ? .compact : .regular)
-        #else
-        let metrics = compactWidth
-            ? MobileLibraryGridLayout.metrics(availableWidth: Double(availableWidth))
-            : nil
+        nil
         #endif
+    }
+
+    var body: some View {
+        let metrics = measuredMetrics
         let columns = metrics.map {
             Array(repeating: GridItem(.fixed($0.posterWidth), spacing: $0.gutter), count: $0.columnCount)
         } ?? [GridItem(.adaptive(minimum: DS.Poster.gridMin(compact: false),
                                 maximum: DS.Poster.gridMax(compact: false)),
                        spacing: DS.gridGutter(compact: false))]
         let width = metrics?.posterWidth ?? DS.Poster.gridMin(compact: false)
-        let horizontalPadding = metrics?.horizontalPadding ?? DS.pagePadding(compact: compactWidth)
+        let horizontalPadding = metrics?.horizontalPadding ?? DS.pagePadding(compact: false)
+        #if os(tvOS)
+        let verticalPadding: CGFloat = DS.Space.lg
+        #else
         let verticalPadding = horizontalPadding
-        let rowSpacing = metrics?.rowSpacing ?? DS.Space.xxl
         #endif
+        let rowSpacing = metrics?.rowSpacing ?? DS.Space.xxl
         LazyVGrid(columns: columns, spacing: rowSpacing) {
             ForEach(0..<12, id: \.self) { _ in
                 LibraryPlaceholderPoster(width: width)
@@ -1210,5 +1175,22 @@ private struct SkeletonGrid: View {
         }
         .padding(.horizontal, horizontalPadding)
         .padding(.vertical, verticalPadding)
+    }
+}
+
+private protocol BrowseMenuOption {
+    var label: String { get }
+}
+
+extension LibraryBrowseSort: BrowseMenuOption {}
+extension LibraryBrowseFilter: BrowseMenuOption {}
+
+private extension View {
+    func libraryBrowseControlStyle() -> some View {
+        buttonStyle(.bordered)
+        #if os(tvOS)
+            .controlSize(.small)
+            .fixedSize()
+        #endif
     }
 }

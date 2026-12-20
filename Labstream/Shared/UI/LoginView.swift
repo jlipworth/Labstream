@@ -120,6 +120,35 @@ struct LoginView: View {
     private static let compactColumnMaximumWidth = CGFloat(MobileShellLayoutPolicy.loginColumnMaximumWidth)
 
     var body: some View {
+        platformLoginLayout
+            .onChange(of: authManager.state) { _, newValue in
+                switch newValue {
+                case .failed(let message):
+                    errorMessage = message
+                    working = false
+                    selectingEmbyConnectServerID = nil
+                    webAuth.cancel()
+                case .authenticated:
+                    // Token arrived via polling — close the web sheet so it doesn't
+                    // linger over the now-authenticated app.
+                    working = false
+                    selectingEmbyConnectServerID = nil
+                    webAuth.cancel()
+                case .awaitingJellyfinQuickConnect, .awaitingEmbyConnectPin, .awaitingEmbyServerSelection:
+                    working = false
+                default:
+                    break
+                }
+            }
+            .onDisappear {
+                authTasks.cancel()
+                webAuth.cancel()
+                authManager.cancelPendingLogin()
+            }
+    }
+
+    @ViewBuilder
+    private var platformLoginLayout: some View {
         #if os(macOS)
         macLoginLayout
         #elseif os(tvOS)
@@ -167,30 +196,6 @@ struct LoginView: View {
         // label color (the segmented backend picker keeps its system selection pill).
         .tint(.primary)
         #endif
-        .onChange(of: authManager.state) { _, newValue in
-            switch newValue {
-            case .failed(let message):
-                errorMessage = message
-                working = false
-                selectingEmbyConnectServerID = nil
-                webAuth.cancel()
-            case .authenticated:
-                // Token arrived via polling — close the web sheet so it doesn't
-                // linger over the now-authenticated app.
-                working = false
-                selectingEmbyConnectServerID = nil
-                webAuth.cancel()
-            case .awaitingJellyfinQuickConnect, .awaitingEmbyConnectPin, .awaitingEmbyServerSelection:
-                working = false
-            default:
-                break
-            }
-        }
-        .onDisappear {
-            authTasks.cancel()
-            webAuth.cancel()
-            authManager.cancelPendingLogin()
-        }
         #endif
     }
 
@@ -231,28 +236,6 @@ struct LoginView: View {
         }
         .background(LoginBrandBackdrop())
         .focusScope(tvLoginFocusScope)
-        .onChange(of: authManager.state) { _, newValue in
-            switch newValue {
-            case .failed(let message):
-                errorMessage = message
-                working = false
-                selectingEmbyConnectServerID = nil
-                webAuth.cancel()
-            case .authenticated:
-                working = false
-                selectingEmbyConnectServerID = nil
-                webAuth.cancel()
-            case .awaitingJellyfinQuickConnect, .awaitingEmbyConnectPin, .awaitingEmbyServerSelection:
-                working = false
-            default:
-                break
-            }
-        }
-        .onDisappear {
-            authTasks.cancel()
-            webAuth.cancel()
-            authManager.cancelPendingLogin()
-        }
     }
     #endif
 
@@ -283,28 +266,6 @@ struct LoginView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MacLoginWindowBackground())
-        .onChange(of: authManager.state) { _, newValue in
-            switch newValue {
-            case .failed(let message):
-                errorMessage = message
-                working = false
-                selectingEmbyConnectServerID = nil
-                webAuth.cancel()
-            case .authenticated:
-                working = false
-                selectingEmbyConnectServerID = nil
-                webAuth.cancel()
-            case .awaitingJellyfinQuickConnect, .awaitingEmbyConnectPin, .awaitingEmbyServerSelection:
-                working = false
-            default:
-                break
-            }
-        }
-        .onDisappear {
-            authTasks.cancel()
-            webAuth.cancel()
-            authManager.cancelPendingLogin()
-        }
     }
     #endif
 
@@ -360,13 +321,16 @@ struct LoginView: View {
             password: $jellyfinPassword,
             signInMethod: $jellyfinSignInMethod,
             isWorking: working,
-            onUseCredentialsFallback: useJellyfinCredentialsFallback,
-            onChooseQuickConnect: chooseJellyfinQuickConnect,
-            onChooseCredentials: chooseJellyfinCredentials,
+            onUseCredentialsFallback: { switchToCredentialsFallback(for: .jellyfin) },
+            onChooseQuickConnect: {
+                jellyfinSignInMethod = .quickConnect
+                launchAuthTask { await startJellyfinQuickConnect() }
+            },
+            onChooseCredentials: { chooseCredentials(for: .jellyfin) },
             onStartQuickConnect: { launchAuthTask { await startJellyfinQuickConnect() } },
-            onSignInWithCredentials: { launchAuthTask { await startJellyfinLogin() } },
-            onChooseDifferentFromQuickConnect: cancelJellyfinAuthorizationAndResetMethod,
-            onChooseDifferentFromCredentials: resetJellyfinCredentialsMethod)
+            onSignInWithCredentials: { launchAuthTask { await startMediaBrowserLogin(for: .jellyfin) } },
+            onChooseDifferentFromQuickConnect: { resetSignInMethod(for: .jellyfin, cancelAuthorization: true) },
+            onChooseDifferentFromCredentials: { resetSignInMethod(for: .jellyfin, cancelAuthorization: false) })
     }
 
     // MARK: - Emby (Emby Connect PIN — primary — or server URL + username/password)
@@ -381,79 +345,52 @@ struct LoginView: View {
             signInMethod: $embySignInMethod,
             isWorking: working,
             selectingServerID: $selectingEmbyConnectServerID,
-            onUseServerURLFallback: useEmbyServerURLFallback,
-            onChooseConnectPin: chooseEmbyConnectPin,
-            onChooseServerCredentials: chooseEmbyServerCredentials,
+            onUseServerURLFallback: { switchToCredentialsFallback(for: .emby) },
+            onChooseConnectPin: {
+                embySignInMethod = .connectPin
+                launchAuthTask { await startEmbyConnect() }
+            },
+            onChooseServerCredentials: { chooseCredentials(for: .emby) },
             onStartConnectPin: { launchAuthTask { await startEmbyConnect() } },
             onSelectServer: selectEmbyConnectServer,
             onCancelServerSelection: cancelEmbyServerSelection,
-            onSignInWithCredentials: { launchAuthTask { await startEmbyLogin() } },
-            onChooseDifferentFromConnect: cancelEmbyAuthorizationAndResetMethod,
-            onChooseDifferentFromCredentials: resetEmbyCredentialsMethod)
+            onSignInWithCredentials: { launchAuthTask { await startMediaBrowserLogin(for: .emby) } },
+            onChooseDifferentFromConnect: { resetSignInMethod(for: .emby, cancelAuthorization: true) },
+            onChooseDifferentFromCredentials: { resetSignInMethod(for: .emby, cancelAuthorization: false) })
     }
 
-    private func useJellyfinCredentialsFallback() {
+    private func switchToCredentialsFallback(for backend: MediaBackendKind) {
         authTasks.cancel()
         authManager.cancelCurrentAuthorization()
-        jellyfinSignInMethod = .credentials
+        switch backend {
+        case .jellyfin: jellyfinSignInMethod = .credentials
+        case .emby: embySignInMethod = .credentials
+        case .plex: break
+        }
         working = false
     }
 
-    private func chooseJellyfinQuickConnect() {
-        jellyfinSignInMethod = .quickConnect
-        launchAuthTask { await startJellyfinQuickConnect() }
-    }
-
-    private func chooseJellyfinCredentials() {
+    private func chooseCredentials(for backend: MediaBackendKind) {
         errorMessage = nil
-        jellyfinSignInMethod = .credentials
+        switch backend {
+        case .jellyfin: jellyfinSignInMethod = .credentials
+        case .emby: embySignInMethod = .credentials
+        case .plex: break
+        }
     }
 
-    private func cancelJellyfinAuthorizationAndResetMethod() {
+    private func resetSignInMethod(for backend: MediaBackendKind, cancelAuthorization: Bool) {
         authTasks.cancel()
         errorMessage = nil
         working = false
-        authManager.cancelCurrentAuthorization()
-        jellyfinSignInMethod = nil
-    }
-
-    private func resetJellyfinCredentialsMethod() {
-        authTasks.cancel()
-        errorMessage = nil
-        working = false
-        jellyfinSignInMethod = nil
-    }
-
-    private func useEmbyServerURLFallback() {
-        authTasks.cancel()
-        authManager.cancelCurrentAuthorization()
-        embySignInMethod = .credentials
-        working = false
-    }
-
-    private func chooseEmbyConnectPin() {
-        embySignInMethod = .connectPin
-        launchAuthTask { await startEmbyConnect() }
-    }
-
-    private func chooseEmbyServerCredentials() {
-        errorMessage = nil
-        embySignInMethod = .credentials
-    }
-
-    private func cancelEmbyAuthorizationAndResetMethod() {
-        authTasks.cancel()
-        errorMessage = nil
-        working = false
-        authManager.cancelCurrentAuthorization()
-        embySignInMethod = nil
-    }
-
-    private func resetEmbyCredentialsMethod() {
-        authTasks.cancel()
-        errorMessage = nil
-        working = false
-        embySignInMethod = nil
+        if cancelAuthorization {
+            authManager.cancelCurrentAuthorization()
+        }
+        switch backend {
+        case .jellyfin: jellyfinSignInMethod = nil
+        case .emby: embySignInMethod = nil
+        case .plex: break
+        }
     }
 
     private func selectEmbyConnectServer(_ server: AuthManager.EmbyConnectServerChoice) {
@@ -512,22 +449,30 @@ struct LoginView: View {
         working = false
     }
 
-    private func startJellyfinLogin() async {
+    private func startMediaBrowserLogin(for backend: MediaBackendKind) async {
         errorMessage = nil
-        guard let server = MediaBrowserURL.normalizedServerURL(jellyfinServer) else {
-            errorMessage = "Enter a valid Jellyfin server URL."
+        let rawServer = backend == .jellyfin ? jellyfinServer : embyServer
+        let rawUsername = backend == .jellyfin ? jellyfinUsername : embyUsername
+        let password = backend == .jellyfin ? jellyfinPassword : embyPassword
+        let policy: BackendCredentialSignInPolicy = backend == .jellyfin ? .jellyfin : .emby
+
+        guard let server = MediaBrowserURL.normalizedServerURL(rawServer) else {
+            errorMessage = "Enter a valid \(backend.displayName) server URL."
             return
         }
-        let username = jellyfinUsername.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard BackendCredentialSignInPolicy.jellyfin.allowsSubmission(
-            server: jellyfinServer, username: username, password: jellyfinPassword) else {
-            errorMessage = "Enter your Jellyfin username."
+        let username = rawUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard policy.allowsSubmission(server: rawServer, username: username, password: password) else {
+            errorMessage = backend == .jellyfin
+                ? "Enter your Jellyfin username."
+                : "Enter your Emby username and password."
             return
         }
         working = true
-        await authManager.loginToJellyfin(server: server,
-                                          username: username,
-                                          password: jellyfinPassword)
+        if backend == .jellyfin {
+            await authManager.loginToJellyfin(server: server, username: username, password: password)
+        } else {
+            await authManager.loginToEmby(server: server, username: username, password: password)
+        }
         guard !Task.isCancelled else { return }
         working = false
     }
@@ -548,26 +493,6 @@ struct LoginView: View {
         errorMessage = nil
         working = true
         await authManager.startEmbyConnect()
-        guard !Task.isCancelled else { return }
-        working = false
-    }
-
-    private func startEmbyLogin() async {
-        errorMessage = nil
-        guard let server = MediaBrowserURL.normalizedServerURL(embyServer) else {
-            errorMessage = "Enter a valid Emby server URL."
-            return
-        }
-        let username = embyUsername.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard BackendCredentialSignInPolicy.emby.allowsSubmission(
-            server: embyServer, username: username, password: embyPassword) else {
-            errorMessage = "Enter your Emby username and password."
-            return
-        }
-        working = true
-        await authManager.loginToEmby(server: server,
-                                      username: username,
-                                      password: embyPassword)
         guard !Task.isCancelled else { return }
         working = false
     }

@@ -91,38 +91,34 @@ extension View {
 struct DetailCastRail: View {
     let roles: [Tag]
 
-    @Environment(\.labstreamCompactWidth) private var compactWidth
-
     private static let avatarSize: CGFloat = 68
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DS.Space.sm) {
-            RailSectionHeader(title: "Cast", destination: nil)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: DS.Space.lg) {
-                    ForEach(Array(roles.prefix(20).enumerated()), id: \.offset) { _, role in
-                        VStack(spacing: DS.Space.sm) {
-                            Circle()
-                                .fill(.quaternary)
-                                .frame(width: Self.avatarSize, height: Self.avatarSize)
-                                .overlay {
-                                    Text(Self.initials(role.tag))
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                            Text(role.tag)
-                                .font(.caption)
+        MediaRailContainer(title: "Cast",
+                           sectionSpacing: DS.Space.sm,
+                           itemSpacing: DS.Space.lg,
+                           alignment: .top,
+                           verticalPadding: DS.Space.xs,
+                           tracksScrollAnchor: false) { _ in
+            ForEach(Array(roles.prefix(20).enumerated()), id: \.offset) { _, role in
+                VStack(spacing: DS.Space.sm) {
+                    Circle()
+                        .fill(.quaternary)
+                        .frame(width: Self.avatarSize, height: Self.avatarSize)
+                        .overlay {
+                            Text(Self.initials(role.tag))
+                                .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .frame(width: Self.avatarSize + DS.Space.lg)
                         }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(role.tag)
-                    }
+                    Text(role.tag)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .frame(width: Self.avatarSize + DS.Space.lg)
                 }
-                .padding(.vertical, DS.Space.xs)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(role.tag)
             }
-            .mediaRailScrollStyle(horizontalMargin: DS.Scroll.railHorizontalMargin(compact: compactWidth))
         }
     }
 
@@ -140,37 +136,26 @@ struct DetailMoreLikeThisRail: View {
     let items: [MediaItem]
 
     @Environment(\.labstreamCompactWidth) private var compactWidth
-    @State private var railViewportWidth: CGFloat?
-    @State private var firstVisibleItemID: String?
 
     private var gutter: CGFloat { compactWidth ? DS.Space.md : DS.Space.xl }
 
-    private var posterWidth: CGFloat {
-        DS.Poster.measuredRailWidth(viewport: railViewportWidth,
-                                    compact: compactWidth,
-                                    margin: DS.Scroll.railHorizontalMargin(compact: compactWidth),
-                                    gutter: gutter)
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: DS.Space.sm) {
-            RailSectionHeader(title: "More Like This", destination: nil)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: gutter) {
-                    ForEach(items) { item in
-                        NavigationLink(value: item) {
-                            PosterCell(item: item, width: posterWidth)
-                        }
-                        .cardLink()
-                        .videoCardContextMenu(for: item)
-                    }
+        MediaRailContainer(title: "More Like This",
+                           sectionSpacing: DS.Space.sm,
+                           itemSpacing: gutter,
+                           alignment: .top) { viewportWidth in
+            let posterWidth = DS.Poster.measuredRailWidth(
+                viewport: viewportWidth,
+                compact: compactWidth,
+                margin: DS.Scroll.railHorizontalMargin(compact: compactWidth),
+                gutter: gutter)
+            ForEach(items) { item in
+                NavigationLink(value: item) {
+                    PosterCell(item: item, width: posterWidth)
                 }
-                .railScrollTargetLayout()
-                .padding(.vertical, DS.Space.sm)
+                .cardLink()
+                .videoCardContextMenu(for: item)
             }
-            .mediaRailScrollStyle(horizontalMargin: DS.Scroll.railHorizontalMargin(compact: compactWidth))
-            .railScrollAnchor($firstVisibleItemID)
-            .railViewportWidth($railViewportWidth)
         }
     }
 }
@@ -180,7 +165,6 @@ struct DetailMoreLikeThisRail: View {
 /// row never repeats it.
 struct MobileEpisodeRow: View {
     let episode: MediaItem
-    var isSelected = false
 
     @Environment(\.labstreamCompactWidth) private var compactWidth
 
