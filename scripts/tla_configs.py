@@ -27,8 +27,8 @@ CFG_KEYWORDS = {
     "ACTION_CONSTRAINTS", "VIEW", "CHECK_DEADLOCK", "POSTCONDITION", "ALIAS",
 }
 
-VALID_CONFIG_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
-VALID_MODULE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+VALID_CONFIG_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]*\Z")
+VALID_MODULE_NAME = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 
 TOP_LEVEL_KEYS = {"defaults", "presets", "configs"}
 BASE_KEYS = {
@@ -154,7 +154,7 @@ def _require_str_map(val: Any, ctx: str, *, allow_null_values: bool = False) -> 
         raise ConfigError(f"{ctx}: expected object")
     out: dict[str, str | None] = {}
     for k, v in val.items():
-        if not isinstance(k, str) or not VALID_MODULE_NAME.match(k):
+        if not isinstance(k, str) or not VALID_MODULE_NAME.fullmatch(k):
             raise ConfigError(f"{ctx}: invalid identifier key {k!r}")
         if v is None:
             if not allow_null_values:
@@ -176,7 +176,7 @@ def _validate_base_block(block: Any, ctx: str) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if "spec" in block:
         spec = _require_str(block["spec"], f"{ctx}.spec")
-        if not spec or not VALID_MODULE_NAME.match(spec):
+        if not spec or not VALID_MODULE_NAME.fullmatch(spec):
             raise ConfigError(f"{ctx}.spec: invalid module name {spec!r}")
         out["spec"] = spec
     if "specification" in block:
@@ -213,7 +213,7 @@ def _merge_mapping(base: dict[str, str] | None, overlay: dict[str, str | None] |
 
 def _resolve_manifest_entry(folder: Path, source: str, name: str, entry: Any,
                             defaults: dict[str, Any], presets: dict[str, dict[str, Any]]) -> ResolvedConfig:
-    if not isinstance(name, str) or not VALID_CONFIG_NAME.match(name):
+    if not isinstance(name, str) or not VALID_CONFIG_NAME.fullmatch(name):
         raise ConfigError(f"{source}: invalid config name {name!r}")
     ctx = f"{source}: config {name!r}"
     if not isinstance(entry, dict):
@@ -338,10 +338,19 @@ def load_manifest_text(folder: Path, text: str, source: str) -> list[ResolvedCon
         pname: _validate_base_block(pblock, f"{source}: presets.{pname}")
         for pname, pblock in raw_presets.items()
     }
-    return [
+    resolved = [
         _resolve_manifest_entry(folder, source, name, entry, defaults, presets)
         for name, entry in sorted(data["configs"].items())
     ]
+    seen_folded: dict[str, str] = {}
+    for cfg in resolved:
+        folded = cfg.name.casefold()
+        if folded in seen_folded:
+            raise ConfigError(
+                f"{source}: case-colliding config names {seen_folded[folded]!r} and {cfg.name!r}"
+            )
+        seen_folded[folded] = cfg.name
+    return resolved
 
 
 def load_manifest(manifest_path: Path) -> list[ResolvedConfig]:
@@ -429,14 +438,18 @@ def iter_folder_configs(folder: Path) -> list[ResolvedConfig]:
     manifest_cfgs = load_manifest(manifest) if manifest.is_file() else []
     standalone_cfgs = [parse_standalone_cfg(p) for p in sorted(folder.glob("*.cfg"))]
     by_name: dict[str, ResolvedConfig] = {}
+    by_folded: dict[str, str] = {}
     for cfg in manifest_cfgs:
         by_name[cfg.name] = cfg
+        by_folded[cfg.name.casefold()] = cfg.name
     for cfg in standalone_cfgs:
-        if cfg.name in by_name:
+        folded = cfg.name.casefold()
+        if cfg.name in by_name or folded in by_folded:
             raise ConfigError(
-                f"{folder}: conflicting standalone {cfg.name}.cfg and {MANIFEST_NAME} entry {cfg.name!r}"
+                f"{folder}: conflicting standalone {cfg.name}.cfg and {MANIFEST_NAME} entry {by_folded[folded]!r}"
             )
         by_name[cfg.name] = cfg
+        by_folded[folded] = cfg.name
     return [by_name[k] for k in sorted(by_name)]
 
 
@@ -583,11 +596,12 @@ def materialize_configs(
     out_root = out_dir.resolve()
     specs_resolved = specs_root.resolve()
     out: list[tuple[ResolvedConfig, Path]] = []
+    seen_dest_folded: dict[str, Path] = {}
     for cfg in configs:
         if cfg.standalone_path is not None:
             out.append((cfg, cfg.standalone_path))
             continue
-        if not VALID_CONFIG_NAME.match(cfg.name):
+        if not VALID_CONFIG_NAME.fullmatch(cfg.name):
             raise ConfigError(f"invalid config name {cfg.name!r}")
         folder_resolved = cfg.folder.resolve()
         try:
@@ -600,6 +614,12 @@ def materialize_configs(
             dest.relative_to(out_root)
         except ValueError as exc:
             raise ConfigError(f"generated path escapes output directory: {dest}") from exc
+        folded_dest = dest.as_posix().casefold()
+        if folded_dest in seen_dest_folded:
+            raise ConfigError(
+                f"case-colliding materialized paths: {seen_dest_folded[folded_dest]} and {dest}"
+            )
+        seen_dest_folded[folded_dest] = dest
         _atomic_write_if_changed(dest, cfg.render_cfg())
         out.append((cfg, dest))
     return out

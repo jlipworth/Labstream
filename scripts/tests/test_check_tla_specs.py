@@ -548,7 +548,17 @@ exit "${status:-13}"
         self.assertIn("gamma/Projection-Gamma.cfg", self.listed(str(self.area / "base")))
         self.assertIn("alpha/Projection-Alpha.cfg", self.listed(str(self.area / "base")))
         # --deep-only on a manifest with zero deep configs exits 0 with empty listing.
-        res_empty = self.run_script("--list", "--deep-only", str(self.area / "beta"))
+        delta = self.area / "delta"
+        delta.mkdir(parents=True, exist_ok=True)
+        (delta / "Delta.tla").write_text("---- MODULE Delta ----\n====\n", encoding="utf-8")
+        (delta / "configs.json").write_text(
+            json.dumps({
+                "defaults": {"spec": "Delta", "specification": "Spec"},
+                "configs": {"Current-Only": {"expect": "pass"}},
+            }),
+            encoding="utf-8",
+        )
+        res_empty = self.run_script("--list", "--deep-only", str(delta / "configs.json"))
         self.assertEqual(res_empty.returncode, 0, res_empty.stderr)
         self.assertEqual(res_empty.stdout, "")
 
@@ -570,21 +580,41 @@ exit "${status:-13}"
         self.assertEqual(dict(resolved["Projection-Gamma"].constants), {})
 
         # End-to-end execution through check-tla-specs.sh (with fake_run) verifies cwd, -DTLA-Library,
-        # generated -config path, and split temporal runs.
-        res, calls = self.fake_run(str(gamma / "Current-Small.cfg"))
-        tlc = [c for c in calls if "tlc2.TLC" in c]
-        self.assertEqual(len(tlc), 1)
-        self.assertTrue(tlc[0].startswith(f"{gamma}|"), tlc[0])
-        self.assertIn(f"-DTLA-Library={self.area / 'base'}", tlc[0])
-        self.assertIn("generated-cfgs", tlc[0])
-        self.assertTrue(tlc[0].endswith("Current-Small.cfg Gamma.tla"), tlc[0])
+        # generated -config path, passing exit 0, and split temporal runs.
+        orig_fake = self.FAKE_JAVA
+        try:
+            # Make fake java treat Current-Small as clean pass and Liveness-Two as violating Settles only.
+            self.FAKE_JAVA = orig_fake.replace(
+                'violates="$(directive FAKE-VIOLATES)"',
+                'violates="$(directive FAKE-VIOLATES)"; '
+                'if [ -z "$violates" ]; then '
+                '  case "$(basename "$config")" in '
+                '    Current-Small.cfg) violates="NONE" ;; '
+                '    only-Settles.cfg|without-Settles.cfg|Liveness-Two.cfg) violates="Settles" ;; '
+                '  esac; fi',
+            )
+            res, calls = self.fake_run(str(gamma / "Current-Small.cfg"))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("all checks passed", res.stdout)
+            tlc = [c for c in calls if "tlc2.TLC" in c]
+            self.assertEqual(len(tlc), 1)
+            self.assertTrue(tlc[0].startswith(f"{gamma}|"), tlc[0])
+            self.assertIn(f"-DTLA-Library={self.area / 'base'}", tlc[0])
+            self.assertIn("generated-cfgs", tlc[0])
+            self.assertTrue(tlc[0].endswith("Current-Small.cfg Gamma.tla"), tlc[0])
 
-        # Split temporal violation works on a manifest config too.
-        res_split, calls_split = self.fake_run(str(gamma / "Liveness-Two.cfg"))
-        tlc_split = [c for c in calls_split if "tlc2.TLC" in c]
-        self.assertEqual(len(tlc_split), 2)
-        self.assertRegex(tlc_split[0], r"-config /\S+/only-Settles\.cfg Gamma\.tla$")
-        self.assertRegex(tlc_split[1], r"-config /\S+/without-Settles\.cfg Gamma\.tla$")
+            res_split, calls_split = self.fake_run(str(gamma / "Liveness-Two.cfg"))
+            self.assertEqual(res_split.returncode, 0, res_split.stdout + res_split.stderr)
+            self.assertIn(
+                "[expect: violation TEMPORAL Settles; got: TEMPORAL (Settles); the others hold (Served);",
+                res_split.stdout,
+            )
+            tlc_split = [c for c in calls_split if "tlc2.TLC" in c]
+            self.assertEqual(len(tlc_split), 2)
+            self.assertRegex(tlc_split[0], r"-config /\S+/only-Settles\.cfg Gamma\.tla$")
+            self.assertRegex(tlc_split[1], r"-config /\S+/without-Settles\.cfg Gamma\.tla$")
+        finally:
+            self.FAKE_JAVA = orig_fake
 
     def test_manifest_validation_rejects_traversal_duplicates_unknown_fields_and_bad_types(self):
         import json
@@ -596,12 +626,20 @@ exit "${status:-13}"
             (bad_dir / "configs.json").write_text(text, encoding="utf-8")
             return self.run_script("--list", str(bad_dir))
 
-        # Path traversal, slashes, absolute names, empty names, control chars.
-        for bad_name in ("../escape", "/tmp/evil", "a/b", "", "bad\nname", ".."):
+        # Path traversal, slashes, absolute names, empty names, trailing newlines, control chars.
+        for bad_name in ("../escape", "/tmp/evil", "a/b", "", "bad\nname", "Current-One\n", ".."):
             payload = json.dumps({"defaults": {"spec": "Bad"}, "configs": {bad_name: {"expect": "pass"}}})
             res = run_raw(payload)
             self.assertEqual(res.returncode, 2, f"expected exit 2 for {bad_name!r}: {res.stdout}{res.stderr}")
             self.assertIn("invalid config name", res.stderr)
+
+        # Case-folded config name collisions (macOS case-insensitive FS) are rejected.
+        res_case = run_raw(json.dumps({
+            "defaults": {"spec": "Bad"},
+            "configs": {"Current-AB": {"expect": "pass"}, "Current-Ab": {"expect": "pass"}},
+        }))
+        self.assertEqual(res_case.returncode, 2, res_case.stderr)
+        self.assertIn("case-colliding", res_case.stderr)
 
         # Duplicate JSON keys are rejected instead of silently overwriting.
         dup = '{"defaults":{"spec":"Bad"},"configs":{"One":{"expect":"pass"},"One":{"expect":"pass"}}}'
