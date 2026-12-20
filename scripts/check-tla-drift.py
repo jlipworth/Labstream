@@ -43,6 +43,9 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import tla_configs  # noqa: E402
+
 DEFAULT_RANGE = "origin/main...HEAD"
 TRAILER = "Spec-Unaffected"
 MODELS_LINE = re.compile(r"^\s*\\\*\s*MODELS:\s*(\S+)\s*$")
@@ -127,6 +130,13 @@ def config_module(tree: CommitTree, config: str) -> str:
     return shared if not tree.exists(beside) and tree.exists(shared) else beside
 
 
+def _manifest_entries(tree: CommitTree, manifest: str) -> dict[str, tuple[str, str]]:
+    try:
+        return tla_configs.manifest_effective_entries(manifest, tree.read(manifest), tree.exists)
+    except tla_configs.ConfigError as exc:
+        raise DriftError(str(exc)) from exc
+
+
 def spec_artifacts(head: CommitTree, base: CommitTree | None = None,
                    changed: set[str] = frozenset()) -> dict[str, set[str]]:
     """Module (at the head commit) -> the paths whose change counts as changing it.
@@ -134,7 +144,9 @@ def spec_artifacts(head: CommitTree, base: CommitTree | None = None,
     A path ending in `/` is a folder: any file under it counts. That is the module's own folder,
     unless the module sits in a shared folder; then only it and the configs that run it count.
     A changed config also counts for the module it ran in the base commit, so deleting, moving
-    or re-pointing a config is a change to the module it used to check.
+    or re-pointing a config is a change to the module it used to check. For `configs.json`
+    manifests, effective resolved entries are compared between base and head so unrelated edits
+    to one entry never satisfy drift for another shared module.
     """
     artifacts = {}
     for module in head.spec_files(".tla"):
@@ -153,6 +165,24 @@ def spec_artifacts(head: CommitTree, base: CommitTree | None = None,
                 module = config_module(base, config)
                 if module in artifacts:
                     artifacts[module].add(config)
+
+    manifest_paths = set(head.spec_files("/configs.json"))
+    if base is not None:
+        manifest_paths |= set(base.spec_files("/configs.json"))
+    for manifest in sorted(manifest_paths):
+        if base is not None and manifest not in changed:
+            continue
+        head_entries = _manifest_entries(head, manifest) if head.exists(manifest) else {}
+        base_entries = _manifest_entries(base, manifest) if (base is not None and base.exists(manifest)) else {}
+        for logical in sorted(set(head_entries) | set(base_entries)):
+            h_val = head_entries.get(logical)
+            b_val = base_entries.get(logical)
+            if base is not None and h_val == b_val:
+                continue
+            if h_val is not None and h_val[0] in artifacts:
+                artifacts[h_val[0]].add(manifest)
+            if b_val is not None and b_val[0] in artifacts:
+                artifacts[b_val[0]].add(manifest)
     return artifacts
 
 

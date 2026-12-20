@@ -1,0 +1,310 @@
+{
+  "defaults": {
+    "spec": "DownloadsAdmission",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "constants": {
+      "Rows": "{r1, r2}",
+      "ForwardRows": "{r1}",
+      "MaxTotal": "2",
+      "CapChoices": "{}",
+      "ReuseRows": "{}",
+      "AsyncCancel": "FALSE",
+      "MutantStaleCap": "FALSE",
+      "MutantPauseErasesIntent": "FALSE",
+      "MaxDeferrals": "1",
+      "FixB63": "TRUE",
+      "FixB65": "TRUE",
+      "FixB66": "TRUE",
+      "FixB67": "TRUE",
+      "WakeAfterBackoff": "TRUE",
+      "FixRelaunchKeepsUnstarted": "TRUE",
+      "ForegroundReconcile": "FALSE",
+      "FixReconcileSkipsChanged": "TRUE",
+      "BoundEnvironment": "TRUE",
+      "EnvBudget": "0"
+    },
+    "invariants": ["TypeOK"]
+  },
+  "configs": {
+    "Current-CapLowered": {
+      "expect": "pass",
+      "constants": { "CapChoices": "{1, 2}", "AsyncCancel": "TRUE", "EnvBudget": "3" },
+      "invariants": [
+        "TypeOK",
+        "OccupancyBoundedByHistory",
+        "DaemonTasksBounded",
+        "ActiveRowHasOwner",
+        "NothingGrantedBeforeRecovery",
+        "QueuePauseHolds",
+        "ExemptOnlyWhilePaused",
+        "UserPauseHolds"
+      ],
+      "properties": [
+        "GrantRespectsObservedOccupancy",
+        "FirstStartGoesThroughWindow",
+        "PauseKeepsFirstStart",
+        "OutageDefersFirstStart",
+        "RelaunchKeepsUnstartedRow"
+      ]
+    },
+    "Current-EmbyReuse": {
+      "expect": "pass",
+      "constants": { "Rows": "{r1, r2, r3}", "ForwardRows": "{}", "ReuseRows": "{r3}", "EnvBudget": "3" },
+      "invariants": [
+        "TypeOK",
+        "OccupancyBoundedByHistory",
+        "DaemonTasksBounded",
+        "ActiveRowHasOwner",
+        "NothingGrantedBeforeRecovery",
+        "QueuePauseHolds",
+        "ExemptOnlyWhilePaused",
+        "UserPauseHolds"
+      ],
+      "properties": [
+        "GrantRespectsObservedOccupancy",
+        "FirstStartGoesThroughWindow",
+        "PauseKeepsFirstStart",
+        "OutageDefersFirstStart"
+      ]
+    },
+    "Current-Foreground": {
+      "expect": "pass",
+      "constants": { "Rows": "{r1}", "ForegroundReconcile": "TRUE", "BoundEnvironment": "FALSE" },
+      "invariants": [
+        "TypeOK",
+        "LaneCapRespected",
+        "LiveTasksWithinCap",
+        "OccupancyBoundedByHistory",
+        "DaemonTasksBounded",
+        "ActiveRowHasOwner",
+        "NothingGrantedBeforeRecovery",
+        "QueuePauseHolds",
+        "ExemptOnlyWhilePaused",
+        "UserPauseHolds"
+      ],
+      "properties": [
+        "GrantRespectsObservedOccupancy",
+        "FirstStartGoesThroughWindow",
+        "PauseKeepsFirstStart",
+        "OutageDefersFirstStart",
+        "RelaunchKeepsUnstartedRow",
+        "ForegroundKeepsSupervisedStart"
+      ]
+    },
+    "Current-ForegroundMixed": {
+      "expect": "pass",
+      "constants": { "ForegroundReconcile": "TRUE", "EnvBudget": "4" },
+      "properties": ["RelaunchKeepsUnstartedRow", "ForegroundKeepsSupervisedStart"]
+    },
+    "Current-Mixed": {
+      "expect": "pass",
+      "constants": { "MaxTotal": "1", "BoundEnvironment": "FALSE" },
+      "invariants": [
+        "TypeOK",
+        "LaneCapRespected",
+        "LiveTasksWithinCap",
+        "OccupancyBoundedByHistory",
+        "DaemonTasksBounded",
+        "ActiveRowHasOwner",
+        "NothingGrantedBeforeRecovery",
+        "QueuePauseHolds",
+        "ExemptOnlyWhilePaused",
+        "UserPauseHolds"
+      ],
+      "properties": [
+        "GrantRespectsObservedOccupancy",
+        "FirstStartGoesThroughWindow",
+        "PauseKeepsFirstStart",
+        "OutageDefersFirstStart",
+        "RelaunchKeepsUnstartedRow"
+      ]
+    },
+    "Current-ThreeRows": {
+      "expect": "pass",
+      "symmetry": "RowSymmetry",
+      "constants": { "Rows": "{r1, r2, r3}", "ForwardRows": "{r1, r2}", "EnvBudget": "3" },
+      "invariants": [
+        "TypeOK",
+        "LaneCapRespected",
+        "LiveTasksWithinCap",
+        "OccupancyBoundedByHistory",
+        "DaemonTasksBounded",
+        "ActiveRowHasOwner",
+        "NothingGrantedBeforeRecovery",
+        "QueuePauseHolds",
+        "ExemptOnlyWhilePaused",
+        "UserPauseHolds"
+      ],
+      "properties": [
+        "GrantRespectsObservedOccupancy",
+        "FirstStartGoesThroughWindow",
+        "PauseKeepsFirstStart",
+        "OutageDefersFirstStart",
+        "RelaunchKeepsUnstartedRow"
+      ]
+    },
+    "Current-TwoForward": {
+      "expect": "pass",
+      "symmetry": "RowSymmetry",
+      "constants": { "ForwardRows": "{r1, r2}", "BoundEnvironment": "FALSE" },
+      "invariants": [
+        "TypeOK",
+        "LaneCapRespected",
+        "LiveTasksWithinCap",
+        "OccupancyBoundedByHistory",
+        "DaemonTasksBounded",
+        "ActiveRowHasOwner",
+        "NothingGrantedBeforeRecovery",
+        "QueuePauseHolds",
+        "ExemptOnlyWhilePaused",
+        "UserPauseHolds"
+      ],
+      "properties": [
+        "GrantRespectsObservedOccupancy",
+        "FirstStartGoesThroughWindow",
+        "PauseKeepsFirstStart",
+        "OutageDefersFirstStart",
+        "RelaunchKeepsUnstartedRow"
+      ]
+    },
+    "Deep-CapLowered": {
+      "expect": "pass",
+      "tier": "deep",
+      "constants": {
+        "Rows": "{r1, r2, r3}",
+        "MaxTotal": "3",
+        "CapChoices": "{1, 3}",
+        "AsyncCancel": "TRUE",
+        "EnvBudget": "3"
+      },
+      "invariants": [
+        "TypeOK",
+        "OccupancyBoundedByHistory",
+        "DaemonTasksBounded",
+        "ActiveRowHasOwner",
+        "NothingGrantedBeforeRecovery",
+        "QueuePauseHolds",
+        "ExemptOnlyWhilePaused",
+        "UserPauseHolds"
+      ],
+      "properties": [
+        "GrantRespectsObservedOccupancy",
+        "FirstStartGoesThroughWindow",
+        "PauseKeepsFirstStart",
+        "OutageDefersFirstStart",
+        "RelaunchKeepsUnstartedRow"
+      ]
+    },
+    "Deep-ThreeRows": {
+      "expect": "pass",
+      "tier": "deep",
+      "symmetry": "RowSymmetry",
+      "constants": { "Rows": "{r1, r2, r3}", "ForwardRows": "{r1, r2}", "EnvBudget": "4" },
+      "invariants": [
+        "TypeOK",
+        "LaneCapRespected",
+        "LiveTasksWithinCap",
+        "OccupancyBoundedByHistory",
+        "DaemonTasksBounded",
+        "ActiveRowHasOwner",
+        "NothingGrantedBeforeRecovery",
+        "QueuePauseHolds",
+        "ExemptOnlyWhilePaused",
+        "UserPauseHolds"
+      ],
+      "properties": [
+        "GrantRespectsObservedOccupancy",
+        "FirstStartGoesThroughWindow",
+        "PauseKeepsFirstStart",
+        "OutageDefersFirstStart",
+        "RelaunchKeepsUnstartedRow"
+      ]
+    },
+    "Faithful-A1-off": {
+      "expect": "violation RelaunchKeepsUnstartedRow",
+      "constants": { "Rows": "{r1}", "FixRelaunchKeepsUnstarted": "FALSE", "BoundEnvironment": "FALSE" },
+      "properties": ["RelaunchKeepsUnstartedRow"]
+    },
+    "Faithful-A1-off-StaleSnapshot": {
+      "expect": "violation ForegroundKeepsSupervisedStart",
+      "constants": {
+        "Rows": "{r1}",
+        "ForegroundReconcile": "TRUE",
+        "FixReconcileSkipsChanged": "FALSE",
+        "BoundEnvironment": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["ForegroundKeepsSupervisedStart"]
+    },
+    "Faithful-B63-off": {
+      "expect": "violation GrantRespectsObservedOccupancy",
+      "symmetry": "RowSymmetry",
+      "constants": { "ForwardRows": "{r1, r2}", "FixB63": "FALSE", "BoundEnvironment": "FALSE" },
+      "properties": ["GrantRespectsObservedOccupancy"]
+    },
+    "Faithful-B65-off": {
+      "expect": "violation FirstStartGoesThroughWindow",
+      "symmetry": "RowSymmetry",
+      "constants": { "ForwardRows": "{r1, r2}", "FixB65": "FALSE", "BoundEnvironment": "FALSE" },
+      "properties": ["FirstStartGoesThroughWindow"]
+    },
+    "Faithful-B65-off-Cap": {
+      "expect": "violation GrantRespectsObservedOccupancy",
+      "symmetry": "RowSymmetry",
+      "constants": { "ForwardRows": "{r1, r2}", "FixB65": "FALSE", "BoundEnvironment": "FALSE" },
+      "properties": ["GrantRespectsObservedOccupancy"]
+    },
+    "Faithful-B66-off": {
+      "expect": "violation ActiveRowHasOwner",
+      "constants": { "Rows": "{r1}", "FixB66": "FALSE", "BoundEnvironment": "FALSE" },
+      "invariants_add": ["ActiveRowHasOwner"]
+    },
+    "Faithful-B67-off": {
+      "expect": "violation OutageDefersFirstStart",
+      "constants": { "Rows": "{r1}", "FixB67": "FALSE", "BoundEnvironment": "FALSE" },
+      "properties": ["OutageDefersFirstStart"]
+    },
+    "Liveness-CapLowered": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "ForwardRows": "{}", "MaxTotal": "3", "CapChoices": "{1, 3}", "EnvBudget": "3" },
+      "properties": ["WaitingRowIsServed", "SupervisedStartEnds"]
+    },
+    "Liveness-OneForward": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "Rows": "{r1}", "EnvBudget": "5" },
+      "properties": ["WaitingRowIsServed", "SupervisedStartEnds"]
+    },
+    "Liveness-TwoForward": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "ForwardRows": "{r1, r2}", "EnvBudget": "3" },
+      "properties": ["WaitingRowIsServed", "SupervisedStartEnds"]
+    },
+    "Mutant-NoBackoffWake": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": { "Rows": "{r1}", "WakeAfterBackoff": "FALSE", "EnvBudget": "2" },
+      "properties": ["WaitingRowIsServed"]
+    },
+    "Mutant-PauseErasesFirstStart": {
+      "expect": "violation PauseKeepsFirstStart",
+      "symmetry": "RowSymmetry",
+      "constants": { "ForwardRows": "{r1, r2}", "MutantPauseErasesIntent": "TRUE", "BoundEnvironment": "FALSE" },
+      "properties": ["PauseKeepsFirstStart"]
+    },
+    "Mutant-StaleCap": {
+      "expect": "violation GrantRespectsObservedOccupancy",
+      "constants": {
+        "Rows": "{r1, r2, r3}",
+        "MaxTotal": "3",
+        "CapChoices": "{1, 3}",
+        "MutantStaleCap": "TRUE",
+        "EnvBudget": "3"
+      },
+      "properties": ["GrantRespectsObservedOccupancy"]
+    }
+  }
+}

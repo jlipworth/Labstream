@@ -1,0 +1,294 @@
+{
+  "defaults": {
+    "spec": "DownloadsRangeTrain",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "constants": {
+      "Rows": "{r1}",
+      "SegBytes": "1",
+      "NSeg": "3",
+      "Depth": "2",
+      "MaxAttempt": "1",
+      "MaxRestarts": "0",
+      "FixB00": "TRUE",
+      "FixB03": "TRUE",
+      "FixB22": "TRUE",
+      "CheckTrainEpoch": "TRUE",
+      "CheckAlignment": "TRUE",
+      "IntervalAwarePlan": "TRUE",
+      "FixDrainContinues": "FALSE",
+      "FixReconcileOwnedWork": "TRUE",
+      "FixSnapshotOwnedWork": "FALSE",
+      "FixHeadGapPlanned": "FALSE",
+      "FixPauseKeepsFinished": "TRUE",
+      "FixProgressKeepsFinished": "TRUE",
+      "AllowFailure": "TRUE",
+      "ForegroundReattach": "TRUE",
+      "WakeWindsDown": "FALSE",
+      "BoundEnvironment": "FALSE",
+      "EnvBudget": "0"
+    },
+    "invariants": [
+      "TypeOK",
+      "AppendsAligned",
+      "StaleTrainBodyInert",
+      "QueuedBodyNotSwept",
+      "HeldBodyNotSweptBeforeManifest",
+      "ManifestedBodyExists",
+      "HeldBodyExists",
+      "FinalizingHasBody",
+      "CompleteIsWhole",
+      "TrainNeverWedged"
+    ]
+  },
+  "configs": {
+    "Current-FourSegments": {
+      "expect": "pass",
+      "constants": { "NSeg": "4", "WakeWindsDown": "TRUE" },
+      "properties": [
+        "PlannerRespectsDepth",
+        "PlannerFillsGapsOnly",
+        "CheckpointNeverDiscarded",
+        "NoStartWhileUserPaused",
+        "PauseKeepsHeldBodies",
+        "ReconcileKeepsQueuedBody",
+        "ReconcileNeverFailsOwnedWork",
+        "PauseKeepsFinishedSegment"
+      ]
+    },
+    "Current-MidAppend": {
+      "expect": "pass",
+      "constants": { "SegBytes": "2", "NSeg": "2", "WakeWindsDown": "TRUE" },
+      "invariants_remove": ["TrainNeverWedged"],
+      "properties": [
+        "PlannerRespectsDepth",
+        "PlannerFillsGapsOnly",
+        "CheckpointNeverDiscarded",
+        "NoStartWhileUserPaused",
+        "PauseKeepsHeldBodies",
+        "ReconcileKeepsQueuedBody",
+        "ReconcileNeverFailsOwnedWork",
+        "PauseKeepsFinishedSegment"
+      ]
+    },
+    "Current-Restart": {
+      "expect": "pass",
+      "constants": { "MaxRestarts": "1", "WakeWindsDown": "TRUE" },
+      "properties": [
+        "PlannerRespectsDepth",
+        "PlannerFillsGapsOnly",
+        "CheckpointNeverDiscarded",
+        "NoStartWhileUserPaused",
+        "PauseKeepsHeldBodies",
+        "ReconcileKeepsQueuedBody",
+        "ReconcileNeverFailsOwnedWork",
+        "PauseKeepsFinishedSegment"
+      ]
+    },
+    "Current-Retry": {
+      "expect": "pass",
+      "constants": { "MaxAttempt": "2" },
+      "properties": [
+        "PlannerRespectsDepth",
+        "PlannerFillsGapsOnly",
+        "CheckpointNeverDiscarded",
+        "NoStartWhileUserPaused",
+        "PauseKeepsHeldBodies",
+        "ReconcileKeepsQueuedBody",
+        "ReconcileNeverFailsOwnedWork",
+        "PauseKeepsFinishedSegment"
+      ]
+    },
+    "Current-Train": {
+      "expect": "pass",
+      "properties": [
+        "PlannerRespectsDepth",
+        "PlannerFillsGapsOnly",
+        "CheckpointNeverDiscarded",
+        "NoStartWhileUserPaused",
+        "PauseKeepsHeldBodies",
+        "ReconcileKeepsQueuedBody",
+        "ReconcileNeverFailsOwnedWork",
+        "PauseKeepsFinishedSegment"
+      ]
+    },
+    "Deep-RetryRestart": {
+      "expect": "pass",
+      "tier": "deep",
+      "constants": { "MaxAttempt": "2", "MaxRestarts": "1" },
+      "properties": [
+        "PlannerRespectsDepth",
+        "PlannerFillsGapsOnly",
+        "CheckpointNeverDiscarded",
+        "NoStartWhileUserPaused",
+        "PauseKeepsHeldBodies",
+        "ReconcileKeepsQueuedBody",
+        "ReconcileNeverFailsOwnedWork",
+        "PauseKeepsFinishedSegment"
+      ]
+    },
+    "Deep-TwoRows": {
+      "expect": "pass",
+      "tier": "deep",
+      "symmetry": "RowSymmetry",
+      "constants": { "Rows": "{r1, r2}", "NSeg": "2", "AllowFailure": "FALSE" },
+      "properties": [
+        "PlannerRespectsDepth",
+        "PlannerFillsGapsOnly",
+        "CheckpointNeverDiscarded",
+        "NoStartWhileUserPaused",
+        "PauseKeepsHeldBodies",
+        "ReconcileKeepsQueuedBody",
+        "ReconcileNeverFailsOwnedWork",
+        "PauseKeepsFinishedSegment"
+      ]
+    },
+    "Faithful-B00-off": {
+      "expect": "violation CheckpointNeverDiscarded",
+      "constants": { "FixB00": "FALSE", "ForegroundReattach": "FALSE" },
+      "invariants": [],
+      "properties": ["CheckpointNeverDiscarded"]
+    },
+    "Faithful-B00-off-NoSelfHeal": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": { "FixB00": "FALSE", "BoundEnvironment": "TRUE", "EnvBudget": "4" },
+      "invariants": [],
+      "properties": ["AdmittedEventuallyStable"]
+    },
+    "Faithful-B03-off": {
+      "expect": "violation QueuedBodyNotSwept",
+      "constants": { "FixB03": "FALSE" },
+      "invariants": ["QueuedBodyNotSwept"]
+    },
+    "Faithful-B22-off": {
+      "expect": "violation HeldBodyNotSweptBeforeManifest",
+      "constants": { "FixB22": "FALSE" },
+      "invariants": ["HeldBodyNotSweptBeforeManifest"]
+    },
+    "Faithful-R2-off": {
+      "expect": "violation ReconcileKeepsQueuedBody",
+      "constants": { "NSeg": "1", "Depth": "1", "FixReconcileOwnedWork": "FALSE", "AllowFailure": "FALSE" },
+      "invariants": [],
+      "properties": ["ReconcileKeepsQueuedBody"]
+    },
+    "Faithful-R2-off-SnapshotOnly": {
+      "expect": "violation ReconcileKeepsQueuedBody",
+      "constants": {
+        "NSeg": "1",
+        "Depth": "1",
+        "FixReconcileOwnedWork": "FALSE",
+        "FixSnapshotOwnedWork": "TRUE",
+        "AllowFailure": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["ReconcileKeepsQueuedBody"]
+    },
+    "Faithful-R3-off": {
+      "expect": "violation PauseKeepsFinishedSegment",
+      "constants": { "FixPauseKeepsFinished": "FALSE", "AllowFailure": "FALSE", "ForegroundReattach": "FALSE" },
+      "invariants": [],
+      "properties": ["PauseKeepsFinishedSegment"]
+    },
+    "Faithful-R3-off-Progress": {
+      "expect": "violation PauseKeepsFinishedSegment",
+      "constants": {
+        "FixProgressKeepsFinished": "FALSE",
+        "AllowFailure": "FALSE",
+        "ForegroundReattach": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["PauseKeepsFinishedSegment"]
+    },
+    "Finding-R1-StrandedDrain": {
+      "expect": "violation TrainNeverStranded",
+      "constants": { "AllowFailure": "FALSE", "ForegroundReattach": "FALSE" },
+      "invariants": ["TrainNeverStranded"]
+    },
+    "Finding-R2-UndeliveredBodyLost": {
+      "expect": "violation ReconcileKeepsUndeliveredBody",
+      "constants": { "NSeg": "1", "Depth": "1", "AllowFailure": "FALSE" },
+      "invariants": [],
+      "properties": ["ReconcileKeepsUndeliveredBody"]
+    },
+    "Finding-R4-HeldBodiesStarveHead": {
+      "expect": "violation TrainNeverWedged",
+      "constants": { "SegBytes": "2", "WakeWindsDown": "TRUE" },
+      "invariants": ["TrainNeverWedged"]
+    },
+    "Liveness-Train": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "WakeWindsDown": "TRUE", "BoundEnvironment": "TRUE", "EnvBudget": "4" },
+      "invariants": ["TypeOK"],
+      "properties": ["AdmittedEventuallyStable"]
+    },
+    "Mutant-NoAlignment": {
+      "expect": "violation AppendsAligned",
+      "constants": { "CheckAlignment": "FALSE" },
+      "invariants": ["AppendsAligned"]
+    },
+    "Mutant-NoEpochCheck": {
+      "expect": "violation StaleTrainBodyInert",
+      "constants": { "MaxRestarts": "1", "CheckTrainEpoch": "FALSE" },
+      "invariants": ["StaleTrainBodyInert"]
+    },
+    "Mutant-NoForegroundRefresh": {
+      "expect": "violation TEMPORAL",
+      "specification": "BackgroundFairSpec",
+      "constants": { "WakeWindsDown": "TRUE", "BoundEnvironment": "TRUE", "EnvBudget": "4" },
+      "invariants": [],
+      "properties": ["AdmittedEventuallyStable"]
+    },
+    "Mutant-OffsetEqualityPlan": {
+      "expect": "violation PlannerFillsGapsOnly",
+      "constants": { "SegBytes": "2", "IntervalAwarePlan": "FALSE" },
+      "invariants": [],
+      "properties": ["PlannerFillsGapsOnly"]
+    },
+    "Proposed-Liveness-MidAppend": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "SegBytes": "2",
+        "NSeg": "2",
+        "FixHeadGapPlanned": "TRUE",
+        "WakeWindsDown": "TRUE",
+        "BoundEnvironment": "TRUE",
+        "EnvBudget": "3"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["AdmittedEventuallyStable"]
+    },
+    "Proposed-MidAppend": {
+      "expect": "pass",
+      "constants": { "SegBytes": "2", "NSeg": "2", "FixHeadGapPlanned": "TRUE", "WakeWindsDown": "TRUE" },
+      "properties": [
+        "PlannerRespectsDepth",
+        "PlannerFillsGapsOnly",
+        "CheckpointNeverDiscarded",
+        "NoStartWhileUserPaused",
+        "PauseKeepsHeldBodies",
+        "ReconcileKeepsQueuedBody",
+        "ReconcileNeverFailsOwnedWork",
+        "PauseKeepsFinishedSegment"
+      ]
+    },
+    "Proposed-Train": {
+      "expect": "pass",
+      "constants": { "FixDrainContinues": "TRUE" },
+      "invariants_remove": ["TrainNeverWedged"],
+      "invariants_add": ["TrainNeverStranded"],
+      "properties": [
+        "PlannerRespectsDepth",
+        "PlannerFillsGapsOnly",
+        "CheckpointNeverDiscarded",
+        "NoStartWhileUserPaused",
+        "PauseKeepsHeldBodies",
+        "ReconcileKeepsQueuedBody",
+        "ReconcileNeverFailsOwnedWork",
+        "PauseKeepsFinishedSegment"
+      ]
+    }
+  }
+}

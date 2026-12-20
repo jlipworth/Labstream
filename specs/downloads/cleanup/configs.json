@@ -1,0 +1,257 @@
+{
+  "defaults": {
+    "spec": "DownloadsCleanup",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "constants": {
+      "Rows": "{r1}",
+      "InitKinds": "{\"complete\", \"completeJob\", \"prep\", \"failedJob\", \"finalizing\", \"legacy\"}",
+      "LegacyFiles": "{{\"working\"}, {\"stable\"}, {}}",
+      "FixB18": "TRUE",
+      "FixB28": "TRUE",
+      "FixB44": "TRUE",
+      "FixC1": "FALSE",
+      "FixB27": "FALSE",
+      "FixB27Fence": "FALSE",
+      "FixB30": "FALSE",
+      "ReserveUnits": "0",
+      "FixB30Reuse": "FALSE",
+      "StableSortsFirst": "FALSE",
+      "UnlinkFails": "TRUE",
+      "SyncFails": "TRUE",
+      "ExplicitRecovery": "TRUE",
+      "DiskFills": "TRUE",
+      "DiskFrees": "FALSE",
+      "PromoFails": "TRUE",
+      "BoundEnvironment": "FALSE",
+      "EnvBudget": "0"
+    },
+    "invariants": ["TypeOK"]
+  },
+  "configs": {
+    "Current-OneRow": {
+      "expect": "pass",
+      "constants": { "DiskFrees": "TRUE" },
+      "invariants_add": ["NoOrphanFile", "JobAccountable", "JobKeptWhileNeeded"]
+    },
+    "Current-TwoRows": {
+      "expect": "pass",
+      "symmetry": "RowSymmetry",
+      "constants": { "Rows": "{r1, r2}", "DiskFrees": "TRUE" },
+      "invariants_add": ["NoOrphanFile", "JobAccountable", "JobKeptWhileNeeded"]
+    },
+    "Faithful-B18-off": {
+      "expect": "violation JobAccountable",
+      "constants": {
+        "InitKinds": "{\"prep\"}",
+        "LegacyFiles": "{{}}",
+        "FixB18": "FALSE",
+        "UnlinkFails": "FALSE",
+        "SyncFails": "FALSE",
+        "ExplicitRecovery": "FALSE",
+        "DiskFills": "FALSE",
+        "PromoFails": "FALSE"
+      },
+      "invariants_add": ["NoOrphanFile", "JobAccountable", "JobKeptWhileNeeded"]
+    },
+    "Faithful-B28-off": {
+      "expect": "violation JobKeptWhileNeeded",
+      "constants": {
+        "InitKinds": "{\"prep\"}",
+        "LegacyFiles": "{{}}",
+        "FixB28": "FALSE",
+        "UnlinkFails": "FALSE",
+        "SyncFails": "FALSE",
+        "ExplicitRecovery": "FALSE",
+        "DiskFills": "FALSE",
+        "PromoFails": "FALSE"
+      },
+      "invariants_add": ["NoOrphanFile", "JobAccountable", "JobKeptWhileNeeded"]
+    },
+    "Faithful-B44-off": {
+      "expect": "violation JobKeptWhileNeeded",
+      "constants": {
+        "InitKinds": "{\"failedJob\"}",
+        "LegacyFiles": "{{}}",
+        "FixB44": "FALSE",
+        "UnlinkFails": "FALSE",
+        "SyncFails": "FALSE",
+        "ExplicitRecovery": "FALSE",
+        "DiskFills": "FALSE",
+        "PromoFails": "FALSE"
+      },
+      "invariants_add": ["NoOrphanFile", "JobAccountable", "JobKeptWhileNeeded"]
+    },
+    "Finding-B27-LegacyPromotionWedgesDelete": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": {
+        "InitKinds": "{\"legacy\"}",
+        "LegacyFiles": "{{}}",
+        "UnlinkFails": "FALSE",
+        "SyncFails": "FALSE",
+        "DiskFills": "FALSE",
+        "PromoFails": "FALSE",
+        "BoundEnvironment": "TRUE",
+        "EnvBudget": "3"
+      },
+      "properties": ["DeleteNotWedgedBehindPromotion"]
+    },
+    "Finding-B30-FullVolumeDelete": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": {
+        "InitKinds": "{\"complete\", \"prep\"}",
+        "LegacyFiles": "{{}}",
+        "UnlinkFails": "FALSE",
+        "SyncFails": "FALSE",
+        "PromoFails": "FALSE",
+        "BoundEnvironment": "TRUE",
+        "EnvBudget": "3"
+      },
+      "properties": ["DeleteReclaimsOnFullVolume"]
+    },
+    "Finding-C1-UnlinkBeforeDurableIntent": {
+      "expect": "violation DeletionIntentDurableBeforeUnlink",
+      "constants": {
+        "InitKinds": "{\"complete\"}",
+        "LegacyFiles": "{{}}",
+        "UnlinkFails": "FALSE",
+        "SyncFails": "FALSE",
+        "PromoFails": "FALSE"
+      },
+      "invariants": [
+        "TypeOK",
+        "NoOrphanFile",
+        "JobAccountable",
+        "JobKeptWhileNeeded",
+        "DeletionIntentDurableBeforeUnlink",
+        "DurablePlayableHasBody"
+      ]
+    },
+    "Liveness-OneRow": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "LegacyFiles": "{{\"working\"}, {\"stable\"}}",
+        "DiskFills": "FALSE",
+        "BoundEnvironment": "TRUE",
+        "EnvBudget": "4"
+      },
+      "properties": ["DeleteReclaims", "DeletedRowJobCancelled"]
+    },
+    "Mutant-B27-PreemptWithoutFence": {
+      "expect": "violation NoOrphanFile",
+      "constants": {
+        "InitKinds": "{\"legacy\"}",
+        "LegacyFiles": "{{\"working\"}}",
+        "FixB27": "TRUE",
+        "StableSortsFirst": "TRUE",
+        "UnlinkFails": "FALSE",
+        "SyncFails": "FALSE",
+        "ExplicitRecovery": "FALSE",
+        "DiskFills": "FALSE",
+        "PromoFails": "FALSE"
+      },
+      "invariants_add": ["NoOrphanFile", "JobAccountable", "JobKeptWhileNeeded"]
+    },
+    "Mutant-B30-ReserveTooSmall": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": {
+        "FixC1": "TRUE",
+        "FixB27": "TRUE",
+        "FixB27Fence": "TRUE",
+        "FixB30": "TRUE",
+        "ReserveUnits": "3",
+        "FixB30Reuse": "TRUE",
+        "BoundEnvironment": "TRUE",
+        "EnvBudget": "4"
+      },
+      "properties": ["DeleteReclaims"]
+    },
+    "Mutant-B30-RetapNeedsFreshWrite": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": {
+        "FixC1": "TRUE",
+        "FixB27": "TRUE",
+        "FixB27Fence": "TRUE",
+        "FixB30": "TRUE",
+        "ReserveUnits": "4",
+        "BoundEnvironment": "TRUE",
+        "EnvBudget": "4"
+      },
+      "properties": ["DeleteReclaims"]
+    },
+    "Proposed-B27-GeneratedPathsNoFence": {
+      "expect": "pass",
+      "constants": {
+        "FixC1": "TRUE",
+        "FixB27": "TRUE",
+        "FixB30": "TRUE",
+        "ReserveUnits": "4",
+        "FixB30Reuse": "TRUE",
+        "DiskFrees": "TRUE"
+      },
+      "invariants": [
+        "TypeOK",
+        "NoOrphanFile",
+        "JobAccountable",
+        "JobKeptWhileNeeded",
+        "DeletionIntentDurableBeforeUnlink",
+        "DurablePlayableHasBody"
+      ]
+    },
+    "Proposed-B27-GeneratedPathsNoFenceLiveness": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "InitKinds": "{\"legacy\"}",
+        "FixC1": "TRUE",
+        "FixB27": "TRUE",
+        "FixB30": "TRUE",
+        "ReserveUnits": "4",
+        "FixB30Reuse": "TRUE",
+        "BoundEnvironment": "TRUE",
+        "EnvBudget": "4"
+      },
+      "properties": ["DeleteReclaims", "DeletedRowJobCancelled"]
+    },
+    "Proposed-Liveness": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "FixC1": "TRUE",
+        "FixB27": "TRUE",
+        "FixB27Fence": "TRUE",
+        "FixB30": "TRUE",
+        "ReserveUnits": "4",
+        "FixB30Reuse": "TRUE",
+        "BoundEnvironment": "TRUE",
+        "EnvBudget": "4"
+      },
+      "properties": ["DeleteReclaims", "DeletedRowJobCancelled"]
+    },
+    "Proposed-Safety": {
+      "expect": "pass",
+      "constants": {
+        "FixC1": "TRUE",
+        "FixB27": "TRUE",
+        "FixB27Fence": "TRUE",
+        "FixB30": "TRUE",
+        "ReserveUnits": "4",
+        "FixB30Reuse": "TRUE",
+        "DiskFrees": "TRUE"
+      },
+      "invariants": [
+        "TypeOK",
+        "NoOrphanFile",
+        "JobAccountable",
+        "JobKeptWhileNeeded",
+        "DeletionIntentDurableBeforeUnlink",
+        "DurablePlayableHasBody"
+      ]
+    }
+  }
+}

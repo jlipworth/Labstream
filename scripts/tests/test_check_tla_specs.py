@@ -10,6 +10,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "check-tla-specs.sh"
 SPECS = REPO / "specs"
+sys.path.insert(0, str(REPO / "scripts"))
+import tla_configs  # noqa: E402
 
 
 def header(config: Path, key: str) -> str | None:
@@ -230,8 +232,9 @@ exit "${status:-13}"
         clean = {key: value for key, value in os.environ.items() if not key.startswith("TLC_")}
         result = subprocess.run(["bash", str(script), *args], capture_output=True, text=True,
                                 env={**clean, "JAVA": str(fake), "FAKE_JAVA_LOG": str(log),
-                                     "TLA_CACHE_DIR": str(jar.parent)})
-        return result, log.read_text(encoding="utf-8").splitlines()
+                                     "TLA_CACHE_DIR": str(jar.parent),
+                                     "TLA_CONFIGS_PY": str(REPO / "scripts" / "tla_configs.py")})
+        return result, (log.read_text(encoding="utf-8").splitlines() if log.exists() else [])
 
     def test_runs_use_the_folder_and_the_shared_library_path(self):
         _, calls = self.fake_run(str(self.area / "alpha" / "Projection-Alpha.cfg"))
@@ -476,6 +479,231 @@ exit "${status:-13}"
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("FAIL  tlc", result.stdout)
 
+    def test_configs_json_manifest_lists_materializes_and_runs_virtual_cfg(self):
+        import json
+        gamma = self.area / "gamma"
+        gamma.mkdir(parents=True, exist_ok=True)
+        (gamma / "Gamma.tla").write_text("---- MODULE Gamma ----\nEXTENDS Shared\n====\n", encoding="utf-8")
+        (gamma / "GammaHelper.tla").write_text("---- MODULE GammaHelper ----\n====\n", encoding="utf-8")
+        manifest = {
+            "defaults": {
+                "spec": "Gamma",
+                "specification": "Spec",
+                "check_deadlock": False,
+                "symmetry": "RowSym",
+                "constants": {"Rows": "{r1}", "Flag": "TRUE", "DropMe": "1"},
+                "overrides": {"Op": "Impl"},
+                "invariants": ["TypeOK", "Safe"],
+            },
+            "presets": {
+                "GammaHelper": {
+                    "spec": "GammaHelper",
+                    "specification": "Spec",
+                    "check_deadlock": False,
+                    "constants": {"Mode": "\"fast\""},
+                    "invariants": ["HelperOK"],
+                }
+            },
+            "configs": {
+                "Current-Small": {"expect": "pass", "constraints": ["StateBound"]},
+                "Deep-Large": {"expect": "pass", "tier": "deep", "constants": {"Rows": "{r1, r2}"}},
+                "Liveness-Two": {
+                    "expect": "violation TEMPORAL Settles",
+                    "specification": "FairSpec",
+                    "symmetry": None,
+                    "constants": {"DropMe": None},
+                    "overrides": {"Op": "AltImpl"},
+                    "invariants_remove": ["Safe"],
+                    "invariants_add": ["ExtraOK"],
+                    "properties": ["Settles", "Served"],
+                },
+                "GammaHelper-Current-One": {"preset": "GammaHelper", "expect": "pass"},
+                "Projection-Gamma": {
+                    "spec": "Shared",
+                    "expect": "pass",
+                    "specification": "Spec",
+                    "check_deadlock": False,
+                    "invariants": ["TypeOK"],
+                },
+            },
+        }
+        (gamma / "configs.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        # Listing, tier filters, direct manifest, virtual .cfg path, and base/ expansion.
+        self.assertEqual(self.listed(str(gamma)), [
+            "gamma/Current-Small.cfg",
+            "gamma/GammaHelper-Current-One.cfg",
+            "gamma/Liveness-Two.cfg",
+            "gamma/Projection-Gamma.cfg",
+        ])
+        self.assertEqual(self.listed("--deep-only", str(gamma)), ["gamma/Deep-Large.cfg"])
+        self.assertEqual(self.listed(str(gamma / "Deep-Large.cfg")), ["gamma/Deep-Large.cfg"])
+        self.assertEqual(self.listed(str(gamma / "configs.json")), [
+            "gamma/Current-Small.cfg",
+            "gamma/GammaHelper-Current-One.cfg",
+            "gamma/Liveness-Two.cfg",
+            "gamma/Projection-Gamma.cfg",
+        ])
+        # Selecting base/ expands to sibling-folder configs targeting shared base modules.
+        self.assertIn("gamma/Projection-Gamma.cfg", self.listed(str(self.area / "base")))
+        self.assertIn("alpha/Projection-Alpha.cfg", self.listed(str(self.area / "base")))
+        # --deep-only on a manifest with zero deep configs exits 0 with empty listing.
+        delta = self.area / "delta"
+        delta.mkdir(parents=True, exist_ok=True)
+        (delta / "Delta.tla").write_text("---- MODULE Delta ----\n====\n", encoding="utf-8")
+        (delta / "configs.json").write_text(
+            json.dumps({
+                "defaults": {"spec": "Delta", "specification": "Spec"},
+                "configs": {"Current-Only": {"expect": "pass"}},
+            }),
+            encoding="utf-8",
+        )
+        res_empty = self.run_script("--list", "--deep-only", str(delta / "configs.json"))
+        self.assertEqual(res_empty.returncode, 0, res_empty.stderr)
+        self.assertEqual(res_empty.stdout, "")
+
+        # Verify rendered directives for presets, overrides, null removal, symmetry clear, invariants delta.
+        resolved = {c.name: c for c in tla_configs.load_manifest(gamma / "configs.json")}
+        self.assertEqual(dict(resolved["Liveness-Two"].constants), {"Rows": "{r1}", "Flag": "TRUE"})
+        self.assertEqual(dict(resolved["Liveness-Two"].overrides), {"Op": "AltImpl"})
+        self.assertIsNone(resolved["Liveness-Two"].symmetry)
+        self.assertEqual(resolved["Liveness-Two"].invariants, ("TypeOK", "ExtraOK"))
+        self.assertEqual(resolved["Liveness-Two"].properties, ("Settles", "Served"))
+        rendered_live = resolved["Liveness-Two"].render_cfg()
+        self.assertIn("Op <- AltImpl", rendered_live)
+        self.assertNotIn("SYMMETRY", rendered_live)
+        self.assertNotIn("DropMe", rendered_live)
+        self.assertIn("CONSTRAINT StateBound", resolved["Current-Small"].render_cfg())
+        self.assertEqual(resolved["GammaHelper-Current-One"].spec, "GammaHelper")
+        self.assertEqual(dict(resolved["GammaHelper-Current-One"].constants), {"Mode": "\"fast\""})
+        # Explicit spec override does not inherit unrelated defaults.
+        self.assertEqual(dict(resolved["Projection-Gamma"].constants), {})
+
+        # End-to-end execution through check-tla-specs.sh (with fake_run) verifies cwd, -DTLA-Library,
+        # generated -config path, passing exit 0, and split temporal runs.
+        orig_fake = self.FAKE_JAVA
+        try:
+            # Make fake java treat Current-Small as clean pass and Liveness-Two as violating Settles only.
+            self.FAKE_JAVA = orig_fake.replace(
+                'violates="$(directive FAKE-VIOLATES)"',
+                'violates="$(directive FAKE-VIOLATES)"; '
+                'if [ -z "$violates" ]; then '
+                '  case "$(basename "$config")" in '
+                '    Current-Small.cfg) violates="NONE" ;; '
+                '    only-Settles.cfg|without-Settles.cfg|Liveness-Two.cfg) violates="Settles" ;; '
+                '  esac; fi',
+            )
+            res, calls = self.fake_run(str(gamma / "Current-Small.cfg"))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("all checks passed", res.stdout)
+            tlc = [c for c in calls if "tlc2.TLC" in c]
+            self.assertEqual(len(tlc), 1)
+            self.assertTrue(tlc[0].startswith(f"{gamma}|"), tlc[0])
+            self.assertIn(f"-DTLA-Library={self.area / 'base'}", tlc[0])
+            self.assertIn("generated-cfgs", tlc[0])
+            self.assertTrue(tlc[0].endswith("Current-Small.cfg Gamma.tla"), tlc[0])
+
+            res_split, calls_split = self.fake_run(str(gamma / "Liveness-Two.cfg"))
+            self.assertEqual(res_split.returncode, 0, res_split.stdout + res_split.stderr)
+            self.assertIn(
+                "[expect: violation TEMPORAL Settles; got: TEMPORAL (Settles); the others hold (Served);",
+                res_split.stdout,
+            )
+            tlc_split = [c for c in calls_split if "tlc2.TLC" in c]
+            self.assertEqual(len(tlc_split), 2)
+            self.assertRegex(tlc_split[0], r"-config /\S+/only-Settles\.cfg Gamma\.tla$")
+            self.assertRegex(tlc_split[1], r"-config /\S+/without-Settles\.cfg Gamma\.tla$")
+        finally:
+            self.FAKE_JAVA = orig_fake
+
+    def test_manifest_validation_rejects_traversal_duplicates_unknown_fields_and_bad_types(self):
+        import json
+        bad_dir = self.area / "bad"
+        bad_dir.mkdir(parents=True, exist_ok=True)
+        (bad_dir / "Bad.tla").write_text("---- MODULE Bad ----\n====\n", encoding="utf-8")
+
+        def run_raw(text: str) -> subprocess.CompletedProcess:
+            (bad_dir / "configs.json").write_text(text, encoding="utf-8")
+            return self.run_script("--list", str(bad_dir))
+
+        # Path traversal, slashes, absolute names, empty names, trailing newlines, control chars.
+        for bad_name in ("../escape", "/tmp/evil", "a/b", "", "bad\nname", "Current-One\n", ".."):
+            payload = json.dumps({"defaults": {"spec": "Bad"}, "configs": {bad_name: {"expect": "pass"}}})
+            res = run_raw(payload)
+            self.assertEqual(res.returncode, 2, f"expected exit 2 for {bad_name!r}: {res.stdout}{res.stderr}")
+            self.assertIn("invalid config name", res.stderr)
+
+        # Case-folded config name collisions (macOS case-insensitive FS) are rejected.
+        res_case = run_raw(json.dumps({
+            "defaults": {"spec": "Bad"},
+            "configs": {"Current-AB": {"expect": "pass"}, "Current-Ab": {"expect": "pass"}},
+        }))
+        self.assertEqual(res_case.returncode, 2, res_case.stderr)
+        self.assertIn("case-colliding", res_case.stderr)
+
+        # Duplicate JSON keys are rejected instead of silently overwriting.
+        dup = '{"defaults":{"spec":"Bad"},"configs":{"One":{"expect":"pass"},"One":{"expect":"pass"}}}'
+        res = run_raw(dup)
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("duplicate JSON key", res.stderr)
+
+        # Missing configs object, unknown fields, wrong types, malformed JSON all exit 2.
+        for payload, needle in [
+            ('{"defaults":{"spec":"Bad"}}', "'configs' must be an object"),
+            ('{"defaults":{"spec":"Bad"},"configs":{"One":{"expect":"pass","invariants_ad":["X"]}}}', "unknown field"),
+            ('{"defaults":{"spec":"Bad","check_deadlock":"false"},"configs":{"One":{"expect":"pass"}}}', "expected boolean"),
+            ('{"defaults":{"spec":"Bad"},"configs":{"One":{"expect":"pass","constants":{"K":true}}}}', "expected non-empty string"),
+            ('{"defaults":{"spec":"../Bad"},"configs":{"One":{"expect":"pass"}}}', "invalid module name"),
+            ('{not json', "invalid JSON"),
+        ]:
+            res = run_raw(payload)
+            self.assertEqual(res.returncode, 2, f"{payload}: {res.stderr}")
+            self.assertIn(needle, res.stderr)
+
+        # Conflicting standalone .cfg and manifest entry in the same folder are rejected.
+        (bad_dir / "configs.json").write_text(
+            json.dumps({"defaults": {"spec": "Bad"}, "configs": {"Same": {"expect": "pass"}}}),
+            encoding="utf-8",
+        )
+        (bad_dir / "Same.cfg").write_text("\\* SPEC: Bad\n\\* EXPECT: pass\nSPECIFICATION Spec\n", encoding="utf-8")
+        res = self.run_script("--list", str(bad_dir))
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("conflicting standalone", res.stderr)
+
+    def test_standalone_cfg_multiline_constants_and_first_header_semantics(self):
+        cfg = self.write(
+            "alpha/Current-Multi.cfg",
+            "\\* SPEC: Alpha\n\\* SPEC: IgnoredSecond\n\\* EXPECT: pass\n"
+            "SPECIFICATION Spec\nCONSTANTS\n    K\n    = 2\n",
+        )
+        parsed = tla_configs.parse_standalone_cfg(cfg)
+        self.assertEqual(parsed.spec, "Alpha")
+        self.assertTrue(parsed.has_explicit_spec)
+        self.assertIn("alpha/Current-Multi.cfg", self.listed(str(cfg)))
+
+    def test_external_folders_with_same_basename_do_not_collide_on_materialization(self):
+        import json
+        out_dir = self.root / "gen"
+        d1 = self.root / "ext1" / "gamma"
+        d2 = self.root / "ext2" / "gamma"
+        for d, val in ((d1, "1"), (d2, "2")):
+            d.mkdir(parents=True)
+            (d / "Gamma.tla").write_text("---- MODULE Gamma ----\n====\n", encoding="utf-8")
+            (d / "configs.json").write_text(
+                json.dumps({
+                    "defaults": {"spec": "Gamma", "specification": "Spec"},
+                    "configs": {"Current-Same": {"expect": "pass", "constants": {"X": val}}},
+                }),
+                encoding="utf-8",
+            )
+        _, cfgs, _ = tla_configs.resolve_targets([str(d1), str(d2)], self.root / "specs", "default")
+        pairs = tla_configs.materialize_configs(cfgs, out_dir, self.root / "specs")
+        self.assertEqual(len(pairs), 2)
+        self.assertNotEqual(pairs[0][1], pairs[1][1])
+        texts = sorted(p.read_text(encoding="utf-8") for _, p in pairs)
+        self.assertTrue(any("X = 1" in t for t in texts))
+        self.assertTrue(any("X = 2" in t for t in texts))
+
 
 def real_java() -> str | None:
     """A JDK the runner would use, when the pinned jar is already cached. Never downloads."""
@@ -571,35 +799,34 @@ Broken == x + "one" = 2
 class RepositorySpecConventionTests(unittest.TestCase):
     """The conventions DownloadsBase.tla asks every config to follow."""
 
-    def configs(self) -> list[Path]:
-        configs = sorted(SPECS.rglob("*.cfg"))
+    def configs(self) -> list[tla_configs.ResolvedConfig]:
+        configs = tla_configs.iter_configs(SPECS)
         self.assertTrue(configs)
         return configs
 
     def test_every_config_declares_a_module_and_an_expectation(self):
         for config in self.configs():
-            spec = header(config, "SPEC")
-            self.assertIsNotNone(spec, f"{config.name}: no `\\* SPEC:` header")
+            where = str(config.logical_path.relative_to(SPECS))
+            self.assertTrue(config.has_explicit_spec, f"{where}: no explicit SPEC header")
+            self.assertTrue(config.spec, f"{where}: no spec")
             # The module sits beside the config, or is shared from the area's base folder.
-            homes = [config.parent, config.parent.parent / "base"]
-            self.assertTrue(any((home / f"{spec}.tla").is_file() for home in homes),
-                            f"{config.relative_to(SPECS)}: no {spec}.tla")
-            expect = header(config, "EXPECT")
-            self.assertIsNotNone(expect, f"{config.name}: no `\\* EXPECT:` header")
-            self.assertRegex(expect, r"^(pass|violation [A-Za-z0-9_]+|violation TEMPORAL [A-Za-z0-9_]+)$",
-                             config.name)
-            self.assertIn(header(config, "TIER") or "default", {"default", "deep"}, config.name)
+            homes = [config.folder, config.folder.parent / "base"]
+            self.assertTrue(any((home / f"{config.spec}.tla").is_file() for home in homes),
+                            f"{where}: no {config.spec}.tla")
+            self.assertTrue(config.expect, f"{where}: no expect")
+            self.assertRegex(config.expect, r"^(pass|violation [A-Za-z0-9_]+|violation TEMPORAL [A-Za-z0-9_]+)$",
+                             where)
+            self.assertIn(config.tier, {"default", "deep"}, where)
 
     def test_a_temporal_expectation_over_several_properties_names_one(self):
         # TLC does not name the liveness property that failed, so the config must (the runner
         # then checks that property alone and the others without it).
         for config in self.configs():
-            expect = header(config, "EXPECT")
-            if not expect.startswith("violation TEMPORAL"):
+            if not config.expect.startswith("violation TEMPORAL"):
                 continue
-            properties = cfg_properties(config)
-            named = expect.removeprefix("violation TEMPORAL").strip()
-            where = str(config.relative_to(SPECS))
+            properties = list(config.properties)
+            named = config.expect.removeprefix("violation TEMPORAL").strip()
+            where = str(config.logical_path.relative_to(SPECS))
             if named:
                 self.assertIn(named, properties, where)
             else:
@@ -611,39 +838,37 @@ class RepositorySpecConventionTests(unittest.TestCase):
         self.assertEqual(loose, [], "specs/downloads/ holds module folders only")
         for folder in sorted(path for path in (SPECS / "downloads").iterdir() if path.is_dir()):
             self.assertTrue(list(folder.glob("*.tla")), f"{folder.name}: no module")
-            self.assertTrue(list(folder.glob("*.cfg")), f"{folder.name}: no config")
+            self.assertTrue(tla_configs.iter_folder_configs(folder), f"{folder.name}: no config")
 
     def test_a_config_name_starts_with_its_kind_or_a_helper_module(self):
         kinds = {"Current", "Liveness", "Faithful", "Mutant", "Finding", "Proposed", "Deep", "Projection"}
         for config in self.configs():
-            first = config.stem.split("-")[0]
-            if first in kinds or config.name == "Reducer-Conformance.cfg":
+            first = config.name.split("-")[0]
+            if first in kinds or config.name == "Reducer-Conformance":
                 continue
             # A helper module's configs carry its name without the area prefix:
             # downloads/wake/WakeLaunchGate-Current-Gate.cfg, playback/base/BaseSmoke-Current-Smoke.cfg.
-            area = config.relative_to(SPECS).parts[0].capitalize()
-            self.assertEqual(f"{area}{first}", header(config, "SPEC"), config.relative_to(SPECS))
-            self.assertIn(config.stem.split("-")[1], kinds, config.relative_to(SPECS))
+            area = config.logical_path.relative_to(SPECS).parts[0].capitalize()
+            self.assertEqual(f"{area}{first}", config.spec, config.logical_path.relative_to(SPECS))
+            self.assertIn(config.name.split("-")[1], kinds, config.logical_path.relative_to(SPECS))
 
     def test_expectation_matches_the_kind_in_the_name(self):
         for config in self.configs():
-            expect = header(config, "EXPECT")
-            kinds = set(config.stem.split("-"))
+            kinds = set(config.name.split("-"))
             if kinds & {"Faithful", "Mutant", "Finding"}:
-                self.assertTrue(expect.startswith("violation "), config.name)
+                self.assertTrue(config.expect.startswith("violation "), config.name)
             elif kinds & {"Current", "Liveness", "Proposed"}:
-                self.assertEqual(expect, "pass", config.name)
+                self.assertEqual(config.expect, "pass", config.name)
 
     def test_liveness_configs_do_not_use_symmetry(self):
         for config in self.configs():
-            text = config.read_text(encoding="utf-8")
-            if "Liveness" in config.stem or re.search(r"^SPECIFICATION\s+FairSpec", text, re.M):
-                self.assertNotRegex(text, r"(?m)^SYMMETRY", f"{config.name}: SYMMETRY is unsound for liveness")
+            if "Liveness" in config.name or (config.specification and config.specification.startswith("FairSpec")):
+                self.assertIsNone(config.symmetry, f"{config.name}: SYMMETRY is unsound for liveness")
 
     def test_every_faithful_or_mutant_config_has_a_passing_counterpart_module(self):
-        modules = {header(config, "SPEC") for config in self.configs()
-                   if set(config.stem.split("-")) & {"Faithful", "Mutant"}}
-        passing = {header(config, "SPEC") for config in self.configs() if header(config, "EXPECT") == "pass"}
+        modules = {config.spec for config in self.configs()
+                   if set(config.name.split("-")) & {"Faithful", "Mutant"}}
+        passing = {config.spec for config in self.configs() if config.expect == "pass"}
         self.assertLessEqual(modules, passing)
 
 

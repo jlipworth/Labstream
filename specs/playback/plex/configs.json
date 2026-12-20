@@ -1,0 +1,328 @@
+{
+  "defaults": {
+    "spec": "PlaybackPlex",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "constants": {
+      "Controllers": "{c1}",
+      "SessionIds": "{s1}",
+      "MaxGeneration": "16",
+      "RecreateCountsAgainstServer": "TRUE",
+      "IdsNeverShared": "TRUE",
+      "StopEndsAllUnderId": "FALSE",
+      "MaxUserActions": "2",
+      "EnvFails": "TRUE",
+      "RestartFromFailure": "FALSE",
+      "WarmRetries": "TRUE",
+      "StopsCanFail": "FALSE",
+      "StopsCanBeLate": "FALSE",
+      "LateStarts": "FALSE",
+      "ConsentPossible": "FALSE",
+      "CancelledStopCanLand": "FALSE",
+      "WarmStartJoinsJob": "TRUE",
+      "StopsPreviousFirst": "TRUE",
+      "WaitsForPreviousStop": "TRUE",
+      "BoundedStopWait": "TRUE",
+      "DetachesBeforeStart": "TRUE",
+      "RetryJoinsPendingStops": "TRUE",
+      "RetryNeedsConfirmedStop": "TRUE",
+      "FailureRestartJoinsPendingStops": "TRUE",
+      "CloseSendsFinalStop": "TRUE",
+      "FixStartAfterOwnStops": "FALSE",
+      "FixRestartResetsStopLatch": "TRUE"
+    },
+    "invariants": [
+      "TypeOK",
+      "OneEncoder",
+      "NoWrongKill",
+      "StopNeverKillsSuccessor",
+      "NoZombieItem",
+      "NoOrphans",
+      "CleanAfterAckedClose"
+    ]
+  },
+  "configs": {
+    "Current-Consent": {
+      "expect": "pass",
+      "constants": { "MaxGeneration": "19", "ConsentPossible": "TRUE" },
+      "invariants_add": ["ConsentBoundary"]
+    },
+    "Current-InPlace": {
+      "expect": "pass",
+      "constants": { "MaxGeneration": "21", "MaxUserActions": "3" }
+    },
+    "Current-LateAck": {
+      "expect": "pass",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "EnvFails": "FALSE",
+        "StopsCanFail": "TRUE",
+        "StopsCanBeLate": "TRUE",
+        "CancelledStopCanLand": "TRUE"
+      },
+      "invariants": [
+        "TypeOK",
+        "OneEncoderOutsideCancelledStops",
+        "LiveStopNeverKillsSuccessor",
+        "NoZombieItem",
+        "NoOrphans",
+        "CleanAfterAckedClose"
+      ]
+    },
+    "Current-LateFail": {
+      "expect": "pass",
+      "constants": {
+        "MaxGeneration": "11",
+        "StopEndsAllUnderId": "TRUE",
+        "MaxUserActions": "1",
+        "StopsCanFail": "TRUE",
+        "StopsCanBeLate": "TRUE",
+        "CancelledStopCanLand": "TRUE"
+      },
+      "invariants": [
+        "TypeOK",
+        "OneEncoderOutsideCancelledStops",
+        "NoZombieItem",
+        "NoOrphans",
+        "CleanAfterAckedClose"
+      ]
+    },
+    "Current-LateFailNoLanding": {
+      "expect": "pass",
+      "constants": {
+        "MaxGeneration": "11",
+        "StopEndsAllUnderId": "TRUE",
+        "MaxUserActions": "1",
+        "StopsCanFail": "TRUE",
+        "StopsCanBeLate": "TRUE",
+        "FixRestartResetsStopLatch": "FALSE"
+      },
+      "invariants": [
+        "TypeOK",
+        "OneEncoderOutsideCancelledStops",
+        "LiveStopNeverKillsSuccessor",
+        "NoZombieItem",
+        "NoOrphans",
+        "CleanAfterAckedClose"
+      ]
+    },
+    "Current-RestartFromFailure": {
+      "expect": "pass",
+      "constants": { "MaxGeneration": "21", "MaxUserActions": "3", "RestartFromFailure": "TRUE" }
+    },
+    "Current-ReusedId": {
+      "expect": "pass",
+      "constants": { "StopEndsAllUnderId": "TRUE", "StopsCanFail": "TRUE" }
+    },
+    "Deep-BackToBack": {
+      "expect": "pass",
+      "tier": "deep",
+      "constants": {
+        "Controllers": "{c1, c2}",
+        "SessionIds": "{s1, s2}",
+        "MaxGeneration": "11",
+        "StopEndsAllUnderId": "TRUE",
+        "MaxUserActions": "1",
+        "StopsCanFail": "TRUE"
+      }
+    },
+    "Faithful-DetachBeforeStart-off": {
+      "expect": "violation NoZombieItem",
+      "constants": { "DetachesBeforeStart": "FALSE" },
+      "invariants": ["NoZombieItem"]
+    },
+    "Faithful-FinalStopKillsReplacement-off": {
+      "expect": "violation LiveStopNeverKillsSuccessor",
+      "constants": { "RestartFromFailure": "TRUE", "FailureRestartJoinsPendingStops": "FALSE" },
+      "invariants": ["LiveStopNeverKillsSuccessor"]
+    },
+    "Faithful-RestartAfterFailureSkipsFinalStop-off": {
+      "expect": "violation NoOrphans",
+      "constants": { "RestartFromFailure": "TRUE", "FixRestartResetsStopLatch": "FALSE" },
+      "invariants": ["NoOrphans"]
+    },
+    "Faithful-RetryAfterTimedOutStop-off": {
+      "expect": "violation LiveStopNeverKillsSuccessor",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "StopsCanFail": "TRUE",
+        "StopsCanBeLate": "TRUE",
+        "CancelledStopCanLand": "TRUE",
+        "RetryNeedsConfirmedStop": "FALSE"
+      },
+      "invariants": [
+        "TypeOK",
+        "OneEncoderOutsideCancelledStops",
+        "LiveStopNeverKillsSuccessor",
+        "NoZombieItem",
+        "NoOrphans",
+        "CleanAfterAckedClose"
+      ]
+    },
+    "Faithful-StopPrevious-off": {
+      "expect": "violation OneEncoder",
+      "constants": { "StopsPreviousFirst": "FALSE" },
+      "invariants": ["OneEncoder"]
+    },
+    "Finding-CancelledConsentStopKillsApproved": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constraints": ["ConsentRoute"],
+      "constants": {
+        "MaxGeneration": "19",
+        "MaxUserActions": "1",
+        "EnvFails": "FALSE",
+        "WarmRetries": "FALSE",
+        "StopsCanBeLate": "TRUE",
+        "ConsentPossible": "TRUE",
+        "CancelledStopCanLand": "TRUE"
+      },
+      "invariants": ["TypeOK", "StopNeverKillsSuccessor"]
+    },
+    "Finding-ConsentShowsOverRunningJob": {
+      "expect": "violation ConsentBoundary",
+      "constants": { "MaxGeneration": "19", "StopsCanBeLate": "TRUE", "ConsentPossible": "TRUE" },
+      "invariants": ["TypeOK", "ConsentBoundary"]
+    },
+    "Finding-LateStartOutlivesStop": {
+      "expect": "violation CleanAfterAckedClose",
+      "constants": { "LateStarts": "TRUE" },
+      "invariants": ["CleanAfterAckedClose"]
+    },
+    "Finding-LateStartPilesUp": {
+      "expect": "violation OneEncoder",
+      "constants": { "LateStarts": "TRUE" },
+      "invariants": ["OneEncoder"]
+    },
+    "Finding-LateStopKillsReplacement": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": { "StopsCanBeLate": "TRUE", "CancelledStopCanLand": "TRUE" },
+      "invariants": ["StopNeverKillsSuccessor"]
+    },
+    "Finding-LateStopKillsReplacement-CancelledWait": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": { "CancelledStopCanLand": "TRUE" },
+      "invariants": ["StopNeverKillsSuccessor"]
+    },
+    "Finding-LateStopPilesUp": {
+      "expect": "violation OneEncoder",
+      "constants": { "StopsCanBeLate": "TRUE" },
+      "invariants": ["OneEncoder"]
+    },
+    "Finding-RetryRestopDoesNotFence": {
+      "expect": "violation LiveStopNeverKillsSuccessor",
+      "constants": {
+        "MaxGeneration": "11",
+        "StopEndsAllUnderId": "TRUE",
+        "MaxUserActions": "1",
+        "StopsCanFail": "TRUE",
+        "StopsCanBeLate": "TRUE",
+        "CancelledStopCanLand": "TRUE",
+        "FixRestartResetsStopLatch": "FALSE"
+      },
+      "invariants": [
+        "TypeOK",
+        "OneEncoderOutsideCancelledStops",
+        "LiveStopNeverKillsSuccessor",
+        "NoZombieItem",
+        "NoOrphans",
+        "CleanAfterAckedClose"
+      ]
+    },
+    "Finding-StopEndsOnlySome": {
+      "expect": "violation CleanAfterAckedClose",
+      "constants": { "StopsCanFail": "TRUE" },
+      "invariants": ["CleanAfterAckedClose"]
+    },
+    "Finding-WarmStartAddsJob": {
+      "expect": "violation OneEncoder",
+      "constants": { "WarmStartJoinsJob": "FALSE" },
+      "invariants": ["OneEncoder"]
+    },
+    "Liveness-BoundedWait": {
+      "expect": "pass",
+      "specification": "ClockFairSpec",
+      "constants": {
+        "MaxGeneration": "11",
+        "MaxUserActions": "1",
+        "StopsCanBeLate": "TRUE",
+        "CancelledStopCanLand": "TRUE"
+      },
+      "invariants": [],
+      "properties": ["RestartSettles"]
+    },
+    "Liveness-InPlace": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "MaxGeneration": "11",
+        "StopEndsAllUnderId": "TRUE",
+        "MaxUserActions": "1",
+        "StopsCanFail": "TRUE",
+        "StopsCanBeLate": "TRUE",
+        "CancelledStopCanLand": "TRUE"
+      },
+      "invariants": [],
+      "properties": ["RestartSettles", "CloseCleansUp"]
+    },
+    "Mutant-CloseSkipsFinalStop": {
+      "expect": "violation NoOrphans",
+      "constants": { "CloseSendsFinalStop": "FALSE" },
+      "invariants": ["NoOrphans"]
+    },
+    "Mutant-RetrySkipsJoin": {
+      "expect": "violation LiveStopNeverKillsSuccessor",
+      "constants": { "RetryJoinsPendingStops": "FALSE" },
+      "invariants": ["LiveStopNeverKillsSuccessor"]
+    },
+    "Mutant-StopNotAwaited": {
+      "expect": "violation LiveStopNeverKillsSuccessor",
+      "constants": { "WaitsForPreviousStop": "FALSE" },
+      "invariants": ["LiveStopNeverKillsSuccessor"]
+    },
+    "Mutant-StopNotAwaited-PileUp": {
+      "expect": "violation OneEncoderOutsideCancelledStops",
+      "constants": { "WaitsForPreviousStop": "FALSE" },
+      "invariants": ["OneEncoderOutsideCancelledStops"]
+    },
+    "Mutant-UnboundedStopWait": {
+      "expect": "violation TEMPORAL",
+      "specification": "ClockFairSpec",
+      "constants": {
+        "MaxGeneration": "11",
+        "MaxUserActions": "1",
+        "StopsCanBeLate": "TRUE",
+        "CancelledStopCanLand": "TRUE",
+        "BoundedStopWait": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["RestartSettles"]
+    },
+    "Proposed-Liveness": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "MaxGeneration": "11",
+        "StopEndsAllUnderId": "TRUE",
+        "MaxUserActions": "1",
+        "RestartFromFailure": "TRUE",
+        "StopsCanFail": "TRUE",
+        "StopsCanBeLate": "TRUE",
+        "CancelledStopCanLand": "TRUE",
+        "FixStartAfterOwnStops": "TRUE"
+      },
+      "invariants": [],
+      "properties": ["RestartSettles", "CloseCleansUp"]
+    },
+    "Proposed-StartAfterOwnStops": {
+      "expect": "pass",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "RestartFromFailure": "TRUE",
+        "StopsCanFail": "TRUE",
+        "StopsCanBeLate": "TRUE",
+        "CancelledStopCanLand": "TRUE",
+        "FixStartAfterOwnStops": "TRUE"
+      }
+    }
+  }
+}

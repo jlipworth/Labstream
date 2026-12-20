@@ -1,0 +1,147 @@
+{
+  "defaults": {
+    "spec": "DownloadsWake",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "symmetry": "Sym",
+    "constants": {
+      "Handlers": "{h1, h2}",
+      "Ops": "{o1, o2}",
+      "MaxTime": "4",
+      "WholeWake": "2",
+      "OpBudget": "1",
+      "Reserve": "1",
+      "MaxCrash": "1",
+      "MaxEvents": "1",
+      "MaxOps": "2",
+      "MaxFails": "1",
+      "MaxRetries": "1",
+      "AllowStuck": "TRUE",
+      "FixB04": "TRUE",
+      "FixB05": "TRUE",
+      "FixB06": "TRUE",
+      "FixB11": "TRUE",
+      "FixB13": "TRUE",
+      "TimerSlack": "1",
+      "MutantNoAbsoluteDeadline": "FALSE",
+      "MutantNoRegistryTimer": "FALSE",
+      "FixStaleDeadline": "FALSE",
+      "MutantDrainByIdentifier": "FALSE"
+    }
+  },
+  "presets": {
+    "DownloadsWakeLaunchGate": {
+      "spec": "DownloadsWakeLaunchGate",
+      "specification": "Spec",
+      "check_deadlock": false,
+      "constants": { "MaxFlips": "4", "MaxCrash": "1", "FixB77": "TRUE" }
+    }
+  },
+  "configs": {
+    "Current-Wake": {
+      "expect": "pass",
+      "invariants": [
+        "TypeOK",
+        "NoOrphanHandler",
+        "HandlerClaimedWithinBudget",
+        "OperationHoldBounded",
+        "AwaitingHandlerIsOwedFinishEvents",
+        "BlockedStartupHoldsNoHandler",
+        "GateHoldsForSuccessor",
+        "LiveHoldsSurviveStartupBlock",
+        "CalledOnlyAfterClaim"
+      ]
+    },
+    "Faithful-B04-off": {
+      "expect": "violation GateHoldsForSuccessor",
+      "constants": { "FixB04": "FALSE" },
+      "invariants": ["GateHoldsForSuccessor"]
+    },
+    "Faithful-B05-off": {
+      "expect": "violation LiveHoldsSurviveStartupBlock",
+      "constants": { "FixB05": "FALSE" },
+      "invariants": ["LiveHoldsSurviveStartupBlock"]
+    },
+    "Faithful-B06-off": {
+      "expect": "violation BlockedStartupHoldsNoHandler",
+      "constants": { "FixB06": "FALSE" },
+      "invariants": ["BlockedStartupHoldsNoHandler"]
+    },
+    "Faithful-B11-off": {
+      "expect": "violation AwaitingHandlerIsOwedFinishEvents",
+      "constants": { "FixB11": "FALSE" },
+      "invariants": ["AwaitingHandlerIsOwedFinishEvents"]
+    },
+    "Faithful-B13-off": {
+      "expect": "violation OperationHoldBounded",
+      "constants": { "FixB13": "FALSE" },
+      "invariants": ["OperationHoldBounded"]
+    },
+    "Finding-W1-StaleDeadline": {
+      "expect": "violation NoHandlerBornExpired",
+      "constants": { "MaxCrash": "0", "MaxFails": "0", "MaxRetries": "0" },
+      "invariants": ["NoHandlerBornExpired"]
+    },
+    "Finding-W2-UnsettledWork": {
+      "expect": "violation NoDrainWithUnsettledWork",
+      "constants": { "MaxCrash": "0", "MaxFails": "0", "MaxRetries": "0" },
+      "invariants": ["NoDrainWithUnsettledWork"]
+    },
+    "Liveness-HandlerCalled": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "symmetry": null,
+      "constants": { "Ops": "{o1}", "MaxOps": "1", "MaxRetries": "0" },
+      "invariants": ["TypeOK"],
+      "properties": ["HandlerEventuallyCalled"]
+    },
+    "Mutant-DrainByIdentifier": {
+      "expect": "violation CalledOnlyAfterClaim",
+      "constants": { "MutantDrainByIdentifier": "TRUE" },
+      "invariants": ["CalledOnlyAfterClaim"]
+    },
+    "Mutant-NoAbsoluteDeadline": {
+      "expect": "violation HandlerClaimedWithinBudget",
+      "constants": { "MutantNoAbsoluteDeadline": "TRUE" },
+      "invariants": ["HandlerClaimedWithinBudget"]
+    },
+    "Mutant-NoRegistryTimer": {
+      "expect": "violation HandlerClaimedWithinBudget",
+      "constants": { "MutantNoRegistryTimer": "TRUE" },
+      "invariants": ["HandlerClaimedWithinBudget"]
+    },
+    "Proposed-W1-FreshDeadline": {
+      "expect": "pass",
+      "constants": { "FixStaleDeadline": "TRUE" },
+      "invariants": [
+        "TypeOK",
+        "NoOrphanHandler",
+        "HandlerClaimedWithinBudget",
+        "AwaitingHandlerIsOwedFinishEvents",
+        "BlockedStartupHoldsNoHandler",
+        "GateHoldsForSuccessor",
+        "LiveHoldsSurviveStartupBlock",
+        "CalledOnlyAfterClaim",
+        "NoStaleDeadline",
+        "NoHandlerBornExpired"
+      ]
+    },
+    "WakeLaunchGate-Current-Gate": {
+      "preset": "DownloadsWakeLaunchGate",
+      "expect": "pass",
+      "invariants": [
+        "TypeOK",
+        "LaunchPassSawServers",
+        "NoOverlappingPasses",
+        "RerunAtMostOnce",
+        "NormalLaunchRunsOnce"
+      ]
+    },
+    "WakeLaunchGate-Faithful-B77-off": {
+      "preset": "DownloadsWakeLaunchGate",
+      "expect": "violation LaunchPassSawServers",
+      "constants": { "FixB77": "FALSE" },
+      "invariants": ["LaunchPassSawServers"]
+    }
+  }
+}

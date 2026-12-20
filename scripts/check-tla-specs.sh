@@ -57,9 +57,12 @@ TLA_VERSION="v1.7.4"
 TLA_JAR_SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 TLA_JAR_URL="https://github.com/tlaplus/tlaplus/releases/download/${TLA_VERSION}/tla2tools.jar"
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+TLA_CONFIGS_PY="${TLA_CONFIGS_PY:-$SCRIPT_DIR/tla_configs.py}"
 SPECS_DIR="$ROOT/specs"
 CACHE_DIR="${TLA_CACHE_DIR:-$ROOT/build/tla}"
+GENERATED_CFGS_DIR="$CACHE_DIR/generated-cfgs"
 JAR="$CACHE_DIR/tla2tools-${TLA_VERSION}.jar"
 WORKERS="${TLC_WORKERS:-auto}"
 HEAP="${TLC_HEAP:-4g}"
@@ -124,26 +127,6 @@ cfg_header() {
   ' "$1"
 }
 
-# Absolute path of an existing file or directory.
-absolute() {
-  if [[ -d "$1" ]]; then
-    (cd "$1" && pwd)
-  else
-    printf '%s/%s\n' "$(cd "$(dirname "$1")" && pwd)" "$(basename "$1")"
-  fi
-}
-
-collect() {
-  local target
-  for target in "$@"; do
-    if [[ -d "$target" ]]; then
-      find "$target" -type f \( -name '*.tla' -o -name '*.cfg' \) | sort
-    else
-      printf '%s\n' "$target"
-    fi
-  done
-}
-
 GENERATED_DIR="$CACHE_DIR/generated"
 REDUCER_TABLE_SHA="$SPECS_DIR/downloads/base/DownloadsReducerTable.sha256"
 REDUCER_TABLE_GEN="$GENERATED_DIR/DownloadsReducerTable.tla"
@@ -203,25 +186,12 @@ tla_library_path() {
   fi
 }
 
-# The .tla file a config checks: beside the config, else in the area's base folder.
-config_module() {
-  local dir spec lib
-  dir="$(dirname "$1")"
-  spec="$(cfg_header "$1" SPEC)"
-  spec="${spec:-$(basename "$1" .cfg)}"
-  lib="$(tla_library_path "$dir")"
-  if [[ ! -f "$dir/$spec.tla" && -n "$lib" && -f "$lib/$spec.tla" ]]; then
-    printf '%s\n' "$lib/$spec.tla"
-  else
-    printf '%s\n' "$dir/$spec.tla"
-  fi
-}
-
 # Where a spec or config's logs go: build/tla/<path under specs/, without the extension>.
 # Files outside specs/ use the run's temporary directory.
 output_path() {
   local file="${1%.*}"
   case "$file" in
+    *"/.."*|*"/../"*|".."*) die "refusing unsafe output path: $1" ;;
     "$SPECS_DIR"/*) printf '%s\n' "$CACHE_DIR/${file#"$SPECS_DIR"/}" ;;
     *) printf '%s\n' "$WORK/$(printf '%s' "$file" | shasum | cut -c 1-12)-$(basename "$file")" ;;
   esac
@@ -261,9 +231,7 @@ for arg in "$@"; do
       awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
       exit 0 ;;
     -*) die "unknown option: $arg" ;;
-    *)
-      [[ -e "$arg" ]] || die "no such spec, config or directory: $arg"
-      TARGETS+=("$(absolute "$arg")") ;;
+    *) TARGETS+=("$arg") ;;
   esac
 done
 case "$TIER_MODE" in
@@ -275,64 +243,30 @@ if [[ ${#TARGETS[@]} -eq 0 ]]; then
   TARGETS=("$SPECS_DIR")
 fi
 
-# The tier a config declares: default or deep.
-cfg_tier() {
-  local tier
-  tier="$(cfg_header "$1" TIER)"
-  case "${tier:-default}" in
-    default|deep) printf '%s\n' "${tier:-default}" ;;
-    *) die "$1: unrecognized TIER header: $tier (use default or deep)" ;;
-  esac
-}
+[[ -f "$TLA_CONFIGS_PY" ]] || die "missing helper: $TLA_CONFIGS_PY"
+RESOLVE_ARGS=(--specs-root "$SPECS_DIR" --tier "$TIER_MODE")
+if [[ "$LIST_ONLY" -eq 0 ]]; then
+  RESOLVE_ARGS+=(--out-dir "$GENERATED_CFGS_DIR")
+fi
+RESOLVED="$(python3 "$TLA_CONFIGS_PY" resolve "${RESOLVE_ARGS[@]}" "${TARGETS[@]}")" || exit $?
 
-MODULES=()
-CONFIGS=()
-# .cfg files named on the command line run whatever their tier.
-NAMED_CONFIGS=""
-for target in "${TARGETS[@]}"; do
-  if [[ -f "$target" && "$target" == *.cfg ]]; then NAMED_CONFIGS+="$target"$'\n'; fi
-done
-while IFS= read -r file; do
-  case "$file" in
-    *.tla)
-      MODULES+=("$file")
-      # A named module also runs its configs: those that declare it, or share its basename.
-      # A shared module's configs can sit in any folder of its area.
-      search="$(dirname "$file")"
-      if [[ "$(basename "$search")" == base ]]; then search="$(dirname "$search")"; fi
-      while IFS= read -r cfg; do
-        if [[ "$(config_module "$cfg")" == "$file" ]]; then CONFIGS+=("$cfg"); fi
-      done < <(find "$search" -type f -name '*.cfg' | sort)
-      ;;
-    *.cfg)
-      CONFIGS+=("$file")
-      MODULES+=("$(config_module "$file")")
-      ;;
+MODULE_LIST=""
+CONFIG_RECORDS=""
+SKIPPED_RECORDS=""
+while IFS=$'\t' read -r kind f1 f2 f3 f4; do
+  case "$kind" in
+    MOD) MODULE_LIST+="$f1"$'\n' ;;
+    CFG) CONFIG_RECORDS+="${f1}"$'\t'"${f2}"$'\t'"${f3}"$'\t'"${f4}"$'\n' ;;
+    SKIP) SKIPPED_RECORDS+="${f1}"$'\t'"${f2}"$'\n' ;;
   esac
-done < <(collect "${TARGETS[@]}")
+done <<<"$RESOLVED"
 
-dedupe() { awk 'NF && !seen[$0]++'; }
-MODULE_LIST="$(printf '%s\n' "${MODULES[@]:-}" | dedupe)"
-ALL_CONFIG_LIST="$(printf '%s\n' "${CONFIGS[@]:-}" | dedupe)"
 [[ -n "$MODULE_LIST" ]] || die "no .tla modules found"
 
-CONFIG_LIST=""
-SKIPPED_LIST=""
-while IFS= read -r cfg; do
-  [[ -n "$cfg" ]] || continue
-  tier="$(cfg_tier "$cfg")"
-  selected=0
-  case "$TIER_MODE" in
-    default) [[ "$tier" == default ]] && selected=1 ;;
-    deep) selected=1 ;;
-    deep-only) [[ "$tier" == deep ]] && selected=1 ;;
-  esac
-  if [[ $selected -eq 0 ]] && grep -Fxq -- "$cfg" <<<"$NAMED_CONFIGS"; then selected=1; fi
-  if [[ $selected -eq 1 ]]; then CONFIG_LIST+="$cfg"$'\n'; else SKIPPED_LIST+="$cfg"$'\n'; fi
-done <<<"$ALL_CONFIG_LIST"
-
 if [[ "$LIST_ONLY" -eq 1 ]]; then
-  printf '%s' "$CONFIG_LIST"
+  while IFS=$'\t' read -r _actual logical _dir _mod; do
+    [[ -n "$logical" ]] && printf '%s\n' "$logical"
+  done <<<"$CONFIG_RECORDS"
   exit 0
 fi
 
@@ -348,6 +282,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 # --- SANY: every module must parse and pass semantic analysis. ---
 while IFS= read -r module; do
+  [[ -n "$module" ]] || continue
   [[ -f "$module" ]] || die "module not found: $module"
   log="$(output_path "$module").sany.log"
   mkdir -p "$(dirname "$log")"
@@ -472,10 +407,10 @@ print_report() {
   if grep -q '^Error:' "$1"; then sed -n '/^Error:/,$p' "$1"; else cat "$1"; fi
 }
 
-while IFS= read -r cfg; do
+while IFS=$'\t' read -r cfg logical_cfg dir cfg_module; do
   [[ -n "$cfg" ]] || continue
-  dir="$(dirname "$cfg")"
-  name="$(basename "$cfg" .cfg)"
+  display="${logical_cfg#"$ROOT"/}"
+  name="$(basename "$logical_cfg" .cfg)"
   spec="$(cfg_header "$cfg" SPEC)"
   spec="${spec:-$name}"
   expect="$(cfg_header "$cfg" EXPECT)"
@@ -493,37 +428,37 @@ while IFS= read -r cfg; do
       wanted=TEMPORAL
       named="${expect#violation TEMPORAL }"
       [[ "$named" =~ ^[A-Za-z0-9_]+$ && " $properties " == *" $named "* ]] \
-        || die "$cfg: EXPECT names $named, which is not in the config's PROPERTY list ($properties)"
+        || die "$display: EXPECT names $named, which is not in the config's PROPERTY list ($properties)"
       ;;
     "violation "*)
       wanted_kind=violation
       wanted="${expect#violation }"
-      [[ "$wanted" =~ ^[A-Za-z0-9_]+$ ]] || die "$cfg: unrecognized EXPECT header: $expect"
+      [[ "$wanted" =~ ^[A-Za-z0-9_]+$ ]] || die "$display: unrecognized EXPECT header: $expect"
       ;;
-    *) die "$cfg: unrecognized EXPECT header: $expect" ;;
+    *) die "$display: unrecognized EXPECT header: $expect" ;;
   esac
   # The outcome words are not property names: `violation BROKEN` would otherwise accept a crash.
   if [[ -n "$wanted" ]]; then
     for reserved in $wanted $named; do
       case "$reserved" in
         pass|PASS|broken|BROKEN|violation)
-          die "$cfg: EXPECT names the reserved word $reserved as a property: $expect" ;;
+          die "$display: EXPECT names the reserved word $reserved as a property: $expect" ;;
       esac
     done
   fi
-  if grep -Fxq -- "$(config_module "$cfg")" <<<"$FAILED_MODULES"; then
-    SUMMARY+=("FAIL  tlc    ${cfg#"$ROOT"/}  [expect: $expect; not run: $spec.tla does not parse]")
+  if grep -Fxq -- "$cfg_module" <<<"$FAILED_MODULES"; then
+    SUMMARY+=("FAIL  tlc    $display  [expect: $expect; not run: $spec.tla does not parse]")
     FAILURES=$((FAILURES + 1))
     continue
   fi
   if [[ "$wanted" == TEMPORAL && -z "$named" && "$properties" == *" "* ]]; then
     # TLC reports a liveness failure without the property's name, so with several properties
     # an unnamed expectation cannot be checked.
-    SUMMARY+=("FAIL  tlc    ${cfg#"$ROOT"/}  [expect: $expect; not run: the config checks several properties (${properties// /, }); name the violated one: EXPECT: violation TEMPORAL <Property>]")
+    SUMMARY+=("FAIL  tlc    $display  [expect: $expect; not run: the config checks several properties (${properties// /, }); name the violated one: EXPECT: violation TEMPORAL <Property>]")
     FAILURES=$((FAILURES + 1))
     continue
   fi
-  out="$(output_path "$cfg")"
+  out="$(output_path "$logical_cfg")"
   log="$out/tlc.log"
   rm -rf "$out"
   mkdir -p "$out"
@@ -539,8 +474,10 @@ while IFS= read -r cfg; do
     cfg_with_properties "$cfg" "$out/only-$named.cfg" "$named"
     cfg_with_properties "$cfg" "$out/without-$named.cfg" "$others"
     run_tlc "$out/only-$named.cfg" "$log"
-  else
+  elif [[ "$cfg" == "$dir/$name.cfg" ]]; then
     run_tlc "$name.cfg" "$log"
+  else
+    run_tlc "$cfg" "$log"
   fi
   classify_tlc "$log" "$TLC_STATUS"
   states="$(sed -n 's/^\([0-9][0-9]*\) states generated, \([0-9][0-9]*\) distinct states found.*/\2 distinct/p' "$log" | tail -n 1)"
@@ -578,7 +515,7 @@ while IFS= read -r cfg; do
   if [[ "$outcome" == "ok" && "$expect" == "pass" ]]; then
     :
   else
-    printf '\n===== %s (%s; expected: %s) =====\n' "${cfg#"$ROOT"/}" "$spec" "$expect"
+    printf '\n===== %s (%s; expected: %s) =====\n' "$display" "$spec" "$expect"
     print_report "$log"
     if [[ -n "$rest_log" && "$outcome" != ok ]]; then
       printf '\n----- the other properties (%s) -----\n' "$others"
@@ -587,13 +524,13 @@ while IFS= read -r cfg; do
   fi
   if [[ "$outcome" != "ok" ]]; then FAILURES=$((FAILURES + 1)); fi
   SUMMARY+=("$(printf '%-5s tlc    %s  [expect: %s; got: %s; %s; %ss]' "$outcome" \
-      "${cfg#"$ROOT"/}" "$expect" "$got" "${states:-? states}" "$elapsed")")
-done <<<"$CONFIG_LIST"
+      "$display" "$expect" "$got" "${states:-? states}" "$elapsed")")
+done <<<"$CONFIG_RECORDS"
 
-while IFS= read -r cfg; do
-  [[ -n "$cfg" ]] || continue
-  SUMMARY+=("skip  tlc    ${cfg#"$ROOT"/}  [tier: $(cfg_tier "$cfg"); not in this run]")
-done <<<"$SKIPPED_LIST"
+while IFS=$'\t' read -r logical_cfg skipped_tier; do
+  [[ -n "$logical_cfg" ]] || continue
+  SUMMARY+=("skip  tlc    ${logical_cfg#"$ROOT"/}  [tier: $skipped_tier; not in this run]")
+done <<<"$SKIPPED_RECORDS"
 
 printf '\n===== check-tla-specs summary (tla2tools %s; tier: %s) =====\n' "$TLA_VERSION" "$TIER_MODE"
 printf '%s\n' "${SUMMARY[@]}"

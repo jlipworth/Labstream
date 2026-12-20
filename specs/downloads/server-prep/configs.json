@@ -1,0 +1,197 @@
+{
+  "defaults": {
+    "spec": "DownloadsServerPrep",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "symmetry": "PollerSymmetry",
+    "constants": {
+      "Rows": "{r1}",
+      "PlexRows": "{r1}",
+      "Pollers": "{p1, p2}",
+      "NoPoller": "NoPoller",
+      "InitialRender": "{FALSE, TRUE}",
+      "FixB28": "TRUE",
+      "FixB35": "TRUE",
+      "FixB37": "TRUE",
+      "FixB47": "TRUE",
+      "MutantHandoffUnchecked": "FALSE",
+      "AbandonJournalsCancel": "FALSE",
+      "FixDeadlineAfterCreate": "FALSE",
+      "SlotReturns": "TRUE",
+      "AttachNeedsLaneRoom": "FALSE",
+      "LaneReturns": "TRUE",
+      "BoundEnvironment": "FALSE",
+      "EnvBudget": "0"
+    },
+    "invariants": [
+      "TypeOK",
+      "OneCreatePerIdentity",
+      "HandoffAtMostOnce",
+      "ParkedRowHasNoPoller",
+      "DeletedPrepHasCancelIntent",
+      "ReplacedPrepHasCancelIntent",
+      "HandedOffJobHasCancelIntent"
+    ]
+  },
+  "configs": {
+    "Current-Emby": {
+      "expect": "pass",
+      "constants": { "PlexRows": "{}" },
+      "properties": [
+        "CreateDecisionSeesNoRender",
+        "HandoffOnlyWhenActive",
+        "ClaimedJobNotCancelled",
+        "MissingCreateFailsBeforeDeadline",
+        "WaitingForSlotFailsOnlyForStorage"
+      ]
+    },
+    "Current-EmbyThreePollers": {
+      "expect": "pass",
+      "constants": { "PlexRows": "{}", "Pollers": "{p1, p2, p3}" },
+      "properties": [
+        "CreateDecisionSeesNoRender",
+        "HandoffOnlyWhenActive",
+        "ClaimedJobNotCancelled",
+        "MissingCreateFailsBeforeDeadline",
+        "WaitingForSlotFailsOnlyForStorage"
+      ]
+    },
+    "Current-Plex": {
+      "expect": "pass",
+      "invariants_remove": ["ReplacedPrepHasCancelIntent", "HandedOffJobHasCancelIntent"],
+      "properties": [
+        "CreateDecisionSeesNoRender",
+        "HandoffOnlyWhenActive",
+        "ClaimedJobNotCancelled",
+        "MissingCreateFailsBeforeDeadline",
+        "WaitingForSlotFailsOnlyForStorage"
+      ]
+    },
+    "Current-PlexThreePollers": {
+      "expect": "pass",
+      "constants": { "Pollers": "{p1, p2, p3}" },
+      "invariants_remove": ["ReplacedPrepHasCancelIntent", "HandedOffJobHasCancelIntent"],
+      "properties": [
+        "CreateDecisionSeesNoRender",
+        "HandoffOnlyWhenActive",
+        "ClaimedJobNotCancelled",
+        "MissingCreateFailsBeforeDeadline",
+        "WaitingForSlotFailsOnlyForStorage"
+      ]
+    },
+    "Faithful-B28-off": {
+      "expect": "violation DeletedPrepHasCancelIntent",
+      "constants": { "FixB28": "FALSE" },
+      "invariants": ["DeletedPrepHasCancelIntent"]
+    },
+    "Faithful-B35-off": {
+      "expect": "violation CreateDecisionSeesNoRender",
+      "constants": { "FixB35": "FALSE" },
+      "invariants": [],
+      "properties": ["CreateDecisionSeesNoRender"]
+    },
+    "Faithful-B37-off": {
+      "expect": "violation MissingCreateFailsBeforeDeadline",
+      "symmetry": null,
+      "constants": { "InitialRender": "{FALSE}", "FixB37": "FALSE" },
+      "invariants": [],
+      "properties": ["MissingCreateFailsBeforeDeadline"]
+    },
+    "Faithful-B47-off": {
+      "expect": "violation ClaimedJobNotCancelled",
+      "constants": { "PlexRows": "{}", "FixB47": "FALSE" },
+      "invariants": [],
+      "properties": ["ClaimedJobNotCancelled"]
+    },
+    "Finding-S1-HandoffLeavesJob": {
+      "expect": "violation HandedOffJobHasCancelIntent",
+      "constants": { "InitialRender": "{FALSE}" },
+      "invariants": ["HandedOffJobHasCancelIntent"]
+    },
+    "Finding-S1-RetryOrphansRender": {
+      "expect": "violation ReplacedPrepHasCancelIntent",
+      "constants": { "InitialRender": "{FALSE}" },
+      "invariants": ["ReplacedPrepHasCancelIntent"]
+    },
+    "Finding-S2-TimeoutBeforeCreate": {
+      "expect": "violation NoTimeoutBeforeCreate",
+      "invariants": [],
+      "properties": ["NoTimeoutBeforeCreate"]
+    },
+    "Liveness-Emby": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "symmetry": null,
+      "constants": { "PlexRows": "{}", "BoundEnvironment": "TRUE", "EnvBudget": "3" },
+      "invariants": ["TypeOK"],
+      "properties": ["PrepSettles"]
+    },
+    "Liveness-Plex": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "symmetry": null,
+      "constants": { "BoundEnvironment": "TRUE", "EnvBudget": "3" },
+      "invariants": ["TypeOK"],
+      "properties": ["PrepSettles"]
+    },
+    "Mutant-HandoffUnchecked": {
+      "expect": "violation HandoffOnlyWhenActive",
+      "constants": { "MutantHandoffUnchecked": "TRUE" },
+      "invariants": [],
+      "properties": ["HandoffOnlyWhenActive"]
+    },
+    "Mutant-LaneNeverFrees": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "symmetry": null,
+      "constants": {
+        "AttachNeedsLaneRoom": "TRUE",
+        "LaneReturns": "FALSE",
+        "BoundEnvironment": "TRUE",
+        "EnvBudget": "3"
+      },
+      "invariants": [],
+      "properties": ["PrepSettles"]
+    },
+    "Mutant-SlotNeverReturns": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "symmetry": null,
+      "constants": { "SlotReturns": "FALSE", "BoundEnvironment": "TRUE", "EnvBudget": "3" },
+      "invariants": [],
+      "properties": ["PrepSettles"]
+    },
+    "Proposed-S1-AbandonJournalsCancel": {
+      "expect": "pass",
+      "constants": { "AbandonJournalsCancel": "TRUE" },
+      "properties": [
+        "CreateDecisionSeesNoRender",
+        "HandoffOnlyWhenActive",
+        "ClaimedJobNotCancelled",
+        "MissingCreateFailsBeforeDeadline",
+        "WaitingForSlotFailsOnlyForStorage"
+      ]
+    },
+    "Proposed-S2-DeadlineAfterCreate": {
+      "expect": "pass",
+      "constants": { "FixDeadlineAfterCreate": "TRUE" },
+      "invariants_remove": ["ReplacedPrepHasCancelIntent", "HandedOffJobHasCancelIntent"],
+      "properties": [
+        "CreateDecisionSeesNoRender",
+        "HandoffOnlyWhenActive",
+        "ClaimedJobNotCancelled",
+        "MissingCreateFailsBeforeDeadline",
+        "WaitingForSlotFailsOnlyForStorage",
+        "NoTimeoutBeforeCreate"
+      ]
+    },
+    "Proposed-S2-Liveness": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "symmetry": null,
+      "constants": { "FixDeadlineAfterCreate": "TRUE", "BoundEnvironment": "TRUE", "EnvBudget": "3" },
+      "invariants": ["TypeOK"],
+      "properties": ["PrepSettles"]
+    }
+  }
+}

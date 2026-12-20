@@ -1,0 +1,186 @@
+{
+  "defaults": {
+    "spec": "PlaybackProxy",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "constants": {
+      "Controllers": "{c1}",
+      "MaxOpens": "2",
+      "MaxConns": "3",
+      "RotateBudget": "1",
+      "AllowReopen": "TRUE",
+      "EnvFails": "TRUE",
+      "StopChecksGeneration": "TRUE",
+      "ReopenStopsPrior": "TRUE",
+      "RotateFenced": "TRUE",
+      "RotateCAS": "TRUE",
+      "CallerCancels": "TRUE",
+      "CallerRechecks": "TRUE",
+      "FixCancelHandlers": "FALSE",
+      "FixInvalidateOnStop": "FALSE"
+    },
+    "invariants": ["TypeOK"]
+  },
+  "configs": {
+    "Current-Controller": {
+      "expect": "pass",
+      "constants": { "MaxOpens": "1", "RotateBudget": "2", "AllowReopen": "FALSE" },
+      "invariants_add": ["TeardownNotLost", "SingleReachableListener", "CancelHitsOwnListener"]
+    },
+    "Current-Reopen": {
+      "expect": "pass",
+      "invariants": [
+        "TypeOK",
+        "TeardownNotLost",
+        "SingleReachableListener",
+        "CancelHitsOwnListener",
+        "StaleStopIgnored",
+        "RotateRetiresFailedGeneration"
+      ]
+    },
+    "Deep-Reopen": {
+      "expect": "pass",
+      "tier": "deep",
+      "constants": { "MaxOpens": "3" },
+      "invariants": [
+        "TypeOK",
+        "TeardownNotLost",
+        "SingleReachableListener",
+        "CancelHitsOwnListener",
+        "StaleStopIgnored",
+        "RotateRetiresFailedGeneration"
+      ]
+    },
+    "Faithful-RotateFenced-off": {
+      "expect": "violation RotateRetiresFailedGeneration",
+      "constants": { "RotateFenced": "FALSE" },
+      "invariants_add": ["RotateRetiresFailedGeneration"]
+    },
+    "Finding-AcceptAfterStop": {
+      "expect": "violation NoAcceptAfterStop",
+      "constants": { "MaxOpens": "1", "RotateBudget": "2", "AllowReopen": "FALSE" },
+      "invariants_add": ["NoAcceptAfterStop"]
+    },
+    "Finding-ConcurrentStandUpCancelsOther": {
+      "expect": "violation CancelHitsOwnListener",
+      "constants": { "Controllers": "{c1, c2}", "MaxConns": "1", "AllowReopen": "FALSE" },
+      "invariants_add": ["CancelHitsOwnListener"]
+    },
+    "Finding-ConcurrentStandUpLeaksListener": {
+      "expect": "violation SingleReachableListener",
+      "constants": { "Controllers": "{c1, c2}", "MaxConns": "1", "AllowReopen": "FALSE" },
+      "invariants_add": ["SingleReachableListener"]
+    },
+    "Finding-HandlerOutlivesListener": {
+      "expect": "violation NoFetchAfterStop",
+      "constants": { "MaxOpens": "1", "RotateBudget": "2", "AllowReopen": "FALSE" },
+      "invariants_add": ["NoFetchAfterStop"]
+    },
+    "Finding-UpstreamSessionNeverInvalidated": {
+      "expect": "violation UpstreamSessionReleased",
+      "constants": { "MaxOpens": "1", "RotateBudget": "2", "AllowReopen": "FALSE" },
+      "invariants_add": ["UpstreamSessionReleased"]
+    },
+    "Liveness-Controller": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "MaxOpens": "1", "RotateBudget": "2", "AllowReopen": "FALSE" },
+      "properties": ["HandlersFinish", "StoppedListenerDies", "TeardownCompletes"]
+    },
+    "Liveness-Reopen": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "MaxConns": "2" },
+      "properties": ["HandlersFinish", "StoppedListenerDies", "TeardownCompletes"]
+    },
+    "Mutant-ReopenKeepsListener": {
+      "expect": "violation SingleReachableListener",
+      "constants": { "ReopenStopsPrior": "FALSE" },
+      "invariants_add": ["SingleReachableListener"]
+    },
+    "Mutant-ReopenKeepsListener-Liveness": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": { "MaxConns": "2", "ReopenStopsPrior": "FALSE" },
+      "properties": ["StoppedListenerDies"]
+    },
+    "Mutant-RotateUnconditional": {
+      "expect": "violation RotateRetiresFailedGeneration",
+      "constants": { "RotateCAS": "FALSE" },
+      "invariants_add": ["RotateRetiresFailedGeneration"]
+    },
+    "Mutant-StaleStopCancelsListener": {
+      "expect": "violation CancelHitsOwnListener",
+      "constants": { "StopChecksGeneration": "FALSE" },
+      "invariants_add": ["CancelHitsOwnListener"]
+    },
+    "Mutant-StaleStopTearsDown": {
+      "expect": "violation StaleStopIgnored",
+      "constants": { "StopChecksGeneration": "FALSE" },
+      "invariants_add": ["StaleStopIgnored"]
+    },
+    "Mutant-TeardownDropped": {
+      "expect": "violation TeardownNotLost",
+      "constants": {
+        "MaxOpens": "1",
+        "RotateBudget": "2",
+        "AllowReopen": "FALSE",
+        "CallerCancels": "FALSE",
+        "CallerRechecks": "FALSE"
+      },
+      "invariants_add": ["TeardownNotLost"]
+    },
+    "Mutant-TeardownDropped-Liveness": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": {
+        "MaxOpens": "1",
+        "RotateBudget": "2",
+        "AllowReopen": "FALSE",
+        "CallerCancels": "FALSE",
+        "CallerRechecks": "FALSE"
+      },
+      "properties": ["TeardownCompletes"]
+    },
+    "Proposed-Controller": {
+      "expect": "pass",
+      "constants": {
+        "MaxOpens": "1",
+        "RotateBudget": "2",
+        "AllowReopen": "FALSE",
+        "FixCancelHandlers": "TRUE",
+        "FixInvalidateOnStop": "TRUE"
+      },
+      "invariants": [
+        "TypeOK",
+        "TeardownNotLost",
+        "SingleReachableListener",
+        "CancelHitsOwnListener",
+        "NoFetchAfterStop",
+        "NoAcceptAfterStop",
+        "UpstreamSessionReleased"
+      ]
+    },
+    "Proposed-Fixes": {
+      "expect": "pass",
+      "constants": { "FixCancelHandlers": "TRUE", "FixInvalidateOnStop": "TRUE" },
+      "invariants": [
+        "TypeOK",
+        "TeardownNotLost",
+        "SingleReachableListener",
+        "CancelHitsOwnListener",
+        "StaleStopIgnored",
+        "RotateRetiresFailedGeneration",
+        "NoFetchAfterStop",
+        "NoAcceptAfterStop",
+        "UpstreamSessionReleased"
+      ]
+    },
+    "Proposed-Liveness": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "MaxConns": "2", "FixCancelHandlers": "TRUE", "FixInvalidateOnStop": "TRUE" },
+      "properties": ["HandlersFinish", "StoppedListenerDies", "TeardownCompletes"]
+    }
+  }
+}

@@ -1,0 +1,1097 @@
+{
+  "defaults": {
+    "spec": "DownloadsSideAssets",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "constants": {
+      "Rows": "{r1}",
+      "Kinds": "{\"poster\"}",
+      "NChapters": "1",
+      "NSubs": "1",
+      "NTiles": "1",
+      "ServerHas": "{\"poster\"}",
+      "UnownedRows": "{}",
+      "OtherBackendRows": "{}",
+      "ChosenPartIsFirst": "TRUE",
+      "BifOnFirstPart": "FALSE",
+      "MaxAttempt": "2",
+      "MaxConcurrent": "2",
+      "MaxDispatch": "1",
+      "MaxPending": "1",
+      "PayloadLimit": "2",
+      "FinePromotion": "FALSE",
+      "TrackEdges": "FALSE",
+      "FixB25": "TRUE",
+      "FixB32": "TRUE",
+      "FixPublicationOwners": "TRUE",
+      "FixPosterReregisters": "TRUE",
+      "FixResumeAllUnparks": "TRUE",
+      "FixFinishUnparks": "TRUE",
+      "FixUnparkOnAccept": "FALSE",
+      "FixPassReruns": "FALSE",
+      "FixHydrateCompleted": "TRUE",
+      "FixPausedHydration": "TRUE",
+      "FixBifChosenPart": "FALSE",
+      "Drift": "\"none\"",
+      "FixRepairByPartID": "TRUE",
+      "FixSourceInventory": "TRUE",
+      "PayloadWindow": "0",
+      "Mutation": "\"none\"",
+      "AllowCrash": "FALSE",
+      "AllowQuit": "FALSE",
+      "AllowPauseAll": "FALSE",
+      "AllowCancelKeepingAttempt": "FALSE",
+      "AllowRefusedResume": "FALSE",
+      "AllowStoragePark": "FALSE",
+      "AllowPausedFinish": "FALSE",
+      "AllowSessionLoss": "FALSE",
+      "AllowServerOutage": "FALSE",
+      "AllowPassTimeout": "TRUE",
+      "AllowBackendSwitch": "FALSE",
+      "BoundEnvironment": "TRUE",
+      "EnvBudget": "2"
+    },
+    "invariants": ["TypeOK"]
+  },
+  "configs": {
+    "Current-494-PausedLaunchNoHydration": {
+      "expect": "pass",
+      "specification": "DurableFairSpec",
+      "constants": {
+        "OtherBackendRows": "{r1}",
+        "AllowCrash": "TRUE",
+        "AllowQuit": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "AllowBackendSwitch": "TRUE",
+        "EnvBudget": "3"
+      },
+      "properties": ["NeverForgotten", "PausedLaunchHydratesNoSideAssetBackend"]
+    },
+    "Current-503-RepairByPartID": {
+      "expect": "pass",
+      "specification": "DurableFairSpec",
+      "constants": {
+        "Kinds": "{\"subs\", \"bif\"}",
+        "ServerHas": "{\"subs\", \"bif\"}",
+        "FixBifChosenPart": "TRUE",
+        "Drift": "\"reordered\"",
+        "AllowCrash": "TRUE",
+        "AllowQuit": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "3"
+      },
+      "invariants_add": ["CachedAssetIsForDownloadedPart", "CachedBifIsForChosenPart", "MissingIsDurablyOwed"],
+      "properties": ["NeverForgotten"]
+    },
+    "Current-503-RepairByPartID-Bare": {
+      "expect": "pass",
+      "specification": "DurableFairSpec",
+      "constants": {
+        "Kinds": "{\"subs\"}",
+        "ServerHas": "{\"subs\"}",
+        "FixBifChosenPart": "TRUE",
+        "Drift": "\"reorderedBare\"",
+        "AllowCrash": "TRUE",
+        "AllowQuit": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "3"
+      },
+      "invariants_add": ["CachedAssetIsForDownloadedPart", "CachedBifIsForChosenPart", "MissingIsDurablyOwed"],
+      "properties": ["NeverForgotten"]
+    },
+    "Current-504-EmptyThumb": {
+      "expect": "pass",
+      "specification": "DurableFairSpec",
+      "constants": {
+        "FixBifChosenPart": "TRUE",
+        "Drift": "\"emptyThumb\"",
+        "AllowCrash": "TRUE",
+        "AllowQuit": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "3"
+      },
+      "invariants_add": ["ServedAssetInInventory", "MissingIsDurablyOwed"],
+      "properties": ["NeverForgotten"]
+    },
+    "Current-504-LateChapters": {
+      "expect": "pass",
+      "specification": "DurableFairSpec",
+      "constants": {
+        "Kinds": "{\"chapters\", \"subs\"}",
+        "ServerHas": "{\"chapters\"}",
+        "FixBifChosenPart": "TRUE",
+        "Drift": "\"lateChapters\"",
+        "AllowCrash": "TRUE",
+        "AllowQuit": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "3"
+      },
+      "invariants_add": ["ServedAssetInInventory", "MissingIsDurablyOwed"],
+      "properties": ["NeverForgotten"]
+    },
+    "Current-AllKinds": {
+      "expect": "pass",
+      "constants": {
+        "Kinds": "{\"poster\", \"chapters\", \"bif\", \"subs\"}",
+        "ServerHas": "{\"poster\", \"chapters\", \"bif\", \"subs\"}",
+        "AllowCrash": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE"
+      },
+      "invariants": [
+        "TypeOK",
+        "WorkIsRegistered",
+        "RepairWithinRateLimit",
+        "ControlsApplyInRequestOrder",
+        "PausedRowNotFetching",
+        "PayloadsBounded",
+        "CachedBifIsForChosenPart",
+        "MissingIsDurablyOwed"
+      ]
+    },
+    "Current-Bif": {
+      "expect": "pass",
+      "constants": {
+        "Kinds": "{\"bif\"}",
+        "ServerHas": "{\"bif\"}",
+        "MaxDispatch": "2",
+        "AllowCrash": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "3"
+      },
+      "invariants": [
+        "TypeOK",
+        "WorkIsRegistered",
+        "RepairWithinRateLimit",
+        "ControlsApplyInRequestOrder",
+        "PausedRowNotFetching",
+        "PayloadsBounded",
+        "CachedBifIsForChosenPart",
+        "MissingIsDurablyOwed"
+      ]
+    },
+    "Current-Chapters": {
+      "expect": "pass",
+      "constants": {
+        "Kinds": "{\"chapters\"}",
+        "NChapters": "2",
+        "ServerHas": "{\"chapters\"}",
+        "AllowCrash": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "3"
+      },
+      "invariants": [
+        "TypeOK",
+        "WorkIsRegistered",
+        "RepairWithinRateLimit",
+        "ControlsApplyInRequestOrder",
+        "PausedRowNotFetching",
+        "PayloadsBounded",
+        "CachedBifIsForChosenPart",
+        "MissingIsDurablyOwed"
+      ]
+    },
+    "Current-ChaptersSubs": {
+      "expect": "pass",
+      "constants": {
+        "Kinds": "{\"chapters\", \"subs\"}",
+        "NSubs": "2",
+        "ServerHas": "{\"chapters\", \"subs\"}",
+        "AllowCrash": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE"
+      },
+      "invariants": [
+        "TypeOK",
+        "WorkIsRegistered",
+        "RepairWithinRateLimit",
+        "ControlsApplyInRequestOrder",
+        "PausedRowNotFetching",
+        "PayloadsBounded",
+        "CachedBifIsForChosenPart",
+        "MissingIsDurablyOwed"
+      ]
+    },
+    "Current-Delete": {
+      "expect": "pass",
+      "constants": {
+        "Kinds": "{\"poster\", \"chapters\"}",
+        "ServerHas": "{\"poster\", \"chapters\"}",
+        "MaxAttempt": "1",
+        "FinePromotion": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "3"
+      },
+      "invariants_add": ["WorkIsRegistered", "NoOrphanAfterDelete"]
+    },
+    "Current-F3-FinishUnparks-Chapters": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "Kinds": "{\"chapters\"}",
+        "NSubs": "2",
+        "ServerHas": "{\"chapters\"}",
+        "MaxDispatch": "2",
+        "MaxPending": "2",
+        "AllowPausedFinish": "TRUE",
+        "AllowPassTimeout": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["CachedThisLaunch"]
+    },
+    "Current-Poster": {
+      "expect": "pass",
+      "constants": {
+        "MaxPending": "2",
+        "AllowCrash": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "4"
+      },
+      "invariants": [
+        "TypeOK",
+        "WorkIsRegistered",
+        "RepairWithinRateLimit",
+        "ControlsApplyInRequestOrder",
+        "PausedRowNotFetching",
+        "PayloadsBounded",
+        "CachedBifIsForChosenPart",
+        "MissingIsDurablyOwed"
+      ]
+    },
+    "Current-S1-PosterReregisters": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "MaxDispatch": "3",
+        "MaxPending": "2",
+        "AllowCrash": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE"
+      },
+      "properties": ["CachedThisLaunch"]
+    },
+    "Current-S2-ResumeAllUnparks-ChaptersSubs": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "Kinds": "{\"chapters\", \"subs\"}",
+        "ServerHas": "{\"chapters\", \"subs\"}",
+        "MaxDispatch": "3",
+        "MaxPending": "2",
+        "AllowCrash": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE"
+      },
+      "properties": ["CachedThisLaunch"]
+    },
+    "Current-S2-ResumeAllUnparks-Subs": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "Kinds": "{\"subs\"}",
+        "NSubs": "2",
+        "ServerHas": "{\"subs\"}",
+        "MaxDispatch": "3",
+        "MaxPending": "2",
+        "AllowCrash": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE"
+      },
+      "properties": ["CachedThisLaunch"]
+    },
+    "Current-S2-ResumeAllUnparks-Tiles": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "Kinds": "{\"tiles\"}",
+        "NTiles": "2",
+        "ServerHas": "{\"tiles\"}",
+        "MaxDispatch": "3",
+        "MaxPending": "2",
+        "AllowCrash": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE"
+      },
+      "properties": ["CachedThisLaunch"]
+    },
+    "Current-S6-HydrateCompleted": {
+      "expect": "pass",
+      "specification": "DurableFairSpec",
+      "constants": {
+        "OtherBackendRows": "{r1}",
+        "AllowCrash": "TRUE",
+        "AllowQuit": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "AllowBackendSwitch": "TRUE",
+        "EnvBudget": "3"
+      },
+      "properties": ["NeverForgotten"]
+    },
+    "Current-S7-BifChosenPart": {
+      "expect": "pass",
+      "specification": "DurableFairSpec",
+      "constants": {
+        "Kinds": "{\"bif\"}",
+        "ServerHas": "{\"bif\"}",
+        "ChosenPartIsFirst": "FALSE",
+        "BifOnFirstPart": "TRUE",
+        "FixBifChosenPart": "TRUE",
+        "AllowCrash": "TRUE",
+        "AllowQuit": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "3"
+      },
+      "invariants_add": ["CachedBifIsForChosenPart", "MissingIsDurablyOwed"],
+      "properties": ["NeverForgotten"]
+    },
+    "Current-Subs": {
+      "expect": "pass",
+      "constants": {
+        "Kinds": "{\"subs\"}",
+        "NSubs": "2",
+        "ServerHas": "{\"subs\"}",
+        "AllowCrash": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "3"
+      },
+      "invariants": [
+        "TypeOK",
+        "WorkIsRegistered",
+        "RepairWithinRateLimit",
+        "ControlsApplyInRequestOrder",
+        "PausedRowNotFetching",
+        "PayloadsBounded",
+        "CachedBifIsForChosenPart",
+        "MissingIsDurablyOwed"
+      ]
+    },
+    "Current-Tiles": {
+      "expect": "pass",
+      "constants": {
+        "Kinds": "{\"tiles\"}",
+        "NTiles": "2",
+        "ServerHas": "{\"tiles\"}",
+        "AllowCrash": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "3"
+      },
+      "invariants": [
+        "TypeOK",
+        "WorkIsRegistered",
+        "RepairWithinRateLimit",
+        "ControlsApplyInRequestOrder",
+        "PausedRowNotFetching",
+        "PayloadsBounded",
+        "CachedBifIsForChosenPart",
+        "MissingIsDurablyOwed"
+      ]
+    },
+    "Current-TwoBackends": {
+      "expect": "pass",
+      "constants": {
+        "Rows": "{r1, r2}",
+        "OtherBackendRows": "{r2}",
+        "AllowCrash": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowBackendSwitch": "TRUE"
+      },
+      "invariants": [
+        "TypeOK",
+        "WorkIsRegistered",
+        "RepairWithinRateLimit",
+        "ControlsApplyInRequestOrder",
+        "PausedRowNotFetching",
+        "PayloadsBounded",
+        "CachedBifIsForChosenPart",
+        "MissingIsDurablyOwed"
+      ]
+    },
+    "Current-TwoRows": {
+      "expect": "pass",
+      "symmetry": "RowSymmetry",
+      "constants": {
+        "Rows": "{r1, r2}",
+        "MaxConcurrent": "1",
+        "AllowCrash": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE"
+      },
+      "invariants": [
+        "TypeOK",
+        "WorkIsRegistered",
+        "RepairWithinRateLimit",
+        "ControlsApplyInRequestOrder",
+        "PausedRowNotFetching",
+        "PayloadsBounded",
+        "CachedBifIsForChosenPart",
+        "MissingIsDurablyOwed"
+      ]
+    },
+    "Deep-AllKinds": {
+      "expect": "pass",
+      "tier": "deep",
+      "constants": {
+        "Kinds": "{\"poster\", \"chapters\", \"bif\", \"subs\"}",
+        "ServerHas": "{\"poster\", \"chapters\", \"bif\", \"subs\"}",
+        "AllowCrash": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "3"
+      },
+      "invariants": [
+        "TypeOK",
+        "WorkIsRegistered",
+        "RepairWithinRateLimit",
+        "ControlsApplyInRequestOrder",
+        "PausedRowNotFetching",
+        "PayloadsBounded",
+        "CachedBifIsForChosenPart",
+        "MissingIsDurablyOwed"
+      ]
+    },
+    "Faithful-494-off-PausedLaunchHydrates": {
+      "expect": "violation PausedLaunchHydratesNoSideAssetBackend",
+      "constants": {
+        "OtherBackendRows": "{r1}",
+        "FixPausedHydration": "FALSE",
+        "AllowCrash": "TRUE",
+        "AllowQuit": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "AllowBackendSwitch": "TRUE",
+        "EnvBudget": "3"
+      },
+      "properties": ["PausedLaunchHydratesNoSideAssetBackend"]
+    },
+    "Faithful-503-off-SubsNeverFetched": {
+      "expect": "violation MissingIsDurablyOwed",
+      "constants": {
+        "Kinds": "{\"subs\"}",
+        "ServerHas": "{\"subs\"}",
+        "FixBifChosenPart": "TRUE",
+        "Drift": "\"reorderedBare\"",
+        "FixRepairByPartID": "FALSE",
+        "AllowServerOutage": "TRUE",
+        "AllowPassTimeout": "FALSE"
+      },
+      "invariants": ["MissingIsDurablyOwed"]
+    },
+    "Faithful-503-off-WrongPartBif": {
+      "expect": "violation CachedAssetIsForDownloadedPart",
+      "constants": {
+        "Kinds": "{\"bif\"}",
+        "ServerHas": "{\"bif\"}",
+        "FixBifChosenPart": "TRUE",
+        "Drift": "\"reordered\"",
+        "FixRepairByPartID": "FALSE",
+        "AllowServerOutage": "TRUE",
+        "AllowPassTimeout": "FALSE"
+      },
+      "invariants": ["CachedAssetIsForDownloadedPart"]
+    },
+    "Faithful-503-off-WrongPartSubs": {
+      "expect": "violation CachedAssetIsForDownloadedPart",
+      "constants": {
+        "Kinds": "{\"subs\"}",
+        "ServerHas": "{\"subs\"}",
+        "FixBifChosenPart": "TRUE",
+        "Drift": "\"reordered\"",
+        "FixRepairByPartID": "FALSE",
+        "AllowServerOutage": "TRUE",
+        "AllowPassTimeout": "FALSE"
+      },
+      "invariants": ["CachedAssetIsForDownloadedPart"]
+    },
+    "Faithful-504-off-EmptyThumb": {
+      "expect": "violation ServedAssetInInventory",
+      "constants": {
+        "FixBifChosenPart": "TRUE",
+        "Drift": "\"emptyThumb\"",
+        "FixSourceInventory": "FALSE",
+        "AllowServerOutage": "TRUE",
+        "AllowPassTimeout": "FALSE"
+      },
+      "invariants": ["ServedAssetInInventory"]
+    },
+    "Faithful-504-off-LateChapters": {
+      "expect": "violation ServedAssetInInventory",
+      "constants": {
+        "Kinds": "{\"chapters\", \"subs\"}",
+        "ServerHas": "{\"chapters\"}",
+        "FixBifChosenPart": "TRUE",
+        "Drift": "\"lateChapters\"",
+        "FixSourceInventory": "FALSE",
+        "AllowServerOutage": "TRUE",
+        "AllowPassTimeout": "FALSE"
+      },
+      "invariants": ["ServedAssetInInventory"]
+    },
+    "Faithful-B25-off": {
+      "expect": "violation RepairWithinRateLimit",
+      "constants": {
+        "Kinds": "{\"subs\"}",
+        "ServerHas": "{\"subs\"}",
+        "FixB25": "FALSE",
+        "AllowPassTimeout": "FALSE",
+        "BoundEnvironment": "FALSE",
+        "EnvBudget": "0"
+      },
+      "invariants": ["RepairWithinRateLimit"]
+    },
+    "Faithful-B32-off": {
+      "expect": "violation ControlsApplyInRequestOrder",
+      "constants": {
+        "Kinds": "{\"chapters\"}",
+        "ServerHas": "{\"chapters\"}",
+        "MaxPending": "2",
+        "FixB32": "FALSE",
+        "AllowPassTimeout": "FALSE",
+        "BoundEnvironment": "FALSE",
+        "EnvBudget": "0"
+      },
+      "invariants": ["ControlsApplyInRequestOrder"]
+    },
+    "Faithful-B32-off-PausedFetch": {
+      "expect": "violation PausedRowNotFetching",
+      "constants": {
+        "Kinds": "{\"chapters\"}",
+        "ServerHas": "{\"chapters\"}",
+        "MaxPending": "2",
+        "FixB32": "FALSE",
+        "AllowPassTimeout": "FALSE",
+        "BoundEnvironment": "FALSE",
+        "EnvBudget": "0"
+      },
+      "invariants": ["PausedRowNotFetching"]
+    },
+    "Faithful-F3-finish-off-Chapters": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": {
+        "Kinds": "{\"chapters\"}",
+        "NSubs": "2",
+        "ServerHas": "{\"chapters\"}",
+        "MaxDispatch": "2",
+        "MaxPending": "2",
+        "FixFinishUnparks": "FALSE",
+        "AllowPausedFinish": "TRUE",
+        "AllowPassTimeout": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["CachedThisLaunch"]
+    },
+    "Faithful-S1-off": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": {
+        "MaxPending": "2",
+        "FixPosterReregisters": "FALSE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowPassTimeout": "FALSE",
+        "EnvBudget": "1"
+      },
+      "invariants": [],
+      "properties": ["CachedThisLaunch"]
+    },
+    "Faithful-S2-off-Subs": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": {
+        "Kinds": "{\"subs\"}",
+        "NSubs": "2",
+        "ServerHas": "{\"subs\"}",
+        "MaxDispatch": "2",
+        "MaxPending": "2",
+        "FixResumeAllUnparks": "FALSE",
+        "AllowPauseAll": "TRUE",
+        "AllowPassTimeout": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["CachedThisLaunch"]
+    },
+    "Faithful-S2-off-Tiles": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": {
+        "Kinds": "{\"tiles\"}",
+        "ServerHas": "{\"tiles\"}",
+        "MaxDispatch": "2",
+        "MaxPending": "2",
+        "FixResumeAllUnparks": "FALSE",
+        "AllowPauseAll": "TRUE",
+        "AllowPassTimeout": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["CachedThisLaunch"]
+    },
+    "Faithful-S6-off": {
+      "expect": "violation TEMPORAL",
+      "specification": "DurableFairSpec",
+      "constants": {
+        "OtherBackendRows": "{r1}",
+        "FixHydrateCompleted": "FALSE",
+        "AllowQuit": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "AllowPassTimeout": "FALSE"
+      },
+      "properties": ["NeverForgotten"]
+    },
+    "Faithful-S7-off-BifOfChosenPartNeverAsked": {
+      "expect": "violation TEMPORAL",
+      "specification": "DurableFairSpec",
+      "constants": {
+        "Kinds": "{\"bif\"}",
+        "ServerHas": "{\"bif\"}",
+        "ChosenPartIsFirst": "FALSE",
+        "AllowQuit": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "AllowPassTimeout": "FALSE",
+        "EnvBudget": "0"
+      },
+      "properties": ["NeverForgotten"]
+    },
+    "Faithful-S7-off-BifOfChosenPartNotOwed": {
+      "expect": "violation MissingIsDurablyOwed",
+      "constants": {
+        "Kinds": "{\"bif\"}",
+        "ServerHas": "{\"bif\"}",
+        "ChosenPartIsFirst": "FALSE",
+        "AllowPassTimeout": "FALSE",
+        "BoundEnvironment": "FALSE",
+        "EnvBudget": "0"
+      },
+      "invariants": ["MissingIsDurablyOwed"]
+    },
+    "Faithful-S7-off-WrongPartBifCached": {
+      "expect": "violation CachedBifIsForChosenPart",
+      "constants": {
+        "Kinds": "{\"bif\"}",
+        "ServerHas": "{}",
+        "ChosenPartIsFirst": "FALSE",
+        "BifOnFirstPart": "TRUE",
+        "AllowPassTimeout": "FALSE",
+        "BoundEnvironment": "FALSE",
+        "EnvBudget": "0"
+      },
+      "invariants": ["CachedBifIsForChosenPart"]
+    },
+    "Finding-394-PayloadsBehindPreparation": {
+      "expect": "violation PayloadsBounded",
+      "constants": {
+        "Kinds": "{\"chapters\"}",
+        "NChapters": "3",
+        "ServerHas": "{\"chapters\"}",
+        "MaxConcurrent": "3",
+        "AllowPassTimeout": "FALSE",
+        "BoundEnvironment": "FALSE",
+        "EnvBudget": "0"
+      },
+      "invariants": ["PayloadsBounded"]
+    },
+    "Finding-394-TilePayloadsBehindPreparation": {
+      "expect": "violation PayloadsBounded",
+      "constants": {
+        "Kinds": "{\"tiles\"}",
+        "NTiles": "3",
+        "ServerHas": "{\"tiles\"}",
+        "MaxConcurrent": "3",
+        "AllowPassTimeout": "FALSE",
+        "BoundEnvironment": "FALSE",
+        "EnvBudget": "0"
+      },
+      "invariants": ["PayloadsBounded"]
+    },
+    "Finding-S3-OutageExhaustsBudget": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": { "MaxPending": "2", "AllowServerOutage": "TRUE", "AllowPassTimeout": "FALSE" },
+      "invariants": [],
+      "properties": ["CachedThisLaunch"]
+    },
+    "Finding-S3-TilesBehindPlaylistBudget": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": {
+        "Kinds": "{\"tiles\"}",
+        "NTiles": "2",
+        "ServerHas": "{\"tiles\"}",
+        "AllowServerOutage": "TRUE",
+        "AllowPassTimeout": "FALSE"
+      },
+      "invariants": [],
+      "properties": ["CachedThisLaunch"]
+    },
+    "Finding-S4-RefusedResumeUnparks": {
+      "expect": "violation PausedRowNotFetching",
+      "constants": {
+        "Kinds": "{\"chapters\"}",
+        "ServerHas": "{\"chapters\"}",
+        "MaxPending": "2",
+        "AllowRefusedResume": "TRUE",
+        "AllowPassTimeout": "FALSE",
+        "BoundEnvironment": "FALSE",
+        "EnvBudget": "0"
+      },
+      "invariants": ["PausedRowNotFetching"]
+    },
+    "Finding-S5-BusyEdgeDropped": {
+      "expect": "violation NoEdgeOutsidePass",
+      "constants": { "Rows": "{r1, r2}", "TrackEdges": "TRUE", "AllowPassTimeout": "FALSE", "EnvBudget": "0" },
+      "invariants": ["NoEdgeOutsidePass"]
+    },
+    "Finding-S5-PassTimeoutNoRerun": {
+      "expect": "violation NoEdgeLost",
+      "constants": { "TrackEdges": "TRUE", "EnvBudget": "1" },
+      "invariants": ["NoEdgeLost"]
+    },
+    "Finding-S5-StaleRowSkipped": {
+      "expect": "violation NoEdgeLost",
+      "constants": { "TrackEdges": "TRUE", "AllowPassTimeout": "FALSE", "EnvBudget": "0" },
+      "invariants": ["NoEdgeLost"]
+    },
+    "Finding-S8-PromotionLostToRowMutation": {
+      "expect": "violation PromotionNotLostToRace",
+      "constants": {
+        "Kinds": "{\"poster\", \"chapters\"}",
+        "ServerHas": "{\"poster\", \"chapters\"}",
+        "FinePromotion": "TRUE",
+        "AllowPassTimeout": "FALSE",
+        "EnvBudget": "0"
+      },
+      "invariants": ["PromotionNotLostToRace"]
+    },
+    "Finding-st39-CrashOrphanAfterDelete": {
+      "expect": "violation NoOrphanAfterDelete",
+      "constants": {
+        "MaxAttempt": "1",
+        "MaxPending": "2",
+        "AllowCrash": "TRUE",
+        "AllowPassTimeout": "FALSE",
+        "BoundEnvironment": "FALSE",
+        "EnvBudget": "0"
+      },
+      "invariants": ["NoOrphanAfterDelete"]
+    },
+    "Finding-st39-ReplacedAttemptOrphan": {
+      "expect": "violation NoOrphanAfterDelete",
+      "constants": {
+        "MaxPending": "2",
+        "AllowPassTimeout": "FALSE",
+        "BoundEnvironment": "FALSE",
+        "EnvBudget": "0"
+      },
+      "invariants": ["NoOrphanAfterDelete"]
+    },
+    "Liveness-Durable-Discovered": {
+      "expect": "pass",
+      "specification": "DurableFairSpec",
+      "constants": {
+        "Kinds": "{\"bif\", \"subs\"}",
+        "ServerHas": "{\"bif\", \"subs\"}",
+        "AllowCrash": "TRUE",
+        "AllowQuit": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "3"
+      },
+      "properties": ["NeverForgotten"]
+    },
+    "Liveness-Durable-PosterChapters": {
+      "expect": "pass",
+      "specification": "DurableFairSpec",
+      "constants": {
+        "Kinds": "{\"poster\", \"chapters\"}",
+        "ServerHas": "{\"poster\", \"chapters\"}",
+        "AllowCrash": "TRUE",
+        "AllowQuit": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "3"
+      },
+      "properties": ["NeverForgotten"]
+    },
+    "Liveness-Durable-Tiles": {
+      "expect": "pass",
+      "specification": "DurableFairSpec",
+      "constants": {
+        "Kinds": "{\"tiles\"}",
+        "NTiles": "2",
+        "ServerHas": "{\"tiles\"}",
+        "AllowCrash": "TRUE",
+        "AllowQuit": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "3"
+      },
+      "properties": ["NeverForgotten"]
+    },
+    "Liveness-ThisLaunch-Discovered": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "Kinds": "{\"bif\", \"subs\"}",
+        "ServerHas": "{\"bif\", \"subs\"}",
+        "MaxDispatch": "3",
+        "AllowCrash": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE"
+      },
+      "properties": ["CachedThisLaunch"]
+    },
+    "Liveness-ThisLaunch-PosterChapters": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "Kinds": "{\"poster\", \"chapters\"}",
+        "ServerHas": "{\"poster\", \"chapters\"}",
+        "MaxDispatch": "3",
+        "AllowCrash": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE"
+      },
+      "properties": ["CachedThisLaunch"]
+    },
+    "Liveness-ThisLaunch-Tiles": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "Kinds": "{\"tiles\"}",
+        "NTiles": "2",
+        "ServerHas": "{\"tiles\"}",
+        "MaxDispatch": "3",
+        "AllowCrash": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE"
+      },
+      "properties": ["CachedThisLaunch"]
+    },
+    "Mutant-DeleteSkipsPublished": {
+      "expect": "violation NoOrphanAfterDelete",
+      "constants": {
+        "FixPublicationOwners": "FALSE",
+        "AllowPassTimeout": "FALSE",
+        "BoundEnvironment": "FALSE",
+        "EnvBudget": "0"
+      },
+      "invariants": ["NoOrphanAfterDelete"]
+    },
+    "Mutant-NoDiscoveryDispatch": {
+      "expect": "violation TEMPORAL",
+      "specification": "DurableFairSpec",
+      "constants": {
+        "Kinds": "{\"bif\", \"subs\"}",
+        "ServerHas": "{\"bif\", \"subs\"}",
+        "Mutation": "\"noDiscovery\"",
+        "AllowCrash": "TRUE",
+        "AllowQuit": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "1"
+      },
+      "properties": ["NeverForgotten"]
+    },
+    "Mutant-PayloadsFail": {
+      "expect": "violation TEMPORAL",
+      "specification": "DurableFairSpec",
+      "constants": {
+        "Kinds": "{\"bif\", \"subs\"}",
+        "ServerHas": "{\"bif\", \"subs\"}",
+        "Mutation": "\"payloadsFail\"",
+        "AllowCrash": "TRUE",
+        "AllowQuit": "TRUE",
+        "AllowPauseAll": "TRUE",
+        "AllowCancelKeepingAttempt": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "EnvBudget": "1"
+      },
+      "properties": ["NeverForgotten"]
+    },
+    "Mutant-PayloadsFail-ThisLaunch": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": {
+        "Kinds": "{\"poster\", \"chapters\"}",
+        "ServerHas": "{\"poster\", \"chapters\"}",
+        "MaxDispatch": "3",
+        "Mutation": "\"payloadsFail\"",
+        "AllowCrash": "TRUE",
+        "AllowStoragePark": "TRUE",
+        "AllowSessionLoss": "TRUE",
+        "EnvBudget": "1"
+      },
+      "properties": ["CachedThisLaunch"]
+    },
+    "Mutant-PromoteConfirmUnfenced": {
+      "expect": "violation NoOrphanAfterDelete",
+      "constants": {
+        "FinePromotion": "TRUE",
+        "Mutation": "\"confirmUnfenced\"",
+        "AllowPassTimeout": "FALSE",
+        "BoundEnvironment": "FALSE",
+        "EnvBudget": "0"
+      },
+      "invariants": ["NoOrphanAfterDelete"]
+    },
+    "Mutant-UnownedRow": {
+      "expect": "violation MissingIsDurablyOwedAnyRow",
+      "constants": {
+        "UnownedRows": "{r1}",
+        "AllowPassTimeout": "FALSE",
+        "BoundEnvironment": "FALSE",
+        "EnvBudget": "0"
+      },
+      "invariants": ["MissingIsDurablyOwedAnyRow"]
+    },
+    "Mutant-WindowChaptersOnly": {
+      "expect": "violation PayloadsBounded",
+      "constants": {
+        "Kinds": "{\"tiles\"}",
+        "NTiles": "3",
+        "ServerHas": "{\"tiles\"}",
+        "MaxConcurrent": "3",
+        "PayloadWindow": "2",
+        "Mutation": "\"windowChaptersOnly\"",
+        "AllowPassTimeout": "FALSE",
+        "BoundEnvironment": "FALSE",
+        "EnvBudget": "0"
+      },
+      "invariants": ["PayloadsBounded"]
+    },
+    "Proposed-394-Window": {
+      "expect": "pass",
+      "constants": {
+        "Kinds": "{\"chapters\", \"tiles\"}",
+        "NChapters": "3",
+        "NTiles": "3",
+        "ServerHas": "{\"chapters\", \"tiles\"}",
+        "MaxConcurrent": "3",
+        "PayloadWindow": "2",
+        "AllowPauseAll": "TRUE",
+        "AllowServerOutage": "TRUE",
+        "AllowPassTimeout": "FALSE",
+        "EnvBudget": "1"
+      },
+      "invariants_add": ["WorkIsRegistered", "PayloadsBounded"]
+    },
+    "Proposed-S4-UnparkOnAccept": {
+      "expect": "pass",
+      "constants": {
+        "Kinds": "{\"chapters\"}",
+        "ServerHas": "{\"chapters\"}",
+        "MaxPending": "2",
+        "FixUnparkOnAccept": "TRUE",
+        "AllowRefusedResume": "TRUE",
+        "AllowPassTimeout": "FALSE",
+        "EnvBudget": "3"
+      },
+      "invariants_add": ["PausedRowNotFetching"]
+    },
+    "Proposed-S5-PassReruns": {
+      "expect": "pass",
+      "constants": {
+        "Rows": "{r1, r2}",
+        "TrackEdges": "TRUE",
+        "FixPassReruns": "TRUE",
+        "AllowCrash": "TRUE",
+        "AllowPauseAll": "TRUE"
+      },
+      "invariants_add": ["WorkIsRegistered", "NoEdgeLost", "NoEdgeOutsidePass"]
+    },
+    "Proposed-S5-PassReruns-Stale": {
+      "expect": "pass",
+      "constants": {
+        "Kinds": "{\"poster\", \"chapters\"}",
+        "ServerHas": "{\"poster\", \"chapters\"}",
+        "TrackEdges": "TRUE",
+        "FixPassReruns": "TRUE",
+        "EnvBudget": "1"
+      },
+      "invariants_add": ["WorkIsRegistered", "NoEdgeLost"]
+    }
+  }
+}

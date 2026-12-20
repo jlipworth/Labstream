@@ -1,0 +1,74 @@
+{
+  "defaults": {
+    "spec": "PlaybackBaseSmoke",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "constants": {
+      "Controllers": "{c1}",
+      "SessionIds": "{s1, s2}",
+      "MaxGeneration": "2",
+      "MaxStopSends": "3",
+      "RecreateCountsAgainstServer": "TRUE",
+      "IdsNeverShared": "TRUE",
+      "StopEndsAllUnderId": "FALSE",
+      "SmokeReusesIds": "FALSE",
+      "SmokeWaitsForStop": "TRUE",
+      "SmokeReplaces": "TRUE",
+      "SmokeFlagsWindow": "TRUE",
+      "SmokeTicketsCleanup": "TRUE"
+    },
+    "invariants": ["TypeOK", "OneEncoder"]
+  },
+  "configs": {
+    "BaseSmoke-Current-ReusedId": {
+      "expect": "pass",
+      "constants": { "StopEndsAllUnderId": "TRUE", "SmokeReusesIds": "TRUE" },
+      "invariants_add": ["NoWrongKill", "JoinCoversCleanup", "OneOwnerPerId"]
+    },
+    "BaseSmoke-Current-Smoke": {
+      "expect": "pass",
+      "invariants_add": ["NoWrongKill", "JoinCoversCleanup", "OneOwnerPerId"]
+    },
+    "BaseSmoke-Current-TwoControllers": {
+      "expect": "pass",
+      "constants": { "Controllers": "{c1, c2}", "MaxGeneration": "1", "MaxStopSends": "1" },
+      "invariants_add": ["NoWrongKill", "JoinCoversCleanup", "OneOwnerPerId"]
+    },
+    "BaseSmoke-Mutant-CleanupNotTicketed": {
+      "expect": "violation JoinCoversCleanup",
+      "constants": { "SmokeTicketsCleanup": "FALSE" },
+      "invariants": ["TypeOK", "JoinCoversCleanup"]
+    },
+    "BaseSmoke-Mutant-RecreateCountsAgainstClient": {
+      "expect": "violation OneEncoder",
+      "constants": { "RecreateCountsAgainstServer": "FALSE", "SmokeReplaces": "FALSE" }
+    },
+    "BaseSmoke-Mutant-ReusedId": {
+      "expect": "violation OneEncoder",
+      "constants": { "SmokeReusesIds": "TRUE" }
+    },
+    "BaseSmoke-Mutant-SharedId": {
+      "expect": "violation OneOwnerPerId",
+      "constants": { "Controllers": "{c1, c2}", "MaxStopSends": "1", "IdsNeverShared": "FALSE" },
+      "invariants": ["TypeOK", "OneOwnerPerId"]
+    },
+    "BaseSmoke-Mutant-StartBeforeStopResolves": {
+      "expect": "violation NoWrongKill",
+      "constants": { "SmokeReusesIds": "TRUE", "SmokeWaitsForStop": "FALSE", "SmokeReplaces": "FALSE" },
+      "invariants": ["TypeOK", "NoWrongKill"]
+    },
+    "BaseSmoke-Mutant-StartUnderLiveId": {
+      "expect": "violation OneEncoder",
+      "constants": {
+        "SessionIds": "{s1}",
+        "SmokeReusesIds": "TRUE",
+        "SmokeWaitsForStop": "FALSE",
+        "SmokeReplaces": "FALSE"
+      }
+    },
+    "BaseSmoke-Mutant-WindowNotFlagged": {
+      "expect": "violation OneEncoder",
+      "constants": { "SmokeFlagsWindow": "FALSE" }
+    }
+  }
+}

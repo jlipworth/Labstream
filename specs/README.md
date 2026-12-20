@@ -18,7 +18,7 @@ specs/
       DownloadsBase.tla         shared vocabulary, and the contract for writing a module
       DownloadsReducer.tla      DownloadLifecycleReducer.reduce as pure operators
       DownloadsReducerTable.sha256 digest of generated reducer table (materialized on demand in build/tla/generated/)
-      DownloadsReducerConformance.tla, Reducer-Conformance.cfg
+      DownloadsReducerConformance.tla, configs.json
     session/                  DownloadsSessionCore.tla: transfer, finalize and sweep;
                               DownloadsSessionRowMap.tla (how the session stores a reducer
                               state) and DownloadsSessionRowMapCheck.tla
@@ -64,15 +64,14 @@ Run one `scripts/check-tla-specs.sh` at a time in a worktree. Two runs over the 
 
 ## Configs
 
-A config is `<Kind>-<What>.cfg` in its module's folder. The first lines are headers:
-
-```text
-\* SPEC: DownloadsAdmission              module to check: this folder's, or one in base/
-\* EXPECT: pass                          or: violation <InvariantOrActionProperty>,
-                                         violation DEADLOCK, violation TEMPORAL,
-                                         violation TEMPORAL <Property>
-\* TIER: deep                            only on deep configs
-```
+Each module folder stores its TLC runs in a single `configs.json` manifest (shared `defaults`,
+optional `presets`, and per-config deltas under `configs`). `scripts/check-tla-specs.sh`
+materializes `.cfg` files on demand into `build/tla/generated-cfgs/` (using
+`scripts/tla_configs.py`) and accepts folder paths, `configs.json`, `.tla` modules, or logical
+`<dir>/<Kind>-<What>.cfg` paths on the command line (standalone `.cfg` files also remain
+supported). Each config entry declares `expect` (`pass`, `violation <InvariantOrActionProperty>`,
+`violation DEADLOCK`, `violation TEMPORAL`, or `violation TEMPORAL <Property>`) and optionally
+`tier: "deep"`:
 
 | Kind | Meaning | Must |
 | --- | --- | --- |
@@ -80,7 +79,7 @@ A config is `<Kind>-<What>.cfg` in its module's folder. The first lines are head
 | `Liveness` | A fairness run of the code as it stands. Never uses `SYMMETRY`. | pass |
 | `Faithful` | One shipped fix turned off. Shows the model can see that bug. | be violated |
 | `Mutant` | A deliberately injected bug, for a subsystem with no historical one, or the mutation that once slipped past a check, kept so the check's strength stays tested. | be violated |
-| `Finding` | An open defect the model found on the current design. A finding that holds only if a server behaves a particular way says so in its header ("conditional on …"), and a config that passes only under such an assumption is reported as "pass (given …)". | be violated until fixed |
+| `Finding` | An open defect the model found on the current design. Conditional server assumptions and traces are documented in each module's `README.md` (and optional `note` metadata in `configs.json`). | be violated until fixed |
 | `Proposed` | Proposed fixes turned on. | pass |
 | `Projection` | Proves the reducer fields a module leaves out never affect the ones it keeps. Runs `DownloadsReducerConformance` from `base/`. | pass |
 | `Deep` | Larger bounds, `TIER: deep`. Skipped unless `--deep`, `--deep-only` or `TLC_TIER` asks, or the file is named. | pass |
