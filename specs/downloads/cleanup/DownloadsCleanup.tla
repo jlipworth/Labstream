@@ -175,8 +175,6 @@ AbsentRow ==
      delPending |-> FALSE, queue |-> <<>>, jobRef |-> FALSE]
 
 HasDel(row) == \E i \in DOMAIN row.queue : row.queue[i] = "del"
-\* Row.pendingArtifactIntents.first
-HeadOf(row) == IF row.queue = <<>> THEN "none" ELSE Head(row.queue)
 WaitState(head) == IF head = "promo" THEN "promoWait" ELSE "delWait"
 
 KindRow(k) ==

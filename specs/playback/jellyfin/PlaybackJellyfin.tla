@@ -1075,40 +1075,4 @@ NoInitialConsent ==
     \A c \in Controllers :
         ~(task[c] # NoTask /\ task[c].kind = "initial"
           /\ task[c].pc = "consentStop")
-
------------------------------------------------------------------------------
-(* Witnesses.  Each is the negation of a state one branch of the model     *)
-(* reaches, so each is violated when checked as an invariant.  No config   *)
-(* lists them; the README says how to repeat the check.                    *)
-
-NeverDeferred == \A c \in Controllers : deferred[c] = {}
-NeverDeferredAfterClose ==
-    \A c \in Controllers : ~(st[c].life = "closed" /\ deferred[c] # {})
-NeverSkipped == \A c \in Controllers : ~ghost[c].skipped
-NeverWindowTwo ==
-    \A c \in Controllers : ~(jellyfinWindow[c] /\ Cardinality(Owned(c)) = 2)
-NeverRejected == \A c \in Controllers : ghost[c].rejected = {}
-NeverRecreated == \A j \in Jobs : ~Recreated(j)
-NeverReplacedById ==
-    \A j \in Jobs :
-        ~(server[j[1]][j[2]].state = "stopped"
-          /\ server[j[1]][j[2]].endedBy = 0)
-NeverReusedId == \A s \in SessionIds : Latest(s) < 2
-NeverConsentShown == \A c \in Controllers : ~ConsentShowing(c)
-NeverPlayerConsent ==
-    \A c \in Controllers : ~(task[c] # NoTask /\ task[c].kind = "consent")
-NeverRetryRefused == \A c \in Controllers : ~ENABLED RetryRefused(c)
-NeverRetryRestops == \A c \in Controllers : ~ENABLED RetryRestops(c)
-NeverRestopConfirmed ==
-    \A c \in Controllers : ~ENABLED RetryRestopConfirmed(c)
-NeverRetryWaits ==
-    \A c \in Controllers : ~(st[c].retryGen # 0 /\ ~Joined(c))
-NeverTimedOut ==
-    \A r \in stopReqs : ~(r.late /\ r.status = "inFlight")
-NeverStopFailed == \A r \in stopReqs : r.status # "failed"
-NeverQuickReopen ==
-    \A c \in Controllers :
-        ~(deferred[c] # {} /\ task[c] # NoTask /\ task[c].kind = "reopen")
-\* Two controllers: the second was given an id the first had used.
-NeverSharedId == OneOwnerPerId
 =============================================================================

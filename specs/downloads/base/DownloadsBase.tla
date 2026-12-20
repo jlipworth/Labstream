@@ -161,11 +161,8 @@ BodyFacts == {"none", "captured", "workingComplete", "published"}
 \* The states of a working file at an attempt's working path.
 WorkingStates == {"none", "partial", "complete"}
 
-\* DownloadFinalizeOutcome.  FinalizeOutcomes are the verdicts that change
-\* control flow in the session model; AllFinalizeOutcomes is the whole enum.
+\* DownloadFinalizeOutcome verdicts that change control flow in the session model.
 FinalizeOutcomes == {"complete", "truncated"}
-AllFinalizeOutcomes ==
-    {"complete", "unverified", "truncated", "incompleteBytes", "emptyFile"}
 
 \* A pending validated-publication intent (DownloadLifecycleEffect.publish).
 PublishIntents == {"none", "complete", "unverified"}

@@ -581,27 +581,4 @@ StoppedListenerDies == \A o \in Attempts : down[o] ~> ~Live(o)
 TeardownCompletes ==
     \A c \in Controllers :
         cwant[c] ~> (cpc[c] = "done" /\ \A o \in Attempts : (o <= nAtt /\ owner[o] = c) => ~Live(o))
-
------------------------------------------------------------------------------
-\* Witnesses: each is the negation of a state one branch reaches.  Checked as the only
-\* invariant with the named config's constants, each is violated (see README).
-
-NeverLateFetch == ~lateFetch
-\* Suspect 5 in its review form: a handler accepted while its session was live starts a
-\* fetch after the session was torn down.
-NeverEarlyHandlerLateFetch == ~\E i \in 1..Len(hs) : ~hs[i].late /\ hs[i].lf
-\* The same with the session torn down by stop(generation:) after it opened.
-NeverStopKilledEarly ==
-    ~\E i \in 1..Len(hs) : ~hs[i].late /\ hs[i].lf /\ stopKill[hs[i].o] # 0
-NeverStaleStop == ~staleIgnored
-NeverStopSawNil == ~stopSawNil
-NeverTeardownDuringAwait == \A c \in Controllers : ~(cwant[c] /\ cpc[c] = "awaitStart")
-NeverDeadHandle == ~(current # 0 /\ lstate[CurAtt] = "cancelled")
-NeverCasRejected == ~casRejected
-NeverStaleRetry == ~staleRetry
-NeverReopenTeardown == ~reopenTore
-NeverOrphanFetchInFlight ==
-    ~\E i \in 1..Len(hs) : hs[i].pc \in {"fetch", "fetch2"} /\ down[hs[i].o]
-NeverListenerFails == \A o \in Attempts : sres[o] # "fail"
-NeverRotate == boxGen = 0
 =============================================================================

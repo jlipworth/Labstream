@@ -1473,7 +1473,6 @@ Quiet ==
 \* durable record can keep an asset coming back.  An exhausted budget, a
 \* cancelled or parked owner and a dropped pass do not satisfy it.
 NeverForgotten == Quiet ~> (AllServedCachedIn(OwnedRows) \/ ~Quiet)
-NeverForgottenAnyRow == Quiet ~> (AllServedCachedIn(Rows) \/ ~Quiet)
 
 \* The same, and the process stays alive with every session hydrated.
 Calm == up /\ Quiet /\ \A r \in Rows : present[r] => Sess(r)
