@@ -12,33 +12,8 @@ import FoundationNetworking
 /// decision helper returns `.localFile` and has no server/session inputs through which it could
 /// accidentally start a live transcode.
 struct LiveOfflinePlaybackDecisionProbeTests {
-
-    private struct Config {
-        let base: LiveProbeConfig
-        let metadataKey: String
-        let localFile: URL
-
-        var server: URL { base.server }
-        var token: String { base.token }
-        var identity: ClientIdentity { base.identity }
-
-        init?() {
-            guard let base = LiveProbeConfig() else { return nil }
-            let env = ProcessInfo.processInfo.environment
-            guard let key = env["PLEX_LIVE_OFFLINE_METADATA_KEY"] ?? env["PLEX_LIVE_METADATA_KEY"],
-                  !key.isEmpty,
-                  let file = env["PLEX_LIVE_OFFLINE_FILE"], !file.isEmpty
-            else { return nil }
-            self.base = base
-            self.metadataKey = key.hasPrefix("/") ? key : "/library/metadata/\(key)"
-            self.localFile = URL(fileURLWithPath: file)
-        }
-    }
-
-    private func loadItem(_ cfg: Config) async throws -> MediaItem? {
-        let req = PlexRequest(url: cfg.server.appendingPathComponent(cfg.metadataKey),
-                              method: "GET",
-                              headers: PlexHeaders.standard(identity: cfg.identity, token: cfg.token))
+    private func loadItem(_ cfg: LiveProbeConfig, metadataKey: String) async throws -> MediaItem? {
+        let req = cfg.plexRequest(path: metadataKey)
         let (data, response) = try await URLSession.shared.data(for: req.urlRequest())
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard status == 200 else {
@@ -54,16 +29,20 @@ struct LiveOfflinePlaybackDecisionProbeTests {
     }
 
     @Test func liveOfflinePlaybackPrefersDownloadedCopy() async throws {
-        guard let cfg = Config() else {
+        guard let cfg = LiveProbeConfig(),
+              let rawKey = cfg.envString("PLEX_LIVE_OFFLINE_METADATA_KEY") ?? cfg.metadataKey,
+              let file = cfg.envString("PLEX_LIVE_OFFLINE_FILE") else {
             print(">>> OFFLINEPLAY skipped: set PLEX_LIVE_SERVER / PLEX_LIVE_TOKEN / PLEX_LIVE_OFFLINE_METADATA_KEY / PLEX_LIVE_OFFLINE_FILE to run.")
             return
         }
+        let metadataKey = LiveProbeConfig.metadataPath(rawKey)
+        let localFile = URL(fileURLWithPath: file)
 
-        guard FileManager.default.fileExists(atPath: cfg.localFile.path) else {
+        guard FileManager.default.fileExists(atPath: localFile.path) else {
             print(">>> OFFLINEPLAY VERDICT: PLEX_LIVE_OFFLINE_FILE does not exist locally — point it at a downloaded fixture file. Skipping.")
             return
         }
-        guard let item = try await loadItem(cfg) else {
+        guard let item = try await loadItem(cfg, metadataKey: metadataKey) else {
             print(">>> OFFLINEPLAY VERDICT: could not load the live fixture item — skipping.")
             return
         }
@@ -71,14 +50,14 @@ struct LiveOfflinePlaybackDecisionProbeTests {
         let record = DownloadRecord(ratingKey: OfflinePlaybackDecision.recordKey(for: item.ratingKey,
                                                                                  backend: .plex),
                                     title: item.title,
-                                    localURL: cfg.localFile,
+                                    localURL: localFile,
                                     bytes: 1,
                                     progress: 1,
                                     status: .complete)
         let route = OfflinePlaybackDecision.route(for: item, backend: .plex, records: [record])
 
-        print(">>> OFFLINEPLAY route=\(route == .localFile(cfg.localFile) ? "localFile" : "remoteStream") fixture_ratingKey=\(item.ratingKey)")
-        #expect(route == .localFile(cfg.localFile),
+        print(">>> OFFLINEPLAY route=\(route == .localFile(localFile) ? "localFile" : "remoteStream") fixture_ratingKey=\(item.ratingKey)")
+        #expect(route == .localFile(localFile),
                 "completed downloaded fixture should route to the local file, not a live/server stream")
 
         let noDownloadRoute = OfflinePlaybackDecision.route(for: item, backend: .plex, records: [])

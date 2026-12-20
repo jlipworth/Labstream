@@ -311,6 +311,7 @@ private final class PrepRunnerFixture {
     let wire: TestLockedBox<Wire>
     let transfers: TestLockedBox<[URLRequest]>
     let stub: TestURLProtocolStub
+    let staticStub: TestURLProtocolStub
     let transport: URLSession
     let model: AppModel
     let store: DownloadStore
@@ -395,8 +396,10 @@ private final class PrepRunnerFixture {
             events.signal()
         })
         let transfers = self.transfers
-        PrepRunnerStaticProtocol.routes.withValue { $0[base.host!] = transfers }
-        background = BackgroundDownloadSession(store: store, protocolClasses: [PrepRunnerStaticProtocol.self])
+        staticStub = TestURLProtocolStub(route: .host(base.host!), onStart: { held in
+            transfers.withValue { $0.append(held.request) }
+        })
+        background = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
         manager = DownloadTestFiles.manager(appModel: model, store: store, session: background, registerForBackgroundEvents: false)
         manager.setQueuePausedForTesting(false)
         manager.optimizePollInterval = 0.01
@@ -474,7 +477,8 @@ private final class PrepRunnerFixture {
         await store.drainArtifactWorkerForP6Testing()
         _ = await store.flushPersistence(timeout: 5)
         transport.invalidateAndCancel()
-        PrepRunnerStaticProtocol.routes.withValue { $0.removeValue(forKey: plexLane.baseURL.host!) }
+        staticStub.invalidate()
+        stub.invalidate()
     }
 
     nonisolated static func requestBody(_ request: URLRequest) -> [String: Any]? {
@@ -503,16 +507,5 @@ private final class PrepRunnerFixture {
         let converted = output ? #",{"Id":"converted","Protocol":"File","Container":"mp4","VideoCodec":"h264","Width":1920,"Height":1080,"Size":64,"SupportsDirectPlay":true,"SupportsDirectStream":true,"MediaStreams":[]}"# : ""
         return #"{"PlaySessionId":"fixture-session","MediaSources":[{"Id":"source","Protocol":"File","Container":"mkv","Width":1920,"Height":1080,"MediaStreams":[]}"# + converted + "]}"
     }
-}
-
-private final class PrepRunnerStaticProtocol: URLProtocol, @unchecked Sendable {
-    static let routes = TestLockedBox<[String: TestLockedBox<[URLRequest] >]>([:])
-    override class func canInit(with request: URLRequest) -> Bool { request.url?.host.map { routes.value[$0] != nil } ?? false }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        if let host = request.url?.host { Self.routes.value[host]?.withValue { $0.append(request) } }
-        // Hold the static body so completion and media validation are outside these runner pins.
-    }
-    override func stopLoading() {}
 }
 #endif

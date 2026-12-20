@@ -1455,24 +1455,12 @@ struct DownloadStorePersistenceTests {
         )
     }
 
-    private func withTemporaryDirectory(
-        _ body: (URL) throws -> Void
-    ) throws {
-        let directory = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("download-store-persistence-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        try body(directory)
+    private func withTemporaryDirectory(_ body: (URL) throws -> Void) throws {
+        try DownloadTestFiles.withTemporaryDirectory("download-store-persistence", body)
     }
 
-    private func withTemporaryDirectory(
-        _ body: (URL) async throws -> Void
-    ) async throws {
-        let directory = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("download-store-persistence-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        try await body(directory)
+    private func withTemporaryDirectory(_ body: (URL) async throws -> Void) async throws {
+        try await DownloadTestFiles.withTemporaryDirectory("download-store-persistence", body)
     }
 
     private func waitForSignal(_ semaphore: DispatchSemaphore, timeout: TimeInterval) async -> Bool {

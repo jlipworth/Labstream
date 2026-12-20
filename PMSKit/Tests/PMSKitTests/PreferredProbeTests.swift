@@ -121,15 +121,6 @@ private func gaugedProbe(delays: [Duration], successes: Set<Int>,
     #expect(await gauge.started == [0, 1])
 }
 
-/// Polls `condition` for up to two seconds.
-private func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
-    for _ in 0..<200 {
-        if await condition() { return true }
-        try? await Task.sleep(for: .milliseconds(10))
-    }
-    return await condition()
-}
-
 /// A probe that ignores cancellation, like a connection attempt the system keeps open
 /// until its own timeout: it always takes `delays[index]`.
 private func uncancellableProbe(delays: [Duration], successes: Set<Int>) -> @Sendable (Int) async -> Int? {

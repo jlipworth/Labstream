@@ -132,11 +132,7 @@ struct DownloadsFormalModelAdmissionTests {
     }
 
     private static func appFile(_ relativePath: String) -> String? {
-        // PMSKit/Tests/PMSKitTests/<this file> -> repository root.
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        return try? String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)
+        RepositorySourceReader.text(relativePath)
     }
 
     /// `FirstStartGoesThroughWindow` in the model (B65): Resume of a row that still carries the

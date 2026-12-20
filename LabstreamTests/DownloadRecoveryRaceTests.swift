@@ -11,6 +11,7 @@ import Testing
 @Suite("Download recovery races", .downloadTestFiles, .serialized)
 struct DownloadRecoveryRaceTests {
     private let body = Data(repeating: 7, count: 64 * 1_024)
+    private let host = TestURLProtocolStub.uniqueHost("recovery-race")
 
     // MARK: 1. Duplicate publication of one captured body
 
@@ -23,10 +24,10 @@ struct DownloadRecoveryRaceTests {
         let fixture = try P6Fixture()
         let store = fixture.store()
         let key = try fixture.seed(store, mode: .liveForwardOnly, ratingKey: "jellyfin:fixture")
-        let requests = HeldRangeRequests()
-        RecoveryRaceURLProtocol.configure(requests)
-        defer { RecoveryRaceURLProtocol.configure(nil) }
-        let session = BackgroundDownloadSession(store: store, protocolClasses: [RecoveryRaceURLProtocol.self])
+        let requests = TestHeldURLRequests()
+        let stub = TestURLProtocolStub(route: .host(host), holding: requests)
+        defer { stub.invalidate() }
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
         defer { session.invalidateInjectedSessionForTesting() }
         try prepare(session, fixture)
         await activate(session)
@@ -47,7 +48,7 @@ struct DownloadRecoveryRaceTests {
                 ratingKey: key.ratingKey, validationLabel: "forward_only_recovered"))
         }
         try session.start(ratingKey: key.ratingKey,
-                          with: URLRequest(url: URL(string: "https://example.invalid/stream")!),
+                          with: URLRequest(url: URL(string: "https://\(host)/stream")!),
                           byteRangeCheckpoint: false)
         let request = try #require(await requests.waitForCount(1).first)
         if redelivery { try survivingBody.write(to: capture) }
@@ -148,14 +149,14 @@ struct DownloadRecoveryRaceTests {
         row.metadata?.sourcePartSize = bytes
         let key = DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: try #require(row.attemptID))
         try #require(store.createAttemptOwnedRecord(row, attemptID: key.attemptID) == .committed(key))
-        let requests = PartialRequests()
-        PartialBodyURLProtocol.configure(requests)
-        defer { PartialBodyURLProtocol.configure(nil) }
-        let session = BackgroundDownloadSession(store: store, protocolClasses: [PartialBodyURLProtocol.self])
+        let requests = TestHeldURLRequests()
+        let stub = TestURLProtocolStub(route: .host(host), holding: requests)
+        defer { stub.invalidate() }
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
         defer { session.cancel(ratingKey: key.ratingKey); session.invalidateInjectedSessionForTesting() }
         try prepare(session, fixture)
         await activate(session)
-        try session.start(ratingKey: key.ratingKey, from: URL(string: "https://example.invalid/body")!,
+        try session.start(ratingKey: key.ratingKey, from: URL(string: "https://\(host)/body")!,
                           expectedBytes: bytes, byteRangeCheckpoint: true)
         let request = try #require(await requests.waitForFirst())
         let task = try #require(await session.healthTasksForTesting().first as? URLSessionDownloadTask)
@@ -336,11 +337,7 @@ struct DownloadRecoveryRaceTests {
     }
 
     private func wait(isolation: isolated (any Actor)? = #isolation, _ predicate: () -> Bool) async -> Bool {
-        for _ in 0..<500 {
-            if predicate() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return predicate()
+        await eventually(timeout: .seconds(5), predicate)
     }
 }
 
@@ -355,74 +352,5 @@ private final class FinalizerRequests: @unchecked Sendable {
     func append(_ request: BackgroundDownloadSession.FinalizerRequest) { requests.withLock { $0.append(request) } }
     var count: Int { requests.withLock { $0.count } }
     var all: [BackgroundDownloadSession.FinalizerRequest] { requests.withLock { $0 } }
-}
-
-/// Holds every request until the test finishes it.
-private final class RecoveryRaceURLProtocol: URLProtocol, @unchecked Sendable {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var configured: HeldRangeRequests?
-    private var held: HeldRangeRequest?
-
-    static func configure(_ requests: HeldRangeRequests?) { lock.withLock { configured = requests } }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        let request = HeldRangeRequest(owner: self)
-        held = request
-        Self.lock.withLock { Self.configured }?.record(request)
-    }
-    override func stopLoading() {
-        guard let held else { return }
-        Self.lock.withLock { Self.configured }?.recordStop(held.id)
-    }
-}
-
-/// A held request whose response body can arrive without the transfer finishing.
-private final class PartialRequest: @unchecked Sendable {
-    private weak var owner: URLProtocol?
-    init(owner: URLProtocol) { self.owner = owner }
-
-    func respond(status: Int, body: Data, headers: [String: String]) {
-        guard let owner, let url = owner.request.url, let client = owner.client,
-              let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
-                                             headerFields: headers) else { return }
-        client.urlProtocol(owner, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client.urlProtocol(owner, didLoad: body)
-    }
-
-    func complete() {
-        guard let owner else { return }
-        owner.client?.urlProtocolDidFinishLoading(owner)
-    }
-}
-
-private final class PartialRequests: @unchecked Sendable {
-    private let started = Mutex<[PartialRequest]>([])
-    func record(_ request: PartialRequest) { started.withLock { $0.append(request) } }
-    func waitForFirst() async -> PartialRequest? {
-        for _ in 0..<300 {
-            if let first = started.withLock({ $0.first }) { return first }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return started.withLock { $0.first }
-    }
-}
-
-private final class PartialBodyURLProtocol: URLProtocol, @unchecked Sendable {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var configured: PartialRequests?
-    private var held: PartialRequest?
-
-    static func configure(_ requests: PartialRequests?) { lock.withLock { configured = requests } }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        let request = PartialRequest(owner: self)
-        held = request
-        Self.lock.withLock { Self.configured }?.record(request)
-    }
-    override func stopLoading() {}
 }
 #endif

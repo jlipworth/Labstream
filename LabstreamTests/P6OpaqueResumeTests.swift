@@ -11,14 +11,18 @@ struct P6OpaqueResumeTests {
         let fixture = try P6Fixture()
         let store = fixture.store()
         let key = try fixture.seed(store)
-        let session = BackgroundDownloadSession(store: store, protocolClasses: [P6OpaqueResumeURLProtocol.self])
+        let host = TestURLProtocolStub.uniqueHost("p6-opaque")
+        let requests = TestHeldURLRequests()
+        let stub = TestURLProtocolStub(route: .host(host), holding: requests)
+        defer { stub.invalidate() }
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
         defer { session.invalidateInjectedSessionForTesting() }
         _ = await withCheckedContinuation { continuation in
             session.activateCurrentStore { continuation.resume(returning: $0) }
         }
-        let request = URLRequest(url: URL(string: "https://example.invalid/opaque")!)
+        let request = URLRequest(url: URL(string: "https://\(host)/opaque")!)
         try session.start(ratingKey: key.ratingKey, with: request, byteRangeCheckpoint: false)
-        try #require(await p6Signal(P6OpaqueResumeURLProtocol.started))
+        try #require(await requests.waitForCount(1).count == 1)
         let paused = DispatchSemaphore(value: 0)
         session.onChange = { if store.record(for: key)?.status == .paused { paused.signal() } }
         session.pause(ratingKey: key.ratingKey)
@@ -30,15 +34,7 @@ struct P6OpaqueResumeTests {
             return transport.downloadTask(with: request)
         }
         #expect(session.resume(ratingKey: key.ratingKey, resumeData: Data([1])) == !pauseDuringCreation)
-        if !pauseDuringCreation { #expect(await p6Signal(P6OpaqueResumeURLProtocol.started)) }
+        if !pauseDuringCreation { #expect(await requests.waitForCount(2).count == 2) }
     }
-}
-
-private final class P6OpaqueResumeURLProtocol: URLProtocol, @unchecked Sendable {
-    static let started = DispatchSemaphore(value: 0)
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() { Self.started.signal() }
-    override func stopLoading() {}
 }
 #endif

@@ -57,3 +57,566 @@ func assertAuthHeaderContainsTokenNotInURL(_ request: URLRequest,
     #expect(!url.absoluteString.contains(token), sourceLocation: sourceLocation)
     return auth
 }
+
+/// Lock-backed test state safe to capture across `@Sendable` closures (Linux-portable).
+final class TestLockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Value
+
+    init(_ value: Value) {
+        storage = value
+    }
+
+    var value: Value {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    @discardableResult
+    func withValue<Result>(_ body: (inout Value) throws -> Result) rethrows -> Result {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body(&storage)
+    }
+}
+
+/// Deterministic continuation gate for coordinating async races without sleeps.
+actor TestGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        let pending = waiters
+        waiters.removeAll()
+        pending.forEach { $0.resume() }
+    }
+}
+
+/// Generic controllable async call double for deterministic concurrency tests (Linux-portable).
+actor ControlledAsyncCall<Key: Hashable & Sendable, Output: Sendable> {
+    struct DefaultError: Error, Sendable {}
+
+    enum CancellationBehavior: Sendable {
+        case recordOnly
+        case throwCancellation
+    }
+
+    private struct Entry {
+        let index: Int
+        let key: Key
+        var continuation: CheckedContinuation<Output, Error>?
+    }
+
+    private let cancellationBehavior: CancellationBehavior
+    private var entries: [Entry] = []
+    private var preCancelledIndices: Set<Int> = []
+    private var startCountWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private var startKeyWaiters: [Key: [CheckedContinuation<Void, Never>]] = [:]
+    private var cancelCountWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+
+    private(set) var startedKeys: [Key] = []
+    private(set) var activeKeys: [Key] = []
+    private(set) var cancelledKeys: [Key] = []
+    private(set) var activeCount = 0
+    private(set) var maximumActiveCount = 0
+
+    var startedCount: Int { startedKeys.count }
+    var cancelledCount: Int { cancelledKeys.count }
+
+    init(cancellationBehavior: CancellationBehavior = .recordOnly) {
+        self.cancellationBehavior = cancellationBehavior
+    }
+
+    func call(_ key: Key) async throws -> Output {
+        let index = startedKeys.count
+        startedKeys.append(key)
+        activeKeys.append(key)
+        activeCount += 1
+        maximumActiveCount = max(maximumActiveCount, activeCount)
+        entries.append(Entry(index: index, key: key, continuation: nil))
+        resumeStartWaiters(for: key)
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if cancellationBehavior == .throwCancellation,
+                   (preCancelledIndices.remove(index) != nil || Task.isCancelled) {
+                    finishEntry(key: key)
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    entries[index].continuation = continuation
+                }
+            }
+        } onCancel: {
+            Task { await self.handleCancel(index: index, key: key) }
+        }
+    }
+
+    func call() async throws -> Output where Key == Int {
+        try await call(startedKeys.count)
+    }
+
+    func waitUntilStarted(count: Int) async {
+        guard startedKeys.count < count else { return }
+        await withCheckedContinuation { continuation in
+            startCountWaiters.append((count, continuation))
+        }
+    }
+
+    func waitUntilStarted(_ key: Key) async {
+        guard !startedKeys.contains(key) else { return }
+        await withCheckedContinuation { continuation in
+            startKeyWaiters[key, default: []].append(continuation)
+        }
+    }
+
+    func waitUntilCancelled(count: Int) async {
+        guard cancelledKeys.count < count else { return }
+        await withCheckedContinuation { continuation in
+            cancelCountWaiters.append((count, continuation))
+        }
+    }
+
+    func succeed(_ key: Key, with value: Output) {
+        guard let index = entries.firstIndex(where: { $0.key == key && $0.continuation != nil }),
+              let continuation = entries[index].continuation else { return }
+        entries[index].continuation = nil
+        finishEntry(key: key)
+        continuation.resume(returning: value)
+    }
+
+    func succeed(at index: Int, with value: Output) {
+        guard entries.indices.contains(index),
+              let continuation = entries[index].continuation else { return }
+        let key = entries[index].key
+        entries[index].continuation = nil
+        finishEntry(key: key)
+        continuation.resume(returning: value)
+    }
+
+    func fail(_ key: Key, with error: Error = DefaultError()) {
+        guard let index = entries.firstIndex(where: { $0.key == key && $0.continuation != nil }),
+              let continuation = entries[index].continuation else { return }
+        entries[index].continuation = nil
+        finishEntry(key: key)
+        continuation.resume(throwing: error)
+    }
+
+    func fail(at index: Int, with error: Error = DefaultError()) {
+        guard entries.indices.contains(index),
+              let continuation = entries[index].continuation else { return }
+        let key = entries[index].key
+        entries[index].continuation = nil
+        finishEntry(key: key)
+        continuation.resume(throwing: error)
+    }
+
+    private func finishEntry(key: Key) {
+        activeCount = max(0, activeCount - 1)
+        if let activeIndex = activeKeys.firstIndex(of: key) {
+            activeKeys.remove(at: activeIndex)
+        }
+    }
+
+    private func handleCancel(index: Int, key: Key) {
+        cancelledKeys.append(key)
+        if cancellationBehavior == .throwCancellation {
+            if entries.indices.contains(index), let continuation = entries[index].continuation {
+                entries[index].continuation = nil
+                finishEntry(key: key)
+                continuation.resume(throwing: CancellationError())
+            } else {
+                preCancelledIndices.insert(index)
+            }
+        }
+        let ready = cancelCountWaiters.filter { cancelledKeys.count >= $0.count }
+        cancelCountWaiters.removeAll { cancelledKeys.count >= $0.count }
+        for waiter in ready { waiter.continuation.resume() }
+    }
+
+    private func resumeStartWaiters(for key: Key) {
+        let ready = startCountWaiters.filter { startedKeys.count >= $0.count }
+        startCountWaiters.removeAll { startedKeys.count >= $0.count }
+        for waiter in ready { waiter.continuation.resume() }
+        for waiter in startKeyWaiters.removeValue(forKey: key) ?? [] {
+            waiter.resume()
+        }
+    }
+}
+
+/// Polls `predicate` until it returns `true` or `timeout` elapses. Prefer deterministic
+/// continuation gates (`TestGate`, `ControlledAsyncCall`) whenever the code exposes a seam.
+func eventually(
+    timeout: Duration = .seconds(5),
+    interval: Duration = .milliseconds(10),
+    isolation: isolated (any Actor)? = #isolation,
+    _ predicate: () async throws -> Bool
+) async rethrows -> Bool {
+    let deadline = ContinuousClock.now.advanced(by: timeout)
+    while true {
+        if try await predicate() { return true }
+        if ContinuousClock.now >= deadline { return false }
+        try? await Task.sleep(for: interval)
+    }
+}
+
+// MARK: - Shared Domain & JSON Fixture Builders (Linux-portable)
+
+enum TestDownloadFixtures {
+    static let defaultURL = URL(fileURLWithPath: "/tmp/fixture.mp4")
+
+    static func metadata(
+        ratingKey: String = "item-1",
+        title: String = "Fixture",
+        type: String = "movie",
+        year: Int? = nil,
+        duration: Int? = nil,
+        sourcePartSize: Int? = nil,
+        sourcePartID: Int? = nil,
+        mediaIndex: Int? = nil,
+        partIndex: Int? = nil,
+        optimizeTargetName: String? = nil,
+        optimizeQueueTitle: String? = nil,
+        backendKind: DownloadBackendKind? = nil,
+        backendBaseURLString: String? = nil,
+        backendServerID: String? = nil,
+        backendUserID: String? = nil,
+        mediaSourceID: String? = nil,
+        playSessionID: String? = nil,
+        downloadLane: DownloadLane? = nil,
+        resumeMode: DownloadResumeMode? = nil,
+        serverPreparedVersion: Bool? = nil,
+        embyConvertJobID: Int? = nil
+    ) -> OfflineMetadata {
+        OfflineMetadata(
+            ratingKey: ratingKey,
+            title: title,
+            type: type,
+            year: year,
+            duration: duration,
+            mediaIndex: mediaIndex,
+            partIndex: partIndex,
+            sourcePartID: sourcePartID,
+            sourcePartSize: sourcePartSize,
+            optimizeTargetName: optimizeTargetName,
+            optimizeQueueTitle: optimizeQueueTitle,
+            backendKind: backendKind,
+            backendBaseURLString: backendBaseURLString,
+            backendServerID: backendServerID,
+            backendUserID: backendUserID,
+            mediaSourceID: mediaSourceID,
+            playSessionID: playSessionID,
+            downloadLane: downloadLane,
+            resumeMode: resumeMode,
+            embyConvertJobID: embyConvertJobID,
+            serverPreparedVersion: serverPreparedVersion
+        )
+    }
+
+    static func record(
+        ratingKey: String = "item-1",
+        attemptID: DownloadAttemptID? = nil,
+        title: String = "Fixture",
+        localURL: URL = defaultURL,
+        bytes: Int = 0,
+        progress: Double = 0,
+        status: DownloadStatus = .downloading,
+        metadata: OfflineMetadata? = nil,
+        lifecycle: DownloadLifecycle? = nil,
+        admissionIntent: DownloadAdmissionIntent? = nil,
+        sideAssetBytes: Int = 0
+    ) -> DownloadRecord {
+        DownloadRecord(
+            ratingKey: ratingKey,
+            attemptID: attemptID,
+            title: title,
+            localURL: localURL,
+            bytes: bytes,
+            progress: progress,
+            status: status,
+            metadata: metadata,
+            lifecycle: lifecycle,
+            admissionIntent: admissionIntent,
+            sideAssetBytes: sideAssetBytes
+        )
+    }
+}
+
+enum TestMediaFixtures {
+    static func part(
+        id: Int = 1,
+        key: String? = nil,
+        duration: Int? = nil,
+        file: String? = nil,
+        size: Int? = nil,
+        container: String? = "mp4",
+        indexes: String? = nil,
+        streams: [PMSKit.Stream]? = nil
+    ) -> Part {
+        Part(
+            id: id,
+            key: key ?? "/library/parts/\(id)/file.\(container ?? "mp4")",
+            duration: duration,
+            file: file,
+            size: size,
+            container: container,
+            indexes: indexes,
+            streams: streams
+        )
+    }
+
+    static func media(
+        id: Int = 1,
+        duration: Int? = nil,
+        bitrate: Int? = nil,
+        width: Int? = nil,
+        height: Int? = nil,
+        videoCodec: String? = nil,
+        audioCodec: String? = nil,
+        container: String? = "mp4",
+        parts: [Part]? = nil
+    ) -> Media {
+        Media(
+            id: id,
+            duration: duration,
+            bitrate: bitrate,
+            width: width,
+            height: height,
+            videoCodec: videoCodec,
+            audioCodec: audioCodec,
+            container: container,
+            part: parts ?? [part(id: id, container: container)]
+        )
+    }
+
+    static func item(
+        ratingKey: String = "1",
+        title: String = "Fixture",
+        type: String = "movie",
+        year: Int? = nil,
+        duration: Int? = nil,
+        viewOffset: Int? = nil,
+        media: [Media]? = nil
+    ) -> MediaItem {
+        MediaItem(
+            ratingKey: ratingKey,
+            title: title,
+            type: type,
+            duration: duration,
+            viewOffset: viewOffset,
+            year: year,
+            media: media
+        )
+    }
+}
+
+enum MediaBrowserJSONFixtures {
+    static func videoStream(
+        index: Int = 0,
+        codec: String = "hevc",
+        width: Int? = nil,
+        height: Int? = nil,
+        extra: [String: Any] = [:]
+    ) -> [String: Any] {
+        var stream: [String: Any] = ["Index": index, "Type": "Video", "Codec": codec]
+        if let width { stream["Width"] = width }
+        if let height { stream["Height"] = height }
+        for (k, v) in extra { stream[k] = v }
+        return stream
+    }
+
+    static func audioStream(
+        index: Int = 1,
+        codec: String = "ac3",
+        language: String? = nil,
+        displayTitle: String? = nil,
+        isDefault: Bool? = nil,
+        channels: Int? = nil,
+        extra: [String: Any] = [:]
+    ) -> [String: Any] {
+        var stream: [String: Any] = ["Index": index, "Type": "Audio", "Codec": codec]
+        if let language { stream["Language"] = language }
+        if let displayTitle { stream["DisplayTitle"] = displayTitle }
+        if let isDefault { stream["IsDefault"] = isDefault }
+        if let channels { stream["Channels"] = channels }
+        for (k, v) in extra { stream[k] = v }
+        return stream
+    }
+
+    static func mediaSource(
+        id: String = "source-1",
+        name: String? = nil,
+        container: String? = nil,
+        size: Int? = nil,
+        bitrate: Int? = nil,
+        width: Int? = nil,
+        height: Int? = nil,
+        videoCodec: String? = nil,
+        audioCodec: String? = nil,
+        etag: String? = nil,
+        supportsDirectPlay: Bool? = nil,
+        supportsDirectStream: Bool? = nil,
+        supportsTranscoding: Bool? = nil,
+        transcodingUrl: String? = nil,
+        transcodingSubProtocol: String? = nil,
+        transcodingContainer: String? = nil,
+        directStreamUrl: String? = nil,
+        addApiKeyToDirectStreamUrl: Bool? = nil,
+        transcodeReasons: [String]? = nil,
+        streams: [[String: Any]]? = nil,
+        extra: [String: Any] = [:]
+    ) -> [String: Any] {
+        var source: [String: Any] = ["Id": id]
+        if let name { source["Name"] = name }
+        if let container { source["Container"] = container }
+        if let size { source["Size"] = size }
+        if let bitrate { source["Bitrate"] = bitrate }
+        if let width { source["Width"] = width }
+        if let height { source["Height"] = height }
+        if let videoCodec { source["VideoCodec"] = videoCodec }
+        if let audioCodec { source["AudioCodec"] = audioCodec }
+        if let etag { source["ETag"] = etag }
+        if let supportsDirectPlay { source["SupportsDirectPlay"] = supportsDirectPlay }
+        if let supportsDirectStream { source["SupportsDirectStream"] = supportsDirectStream }
+        if let supportsTranscoding { source["SupportsTranscoding"] = supportsTranscoding }
+        if let transcodingUrl { source["TranscodingUrl"] = transcodingUrl }
+        if let transcodingSubProtocol { source["TranscodingSubProtocol"] = transcodingSubProtocol }
+        if let transcodingContainer { source["TranscodingContainer"] = transcodingContainer }
+        if let directStreamUrl { source["DirectStreamUrl"] = directStreamUrl }
+        if let addApiKeyToDirectStreamUrl { source["AddApiKeyToDirectStreamUrl"] = addApiKeyToDirectStreamUrl }
+        if let transcodeReasons { source["TranscodeReasons"] = transcodeReasons }
+        if let streams { source["MediaStreams"] = streams }
+        for (k, v) in extra { source[k] = v }
+        return source
+    }
+
+    static func playbackInfoData(
+        playSessionId: String? = "play-1",
+        mediaSources: [[String: Any]]
+    ) throws -> Data {
+        var payload: [String: Any] = ["MediaSources": mediaSources]
+        if let playSessionId { payload["PlaySessionId"] = playSessionId }
+        return try JSONSerialization.data(withJSONObject: payload)
+    }
+
+    static func embyPlaybackInfo(
+        playSessionId: String? = "play-1",
+        mediaSources: [[String: Any]]
+    ) throws -> EmbyPlaybackInfoResponse {
+        try EmbyPlaybackInfoResponse.decode(from: playbackInfoData(
+            playSessionId: playSessionId, mediaSources: mediaSources))
+    }
+
+    static func jellyfinPlaybackInfo(
+        playSessionId: String? = "play-1",
+        mediaSources: [[String: Any]]
+    ) throws -> JellyfinPlaybackInfoResponse {
+        try JellyfinPlaybackInfoResponse.decode(from: playbackInfoData(
+            playSessionId: playSessionId, mediaSources: mediaSources))
+    }
+
+    static func baseItemData(
+        id: String,
+        name: String,
+        type: String,
+        extra: [String: Any] = [:]
+    ) throws -> Data {
+        var payload: [String: Any] = ["Id": id, "Name": name, "Type": type]
+        for (k, v) in extra { payload[k] = v }
+        return try JSONSerialization.data(withJSONObject: payload)
+    }
+}
+
+enum PlexJSONFixtures {
+    static func mediaContainerData(metadata: [[String: Any]]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: ["MediaContainer": ["Metadata": metadata]])
+    }
+
+    static func item(
+        ratingKey: String = "1",
+        title: String = "Fixture",
+        type: String = "movie",
+        extra: [String: Any] = [:]
+    ) -> [String: Any] {
+        var obj: [String: Any] = ["ratingKey": ratingKey, "title": title, "type": type]
+        for (k, v) in extra { obj[k] = v }
+        return obj
+    }
+}
+
+/// Shared Linux-portable repository source reader for formal-model conformance tests.
+enum RepositorySourceReader {
+    static let repoRoot: URL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+
+    static func text(_ relativePath: String) -> String? {
+        try? String(contentsOf: repoRoot.appendingPathComponent(relativePath), encoding: .utf8)
+    }
+
+    /// Extract a member from `declaration` to the closing brace at the declaration's indentation.
+    static func member(declaration: String, in relativePath: String) -> String? {
+        guard let source = text(relativePath),
+              let start = source.range(of: declaration) else { return nil }
+        let indentation = declaration.prefix { $0 == " " }
+        let rest = source[start.lowerBound...]
+        guard let end = rest.range(of: "\n\(indentation)}\n") else { return nil }
+        return String(rest[..<end.upperBound])
+    }
+
+    /// Extract one function from its declaration to the next sibling declaration (or closing brace).
+    static func function(
+        named name: String,
+        in relativePath: String,
+        stopAtClosingBrace: Bool = false,
+        includeInternal: Bool = true,
+        stopMarkers: [String] = ["\n    private func ", "\n    func ", "\n    var "]
+    ) -> String? {
+        guard let source = text(relativePath) else { return nil }
+        let prefixes = includeInternal
+            ? ["    private func \(name)(", "    func \(name)("]
+            : ["    private func \(name)("]
+        guard let start = prefixes.compactMap({ source.range(of: $0) }).first else { return nil }
+        if stopAtClosingBrace {
+            let rest = source[start.lowerBound...]
+            let end = rest.range(of: "\n    }\n")?.upperBound ?? rest.endIndex
+            return String(rest[..<end])
+        }
+        let rest = source[start.upperBound...]
+        let end = stopMarkers.compactMap { rest.range(of: $0)?.lowerBound }.min() ?? rest.endIndex
+        return String(source[start.lowerBound..<end])
+    }
+
+    /// Extract text from the first `from` marker through the next `through` marker (inclusive).
+    static func range(in relativePath: String, from: String, through: String) -> String? {
+        guard let source = text(relativePath),
+              let start = source.range(of: from),
+              let end = source.range(of: through, range: start.upperBound..<source.endIndex)
+        else { return nil }
+        return String(source[start.lowerBound..<end.upperBound])
+    }
+
+    /// Extract text from `start` up to (excluding) the next `end` marker.
+    static func slice(from start: String, to end: String, in relativePath: String) -> String? {
+        guard let source = text(relativePath) else { return nil }
+        return slice(source, from: start, to: end)
+    }
+
+    static func slice(_ text: String, from start: String, to end: String) -> String? {
+        guard let head = text.range(of: start),
+              let tail = text.range(of: end, range: head.upperBound..<text.endIndex) else { return nil }
+        return String(text[head.lowerBound..<tail.lowerBound])
+    }
+
+    static func collapsingWhitespace(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+}

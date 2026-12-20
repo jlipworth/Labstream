@@ -13,19 +13,11 @@ struct StaticRangeRecoveryPolicyTests {
                         resumeMode: DownloadResumeMode? = .staticByteRange,
                         bytes: Int = 100) -> DownloadRecord {
         let key = DownloadRecordIdentity.recordKey(for: "item", backend: backend)
-        let metadata = OfflineMetadata(ratingKey: key,
-                                       title: "Title",
-                                       type: "movie",
-                                       backendKind: backend,
-                                       downloadLane: lane,
-                                       resumeMode: resumeMode)
-        return DownloadRecord(ratingKey: key,
-                              title: "Title",
-                              localURL: url,
-                              bytes: bytes,
-                              progress: progress,
-                              status: status,
-                              metadata: metadata)
+        return TestDownloadFixtures.record(
+            ratingKey: key, title: "Title", localURL: url, bytes: bytes, progress: progress, status: status,
+            metadata: TestDownloadFixtures.metadata(
+                ratingKey: key, title: "Title", backendKind: backend,
+                downloadLane: lane, resumeMode: resumeMode))
     }
 
     @Test("Static range detection respects explicit and inferred resume mode")

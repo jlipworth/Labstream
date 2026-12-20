@@ -233,12 +233,8 @@ struct DownloadsFormalModelFindingsTests {
     /// replaced that attempt. The handoff must be dropped unless its attempt still owns the row.
     @Test("Model rule: the manager's error handoffs act only for the attempt that raised them (B12)")
     func errorHandoffsAreFencedOnTheAttempt() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        let manager = try String(
-            contentsOf: root.appendingPathComponent(
-                "Labstream/Capabilities/Downloads/Core/DownloadManager.swift"), encoding: .utf8)
+        let manager = try #require(RepositorySourceReader.text(
+            "Labstream/Capabilities/Downloads/Core/DownloadManager.swift"))
         for handoff in ["self.session.onRangeRequestNeeded = ", "self.session.onRangeAuthHTTPFailure = "] {
             let start = try #require(manager.range(of: handoff))
             let body = manager[start.upperBound...].prefix(2_000)
@@ -246,22 +242,12 @@ struct DownloadsFormalModelFindingsTests {
         }
     }
 
-    /// The text of an app source file. Nil when it is missing.
     private static func appSource(_ relativePath: String) -> String? {
-        // PMSKit/Tests/PMSKitTests/<this file> -> repository root.
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        return try? String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)
+        RepositorySourceReader.text(relativePath)
     }
 
-    /// The text of one function in an app source file, from its declaration to the next
-    /// declaration at the same indentation. Nil when the file or the function is missing.
     private static func appFunctionSource(named name: String, in relativePath: String) -> String? {
-        guard let source = appSource(relativePath),
-              let start = source.range(of: "    private func \(name)(") else { return nil }
-        let rest = source[start.upperBound...]
-        let end = rest.range(of: "\n    private func ")?.lowerBound ?? rest.endIndex
-        return String(source[start.lowerBound..<end])
+        RepositorySourceReader.function(
+            named: name, in: relativePath, includeInternal: false, stopMarkers: ["\n    private func "])
     }
 }

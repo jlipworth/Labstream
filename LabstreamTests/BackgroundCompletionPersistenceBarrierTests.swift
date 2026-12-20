@@ -46,7 +46,7 @@ struct BackgroundCompletionPersistenceBarrierTests {
 
     @Test func failureAndTimeoutRemainObservableButReleaseHandlers() async {
         let recorder = await MainActor.run { CompletionReleaseRecorder() }
-        let observed = LockedResultBox()
+        let observed = TestLockedBox<DownloadStore.PersistenceFlushResult?>(nil)
         let failure = DownloadStore.PersistenceFlushResult.failed(
             revision: 4,
             stage: "commit",
@@ -56,7 +56,7 @@ struct BackgroundCompletionPersistenceBarrierTests {
         #expect(await BackgroundCompletionPersistenceBarrier.flushThenRelease(
             releases: ["failure"],
             flush: { failure },
-            observe: { observed.value = $0 },
+            observe: { result in observed.withValue { $0 = result } },
             release: { recorder.identifiers.append($0) }
         ) == failure)
         #expect(observed.value == failure)
@@ -91,20 +91,20 @@ struct BackgroundCompletionPersistenceBarrierTests {
             status: .complete
         ))
         let ticket = store.currentPersistenceTicket()
-        let events = LockedEventBox()
+        let events = TestLockedBox<[String]>([])
         let barrier = Task {
             await BackgroundCompletionPersistenceBarrier.flushThenRelease(
                 releases: ["session"],
                 flush: { await store.flushPersistence(through: ticket, timeout: 0.05) },
-                observe: { _ in events.append("observed") },
-                release: { _ in events.append("released") }
+                observe: { _ in events.withValue { $0.append("observed") } },
+                release: { _ in events.withValue { $0.append("released") } }
             )
         }
 
         await writes.waitUntilRetryStarted()
         let result = await barrier.value
         #expect(result == .timedOut(targetRevision: ticket.revision, committedRevision: 0))
-        #expect(events.values == ["observed", "released"])
+        #expect(events.value == ["observed", "released"])
 
         writes.releaseRetry()
         #expect(await store.flushPersistence(through: ticket, timeout: 1)
@@ -172,21 +172,3 @@ private final class BlockingRetryWriter: @unchecked Sendable {
 }
 
 private struct InjectedBackgroundWriteFailure: Error {}
-
-private final class LockedResultBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: DownloadStore.PersistenceFlushResult?
-
-    var value: DownloadStore.PersistenceFlushResult? {
-        get { lock.withLock { storage } }
-        set { lock.withLock { storage = newValue } }
-    }
-}
-
-private final class LockedEventBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [String] = []
-
-    var values: [String] { lock.withLock { storage } }
-    func append(_ value: String) { lock.withLock { storage.append(value) } }
-}

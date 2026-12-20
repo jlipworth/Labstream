@@ -34,67 +34,21 @@ import FoundationNetworking
 /// header set is redacted before logging.
 @Suite(.serialized)
 struct LiveEmbyProbeTests {
-    private enum SharedProbeFailure: Error {
-        case targetSessionCleanup
-    }
-
-    private struct TimelineSequenceFailure: Error {
-        let playingAccepted: Bool
-        let stoppedAccepted: Bool
-        let errorType: String
-    }
-
-
-    /// Required env inputs. Returns nil (→ test is a no-op) when any are absent.
-    private struct LiveConfig {
-        let server: URL
-        let token: String
-        let userId: String
-        let itemId: String
-        let maxStreamingBitrate: Int
-        let timelineOffsetTicks: Int?
-        let allowsTimelineWrite: Bool
-        let identity: EmbyClientIdentity
-
-        init?() {
-            let env = ProcessInfo.processInfo.environment
-            guard let serverString = env["EMBY_LIVE_SERVER"],
-                  let server = try? EmbyServerURL.normalized(serverString),
-                  let token = env["EMBY_LIVE_TOKEN"], !token.isEmpty,
-                  let userId = env["EMBY_LIVE_USER_ID"], !userId.isEmpty,
-                  let itemId = env["EMBY_LIVE_ITEM_ID"], !itemId.isEmpty
-            else { return nil }
-            self.server = server
-            self.token = token
-            self.userId = userId
-            self.itemId = itemId
-            self.maxStreamingBitrate = env["EMBY_LIVE_MAX_BITRATE"].flatMap(Int.init) ?? 200_000_000
-            self.timelineOffsetTicks = env["EMBY_LIVE_TIMELINE_OFFSET_SECONDS"]
-                .flatMap(Int.init)
-                .map { max(0, $0) * 10_000_000 }
-            self.allowsTimelineWrite = env["EMBY_LIVE_ALLOW_TIMELINE_WRITE"] == "1"
-            self.identity = EmbyClientIdentity(
-                client: "Labstream",
-                device: "Apple Vision Pro",
-                deviceId: env["EMBY_LIVE_DEVICE_ID"] ?? "labstream-emby-live-probe",
-                version: "0.1.0")
-        }
-    }
-
     // Scrubbing is centralized in `LiveProbeConfig.redact` (shared by every Plex + Emby probe);
     // its default credential-key set already covers `api_key`.
     private let transport = LiveProbeTransport()
 
     private func stopActiveEncodingIfNeeded(_ result: MediaBrowserPlaybackOpenResult,
-                                            cfg: LiveConfig,
+                                            cfg: LiveMediaBrowserConfig,
                                             label: String) async throws {
         guard result.usesServerEncoding else { return }
+        let identity = cfg.embyIdentity
         let stop = try EmbyLibrary.activeEncodingStopRequest(
             server: cfg.server,
             token: cfg.token,
-            identity: cfg.identity,
+            identity: identity,
             userId: cfg.userId,
-            deviceId: cfg.identity.deviceId,
+            deviceId: identity.deviceId,
             playSessionId: result.playSessionId)
         let (_, stopStatus) = try await transport.send(stop)
         print(">>> LIVE [\(label)] ActiveEncodings DELETE HTTP \(stopStatus)")
@@ -103,7 +57,7 @@ struct LiveEmbyProbeTests {
     }
 
     @Test func liveEmbyProbe() async throws {
-        guard let cfg = LiveConfig() else {
+        guard let cfg = LiveMediaBrowserConfig.emby() else {
             print(">>> EMBY VERDICT: SKIP — set EMBY_LIVE_SERVER / EMBY_LIVE_TOKEN / EMBY_LIVE_USER_ID / EMBY_LIVE_ITEM_ID to run.")
             return
         }
@@ -124,7 +78,7 @@ struct LiveEmbyProbeTests {
             let req = try EmbyLibrary.itemsRequest(
                 server: cfg.server,
                 token: cfg.token,
-                identity: cfg.identity,
+                identity: cfg.embyIdentity,
                 userId: cfg.userId,
                 recursive: true,
                 includeItemTypes: "Movie",
@@ -153,7 +107,7 @@ struct LiveEmbyProbeTests {
             let req = try EmbyPlayback.playbackInfoRequest(
                 server: cfg.server,
                 token: cfg.token,
-                identity: cfg.identity,
+                identity: cfg.embyIdentity,
                 userId: cfg.userId,
                 itemId: cfg.itemId,
                 maxStreamingBitrate: cfg.maxStreamingBitrate)
@@ -171,7 +125,7 @@ struct LiveEmbyProbeTests {
             let resolved = try EmbyPlayback.resolveMediaBrowserStream(
                 response: response,
                 server: cfg.server,
-                identity: cfg.identity,
+                identity: cfg.embyIdentity,
                 token: cfg.token,
                 userId: cfg.userId,
                 itemId: cfg.itemId)
@@ -193,7 +147,7 @@ struct LiveEmbyProbeTests {
             let discoverReq = try EmbyPlayback.playbackInfoRequest(
                 server: cfg.server,
                 token: cfg.token,
-                identity: cfg.identity,
+                identity: cfg.embyIdentity,
                 userId: cfg.userId,
                 itemId: cfg.itemId,
                 maxStreamingBitrate: cfg.maxStreamingBitrate)
@@ -213,7 +167,7 @@ struct LiveEmbyProbeTests {
             let subReq = try EmbyPlayback.playbackInfoRequest(
                 server: cfg.server,
                 token: cfg.token,
-                identity: cfg.identity,
+                identity: cfg.embyIdentity,
                 userId: cfg.userId,
                 itemId: cfg.itemId,
                 maxStreamingBitrate: cfg.maxStreamingBitrate,
@@ -226,7 +180,7 @@ struct LiveEmbyProbeTests {
             let resolvedSub = try EmbyPlayback.resolveMediaBrowserStream(
                 response: subResponse,
                 server: cfg.server,
-                identity: cfg.identity,
+                identity: cfg.embyIdentity,
                 token: cfg.token,
                 userId: cfg.userId,
                 itemId: cfg.itemId,
@@ -257,231 +211,6 @@ struct LiveEmbyProbeTests {
     /// TEST ACCOUNT and cannot pass until the distinct offset is read back and the original offset
     /// is restored and read back. Playback identity comes from real PlaybackInfo negotiation.
     @Test func liveEmbySharedBrowseAndTimeline() async throws {
-        guard let cfg = LiveConfig() else {
-            print(">>> EMBY-SHARED VERDICT: SKIP — set EMBY_LIVE_SERVER / EMBY_LIVE_TOKEN / EMBY_LIVE_USER_ID / EMBY_LIVE_ITEM_ID to run.")
-            return
-        }
-
-        try await proveSharedBrowse(cfg)
-        print(">>> EMBY-SHARED [browse] VERDICT: PASS — shared views/items/metadata wrappers decoded live responses.")
-        let originalItem = try await fetchTimelineItem(cfg)
-        let originalTicks = originalItem.userData?.playbackPositionTicks ?? 0
-        guard cfg.allowsTimelineWrite, let targetTicks = cfg.timelineOffsetTicks else {
-            print(">>> EMBY-SHARED VERDICT: SKIP — timeline acceptance mutates a TEST ACCOUNT; set EMBY_LIVE_ALLOW_TIMELINE_WRITE=1 and EMBY_LIVE_TIMELINE_OFFSET_SECONDS.")
-            return
-        }
-        guard targetTicks != originalTicks,
-              let duration = originalItem.runTimeTicks,
-              targetTicks >= 30 * 10_000_000,
-              targetTicks < duration * 8 / 10 else {
-            Issue.record("Emby timeline offset must be distinct, at least 30 seconds, and below 80% of the configured test item")
-            throw URLError(.badURL)
-        }
-
-        let targetPlayback = try await negotiateTimelinePlayback(cfg, startTimeTicks: targetTicks)
-        var primaryError: (any Error)?
-        do {
-            try await reportTimeline(positionTicks: targetTicks,
-                                     playback: targetPlayback,
-                                     cfg: cfg)
-            let observed = try await waitForTimelinePosition(targetTicks, cfg: cfg)
-            let readbackMatched = observed == targetTicks
-            #expect(readbackMatched, "Emby resume readback did not observe the requested test offset")
-            if !readbackMatched { throw URLError(.cannotParseResponse) }
-        } catch let sequenceFailure as TimelineSequenceFailure {
-            if sequenceFailure.playingAccepted && !sequenceFailure.stoppedAccepted {
-                do {
-                    try await stopFailedTargetSession(positionTicks: targetTicks,
-                                                      playback: targetPlayback,
-                                                      cfg: cfg)
-                } catch {
-                    Issue.record("Emby failed-target session cleanup was not accepted; server session cleanup requires manual verification")
-                    primaryError = SharedProbeFailure.targetSessionCleanup
-                }
-            }
-            if primaryError == nil { primaryError = sequenceFailure }
-        } catch {
-            primaryError = error
-        }
-
-        // Never suppress restoration failure. If any target leg failed, restoration still runs and
-        // is verified before the original error is rethrown.
-        do {
-            let restorePlayback = try await negotiateTimelinePlayback(cfg, startTimeTicks: originalTicks)
-            try await reportTimeline(positionTicks: originalTicks,
-                                     playback: restorePlayback,
-                                     cfg: cfg,
-                                     label: "restore")
-            let restored = try await waitForTimelinePosition(originalTicks, cfg: cfg)
-            let restoreMatched = restored == originalTicks
-            #expect(restoreMatched, "Emby probe did not restore the original resume offset")
-            if !restoreMatched { throw URLError(.cannotParseResponse) }
-        } catch {
-            Issue.record("Emby TEST ACCOUNT resume restoration failed; manual verification is required")
-            throw URLError(.cannotWriteToFile)
-        }
-
-        if let primaryError { throw primaryError }
-        print(">>> EMBY-SHARED VERDICT: PASS — shared browse and real-PlaybackInfo timeline requests passed 2xx, resume readback, and verified restoration.")
-    }
-
-    private func proveSharedBrowse(_ cfg: LiveConfig) async throws {
-        let viewsRequest = try EmbyLibrary.userViewsRequest(server: cfg.server,
-                                                            token: cfg.token,
-                                                            identity: cfg.identity,
-                                                            userId: cfg.userId)
-        let (viewsData, viewsStatus) = try await transport.send(viewsRequest)
-        print(">>> EMBY-SHARED [views] HTTP \(viewsStatus), \(viewsData.count) bytes")
-        let views2xx = (200..<300).contains(viewsStatus)
-        #expect(views2xx, "Emby views expected 2xx")
-        guard views2xx else { throw URLError(.badServerResponse) }
-        let views = try JSONDecoder().decode(MediaBrowserUserViewsResponse<EmbyFlavor>.self, from: viewsData)
-        let hasViews = !views.items.isEmpty
-        #expect(hasViews, "Emby test account should expose at least one user view")
-        guard hasViews else { throw URLError(.resourceUnavailable) }
-
-        let itemsRequest = try EmbyLibrary.itemsRequest(server: cfg.server,
-                                                        token: cfg.token,
-                                                        identity: cfg.identity,
-                                                        userId: cfg.userId,
-                                                        recursive: true,
-                                                        limit: 5,
-                                                        includeItemTypes: "Movie,Episode,Video")
-        let (itemsData, itemsStatus) = try await transport.send(itemsRequest)
-        print(">>> EMBY-SHARED [items] HTTP \(itemsStatus), \(itemsData.count) bytes")
-        let items2xx = (200..<300).contains(itemsStatus)
-        #expect(items2xx, "Emby items expected 2xx")
-        guard items2xx else { throw URLError(.badServerResponse) }
-        let page = try EmbyItemsResponse.decode(from: itemsData)
-        let mappingComplete = !page.items.isEmpty && page.items.compactMap { $0.toMediaItem() }.count == page.items.count
-        #expect(mappingComplete, "Emby requested video rows should all map to MediaItem")
-        guard mappingComplete else { throw URLError(.cannotDecodeContentData) }
-
-        _ = try await fetchTimelineItem(cfg)
-    }
-
-    private func fetchTimelineItem(_ cfg: LiveConfig) async throws -> EmbyBaseItemDto {
-        let request = try EmbyLibrary.itemRequest(server: cfg.server,
-                                                  token: cfg.token,
-                                                  identity: cfg.identity,
-                                                  userId: cfg.userId,
-                                                  itemId: cfg.itemId)
-        let (data, status) = try await transport.send(request)
-        print(">>> EMBY-SHARED [metadata] HTTP \(status), \(data.count) bytes")
-        let succeeded = (200..<300).contains(status)
-        #expect(succeeded, "Emby metadata expected 2xx")
-        guard succeeded else { throw URLError(.badServerResponse) }
-        return try JSONDecoder().decode(EmbyBaseItemDto.self, from: data)
-    }
-
-    private func negotiateTimelinePlayback(_ cfg: LiveConfig,
-                                           startTimeTicks: Int) async throws -> MediaBrowserPlaybackOpenResult {
-        let request = try EmbyPlayback.playbackInfoRequest(server: cfg.server,
-                                                           token: cfg.token,
-                                                           identity: cfg.identity,
-                                                           userId: cfg.userId,
-                                                           itemId: cfg.itemId,
-                                                           startTimeTicks: startTimeTicks,
-                                                           maxStreamingBitrate: cfg.maxStreamingBitrate)
-        let (data, status) = try await transport.send(request)
-        print(">>> EMBY-SHARED [playbackInfo] HTTP \(status), \(data.count) bytes")
-        let succeeded = (200..<300).contains(status)
-        #expect(succeeded, "Emby PlaybackInfo expected 2xx")
-        guard succeeded else { throw URLError(.badServerResponse) }
-        let response = try EmbyPlaybackInfoResponse.decode(from: data)
-        return try EmbyPlayback.resolveMediaBrowserStream(
-            response: response,
-            server: cfg.server,
-            identity: cfg.identity,
-            token: cfg.token,
-            userId: cfg.userId,
-            itemId: cfg.itemId,
-            startTimeTicks: startTimeTicks,
-            maxVideoBitrate: cfg.maxStreamingBitrate)
-    }
-
-    private func reportTimeline(positionTicks: Int,
-                                playback: MediaBrowserPlaybackOpenResult,
-                                cfg: LiveConfig,
-                                label: String = "timeline") async throws {
-        let requests = try [
-            ("playing", EmbyPlayback.playingRequest(
-                server: cfg.server, token: cfg.token, identity: cfg.identity,
-                userId: cfg.userId, itemId: cfg.itemId, mediaSourceId: playback.mediaSourceId,
-                playSessionId: playback.playSessionId, playMethod: playback.playMethod,
-                positionTicks: positionTicks)),
-            ("progress", EmbyPlayback.progressRequest(
-                server: cfg.server, token: cfg.token, identity: cfg.identity,
-                userId: cfg.userId, itemId: cfg.itemId, mediaSourceId: playback.mediaSourceId,
-                playSessionId: playback.playSessionId, playMethod: playback.playMethod,
-                positionTicks: positionTicks, isPaused: false)),
-            ("paused", EmbyPlayback.progressRequest(
-                server: cfg.server, token: cfg.token, identity: cfg.identity,
-                userId: cfg.userId, itemId: cfg.itemId, mediaSourceId: playback.mediaSourceId,
-                playSessionId: playback.playSessionId, playMethod: playback.playMethod,
-                positionTicks: positionTicks, isPaused: true)),
-            ("stopped", EmbyPlayback.stoppedRequest(
-                server: cfg.server, token: cfg.token, identity: cfg.identity,
-                userId: cfg.userId, itemId: cfg.itemId, mediaSourceId: playback.mediaSourceId,
-                playSessionId: playback.playSessionId, playMethod: playback.playMethod,
-                positionTicks: positionTicks)),
-        ]
-
-        var playingAccepted = false
-        var stoppedAccepted = false
-        for (event, request) in requests {
-            do {
-                let (_, status) = try await transport.send(request)
-                print(">>> EMBY-SHARED [\(label).\(event)] HTTP \(status)")
-                let succeeded = (200..<300).contains(status)
-                #expect(succeeded, "Emby timeline event expected 2xx")
-                guard succeeded else {
-                    throw TimelineSequenceFailure(playingAccepted: playingAccepted,
-                                                  stoppedAccepted: stoppedAccepted,
-                                                  errorType: "http")
-                }
-                if event == "playing" { playingAccepted = true }
-                if event == "stopped" { stoppedAccepted = true }
-            } catch let failure as TimelineSequenceFailure {
-                throw failure
-            } catch {
-                throw TimelineSequenceFailure(playingAccepted: playingAccepted,
-                                              stoppedAccepted: stoppedAccepted,
-                                              errorType: String(reflecting: type(of: error)))
-            }
-        }
-    }
-
-    /// Close the exact target PlaybackInfo session when Playing succeeded but the sequence could
-    /// not confirm Stopped. Failure remains observable and prevents an acceptance PASS.
-    private func stopFailedTargetSession(positionTicks: Int,
-                                         playback: MediaBrowserPlaybackOpenResult,
-                                         cfg: LiveConfig) async throws {
-        let request = try EmbyPlayback.stoppedRequest(
-            server: cfg.server,
-            token: cfg.token,
-            identity: cfg.identity,
-            userId: cfg.userId,
-            itemId: cfg.itemId,
-            mediaSourceId: playback.mediaSourceId,
-            playSessionId: playback.playSessionId,
-            playMethod: playback.playMethod,
-            positionTicks: positionTicks
-        )
-        let (_, status) = try await transport.send(request)
-        print(">>> EMBY-SHARED [target-cleanup.stopped] HTTP \(status)")
-        let succeeded = (200..<300).contains(status)
-        #expect(succeeded, "Emby failed-target Stopped cleanup expected 2xx")
-        guard succeeded else { throw SharedProbeFailure.targetSessionCleanup }
-    }
-
-    private func waitForTimelinePosition(_ expected: Int, cfg: LiveConfig) async throws -> Int {
-        var observed = -1
-        for attempt in 0..<8 {
-            observed = try await fetchTimelineItem(cfg).userData?.playbackPositionTicks ?? 0
-            if observed == expected { return observed }
-            if attempt < 7 { try await Task.sleep(for: .milliseconds(500)) }
-        }
-        return observed
+        try await LiveMediaBrowserBrowseTimelineRunner(backend: .emby).run(.emby())
     }
 }

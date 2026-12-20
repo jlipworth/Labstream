@@ -12,37 +12,6 @@ import FoundationNetworking
 /// container must be locally playable as an offline file. Direct Stream (copy video /
 /// transcode audio or remux container) deliberately routes to the optimizer.
 struct LiveDownloadProbeTests {
-
-    private struct LiveConfig {
-        let base: LiveProbeConfig
-        let metadataKey: String
-        let maxVideoBitrateKbps: Int
-        let mediaIndex: Int
-        let partIndex: Int
-        var server: URL { base.server }
-        var token: String { base.token }
-        var identity: ClientIdentity { base.identity }
-
-        init?() {
-            let env = ProcessInfo.processInfo.environment
-            guard let base = LiveProbeConfig(env, deviceName: "Labstream Live Download Probe"),
-                  let metadataKey = env["PLEX_LIVE_METADATA_KEY"], !metadataKey.isEmpty
-            else { return nil }
-            self.base = base
-            self.metadataKey = metadataKey
-            self.maxVideoBitrateKbps = env["PLEX_LIVE_MAX_KBPS"].flatMap(Int.init) ?? 200_000
-            self.mediaIndex = env["PLEX_LIVE_MEDIA_INDEX"].flatMap(Int.init) ?? 0
-            self.partIndex = env["PLEX_LIVE_PART_INDEX"].flatMap(Int.init) ?? 0
-        }
-    }
-
-    private func request(_ cfg: LiveConfig, path: String, method: String = "GET") -> PlexRequest {
-        PlexRequest(url: cfg.server.appendingPathComponent(path),
-                    method: method,
-                    queryItems: [],
-                    headers: PlexHeaders.standard(identity: cfg.identity, token: cfg.token))
-    }
-
     private func send(_ label: String, _ req: PlexRequest) async throws -> (Data, HTTPURLResponse?) {
         let (data, response) = try await URLSession.shared.data(for: req.urlRequest())
         let http = response as? HTTPURLResponse
@@ -50,7 +19,7 @@ struct LiveDownloadProbeTests {
         return (data, http)
     }
 
-    private func headDownload(_ cfg: LiveConfig, part: Part) async {
+    private func headDownload(_ cfg: LiveProbeConfig, part: Part) async {
         let url = OptimizeRequest.downloadURL(server: cfg.server, token: cfg.token, partKey: part.key)
         var req = URLRequest(url: url)
         req.httpMethod = "HEAD"
@@ -69,12 +38,13 @@ struct LiveDownloadProbeTests {
     }
 
     @Test func liveDownloadRouteProbe() async throws {
-        guard let cfg = LiveConfig() else {
+        guard let cfg = LiveProbeConfig(deviceName: "Labstream Live Download Probe"),
+              let metadataKey = cfg.metadataKey else {
             print(">>> DL skipped: set PLEX_LIVE_SERVER / PLEX_LIVE_TOKEN / PLEX_LIVE_METADATA_KEY to run.")
             return
         }
 
-        let (metadataData, metadataHTTP) = try await send("metadata", request(cfg, path: cfg.metadataKey))
+        let (metadataData, metadataHTTP) = try await send("metadata", cfg.plexRequest(path: metadataKey))
         #expect((200..<300).contains(metadataHTTP?.statusCode ?? -1),
                 "metadata expected 2xx, got \(metadataHTTP?.statusCode ?? -1)")
         let metadata = try JSONDecoder().decode(MetadataResponse.self, from: metadataData)
@@ -94,7 +64,7 @@ struct LiveDownloadProbeTests {
 
         let transcode = TranscodeRequest(server: cfg.server, token: cfg.token,
                                          identity: cfg.identity,
-                                         metadataKey: cfg.metadataKey,
+                                         metadataKey: metadataKey,
                                          maxVideoBitrateKbps: cfg.maxVideoBitrateKbps,
                                          sessionID: "live-download-probe-\(UUID().uuidString)",
                                          mediaIndex: cfg.mediaIndex,

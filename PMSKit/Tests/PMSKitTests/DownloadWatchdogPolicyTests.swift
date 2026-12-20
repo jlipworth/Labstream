@@ -11,19 +11,11 @@ struct DownloadWatchdogPolicyTests {
                         lane: DownloadLane = .compatibleRemux,
                         resumeMode: DownloadResumeMode = .liveForwardOnly) -> DownloadRecord {
         let ratingKey = DownloadRecordIdentity.recordKey(for: "item", backend: backend)
-        let metadata = OfflineMetadata(ratingKey: ratingKey,
-                                       title: "Title",
-                                       type: "movie",
-                                       backendKind: backend,
-                                       downloadLane: lane,
-                                       resumeMode: resumeMode)
-        return DownloadRecord(ratingKey: ratingKey,
-                              title: "Title",
-                              localURL: url,
-                              bytes: 0,
-                              progress: 0,
-                              status: status,
-                              metadata: metadata)
+        return TestDownloadFixtures.record(
+            ratingKey: ratingKey, title: "Title", localURL: url, status: status,
+            metadata: TestDownloadFixtures.metadata(
+                ratingKey: ratingKey, title: "Title", backendKind: backend,
+                downloadLane: lane, resumeMode: resumeMode))
     }
 
     @Test("Watchdog cadence remains stable")

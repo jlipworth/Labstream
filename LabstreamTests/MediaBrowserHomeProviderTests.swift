@@ -827,11 +827,10 @@ struct MediaBrowserHomeProviderTests {
 
     private func waitUntil(_ description: String,
                            _ predicate: @escaping () async -> Bool) async {
-        for _ in 0..<2_000 {
-            if await predicate() { return }
-            await Task.yield()
+        let satisfied = await eventually(timeout: .seconds(5), interval: .milliseconds(2), predicate)
+        if !satisfied {
+            Issue.record("Timed out waiting for \(description)")
         }
-        Issue.record("Timed out waiting for \(description)")
     }
 
     private enum TestFailure: Error {
@@ -861,26 +860,23 @@ private final class HomeSnapshotRecorder {
     }
 }
 
-private actor HomeControlledCatalog {
-    private(set) var startedCount = 0
-    private var continuation: CheckedContinuation<[LibraryCatalogDescriptor], Error>?
+private final class HomeControlledCatalog: Sendable {
+    private let call = ControlledAsyncCall<Int, [LibraryCatalogDescriptor]>()
+
+    var startedCount: Int { get async { await call.startedCount } }
 
     func fetch() async throws -> [LibraryCatalogDescriptor] {
-        startedCount += 1
-        return try await withCheckedThrowingContinuation { continuation in
-            self.continuation = continuation
-        }
+        try await call.call()
     }
 
-    func succeed(with descriptors: [LibraryCatalogDescriptor]) {
-        let continuation = self.continuation
-        self.continuation = nil
-        continuation?.resume(returning: descriptors)
+    func succeed(with descriptors: [LibraryCatalogDescriptor]) async {
+        let index = max(0, await call.startedCount - 1)
+        await call.succeed(at: index, with: descriptors)
     }
 
     func succeedWhenStarted(with descriptors: [LibraryCatalogDescriptor]) async {
-        while startedCount == 0 { await Task.yield() }
-        succeed(with: descriptors)
+        await call.waitUntilStarted(count: 1)
+        await succeed(with: descriptors)
     }
 }
 
@@ -892,12 +888,19 @@ private final class HomeControlledBrowser: MediaBrowserHomeBrowsing {
         case latest(String)
     }
 
-    private let state = HomeControlledBrowserState()
+    private let state = ControlledAsyncCall<Request, [MediaItem]>()
 
-    var started: [Request] { get async { await state.started } }
-    var latestStarted: [String] { get async { await state.latestStarted } }
-    var activeRequests: [Request] { get async { await state.activeRequests } }
-    var maximumTotalInFlight: Int { get async { await state.maximumTotalInFlight } }
+    var started: [Request] { get async { await state.startedKeys } }
+    var latestStarted: [String] {
+        get async {
+            await state.startedKeys.compactMap {
+                if case .latest(let id) = $0 { return id }
+                return nil
+            }
+        }
+    }
+    var activeRequests: [Request] { get async { await state.activeKeys } }
+    var maximumTotalInFlight: Int { get async { await state.maximumActiveCount } }
 
     func count(of request: Request) async -> Int {
         await state.count(of: request)
@@ -913,12 +916,12 @@ private final class HomeControlledBrowser: MediaBrowserHomeBrowsing {
 
     func homeResumeItems(limit: Int) async throws -> [MediaItem] {
         #expect(limit == 20)
-        return try await state.perform(.resume)
+        return try await state.call(.resume)
     }
 
     func homeNextUp(limit: Int) async throws -> [MediaItem] {
         #expect(limit == 20)
-        return try await state.perform(.nextUp)
+        return try await state.call(.nextUp)
     }
 
     func homeLatestItems(parentId: String,
@@ -926,52 +929,6 @@ private final class HomeControlledBrowser: MediaBrowserHomeBrowsing {
                          limit: Int) async throws -> [MediaItem] {
         #expect(includeItemTypes == "Movie")
         #expect(limit == 20)
-        return try await state.perform(.latest(parentId))
-    }
-}
-
-private actor HomeControlledBrowserState {
-    typealias Request = HomeControlledBrowser.Request
-
-    private(set) var started: [Request] = []
-    private(set) var latestStarted: [String] = []
-    private(set) var activeRequests: [Request] = []
-    private(set) var maximumTotalInFlight = 0
-    private var continuations: [Request: CheckedContinuation<[MediaItem], Error>] = [:]
-
-    func perform(_ request: Request) async throws -> [MediaItem] {
-        started.append(request)
-        activeRequests.append(request)
-        maximumTotalInFlight = max(maximumTotalInFlight, activeRequests.count)
-        if case .latest(let id) = request {
-            latestStarted.append(id)
-        }
-        return try await withCheckedThrowingContinuation { continuation in
-            continuations[request] = continuation
-        }
-    }
-
-    func count(of request: Request) -> Int {
-        started.count { $0 == request }
-    }
-
-    func succeed(_ request: Request, with items: [MediaItem]) {
-        guard let continuation = continuations.removeValue(forKey: request) else { return }
-        removeActive(request)
-        continuation.resume(returning: items)
-    }
-
-    func fail(_ request: Request) {
-        guard let continuation = continuations.removeValue(forKey: request) else { return }
-        removeActive(request)
-        continuation.resume(throwing: Failure.expected)
-    }
-
-    private func removeActive(_ request: Request) {
-        activeRequests.removeAll { $0 == request }
-    }
-
-    private enum Failure: Error {
-        case expected
+        return try await state.call(.latest(parentId))
     }
 }

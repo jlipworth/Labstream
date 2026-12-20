@@ -52,7 +52,7 @@ struct ForegroundStaticRangeHealthTests {
                     sourcePartSize: 2 * segment, backendKind: .plex, resumeMode: .staticByteRange))
             try #require(store.createAttemptOwnedRecord(row, attemptID: second.attemptID) == .committed(second))
             session.noteBackgroundCompletionHandlerStored(identifier: BackgroundDownloadSession.identifier)
-            try session.start(ratingKey: second.ratingKey, from: URL(string: "https://example.invalid/second")!,
+            try session.start(ratingKey: second.ratingKey, from: URL(string: "https://\(host)/second")!,
                 expectedBytes: 2 * segment, byteRangeCheckpoint: true)
             defer { session.cancel(ratingKey: second.ratingKey) }
             try #require(await requests.waitForCount(4).count == 4)
@@ -637,16 +637,14 @@ struct ForegroundStaticRangeHealthTests {
         clock.advance(to: 10)
         try #require(await wait { hasTimer(clock, at: 70) })
     }
+    private let host = TestURLProtocolStub.uniqueHost("health")
+
     private func wait(isolation: isolated (any Actor)? = #isolation, _ predicate: () -> Bool) async -> Bool {
-        for _ in 0..<300 {
-            if predicate() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return predicate()
+        await eventually(timeout: .seconds(10), predicate)
     }
     private func withSession(index: DownloadStore.IndexPersistence = .live, bytes: Int? = nil, initialBytes: Int = 0,
         isolation: isolated (any Actor)? = #isolation,
-        _ body: (BackgroundDownloadSession, DownloadStore, HeldRangeRequests, P6WakeClock,
+        _ body: (BackgroundDownloadSession, DownloadStore, TestHeldURLRequests, P6WakeClock,
                  HealthCounters, DownloadAttemptKey) async throws -> Void) async throws {
         let fixture = try P6Fixture()
         let store = fixture.store(index: index)
@@ -660,21 +658,21 @@ struct ForegroundStaticRangeHealthTests {
             try handle.truncate(atOffset: UInt64(initialBytes))
             try handle.close()
         }
-        let requests = HeldRangeRequests()
-        HealthHeldURLProtocol.requests = requests
+        let requests = TestHeldURLRequests()
+        let stub = TestURLProtocolStub(route: .host(host), holding: requests)
         let clock = P6WakeClock()
         let counters = HealthCounters()
-        let session = BackgroundDownloadSession(store: store, protocolClasses: [HealthHeldURLProtocol.self], wakeClockHooks: clock.hooks)
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self], wakeClockHooks: clock.hooks)
         let temps = fixture.directory.appendingPathComponent("NetworkTemps")
         try FileManager.default.createDirectory(at: temps, withIntermediateDirectories: true)
         session.rangeBodyDirectoryForTesting = temps
         session.availableStorageBytesForTesting = Int64.max
         session.healthCounterForTesting = { id in counters.withLock { $0[id] ?? 0 } }
         defer { session.noteStaticRangeHealthActivity(false); session.cancel(ratingKey: key.ratingKey)
-            session.invalidateInjectedSessionForTesting(); HealthHeldURLProtocol.requests = nil }
+            session.invalidateInjectedSessionForTesting(); stub.invalidate() }
         _ = await withCheckedContinuation { continuation in session.activateCurrentStore { continuation.resume(returning: $0) } }
         session.noteBackgroundCompletionHandlerStored(identifier: BackgroundDownloadSession.identifier)
-        try session.start(ratingKey: key.ratingKey, from: URL(string: "https://example.invalid/body")!,
+        try session.start(ratingKey: key.ratingKey, from: URL(string: "https://\(host)/body")!,
                           expectedBytes: row.metadata?.sourcePartSize, byteRangeCheckpoint: true)
         let count = (bytes ?? 2 * segment) > segment ? 2 : 1
         try #require(await requests.waitForCount(count).count == count)
@@ -687,15 +685,6 @@ struct ForegroundStaticRangeHealthTests {
         _ = await store.flushLifecycleAndPersistence(through: store.currentPersistenceTicket(),
             artifactWatermark: store.currentArtifactLifecycleWatermark(), timeout: 3)
     }
-}
-
-private final class HealthHeldURLProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var requests: HeldRangeRequests?
-    private var held: HeldRangeRequest?
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() { let held = HeldRangeRequest(owner: self); self.held = held; Self.requests?.record(held) }
-    override func stopLoading() { if let held { Self.requests?.recordStop(held.id) } }
 }
 #endif
 

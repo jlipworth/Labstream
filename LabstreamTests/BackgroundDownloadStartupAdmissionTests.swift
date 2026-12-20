@@ -214,12 +214,13 @@ struct BackgroundDownloadStartupAdmissionTests {
 
     @Test func rangeErrorCompletionAfterDeletionReservationCannotMutateOrPurge() async throws {
         try await withTemporaryDirectory { directory in
-            let gate = HeldRangeFailureGate()
-            HeldRangeFailureURLProtocol.configure(gate)
-            defer { HeldRangeFailureURLProtocol.configure(nil) }
+            let host = TestURLProtocolStub.uniqueHost("startup-admission")
+            let requests = TestHeldURLRequests()
+            let stub = TestURLProtocolStub(route: .host(host), holding: requests)
+            defer { stub.invalidate() }
             let store = DownloadTestFiles.store(baseDirectory: directory)
             let session = BackgroundDownloadSession(
-                store: store, protocolClasses: [HeldRangeFailureURLProtocol.self])
+                store: store, protocolClasses: [TestURLProtocol.self])
             defer { session.invalidateInjectedSessionForTesting() }
             #expect(await activate(session) == .activated(
                 cancelledTaskCount: 0))
@@ -256,10 +257,10 @@ struct BackgroundDownloadStartupAdmissionTests {
 
             try session.start(
                 ratingKey: key.ratingKey,
-                from: URL(string: "https://example.invalid/pending-range.mp4")!,
+                from: URL(string: "https://\(host)/pending-range.mp4")!,
                 expectedBytes: 100,
                 byteRangeCheckpoint: true)
-            #expect(await gate.waitUntilStarted())
+            let heldRequest = try #require(await requests.waitForFirst())
 
             let server = try #require(DurableDownloadCleanupIntent.ServerIdentity(
                 baseURL: URL(string: "https://emby.example")!,
@@ -269,10 +270,9 @@ struct BackgroundDownloadStartupAdmissionTests {
                 operation: .activeEncoding(playSessionID: "session-A")))
             #expect(store.markDeletionPending(for: key, cleanupIntents: [intent]) == .applied)
 
-            gate.fail(NSError(
+            heldRequest.fail(NSError(
                 domain: NSCocoaErrorDomain,
                 code: CocoaError.fileWriteOutOfSpace.rawValue))
-            #expect(await gate.waitUntilFinished())
             for _ in 0..<100 where session.isTrackingTransfer(ratingKey: key.ratingKey) {
                 try await Task.sleep(for: .milliseconds(10))
             }
@@ -790,32 +790,14 @@ struct BackgroundDownloadStartupAdmissionTests {
             #expect(session.diagnosticSnapshot(includePendingTempCleanupBytes: false).pendingBackgroundCompletionOperationCount == 0)
     }
 
-    private func withTemporaryDirectory(
-        _ body: (URL) throws -> Void
-    ) throws {
-        // Own the parent too: quarantine reclamation enumerates siblings and durable
-        // cleanup authority lives beside the media root, not inside it.
-        let parent = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("background-startup-admission-\(UUID().uuidString)",
-                                  isDirectory: true)
-        let directory = parent.appendingPathComponent("Downloads", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        try body(directory)
+    private func withTemporaryDirectory(_ body: (URL) throws -> Void) throws {
+        try DownloadTestFiles.withTemporaryDirectory(
+            "background-startup-admission", downloadsSubdirectory: true, body)
     }
 
-    private func withTemporaryDirectory(
-        _ body: (URL) async throws -> Void
-    ) async throws {
-        // Own the parent too: quarantine reclamation enumerates siblings and durable
-        // cleanup authority lives beside the media root, not inside it.
-        let parent = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("background-startup-admission-\(UUID().uuidString)",
-                                  isDirectory: true)
-        let directory = parent.appendingPathComponent("Downloads", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        try await body(directory)
+    private func withTemporaryDirectory(_ body: (URL) async throws -> Void) async throws {
+        try await DownloadTestFiles.withTemporaryDirectory(
+            "background-startup-admission", downloadsSubdirectory: true, body)
     }
 }
 
@@ -859,64 +841,6 @@ private final class UnsupportedResetActivationWaiter: @unchecked Sendable {
             }
         }
     }
-}
-
-private final class HeldRangeFailureGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var failure: ((Error) -> Void)?
-    private var didStart = false
-    private var didFinish = false
-
-    func install(_ failure: @escaping (Error) -> Void) {
-        lock.withLock {
-            self.failure = failure
-            didStart = true
-        }
-    }
-
-    func fail(_ error: Error) {
-        let callback = lock.withLock { failure }
-        callback?(error)
-        lock.withLock { didFinish = true }
-    }
-
-    func waitUntilStarted() async -> Bool {
-        await waitUntil { self.lock.withLock { self.didStart } }
-    }
-
-    func waitUntilFinished() async -> Bool {
-        await waitUntil { self.lock.withLock { self.didFinish } }
-    }
-
-    private func waitUntil(_ predicate: @escaping @Sendable () -> Bool) async -> Bool {
-        for _ in 0..<100 {
-            if predicate() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return predicate()
-    }
-}
-
-private final class HeldRangeFailureURLProtocol: URLProtocol, @unchecked Sendable {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var configuredGate: HeldRangeFailureGate?
-
-    static func configure(_ gate: HeldRangeFailureGate?) {
-        lock.withLock { configuredGate = gate }
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let gate = Self.lock.withLock { Self.configuredGate }
-        gate?.install { [weak self] error in
-            guard let self else { return }
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
 }
 
 private final class StartupFailFirstIndexWrite: @unchecked Sendable {

@@ -210,46 +210,23 @@ private final class TrackingProbe {
 }
 
 private final class HeldKeepaliveTask: @unchecked Sendable {
-    private let lock = NSLock()
-    private var didCancel = false
-    private let startedEvent = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    private let finishedEvent = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    private let didCancel = TestLockedBox(false)
+    private let started = P6Acknowledgement<Bool>()
+    private let finished = P6Acknowledgement<Bool>()
 
-    func waitUntilStarted() async -> Bool { await waitForEvent(startedEvent.stream) }
+    func waitUntilStarted() async -> Bool { await started.wait(seconds: 30) == true }
+    func waitUntilFinished() async -> Bool { await finished.wait(seconds: 30) == true }
 
-    func waitUntilFinished() async -> Bool { await waitForEvent(finishedEvent.stream) }
-
-    /// Completion signals establish ordering; this deadline only bounds a broken fixture.
-    private func waitForEvent(_ stream: AsyncStream<Void>) async -> Bool {
-        await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                for await _ in stream { return true }
-                return false
-            }
-            group.addTask {
-                do { try await Task.sleep(for: .seconds(30)) } catch { return false }
-                return false
-            }
-            let result = await group.next() ?? false
-            group.cancelAll()
-            return result
-        }
-    }
-
-    var cancelled: Bool { lock.withLock { didCancel } }
+    var cancelled: Bool { didCancel.value }
 
     func task() -> Task<Void, Never> {
         Task { [self] in
-            startedEvent.continuation.yield(())
-            startedEvent.continuation.finish()
-            defer {
-                finishedEvent.continuation.yield(())
-                finishedEvent.continuation.finish()
-            }
+            started.signal(true)
+            defer { finished.signal(true) }
             do {
                 try await Task.sleep(for: .seconds(60))
             } catch {
-                lock.withLock { didCancel = true }
+                didCancel.withValue { $0 = true }
             }
         }
     }

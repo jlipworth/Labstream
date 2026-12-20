@@ -416,19 +416,11 @@ struct CleanupRunnerManagerTests {
     }
 
     private func waitUntil(_ predicate: @MainActor () -> Bool) async -> Bool {
-        for _ in 0..<100 {
-            if predicate() { return true }
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-        return predicate()
+        await eventually(timeout: .seconds(10), interval: .milliseconds(20), predicate)
     }
 
     private func makeDirectory(_ label: String) throws -> URL {
-        let parent = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("cleanup-runner-\(label)-\(UUID().uuidString)", isDirectory: true)
-        let directory = parent.appendingPathComponent("Downloads", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
+        try DownloadTestFiles.makeDirectory("cleanup-runner-\(label)", downloadsSubdirectory: true)
     }
 }
 #endif

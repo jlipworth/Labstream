@@ -46,44 +46,13 @@ import FoundationNetworking
 ///   PLEX_LIVE_SUBTITLE_STREAM_ID                (optional — pin a specific subtitle stream id; it
 ///                                                is still validated against the item's streams)
 struct LiveSubtitleBurnProbeTests {
-
-    private struct Config {
-        let base: LiveProbeConfig
-        let metadataKey: String
-        let pinnedSubtitleStreamID: Int?
-
-        var server: URL { base.server }
-        var token: String { base.token }
-        var identity: ClientIdentity { base.identity }
-
-        init?() {
-            guard let base = LiveProbeConfig() else { return nil }
-            let env = ProcessInfo.processInfo.environment
-            // Prefer a subtitle-specific item; fall back to the shared decision-probe item so a
-            // single env file can drive every Plex live probe.
-            guard let key = env["PLEX_LIVE_SUBTITLE_METADATA_KEY"] ?? env["PLEX_LIVE_METADATA_KEY"],
-                  !key.isEmpty
-            else { return nil }
-            self.base = base
-            self.metadataKey = key
-            self.pinnedSubtitleStreamID = env["PLEX_LIVE_SUBTITLE_STREAM_ID"].flatMap(Int.init)
-        }
-    }
-
     /// Fetch full metadata for the item, including its per-part streams. Decodes leniently: a 200
     /// with an unexpected body returns nil (→ caller skips with a diagnostic) rather than throwing
     /// a false RED. This is the same `/library/metadata/<id>` request the app loads before the
     /// track picker; `includeStreams=1` makes PMS emit every track, not just the selected ones.
-    private func loadStreams(_ cfg: Config) async throws -> Part? {
-        guard var components = URLComponents(url: cfg.server, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = cfg.metadataKey
-        components.queryItems = [.init(name: "includeStreams", value: "1")]
-        guard let url = components.url else { return nil }
-        var req = URLRequest(url: url)
-        for (name, value) in PlexHeaders.standard(identity: cfg.identity, token: cfg.token) {
-            req.setValue(value, forHTTPHeaderField: name)
-        }
-        let (data, response) = try await URLSession.shared.data(for: req)
+    private func loadStreams(_ cfg: LiveProbeConfig, metadataKey: String) async throws -> Part? {
+        let req = cfg.plexRequest(path: metadataKey, query: [.init(name: "includeStreams", value: "1")])
+        let (data, response) = try await URLSession.shared.data(for: req.urlRequest())
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard status == 200 else {
             print(">>> SUBBURN metadata HTTP \(status) — cannot read streams for the item.")
@@ -110,10 +79,10 @@ struct LiveSubtitleBurnProbeTests {
         return decoded
     }
 
-    private func makeRequest(_ cfg: Config, burnSubtitleStreamID: Int?) -> TranscodeRequest {
+    private func makeRequest(_ cfg: LiveProbeConfig, metadataKey: String, burnSubtitleStreamID: Int?) -> TranscodeRequest {
         TranscodeRequest(
             server: cfg.server, token: cfg.token, identity: cfg.identity,
-            metadataKey: cfg.metadataKey,
+            metadataKey: metadataKey,
             // Maximum-quality ceiling so the ONLY reason PMS would re-encode video is the burn-in,
             // not a bitrate/resolution cap. This isolates the subtitle nuance.
             maxVideoBitrateKbps: 200_000,
@@ -139,21 +108,23 @@ struct LiveSubtitleBurnProbeTests {
     }
 
     @Test func liveSubtitleBurnForcesVideoTranscode() async throws {
-        guard let cfg = Config() else {
+        guard let cfg = LiveProbeConfig(),
+              let metadataKey = cfg.envString("PLEX_LIVE_SUBTITLE_METADATA_KEY") ?? cfg.metadataKey else {
             print(">>> SUBBURN skipped: set PLEX_LIVE_SERVER / PLEX_LIVE_TOKEN / PLEX_LIVE_SUBTITLE_METADATA_KEY to run.")
             return
         }
+        let pinnedSubtitleStreamID = cfg.envInt("PLEX_LIVE_SUBTITLE_STREAM_ID")
 
         // 1) Resolve + VALIDATE the subtitle stream id against the item's real streams — even when
         //    pinned (a pinned id that isn't actually a subtitle stream would silently mis-test).
-        guard let part = try await loadStreams(cfg) else {
+        guard let part = try await loadStreams(cfg, metadataKey: metadataKey) else {
             print(">>> SUBBURN VERDICT: could not load item streams — skipping.")
             return
         }
         let subs = part.subtitleStreams
 
         let subtitleStreamID: Int
-        if let pinned = cfg.pinnedSubtitleStreamID {
+        if let pinned = pinnedSubtitleStreamID {
             guard let pinnedStream = subs.first(where: { $0.id == pinned }) else {
                 print(">>> SUBBURN VERDICT: pinned PLEX_LIVE_SUBTITLE_STREAM_ID=\(pinned) is not a subtitle stream on this item — fix the env var. Skipping.")
                 return
@@ -173,7 +144,7 @@ struct LiveSubtitleBurnProbeTests {
 
         // 2) Baseline / PRECONDITION: the SAME item with subtitles=auto. A failed control leg must
         //    NOT be swallowed — record it and stop, since the FLIP can't be evaluated without it.
-        guard let auto = try await decision("auto", makeRequest(cfg, burnSubtitleStreamID: nil).decisionRequest()) else {
+        guard let auto = try await decision("auto", makeRequest(cfg, metadataKey: metadataKey, burnSubtitleStreamID: nil).decisionRequest()) else {
             Issue.record("Control (subtitles=auto) decision did not return a decodable response — cannot establish the direct-play baseline, so the burn flip is unprovable.")
             return
         }
@@ -184,7 +155,7 @@ struct LiveSubtitleBurnProbeTests {
 
         // 3) Burn: request subtitles=burn for the validated stream. Byte-for-byte the app path.
         guard let burn = try await decision("burn id=\(subtitleStreamID)",
-                                            makeRequest(cfg, burnSubtitleStreamID: subtitleStreamID).decisionRequest()) else {
+                                            makeRequest(cfg, metadataKey: metadataKey, burnSubtitleStreamID: subtitleStreamID).decisionRequest()) else {
             Issue.record("Burn decision did not return a decodable response — PMS rejected the subtitles=burn param set (likely a profile/wire regression).")
             return
         }

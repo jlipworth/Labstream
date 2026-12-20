@@ -236,40 +236,18 @@ struct DownloadsFormalModelStorageTests {
     }
 
     private static func appFile(_ relativePath: String) -> String? {
-        // PMSKit/Tests/PMSKitTests/<this file> -> repository root.
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        return try? String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)
+        RepositorySourceReader.text(relativePath)
     }
 
-    /// The text of one member of an app source file, from `declaration` to the closing brace at
-    /// the declaration's indentation. Nil when the file or the member is missing.
     private static func appSource(from declaration: String, in relativePath: String) -> String? {
-        guard let source = appFile(relativePath),
-              let start = source.range(of: declaration) else { return nil }
-        let indentation = declaration.prefix { $0 == " " }
-        let rest = source[start.lowerBound...]
-        guard let end = rest.range(of: "\n\(indentation)}\n") else { return nil }
-        return String(rest[..<end.upperBound])
+        RepositorySourceReader.member(declaration: declaration, in: relativePath)
     }
 
     private static func collapsingWhitespace(_ text: String) -> String {
-        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        RepositorySourceReader.collapsingWhitespace(text)
     }
 
-    /// The text of one function in an app source file, from its declaration to the next member
-    /// at the same indentation. Nil when the file or the function is missing.
     private static func appFunctionSource(named name: String, in relativePath: String) -> String? {
-        // PMSKit/Tests/PMSKitTests/<this file> -> repository root.
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        guard let source = try? String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8),
-              let start = source.range(of: "    private func \(name)(") else { return nil }
-        let rest = source[start.upperBound...]
-        let end = ["\n    private func ", "\n    func ", "\n    var "]
-            .compactMap { rest.range(of: $0)?.lowerBound }.min() ?? rest.endIndex
-        return String(source[start.lowerBound..<end])
+        RepositorySourceReader.function(named: name, in: relativePath, includeInternal: false)
     }
 }

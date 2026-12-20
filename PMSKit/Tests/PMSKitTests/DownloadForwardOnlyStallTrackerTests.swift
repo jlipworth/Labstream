@@ -9,17 +9,10 @@ struct DownloadForwardOnlyStallTrackerTests {
                         resumeMode: DownloadResumeMode? = nil,
                         status: DownloadStatus = .downloading,
                         bytes: Int = 10_000) -> DownloadRecord {
-        DownloadRecord(ratingKey: ratingKey,
-                       title: "Fixture",
-                       localURL: URL(fileURLWithPath: "/tmp/fixture.mp4"),
-                       bytes: bytes,
-                       progress: 0,
-                       status: status,
-                       metadata: OfflineMetadata(ratingKey: ratingKey,
-                                                 title: "Fixture",
-                                                 type: "movie",
-                                                 downloadLane: lane,
-                                                 resumeMode: resumeMode))
+        TestDownloadFixtures.record(
+            ratingKey: ratingKey, bytes: bytes, status: status,
+            metadata: TestDownloadFixtures.metadata(
+                ratingKey: ratingKey, downloadLane: lane, resumeMode: resumeMode))
     }
 
     @Test("A skipped restart below the high-water mark leaves a restart available")

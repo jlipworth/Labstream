@@ -11,42 +11,9 @@ import FoundationNetworking
 /// lane: a real external text stream (`/library/streams/<id>`) can be fetched from PMS and decoded
 /// by the same `OfflineTextSubtitleParser` used for cached offline subtitles.
 struct LiveSidecarSubtitleProbeTests {
-
-    private struct Config {
-        let base: LiveProbeConfig
-        let metadataKey: String
-        let pinnedSubtitleStreamID: Int?
-
-        var server: URL { base.server }
-        var token: String { base.token }
-        var identity: ClientIdentity { base.identity }
-
-        init?() {
-            guard let base = LiveProbeConfig() else { return nil }
-            let env = ProcessInfo.processInfo.environment
-            guard let key = env["PLEX_LIVE_SIDECAR_SUBTITLE_METADATA_KEY"] ?? env["PLEX_LIVE_METADATA_KEY"],
-                  !key.isEmpty
-            else { return nil }
-            self.base = base
-            self.metadataKey = Self.metadataPath(key)
-            self.pinnedSubtitleStreamID = env["PLEX_LIVE_SIDECAR_SUBTITLE_STREAM_ID"].flatMap(Int.init)
-        }
-
-        private static func metadataPath(_ raw: String) -> String {
-            raw.hasPrefix("/") ? raw : "/library/metadata/\(raw)"
-        }
-    }
-
-    private func loadPart(_ cfg: Config) async throws -> Part? {
-        guard var components = URLComponents(url: cfg.server, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = cfg.metadataKey
-        components.queryItems = [.init(name: "includeStreams", value: "1")]
-        guard let url = components.url else { return nil }
-        var req = URLRequest(url: url)
-        for (name, value) in PlexHeaders.standard(identity: cfg.identity, token: cfg.token) {
-            req.setValue(value, forHTTPHeaderField: name)
-        }
-        let (data, response) = try await URLSession.shared.data(for: req)
+    private func loadPart(_ cfg: LiveProbeConfig, metadataKey: String) async throws -> Part? {
+        let req = cfg.plexRequest(path: metadataKey, query: [.init(name: "includeStreams", value: "1")])
+        let (data, response) = try await URLSession.shared.data(for: req.urlRequest())
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard status == 200 else {
             print(">>> SIDECAR metadata HTTP \(status) — cannot read streams for the item.")
@@ -71,12 +38,15 @@ struct LiveSidecarSubtitleProbeTests {
     }
 
     @Test func liveSidecarSubtitleFetchesAndParses() async throws {
-        guard let cfg = Config() else {
+        guard let cfg = LiveProbeConfig(),
+              let rawKey = cfg.envString("PLEX_LIVE_SIDECAR_SUBTITLE_METADATA_KEY") ?? cfg.metadataKey else {
             print(">>> SIDECAR skipped: set PLEX_LIVE_SERVER / PLEX_LIVE_TOKEN / PLEX_LIVE_SIDECAR_SUBTITLE_METADATA_KEY to run.")
             return
         }
+        let metadataKey = LiveProbeConfig.metadataPath(rawKey)
+        let pinnedSubtitleStreamID = cfg.envInt("PLEX_LIVE_SIDECAR_SUBTITLE_STREAM_ID")
 
-        guard let part = try await loadPart(cfg) else {
+        guard let part = try await loadPart(cfg, metadataKey: metadataKey) else {
             print(">>> SIDECAR VERDICT: could not load item streams — skipping.")
             return
         }
@@ -84,10 +54,10 @@ struct LiveSidecarSubtitleProbeTests {
         let compatible = part.subtitleStreams.filter {
             OfflineTextSubtitleCachePlanner.isCompatibleTextSubtitle($0) && ($0.key?.isEmpty == false)
         }
-        let chosen = cfg.pinnedSubtitleStreamID.flatMap { pinned in
+        let chosen = pinnedSubtitleStreamID.flatMap { pinned in
             compatible.first { $0.id == pinned }
         } ?? compatible.first
-        if let pinned = cfg.pinnedSubtitleStreamID {
+        if let pinned = pinnedSubtitleStreamID {
             if chosen == nil {
                 print(">>> SIDECAR VERDICT: pinned PLEX_LIVE_SIDECAR_SUBTITLE_STREAM_ID=\(pinned) is not a compatible keyed text subtitle on this item — fix the env var. Skipping.")
                 return

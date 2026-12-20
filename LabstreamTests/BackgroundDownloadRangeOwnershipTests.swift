@@ -12,6 +12,7 @@ struct BackgroundDownloadRangeOwnershipTests {
     private static let trainBytes = 2 * StaticRangeTransferConfiguration.segmentBytes
     /// One closed segment: no sibling task can mask a gap in the finishing task's own ownership.
     private static let singleSegmentBytes = 1_048_576
+    private let host = TestURLProtocolStub.uniqueHost("range-ownership")
 
     @Test("A finished Range body stays owned while it leaves live tracking (B00)")
     func finishedBodyIsOwnedAcrossTrackingHandoff() async throws {
@@ -79,7 +80,7 @@ struct BackgroundDownloadRangeOwnershipTests {
             #expect(await requests.waitUntilStopped(started[1]))
             try await Task.sleep(for: .milliseconds(200))
             #expect(store.record(for: key)?.status == .paused)
-            #expect(await requests.count == 2)
+            #expect(requests.count == 2)
         }
     }
 
@@ -131,16 +132,16 @@ struct BackgroundDownloadRangeOwnershipTests {
     }
 
     private func withRangeSession(
-        _ body: (BackgroundDownloadSession, DownloadStore, HeldRangeRequests) async throws -> Void
+        _ body: (BackgroundDownloadSession, DownloadStore, TestHeldURLRequests) async throws -> Void
     ) async throws {
         let directory = try makeTemporaryDirectory()
 
-        let requests = HeldRangeRequests()
-        HeldRangeRequestURLProtocol.configure(requests)
-        defer { HeldRangeRequestURLProtocol.configure(nil) }
+        let requests = TestHeldURLRequests()
+        let stub = TestURLProtocolStub(route: .host(host), holding: requests)
+        defer { stub.invalidate() }
         let store = DownloadTestFiles.store(baseDirectory: directory)
         let session = BackgroundDownloadSession(
-            store: store, protocolClasses: [HeldRangeRequestURLProtocol.self])
+            store: store, protocolClasses: [TestURLProtocol.self])
         defer { session.invalidateInjectedSessionForTesting() }
         let activated = await withCheckedContinuation { continuation in
             session.activateCurrentStore { continuation.resume(returning: $0) }
@@ -171,17 +172,13 @@ struct BackgroundDownloadRangeOwnershipTests {
     ) throws {
         try session.start(
             ratingKey: key.ratingKey,
-            from: URL(string: "https://example.invalid/\(key.ratingKey).mp4")!,
+            from: URL(string: "https://\(host)/\(key.ratingKey).mp4")!,
             expectedBytes: bytes,
             byteRangeCheckpoint: true)
     }
 
     private func makeTemporaryDirectory() throws -> URL {
-        let parent = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("range-ownership-\(UUID().uuidString)", isDirectory: true)
-        let directory = parent.appendingPathComponent("Downloads", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
+        try DownloadTestFiles.makeDirectory("range-ownership", downloadsSubdirectory: true)
     }
 
     private func writeUnsupportedIndex(in directory: URL) throws {
@@ -208,86 +205,6 @@ private final class OwnershipObservations: @unchecked Sendable {
             try? await Task.sleep(for: .milliseconds(10))
         }
         return lock.withLock { values }
-    }
-}
-
-final class HeldRangeRequest: @unchecked Sendable {
-    let id = UUID()
-    let url: URL?
-    let range: String?
-    private weak var owner: URLProtocol?
-
-    init(owner: URLProtocol) {
-        self.owner = owner
-        self.url = owner.request.url
-        self.range = owner.request.value(forHTTPHeaderField: "Range")
-    }
-
-    func finish(status: Int, body: Data, headers: [String: String]) {
-        guard let owner, let url, let client = owner.client,
-              let response = HTTPURLResponse(
-                url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)
-        else { return }
-        client.urlProtocol(owner, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client.urlProtocol(owner, didLoad: body)
-        client.urlProtocolDidFinishLoading(owner)
-    }
-
-    func fail(_ error: Error) {
-        guard let owner else { return }
-        owner.client?.urlProtocol(owner, didFailWithError: error)
-    }
-}
-
-final class HeldRangeRequests: @unchecked Sendable {
-    private let lock = NSLock()
-    private var started: [HeldRangeRequest] = []
-    private var stopped: Set<UUID> = []
-
-    var count: Int { get async { lock.withLock { started.count } } }
-
-    func record(_ request: HeldRangeRequest) { lock.withLock { started.append(request) } }
-    func recordStop(_ id: UUID) { _ = lock.withLock { stopped.insert(id) } }
-
-    func waitForCount(_ count: Int) async -> [HeldRangeRequest] {
-        for _ in 0..<300 {
-            let snapshot = lock.withLock { started }
-            if snapshot.count >= count { return snapshot }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return lock.withLock { started }
-    }
-
-    func waitUntilStopped(_ request: HeldRangeRequest) async -> Bool {
-        for _ in 0..<300 {
-            if lock.withLock({ stopped.contains(request.id) }) { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return lock.withLock { stopped.contains(request.id) }
-    }
-}
-
-private final class HeldRangeRequestURLProtocol: URLProtocol, @unchecked Sendable {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var configured: HeldRangeRequests?
-    private var held: HeldRangeRequest?
-
-    static func configure(_ requests: HeldRangeRequests?) {
-        lock.withLock { configured = requests }
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let request = HeldRangeRequest(owner: self)
-        held = request
-        Self.lock.withLock { Self.configured }?.record(request)
-    }
-
-    override func stopLoading() {
-        guard let held else { return }
-        Self.lock.withLock { Self.configured }?.recordStop(held.id)
     }
 }
 #endif

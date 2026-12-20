@@ -9,7 +9,7 @@ struct DownloadStoreFaultInjectionTests {
         try await withTemporaryDirectory { directory in
             let blocked = DispatchSemaphore(value: 0)
             let release = DispatchSemaphore(value: 0)
-            let writes = LockedFaultBox(0)
+            let writes = TestLockedBox(0)
             let store = DownloadTestFiles.store(
                 baseDirectory: directory,
                 indexPersistence: .init { data, url in
@@ -35,7 +35,7 @@ struct DownloadStoreFaultInjectionTests {
                 Issue.record("Expected an exact accepted persistence ticket")
                 return
             }
-            #expect(await waitForSignal(blocked))
+            #expect(await p6Signal(blocked, seconds: 1))
             #expect(store.status(for: key.ratingKey) == .paused)
             #expect(await store.flushPersistence(through: ticket, timeout: 0.01)
                 == .timedOut(targetRevision: ticket.revision, committedRevision: 1))
@@ -65,7 +65,7 @@ struct DownloadStoreFaultInjectionTests {
             let firstWriteStarted = DispatchSemaphore(value: 0)
             let releaseFirstWrite = DispatchSemaphore(value: 0)
             defer { releaseFirstWrite.signal() }
-            let writeCount = LockedFaultBox(0)
+            let writeCount = TestLockedBox(0)
             let store = DownloadTestFiles.store(
                 baseDirectory: directory,
                 indexPersistence: .init { data, url in
@@ -83,7 +83,7 @@ struct DownloadStoreFaultInjectionTests {
                 return
             }
             // Bounded fixture guard, not a revision-polling deadline or correctness oracle.
-            try #require(await waitForSignal(firstWriteStarted, timeout: 30))
+            try #require(await p6Signal(firstWriteStarted, seconds: 30))
             guard case .accepted(change: .applied, ticket: let secondTicket?) =
                     store.submitStatus(for: secondKey, .failed) else {
                 Issue.record("Second mutation must return an admitted full-snapshot ticket")
@@ -235,20 +235,8 @@ struct DownloadStoreFaultInjectionTests {
 
     private static func key(_ index: Int) -> String { "plex:item-\(index)" }
 
-    private func waitForSignal(_ semaphore: DispatchSemaphore, timeout: TimeInterval = 1) async -> Bool {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: semaphore.wait(timeout: .now() + timeout) == .success)
-            }
-        }
-    }
-
     private func withTemporaryDirectory(_ body: (URL) async throws -> Void) async throws {
-        let directory = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("download-store-faults-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        try await body(directory)
+        try await DownloadTestFiles.withTemporaryDirectory("download-store-faults", body)
     }
 }
 
@@ -288,20 +276,6 @@ private final class StagedIndexCommitHarness: @unchecked Sendable {
             try data.write(to: url, options: .atomic)
             throw InjectedIndexCommitFailure()
         }
-    }
-}
-
-private final class LockedFaultBox<Value>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: Value
-
-    init(_ value: Value) { storage = value }
-
-    var value: Value { lock.withLock { storage } }
-
-    @discardableResult
-    func withValue<Result>(_ body: (inout Value) -> Result) -> Result {
-        lock.withLock { body(&storage) }
     }
 }
 

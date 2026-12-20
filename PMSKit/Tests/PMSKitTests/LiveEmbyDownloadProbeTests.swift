@@ -30,126 +30,11 @@ import Foundation
 @Suite(.serialized)
 struct LiveEmbyDownloadProbeTests {
 
-    private struct StreamSnapshot: Sendable {
-        let statusCode: Int?
-        let contentType: String?
-        let bytes: Int
-        let completion: StreamCompletion?
-    }
-
-    private enum StreamCompletion: Sendable, Equatable {
-        case finished
-        case cancelled
-        case failed
-    }
-
     private enum F9KeepaliveMode: String {
         case none
         /// Preferred comparison arm: keeps the encoder session alive without changing playback
         /// position/watch history.
         case ping
-    }
-
-    /// Chunk-based observer for the long F9 arm. `URLSession.AsyncBytes` yields one byte at a time,
-    /// which is fine for the one-byte smoke below but unnecessarily expensive for a multi-minute
-    /// remux. This delegate counts whole Data chunks and never persists the media body.
-    private final class StreamObserver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-        private let lock = NSLock()
-        private var statusCode: Int?
-        private var contentType: String?
-        private var byteCount = 0
-        private var completion: StreamCompletion?
-        private var completionWaiters: [CheckedContinuation<StreamCompletion, Never>] = []
-
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
-                        didReceive response: URLResponse,
-                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-            lock.lock()
-            if let http = response as? HTTPURLResponse {
-                statusCode = http.statusCode
-                contentType = http.value(forHTTPHeaderField: "Content-Type")
-            }
-            lock.unlock()
-            completionHandler(.allow)
-        }
-
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
-                        didReceive data: Data) {
-            lock.lock()
-            byteCount += data.count
-            lock.unlock()
-        }
-
-        func urlSession(_ session: URLSession, task: URLSessionTask,
-                        didCompleteWithError error: Error?) {
-            let outcome: StreamCompletion
-            if let nsError = error as NSError?,
-               nsError.domain == NSURLErrorDomain,
-               nsError.code == NSURLErrorCancelled {
-                outcome = .cancelled
-            } else if error != nil {
-                outcome = .failed
-            } else {
-                outcome = .finished
-            }
-
-            lock.lock()
-            completion = outcome
-            let waiters = completionWaiters
-            completionWaiters.removeAll()
-            lock.unlock()
-            waiters.forEach { $0.resume(returning: outcome) }
-        }
-
-        func snapshot() -> StreamSnapshot {
-            lock.lock()
-            defer { lock.unlock() }
-            return StreamSnapshot(statusCode: statusCode, contentType: contentType,
-                                  bytes: byteCount, completion: completion)
-        }
-
-        func waitForCompletion() async -> StreamCompletion {
-            if let completion = snapshot().completion { return completion }
-            return await withCheckedContinuation { continuation in
-                lock.lock()
-                if let completion {
-                    lock.unlock()
-                    continuation.resume(returning: completion)
-                } else {
-                    completionWaiters.append(continuation)
-                    lock.unlock()
-                }
-            }
-        }
-    }
-
-    private struct LiveConfig {
-        let server: URL
-        let token: String
-        let userId: String
-        let itemId: String
-        let maxStaticBitrate: Int
-        let identity: EmbyClientIdentity
-
-        init?() {
-            let env = ProcessInfo.processInfo.environment
-            guard let serverString = env["EMBY_LIVE_SERVER"],
-                  let server = try? EmbyServerURL.normalized(serverString),
-                  let token = env["EMBY_LIVE_TOKEN"], !token.isEmpty,
-                  let userId = env["EMBY_LIVE_USER_ID"], !userId.isEmpty,
-                  let itemId = env["EMBY_LIVE_ITEM_ID"], !itemId.isEmpty
-            else { return nil }
-            self.server = server
-            self.token = token
-            self.userId = userId
-            self.itemId = itemId
-            self.maxStaticBitrate = env["EMBY_LIVE_MAX_BITRATE"].flatMap(Int.init) ?? 200_000_000
-            self.identity = EmbyClientIdentity(
-                client: "Labstream",
-                device: "Apple Vision Pro",
-                deviceId: env["EMBY_LIVE_DEVICE_ID"] ?? "labstream-emby-live-probe",
-                version: "0.1.0")
-        }
     }
 
     // Scrubbing is centralized in `LiveProbeConfig.redact` (shared by every Plex + Emby probe);
@@ -163,7 +48,7 @@ struct LiveEmbyDownloadProbeTests {
     /// Await cleanup before the test returns, including its error path. The old detached `defer`
     /// could let the test process exit before Emby received DELETE, leaking a live FFmpeg encoder.
     private func withActiveEncodingCleanup<T>(playSessionId: String,
-                                               cfg: LiveConfig,
+                                               cfg: LiveMediaBrowserConfig,
                                                operation: () async throws -> T) async throws -> T {
         do {
             let result = try await operation()
@@ -175,11 +60,11 @@ struct LiveEmbyDownloadProbeTests {
         }
     }
 
-    private func stopActiveEncoding(playSessionId: String, cfg: LiveConfig) async {
+    private func stopActiveEncoding(playSessionId: String, cfg: LiveMediaBrowserConfig) async {
         do {
             let request = try EmbyLibrary.activeEncodingStopRequest(
-                server: cfg.server, token: cfg.token, identity: cfg.identity,
-                userId: cfg.userId, deviceId: cfg.identity.deviceId,
+                server: cfg.server, token: cfg.token, identity: cfg.embyIdentity,
+                userId: cfg.userId, deviceId: cfg.embyIdentity.deviceId,
                 playSessionId: playSessionId)
             let (_, http) = try await send(request)
             let accepted = MediaBrowserActiveEncodingStopPolicy.isConfirmedStopped(httpStatus: http.statusCode)
@@ -194,13 +79,13 @@ struct LiveEmbyDownloadProbeTests {
     }
 
     /// One F9 comparison-arm tick. Only privacy-safe HTTP status codes leave this helper.
-    private func sendF9Keepalive(cfg: LiveConfig,
+    private func sendF9Keepalive(cfg: LiveMediaBrowserConfig,
                                  decision: EmbyPlayback.EmbyDownloadPlaybackDecision,
                                  mode: F9KeepaliveMode) async -> Bool {
         do {
             var statuses: [Int] = []
             let ping = try EmbyPlayback.pingRequest(
-                server: cfg.server, token: cfg.token, identity: cfg.identity,
+                server: cfg.server, token: cfg.token, identity: cfg.embyIdentity,
                 userId: cfg.userId, playSessionId: decision.playSessionId)
             statuses.append(try await send(ping).1.statusCode)
             let healthy = statuses.allSatisfy { (200..<300).contains($0) }
@@ -212,9 +97,9 @@ struct LiveEmbyDownloadProbeTests {
         }
     }
 
-    private func fetchJobList(_ cfg: LiveConfig) async throws -> EmbyConvertJobList {
+    private func fetchJobList(_ cfg: LiveMediaBrowserConfig) async throws -> EmbyConvertJobList {
         let request = try EmbyConvertRequest.jobListRequest(
-            server: cfg.server, token: cfg.token, identity: cfg.identity)
+            server: cfg.server, token: cfg.token, identity: cfg.embyIdentity)
         let (data, http) = try await send(request)
         #expect(http.statusCode == 200, "Sync job list expected HTTP 200, got \(http.statusCode)")
         guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
@@ -223,11 +108,11 @@ struct LiveEmbyDownloadProbeTests {
 
     /// Await DELETE before returning. A detached cleanup can let the test process exit while a
     /// Sync job keeps rendering a persistent file next to the source media.
-    private func deleteCreatedJob(_ id: Int, cfg: LiveConfig) async -> Int? {
+    private func deleteCreatedJob(_ id: Int, cfg: LiveMediaBrowserConfig) async -> Int? {
         for attempt in 1...3 {
             do {
                 let request = try EmbyConvertRequest.deleteJobRequest(
-                    server: cfg.server, token: cfg.token, identity: cfg.identity, jobId: id)
+                    server: cfg.server, token: cfg.token, identity: cfg.embyIdentity, jobId: id)
                 let (_, http) = try await send(request)
                 let accepted = (200..<300).contains(http.statusCode) || [404, 410].contains(http.statusCode)
                 print(">>> LIVE [f3Cleanup] DELETE status=\(http.statusCode) attempt=\(attempt) accepted=\(accepted)")
@@ -242,7 +127,7 @@ struct LiveEmbyDownloadProbeTests {
     }
 
     @Test func liveEmbyF3ReadOnlyJobListProbe() async throws {
-        guard let cfg = LiveConfig() else {
+        guard let cfg = LiveMediaBrowserConfig.emby() else {
             print(">>> LIVE [f3List] skipped: set the EMBY_LIVE_* environment variables to run.")
             return
         }
@@ -270,7 +155,7 @@ struct LiveEmbyDownloadProbeTests {
             print(">>> LIVE [f3Create] skipped: set EMBY_LIVE_F3_CREATE=1 only for an approved long-item mutation.")
             return
         }
-        guard let cfg = LiveConfig() else {
+        guard let cfg = LiveMediaBrowserConfig.emby() else {
             print(">>> LIVE [f3Create] skipped: set the EMBY_LIVE_* environment variables to run.")
             return
         }
@@ -294,7 +179,7 @@ struct LiveEmbyDownloadProbeTests {
 
         do {
             let request = try EmbyConvertRequest.createJobRequest(
-                server: cfg.server, token: cfg.token, identity: cfg.identity,
+                server: cfg.server, token: cfg.token, identity: cfg.embyIdentity,
                 userId: cfg.userId, itemId: cfg.itemId,
                 quality: quality.quality, profile: quality.profile, bitrate: quality.bitrate,
                 name: "Labstream F3 live probe \(UUID().uuidString.prefix(8))")
@@ -338,7 +223,7 @@ struct LiveEmbyDownloadProbeTests {
     }
 
     @Test func liveEmbyDownloadProbe() async throws {
-        guard let cfg = LiveConfig() else {
+        guard let cfg = LiveMediaBrowserConfig.emby() else {
             print(">>> LIVE skipped: set EMBY_LIVE_SERVER / EMBY_LIVE_TOKEN / EMBY_LIVE_USER_ID / EMBY_LIVE_ITEM_ID to run.")
             return
         }
@@ -347,7 +232,7 @@ struct LiveEmbyDownloadProbeTests {
         let decision: EmbyPlayback.EmbyDownloadPlaybackDecision
         do {
             let req = try EmbyPlayback.downloadPlaybackInfoRequest(
-                server: cfg.server, token: cfg.token, identity: cfg.identity,
+                server: cfg.server, token: cfg.token, identity: cfg.embyIdentity,
                 userId: cfg.userId, itemId: cfg.itemId, maxStaticBitrate: cfg.maxStaticBitrate)
             let (data, http) = try await send(req)
             print(">>> LIVE [downloadPlaybackInfo] HTTP \(http.statusCode), \(data.count) bytes")
@@ -365,7 +250,7 @@ struct LiveEmbyDownloadProbeTests {
         try await withActiveEncodingCleanup(playSessionId: decision.playSessionId, cfg: cfg) {
             // (b) Static-original GET — confirm range-resumability (HTTP 206) for the source.
             let req0 = try EmbyLibrary.downloadOriginalRequest(
-                server: cfg.server, token: cfg.token, identity: cfg.identity,
+                server: cfg.server, token: cfg.token, identity: cfg.embyIdentity,
                 userId: cfg.userId, itemId: cfg.itemId,
                 mediaSourceId: decision.mediaSourceId, container: decision.container)
             var originalRequest = req0
@@ -387,7 +272,7 @@ struct LiveEmbyDownloadProbeTests {
             // response headers (+ one byte to confirm the encoder produced output), then cancel before
             // downloading the multi-GB body.
             let transcodeRequest = try EmbyLibrary.transcodedDownloadRequest(
-                server: cfg.server, token: cfg.token, identity: cfg.identity, userId: cfg.userId,
+                server: cfg.server, token: cfg.token, identity: cfg.embyIdentity, userId: cfg.userId,
                 itemId: cfg.itemId, mediaSourceId: decision.mediaSourceId,
                 playSessionId: decision.playSessionId,
                 videoBitrate: 8_000_000, audioBitrate: 192_000)
@@ -431,7 +316,7 @@ struct LiveEmbyDownloadProbeTests {
             Issue.record("EMBY_LIVE_F9_IDLE_SECONDS must be an integer >= 120")
             return
         }
-        guard let cfg = LiveConfig() else {
+        guard let cfg = LiveMediaBrowserConfig.emby() else {
             Issue.record("F9 idle probe requires the EMBY_LIVE_SERVER/TOKEN/USER_ID/ITEM_ID values")
             return
         }
@@ -443,7 +328,7 @@ struct LiveEmbyDownloadProbeTests {
         }
 
         let infoRequest = try EmbyPlayback.compatibleRemuxDownloadPlaybackInfoRequest(
-            server: cfg.server, token: cfg.token, identity: cfg.identity,
+            server: cfg.server, token: cfg.token, identity: cfg.embyIdentity,
             userId: cfg.userId, itemId: cfg.itemId,
             maxStaticBitrate: cfg.maxStaticBitrate)
         let (infoData, infoHTTP) = try await send(infoRequest)
@@ -468,7 +353,7 @@ struct LiveEmbyDownloadProbeTests {
 
         try await withActiveEncodingCleanup(playSessionId: decision.playSessionId, cfg: cfg) {
             let request = try EmbyLibrary.compatibleRemuxDownloadRequest(
-                server: cfg.server, token: cfg.token, identity: cfg.identity,
+                server: cfg.server, token: cfg.token, identity: cfg.embyIdentity,
                 userId: cfg.userId, itemId: cfg.itemId,
                 mediaSourceId: decision.mediaSourceId,
                 playSessionId: decision.playSessionId,
@@ -477,7 +362,7 @@ struct LiveEmbyDownloadProbeTests {
                 copyAudio: eligibility.copiesAudio,
                 audioBitrate: 192_000)
 
-            let observer = StreamObserver()
+            let observer = LiveStreamObserver()
             let session = URLSession(configuration: .ephemeral, delegate: observer, delegateQueue: nil)
             let task = session.dataTask(with: request)
             let clock = ContinuousClock()

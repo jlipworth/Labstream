@@ -1227,74 +1227,38 @@ private enum ArtworkTestTimeout: Error {
     case waiters
 }
 
-private actor ControlledArtworkTransport {
-    private var continuations:
-        [Int: CheckedContinuation<(Data, URLResponse), Error>] = [:]
-    private(set) var startedIdentities: [ArtworkTaskIdentity] = []
-    private(set) var cancelledTransportCount = 0
-    private(set) var activeCount = 0
-    private(set) var maximumActive = 0
+private final class ControlledArtworkTransport: Sendable {
+    private let call = ControlledAsyncCall<ArtworkTaskIdentity, Data>()
 
-    var startedCount: Int { startedIdentities.count }
+    var startedIdentities: [ArtworkTaskIdentity] { get async { await call.startedKeys } }
+    var startedCount: Int { get async { await call.startedCount } }
+    var cancelledTransportCount: Int { get async { await call.cancelledCount } }
+    var activeCount: Int { get async { await call.activeCount } }
+    var maximumActive: Int { get async { await call.maximumActiveCount } }
 
     func fetch(_ descriptor: ArtworkRequestDescriptor) async throws -> (Data, URLResponse) {
-        let identity = descriptor.taskIdentity
-        let startIndex = startedIdentities.count
-        startedIdentities.append(identity)
-        activeCount += 1
-        maximumActive = max(maximumActive, activeCount)
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                continuations[startIndex] = continuation
-            }
-        } onCancel: {
-            Task { await self.noteCancellation() }
-        }
+        let data = try await call.call(descriptor.taskIdentity)
+        let response = HTTPURLResponse(
+            url: URL(string: "https://artwork.example.test/image")!,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "image/png"])!
+        return (data, response)
     }
 
     func waitUntilStarted(count: Int) async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(10))
-        while startedIdentities.count < count {
-            guard clock.now < deadline else { throw ArtworkTestTimeout.started }
-            await Task.yield()
-        }
+        await call.waitUntilStarted(count: count)
     }
 
     func waitUntilCancelled(count: Int) async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(10))
-        while cancelledTransportCount < count {
-            guard clock.now < deadline else { throw ArtworkTestTimeout.cancelled }
-            await Task.yield()
-        }
+        await call.waitUntilCancelled(count: count)
     }
 
-    func succeed(at startedIndex: Int, data: Data) {
-        guard let continuation = continuations.removeValue(forKey: startedIndex) else { return }
-        finish(continuation, data: data)
+    func succeed(at startedIndex: Int, data: Data) async {
+        await call.succeed(at: startedIndex, with: data)
     }
 
-    func succeed(identity: ArtworkTaskIdentity, data: Data) {
-        guard let startedIndex = startedIdentities.indices.first(where: {
-            startedIdentities[$0] == identity && continuations[$0] != nil
-        }), let continuation = continuations.removeValue(forKey: startedIndex) else { return }
-        finish(continuation, data: data)
-    }
-
-    private func finish(_ continuation: CheckedContinuation<(Data, URLResponse), Error>,
-                        data: Data) {
-        activeCount = max(0, activeCount - 1)
-        continuation.resume(returning: (
-            data,
-            HTTPURLResponse(url: URL(string: "https://artwork.example.test/image")!,
-                            statusCode: 200,
-                            httpVersion: "HTTP/1.1",
-                            headerFields: ["Content-Type": "image/png"])!
-        ))
-    }
-
-    private func noteCancellation() {
-        cancelledTransportCount += 1
+    func succeed(identity: ArtworkTaskIdentity, data: Data) async {
+        await call.succeed(identity, with: data)
     }
 }

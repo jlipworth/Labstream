@@ -12,22 +12,13 @@ struct JellyfinDownloadKeepalivePolicyTests {
                         mediaSourceID: String? = " source ",
                         playSessionID: String? = " session ") -> DownloadRecord {
         let ratingKey = DownloadRecordIdentity.recordKey(for: "item", backend: backend)
-        let metadata = OfflineMetadata(ratingKey: ratingKey,
-                                       title: "Title",
-                                       type: "movie",
-                                       duration: 12_345,
-                                       backendKind: backend,
-                                       mediaSourceID: mediaSourceID,
-                                       playSessionID: playSessionID,
-                                       downloadLane: lane,
-                                       resumeMode: lane == .original ? .staticByteRange : .liveForwardOnly)
-        return DownloadRecord(ratingKey: ratingKey,
-                              title: "Title",
-                              localURL: url,
-                              bytes: 0,
-                              progress: 0,
-                              status: status,
-                              metadata: metadata)
+        return TestDownloadFixtures.record(
+            ratingKey: ratingKey, title: "Title", localURL: url, status: status,
+            metadata: TestDownloadFixtures.metadata(
+                ratingKey: ratingKey, title: "Title", duration: 12_345,
+                backendKind: backend, mediaSourceID: mediaSourceID,
+                playSessionID: playSessionID, downloadLane: lane,
+                resumeMode: lane == .original ? .staticByteRange : .liveForwardOnly))
     }
 
     @Test("Candidate trims ids and returns backend-local item id")

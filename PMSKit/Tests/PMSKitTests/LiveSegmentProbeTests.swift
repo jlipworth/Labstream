@@ -33,35 +33,6 @@ import Foundation
 /// failure), PLEX_LIVE_MAX_KBPS (cap; default 3000 to match the failing run), PLEX_LIVE_SEGMENTS
 /// (consecutive segments to pull; default 3 — a deep-seek stall often serves segment 0 then dies).
 struct LiveSegmentProbeTests {
-
-    private struct Config {
-        let base: LiveProbeConfig
-        let metadataKey: String
-        let maxVideoBitrateKbps: Int
-        let offsetSeconds: Int
-        let segmentCount: Int
-        let mediaIndex: Int
-        let partIndex: Int
-        var server: URL { base.server }
-        var token: String { base.token }
-        var identity: ClientIdentity { base.identity }
-
-        init?() {
-            let env = ProcessInfo.processInfo.environment
-            guard let base = LiveProbeConfig(env),
-                  let metadataKey = env["PLEX_LIVE_METADATA_KEY"], !metadataKey.isEmpty
-            else { return nil }
-            self.base = base
-            self.metadataKey = metadataKey
-            // Default 3000 kbps + offset 3300s reproduces the live failure (3 Mbps/720p, deep seek).
-            self.maxVideoBitrateKbps = env["PLEX_LIVE_MAX_KBPS"].flatMap(Int.init) ?? 3000
-            self.offsetSeconds = env["PLEX_LIVE_OFFSET_SECONDS"].flatMap(Int.init) ?? 3300
-            self.segmentCount = env["PLEX_LIVE_SEGMENTS"].flatMap(Int.init) ?? 3
-            self.mediaIndex = env["PLEX_LIVE_MEDIA_INDEX"].flatMap(Int.init) ?? 0
-            self.partIndex = env["PLEX_LIVE_PART_INDEX"].flatMap(Int.init) ?? 0
-        }
-    }
-
     /// A 30s per-request timeout so a media-plane HANG reports as a hang instead of blocking the
     /// whole run for URLSession's 60s default — the app's stall watchdog fires at ~15s, so a
     /// fetch that needs >30s is already "stalled" from the player's point of view.
@@ -133,21 +104,25 @@ struct LiveSegmentProbeTests {
     }
 
     @Test func liveSegmentProbeFetchesPrimedSegments() async throws {
-        guard let cfg = Config() else {
+        guard let cfg = LiveProbeConfig(), let metadataKey = cfg.metadataKey else {
             print(">>> SEG skipped: set PLEX_LIVE_SERVER / PLEX_LIVE_TOKEN / PLEX_LIVE_METADATA_KEY to run.")
             return
         }
+        // Default 3000 kbps + offset 3300s reproduces the live failure (3 Mbps/720p, deep seek).
+        let maxVideoBitrateKbps = cfg.envInt("PLEX_LIVE_MAX_KBPS", default: 3000)
+        let offsetSeconds = cfg.envInt("PLEX_LIVE_OFFSET_SECONDS", default: 3300)
+        let segmentCount = cfg.envInt("PLEX_LIVE_SEGMENTS", default: 3)
         let session = makeSession()
         let mediaHeaders = PlexHeaders.media(identity: cfg.identity, token: cfg.token)
         let transcode = TranscodeRequest(
             server: cfg.server, token: cfg.token, identity: cfg.identity,
-            metadataKey: cfg.metadataKey, maxVideoBitrateKbps: cfg.maxVideoBitrateKbps,
+            metadataKey: metadataKey, maxVideoBitrateKbps: maxVideoBitrateKbps,
             sessionID: "live-seg-\(UUID().uuidString)",
             mediaIndex: cfg.mediaIndex, partIndex: cfg.partIndex,
-            startOffsetSeconds: cfg.offsetSeconds)
+            startOffsetSeconds: offsetSeconds)
 
         print(String(format: ">>> SEG probe: offset=%ds cap=%dkbps segments=%d — the exact playback wire shape (directPlay=0 directStream=1 Generic + X-Plex headers).",
-                     cfg.offsetSeconds, cfg.maxVideoBitrateKbps, cfg.segmentCount))
+                     offsetSeconds, maxVideoBitrateKbps, segmentCount))
 
         // 1) Ask MDE for the production decision first. The app does this before handing
         //    start.m3u8 to AVFoundation, and PMS may reject a start URL for "lacking decision"
@@ -219,14 +194,14 @@ struct LiveSegmentProbeTests {
             print(">>> SEG VERDICT: media playlist OK but lists NO segments — PMS produced no media at this offset.")
             return
         }
-        let startIdx = timed.firstIndex { $0.start + 0.001 >= Double(cfg.offsetSeconds) }
+        let startIdx = timed.firstIndex { $0.start + 0.001 >= Double(offsetSeconds) }
             ?? max(0, timed.count - 1)
         print(String(format: ">>> SEG note: playlist has %d segments; resume offset %ds lands at segment[%d] (t=%.1fs, uri=%@)",
-                     timed.count, cfg.offsetSeconds, startIdx, timed[startIdx].start,
+                     timed.count, offsetSeconds, startIdx, timed[startIdx].start,
                      URL(string: timed[startIdx].uri, relativeTo: mediaPlaylistURL)?.lastPathComponent ?? "?"))
 
         var served = 0, realMedia = 0
-        let slice = timed[startIdx..<min(startIdx + cfg.segmentCount, timed.count)]
+        let slice = timed[startIdx..<min(startIdx + segmentCount, timed.count)]
         for entry in slice {
             guard let segURL = URL(string: entry.uri, relativeTo: mediaPlaylistURL) else { continue }
             // Range-fetch the start of the segment. A real primed MPEG-TS or fMP4 segment is

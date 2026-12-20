@@ -819,11 +819,9 @@ struct LibraryPagingModelTests {
     }
 }
 
-private actor ControlledCollapsingFetch {
+private final class ControlledCollapsingFetch: Sendable {
     private let first: LibraryPagingPage
-    private var continuations: [Int: CheckedContinuation<LibraryPagingPage, Error>] = [:]
-    private var started: Set<Int> = []
-    private var startWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+    private let call = ControlledAsyncCall<Int, LibraryPagingPage>()
 
     init(first: LibraryPagingPage) {
         self.first = first
@@ -831,83 +829,41 @@ private actor ControlledCollapsingFetch {
 
     func fetch(start: Int) async throws -> LibraryPagingPage {
         if start == 0 { return first }
-        started.insert(start)
-        for waiter in startWaiters.removeValue(forKey: start) ?? [] {
-            waiter.resume()
-        }
-        return try await withCheckedThrowingContinuation { continuation in
-            continuations[start] = continuation
-        }
+        return try await call.call(start)
     }
 
     func waitUntilStarted(start: Int) async {
-        guard !started.contains(start) else { return }
-        await withCheckedContinuation { continuation in
-            startWaiters[start, default: []].append(continuation)
-        }
+        await call.waitUntilStarted(start)
     }
 
-    func succeed(start: Int, page: LibraryPagingPage) {
-        continuations.removeValue(forKey: start)?.resume(returning: page)
+    func succeed(start: Int, page: LibraryPagingPage) async {
+        await call.succeed(start, with: page)
     }
 }
 
-private actor ControlledPageFetch {
-    private struct FetchFailure: Error {}
+private final class ControlledPageFetch: Sendable {
+    private let call = ControlledAsyncCall<Int, LibraryPagingPage>()
 
-    private var continuations: [Int: CheckedContinuation<LibraryPagingPage, Error>] = [:]
-    private var startWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
-    private var cancellationWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
-    private(set) var startedCount = 0
-    private(set) var cancelledAttempts: [Int] = []
+    var startedCount: Int { get async { await call.startedCount } }
+    var cancelledAttempts: [Int] { get async { await call.cancelledKeys } }
 
     func fetch() async throws -> LibraryPagingPage {
-        let attempt = startedCount
-        startedCount += 1
-        resumeStartWaiters()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                continuations[attempt] = continuation
-            }
-        } onCancel: {
-            Task { await self.recordCancellation(attempt) }
-        }
+        try await call.call()
     }
 
-    func succeed(attempt: Int, items: [MediaItem], total: Int) {
-        continuations.removeValue(forKey: attempt)?.resume(
-            returning: LibraryPagingPage(items: items, reportedTotal: total)
-        )
+    func succeed(attempt: Int, items: [MediaItem], total: Int) async {
+        await call.succeed(at: attempt, with: LibraryPagingPage(items: items, reportedTotal: total))
     }
 
-    func fail(attempt: Int) {
-        continuations.removeValue(forKey: attempt)?.resume(throwing: FetchFailure())
+    func fail(attempt: Int) async {
+        await call.fail(at: attempt)
     }
 
     func waitUntilStarted(count: Int) async {
-        guard startedCount < count else { return }
-        await withCheckedContinuation { continuation in
-            startWaiters.append((count, continuation))
-        }
+        await call.waitUntilStarted(count: count)
     }
 
     func waitUntilCancelled(count: Int) async {
-        guard cancelledAttempts.count < count else { return }
-        await withCheckedContinuation { continuation in
-            cancellationWaiters.append((count, continuation))
-        }
-    }
-
-    private func recordCancellation(_ attempt: Int) {
-        cancelledAttempts.append(attempt)
-        let ready = cancellationWaiters.filter { cancelledAttempts.count >= $0.count }
-        cancellationWaiters.removeAll { cancelledAttempts.count >= $0.count }
-        for waiter in ready { waiter.continuation.resume() }
-    }
-
-    private func resumeStartWaiters() {
-        let ready = startWaiters.filter { startedCount >= $0.count }
-        startWaiters.removeAll { startedCount >= $0.count }
-        for waiter in ready { waiter.continuation.resume() }
+        await call.waitUntilCancelled(count: count)
     }
 }

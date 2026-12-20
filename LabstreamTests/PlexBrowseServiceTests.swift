@@ -167,22 +167,23 @@ struct PlexBrowseServiceTests {
     }
 
     @Test func cancellationIgnoringTransportCannotDecodeOrPublishLateBytes() async throws {
-        let transport = CancellationIgnoringPlexTransport()
+        let transport = ControlledAsyncCall<Int, Data>()
         let stages = TestLockedBox<[PlexBrowseResponseExecutor.Stage]>([])
         let service = try PlexBrowseService(
             session: BackendSession(kind: .plex,
                                     baseURL: try #require(URL(string: "https://plex.example.test/root")),
                                     token: "token"),
             identity: Self.identity(),
-            send: { _ in await transport.send() },
+            send: { _ in try await transport.call() },
             executionWitness: { stage in stages.withValue { $0.append(stage) } }
         )
         let request = Task { @MainActor in try await service.libraries() }
-        await transport.waitUntilStarted()
+        await transport.waitUntilStarted(count: 1)
 
         request.cancel()
-        await transport.release(
-            Data(#"{"MediaContainer":{"Directory":[{"key":"late","title":"Late","type":"movie"}]}}"#.utf8)
+        await transport.succeed(
+            at: 0,
+            with: Data(#"{"MediaContainer":{"Directory":[{"key":"late","title":"Late","type":"movie"}]}}"#.utf8)
         )
 
         await #expect(throws: CancellationError.self) { _ = try await request.value }
@@ -548,29 +549,6 @@ private actor DelayedPlexSearchTransport {
 
     nonisolated private static func hubsJSON(id: String) -> Data {
         Data("{\"MediaContainer\":{\"Hub\":[{\"title\":\"Hub\",\"Metadata\":[{\"ratingKey\":\"\(id)\",\"title\":\"\(id)\",\"type\":\"movie\"}]}]}}".utf8)
-    }
-}
-
-private actor CancellationIgnoringPlexTransport {
-    private var didStart = false
-    private var startWaiters: [CheckedContinuation<Void, Never>] = []
-    private var responseContinuation: CheckedContinuation<Data, Never>?
-
-    func send() async -> Data {
-        didStart = true
-        startWaiters.forEach { $0.resume() }
-        startWaiters.removeAll()
-        return await withCheckedContinuation { responseContinuation = $0 }
-    }
-
-    func waitUntilStarted() async {
-        guard !didStart else { return }
-        await withCheckedContinuation { startWaiters.append($0) }
-    }
-
-    func release(_ data: Data) {
-        responseContinuation?.resume(returning: data)
-        responseContinuation = nil
     }
 }
 

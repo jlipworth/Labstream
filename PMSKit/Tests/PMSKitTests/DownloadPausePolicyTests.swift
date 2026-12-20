@@ -12,20 +12,11 @@ struct DownloadPausePolicyTests {
                         resumeMode: DownloadResumeMode = .staticByteRange,
                         embyJobID: Int? = nil) -> DownloadRecord {
         let ratingKey = DownloadRecordIdentity.recordKey(for: "item", backend: backend)
-        let metadata = OfflineMetadata(ratingKey: ratingKey,
-                                       title: "Title",
-                                       type: "movie",
-                                       backendKind: backend,
-                                       downloadLane: lane,
-                                       resumeMode: resumeMode,
-                                       embyConvertJobID: embyJobID)
-        return DownloadRecord(ratingKey: ratingKey,
-                              title: "Title",
-                              localURL: url,
-                              bytes: 0,
-                              progress: 0,
-                              status: status,
-                              metadata: metadata)
+        return TestDownloadFixtures.record(
+            ratingKey: ratingKey, title: "Title", localURL: url, status: status,
+            metadata: TestDownloadFixtures.metadata(
+                ratingKey: ratingKey, title: "Title", backendKind: backend,
+                downloadLane: lane, resumeMode: resumeMode, embyConvertJobID: embyJobID))
     }
 
     @Test("Static range queued/downloading rows cancel live tasks or immediate park by live task")

@@ -17,7 +17,11 @@ struct P6SessionCheckpointTests {
             size: { url in hold.hit(); return live.size(url) }, durableCopy: live.durableCopy))
         let key = try fixture.seed(store)
         _ = try fixture.working(store, key)
-        let session = BackgroundDownloadSession(store: store, protocolClasses: [P6CheckpointURLProtocol.self],
+        let host = TestURLProtocolStub.uniqueHost("p6-checkpoint")
+        let requests = TestHeldURLRequests()
+        let stub = TestURLProtocolStub(route: .host(host), holding: requests)
+        defer { stub.invalidate() }
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self],
             wakeBudget: .init(wholeWake: 25, operation: action == "deadline" ? 0.25 : 20, persistenceReserve: 5))
         defer { hold.release.signal(); session.invalidateInjectedSessionForTesting() }
         let settled = DispatchSemaphore(value: 0)
@@ -27,9 +31,9 @@ struct P6SessionCheckpointTests {
         _ = await withCheckedContinuation { continuation in
             session.activateCurrentStore { continuation.resume(returning: $0) }
         }
-        try session.start(ratingKey: key.ratingKey, from: URL(string: "https://example.invalid/body")!,
+        try session.start(ratingKey: key.ratingKey, from: URL(string: "https://\(host)/body")!,
                           expectedBytes: 100, byteRangeCheckpoint: true)
-        try #require(await p6Signal(P6CheckpointURLProtocol.started))
+        try #require(await requests.waitForCount(1).count == 1)
         hold.arm()
         let heartbeat = P6HeldProgress()
         let inspect = DispatchSemaphore(value: 0)
@@ -87,13 +91,5 @@ struct P6SessionCheckpointTests {
         _ = await store.flushLifecycleAndPersistence(through: store.currentPersistenceTicket(),
             artifactWatermark: store.currentArtifactLifecycleWatermark(), timeout: 2)
     }
-}
-
-private final class P6CheckpointURLProtocol: URLProtocol, @unchecked Sendable {
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    static let started = DispatchSemaphore(value: 0)
-    override func startLoading() { Self.started.signal() }
-    override func stopLoading() {}
 }
 #endif
