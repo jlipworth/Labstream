@@ -225,11 +225,7 @@ struct DownloadStoreLookupTests {
     }
 
     private func withTemporaryDirectory(_ body: (URL) throws -> Void) throws {
-        let directory = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("download-store-lookups-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        try body(directory)
+        try DownloadTestFiles.withTemporaryDirectory("download-store-lookups", body)
     }
 }
 

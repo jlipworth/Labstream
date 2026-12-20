@@ -11,41 +11,6 @@ import FoundationNetworking
 /// shuffled queue. This is a wire-level probe for the real PMS endpoints; it does not start
 /// playback or transcode media.
 struct LivePlayQueueMutationProbeTests {
-
-    private struct Config {
-        let base: LiveProbeConfig
-        let metadataKey: String
-        let ratingKey: String
-        let nextRatingKey: String
-        let machineIdentifier: String?
-
-        var server: URL { base.server }
-        var token: String { base.token }
-        var identity: ClientIdentity { base.identity }
-
-        init?() {
-            guard let base = LiveProbeConfig() else { return nil }
-            let env = ProcessInfo.processInfo.environment
-            guard let key = env["PLEX_LIVE_PLAYQUEUE_METADATA_KEY"] ?? env["PLEX_LIVE_METADATA_KEY"],
-                  !key.isEmpty,
-                  let next = env["PLEX_LIVE_PLAYQUEUE_NEXT_METADATA_KEY"], !next.isEmpty
-            else { return nil }
-            self.base = base
-            self.metadataKey = Self.metadataPath(key)
-            self.ratingKey = Self.ratingKey(key)
-            self.nextRatingKey = Self.ratingKey(next)
-            self.machineIdentifier = env["PLEX_LIVE_MACHINE_IDENTIFIER"]?.nilIfEmpty
-        }
-
-        private static func metadataPath(_ raw: String) -> String {
-            raw.hasPrefix("/") ? raw : "/library/metadata/\(raw)"
-        }
-
-        private static func ratingKey(_ raw: String) -> String {
-            raw.split(separator: "/").last.map(String.init) ?? raw
-        }
-    }
-
     private struct ServerRootResponse: Decodable {
         let mediaContainer: Container
         enum CodingKeys: String, CodingKey { case mediaContainer = "MediaContainer" }
@@ -56,8 +21,8 @@ struct LivePlayQueueMutationProbeTests {
 
     private let transport = LiveProbeTransport()
 
-    private func resolveMachineIdentifier(_ cfg: Config) async throws -> String? {
-        if let machineIdentifier = cfg.machineIdentifier { return machineIdentifier }
+    private func resolveMachineIdentifier(_ cfg: LiveProbeConfig) async throws -> String? {
+        if let machineIdentifier = cfg.envString("PLEX_LIVE_MACHINE_IDENTIFIER") { return machineIdentifier }
         let req = PlexRequest(url: cfg.server,
                               method: "GET",
                               headers: PlexHeaders.standard(identity: cfg.identity, token: cfg.token))
@@ -87,10 +52,14 @@ struct LivePlayQueueMutationProbeTests {
     }
 
     @Test func livePlayQueueMutationRoundTrips() async throws {
-        guard let cfg = Config() else {
+        guard let cfg = LiveProbeConfig(),
+              let rawKey = cfg.envString("PLEX_LIVE_PLAYQUEUE_METADATA_KEY") ?? cfg.metadataKey,
+              let rawNext = cfg.envString("PLEX_LIVE_PLAYQUEUE_NEXT_METADATA_KEY") else {
             print(">>> PLAYQUEUE skipped: set PLEX_LIVE_SERVER / PLEX_LIVE_TOKEN / PLEX_LIVE_PLAYQUEUE_METADATA_KEY / PLEX_LIVE_PLAYQUEUE_NEXT_METADATA_KEY to run.")
             return
         }
+        let ratingKey = LiveProbeConfig.ratingKey(rawKey)
+        let nextRatingKey = LiveProbeConfig.ratingKey(rawNext)
         guard let machineIdentifier = try await resolveMachineIdentifier(cfg) else {
             print(">>> PLAYQUEUE VERDICT: missing machineIdentifier — skipping.")
             return
@@ -100,7 +69,7 @@ struct LivePlayQueueMutationProbeTests {
                                              token: cfg.token,
                                              identity: cfg.identity,
                                              machineIdentifier: machineIdentifier,
-                                             ratingKey: cfg.ratingKey,
+                                             ratingKey: ratingKey,
                                              type: "video",
                                              continuous: true)
         let (createData, createStatus) = try await transport.send(create.urlRequest())
@@ -115,7 +84,7 @@ struct LivePlayQueueMutationProbeTests {
                                             identity: cfg.identity,
                                             playQueueID: queueID,
                                             machineIdentifier: machineIdentifier,
-                                            ratingKey: cfg.nextRatingKey)
+                                            ratingKey: nextRatingKey)
         let (_, addStatus) = try await transport.send(add.urlRequest())
         print(">>> PLAYQUEUE [play-next] HTTP \(addStatus)")
         #expect((200..<300).contains(addStatus), "play-next mutation expected 2xx, got \(addStatus)")
@@ -128,11 +97,11 @@ struct LivePlayQueueMutationProbeTests {
             let queue = afterAdd.mediaContainer.metadata
             let selectedIndex = afterAdd.mediaContainer.playQueueSelectedItemOffset
                 .flatMap { queue.indices.contains($0) ? $0 : nil }
-                ?? queue.firstIndex { $0.ratingKey == cfg.ratingKey }
+                ?? queue.firstIndex { $0.ratingKey == ratingKey }
             let nextAfterSelected = selectedIndex.flatMap { queue.indices.contains($0 + 1) ? queue[$0 + 1].ratingKey : nil }
-            #expect(queue.contains { $0.ratingKey == cfg.nextRatingKey },
+            #expect(queue.contains { $0.ratingKey == nextRatingKey },
                     "play-next item should appear in the refreshed queue")
-            #expect(nextAfterSelected == cfg.nextRatingKey,
+            #expect(nextAfterSelected == nextRatingKey,
                     "play-next item should be immediately after the selected item; got \(nextAfterSelected ?? "nil")")
         }
 
@@ -143,7 +112,7 @@ struct LivePlayQueueMutationProbeTests {
                                                      token: cfg.token,
                                                      identity: cfg.identity,
                                                      machineIdentifier: machineIdentifier,
-                                                     ratingKey: cfg.ratingKey,
+                                                     ratingKey: ratingKey,
                                                      type: "video",
                                                      continuous: true,
                                                      shuffled: true)
@@ -158,8 +127,4 @@ struct LivePlayQueueMutationProbeTests {
 
         print(">>> PLAYQUEUE VERDICT: OK — create, play-next, and shuffled queue creation round-tripped on the live server.")
     }
-}
-
-private extension String {
-    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

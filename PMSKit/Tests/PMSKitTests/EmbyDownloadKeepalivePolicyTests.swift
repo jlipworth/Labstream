@@ -9,11 +9,10 @@ struct EmbyDownloadKeepalivePolicyTests {
                         status: DownloadStatus = .downloading,
                         playSessionID: String? = " psid ",
                         mediaSourceID: String? = " source ") -> DownloadRecord {
-        DownloadRecord(
-            ratingKey: "\(backend.rawValue):item-1", title: "Title",
-            localURL: URL(fileURLWithPath: "/tmp/emby-keepalive.mp4"), status: status,
-            metadata: OfflineMetadata(
-                ratingKey: "item-1", title: "Title", type: "movie", duration: 12_000,
+        TestDownloadFixtures.record(
+            ratingKey: "\(backend.rawValue):item-1", title: "Title", status: status,
+            metadata: TestDownloadFixtures.metadata(
+                ratingKey: "item-1", title: "Title", duration: 12_000,
                 backendKind: backend, mediaSourceID: mediaSourceID,
                 playSessionID: playSessionID, downloadLane: lane,
                 resumeMode: lane == .original ? .staticByteRange : .liveForwardOnly))

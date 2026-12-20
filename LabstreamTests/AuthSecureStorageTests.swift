@@ -401,9 +401,14 @@ struct AuthSecureStorageTests {
         #expect(store.saveToken("saved-token"))
         #expect(store.saveSelectedBackend(.plex))
         #expect(store.saveSelectedPlexServerID("preferred-server"))
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [PlexRestoreStatusURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let stub = TestURLProtocolStub { request in
+            let url = request.url!
+            let response = HTTPURLResponse(url: url, statusCode: Int(url.lastPathComponent)!,
+                                           httpVersion: nil, headerFields: nil)!
+            return (response, Data())
+        }
+        defer { stub.invalidate() }
+        let session = URLSession(configuration: stub.configuration)
         defer { session.invalidateAndCancel() }
         let identity = PlatformClientIdentity.make(clientIdentifier: "http-restore")
         let client = PlexClient(session: session, identity: identity)
@@ -430,10 +435,25 @@ struct AuthSecureStorageTests {
         let service = "com.visionplay.tests.plex-authorized.\(UUID().uuidString)"
         let store = KeychainStore(service: service, synchronizesPlexToken: false,
                                   usesDevelopmentFileStorage: true)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [AuthorizedPlexPINURLProtocol.self]
+        let stub = TestURLProtocolStub { request in
+            guard let url = request.url else { throw URLError(.badURL) }
+            let json: String
+            if request.httpMethod == "POST" {
+                let strong = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "strong" })?.value == "true"
+                json = strong
+                    ? #"{"id":2,"code":"STRONG","authToken":null}"#
+                    : #"{"id":1,"code":"LINK","authToken":null}"#
+            } else {
+                json = #"{"id":1,"code":"LINK","authToken":"authorized-token"}"#
+            }
+            let response = HTTPURLResponse(url: url, statusCode: 200,
+                                           httpVersion: nil, headerFields: nil)!
+            return (response, Data(json.utf8))
+        }
+        defer { stub.invalidate() }
         let identity = PlatformClientIdentity.make(clientIdentifier: "plex-authorized")
-        let client = PlexClient(session: URLSession(configuration: configuration), identity: identity)
+        let client = PlexClient(session: URLSession(configuration: stub.configuration), identity: identity)
         let model = AppModel(identity: identity, client: client)
         let manager = AuthManager(appModel: model, keychain: store,
                                   plexSessionDiscoverer: { _ in throw PlexError.serverUnreachable },
@@ -1118,49 +1138,4 @@ private actor EmbyConnectMultiServerLoader {
                                        httpVersion: nil, headerFields: nil)!
         return (Data(json.utf8), response)
     }
-}
-
-private final class AuthorizedPlexPINURLProtocol: URLProtocol, @unchecked Sendable {
-    override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host == "plex.tv"
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        guard let url = request.url else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
-            return
-        }
-        let json: String
-        if request.httpMethod == "POST" {
-            let strong = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "strong" })?.value == "true"
-            json = strong
-                ? #"{"id":2,"code":"STRONG","authToken":null}"#
-                : #"{"id":1,"code":"LINK","authToken":null}"#
-        } else {
-            json = #"{"id":1,"code":"LINK","authToken":"authorized-token"}"#
-        }
-        let response = HTTPURLResponse(url: url, statusCode: 200,
-                                       httpVersion: nil, headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(json.utf8))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() { }
-}
-
-private final class PlexRestoreStatusURLProtocol: URLProtocol, @unchecked Sendable {
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        let url = request.url!
-        let response = HTTPURLResponse(url: url, statusCode: Int(url.lastPathComponent)!,
-                                       httpVersion: nil, headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-    override func stopLoading() { }
 }

@@ -332,11 +332,7 @@ struct DownloadCleanupIntentJournalTests {
     }
 
     private func withTemporaryDirectory(_ body: (URL) throws -> Void) throws {
-        let directory = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("download-cleanup-journal-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        try body(directory)
+        try DownloadTestFiles.withTemporaryDirectory("download-cleanup-journal", body)
     }
 }
 

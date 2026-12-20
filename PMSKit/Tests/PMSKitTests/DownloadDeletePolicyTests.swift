@@ -10,20 +10,11 @@ struct DownloadDeletePolicyTests {
                         backend: DownloadBackendKind = .emby,
                         jobID: Int? = nil) -> DownloadRecord {
         let ratingKey = DownloadRecordIdentity.recordKey(for: "item", backend: backend)
-        let metadata = OfflineMetadata(ratingKey: ratingKey,
-                                       title: "Title",
-                                       type: "movie",
-                                       backendKind: backend,
-                                       downloadLane: .optimize,
-                                       resumeMode: .serverPrepThenStatic,
-                                       embyConvertJobID: jobID)
-        return DownloadRecord(ratingKey: ratingKey,
-                              title: "Title",
-                              localURL: url,
-                              bytes: 0,
-                              progress: 0,
-                              status: status,
-                              metadata: metadata)
+        return TestDownloadFixtures.record(
+            ratingKey: ratingKey, title: "Title", localURL: url, status: status,
+            metadata: TestDownloadFixtures.metadata(
+                ratingKey: ratingKey, title: "Title", backendKind: backend,
+                downloadLane: .optimize, resumeMode: .serverPrepThenStatic, embyConvertJobID: jobID))
     }
 
     @Test("The deletion note covers Emby Convert rows still in server prep")

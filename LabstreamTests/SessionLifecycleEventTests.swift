@@ -11,6 +11,7 @@ import Testing
 @Suite("Session lifecycle events", .downloadTestFiles, .serialized)
 struct SessionLifecycleEventTests {
     private static let trainBytes = 2 * StaticRangeTransferConfiguration.segmentBytes
+    private let host = TestURLProtocolStub.uniqueHost("session-lifecycle")
 
     @Test("A user pause records the user pause cause")
     func userPauseRecordsUserCause() async throws {
@@ -89,16 +90,16 @@ struct SessionLifecycleEventTests {
     }
 
     private func withRangeSession(
-        _ body: (BackgroundDownloadSession, DownloadStore, LifecycleHeldRequests) async throws -> Void
+        _ body: (BackgroundDownloadSession, DownloadStore, TestHeldURLRequests) async throws -> Void
     ) async throws {
         let directory = try makeTemporaryDirectory()
 
-        let requests = LifecycleHeldRequests()
-        LifecycleHeldRequestURLProtocol.configure(requests)
-        defer { LifecycleHeldRequestURLProtocol.configure(nil) }
+        let requests = TestHeldURLRequests()
+        let stub = TestURLProtocolStub(route: .host(host), holding: requests)
+        defer { stub.invalidate() }
         let store = DownloadTestFiles.store(baseDirectory: directory)
         let session = BackgroundDownloadSession(
-            store: store, protocolClasses: [LifecycleHeldRequestURLProtocol.self])
+            store: store, protocolClasses: [TestURLProtocol.self])
         defer { session.invalidateInjectedSessionForTesting() }
         let activated = await withCheckedContinuation { continuation in
             session.activateCurrentStore { continuation.resume(returning: $0) }
@@ -129,80 +130,13 @@ struct SessionLifecycleEventTests {
     ) throws {
         try session.start(
             ratingKey: key.ratingKey,
-            from: URL(string: "https://example.invalid/\(key.ratingKey).mp4")!,
+            from: URL(string: "https://\(host)/\(key.ratingKey).mp4")!,
             expectedBytes: bytes,
             byteRangeCheckpoint: true)
     }
 
     private func makeTemporaryDirectory() throws -> URL {
-        let parent = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("session-lifecycle-\(UUID().uuidString)", isDirectory: true)
-        let directory = parent.appendingPathComponent("Downloads", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
+        try DownloadTestFiles.makeDirectory("session-lifecycle", downloadsSubdirectory: true)
     }
-}
-
-private final class LifecycleHeldRequest: @unchecked Sendable {
-    let id = UUID()
-    let url: URL?
-    private weak var owner: URLProtocol?
-
-    init(owner: URLProtocol) {
-        self.owner = owner
-        self.url = owner.request.url
-    }
-
-    func finish(status: Int, body: Data, headers: [String: String]) {
-        guard let owner, let url, let client = owner.client,
-              let response = HTTPURLResponse(
-                url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)
-        else { return }
-        client.urlProtocol(owner, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client.urlProtocol(owner, didLoad: body)
-        client.urlProtocolDidFinishLoading(owner)
-    }
-
-    func fail(_ error: Error) {
-        guard let owner else { return }
-        owner.client?.urlProtocol(owner, didFailWithError: error)
-    }
-}
-
-private final class LifecycleHeldRequests: @unchecked Sendable {
-    private let lock = NSLock()
-    private var started: [LifecycleHeldRequest] = []
-
-    func record(_ request: LifecycleHeldRequest) { lock.withLock { started.append(request) } }
-
-    func waitForCount(_ count: Int) async -> [LifecycleHeldRequest] {
-        for _ in 0..<300 {
-            let snapshot = lock.withLock { started }
-            if snapshot.count >= count { return snapshot }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return lock.withLock { started }
-    }
-}
-
-private final class LifecycleHeldRequestURLProtocol: URLProtocol, @unchecked Sendable {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var configured: LifecycleHeldRequests?
-    private var held: LifecycleHeldRequest?
-
-    static func configure(_ requests: LifecycleHeldRequests?) {
-        lock.withLock { configured = requests }
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let request = LifecycleHeldRequest(owner: self)
-        held = request
-        Self.lock.withLock { Self.configured }?.record(request)
-    }
-
-    override func stopLoading() {}
 }
 #endif

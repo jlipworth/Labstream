@@ -158,20 +158,7 @@ struct RevisionedPersistenceWriterTests {
     }
 
     private func waitForSignal(_ semaphore: DispatchSemaphore) async -> Bool {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: semaphore.wait(timeout: .now() + 1) == .success)
-            }
-        }
-    }
-
-    private func eventually(_ predicate: @escaping @Sendable () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(1)
-        while ContinuousClock.now < deadline {
-            if predicate() { return true }
-            await Task.yield()
-        }
-        return predicate()
+        await p6Signal(semaphore, seconds: 1)
     }
 
     private enum TestFailure: Error {

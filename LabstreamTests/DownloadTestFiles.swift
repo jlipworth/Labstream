@@ -20,6 +20,36 @@ final class DownloadTestFiles: Sendable {
         return current.root
     }
 
+    /// Creates a unique child directory inside the active `DownloadTestFiles` scope.
+    /// Pass `downloadsSubdirectory: true` when the caller expects a `Downloads/` leaf under a
+    /// dedicated parent (e.g. so `DownloadStore`'s durable sibling authority stays isolated).
+    static func makeDirectory(_ label: String = "fixture",
+                              downloadsSubdirectory: Bool = false) throws -> URL {
+        var directory = temporaryDirectory
+            .appendingPathComponent("\(label)-\(UUID().uuidString)", isDirectory: true)
+        if downloadsSubdirectory {
+            directory = directory.appendingPathComponent("Downloads", isDirectory: true)
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    static func withTemporaryDirectory<Result>(
+        _ label: String = "fixture",
+        downloadsSubdirectory: Bool = false,
+        _ body: (URL) throws -> Result
+    ) throws -> Result {
+        try body(try makeDirectory(label, downloadsSubdirectory: downloadsSubdirectory))
+    }
+
+    static func withTemporaryDirectory<Result>(
+        _ label: String = "fixture",
+        downloadsSubdirectory: Bool = false,
+        _ body: (URL) async throws -> Result
+    ) async throws -> Result {
+        try await body(try makeDirectory(label, downloadsSubdirectory: downloadsSubdirectory))
+    }
+
     init(parent: URL = FileManager.default.temporaryDirectory) throws {
         root = parent.appendingPathComponent("download-test-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

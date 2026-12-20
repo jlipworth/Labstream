@@ -529,48 +529,11 @@ struct LibraryCatalogRepositoryTests {
     }
 }
 
-private actor ControlledCatalogFetch {
-    struct Failure: Error {}
+private typealias ControlledCatalogFetch = ControlledAsyncCall<Int, [LibraryCatalogDescriptor]>
 
-    private var continuations: [Int: CheckedContinuation<[LibraryCatalogDescriptor], Error>] = [:]
-    private var startWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
-    private(set) var startedCount = 0
-    private(set) var maximumActiveCount = 0
-    private var activeCount = 0
-
-    func fetch() async throws -> [LibraryCatalogDescriptor] {
-        let attempt = startedCount
-        startedCount += 1
-        activeCount += 1
-        maximumActiveCount = max(maximumActiveCount, activeCount)
-        resumeStartWaiters()
-        return try await withCheckedThrowingContinuation { continuation in
-            continuations[attempt] = continuation
-        }
-    }
-
-    func waitUntilStarted(count: Int) async {
-        guard startedCount < count else { return }
-        await withCheckedContinuation { continuation in
-            startWaiters.append((count, continuation))
-        }
-    }
-
-    func succeed(attempt: Int, with descriptors: [LibraryCatalogDescriptor]) {
-        guard let continuation = continuations.removeValue(forKey: attempt) else { return }
-        activeCount -= 1
-        continuation.resume(returning: descriptors)
-    }
-
-    func fail(attempt: Int) {
-        guard let continuation = continuations.removeValue(forKey: attempt) else { return }
-        activeCount -= 1
-        continuation.resume(throwing: Failure())
-    }
-
-    private func resumeStartWaiters() {
-        let ready = startWaiters.filter { startedCount >= $0.count }
-        startWaiters.removeAll { startedCount >= $0.count }
-        for waiter in ready { waiter.continuation.resume() }
-    }
+private extension ControlledAsyncCall where Key == Int, Output == [LibraryCatalogDescriptor] {
+    typealias Failure = DefaultError
+    func fetch() async throws -> [LibraryCatalogDescriptor] { try await call() }
+    func succeed(attempt: Int, with descriptors: [LibraryCatalogDescriptor]) { succeed(at: attempt, with: descriptors) }
+    func fail(attempt: Int) { fail(at: attempt) }
 }

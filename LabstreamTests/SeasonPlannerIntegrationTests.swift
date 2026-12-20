@@ -18,11 +18,9 @@ struct SeasonPlannerIntegrationTests {
 
         let host = "\(UUID().uuidString.lowercased()).season.test.invalid"
         let gate = SeasonMetadataGate(events: events)
-        SeasonMetadataProtocol.register(host: host, gate: gate)
-        defer { SeasonMetadataProtocol.unregister(host: host) }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [SeasonMetadataProtocol.self]
-        let transport = URLSession(configuration: configuration)
+        let stub = TestURLProtocolStub(route: .host(host), onStart: { gate.receive($0) })
+        defer { stub.invalidate() }
+        let transport = URLSession(configuration: stub.configuration)
         defer { transport.invalidateAndCancel() }
         let identity = PlatformClientIdentity.make(clientIdentifier: "season-integration")
         let model = AppModel(identity: identity, token: "fixture-token",
@@ -34,7 +32,7 @@ struct SeasonPlannerIntegrationTests {
             try DownloadIndexFileCommitter().commit(data, to: url)
             events.signal()
         })
-        let session = BackgroundDownloadSession(store: store, protocolClasses: [SeasonMetadataProtocol.self])
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
         let manager = DownloadTestFiles.manager(appModel: model, store: store, session: session,
                                       registerForBackgroundEvents: false)
         let completions = AdmissionCompletions(manager)
@@ -132,11 +130,9 @@ struct SeasonPlannerIntegrationTests {
 
         let host = "\(UUID().uuidString.lowercased()).season.test.invalid"
         let gate = SeasonMetadataGate(events: events)
-        SeasonMetadataProtocol.register(host: host, gate: gate)
-        defer { SeasonMetadataProtocol.unregister(host: host) }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [SeasonMetadataProtocol.self]
-        let transport = URLSession(configuration: configuration)
+        let stub = TestURLProtocolStub(route: .host(host), onStart: { gate.receive($0) })
+        defer { stub.invalidate() }
+        let transport = URLSession(configuration: stub.configuration)
         defer { transport.invalidateAndCancel() }
         let identity = PlatformClientIdentity.make(clientIdentifier: "season-concurrency")
         let model = AppModel(identity: identity, token: "fixture-token",
@@ -148,7 +144,7 @@ struct SeasonPlannerIntegrationTests {
             try DownloadIndexFileCommitter().commit(data, to: url)
             events.signal()
         })
-        let session = BackgroundDownloadSession(store: store, protocolClasses: [SeasonMetadataProtocol.self])
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
         let manager = DownloadTestFiles.manager(appModel: model, store: store, session: session,
                                       registerForBackgroundEvents: false)
         let completions = AdmissionCompletions(manager)
@@ -228,6 +224,7 @@ struct SeasonPlannerIntegrationTests {
         let directory: URL
         let host: String
         let gate: SeasonMetadataGate
+        let stub: TestURLProtocolStub
         let transport: URLSession
         let store: DownloadStore
         let session: BackgroundDownloadSession
@@ -245,7 +242,7 @@ struct SeasonPlannerIntegrationTests {
             await manager.drainManagerOperationsForTesting()
             await store.drainArtifactWorkerForP6Testing()
             _ = await store.flushPersistence(timeout: 5)
-            SeasonMetadataProtocol.unregister(host: host)
+            stub.invalidate()
         }
     }
 
@@ -255,10 +252,8 @@ struct SeasonPlannerIntegrationTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let host = "\(UUID().uuidString.lowercased()).season.test.invalid"
         let gate = SeasonMetadataGate(events: events)
-        SeasonMetadataProtocol.register(host: host, gate: gate)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [SeasonMetadataProtocol.self]
-        let transport = URLSession(configuration: configuration)
+        let stub = TestURLProtocolStub(route: .host(host), onStart: { gate.receive($0) })
+        let transport = URLSession(configuration: stub.configuration)
         let identity = PlatformClientIdentity.make(clientIdentifier: "admission-\(label)")
         let model = AppModel(identity: identity, token: "fixture-token",
                              client: PlexClient(session: transport, identity: identity))
@@ -269,11 +264,11 @@ struct SeasonPlannerIntegrationTests {
             try DownloadIndexFileCommitter().commit(data, to: url)
             events.signal()
         })
-        let session = BackgroundDownloadSession(store: store, protocolClasses: [SeasonMetadataProtocol.self])
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
         let manager = DownloadTestFiles.manager(appModel: model, store: store, session: session,
                                       registerForBackgroundEvents: false, preferencesDefaults: defaults)
         manager.setQueuePausedForTesting(false)
-        let harness = Harness(directory: directory, host: host, gate: gate, transport: transport,
+        let harness = Harness(directory: directory, host: host, gate: gate, stub: stub, transport: transport,
                               store: store, session: session, manager: manager,
                               completions: AdmissionCompletions(manager))
         DownloadTestFiles.onCleanup { await harness.teardown() }
@@ -379,7 +374,7 @@ struct SeasonPlannerIntegrationTests {
         let reopenedDefaults = try #require(UserDefaults(suiteName: suiteName))
         let reopenedStore = DownloadTestFiles.store(baseDirectory: h.directory)
         let reopenedSession = BackgroundDownloadSession(store: reopenedStore,
-                                                        protocolClasses: [SeasonMetadataProtocol.self])
+                                                        protocolClasses: [TestURLProtocol.self])
         let relaunched = DownloadTestFiles.manager(appModel: h.manager.appModel, store: reopenedStore,
                                          session: reopenedSession, registerForBackgroundEvents: false,
                                          preferencesDefaults: reopenedDefaults)
@@ -661,7 +656,7 @@ private final class SeasonMetadataGate: @unchecked Sendable {
     private let lock = NSLock()
     private let events: TestEvents
     init(events: TestEvents) { self.events = events }
-    private var held: [(id: String, request: SeasonMetadataProtocol)] = []
+    private var held: [(id: String, request: TestHeldURLRequest)] = []
     private var metadata: [String] = []
     private var transfers: [String] = []
     private var unexpected: [String] = []
@@ -672,7 +667,7 @@ private final class SeasonMetadataGate: @unchecked Sendable {
     var transferPaths: [String] { lock.withLock { transfers } }
     var unexpectedPaths: [String] { lock.withLock { unexpected } }
 
-    func receive(_ request: SeasonMetadataProtocol) {
+    func receive(_ request: TestHeldURLRequest) {
         defer { events.signal() }
         let path = request.request.url!.path
         lock.withLock {
@@ -689,7 +684,7 @@ private final class SeasonMetadataGate: @unchecked Sendable {
     }
     /// Release one held metadata request (the oldest when `id` is nil).
     func releaseMetadata(id: String? = nil, failing: Bool) {
-        let request: SeasonMetadataProtocol? = lock.withLock {
+        let request: TestHeldURLRequest? = lock.withLock {
             let index: Int?
             if let id {
                 index = held.firstIndex { $0.id == id }
@@ -699,18 +694,14 @@ private final class SeasonMetadataGate: @unchecked Sendable {
             guard let index else { return nil }
             return held.remove(at: index).request
         }
-        guard let request, let url = request.request.url else { return }
+        guard let request, let url = request.url else { return }
         if failing {
-            request.client?.urlProtocol(request, didFailWithError: URLError(.cannotParseResponse))
+            request.fail(URLError(.cannotParseResponse))
             return
         }
         let item = Self.itemData(url.lastPathComponent)
         let data = Data("{\"MediaContainer\":{\"Metadata\":[".utf8) + item + Data("]}}".utf8)
-        request.client?.urlProtocol(request, didReceive: HTTPURLResponse(
-            url: url, statusCode: 200, httpVersion: nil,
-            headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
-        request.client?.urlProtocol(request, didLoad: data)
-        request.client?.urlProtocolDidFinishLoading(request)
+        request.finish(status: 200, body: data, headers: ["Content-Type": "application/json"])
     }
     static func itemData(_ id: String) -> Data {
         Data("""
@@ -718,23 +709,5 @@ private final class SeasonMetadataGate: @unchecked Sendable {
          "Media":[{"id":1,"container":"mp4","Part":[{"id":11,"key":"/library/parts/\(id)/file.mp4","container":"mp4","size":100}]}]}
         """.utf8)
     }
-}
-
-private final class SeasonMetadataProtocol: URLProtocol, @unchecked Sendable {
-    private static let gates = TestLockedBox<[String: SeasonMetadataGate]>([:])
-    static func register(host: String, gate: SeasonMetadataGate) { gates.withValue { $0[host] = gate } }
-    static func unregister(host: String) { gates.withValue { $0.removeValue(forKey: host) } }
-    override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host?.hasSuffix(".season.test.invalid") == true
-    }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        guard let host = request.url?.host, let gate = Self.gates.value[host] else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
-            return
-        }
-        gate.receive(self)
-    }
-    override func stopLoading() {}
 }
 #endif

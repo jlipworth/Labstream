@@ -111,7 +111,7 @@ struct LiveJellyfinDownloadKeepaliveProbeTests {
             maxVideoBitrate: profile.videoBitrateBps, maxWidth: profile.maxWidth,
             maxHeight: profile.maxHeight)
 
-        let reader = StreamReader()
+        let reader = LiveStreamObserver()
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.timeoutIntervalForRequest = TimeInterval(config.stallSeconds + 600)
         sessionConfig.timeoutIntervalForResource = TimeInterval(config.stallSeconds + 3_600)
@@ -279,38 +279,5 @@ struct LiveJellyfinDownloadKeepaliveProbeTests {
         return UserDataSnapshot(positionTicks: userData?["PlaybackPositionTicks"] as? Int,
                                 playCount: userData?["PlayCount"] as? Int,
                                 played: userData?["Played"] as? Bool)
-    }
-}
-
-/// Counts body bytes and records completion; the probe suspends/resumes the task to stall it.
-private final class StreamReader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let lock = NSLock()
-    private var _bytes = 0
-    private var _status: Int?
-    private var _completion: String?
-
-    var bytes: Int { lock.withLock { _bytes } }
-    var statusCode: Int? { lock.withLock { _status } }
-    var completion: String? { lock.withLock { _completion } }
-    var completionLabel: String { completion ?? "none" }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        lock.withLock { _status = (response as? HTTPURLResponse)?.statusCode }
-        completionHandler(.allow)
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        lock.withLock { _bytes += data.count }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let label: String
-        if let error = error as NSError? {
-            label = error.code == NSURLErrorCancelled ? "cancelled" : "error_\(error.domain)_\(error.code)"
-        } else {
-            label = "eof"
-        }
-        lock.withLock { if _completion == nil { _completion = label } }
     }
 }

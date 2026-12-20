@@ -575,10 +575,7 @@ struct DownloadCleanupOrderingTests {
     }
 
     private func makeTemporaryDirectory(_ label: String) throws -> URL {
-        let directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent(
-            "download-cleanup-\(label)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
+        try DownloadTestFiles.makeDirectory("download-cleanup-\(label)")
     }
 
     private func attemptKey(_ attempt: String) -> DownloadAttemptKey {

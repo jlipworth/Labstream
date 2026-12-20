@@ -9,33 +9,6 @@ import FoundationNetworking
 /// item/media-source id, title, filename, URL, response body, or raw authenticated payload is logged.
 @Suite(.serialized)
 struct LiveEmbyTrickPlayProbeTests {
-    private struct Config {
-        let server: URL
-        let token: String
-        let userId: String
-        let itemId: String
-        let requestedMediaSourceId: String?
-        let identity: EmbyClientIdentity
-
-        init?() {
-            let env = ProcessInfo.processInfo.environment
-            guard let rawServer = env["EMBY_LIVE_SERVER"],
-                  let server = try? EmbyServerURL.normalized(rawServer),
-                  let token = env["EMBY_LIVE_TOKEN"], !token.isEmpty,
-                  let userId = env["EMBY_LIVE_USER_ID"], !userId.isEmpty,
-                  let itemId = env["EMBY_LIVE_ITEM_ID"], !itemId.isEmpty else { return nil }
-            self.server = server
-            self.token = token
-            self.userId = userId
-            self.itemId = itemId
-            self.requestedMediaSourceId = env["EMBY_LIVE_MEDIA_SOURCE_ID"]?.nilIfEmpty
-            self.identity = EmbyClientIdentity(
-                client: "Labstream", device: "Headless read-only probe",
-                deviceId: env["EMBY_LIVE_DEVICE_ID"] ?? "labstream-emby-trickplay-probe",
-                version: "0.1.0")
-        }
-    }
-
     private struct ResponseShape {
         let data: Data
         let status: Int
@@ -43,13 +16,16 @@ struct LiveEmbyTrickPlayProbeTests {
     }
 
     @Test func liveReadOnlyEmbyTrickPlayShapes() async throws {
-        guard let config = Config() else {
+        guard let config = LiveMediaBrowserConfig.emby(
+            device: "Headless read-only probe",
+            defaultDeviceId: "labstream-emby-trickplay-probe"
+        ) else {
             print(">>> EMBY-TRICKPLAY VERDICT: SKIP — configure the ignored Emby live env file.")
             return
         }
 
         let itemRequest = try EmbyLibrary.itemRequest(
-            server: config.server, token: config.token, identity: config.identity,
+            server: config.server, token: config.token, identity: config.embyIdentity,
             userId: config.userId, itemId: config.itemId)
         let itemResponse = try await send(itemRequest)
         guard itemResponse.status == 200 else {
@@ -77,7 +53,7 @@ struct LiveEmbyTrickPlayProbeTests {
         print(">>> EMBY-TRICKPLAY [source] selected_source_present=true source_count=\(sourceIDs.count)")
 
         let setRequest = try EmbyTrickPlayRequest.thumbnailSet(
-            server: config.server, token: config.token, identity: config.identity,
+            server: config.server, token: config.token, identity: config.embyIdentity,
             userId: config.userId, itemId: config.itemId,
             mediaSourceId: mediaSourceId)
         let setResponse = try await send(setRequest)
@@ -97,7 +73,7 @@ struct LiveEmbyTrickPlayProbeTests {
 
         if let frame = thumbnailSet?.thumbnails.first {
             let imageRequest = try EmbyTrickPlayRequest.thumbnailImage(
-                server: config.server, token: config.token, identity: config.identity,
+                server: config.server, token: config.token, identity: config.embyIdentity,
                 userId: config.userId, itemId: config.itemId,
                 mediaSourceId: mediaSourceId, thumbnail: frame)
             let imageResponse = try await send(imageRequest)
@@ -108,7 +84,7 @@ struct LiveEmbyTrickPlayProbeTests {
         }
 
         let bifRequest = try EmbyTrickPlayRequest.bifIndex(
-            server: config.server, token: config.token, identity: config.identity,
+            server: config.server, token: config.token, identity: config.embyIdentity,
             userId: config.userId, itemId: config.itemId,
             mediaSourceId: mediaSourceId)
         let bifResponse = try await send(bifRequest)

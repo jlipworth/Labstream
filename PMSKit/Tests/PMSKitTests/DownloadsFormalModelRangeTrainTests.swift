@@ -359,24 +359,12 @@ struct DownloadsFormalModelRangeTrainTests {
         }
     }
 
-    /// The text of an app source file. Nil when it is missing.
     private static func appSource(_ relativePath: String) -> String? {
-        // PMSKit/Tests/PMSKitTests/<this file> -> repository root.
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        return try? String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)
+        RepositorySourceReader.text(relativePath)
     }
 
-    /// The text of one function in an app source file, from its declaration to the next
-    /// declaration at the same indentation. Nil when the file or the function is missing.
     private static func appFunctionSource(named name: String, in relativePath: String) -> String? {
-        guard let source = appSource(relativePath),
-              let start = source.range(of: "    private func \(name)(")
-                ?? source.range(of: "    func \(name)(") else { return nil }
-        let rest = source[start.upperBound...]
-        let end = ["\n    private func ", "\n    func "]
-            .compactMap { rest.range(of: $0)?.lowerBound }.min() ?? rest.endIndex
-        return String(source[start.lowerBound..<end])
+        RepositorySourceReader.function(
+            named: name, in: relativePath, stopMarkers: ["\n    private func ", "\n    func "])
     }
 }

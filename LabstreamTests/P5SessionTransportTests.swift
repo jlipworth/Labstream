@@ -491,7 +491,8 @@ struct P5SessionTransportTests {
         }
     }
 
-    private func request() -> URLRequest { URLRequest(url: URL(string: "https://example.invalid/body")!) }
+    private func request() -> URLRequest { URLRequest(url: URL(string: "https://\(host)/body")!) }
+    private let host = TestURLProtocolStub.uniqueHost("p5")
 
     private func seed(in store: DownloadStore, expected: Int?) throws -> DownloadAttemptKey {
         let key = DownloadAttemptKey(ratingKey: "plex:p5-fixture", attemptID: .init(uuid: UUID()))
@@ -503,15 +504,15 @@ struct P5SessionTransportTests {
         return key
     }
 
-    private func withSession(_ body: (BackgroundDownloadSession, DownloadStore, P5HeldRequests) async throws -> Void) async throws {
+    private func withSession(_ body: (BackgroundDownloadSession, DownloadStore, TestHeldURLRequests) async throws -> Void) async throws {
         let directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent("p5-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
-        let requests = P5HeldRequests()
-        P5HeldRequestURLProtocol.configure(requests)
-        defer { P5HeldRequestURLProtocol.configure(nil) }
+        let requests = TestHeldURLRequests()
+        let stub = TestURLProtocolStub(route: .host(host), holding: requests)
+        defer { stub.invalidate() }
         let store = DownloadTestFiles.store(baseDirectory: directory)
-        let session = BackgroundDownloadSession(store: store, protocolClasses: [P5HeldRequestURLProtocol.self])
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
         let temporaryBodies = directory.appendingPathComponent("NetworkTemps", isDirectory: true)
         try FileManager.default.createDirectory(at: temporaryBodies, withIntermediateDirectories: true)
         session.rangeBodyDirectoryForTesting = temporaryBodies
@@ -535,85 +536,13 @@ struct P5SessionTransportTests {
     }
 
     private func waitUntil(_ predicate: () -> Bool) async -> Bool {
-        for _ in 0..<700 {
-            if predicate() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return predicate()
+        await eventually(timeout: .seconds(7), predicate)
     }
 }
 
 private final class P5Values<Value>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: [Value] = []
-    var values: [Value] { lock.withLock { stored } }
-    func append(_ value: Value) { lock.withLock { stored.append(value) } }
-}
-
-private final class P5HeldRequest: @unchecked Sendable {
-    let id = UUID()
-    let url: URL?
-    let range: String?
-    private weak var owner: URLProtocol?
-
-    init(owner: URLProtocol) {
-        self.owner = owner
-        self.url = owner.request.url
-        self.range = owner.request.value(forHTTPHeaderField: "Range")
-    }
-
-    func finish(status: Int, body: Data, headers: [String: String]) {
-        guard let owner, let url, let client = owner.client,
-              let response = HTTPURLResponse(
-                url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)
-        else { return }
-        client.urlProtocol(owner, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client.urlProtocol(owner, didLoad: body)
-        client.urlProtocolDidFinishLoading(owner)
-    }
-
-    func fail(_ error: Error) {
-        guard let owner else { return }
-        owner.client?.urlProtocol(owner, didFailWithError: error)
-    }
-}
-
-private final class P5HeldRequests: @unchecked Sendable {
-    private let lock = NSLock()
-    private var started: [P5HeldRequest] = []
-
-    func record(_ request: P5HeldRequest) { lock.withLock { started.append(request) } }
-
-    var count: Int { lock.withLock { started.count } }
-
-    func waitForCount(_ count: Int) async -> [P5HeldRequest] {
-        for _ in 0..<1000 {
-            let snapshot = lock.withLock { started }
-            if snapshot.count >= count { return snapshot }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return lock.withLock { started }
-    }
-}
-
-private final class P5HeldRequestURLProtocol: URLProtocol, @unchecked Sendable {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var configured: P5HeldRequests?
-    private var held: P5HeldRequest?
-
-    static func configure(_ requests: P5HeldRequests?) {
-        lock.withLock { configured = requests }
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let request = P5HeldRequest(owner: self)
-        held = request
-        Self.lock.withLock { Self.configured }?.record(request)
-    }
-
-    override func stopLoading() {}
+    private let box = TestLockedBox<[Value]>([])
+    var values: [Value] { box.value }
+    func append(_ value: Value) { box.withValue { $0.append(value) } }
 }
 #endif

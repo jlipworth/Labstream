@@ -5,11 +5,6 @@ import XCTest
 @testable import Labstream
 
 final class EmbyTrickPlayThumbnailProviderTests: XCTestCase {
-    override func tearDown() {
-        TrickPlayURLProtocol.reset()
-        super.tearDown()
-    }
-
     func testSharedTrickPlaySessionIsEphemeralAndCredentialSafe() {
         let sharedConfiguration = SideAssetTransportPolicy.sharedSession.configuration
         XCTAssertEqual(sharedConfiguration.requestCachePolicy, .reloadIgnoringLocalAndRemoteCacheData)
@@ -20,11 +15,13 @@ final class EmbyTrickPlayThumbnailProviderTests: XCTestCase {
 
     func testPlexBIFUsesInjectedSpecializedTransportAndPreservesAuthenticatedRequest() async throws {
         let payload = Data("plex-bif-frame".utf8)
-        TrickPlayURLProtocol.configure { request in
+        let (stub, recorded) = makeStub { _ in
             (200, "application/octet-stream", makeBIF(payload: payload))
         }
+        defer { stub.invalidate() }
         let configuration = SideAssetTransportPolicy.nonpersistentConfiguration()
-        configuration.protocolClasses = [TrickPlayURLProtocol.self]
+        configuration.protocolClasses = stub.configuration.protocolClasses
+        configuration.httpAdditionalHeaders = stub.configuration.httpAdditionalHeaders
         let session = URLSession(configuration: configuration)
         let identity = ClientIdentity(clientIdentifier: "test-device",
                                       product: "Labstream",
@@ -49,7 +46,7 @@ final class EmbyTrickPlayThumbnailProviderTests: XCTestCase {
 
         XCTAssertEqual(result?.timeMs, 0)
         XCTAssertEqual(result?.imageData, payload)
-        let request = try XCTUnwrap(TrickPlayURLProtocol.requests.first)
+        let request = try XCTUnwrap(recorded.value.first)
         XCTAssertEqual(request.url?.path, "/library/parts/42/indexes/sd")
         let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
         XCTAssertEqual(query.first(where: { $0.name == "X-Plex-Token" })?.value, "secret-token")
@@ -58,7 +55,7 @@ final class EmbyTrickPlayThumbnailProviderTests: XCTestCase {
 
     func testMalformedBIFFallsBackToCoalescedSelectedSourcePositionImage() async throws {
         let image = onePixelPNG
-        TrickPlayURLProtocol.configure { request in
+        let (stub, recorded) = makeStub { request in
             switch request.url!.path {
             case "/Items/item/ThumbnailSet":
                 return (200, "application/json", #"{"Thumbnails":[{"PositionTicks":20000000,"ImageTag":"frame"}]}"#.data(using: .utf8)!)
@@ -70,7 +67,8 @@ final class EmbyTrickPlayThumbnailProviderTests: XCTestCase {
                 return (404, "application/json", Data([0]))
             }
         }
-        let provider = try makeProvider(item: MediaItem(ratingKey: "item", title: "", type: "movie"))
+        defer { stub.invalidate() }
+        let provider = try makeProvider(item: MediaItem(ratingKey: "item", title: "", type: "movie"), stub: stub)
 
         async let first = provider.thumbnail(nearMs: 2_000)
         async let second = provider.thumbnail(nearMs: 2_000)
@@ -78,10 +76,10 @@ final class EmbyTrickPlayThumbnailProviderTests: XCTestCase {
 
         XCTAssertEqual(results.compactMap { $0 }.count, 2)
         XCTAssertEqual(results.first??.timeMs, 2_000)
-        XCTAssertEqual(TrickPlayURLProtocol.count(path: "/Items/item/ThumbnailSet"), 1)
-        XCTAssertEqual(TrickPlayURLProtocol.count(path: "/Videos/item/index.bif"), 1)
-        XCTAssertEqual(TrickPlayURLProtocol.count(path: "/Items/item/Images/Thumbnail"), 1)
-        for request in TrickPlayURLProtocol.requests {
+        XCTAssertEqual(count(recorded, path: "/Items/item/ThumbnailSet"), 1)
+        XCTAssertEqual(count(recorded, path: "/Videos/item/index.bif"), 1)
+        XCTAssertEqual(count(recorded, path: "/Items/item/Images/Thumbnail"), 1)
+        for request in recorded.value {
             let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
             XCTAssertEqual(query.first(where: { $0.name == "MediaSourceId" })?.value, "selected-source")
             XCTAssertEqual(request.value(forHTTPHeaderField: "X-Emby-Token"), "token")
@@ -89,7 +87,7 @@ final class EmbyTrickPlayThumbnailProviderTests: XCTestCase {
     }
 
     func testParseableBIFWinsAndDoesNotRequestPositionOrChapterImage() async throws {
-        TrickPlayURLProtocol.configure { request in
+        let (stub, recorded) = makeStub { request in
             switch request.url!.path {
             case "/Items/item/ThumbnailSet":
                 return (200, "application/json", #"{"Thumbnails":[{"PositionTicks":0,"ImageTag":"frame"}]}"#.data(using: .utf8)!)
@@ -99,19 +97,20 @@ final class EmbyTrickPlayThumbnailProviderTests: XCTestCase {
                 return (500, "application/json", Data([0]))
             }
         }
+        defer { stub.invalidate() }
         let chapter = Chapter(startTimeOffset: 0, thumb: "emby://item/item/Chapter/0?tag=c")
-        let provider = try makeProvider(item: MediaItem(ratingKey: "item", title: "", type: "movie", chapters: [chapter]))
+        let provider = try makeProvider(item: MediaItem(ratingKey: "item", title: "", type: "movie", chapters: [chapter]), stub: stub)
 
         let result = await provider.thumbnail(nearMs: 0)
 
         XCTAssertEqual(result?.imageData, Data("bif-frame".utf8))
-        XCTAssertEqual(TrickPlayURLProtocol.count(path: "/Items/item/Images/Thumbnail"), 0)
-        XCTAssertEqual(TrickPlayURLProtocol.count(path: "/Items/item/Images/Chapter/0"), 0)
+        XCTAssertEqual(count(recorded, path: "/Items/item/Images/Thumbnail"), 0)
+        XCTAssertEqual(count(recorded, path: "/Items/item/Images/Chapter/0"), 0)
     }
 
     func testUnavailableThumbnailSetFallsBackToExistingChapterProvider() async throws {
         let image = onePixelPNG
-        TrickPlayURLProtocol.configure { request in
+        let (stub, recorded) = makeStub { request in
             switch request.url!.path {
             case "/Items/item/ThumbnailSet":
                 return (200, "application/json", #"{"Thumbnails":[]}"#.data(using: .utf8)!)
@@ -121,18 +120,19 @@ final class EmbyTrickPlayThumbnailProviderTests: XCTestCase {
                 return (404, "application/json", Data([0]))
             }
         }
+        defer { stub.invalidate() }
         let chapter = Chapter(startTimeOffset: 5_000, thumb: "emby://item/item/Chapter/0?tag=c")
-        let provider = try makeProvider(item: MediaItem(ratingKey: "item", title: "", type: "movie", chapters: [chapter]))
+        let provider = try makeProvider(item: MediaItem(ratingKey: "item", title: "", type: "movie", chapters: [chapter]), stub: stub)
 
         let result = await provider.thumbnail(nearMs: 7_000)
 
         XCTAssertEqual(result?.timeMs, 5_000)
         XCTAssertEqual(result?.imageData, image)
-        XCTAssertEqual(TrickPlayURLProtocol.count(path: "/Videos/item/index.bif"), 0)
+        XCTAssertEqual(count(recorded, path: "/Videos/item/index.bif"), 0)
     }
 
     func testMalformedChapterPayloadIsRejectedAndNotCached() async throws {
-        TrickPlayURLProtocol.configure { request in
+        let (stub, recorded) = makeStub { request in
             switch request.url!.path {
             case "/Items/item/ThumbnailSet":
                 return (200, "application/json", #"{"Thumbnails":[]}"#.data(using: .utf8)!)
@@ -142,26 +142,28 @@ final class EmbyTrickPlayThumbnailProviderTests: XCTestCase {
                 return (404, "application/json", Data([0]))
             }
         }
+        defer { stub.invalidate() }
         let chapter = Chapter(startTimeOffset: 0, thumb: "emby://item/item/Chapter/0?tag=c")
         let provider = try makeProvider(item: MediaItem(
-            ratingKey: "item", title: "", type: "movie", chapters: [chapter]))
+            ratingKey: "item", title: "", type: "movie", chapters: [chapter]), stub: stub)
 
         let first = await provider.thumbnail(nearMs: 0)
         let second = await provider.thumbnail(nearMs: 0)
         XCTAssertNil(first)
         XCTAssertNil(second)
-        XCTAssertEqual(TrickPlayURLProtocol.count(path: "/Items/item/Images/Chapter/0"), 2,
+        XCTAssertEqual(count(recorded, path: "/Items/item/Images/Chapter/0"), 2,
                        "a malformed 2xx body must never become a provider cache hit")
     }
 
     func testCancelledRequestDoesNotStartPreviewWork() async throws {
-        TrickPlayURLProtocol.configure { _ in (500, "application/json", Data([0])) }
-        let provider = try makeProvider(item: MediaItem(ratingKey: "item", title: "", type: "movie"))
+        let (stub, recorded) = makeStub { _ in (500, "application/json", Data([0])) }
+        defer { stub.invalidate() }
+        let provider = try makeProvider(item: MediaItem(ratingKey: "item", title: "", type: "movie"), stub: stub)
         let task = Task { await provider.thumbnail(nearMs: 0) }
         task.cancel()
         let result = await task.value
         XCTAssertNil(result)
-        XCTAssertTrue(TrickPlayURLProtocol.requests.isEmpty)
+        XCTAssertTrue(recorded.value.isEmpty)
     }
 
     func testOfflineMalformedBIFFallsBackToCachedChapterImage() async throws {
@@ -298,10 +300,27 @@ final class EmbyTrickPlayThumbnailProviderTests: XCTestCase {
         XCTAssertNotNil(cache.image(for: "second"))
     }
 
-    private func makeProvider(item: MediaItem) throws -> EmbyTrickPlayThumbnailProvider {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [TrickPlayURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+    private func makeStub(
+        _ responder: @escaping @Sendable (URLRequest) -> (Int, String, Data)
+    ) -> (TestURLProtocolStub, TestLockedBox<[URLRequest]>) {
+        let recorded = TestLockedBox<[URLRequest]>([])
+        let stub = TestURLProtocolStub { request in
+            recorded.withValue { $0.append(request) }
+            let (status, contentType, data) = responder(request)
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: status, httpVersion: nil,
+                headerFields: ["Content-Type": contentType])!
+            return (response, data)
+        }
+        return (stub, recorded)
+    }
+
+    private func count(_ recorded: TestLockedBox<[URLRequest]>, path: String) -> Int {
+        recorded.value.filter { $0.url?.path == path }.count
+    }
+
+    private func makeProvider(item: MediaItem, stub: TestURLProtocolStub) throws -> EmbyTrickPlayThumbnailProvider {
+        let session = URLSession(configuration: stub.configuration)
         let coordinator = SideAssetFetchCoordinator(
             policy: .init(maximumRequestStartsPerSecond: 10_000, maximumConcurrentRequests: 4))
         return try XCTUnwrap(EmbyTrickPlayThumbnailProvider(
@@ -327,34 +346,6 @@ final class EmbyTrickPlayThumbnailProviderTests: XCTestCase {
         ))
         return try XCTUnwrap(context.makeImage())
     }
-}
-
-private final class TrickPlayURLProtocol: URLProtocol, @unchecked Sendable {
-    typealias Response = @Sendable (URLRequest) -> (Int, String, Data)
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var responder: Response?
-    nonisolated(unsafe) private static var captured: [URLRequest] = []
-
-    static var requests: [URLRequest] { lock.withLock { captured } }
-    static func count(path: String) -> Int { requests.filter { $0.url?.path == path }.count }
-    static func configure(_ value: @escaping Response) { lock.withLock { responder = value; captured = [] } }
-    static func reset() { lock.withLock { responder = nil; captured = [] } }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        let response = Self.lock.withLock { () -> (Int, String, Data)? in
-            Self.captured.append(request)
-            return Self.responder?(request)
-        }
-        guard let (status, contentType, data) = response else { return }
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(
-            url: request.url!, statusCode: status, httpVersion: nil,
-            headerFields: ["Content-Type": contentType])!, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-    override func stopLoading() {}
 }
 
 private func makeBIF(payload: Data) -> Data {

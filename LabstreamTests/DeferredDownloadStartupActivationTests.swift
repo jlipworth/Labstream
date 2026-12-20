@@ -154,15 +154,7 @@ struct DeferredDownloadStartupActivationTests {
   }
 
   private func makeTemporaryDirectory() throws -> URL {
-    let directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent(
-      "deferred-download-activation-\(UUID().uuidString)",
-      isDirectory: true
-    )
-    try FileManager.default.createDirectory(
-      at: directory,
-      withIntermediateDirectories: true
-    )
-    return directory
+    try DownloadTestFiles.makeDirectory("deferred-download-activation")
   }
 
   @MainActor
@@ -174,10 +166,6 @@ struct DeferredDownloadStartupActivationTests {
   private func waitUntil(
     _ condition: @escaping @MainActor () -> Bool
   ) async -> Bool {
-    for _ in 0..<100 {
-      if condition() { return true }
-      try? await Task.sleep(for: .milliseconds(10))
-    }
-    return condition()
+    await eventually(timeout: .seconds(10), condition)
   }
 }

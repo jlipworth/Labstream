@@ -4,8 +4,8 @@ import Testing
 
 @Suite("Emby playback")
 struct EmbyPlaybackTests {
-    private let server = URL(string: "https://emby.example.test/emby")!
-    private let identity = EmbyClientIdentity(client: "Labstream", device: "Apple Vision Pro", deviceId: "device-123", version: "0.1.0")
+    private let server = TestFixtures.embyServer
+    private let identity = TestFixtures.embyIdentity
 
     @Test func playbackInfoIsPostWithUserIdInQueryAndBodyPlusDeviceProfile() throws {
         let request = try EmbyPlayback.playbackInfoRequest(
@@ -22,7 +22,7 @@ struct EmbyPlaybackTests {
 
         let url = try #require(request.url)
         let comps = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
-        let q = Dictionary(uniqueKeysWithValues: (comps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        let q = try queryMap(url)
 
         #expect(request.httpMethod == "POST")
         #expect(comps.path == "/emby/Items/movie-1/PlaybackInfo")
@@ -58,31 +58,19 @@ struct EmbyPlaybackTests {
     }
 
     @Test func resolveMediaBrowserStreamPrefersTranscodingURLPrependsBaseAndKeepsApiKeyWithNoAuthHeader() throws {
-        let response = try EmbyPlaybackInfoResponse.decode(from: Data(#"""
-        {
-          "PlaySessionId": "play-1",
-          "MediaSources": [{
-            "Id": "mediasource_abc",
-            "Name": "Main",
-            "Container": "mkv",
-            "Bitrate": 8200000,
-            "Width": 3840,
-            "Height": 2160,
-            "VideoCodec": "hevc",
-            "AudioCodec": "ac3",
-            "MediaStreams": [
-              { "Index": 0, "Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 2160 },
-              { "Index": 1, "Type": "Audio", "Codec": "ac3", "Language": "eng", "IsDefault": true, "Channels": 6 }
-            ],
-            "SupportsDirectPlay": false,
-            "SupportsDirectStream": false,
-            "SupportsTranscoding": true,
-            "TranscodingUrl": "/videos/movie-1/master.m3u8?DeviceId=device-123&MediaSourceId=mediasource_abc&PlaySessionId=play-1&api_key=server-token&VideoCodec=h264&AudioCodec=aac,ac3&TranscodeReasons=ContainerNotSupported",
-            "TranscodingSubProtocol": "hls",
-            "TranscodingContainer": "ts"
-          }]
-        }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.embyPlaybackInfo(mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(
+                id: "mediasource_abc", name: "Main", container: "mkv", bitrate: 8_200_000,
+                width: 3840, height: 2160, videoCodec: "hevc", audioCodec: "ac3",
+                supportsDirectPlay: false, supportsDirectStream: false, supportsTranscoding: true,
+                transcodingUrl: "/videos/movie-1/master.m3u8?DeviceId=device-123&MediaSourceId=mediasource_abc&PlaySessionId=play-1&api_key=server-token&VideoCodec=h264&AudioCodec=aac,ac3&TranscodeReasons=ContainerNotSupported",
+                transcodingSubProtocol: "hls", transcodingContainer: "ts",
+                streams: [
+                    MediaBrowserJSONFixtures.videoStream(width: 3840, height: 2160),
+                    MediaBrowserJSONFixtures.audioStream(index: 1, codec: "ac3", language: "eng", isDefault: true, channels: 6),
+                ]
+            ),
+        ])
 
         let result = try EmbyPlayback.resolveMediaBrowserStream(
             response: response,
@@ -93,7 +81,7 @@ struct EmbyPlaybackTests {
             itemId: "movie-1")
 
         let comps = try #require(URLComponents(url: result.url, resolvingAgainstBaseURL: false))
-        let q = Dictionary(uniqueKeysWithValues: (comps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        let q = try queryMap(result.url)
 
         #expect(result.url.scheme == "https")
         #expect(result.url.host == "emby.example.test")
@@ -120,27 +108,19 @@ struct EmbyPlaybackTests {
         // Default track is high-risk (TrueHD 7.1); a compatible AC3 5.1 alternate exists.
         // The server minted its URL against the default — the client-side steering must pin
         // the compatible track on the master URL (the Emby twin of Jellyfin's overrides).
-        let response = try EmbyPlaybackInfoResponse.decode(from: Data(#"""
-        {
-          "PlaySessionId": "play-1",
-          "MediaSources": [{
-            "Id": "mediasource_abc",
-            "Name": "Main",
-            "Container": "mkv",
-            "MediaStreams": [
-              { "Index": 0, "Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 2160 },
-              { "Index": 2, "Type": "Audio", "Codec": "truehd", "Language": "eng", "DisplayTitle": "English TrueHD Atmos 7.1", "IsDefault": true, "Channels": 8 },
-              { "Index": 4, "Type": "Audio", "Codec": "ac3", "Language": "eng", "DisplayTitle": "English AC3 5.1", "Channels": 6 }
-            ],
-            "SupportsDirectPlay": false,
-            "SupportsDirectStream": false,
-            "SupportsTranscoding": true,
-            "TranscodingUrl": "/videos/movie-1/master.m3u8?DeviceId=device-123&MediaSourceId=mediasource_abc&PlaySessionId=play-1&api_key=server-token&AudioStreamIndex=2",
-            "TranscodingSubProtocol": "hls",
-            "TranscodingContainer": "ts"
-          }]
-        }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.embyPlaybackInfo(mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(
+                id: "mediasource_abc", name: "Main", container: "mkv",
+                supportsDirectPlay: false, supportsDirectStream: false, supportsTranscoding: true,
+                transcodingUrl: "/videos/movie-1/master.m3u8?DeviceId=device-123&MediaSourceId=mediasource_abc&PlaySessionId=play-1&api_key=server-token&AudioStreamIndex=2",
+                transcodingSubProtocol: "hls", transcodingContainer: "ts",
+                streams: [
+                    MediaBrowserJSONFixtures.videoStream(width: 3840, height: 2160),
+                    MediaBrowserJSONFixtures.audioStream(index: 2, codec: "truehd", language: "eng", displayTitle: "English TrueHD Atmos 7.1", isDefault: true, channels: 8),
+                    MediaBrowserJSONFixtures.audioStream(index: 4, codec: "ac3", language: "eng", displayTitle: "English AC3 5.1", channels: 6),
+                ]
+            ),
+        ])
 
         let result = try EmbyPlayback.resolveMediaBrowserStream(
             response: response,
@@ -153,7 +133,7 @@ struct EmbyPlaybackTests {
 
         let comps = try #require(URLComponents(url: result.url, resolvingAgainstBaseURL: false))
         let queryItems = comps.queryItems ?? []
-        let q = Dictionary(uniqueKeysWithValues: queryItems.map { ($0.name, $0.value ?? "") })
+        let q = try queryMap(result.url)
         #expect(q["AudioStreamIndex"] == "4")
         #expect(queryItems.filter { $0.name.caseInsensitiveCompare("AudioStreamIndex") == .orderedSame }.count == 1)
         // The reported metadata matches the steered track, not the server default.
@@ -161,25 +141,19 @@ struct EmbyPlaybackTests {
     }
 
     @Test func uncappedTranscodeLeavesServerMintedAudioSelectionAlone() throws {
-        let response = try EmbyPlaybackInfoResponse.decode(from: Data(#"""
-        {
-          "PlaySessionId": "play-1",
-          "MediaSources": [{
-            "Id": "mediasource_abc",
-            "MediaStreams": [
-              { "Index": 0, "Type": "Video", "Codec": "hevc" },
-              { "Index": 2, "Type": "Audio", "Codec": "truehd", "IsDefault": true, "Channels": 8 },
-              { "Index": 4, "Type": "Audio", "Codec": "ac3", "Channels": 6 }
-            ],
-            "SupportsDirectPlay": false,
-            "SupportsDirectStream": false,
-            "SupportsTranscoding": true,
-            "TranscodingUrl": "/videos/movie-1/master.m3u8?PlaySessionId=play-1&api_key=server-token&AudioStreamIndex=2",
-            "TranscodingSubProtocol": "hls",
-            "TranscodingContainer": "ts"
-          }]
-        }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.embyPlaybackInfo(mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(
+                id: "mediasource_abc",
+                supportsDirectPlay: false, supportsDirectStream: false, supportsTranscoding: true,
+                transcodingUrl: "/videos/movie-1/master.m3u8?PlaySessionId=play-1&api_key=server-token&AudioStreamIndex=2",
+                transcodingSubProtocol: "hls", transcodingContainer: "ts",
+                streams: [
+                    MediaBrowserJSONFixtures.videoStream(),
+                    MediaBrowserJSONFixtures.audioStream(index: 2, codec: "truehd", isDefault: true, channels: 8),
+                    MediaBrowserJSONFixtures.audioStream(index: 4, codec: "ac3", channels: 6),
+                ]
+            ),
+        ])
 
         let result = try EmbyPlayback.resolveMediaBrowserStream(
             response: response,
@@ -189,28 +163,20 @@ struct EmbyPlaybackTests {
             userId: "user-9",
             itemId: "movie-1")
 
-        let comps = try #require(URLComponents(url: result.url, resolvingAgainstBaseURL: false))
-        let q = Dictionary(uniqueKeysWithValues: (comps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        let q = try queryMap(result.url)
         // No cap → no steering; the server's own selection stands untouched.
         #expect(q["AudioStreamIndex"] == "2")
     }
 
     @Test func resolveMediaBrowserStreamClassifiesTranscodingURLAsTranscodeEvenWhenDirectStreamSupported() throws {
-        let response = try EmbyPlaybackInfoResponse.decode(from: Data(#"""
-        {
-          "PlaySessionId": "play-hls-direct-stream",
-          "MediaSources": [{
-            "Id": "mediasource_hls",
-            "Container": "mkv",
-            "SupportsDirectPlay": false,
-            "SupportsDirectStream": true,
-            "SupportsTranscoding": true,
-            "TranscodingUrl": "/videos/movie-hls/master.m3u8?DeviceId=device-123&MediaSourceId=mediasource_hls&PlaySessionId=play-hls-direct-stream&api_key=server-token",
-            "TranscodingSubProtocol": "hls",
-            "TranscodingContainer": "ts"
-          }]
-        }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.embyPlaybackInfo(playSessionId: "play-hls-direct-stream", mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(
+                id: "mediasource_hls", container: "mkv",
+                supportsDirectPlay: false, supportsDirectStream: true, supportsTranscoding: true,
+                transcodingUrl: "/videos/movie-hls/master.m3u8?DeviceId=device-123&MediaSourceId=mediasource_hls&PlaySessionId=play-hls-direct-stream&api_key=server-token",
+                transcodingSubProtocol: "hls", transcodingContainer: "ts"
+            ),
+        ])
 
         let result = try EmbyPlayback.resolveMediaBrowserStream(
             response: response,
@@ -225,20 +191,14 @@ struct EmbyPlaybackTests {
     }
 
     @Test func resolveMediaBrowserStreamFallsBackToDirectStreamURLAndAddsApiKeyWhenRequested() throws {
-        let response = try EmbyPlaybackInfoResponse.decode(from: Data(#"""
-        {
-          "PlaySessionId": "play-2",
-          "MediaSources": [{
-            "Id": "mediasource_def",
-            "Container": "mp4",
-            "SupportsDirectPlay": false,
-            "SupportsDirectStream": true,
-            "SupportsTranscoding": true,
-            "DirectStreamUrl": "/videos/movie-2/stream.mp4?MediaSourceId=mediasource_def&PlaySessionId=play-2",
-            "AddApiKeyToDirectStreamUrl": true
-          }]
-        }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.embyPlaybackInfo(playSessionId: "play-2", mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(
+                id: "mediasource_def", container: "mp4",
+                supportsDirectPlay: false, supportsDirectStream: true, supportsTranscoding: true,
+                directStreamUrl: "/videos/movie-2/stream.mp4?MediaSourceId=mediasource_def&PlaySessionId=play-2",
+                addApiKeyToDirectStreamUrl: true
+            ),
+        ])
 
         let result = try EmbyPlayback.resolveMediaBrowserStream(
             response: response,
@@ -249,7 +209,7 @@ struct EmbyPlaybackTests {
             itemId: "movie-2")
 
         let comps = try #require(URLComponents(url: result.url, resolvingAgainstBaseURL: false))
-        let q = Dictionary(uniqueKeysWithValues: (comps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        let q = try queryMap(result.url)
 
         #expect(comps.path == "/emby/videos/movie-2/stream.mp4")
         #expect(result.playMethod == .directStream)
@@ -260,19 +220,14 @@ struct EmbyPlaybackTests {
     }
 
     @Test func resolveMediaBrowserStreamRejectsCrossOriginDirectStreamURLBeforeAppendingApiKey() throws {
-        let response = try EmbyPlaybackInfoResponse.decode(from: Data(#"""
-        {
-          "PlaySessionId": "play-evil",
-          "MediaSources": [{
-            "Id": "mediasource_evil",
-            "SupportsDirectPlay": false,
-            "SupportsDirectStream": true,
-            "SupportsTranscoding": true,
-            "DirectStreamUrl": "https://evil.example.test/videos/movie-2/stream.mp4",
-            "AddApiKeyToDirectStreamUrl": true
-          }]
-        }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.embyPlaybackInfo(playSessionId: "play-evil", mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(
+                id: "mediasource_evil",
+                supportsDirectPlay: false, supportsDirectStream: true, supportsTranscoding: true,
+                directStreamUrl: "https://evil.example.test/videos/movie-2/stream.mp4",
+                addApiKeyToDirectStreamUrl: true
+            ),
+        ])
 
         #expect(throws: EmbyPlaybackError.invalidURL) {
             _ = try EmbyPlayback.resolveMediaBrowserStream(
@@ -286,19 +241,12 @@ struct EmbyPlaybackTests {
     }
 
     @Test func resolveMediaBrowserStreamSynthesizesDirectPlayURLWhenNoServerURLs() throws {
-        let response = try EmbyPlaybackInfoResponse.decode(from: Data(#"""
-        {
-          "PlaySessionId": "play-3",
-          "MediaSources": [{
-            "Id": "mediasource_ghi",
-            "Container": "mp4",
-            "ETag": "tag-1",
-            "SupportsDirectPlay": true,
-            "SupportsDirectStream": true,
-            "SupportsTranscoding": true
-          }]
-        }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.embyPlaybackInfo(playSessionId: "play-3", mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(
+                id: "mediasource_ghi", container: "mp4", etag: "tag-1",
+                supportsDirectPlay: true, supportsDirectStream: true, supportsTranscoding: true
+            ),
+        ])
 
         let result = try EmbyPlayback.resolveMediaBrowserStream(
             response: response,
@@ -309,7 +257,7 @@ struct EmbyPlaybackTests {
             itemId: "movie-3")
 
         let comps = try #require(URLComponents(url: result.url, resolvingAgainstBaseURL: false))
-        let q = Dictionary(uniqueKeysWithValues: (comps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        let q = try queryMap(result.url)
 
         #expect(comps.path == "/emby/videos/movie-3/stream.mp4")
         #expect(q["Static"] == "true")
@@ -322,9 +270,9 @@ struct EmbyPlaybackTests {
     }
 
     @Test func resolveMediaBrowserStreamThrowsWhenPlaySessionIdMissing() throws {
-        let response = try EmbyPlaybackInfoResponse.decode(from: Data(#"""
-        { "MediaSources": [{ "Id": "mediasource_abc", "SupportsDirectPlay": true }] }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.embyPlaybackInfo(playSessionId: nil, mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(id: "mediasource_abc", supportsDirectPlay: true),
+        ])
 
         #expect(throws: EmbyPlaybackError.missingPlaySessionId) {
             _ = try EmbyPlayback.resolveMediaBrowserStream(
@@ -334,9 +282,7 @@ struct EmbyPlaybackTests {
     }
 
     @Test func resolveMediaBrowserStreamThrowsWhenNoMediaSources() throws {
-        let response = try EmbyPlaybackInfoResponse.decode(from: Data(#"""
-        { "PlaySessionId": "play-1", "MediaSources": [] }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.embyPlaybackInfo(mediaSources: [])
 
         #expect(throws: EmbyPlaybackError.noMediaSources) {
             _ = try EmbyPlayback.resolveMediaBrowserStream(

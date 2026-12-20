@@ -1548,23 +1548,11 @@ struct DownloadsFormalModelStatusTests {
         }
     }
 
-    /// A repository file as text, or nil when it is missing.
     private static func repositoryText(_ relativePath: String) -> String? {
-        // PMSKit/Tests/PMSKitTests/<this file> -> repository root.
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        return try? String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)
+        RepositorySourceReader.text(relativePath)
     }
 
-    /// The text of one type-level function in an app source file, from its declaration to its
-    /// closing brace. Nil when the file or the function is missing.
     private static func appFunctionSource(named name: String, in relativePath: String) -> String? {
-        guard let source = repositoryText(relativePath) else { return nil }
-        guard let start = ["    private func \(name)(", "    func \(name)("]
-            .compactMap({ source.range(of: $0) }).first else { return nil }
-        let rest = source[start.lowerBound...]
-        let end = rest.range(of: "\n    }\n")?.upperBound ?? rest.endIndex
-        return String(rest[..<end])
+        RepositorySourceReader.function(named: name, in: relativePath, stopAtClosingBrace: true)
     }
 }

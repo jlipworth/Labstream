@@ -301,55 +301,46 @@ struct PlaybackTrackSelectionTests {
 }
 
 private actor ControlledOfflineCueLoader {
-    private var started: Set<String> = []
-    private var continuations: [String: CheckedContinuation<[OfflineTextSubtitleCue], any Error>] = [:]
+    private let call = ControlledAsyncCall<String, [OfflineTextSubtitleCue]>()
 
     func load(_ url: URL) async throws -> [OfflineTextSubtitleCue] {
-        let name = url.lastPathComponent
-        started.insert(name)
-        return try await withCheckedThrowingContinuation { continuation in
-            continuations[name] = continuation
-        }
+        try await call.call(url.lastPathComponent)
     }
 
     func waitUntilStarted(_ name: String) async {
-        while !started.contains(name) { await Task.yield() }
+        await call.waitUntilStarted(name)
     }
 
-    func complete(_ name: String, text: String) {
-        continuations.removeValue(forKey: name)?.resume(returning: [
+    func complete(_ name: String, text: String) async {
+        await call.succeed(name, with: [
             OfflineTextSubtitleCue(startMs: 0, endMs: 60_000, text: text),
         ])
     }
 }
 
 private actor ControlledAudioSelector {
-    private var started: Set<Int> = []
-    private var continuations: [Int: CheckedContinuation<Void, any Error>] = [:]
-    private(set) var invocationOrder: [Int] = []
+    private let call = ControlledAsyncCall<Int, Void>()
     private(set) var applicationOrder: [Int] = []
     private(set) var serverSelection: Int?
 
+    var invocationOrder: [Int] { get async { await call.startedKeys } }
+
     func select(partID: Int, streamID: Int) async throws {
         #expect(partID == 10)
-        started.insert(streamID)
-        invocationOrder.append(streamID)
-        try await withCheckedThrowingContinuation { continuation in
-            continuations[streamID] = continuation
-        }
+        try await call.call(streamID)
     }
 
     func waitUntilStarted(_ streamID: Int) async {
-        while !started.contains(streamID) { await Task.yield() }
+        await call.waitUntilStarted(streamID)
     }
 
-    func hasStarted(_ streamID: Int) -> Bool {
-        started.contains(streamID)
+    func hasStarted(_ streamID: Int) async -> Bool {
+        await call.hasStarted(streamID)
     }
 
-    func complete(_ streamID: Int) {
+    func complete(_ streamID: Int) async {
         applicationOrder.append(streamID)
         serverSelection = streamID
-        continuations.removeValue(forKey: streamID)?.resume()
+        await call.succeed(streamID, with: ())
     }
 }

@@ -117,12 +117,11 @@ final class SideAssetFetchCoordinatorTests: DownloadFileTestCase {
     }
 
     func testCancellingLastRequestWaiterCancelsURLSessionTask() async throws {
-        let started = expectation(description: "URLProtocol request started")
-        let stopped = expectation(description: "URLProtocol request cancelled")
-        SideAssetCancellationURLProtocol.install(started: started, stopped: stopped)
-        defer { SideAssetCancellationURLProtocol.reset() }
+        let requests = TestHeldURLRequests()
+        let stub = TestURLProtocolStub(route: .host("side-asset-cancel.example"), holding: requests)
+        defer { stub.invalidate() }
         let configuration = SideAssetTransportPolicy.nonpersistentConfiguration(
-            protocolClasses: [SideAssetCancellationURLProtocol.self])
+            protocolClasses: [TestURLProtocol.self])
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
         let coordinator = SideAssetFetchCoordinator(clock: AdvancingSideAssetClock().dependency)
@@ -135,7 +134,8 @@ final class SideAssetFetchCoordinatorTests: DownloadFileTestCase {
             )
         }
 
-        await fulfillment(of: [started], timeout: 2)
+        let first = await requests.waitForFirst(timeout: 2)
+        let held = try XCTUnwrap(first)
         task.cancel()
         do {
             _ = try await task.value
@@ -143,7 +143,8 @@ final class SideAssetFetchCoordinatorTests: DownloadFileTestCase {
         } catch is CancellationError {
             // Expected.
         }
-        await fulfillment(of: [stopped], timeout: 2)
+        let stopped = await requests.waitUntilStopped(held, timeout: 2)
+        XCTAssertTrue(stopped)
     }
 
     func testRequestGatewayPacesPlayerChapterBurstByOrigin() async throws {
@@ -909,45 +910,6 @@ private actor SideAssetStartRecorder {
     }
 
     func end() { active -= 1 }
-}
-
-private final class SideAssetCancellationURLProtocol: URLProtocol, @unchecked Sendable {
-    private struct State {
-        var startedExpectation: XCTestExpectation?
-        var stoppedExpectation: XCTestExpectation?
-    }
-    private static let state = TestLockedBox(State())
-
-    static func install(started: XCTestExpectation, stopped: XCTestExpectation) {
-        state.withValue {
-            $0.startedExpectation = started
-            $0.stoppedExpectation = stopped
-        }
-    }
-
-    static func reset() { state.withValue { $0 = State() } }
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host == "side-asset-cancel.example"
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let expectation = Self.state.withValue { state in
-            defer { state.startedExpectation = nil }
-            return state.startedExpectation
-        }
-        expectation?.fulfill()
-    }
-
-    override func stopLoading() {
-        let expectation = Self.state.withValue { state in
-            defer { state.stoppedExpectation = nil }
-            return state.stoppedExpectation
-        }
-        expectation?.fulfill()
-    }
 }
 
 final class DownloadSideAssetRetryBudgetTests: DownloadFileTestCase {

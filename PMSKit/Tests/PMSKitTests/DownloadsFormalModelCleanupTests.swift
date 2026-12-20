@@ -213,22 +213,11 @@ struct DownloadsFormalModelCleanupTests {
 
     // MARK: - Source access
 
-    /// The text of one function in an app source file, from its declaration to the closing brace
-    /// at the declaration's indentation. Nil when the file or the function is missing.
     private static func appFunctionSource(declaration: String, in relativePath: String) -> String? {
-        // PMSKit/Tests/PMSKitTests/<this file> -> repository root.
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        guard let source = try? String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8),
-              let start = source.range(of: declaration) else { return nil }
-        let indentation = declaration.prefix { $0 == " " }
-        let rest = source[start.lowerBound...]
-        guard let end = rest.range(of: "\n\(indentation)}\n") else { return nil }
-        return String(rest[..<end.upperBound])
+        RepositorySourceReader.member(declaration: declaration, in: relativePath)
     }
 
     private static func collapsingWhitespace(_ text: String) -> String {
-        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        RepositorySourceReader.collapsingWhitespace(text)
     }
 }

@@ -4,22 +4,18 @@ import Testing
 
 @Suite("Jellyfin playback")
 struct JellyfinPlaybackTests {
-    private let server = URL(string: "https://jellyfin.example.test/base")!
-    private let identity = JellyfinClientIdentity(client: "Labstream", device: "Apple Vision Pro", deviceId: "device-123", version: "0.1.0")
+    private let server = TestFixtures.jellyfinServer
+    private let identity = TestFixtures.jellyfinIdentity
 
     @Test(arguments: ["hevc", "h264"])
     func cappedHLSPreservesCopyAndUsesAppleCompatibleSegments(codec: String) throws {
-        let payload: [String: Any] = [
-            "PlaySessionId": "play-1",
-            "MediaSources": [[
-                "Id": "source-1", "Container": "mkv", "Bitrate": 700_000,
-                "MediaStreams": [["Type": "Video", "Codec": codec, "Index": 0]],
-                "SupportsTranscoding": true,
-                "TranscodingUrl": "/Videos/item/master.m3u8?SegmentContainer=ts&segmentcontainer=ts&VideoCodec=\(codec)&AllowVideoStreamCopy=true&StartTimeTicks=123&ApiKey=fixture"
-            ]]
-        ]
-        let response = try JSONDecoder().decode(JellyfinPlaybackInfoResponse.self,
-            from: JSONSerialization.data(withJSONObject: payload))
+        let response = try MediaBrowserJSONFixtures.jellyfinPlaybackInfo(mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(
+                container: "mkv", bitrate: 700_000, supportsTranscoding: true,
+                transcodingUrl: "/Videos/item/master.m3u8?SegmentContainer=ts&segmentcontainer=ts&VideoCodec=\(codec)&AllowVideoStreamCopy=true&StartTimeTicks=123&ApiKey=fixture",
+                streams: [MediaBrowserJSONFixtures.videoStream(codec: codec)]
+            ),
+        ])
         let result = try JellyfinPlayback.resolveMediaBrowserStream(response: response,
             server: server, identity: identity, token: "fixture", itemId: "item",
             startTimeTicks: 123, maxVideoBitrate: 8_000_000,
@@ -128,25 +124,17 @@ struct JellyfinPlaybackTests {
     }
 
     @Test func downloadDecisionSurfacesDirectStreamAndCodecs() throws {
-        let response = try JellyfinPlaybackInfoResponse.decode(from: Data(#"""
-        {
-          "PlaySessionId": "download-play-1",
-          "MediaSources": [{
-            "Id": "source-1",
-            "Container": "mkv",
-            "Size": 123456789,
-            "Bitrate": 9000000,
-            "SupportsDirectPlay": false,
-            "SupportsDirectStream": true,
-            "SupportsTranscoding": true,
-            "TranscodeReasons": ["ContainerNotSupported"],
-            "MediaStreams": [
-              { "Index": 0, "Type": "Video", "Codec": "hevc" },
-              { "Index": 1, "Type": "Audio", "Codec": "dts" }
-            ]
-          }]
-        }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.jellyfinPlaybackInfo(playSessionId: "download-play-1", mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(
+                container: "mkv", size: 123_456_789, bitrate: 9_000_000,
+                supportsDirectPlay: false, supportsDirectStream: true, supportsTranscoding: true,
+                transcodeReasons: ["ContainerNotSupported"],
+                streams: [
+                    MediaBrowserJSONFixtures.videoStream(),
+                    MediaBrowserJSONFixtures.audioStream(index: 1, codec: "dts"),
+                ]
+            ),
+        ])
 
         let decision = try JellyfinPlayback.downloadDecision(response: response,
                                                             preferredMediaSourceId: "source-1")
@@ -163,21 +151,16 @@ struct JellyfinPlaybackTests {
     /// B58: remux audio-copy eligibility must follow the user-selected audio track, not the
     /// source's first audio stream. A TrueHD-first source with a selected AC3 track copies AC3.
     @Test func downloadDecisionUsesSelectedAudioStreamCodec() throws {
-        let response = try JellyfinPlaybackInfoResponse.decode(from: Data(#"""
-        {
-          "PlaySessionId": "download-play-1",
-          "MediaSources": [{
-            "Id": "source-1",
-            "Container": "mkv",
-            "SupportsDirectStream": true,
-            "MediaStreams": [
-              { "Index": 0, "Type": "Video", "Codec": "hevc" },
-              { "Index": 1, "Type": "Audio", "Codec": "truehd" },
-              { "Index": 2, "Type": "Audio", "Codec": "ac3" }
-            ]
-          }]
-        }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.jellyfinPlaybackInfo(playSessionId: "download-play-1", mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(
+                container: "mkv", supportsDirectStream: true,
+                streams: [
+                    MediaBrowserJSONFixtures.videoStream(),
+                    MediaBrowserJSONFixtures.audioStream(index: 1, codec: "truehd"),
+                    MediaBrowserJSONFixtures.audioStream(index: 2, codec: "ac3"),
+                ]
+            ),
+        ])
 
         let selected = try JellyfinPlayback.downloadDecision(response: response,
                                                             preferredMediaSourceId: "source-1",
@@ -202,17 +185,12 @@ struct JellyfinPlaybackTests {
     /// B59: a requested download version that PlaybackInfo no longer returns must fail closed
     /// instead of silently downloading the first DirectStream source (a different edition).
     @Test func downloadDecisionRejectsMissingPreferredMediaSource() throws {
-        let response = try JellyfinPlaybackInfoResponse.decode(from: Data(#"""
-        {
-          "PlaySessionId": "download-play-1",
-          "MediaSources": [
-            { "Id": "version-a", "Container": "mkv", "SupportsDirectStream": true,
-              "MediaStreams": [{ "Index": 0, "Type": "Video", "Codec": "hevc" }] },
-            { "Id": "version-c", "Container": "mp4", "SupportsDirectPlay": true,
-              "MediaStreams": [{ "Index": 0, "Type": "Video", "Codec": "h264" }] }
-          ]
-        }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.jellyfinPlaybackInfo(playSessionId: "download-play-1", mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(id: "version-a", container: "mkv", supportsDirectStream: true,
+                                                 streams: [MediaBrowserJSONFixtures.videoStream()]),
+            MediaBrowserJSONFixtures.mediaSource(id: "version-c", container: "mp4", supportsDirectPlay: true,
+                                                 streams: [MediaBrowserJSONFixtures.videoStream(codec: "h264")]),
+        ])
 
         #expect(throws: JellyfinPlaybackError.preferredMediaSourceUnavailable("version-b-old")) {
             _ = try JellyfinPlayback.downloadDecision(response: response,
@@ -231,29 +209,19 @@ struct JellyfinPlaybackTests {
     }
 
     @Test func resolvesServerRelativeTranscodingURLFromPlaybackInfoWithStableHLSOverrides() throws {
-        let response = try JellyfinPlaybackInfoResponse.decode(from: Data(#"""
-        {
-          "PlaySessionId": "play-1",
-          "MediaSources": [{
-            "Id": "source-1",
-            "Name": "Main",
-            "Container": "mkv",
-            "Bitrate": 8200000,
-            "ETag": "tag-1",
-            "MediaStreams": [
-              { "Index": 0, "Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 2160 },
-              { "Index": 2, "Type": "Audio", "Codec": "truehd", "Language": "eng", "DisplayTitle": "English TrueHD Atmos 7.1", "IsDefault": true, "Channels": 8 },
-              { "Index": 4, "Type": "Audio", "Codec": "ac3", "Language": "eng", "DisplayTitle": "English AC3 5.1", "Channels": 6 }
-            ],
-            "SupportsDirectPlay": false,
-            "SupportsDirectStream": false,
-            "SupportsTranscoding": true,
-            "TranscodingUrl": "/Videos/movie-1/master.m3u8?MediaSourceId=source-1&PlaySessionId=play-1&api_key=server-token&AudioStreamIndex=2&VideoBitrate=88000000&AudioCodec=ac3&AudioBitrate=448000&AllowAudioStreamCopy=true&SegmentContainer=ts&BreakOnNonKeyFrames=True",
-            "TranscodingSubProtocol": "hls",
-            "TranscodingContainer": "ts"
-          }]
-        }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.jellyfinPlaybackInfo(mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(
+                name: "Main", container: "mkv", bitrate: 8_200_000, etag: "tag-1",
+                supportsDirectPlay: false, supportsDirectStream: false, supportsTranscoding: true,
+                transcodingUrl: "/Videos/movie-1/master.m3u8?MediaSourceId=source-1&PlaySessionId=play-1&api_key=server-token&AudioStreamIndex=2&VideoBitrate=88000000&AudioCodec=ac3&AudioBitrate=448000&AllowAudioStreamCopy=true&SegmentContainer=ts&BreakOnNonKeyFrames=True",
+                transcodingSubProtocol: "hls", transcodingContainer: "ts",
+                streams: [
+                    MediaBrowserJSONFixtures.videoStream(width: 3840, height: 2160),
+                    MediaBrowserJSONFixtures.audioStream(index: 2, codec: "truehd", language: "eng", displayTitle: "English TrueHD Atmos 7.1", isDefault: true, channels: 8),
+                    MediaBrowserJSONFixtures.audioStream(index: 4, codec: "ac3", language: "eng", displayTitle: "English AC3 5.1", channels: 6),
+                ]
+            ),
+        ])
 
         let result = try JellyfinPlayback.resolveMediaBrowserStream(
             response: response,
@@ -307,19 +275,14 @@ struct JellyfinPlaybackTests {
     }
 
     @Test func resolveMediaBrowserStreamRejectsCrossOriginTranscodingURLBeforeAuthHeaders() throws {
-        let response = try JellyfinPlaybackInfoResponse.decode(from: Data(#"""
-        {
-          "PlaySessionId": "play-evil",
-          "MediaSources": [{
-            "Id": "source-evil",
-            "SupportsDirectPlay": false,
-            "SupportsDirectStream": false,
-            "SupportsTranscoding": true,
-            "TranscodingUrl": "https://evil.example.test/Videos/movie-1/master.m3u8?api_key=server-token",
-            "RequiredHttpHeaders": { "X-Leak-Canary": "should-not-be-used" }
-          }]
-        }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.jellyfinPlaybackInfo(playSessionId: "play-evil", mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(
+                id: "source-evil",
+                supportsDirectPlay: false, supportsDirectStream: false, supportsTranscoding: true,
+                transcodingUrl: "https://evil.example.test/Videos/movie-1/master.m3u8?api_key=server-token",
+                extra: ["RequiredHttpHeaders": ["X-Leak-Canary": "should-not-be-used"]]
+            ),
+        ])
 
         #expect(throws: JellyfinPlaybackError.invalidURL) {
             _ = try JellyfinPlayback.resolveMediaBrowserStream(
@@ -332,26 +295,19 @@ struct JellyfinPlaybackTests {
     }
 
     @Test func explicitAudioStreamIndexWinsOverCompatibleAudioFallback() throws {
-        let response = try JellyfinPlaybackInfoResponse.decode(from: Data(#"""
-        {
-          "PlaySessionId": "play-1",
-          "MediaSources": [{
-            "Id": "source-1",
-            "Container": "mkv",
-            "MediaStreams": [
-              { "Index": 0, "Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 2160 },
-              { "Index": 2, "Type": "Audio", "Codec": "truehd", "Language": "eng", "DisplayTitle": "English TrueHD Atmos 7.1", "IsDefault": true, "Channels": 8 },
-              { "Index": 4, "Type": "Audio", "Codec": "ac3", "Language": "eng", "DisplayTitle": "English AC3 5.1", "Channels": 6 }
-            ],
-            "SupportsDirectPlay": false,
-            "SupportsDirectStream": false,
-            "SupportsTranscoding": true,
-            "TranscodingUrl": "/Videos/movie-1/master.m3u8?MediaSourceId=source-1&PlaySessionId=play-1&api_key=server-token&AudioStreamIndex=4",
-            "TranscodingSubProtocol": "hls",
-            "TranscodingContainer": "ts"
-          }]
-        }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.jellyfinPlaybackInfo(mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(
+                container: "mkv",
+                supportsDirectPlay: false, supportsDirectStream: false, supportsTranscoding: true,
+                transcodingUrl: "/Videos/movie-1/master.m3u8?MediaSourceId=source-1&PlaySessionId=play-1&api_key=server-token&AudioStreamIndex=4",
+                transcodingSubProtocol: "hls", transcodingContainer: "ts",
+                streams: [
+                    MediaBrowserJSONFixtures.videoStream(width: 3840, height: 2160),
+                    MediaBrowserJSONFixtures.audioStream(index: 2, codec: "truehd", language: "eng", displayTitle: "English TrueHD Atmos 7.1", isDefault: true, channels: 8),
+                    MediaBrowserJSONFixtures.audioStream(index: 4, codec: "ac3", language: "eng", displayTitle: "English AC3 5.1", channels: 6),
+                ]
+            ),
+        ])
 
         let result = try JellyfinPlayback.resolveMediaBrowserStream(
             response: response,
@@ -365,28 +321,20 @@ struct JellyfinPlaybackTests {
             audioBitrate: 256_000,
             audioStreamIndex: 2)
 
-        let components = try #require(URLComponents(url: result.url, resolvingAgainstBaseURL: false))
-        let query = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        let query = try queryMap(result.url)
         #expect(query["AudioStreamIndex"] == "2")
         #expect(result.sourceMetadata.audioCodec == "truehd")
     }
 
     @Test func transcodingURLAlwaysReportsTranscodeEvenWhenDirectStreamSupported() throws {
-        let response = try JellyfinPlaybackInfoResponse.decode(from: Data(#"""
-        {
-          "PlaySessionId": "play-1",
-          "MediaSources": [{
-            "Id": "source-1",
-            "Container": "mkv",
-            "SupportsDirectPlay": false,
-            "SupportsDirectStream": true,
-            "SupportsTranscoding": true,
-            "TranscodingUrl": "/Videos/movie-1/master.m3u8?MediaSourceId=source-1&PlaySessionId=play-1&api_key=server-token",
-            "TranscodingSubProtocol": "hls",
-            "TranscodingContainer": "ts"
-          }]
-        }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.jellyfinPlaybackInfo(mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(
+                container: "mkv",
+                supportsDirectPlay: false, supportsDirectStream: true, supportsTranscoding: true,
+                transcodingUrl: "/Videos/movie-1/master.m3u8?MediaSourceId=source-1&PlaySessionId=play-1&api_key=server-token",
+                transcodingSubProtocol: "hls", transcodingContainer: "ts"
+            ),
+        ])
 
         let result = try JellyfinPlayback.resolveMediaBrowserStream(
             response: response,
@@ -399,19 +347,12 @@ struct JellyfinPlaybackTests {
     }
 
     @Test func buildsStaticVideoStreamURLWhenNoTranscodingURLIsNeeded() throws {
-        let response = try JellyfinPlaybackInfoResponse.decode(from: Data(#"""
-        {
-          "PlaySessionId": "play-1",
-          "MediaSources": [{
-            "Id": "source-1",
-            "Container": "mp4",
-            "ETag": "tag-1",
-            "SupportsDirectPlay": true,
-            "SupportsDirectStream": true,
-            "SupportsTranscoding": true
-          }]
-        }
-        """#.utf8))
+        let response = try MediaBrowserJSONFixtures.jellyfinPlaybackInfo(mediaSources: [
+            MediaBrowserJSONFixtures.mediaSource(
+                container: "mp4", etag: "tag-1",
+                supportsDirectPlay: true, supportsDirectStream: true, supportsTranscoding: true
+            ),
+        ])
 
         let result = try JellyfinPlayback.resolveMediaBrowserStream(
             response: response,

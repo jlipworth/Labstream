@@ -782,15 +782,6 @@ struct PlaybackFormalModelFindingsTests {
             client: PlexClient(identity: identity), maxVideoBitrateKbps: maxVideoBitrateKbps)
     }
 
-    /// Poll on the main actor; the bound only limits a broken test.
-    private func eventually(within seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(Int(seconds * 1000)))
-        while !condition(), ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return condition()
-    }
-
     /// The text of an app source file. Nil when it is missing.
     private static func appSource(_ relativePath: String) -> String? {
         // LabstreamTests/<this file> -> repository root.
@@ -829,8 +820,8 @@ private final class PlexFixtureRoute: @unchecked Sendable {
     }
 
     let events = TestLockedBox<[Event]>([])
-    let session: URLSession
-    private let identifier = UUID().uuidString
+    private(set) var session: URLSession!
+    private var stub: TestURLProtocolStub?
     let stopStatus = TestLockedBox(200)
     let transportFailure = TestLockedBox(URLError.Code.notConnectedToInternet)
     private let videoDecision: String
@@ -840,16 +831,36 @@ private final class PlexFixtureRoute: @unchecked Sendable {
 
     init(videoDecision: String) {
         self.videoDecision = videoDecision
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [FormalModelURLProtocol.self]
-        configuration.httpAdditionalHeaders = [FormalModelURLProtocol.routeHeader: identifier]
-        session = URLSession(configuration: configuration)
-        FormalModelURLProtocol.routes.withValue { $0[identifier] = self }
+        let stub = TestURLProtocolStub(
+            onStart: { [weak self] heldRequest in
+                self?.start(heldRequest)
+            },
+            onStop: { [weak self] heldRequest in
+                self?.record(heldRequest.request, .cancelled)
+            }
+        )
+        self.stub = stub
+        self.session = URLSession(configuration: stub.configuration)
     }
 
     deinit {
-        let identifier = identifier
-        FormalModelURLProtocol.routes.withValue { $0.removeValue(forKey: identifier) }
+        stub?.invalidate()
+    }
+
+    private func start(_ heldRequest: TestHeldURLRequest) {
+        let request = heldRequest.request
+        if failsNow(request) {
+            record(request, .began)
+            record(request, .failed)
+            heldRequest.fail(URLError(transportFailure.value))
+            return
+        }
+        receive(request) { [weak self] in
+            guard let self, !heldRequest.isFinished else { return }
+            self.record(request, .answered)
+            let (response, data) = self.response(for: request)
+            heldRequest.finish(response: response, data: data)
+        }
     }
 
     func hold(_ kinds: Set<Kind>) { holding.withValue { $0 = kinds } }
@@ -915,72 +926,6 @@ private final class PlexFixtureRoute: @unchecked Sendable {
             held.withValue { $0.append(deliver) }
         } else {
             deliver()
-        }
-    }
-}
-
-/// Session-scoped protocol for `PlexFixtureRoute`. Held responses are delivered later on the
-/// loading thread's run loop, as URLProtocol requires.
-private final class FormalModelURLProtocol: URLProtocol, @unchecked Sendable {
-    static let routeHeader = "X-Labstream-Formal-Model-Route"
-    static let routes = TestLockedBox<[String: PlexFixtureRoute]>([:])
-    private let finished = TestLockedBox(false)
-    private var route: PlexFixtureRoute?
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        request.value(forHTTPHeaderField: routeHeader) != nil
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        guard let identifier = request.value(forHTTPHeaderField: Self.routeHeader),
-              let route = Self.routes.value[identifier] else {
-            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
-            return
-        }
-        self.route = route
-        var routed = request
-        routed.setValue(nil, forHTTPHeaderField: Self.routeHeader)
-        let request = routed
-        if route.failsNow(request) {
-            route.record(request, .began)
-            route.record(request, .failed)
-            _ = finished.withValue { done in defer { done = true }; return done }
-            client?.urlProtocol(self, didFailWithError: URLError(route.transportFailure.value))
-            return
-        }
-        let loading = LoadingContext(runLoop: CFRunLoopGetCurrent(), thread: Thread.current)
-        route.receive(request) { [weak self] in
-            let deliver = { [weak self] in
-                guard let self, !self.finished.withValue({ done in defer { done = true }; return done }) else { return }
-                route.record(request, .answered)
-                let (response, data) = route.response(for: request)
-                self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                self.client?.urlProtocol(self, didLoad: data)
-                self.client?.urlProtocolDidFinishLoading(self)
-            }
-            if Thread.current == loading.thread {
-                deliver()
-            } else {
-                CFRunLoopPerformBlock(loading.runLoop, CFRunLoopMode.commonModes.rawValue, deliver)
-                CFRunLoopWakeUp(loading.runLoop)
-            }
-        }
-    }
-
-    /// The loading thread and its run loop, which URLProtocol client callbacks must use.
-    private struct LoadingContext: @unchecked Sendable {
-        let runLoop: CFRunLoop
-        let thread: Thread
-    }
-
-    override func stopLoading() {
-        let wasFinished = finished.withValue { done in defer { done = true }; return done }
-        if !wasFinished {
-            var routed = request
-            routed.setValue(nil, forHTTPHeaderField: Self.routeHeader)
-            route?.record(routed, .cancelled)
         }
     }
 }

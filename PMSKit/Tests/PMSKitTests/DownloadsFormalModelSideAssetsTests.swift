@@ -411,21 +411,11 @@ struct DownloadsFormalModelSideAssetsTests {
         #expect(policy.contains("maximumConcurrentRequests: 2"))
     }
 
-    /// The text of an app source file from `start` up to the next `end` after it. Nil when the
-    /// file or either marker is missing.
     private static func appSource(from start: String, to end: String, in relativePath: String) -> String? {
-        // PMSKit/Tests/PMSKitTests/<this file> -> repository root.
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        guard let source = try? String(
-            contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8) else { return nil }
-        return slice(source, from: start, to: end)
+        RepositorySourceReader.slice(from: start, to: end, in: relativePath)
     }
 
     private static func slice(_ text: String, from start: String, to end: String) -> String? {
-        guard let head = text.range(of: start),
-              let tail = text.range(of: end, range: head.upperBound..<text.endIndex) else { return nil }
-        return String(text[head.lowerBound..<tail.lowerBound])
+        RepositorySourceReader.slice(text, from: start, to: end)
     }
 }

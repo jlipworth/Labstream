@@ -11,18 +11,11 @@ struct DownloadJobSnapshotTests {
                         serverPrepared: Bool = true,
                         bytes: Int = 0,
                         progress: Double = 0) -> DownloadRecord {
-        DownloadRecord(ratingKey: ratingKey,
-                       title: "Fixture",
-                       localURL: URL(fileURLWithPath: "/tmp/fixture.mp4"),
-                       bytes: bytes,
-                       progress: progress,
-                       status: status,
-                       metadata: OfflineMetadata(ratingKey: ratingKey,
-                                                 title: "Fixture",
-                                                 type: "movie",
-                                                 downloadLane: lane,
-                                                 resumeMode: resumeMode,
-                                                 serverPreparedVersion: serverPrepared))
+        TestDownloadFixtures.record(
+            ratingKey: ratingKey, bytes: bytes, progress: progress, status: status,
+            metadata: TestDownloadFixtures.metadata(
+                ratingKey: ratingKey, downloadLane: lane, resumeMode: resumeMode,
+                serverPreparedVersion: serverPrepared))
     }
 
     @Test("Snapshot preserves backend lane resume and server-prepared metadata")

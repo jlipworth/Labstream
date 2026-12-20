@@ -205,11 +205,7 @@ struct EmbyCleanupTombstonePersistenceTests {
     }
 
     private func withTemporaryDirectory(_ body: (URL) throws -> Void) throws {
-        let directory = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("emby-cleanup-tombstones-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        try body(directory)
+        try DownloadTestFiles.withTemporaryDirectory("emby-cleanup-tombstones", body)
     }
 }
 

@@ -41,38 +41,15 @@ import FoundationNetworking
 ///                                                or "/library/metadata/<id>"; the probe extracts
 ///                                                the bare ratingKey for the /children traversal)
 struct LivePlexBrowseProbeTests {
-
-    private struct Config {
-        let base: LiveProbeConfig
-        let sectionKey: String
-        let showRatingKey: String
-
-        var server: URL { base.server }
-        var token: String { base.token }
-        var identity: ClientIdentity { base.identity }
-
-        init?() {
-            guard let base = LiveProbeConfig() else { return nil }
-            let env = ProcessInfo.processInfo.environment
-            guard let sectionKey = env["PLEX_LIVE_SECTION_KEY"], !sectionKey.isEmpty,
-                  let showKey = env["PLEX_LIVE_SHOW_METADATA_KEY"], !showKey.isEmpty
-            else { return nil }
-            self.base = base
-            self.sectionKey = sectionKey
-            // Accept either a bare ratingKey ("123") or a metadata path
-            // ("/library/metadata/123"); ChildrenRequest wants the bare key.
-            self.showRatingKey = showKey.split(separator: "/").last.map(String.init) ?? showKey
-        }
-    }
+    private let transport = LiveProbeTransport()
 
     private func send(_ req: PlexRequest) async throws -> (Data, Int) {
-        let (data, response) = try await URLSession.shared.data(for: req.urlRequest())
-        return (data, (response as? HTTPURLResponse)?.statusCode ?? -1)
+        try await transport.send(req.urlRequest())
     }
 
     /// `GET /library/sections` — the same authoritative PMSKit builder that the app's forwarding
     /// `BrowseAPI` facade uses.
-    private func sectionsRequest(_ cfg: Config) -> PlexRequest {
+    private func sectionsRequest(_ cfg: LiveProbeConfig) -> PlexRequest {
         PlexBrowseRequest.sections(server: cfg.server,
                                    token: cfg.token,
                                    identity: cfg.identity)
@@ -81,11 +58,11 @@ struct LivePlexBrowseProbeTests {
     /// `GET /library/sections/{key}/all` — a section's item grid, paged with the same
     /// `X-Plex-Container-Start/-Size` query items the app's grid uses. Decoded with
     /// `MetadataResponse`.
-    private func sectionGridRequest(_ cfg: Config, start: Int, size: Int) -> PlexRequest {
+    private func sectionGridRequest(_ cfg: LiveProbeConfig, sectionKey: String, start: Int, size: Int) -> PlexRequest {
         PlexBrowseRequest.sectionItems(server: cfg.server,
                                        token: cfg.token,
                                        identity: cfg.identity,
-                                       sectionKey: cfg.sectionKey,
+                                       sectionKey: sectionKey,
                                        containerStart: start,
                                        containerSize: size)
     }
@@ -117,10 +94,13 @@ struct LivePlexBrowseProbeTests {
     }
 
     @Test func livePlexBrowseProbe() async throws {
-        guard let cfg = Config() else {
+        guard let cfg = LiveProbeConfig(),
+              let sectionKey = cfg.envString("PLEX_LIVE_SECTION_KEY"),
+              let showKey = cfg.envString("PLEX_LIVE_SHOW_METADATA_KEY") else {
             print(">>> BROWSE VERDICT: SKIP — set PLEX_LIVE_SERVER / PLEX_LIVE_TOKEN / PLEX_LIVE_SECTION_KEY / PLEX_LIVE_SHOW_METADATA_KEY to run.")
             return
         }
+        let showRatingKey = LiveProbeConfig.ratingKey(showKey)
 
         // (a) Library sections list. Proves SectionsResponse parses and the configured section
         //     actually exists. Log key + type only (never the library title — it can be a media name).
@@ -133,7 +113,7 @@ struct LivePlexBrowseProbeTests {
                 return
             }
             let sections = decoded.mediaContainer.directory
-            let configuredSectionPresent = sections.contains { $0.key == cfg.sectionKey }
+            let configuredSectionPresent = sections.contains { $0.key == sectionKey }
             let hasSections = !sections.isEmpty
             print(">>> BROWSE [sections] decoded \(sections.count) section(s); types=\(Set(sections.map(\.type)).sorted()) configuredSectionPresent=\(configuredSectionPresent)")
             #expect(hasSections, "library should expose at least one section")
@@ -145,7 +125,7 @@ struct LivePlexBrowseProbeTests {
 
         // (b) Section item grid (first page). Proves MetadataResponse parses a real listing and that
         //     paging headers are honored. Log ids/types/counts only.
-        guard let grid = try await fetchMetadata("grid", sectionGridRequest(cfg, start: 0, size: 20)) else {
+        guard let grid = try await fetchMetadata("grid", sectionGridRequest(cfg, sectionKey: sectionKey, start: 0, size: 20)) else {
             Issue.record("section grid leg failed — cannot validate the item grid.")
             return
         }
@@ -166,7 +146,7 @@ struct LivePlexBrowseProbeTests {
             PlexBrowseRequest.firstCharacters(server: cfg.server,
                                               token: cfg.token,
                                               identity: cfg.identity,
-                                              sectionKey: cfg.sectionKey),
+                                              sectionKey: sectionKey),
             as: LiveFirstCharacterResponse.self
         ) else {
             Issue.record("authoritative firstCharacters builder did not return a decodable 200")
@@ -211,12 +191,12 @@ struct LivePlexBrowseProbeTests {
             PlexBrowseRequest.metadata(server: cfg.server,
                                        token: cfg.token,
                                        identity: cfg.identity,
-                                       ratingKey: cfg.showRatingKey)
+                                       ratingKey: showRatingKey)
         ) else {
             Issue.record("authoritative metadata builder did not return a decodable 200")
             return
         }
-        let configuredMetadataPresent = metadata.metadata.contains { $0.ratingKey == cfg.showRatingKey }
+        let configuredMetadataPresent = metadata.metadata.contains { $0.ratingKey == showRatingKey }
         #expect(configuredMetadataPresent, "metadata response did not contain the configured show")
         guard configuredMetadataPresent else { throw URLError(.cannotParseResponse) }
         print(">>> BROWSE [metadata] decoded \(metadata.metadata.count) item(s); configuredItemPresent=true")
@@ -224,7 +204,7 @@ struct LivePlexBrowseProbeTests {
         // (d) TV hierarchy: show → seasons → episodes, via the authoritative children builder.
         //     Asserts parent/grandparent ids chain back coherently.
         let showReq = PlexBrowseRequest.children(server: cfg.server, token: cfg.token,
-                                                 identity: cfg.identity, ratingKey: cfg.showRatingKey)
+                                                 identity: cfg.identity, ratingKey: showRatingKey)
         guard let seasonContainer = try await fetchMetadata("seasons", showReq) else {
             Issue.record("show children leg failed — cannot traverse the TV hierarchy.")
             return
@@ -241,7 +221,7 @@ struct LivePlexBrowseProbeTests {
         }
         // The season's grandparent (its show) must point back at the show we queried.
         if let gp = season.grandparentRatingKey {
-            let grandparentMatchesShow = gp == cfg.showRatingKey
+            let grandparentMatchesShow = gp == showRatingKey
             print(">>> BROWSE [seasons] season id=<set> grandparentMatchesShow=\(grandparentMatchesShow)")
             #expect(grandparentMatchesShow, "season grandparent should equal the queried show")
             guard grandparentMatchesShow else { throw URLError(.cannotParseResponse) }
@@ -271,7 +251,7 @@ struct LivePlexBrowseProbeTests {
                 guard parentMatchesSeason else { throw URLError(.cannotParseResponse) }
             }
             if let grand = ep.grandparentRatingKey {
-                let grandparentMatchesShow = grand == cfg.showRatingKey
+                let grandparentMatchesShow = grand == showRatingKey
                 #expect(grandparentMatchesShow, "episode grandparent should equal the queried show")
                 guard grandparentMatchesShow else { throw URLError(.cannotParseResponse) }
             }

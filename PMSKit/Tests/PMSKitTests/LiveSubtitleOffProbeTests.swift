@@ -36,50 +36,20 @@ import FoundationNetworking
 /// dumps print language codes/codecs/flags, not display titles (probe output itself may still
 /// contain the searched title — read it, don't commit it).
 struct LiveSubtitleOffProbeTests {
-
-    private struct Config {
-        let base: LiveProbeConfig
-        let query: String
-        let cappedKbps: Int
-
-        var server: URL { base.server }
-        var token: String { base.token }
-        var identity: ClientIdentity { base.identity }
-
-        init?() {
-            let env = ProcessInfo.processInfo.environment
-            guard let base = LiveProbeConfig(env),
-                  let query = env["PLEX_LIVE_SUBTITLE_OFF_QUERY"], !query.isEmpty
-            else { return nil }
-            self.base = base
-            self.query = query
-            self.cappedKbps = env["PLEX_LIVE_SUBTITLE_OFF_KBPS"].flatMap(Int.init) ?? 3_000
-        }
-    }
-
     // MARK: - Plumbing
 
-    private func get(_ cfg: Config, path: String, query: [URLQueryItem] = []) async throws -> (Int, Data) {
-        guard var components = URLComponents(url: cfg.server, resolvingAgainstBaseURL: false) else {
-            return (-1, Data())
-        }
-        components.path = path
-        if !query.isEmpty { components.queryItems = query }
-        guard let url = components.url else { return (-1, Data()) }
-        var req = URLRequest(url: url)
-        for (name, value) in PlexHeaders.standard(identity: cfg.identity, token: cfg.token) {
-            req.setValue(value, forHTTPHeaderField: name)
-        }
-        let (data, response) = try await URLSession.shared.data(for: req)
+    private func get(_ cfg: LiveProbeConfig, path: String, query: [URLQueryItem] = []) async throws -> (Int, Data) {
+        let req = cfg.plexRequest(path: path, query: query)
+        let (data, response) = try await URLSession.shared.data(for: req.urlRequest())
         return ((response as? HTTPURLResponse)?.statusCode ?? -1, data)
     }
 
     /// Resolve the search query to the metadata key of the item to probe. For a show hit,
     /// descend to allLeaves and pick the most recently viewed episode — the one whose part
     /// selection state actually shaped the user's last session.
-    private func resolveItem(_ cfg: Config) async throws -> String? {
+    private func resolveItem(_ cfg: LiveProbeConfig, query: String) async throws -> String? {
         let (status, data) = try await get(cfg, path: "/hubs/search",
-                                           query: [.init(name: "query", value: cfg.query),
+                                           query: [.init(name: "query", value: query),
                                                    .init(name: "limit", value: "10")])
         guard status == 200,
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -116,7 +86,7 @@ struct LiveSubtitleOffProbeTests {
 
     /// Dump the part's subtitle streams with the flags that matter (selected/default/forced).
     /// Returns the part so the caller can reason about what `subtitles=auto` will do with it.
-    private func dumpPartSelection(_ cfg: Config, metadataKey: String) async throws -> Part? {
+    private func dumpPartSelection(_ cfg: LiveProbeConfig, metadataKey: String) async throws -> Part? {
         let (status, data) = try await get(cfg, path: metadataKey,
                                            query: [.init(name: "includeStreams", value: "1")])
         guard status == 200,
@@ -140,7 +110,7 @@ struct LiveSubtitleOffProbeTests {
 
     /// Fetch the app's real `subtitles=auto` HLS master at the given cap and print every
     /// legible-rendition line with its flags, then stop the transcode session it spun up.
-    private func dumpManifest(_ cfg: Config, metadataKey: String, kbps: Int, label: String) async throws {
+    private func dumpManifest(_ cfg: LiveProbeConfig, metadataKey: String, kbps: Int, label: String) async throws {
         let sessionID = "live-suboff-\(UUID().uuidString)"
         let request = TranscodeRequest(server: cfg.server, token: cfg.token, identity: cfg.identity,
                                        metadataKey: metadataKey,
@@ -183,7 +153,7 @@ struct LiveSubtitleOffProbeTests {
     /// PUT the part-level subtitle selection (0 = deselect) — the same mechanic the app's
     /// burn path uses, and the mechanic an explicit "Off" must use to stop `subtitles=auto`
     /// from burning a server-selected stream.
-    private func putSubtitleSelection(_ cfg: Config, partID: Int, streamID: Int) async throws -> Int {
+    private func putSubtitleSelection(_ cfg: LiveProbeConfig, partID: Int, streamID: Int) async throws -> Int {
         let req = StreamSelectionRequest.selectSubtitleStream(server: cfg.server, token: cfg.token,
                                                               identity: cfg.identity,
                                                               partID: partID,
@@ -193,15 +163,17 @@ struct LiveSubtitleOffProbeTests {
     }
 
     @Test func liveSubtitleOffProbe() async throws {
-        guard let cfg = Config() else {
+        guard let cfg = LiveProbeConfig(),
+              let query = cfg.envString("PLEX_LIVE_SUBTITLE_OFF_QUERY") else {
             print(">>> SUBOFF skipped: set PLEX_LIVE_SERVER / PLEX_LIVE_TOKEN / PLEX_LIVE_SUBTITLE_OFF_QUERY to run.")
             return
         }
-        guard let metadataKey = try await resolveItem(cfg) else { return }
+        let cappedKbps = cfg.envInt("PLEX_LIVE_SUBTITLE_OFF_KBPS", default: 3_000)
+        guard let metadataKey = try await resolveItem(cfg, query: query) else { return }
         let part = try await dumpPartSelection(cfg, metadataKey: metadataKey)
         // Copy lane (Maximum) and a capped transcode lane — the muxed/burned outcome can differ.
         try await dumpManifest(cfg, metadataKey: metadataKey, kbps: 200_000, label: "copy")
-        try await dumpManifest(cfg, metadataKey: metadataKey, kbps: cfg.cappedKbps, label: "capped")
+        try await dumpManifest(cfg, metadataKey: metadataKey, kbps: cappedKbps, label: "capped")
 
         // Optional MUTATION phase (PLEX_LIVE_SUBTITLE_OFF_MUTATE=1): prove causation by
         // deselecting the part's subtitle, re-probing, then RESTORING the original selection —
@@ -214,7 +186,7 @@ struct LiveSubtitleOffProbeTests {
         print(">>> SUBOFF MUTATE deselect part=\(part.id) HTTP \(clearStatus)")
         guard clearStatus == 200 else { return }
         try await dumpManifest(cfg, metadataKey: metadataKey, kbps: 200_000, label: "copy-deselected")
-        try await dumpManifest(cfg, metadataKey: metadataKey, kbps: cfg.cappedKbps, label: "capped-deselected")
+        try await dumpManifest(cfg, metadataKey: metadataKey, kbps: cappedKbps, label: "capped-deselected")
         let restoreStatus = try await putSubtitleSelection(cfg, partID: part.id, streamID: selected.id)
         print(">>> SUBOFF MUTATE restored stream=\(selected.id) HTTP \(restoreStatus)")
         #expect(restoreStatus == 200, "failed to restore the original part subtitle selection")

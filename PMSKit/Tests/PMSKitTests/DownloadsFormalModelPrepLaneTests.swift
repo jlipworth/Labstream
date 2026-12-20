@@ -217,17 +217,7 @@ struct DownloadsFormalModelPrepLaneTests {
         }
     }
 
-    /// The text of an app source file from the first `from` marker through the next `through`
-    /// marker. Nil when the file or either marker is missing.
     private static func appSource(in relativePath: String, from: String, through: String) -> String? {
-        // PMSKit/Tests/PMSKitTests/<this file> -> repository root.
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        guard let source = try? String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8),
-              let start = source.range(of: from),
-              let end = source.range(of: through, range: start.upperBound..<source.endIndex)
-        else { return nil }
-        return String(source[start.lowerBound..<end.upperBound])
+        RepositorySourceReader.range(in: relativePath, from: from, through: through)
     }
 }

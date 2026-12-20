@@ -818,38 +818,10 @@ private enum BackendFailure: Error, Equatable {
     case http(Int)
 }
 
-private actor ControlledMetadataFetch {
-    private var continuations: [Int: CheckedContinuation<MediaItem, Error>] = [:]
-    private var startWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
-    private(set) var startedCount = 0
+private typealias ControlledMetadataFetch = ControlledAsyncCall<Int, MediaItem>
 
-    func fetch() async throws -> MediaItem {
-        let attempt = startedCount
-        startedCount += 1
-        resumeStartWaiters()
-        return try await withCheckedThrowingContinuation { continuation in
-            continuations[attempt] = continuation
-        }
-    }
-
-    func waitUntilStarted(count: Int) async {
-        guard startedCount < count else { return }
-        await withCheckedContinuation { continuation in
-            startWaiters.append((count, continuation))
-        }
-    }
-
-    func succeed(attempt: Int, item: MediaItem) {
-        continuations.removeValue(forKey: attempt)?.resume(returning: item)
-    }
-
-    func fail(attempt: Int, error: Error) {
-        continuations.removeValue(forKey: attempt)?.resume(throwing: error)
-    }
-
-    private func resumeStartWaiters() {
-        let ready = startWaiters.filter { startedCount >= $0.count }
-        startWaiters.removeAll { startedCount >= $0.count }
-        ready.forEach { $0.continuation.resume() }
-    }
+private extension ControlledAsyncCall where Key == Int, Output == MediaItem {
+    func fetch() async throws -> MediaItem { try await call() }
+    func succeed(attempt: Int, item: MediaItem) { succeed(at: attempt, with: item) }
+    func fail(attempt: Int, error: Error) { fail(at: attempt, with: error) }
 }
