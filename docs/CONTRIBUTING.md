@@ -60,7 +60,7 @@ tests supplement rather than replace the affected app build and
 [observable simulator smoke](DEVELOPMENT.md#install-and-observe-a-simulator-smoke).
 
 When a linked worktree's work is complete, follow the
-[`merge-worktree` skill](https://github.com/jlipworth/Labstream/blob/main/.claude/skills/merge-worktree/SKILL.md)
+[`merge-worktree` skill](https://github.com/jlipworth/Labstream/blob/main/.agents/skills/merge-worktree/SKILL.md)
 to integrate it and close out its simulators, staged Mac apps, worktree, and branch; see also
 [Linked-worktree simulator cleanup](DEVELOPMENT.md#linked-worktree-simulator-cleanup).
 

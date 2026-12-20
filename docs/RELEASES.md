@@ -119,7 +119,7 @@ acceptance remain platform-specific.
 `1.8.0` is the current source marketing version (`CFBundleShortVersionString`). A new marketing
 version begins at build 1; each replacement upload for the same platform and marketing version must
 use a higher build number. The repository's
-[`bump-version` skill](https://github.com/jlipworth/Labstream/blob/main/.claude/skills/bump-version/SKILL.md)
+[`bump-version` skill](https://github.com/jlipworth/Labstream/blob/main/.agents/skills/bump-version/SKILL.md)
 owns the per-platform bump, tagging, and verification procedure.
 
 ## Privacy label and open deferrals

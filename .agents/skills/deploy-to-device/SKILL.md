@@ -142,8 +142,8 @@ UI on the headset is the close-out for a device deploy.
 
 ## Codex / cross-agent note
 
-Codex reads the mirrored copy at `.codex/skills/deploy-to-device/SKILL.md`; edit both
-copies together. The script is the portable surface — both Claude and Codex should call
-`scripts/deploy-to-device.sh` rather than re-deriving signing. Keep the script as the
-single source of truth; if the team id, device, or bundle-id strategy changes, update the
-script + both copies of this file together.
+This skill lives canonically at `.agents/skills/deploy-to-device/SKILL.md`, with
+`.claude/skills` and `.codex/skills` symlinked to `../.agents/skills`. The script is the
+portable surface — all agents should call `scripts/deploy-to-device.sh` rather than
+re-deriving signing. Keep the script as the single source of truth; if the team id,
+device, or bundle-id strategy changes, update the script and this file together.

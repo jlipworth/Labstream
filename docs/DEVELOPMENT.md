@@ -387,7 +387,7 @@ the main worktree's golden simulator.
 
 The full merge-and-closeout procedure (rebase, validation, doc and plan lifecycle, issue status,
 simulator and macOS host-app teardown, worktree removal, and branch deletion) is the
-[`merge-worktree` skill](https://github.com/jlipworth/Labstream/blob/main/.claude/skills/merge-worktree/SKILL.md).
+[`merge-worktree` skill](https://github.com/jlipworth/Labstream/blob/main/.agents/skills/merge-worktree/SKILL.md).
 
 ## Build and run the macOS target
 
@@ -565,7 +565,7 @@ is signed into Xcode, or use the Ad Hoc wrapper below.
 
 For an install that must outlive a development provisioning profile (for example, offline use away
 from the development Mac), use TestFlight (see the
-[`testflight-deploy` skill](https://github.com/jlipworth/Labstream/blob/main/.claude/skills/testflight-deploy/SKILL.md))
+[`testflight-deploy` skill](https://github.com/jlipworth/Labstream/blob/main/.agents/skills/testflight-deploy/SKILL.md))
 or the distribution-signed Ad Hoc wrapper instead. It requires an Apple
 Distribution certificate and a non-expired Ad Hoc provisioning profile that includes the headset's UDID:
 
