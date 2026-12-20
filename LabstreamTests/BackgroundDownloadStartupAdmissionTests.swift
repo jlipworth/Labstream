@@ -661,7 +661,7 @@ struct BackgroundDownloadStartupAdmissionTests {
     }
 
     enum UnreadableIndex: Sendable {
-        /// A current schema-4 envelope whose row cannot decode must not be leniently truncated.
+        /// A current schema-5 envelope whose row cannot decode must not be leniently truncated.
         case malformedCurrentRow
         /// Bytes that are not JSON at all.
         case notJSON
@@ -672,7 +672,7 @@ struct BackgroundDownloadStartupAdmissionTests {
             switch self {
             case .malformedCurrentRow:
                 return try JSONSerialization.data(withJSONObject: [
-                    "schemaVersion": 4,
+                    "schemaVersion": DownloadIndexCoding.currentSchemaVersion,
                     "rows": ["not-a-download-row"],
                 ])
             case .notJSON:

@@ -4,15 +4,16 @@ import PMSKit
 import Testing
 @testable import Labstream
 
-/// P3b upgrade pass: a v4 index keeps complete, unverified and paused static-range rows, removes
-/// every other row through Delete before `.ready`, records the notice once, and stamps v5.
+/// Manager startup admission contract for the v5-only baseline:
+/// - v5 libraries reach `.ready` with all rows intact and keep writing v5;
+/// - pre-v5 indexes (including v4) trigger destructive reset to a fresh empty v5 envelope;
+/// - future schemas (v6+) and corrupt JSON fail closed as `.blocked` without resetting disk state.
 @MainActor
-@Suite("Manager schema upgrade", .downloadTestFiles, .serialized)
+@Suite("Manager schema v5 admission", .downloadTestFiles, .serialized)
 struct ManagerSchemaUpgradeTests {
-    @Test("A v4 library keeps finished and paused-static rows, removes the rest, and stamps v5")
-    func upgradeKeepsPartialsAndRemovesInFlightRows() async throws {
-        let directory = try makeDirectory("upgrade")
-
+    @Test("A v5 library reaches .ready with all rows intact and stays v5 on disk")
+    func v5LibraryLoadsReadyAndPreservesRows() async throws {
+        let directory = try makeDirectory("v5-ready")
 
         let seedStore = DownloadTestFiles.store(baseDirectory: directory)
         let complete = try seed("plex:complete", status: .complete, mode: .staticByteRange,
@@ -23,83 +24,93 @@ struct ManagerSchemaUpgradeTests {
                                   in: seedStore)
         let failed = try seed("plex:failed", status: .failed, mode: .staticByteRange,
                               in: seedStore)
-        let queued = try seed("plex:queued", status: .queued, mode: .staticByteRange,
-                              in: seedStore)
+        guard case .committed = await seedStore.flushPersistence(timeout: 5) else {
+            Issue.record("Expected the v5 seed to commit"); return
+        }
+        #expect(try schemaVersion(directory) == 5)
+
+        let store = DownloadTestFiles.store(baseDirectory: directory)
+        #expect(store.startupIndexProbe == .current)
+        #expect(store.startupIndexAdmission() == .current)
+        let (manager, session) = makeManager(store: store)
+        defer { session.invalidateInjectedSessionForTesting() }
+        #expect(await waitUntil { manager.startupRecoveryState == .ready })
+
+        for key in [complete, pausedStatic, pausedLive, failed] {
+            #expect(store.record(for: key) != nil)
+        }
+        #expect(try schemaVersion(directory) == 5)
+    }
+
+    @Test("A v4 library fails admission as requiresDestructiveReset(4) and manager resets to empty v5")
+    func v4LibraryResetsDestructivelyToEmptyV5() async throws {
+        let directory = try makeDirectory("v4-reset")
+
+        let seedStore = DownloadTestFiles.store(baseDirectory: directory)
+        _ = try seed("plex:legacy-v4", status: .complete, mode: .staticByteRange, in: seedStore)
         guard case .committed = await seedStore.flushPersistence(timeout: 5) else {
             Issue.record("Expected the seed to commit"); return
         }
         try rewriteEnvelope(directory) { $0["schemaVersion"] = 4 }
 
         let store = DownloadTestFiles.store(baseDirectory: directory)
-        #expect(store.requiresSchemaUpgrade)
+        #expect(store.startupIndexProbe == .unsupported(schemaVersion: 4))
+        #expect(store.startupIndexAdmission() == .requiresDestructiveReset(schemaVersion: 4))
+
         let (manager, session) = makeManager(store: store)
         defer { session.invalidateInjectedSessionForTesting() }
         #expect(await waitUntil { manager.startupRecoveryState == .ready })
 
-        // Kept rows survive; removed rows were handed to Delete before `.ready` was observable.
-        #expect(store.record(for: complete) != nil)
-        #expect(store.record(for: pausedStatic) != nil)
-        for removed in [pausedLive, failed, queued] {
-            #expect(!store.attemptAdmitsWork(removed), "handed to Delete before ready")
-        }
-        #expect(await waitUntil {
-            [pausedLive, failed, queued].allSatisfy { store.record(for: $0) == nil }
-        })
-        #expect(manager.upgradeNotice?.retiredCount == 3)
-        #expect(!store.requiresSchemaUpgrade)
-        guard case .committed = await store.flushPersistence(timeout: 5) else {
-            Issue.record("Expected the stamp to commit"); return
-        }
+        #expect(store.startupIndexProbe == .current)
+        #expect(store.startupIndexAdmission() == .current)
+        #expect(store.records.isEmpty)
+        #expect(manager.records.isEmpty)
         #expect(try schemaVersion(directory) == 5)
-
-        // A v5 relaunch runs no pass and keeps the notice until it is dismissed.
-        let reloaded = DownloadTestFiles.store(baseDirectory: directory)
-        #expect(!reloaded.requiresSchemaUpgrade)
-        let authority = store.durableCleanupAuthorityDirectory
-        #expect(DownloadUpgradeNotice.load(from: authority)?.retiredCount == 3)
-        manager.dismissUpgradeNotice()
-        #expect(manager.upgradeNotice == nil)
-        #expect(DownloadUpgradeNotice.load(from: authority) == nil)
+        #expect(try rowCount(directory) == 0)
     }
 
-    @Test("A repeated pass counts each removal once")
-    func noticeUnionIsIdempotent() throws {
-        let directory = try makeDirectory("notice")
+    @Test("A future v6 schema fails closed in the manager as blocked without modifying disk")
+    func futureSchemaBlocksManagerWithoutReset() async throws {
+        let directory = try makeDirectory("v6-blocked")
+        let indexURL = directory.appendingPathComponent("index.json")
+        let bytes = Data(#"{"rows":[],"schemaVersion":6}"#.utf8)
+        try bytes.write(to: indexURL, options: .atomic)
 
-        var notice = DownloadUpgradeNotice()
-        notice.retiredAttemptIDs.formUnion(["a", "b"])
-        #expect(notice.save(to: directory))
-        var again = DownloadUpgradeNotice.load(from: directory) ?? DownloadUpgradeNotice()
-        again.retiredAttemptIDs.formUnion(["b"])
-        #expect(again.save(to: directory))
-        #expect(DownloadUpgradeNotice.load(from: directory)?.retiredCount == 2)
+        let store = DownloadTestFiles.store(baseDirectory: directory)
+        #expect(store.startupIndexProbe == .unreadable)
+        #expect(store.startupIndexAdmission() == .unreadableIndex)
+
+        let (manager, session) = makeManager(store: store)
+        defer { session.invalidateInjectedSessionForTesting() }
+        #expect(await waitUntil {
+            if case .blocked = manager.startupRecoveryState { return true }
+            return false
+        })
+        #expect(manager.startupRecoveryState != .ready)
+        #expect(store.startupIndexAdmission() == .unreadableIndex)
+        #expect(try Data(contentsOf: indexURL) == bytes)
     }
 
-    @Test("A failed durable notice save is carried to the next load; shared legacy IDs count twice")
-    func noticeSurvivesFailedSaveAndCountsFullKeys() throws {
-        let directory = try makeDirectory("notice-fail")
+    @Test("Corrupt JSON fails closed in the manager as blocked without modifying disk")
+    func corruptJSONBlocksManagerWithoutReset() async throws {
+        let directory = try makeDirectory("corrupt-blocked")
+        let indexURL = directory.appendingPathComponent("index.json")
+        let bytes = Data("{not valid json".utf8)
+        try bytes.write(to: indexURL, options: .atomic)
 
-        let defaults = try #require(UserDefaults(suiteName: "notice-\(UUID().uuidString)"))
-        let shared = DownloadAttemptID(rawValue: "legacy-shared")!
-        var notice = DownloadUpgradeNotice()
-        notice.retiredAttemptIDs = [
-            DownloadUpgradeNotice.entry(for: DownloadAttemptKey(ratingKey: "plex:a", attemptID: shared)),
-            DownloadUpgradeNotice.entry(for: DownloadAttemptKey(ratingKey: "plex:b", attemptID: shared)),
-        ]
-        #expect(notice.retiredCount == 2)
+        let store = DownloadTestFiles.store(baseDirectory: directory)
+        #expect(store.startupIndexProbe == .unreadable)
+        #expect(store.startupIndexAdmission() == .unreadableIndex)
 
-        // An authority "directory" that is a file makes the durable save fail.
-        let blocked = directory.appendingPathComponent("not-a-directory")
-        try Data([1]).write(to: blocked)
-        #expect(!notice.save(to: blocked))
-        notice.saveFallback(defaults)
-        #expect(DownloadUpgradeNotice.load(from: directory, fallback: defaults)?.retiredCount == 2)
-
-        // The next durable save absorbs the fallback.
-        let merged = try #require(DownloadUpgradeNotice.load(from: directory, fallback: defaults))
-        #expect(merged.save(to: directory))
-        DownloadUpgradeNotice.clearFallback(defaults)
-        #expect(DownloadUpgradeNotice.load(from: directory, fallback: defaults)?.retiredCount == 2)
+        let (manager, session) = makeManager(store: store)
+        defer { session.invalidateInjectedSessionForTesting() }
+        #expect(await waitUntil {
+            if case .blocked = manager.startupRecoveryState { return true }
+            return false
+        })
+        #expect(manager.startupRecoveryState != .ready)
+        #expect(store.startupIndexAdmission() == .unreadableIndex)
+        #expect(try Data(contentsOf: indexURL) == bytes)
     }
 
     // MARK: - Fixtures
@@ -127,6 +138,12 @@ struct ManagerSchemaUpgradeTests {
             as? Int
     }
 
+    private func rowCount(_ directory: URL) throws -> Int? {
+        let data = try Data(contentsOf: directory.appendingPathComponent("index.json"))
+        return ((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["rows"]
+            as? [Any])?.count
+    }
+
     private func rewriteEnvelope(_ directory: URL, _ edit: (inout [String: Any]) -> Void) throws {
         let url = directory.appendingPathComponent("index.json")
         var object = try #require(
@@ -138,7 +155,7 @@ struct ManagerSchemaUpgradeTests {
     private func makeManager(store: DownloadStore) -> (DownloadManager, BackgroundDownloadSession) {
         let session = BackgroundDownloadSession(store: store, protocolClasses: [])
         let appModel = AppModel(identity: PlatformClientIdentity.make(
-            clientIdentifier: "schema-upgrade-\(UUID().uuidString)"), activeBackend: .jellyfin)
+            clientIdentifier: "schema-v5-\(UUID().uuidString)"), activeBackend: .jellyfin)
         appModel.serverBaseURL = nil
         appModel.serverToken = nil
         appModel.jellyfinServerBaseURL = nil
@@ -160,7 +177,7 @@ struct ManagerSchemaUpgradeTests {
     }
 
     private func makeDirectory(_ label: String) throws -> URL {
-        try DownloadTestFiles.makeDirectory("schema-upgrade-\(label)", downloadsSubdirectory: true)
+        try DownloadTestFiles.makeDirectory("schema-v5-\(label)", downloadsSubdirectory: true)
     }
 }
 #endif

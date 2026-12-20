@@ -4,7 +4,7 @@ import PMSKit
 import Testing
 @testable import Labstream
 
-/// P3a store pins: additive lifecycle/history in the v4 envelope, structural derivation for rows
+/// P3a store pins: additive lifecycle/history in the v5 envelope, structural derivation for rows
 /// written without them, and rollback compatibility with binaries that drop them (R2-3, R2-6).
 @Suite("Download lifecycle store compatibility", .downloadTestFiles, .serialized)
 struct DownloadLifecycleStoreTests {
@@ -656,7 +656,8 @@ struct DownloadLifecycleStoreTests {
                 "metadata": ["ratingKey": "plex:kept", "title": "Kept", "type": "movie",
                              "downloadAttemptID": id.rawValue],
             ]
-            try JSONSerialization.data(withJSONObject: ["schemaVersion": 4, "rows": [row]])
+            try JSONSerialization.data(
+                withJSONObject: ["schemaVersion": DownloadIndexCoding.currentSchemaVersion, "rows": [row]])
                 .write(to: index)
             #expect(store.reprobeBlockedIndex() == .current)
             #expect(store.record(for: "plex:kept")?.status == .complete)

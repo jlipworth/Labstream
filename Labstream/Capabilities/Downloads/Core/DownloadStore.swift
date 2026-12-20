@@ -740,19 +740,7 @@ final class DownloadStore: @unchecked Sendable {
     private let cleanupAuthorityDirectory: URL       // survives destructive Downloads-root reset
     private let fileManager: FileManager
     private let embyCleanupJournal: EmbyConvertCleanupJournal
-    private let indexWriter: RevisionedPersistenceWriter<IndexSnapshot>
-    /// One persisted index revision: its rows and the schema version they are written as (P3b).
-    /// The version is captured with the snapshot under `lock`, so every snapshot enqueued after
-    /// `stampSchemaV5()` is v5 and every earlier one keeps the loaded version.
-    private struct IndexSnapshot: Sendable {
-        let schemaVersion: Int
-        let rows: [Row]
-    }
-    /// The version snapshots are encoded with (guarded by `lock`). An existing index keeps the
-    /// version it was loaded with (v4 until upgraded); a new or reset index is current.
-    private var indexSchemaVersion = DownloadIndexCoding.currentSchemaVersion
-    /// The version the index was loaded with, for the manager's upgrade decision.
-    private var loadedSchemaVersion = DownloadIndexCoding.currentSchemaVersion
+    private let indexWriter: RevisionedPersistenceWriter<[Row]>
     private let rootIndexPersistence: IndexPersistence
     private let artifactFilesystem: DownloadArtifactFilesystem
     private let storeFilesystem: DownloadStoreFilesystem
@@ -859,9 +847,9 @@ final class DownloadStore: @unchecked Sendable {
         self.embyCleanupJournal = EmbyConvertCleanupJournal(
             directory: authority,
             persistence: embyCleanupPersistence ?? .live)
-        self.indexWriter = RevisionedPersistenceWriter<IndexSnapshot>(
-            encode: { snapshot in
-                try DownloadIndexCoding.encode(snapshot.rows, schemaVersion: snapshot.schemaVersion)
+        self.indexWriter = RevisionedPersistenceWriter<[Row]>(
+            encode: { rows in
+                try DownloadIndexCoding.encode(rows)
             },
             commit: { data in try indexPersistence.atomicWrite(data, indexURL) },
             failureObserver: { failure in
@@ -1033,7 +1021,7 @@ final class DownloadStore: @unchecked Sendable {
 
     /// Called only after the background session has reached an empty task-list fixed point.
     /// The old tree is never traversed: rename quarantines it atomically, parent fsync makes that
-    /// namespace transition durable, and an independently durable empty v4 envelope is installed.
+    /// namespace transition durable, and an independently durable empty v5 envelope is installed.
     func replaceUnsupportedRootWithCurrentEmptyStore() -> UnsupportedRootResetResult {
         guard case .unsupported = lock.withLock({ startupSchemaProbe }) else {
             return .notRequired
@@ -2545,56 +2533,6 @@ final class DownloadStore: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// P3b: true while the index was loaded as v4 and has not been stamped v5 in this process.
-    /// Until the stamp commits, the v4 file holds the latest committed v4 state (possibly with
-    /// some removals already barriered or done); a relaunch reclassifies what remains. The manager runs the upgrade pass exactly when this holds.
-    var requiresSchemaUpgrade: Bool {
-        lock.withLock { loadedSchemaVersion < DownloadIndexCoding.currentSchemaVersion
-            && indexSchemaVersion < DownloadIndexCoding.currentSchemaVersion }
-    }
-
-    /// P3b candidates, fixed when the upgrade pass starts (maintainer decision "keep partials"):
-    /// every owned row that is not complete, unverified or paused on the static-range route, and
-    /// is not already being deleted or publishing a legacy validated promotion.
-    func schemaUpgradeCandidates() -> [DownloadAttemptKey] {
-        lock.lock(); defer { lock.unlock() }
-        return rows.values.compactMap { row -> DownloadAttemptKey? in
-            guard let attemptID = row.attemptID else { return nil }
-            switch row.lifecycle {
-            case .complete, .unverified: return nil
-            case .paused where row.metadata?.resolvedResumeMode(ratingKey: row.ratingKey)
-                == .staticByteRange: return nil
-            default: break
-            }
-            guard row.pendingValidatedPromotionStatus == nil, !row.deletionPending,
-                  !Self.hasPendingRowDeletion(row) else { return nil }
-            return DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: attemptID)
-        }.sorted { $0.ratingKey < $1.ratingKey }
-    }
-
-    /// P3b rescue rule (rev 10): a candidate is spared only if transport has since completed it.
-    func schemaUpgradeRescues(_ key: DownloadAttemptKey) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard let row = rows[key.ratingKey], row.attemptID == key.attemptID else { return true }
-        return row.lifecycle == .complete || row.lifecycle == .unverified
-    }
-
-    /// P3b stamp: every snapshot enqueued from now on is v5. Unverified rows without a recorded
-    /// reason get `migratedUnknown` in the same snapshot. Not awaited by the caller: a failed
-    /// commit stays dirty for the ordinary writer, and a crash leaves the latest committed v4
-    /// state (no row created after the upgrade), so the next launch reclassifies what remains.
-    @discardableResult
-    func stampSchemaV5() -> PersistenceTicket {
-        lock.lock(); defer { lock.unlock() }
-        for (ratingKey, var row) in rows
-        where row.lifecycle == .unverified && row.history.unverifiedReason == nil {
-            row.history.unverifiedReason = .migratedUnknown
-            setRowLocked(row, for: ratingKey)
-        }
-        indexSchemaVersion = DownloadIndexCoding.currentSchemaVersion
-        return enqueuePersistenceLocked()
-    }
-
     /// The exact attempt's P3a lifecycle and history.
     func lifecycleState(for key: DownloadAttemptKey) -> DownloadLifecycleState? {
         lock.lock(); defer { lock.unlock() }
@@ -3196,10 +3134,10 @@ final class DownloadStore: @unchecked Sendable {
             row.history.admissionIntent = .retryRequested
             setRowLocked(row, for: key.ratingKey)
         }
-        let candidateSnapshot = IndexSnapshot(schemaVersion: indexSchemaVersion, rows: Array(rows.values))
+        let candidateRows = Array(rows.values)
         nextPersistenceRevision += 1
         let ticket = PersistenceTicket(revision: nextPersistenceRevision)
-        indexWriter.submit(revision: ticket.revision, snapshot: candidateSnapshot)
+        indexWriter.submit(revision: ticket.revision, snapshot: candidateRows)
         lock.unlock()
 
         let writerResult = indexWriter.waitSynchronouslyForOutcome(through: ticket.revision)
@@ -3209,8 +3147,7 @@ final class DownloadStore: @unchecked Sendable {
         // Atomic replacement can succeed and then surface an error. Encoding is deterministic
         // (`sortedKeys` over the exact submitted snapshot value), so byte equality proves the
         // candidate is already durable; keep the published plan rather than compensating it away.
-        let candidateData = try? DownloadIndexCoding.encode(
-            candidateSnapshot.rows, schemaVersion: candidateSnapshot.schemaVersion)
+        let candidateData = try? DownloadIndexCoding.encode(candidateRows)
         if let candidateData, (try? Data(contentsOf: indexURL)) == candidateData {
             return .applied(inserted: records.count, retried: retryAttempts.count)
         }
@@ -6185,8 +6122,6 @@ final class DownloadStore: @unchecked Sendable {
             loaded[repaired.ratingKey] = repaired
         }
         lock.lock(); defer { lock.unlock() }
-        indexSchemaVersion = result.schemaVersion
-        loadedSchemaVersion = result.schemaVersion
         rows = loaded
         startupSchemaProbe = probe
         if !retiredSideAssetPaths.isEmpty {
@@ -6241,13 +6176,12 @@ final class DownloadStore: @unchecked Sendable {
     }
 
     private func enqueuePersistenceLocked() -> PersistenceTicket {
-        // Defense in depth for legacy/global write entry points (including schema stamping):
+        // Defense in depth for legacy/global write entry points:
         // no snapshot can overwrite the real index before the startup worker has loaded it.
         guard startupSchemaProbe != nil else { return PersistenceTicket(revision: nextPersistenceRevision) }
         nextPersistenceRevision += 1
         let ticket = PersistenceTicket(revision: nextPersistenceRevision)
-        indexWriter.submit(revision: ticket.revision, snapshot: IndexSnapshot(
-            schemaVersion: indexSchemaVersion, rows: Array(rows.values)))
+        indexWriter.submit(revision: ticket.revision, snapshot: Array(rows.values))
         #if DEBUG
         persistenceDidSubmitForP6Testing?(ticket)
         #endif
@@ -6334,7 +6268,7 @@ final class DownloadStore: @unchecked Sendable {
     }
 
     private static func mapPersistenceResult(
-        _ result: RevisionedPersistenceWriter<IndexSnapshot>.FlushResult
+        _ result: RevisionedPersistenceWriter<[Row]>.FlushResult
     ) -> PersistenceFlushResult {
         switch result {
         case .committed(let revision):

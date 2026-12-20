@@ -21,62 +21,70 @@ struct DownloadIndexCodingTests {
     @Test func startupProbeSeparatesMissingCurrentUnsupportedAndUnreadable() throws {
         #expect(DownloadIndexCoding.startupProbe(data: nil) == .missing)
         #expect(DownloadIndexCoding.startupProbe(data: try DownloadIndexCoding.encode([StubRow]())) == .current)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":5,"rows":[]}"#)) == .current)
+
+        // Pre-1.8.0 schemas (v1 bare array and v2..v4 envelopes) and missing schemaVersion all
+        // classify as unsupported and require destructive reset.
         #expect(DownloadIndexCoding.startupProbe(data: data("[]")) == .unsupported(schemaVersion: 1))
         #expect(DownloadIndexCoding.startupProbe(
             data: data(#"{"schemaVersion":2,"rows":[]}"#)) == .unsupported(schemaVersion: 2))
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":3,"rows":[]}"#)) == .unsupported(schemaVersion: 3))
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":4,"rows":[]}"#)) == .unsupported(schemaVersion: 4))
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"rows":[]}"#)) == .unsupported(schemaVersion: nil))
+
         // A newer schema (written by a later build, then downgraded) is kept and fails closed:
         // never the destructive reset that older schemas get.
         #expect(DownloadIndexCoding.startupProbe(
-            data: data(#"{"schemaVersion":99,"rows":[]}"#)) == .unreadable)
-        #expect(DownloadIndexCoding.startupProbe(
             data: data(#"{"schemaVersion":6,"rows":[]}"#)) == .unreadable)
-        // P3b: v4 (not yet upgraded) and v5 are both admissible current shapes; 3 still resets.
         #expect(DownloadIndexCoding.startupProbe(
-            data: data(#"{"schemaVersion":4,"rows":[]}"#)) == .current)
-        #expect(DownloadIndexCoding.startupProbe(
-            data: data(#"{"schemaVersion":5,"rows":[]}"#)) == .current)
-        #expect(DownloadIndexCoding.startupProbe(
-            data: data(#"{"schemaVersion":3,"rows":[]}"#)) == .unsupported(schemaVersion: 3))
+            data: data(#"{"schemaVersion":99,"rows":[]}"#)) == .unreadable)
+
+        // Corrupt JSON, empty bytes, non-int schemaVersion, and non-array rows fail closed as
+        // unreadable.
+        #expect(DownloadIndexCoding.startupProbe(data: Data()) == .unreadable)
         #expect(DownloadIndexCoding.startupProbe(data: data("not-json")) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(data: data("42")) == .unreadable)
         #expect(DownloadIndexCoding.startupProbe(
-            data: data(#"{"schemaVersion":4,"rows":"wrong"}"#)) == .unreadable)
+            data: data(#"{"schemaVersion":"5","rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":5,"rows":"wrong"}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":5}"#)) == .unreadable)
     }
 
     // MARK: - Round trip + envelope
 
-    @Test func roundTripPreservesRows() throws {
+    @Test func roundTripPreservesRowsAndWritesSchemaV5() throws {
         let rows = [StubRow(key: "a", bytes: 10, note: "n"), StubRow(key: "b", bytes: 20, note: nil)]
-        let result = DownloadIndexCoding.decode(StubRow.self, from: try DownloadIndexCoding.encode(rows))
+        let encoded = try DownloadIndexCoding.encode(rows)
+        let envelope = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(envelope["schemaVersion"] as? Int == 5)
+        let result = DownloadIndexCoding.decode(StubRow.self, from: encoded)
         #expect(result.rows == rows)
         #expect(result.schemaVersion == DownloadIndexCoding.currentSchemaVersion)
         #expect(result.skippedRowCount == 0)
     }
 
-    @Test func encodingKeepsTheRequestedVersionAndDecodeReportsIt() throws {
-        let rows = [StubRow(key: "a", bytes: 1, note: nil)]
-        let v4 = DownloadIndexCoding.decode(
-            StubRow.self, from: try DownloadIndexCoding.encode(rows, schemaVersion: 4))
-        #expect(v4.schemaVersion == 4)
-        #expect(v4.rows == rows)
-        let v5 = DownloadIndexCoding.decode(StubRow.self, from: try DownloadIndexCoding.encode(rows))
-        #expect(v5.schemaVersion == 5)
-    }
-
     // MARK: - H8: per-row decode isolation
 
     @Test func oneCorruptRowInEnvelopeDoesNotDropTheRest() {
-        let json = #"{"schemaVersion":4,"rows":[{"key":"a","bytes":1},"garbage",{"key":"c","bytes":3}]}"#
+        let json = #"{"schemaVersion":5,"rows":[{"key":"a","bytes":1},"garbage",{"key":"c","bytes":3}]}"#
         let result = DownloadIndexCoding.decode(StubRow.self, from: data(json))
         #expect(result.rows.map(\.key) == ["a", "c"])
-        #expect(result.schemaVersion == 4)
+        #expect(result.schemaVersion == 5)
         #expect(result.skippedRowCount == 1)
     }
 
     @Test func wrongTypedFieldRowIsSkippedNotFatal() {
         // `bytes` as a string can't decode into Int — that one row drops, others survive.
-        let json = #"{"schemaVersion":4,"rows":[{"key":"a","bytes":1},{"key":"b","bytes":"oops"}]}"#
+        let json = #"{"schemaVersion":5,"rows":[{"key":"a","bytes":1},{"key":"b","bytes":"oops"}]}"#
         let result = DownloadIndexCoding.decode(StubRow.self, from: data(json))
         #expect(result.rows.map(\.key) == ["a"])
+        #expect(result.schemaVersion == 5)
         #expect(result.skippedRowCount == 1)
     }
 
@@ -88,10 +96,12 @@ struct DownloadIndexCodingTests {
         #expect(result.skippedRowCount == 0)
     }
 
-    @Test func unsupportedVersionEnvelopeIsNotDecoded() {
-        let json = #"{"schemaVersion":99,"rows":[{"key":"a","bytes":1},{"key":"bad","bytes":"oops"},{"key":"b","bytes":2}]}"#
+    @Test(arguments: [1, 2, 3, 4, 6, 99])
+    func nonCurrentVersionEnvelopeIsNotDecoded(version: Int) {
+        let json = #"{"schemaVersion":\#(version),"rows":[{"key":"a","bytes":1},{"key":"bad","bytes":"oops"},{"key":"b","bytes":2}]}"#
         let result = DownloadIndexCoding.decode(StubRow.self, from: data(json))
         #expect(result.rows.isEmpty)
+        #expect(result.schemaVersion == DownloadIndexCoding.currentSchemaVersion)
         #expect(result.skippedRowCount == 0)
     }
 }

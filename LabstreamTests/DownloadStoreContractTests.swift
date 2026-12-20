@@ -297,8 +297,8 @@ struct P6StoreInventoryTests {
 
 @Suite(.downloadTestFiles)
 struct P6StoreLoadSafetyTests {
-    @Test("P6-pin-10 loader source guard plus duplicate conservation", arguments: [4, 5], [false, true])
-    func checkedIngestion(version: Int, differentAttempt: Bool) throws {
+    @Test("P6-pin-10 loader source guard plus duplicate conservation", arguments: [false, true])
+    func checkedIngestion(differentAttempt: Bool) throws {
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Labstream/Capabilities/Downloads/Core/DownloadStore.swift")
         let text = try String(contentsOf: source, encoding: .utf8)
@@ -316,7 +316,7 @@ struct P6StoreLoadSafetyTests {
         let rows = try #require(object["rows"] as? [[String: Any]])
         var duplicate = try #require(rows.first)
         if differentAttempt { duplicate["attemptID"] = "attempt-other" }
-        object["schemaVersion"] = version
+        object["schemaVersion"] = DownloadIndexCoding.currentSchemaVersion
         object["rows"] = rows + [duplicate]
         let corrupt = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         try corrupt.write(to: index)
