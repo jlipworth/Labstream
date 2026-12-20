@@ -47,30 +47,18 @@ final class VideoNowPlayingCore {
     func updateNowPlayingInfo(elapsedMillisecondsOverride: Int? = nil,
                               playbackRateOverride: Double? = nil) {
         guard let controller, let item, let mediaLease else { return }
-        let durationMilliseconds = durationMilliseconds(for: controller)
         let paused = playbackRateOverride == 0 || controller.transport.showsPausedControl
         let snapshot = VideoNowPlayingSnapshot(
             mediaItem: item,
-            durationMilliseconds: durationMilliseconds,
+            durationMilliseconds: controller.videoNowPlayingDurationMilliseconds,
             elapsedMilliseconds: elapsedMillisecondsOverride ?? controller.currentResumeMs,
             playbackRate: playbackRateOverride ?? (paused ? 0 : Double(controller.player.rate)),
             defaultPlaybackRate: Double(controller.player.defaultRate))
-        var info: [String: Any] = [
-            MPMediaItemPropertyTitle: snapshot.title,
-            MPMediaItemPropertyMediaType: MPMediaType.movie.rawValue,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(snapshot.elapsedMilliseconds) / 1000.0,
-            MPNowPlayingInfoPropertyPlaybackRate: snapshot.playbackRate,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: snapshot.defaultPlaybackRate,
-        ]
-        if let durationMilliseconds = snapshot.durationMilliseconds {
-            info[MPMediaItemPropertyPlaybackDuration] = Double(durationMilliseconds) / 1000.0
-        }
-        if let context = snapshot.context {
-            info[MPMediaItemPropertyAlbumTitle] = context
-        }
-        if let artworkImage {
-            info[MPMediaItemPropertyArtwork] = NowPlayingArtwork.make(artworkImage)
-        }
+        let info = VideoNowPlayingInfoBuilder.build(
+            snapshot: snapshot,
+            artworkImage: artworkImage,
+            mediaTypeKey: MPMediaItemPropertyMediaType,
+            mediaTypeValue: MPMediaType.movie.rawValue)
         mediaLease.publish(nowPlayingInfo: info,
                            playbackState: paused ? .paused : .playing)
     }
@@ -159,15 +147,6 @@ final class VideoNowPlayingCore {
                 // transport failure, or an invalid image.
             }
         }
-    }
-
-    private func durationMilliseconds(for controller: PlaybackController) -> Int? {
-        if let duration = controller.player.currentItem?.duration.seconds,
-           duration.isFinite, duration > 0,
-           duration * 1000 < Double(Int.max) {
-            return Int((duration * 1000).rounded())
-        }
-        return nil
     }
 
     private func performRemoteCommand(_ intent: VideoNowPlayingCommandPolicy.Intent?)

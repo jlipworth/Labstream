@@ -59,13 +59,7 @@ final class VideoNowPlayingCoordinator {
                                                playbackRate: playbackRate,
                                                defaultPlaybackRate: defaultPlaybackRate)
         var info = playerItem.nowPlayingInfo ?? Self.nowPlayingInfo(snapshot: snapshot)
-        if let durationMilliseconds = snapshot.durationMilliseconds {
-            info[MPMediaItemPropertyPlaybackDuration] = Double(durationMilliseconds) / 1000.0
-        }
-        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = Double(snapshot.elapsedMilliseconds) / 1000.0
-        info[MPNowPlayingInfoPropertyPlaybackRate] = snapshot.playbackRate
-        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = snapshot.defaultPlaybackRate
-        info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.video.rawValue
+        VideoNowPlayingInfoBuilder.applyDynamicTiming(to: &info, snapshot: snapshot)
         playerItem.nowPlayingInfo = info
     }
 
@@ -210,29 +204,12 @@ final class VideoNowPlayingCoordinator {
 
     private static func nowPlayingInfo(snapshot: VideoNowPlayingSnapshot,
                                        artworkImage: DecodedImage? = nil) -> [String: Any] {
-        var info: [String: Any] = [
-            MPMediaItemPropertyTitle: snapshot.title,
-            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(snapshot.elapsedMilliseconds) / 1000.0,
-            MPNowPlayingInfoPropertyPlaybackRate: snapshot.playbackRate,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: snapshot.defaultPlaybackRate,
-        ]
-        if let durationMilliseconds = snapshot.durationMilliseconds {
-            info[MPMediaItemPropertyPlaybackDuration] = Double(durationMilliseconds) / 1000.0
-        }
-        if let context = snapshot.context {
-            info[MPMediaItemPropertyAlbumTitle] = context
-        }
-        if let year = snapshot.releaseYear {
-            info[MPMediaItemPropertyReleaseDate] = DateComponents(calendar: Calendar(identifier: .gregorian),
-                                                                  year: year,
-                                                                  month: 1,
-                                                                  day: 1).date
-        }
-        if let artworkImage {
-            info[MPMediaItemPropertyArtwork] = NowPlayingArtwork.make(artworkImage)
-        }
-        return info
+        VideoNowPlayingInfoBuilder.build(
+            snapshot: snapshot,
+            artworkImage: artworkImage,
+            mediaTypeKey: MPNowPlayingInfoPropertyMediaType,
+            mediaTypeValue: MPNowPlayingInfoMediaType.video.rawValue,
+            includeReleaseDate: true)
     }
 
 }

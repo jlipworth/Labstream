@@ -47,34 +47,6 @@ public enum PlayQueue {
                            queryItems: items,
                            headers: PlexHeaders.standard(identity: identity, token: token))
     }
-
-    /// `GET /playQueues/{id}` — refresh the server-side queue window.
-    public static func getRequest(server: URL,
-                                  token: String,
-                                  identity: ClientIdentity,
-                                  playQueueID: Int) -> PlexRequest {
-        PlexRequest(url: server.appendingPathComponent("/playQueues/\(playQueueID)"),
-                    method: "GET",
-                    headers: PlexHeaders.standard(identity: identity, token: token))
-    }
-
-    /// `PUT /playQueues/{id}?uri=...&next=1` — add an item immediately after the selected item.
-    public static func playNextRequest(server: URL,
-                                       token: String,
-                                       identity: ClientIdentity,
-                                       playQueueID: Int,
-                                       machineIdentifier: String,
-                                       ratingKey: String) -> PlexRequest {
-        PlexRequest(url: server.appendingPathComponent("/playQueues/\(playQueueID)"),
-                    method: "PUT",
-                    queryItems: [
-                        .init(name: "uri", value: itemURI(machineIdentifier: machineIdentifier,
-                                                          ratingKey: ratingKey)),
-                        .init(name: "next", value: "1"),
-                        .init(name: "X-Plex-Token", value: token),
-                    ] + TimelineRequest.identityQueryItems(identity),
-                    headers: PlexHeaders.standard(identity: identity, token: token))
-    }
 }
 
 /// Decoded response from `POST /playQueues` (and `GET /playQueues/<id>`).

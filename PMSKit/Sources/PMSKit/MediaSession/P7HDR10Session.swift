@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 /// Per-open admission state. URLs are never persisted or logged. Only the selected media
@@ -44,3 +45,4 @@ actor P7HDR10Session {
         segments = combined
     }
 }
+#endif

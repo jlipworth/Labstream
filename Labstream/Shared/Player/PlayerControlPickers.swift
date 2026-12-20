@@ -27,6 +27,48 @@ private enum PlayerPickerMetrics {
     #endif
 }
 
+/// Shared scrollable picker container used across Quality, Speed, Subtitles, and Audio.
+/// ScrollView + VStack (not List) stays predictable inside both windowed chrome popovers and
+/// the Cinema attachment, keeping long option ladders reachable.
+private struct PlayerPickerList<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: PlayerPickerMetrics.rowSpacing) {
+                content()
+            }
+            .padding(PlayerPickerMetrics.contentPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// Shared selectable picker row with a trailing checkmark on the active choice.
+private struct PlayerCheckmarkRow: View {
+    let title: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(.tint)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, PlayerPickerMetrics.rowVerticalPadding)
+            .frame(minHeight: PlayerPickerMetrics.rowHeight)
+            .contentShape(Rectangle())
+        }
+        .playerPickerButtonStyle()
+    }
+}
+
 /// Shared, observable selection state for the player menus (e.g. the active bitrate
 /// cap so the Quality menu shows the right checkmark even after a programmatic reload).
 @Observable
@@ -48,42 +90,18 @@ struct QualityTabView: View {
     private let options = StreamingQuality.ladder
 
     var body: some View {
-        // ScrollView + VStack, NOT List: a plain ScrollView is predictable inside both the
-        // windowed chrome popover and the Cinema attachment, and keeps long option ladders
-        // reachable.
-        ScrollView {
-            // No in-view header: the info panel's chrome already titles the tab,
-            // so one here read as a duplicate (same for every tab below).
-            VStack(alignment: .leading, spacing: PlayerPickerMetrics.rowSpacing) {
-                ForEach(options) { option in
-                    Button {
-                        onPick(option.kbps)
-                    } label: {
-                        HStack {
-                            Text(label(option))
-                            Spacer()
-                            if option.kbps == state.selectedBitrateKbps {
-                                Image(systemName: "checkmark")
-                                    .foregroundStyle(.tint)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, PlayerPickerMetrics.rowVerticalPadding)
-                        .frame(minHeight: PlayerPickerMetrics.rowHeight)
-                        .contentShape(Rectangle())
-                    }
-                    .playerPickerButtonStyle()
-                    .accessibilityIdentifier("playback.quality.\(option.kbps)")
-                    .accessibilityValue(option.kbps == state.selectedBitrateKbps ? "Selected" : "Not selected")
+        PlayerPickerList {
+            ForEach(options) { option in
+                PlayerCheckmarkRow(
+                    title: StreamingQuality.label(kbps: option.kbps),
+                    isSelected: option.kbps == state.selectedBitrateKbps
+                ) {
+                    onPick(option.kbps)
                 }
+                .accessibilityIdentifier("playback.quality.\(option.kbps)")
+                .accessibilityValue(option.kbps == state.selectedBitrateKbps ? "Selected" : "Not selected")
             }
-            .padding(PlayerPickerMetrics.contentPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-
-    private func label(_ option: StreamingQuality.Option) -> String {
-        StreamingQuality.label(kbps: option.kbps)
     }
 }
 
@@ -98,31 +116,15 @@ struct SpeedTabView: View {
     private let options: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
 
     var body: some View {
-        // ScrollView + VStack, NOT List — see QualityTabView for why.
-        ScrollView {
-            VStack(alignment: .leading, spacing: PlayerPickerMetrics.rowSpacing) {
-                ForEach(options, id: \.self) { rate in
-                    Button {
-                        onPick(rate)
-                    } label: {
-                        HStack {
-                            Text(label(rate))
-                            Spacer()
-                            if rate == state.speed {
-                                Image(systemName: "checkmark")
-                                    .foregroundStyle(.tint)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, PlayerPickerMetrics.rowVerticalPadding)
-                        .frame(minHeight: PlayerPickerMetrics.rowHeight)
-                        .contentShape(Rectangle())
-                    }
-                    .playerPickerButtonStyle()
+        PlayerPickerList {
+            ForEach(options, id: \.self) { rate in
+                PlayerCheckmarkRow(
+                    title: label(rate),
+                    isSelected: rate == state.speed
+                ) {
+                    onPick(rate)
                 }
             }
-            .padding(PlayerPickerMetrics.contentPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -407,106 +409,99 @@ struct SubtitlesTabView: View {
     @FocusState private var focusedProfileID: CaptionAppearanceProfile.ID?
 
     var body: some View {
-        // ScrollView + VStack, NOT List — see QualityTabView for why: content with many
-        // subtitle languages must keep the bottom rows reachable (and the "Off" row stays first).
-        // Matches the Quality/Speed/Audio menus.
-        ScrollView {
-            VStack(alignment: .leading, spacing: PlayerPickerMetrics.rowSpacing) {
-                if showingStyles {
-                    captionStyleRows
-                } else if !didLoad {
-                    HStack {
-                        ProgressView()
-                        Text("Loading…")
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, PlayerPickerMetrics.rowVerticalPadding)
-                } else if let loadError {
-                    VStack(alignment: .leading, spacing: DS.Space.sm) {
-                        Text(loadError)
-                            .foregroundStyle(.secondary)
-                        Button("Try Again") {
-                            Task { await refreshWithRetry() }
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                    .padding(.vertical, DS.Space.sm)
-                } else if tracks.isEmpty {
-                    Text("No subtitle tracks")
+        PlayerPickerList {
+            if showingStyles {
+                captionStyleRows
+            } else if !didLoad {
+                HStack {
+                    ProgressView()
+                    Text("Loading…")
                         .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, PlayerPickerMetrics.rowVerticalPadding)
+            } else if let loadError {
+                VStack(alignment: .leading, spacing: DS.Space.sm) {
+                    Text(loadError)
+                        .foregroundStyle(.secondary)
+                    Button("Try Again") {
+                        Task { await refreshWithRetry() }
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .padding(.vertical, DS.Space.sm)
+            } else if tracks.isEmpty {
+                Text("No subtitle tracks")
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, PlayerPickerMetrics.rowVerticalPadding)
+            } else {
+                if let selectedTrack,
+                   styleDestinationAvailable(for: selectedTrack.styleCapability),
+                   !captionAppearance.profiles.isEmpty {
+                    Button {
+                        showingStyles = true
+                    } label: {
+                        HStack {
+                            Label("Style", systemImage: "textformat")
+                            Spacer()
+                            Text(activeProfileName)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .foregroundStyle(.tertiary)
+                        }
+                        .frame(minHeight: PlayerPickerMetrics.rowHeight)
+                        .contentShape(Rectangle())
+                    }
+                    .playerPickerButtonStyle()
+                    .accessibilityHint("Choose a system-wide caption appearance profile")
+
+                    Divider().opacity(0.35)
+                } else if let explanation = selectedTrack?.styleCapability.explanatoryText {
+                    Label(explanation, systemImage: "paintbrush.slash")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 4)
+                }
+
+                ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                    Button {
+                        if shouldConfirm(track, selectedID) {
+                            pendingConfirmation = track
+                        } else {
+                            apply(track)
+                        }
+                    } label: {
+                        HStack(alignment: .center) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(track.displayName)
+                                if let badge = track.burnRisk.badgeText {
+                                    Text(badge)
+                                        .font(.caption2)
+                                        .foregroundStyle(track.burnRisk == .required
+                                            ? Color.orange : Color.secondary)
+                                }
+                            }
+                            Spacer()
+                            if track.burnRisk == .required {
+                                Image(systemName: "flame.fill")
+                                    .foregroundStyle(.orange)
+                                    .accessibilityHidden(true)
+                            }
+                            if track.id == selectedID {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(.tint)
+                            }
+                        }
                         .padding(.vertical, PlayerPickerMetrics.rowVerticalPadding)
-                } else {
-                    if let selectedTrack,
-                       styleDestinationAvailable(for: selectedTrack.styleCapability),
-                       !captionAppearance.profiles.isEmpty {
-                        Button {
-                            showingStyles = true
-                        } label: {
-                            HStack {
-                                Label("Style", systemImage: "textformat")
-                                Spacer()
-                                Text(activeProfileName)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.right")
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .frame(minHeight: PlayerPickerMetrics.rowHeight)
-                            .contentShape(Rectangle())
-                        }
-                        .playerPickerButtonStyle()
-                        .accessibilityHint("Choose a system-wide caption appearance profile")
-
-                        Divider().opacity(0.35)
-                    } else if let explanation = selectedTrack?.styleCapability.explanatoryText {
-                        Label(explanation, systemImage: "paintbrush.slash")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.vertical, 4)
+                        .frame(minHeight: PlayerPickerMetrics.rowHeight)
+                        .contentShape(Rectangle())
                     }
-
-                    ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-                        Button {
-                            if shouldConfirm(track, selectedID) {
-                                pendingConfirmation = track
-                            } else {
-                                apply(track)
-                            }
-                        } label: {
-                            HStack(alignment: .center) {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(track.displayName)
-                                    if let badge = track.burnRisk.badgeText {
-                                        Text(badge)
-                                            .font(.caption2)
-                                            .foregroundStyle(track.burnRisk == .required
-                                                ? Color.orange : Color.secondary)
-                                    }
-                                }
-                                Spacer()
-                                if track.burnRisk == .required {
-                                    Image(systemName: "flame.fill")
-                                        .foregroundStyle(.orange)
-                                        .accessibilityHidden(true)
-                                }
-                                if track.id == selectedID {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(.tint)
-                                }
-                            }
-                            .padding(.vertical, PlayerPickerMetrics.rowVerticalPadding)
-                            .frame(minHeight: PlayerPickerMetrics.rowHeight)
-                            .contentShape(Rectangle())
-                        }
-                        .playerPickerButtonStyle()
-                        .accessibilityIdentifier("playback.subtitles.\(index)")
-                        .accessibilityValue(track.id == selectedID ? "Selected" : "Not selected")
-                    }
+                    .playerPickerButtonStyle()
+                    .accessibilityIdentifier("playback.subtitles.\(index)")
+                    .accessibilityValue(track.id == selectedID ? "Selected" : "Not selected")
                 }
             }
-            .padding(PlayerPickerMetrics.contentPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task {
             await refreshWithRetry()
@@ -571,21 +566,12 @@ struct SubtitlesTabView: View {
             .padding(.vertical, 3)
 
         ForEach(captionAppearance.profiles) { profile in
-            Button {
+            PlayerCheckmarkRow(
+                title: profile.name,
+                isSelected: profile.id == captionAppearance.activeProfileID
+            ) {
                 captionAppearance.apply(profileID: profile.id)
-            } label: {
-                HStack {
-                    Text(profile.name)
-                    Spacer()
-                    if profile.id == captionAppearance.activeProfileID {
-                        Image(systemName: "checkmark")
-                            .foregroundStyle(.tint)
-                    }
-                }
-                .frame(minHeight: PlayerPickerMetrics.rowHeight)
-                .contentShape(Rectangle())
             }
-            .playerPickerButtonStyle()
             .accessibilityLabel(profile.name)
             .accessibilityValue(profile.id == captionAppearance.activeProfileID ? "Active" : "Not active")
             .accessibilityHint("Applies this caption style system-wide")
@@ -657,87 +643,83 @@ struct SubtitlesTabView: View {
     }
 }
 
-/// Audio menu (#3): pick a soundtrack/language rendition from the HLS audible
-/// `AVMediaSelectionGroup`. The audio mirror of `SubtitlesTabView` — same async-load-on-appear
-/// pattern (audible options only become known once AVFoundation parses the HLS, and the list can
-/// change after a Quality reload swaps the `AVPlayerItem`) — but with NO "Off" row (a video
-/// always plays some soundtrack) so the active id defaults to the first track, not -1. When the
-/// HLS carries fewer than two audible renditions there's nothing to choose, so we show a
-/// graceful "No alternate audio tracks" state.
+/// Audio menu (#3): picks either an AVFoundation audible rendition (offline / direct multi-track)
+/// or a server-metadata stream choice (streaming sessions where the server muxes only the active
+/// track and switching requires a server mutation + reload).
 struct AudioTabView: View {
-    /// Returns the available tracks and the id of the active one, or `nil` when the HLS carries
-    /// fewer than two audible renditions.
-    ///
-    /// Both closures are `@MainActor`: an `AudioTrack` carries a non-`Sendable`
-    /// `AVMediaSelectionOption`, so it must never cross actor boundaries — see `SubtitlesTabView`.
+    let emptyMessage: String
+    /// When `true` (streaming metadata switches), prevents re-tapping the active row and locks
+    /// other rows while the server PUT + stream reload is in flight.
+    let locksSelectionWhileApplying: Bool
+    /// Both closures are `@MainActor`: an `AudioTrack` may carry a non-`Sendable`
+    /// `AVMediaSelectionOption`, so it must never cross actor boundaries.
     let load: @MainActor () async -> PlaybackTrackSnapshot<PlaybackAudioTrack>??
     let onSelect: @MainActor (PlaybackAudioTrack) async -> Void
 
+    init(emptyMessage: String = "No alternate audio tracks",
+         locksSelectionWhileApplying: Bool = false,
+         load: @escaping @MainActor () async -> PlaybackTrackSnapshot<PlaybackAudioTrack>??,
+         onSelect: @escaping @MainActor (PlaybackAudioTrack) async -> Void) {
+        self.emptyMessage = emptyMessage
+        self.locksSelectionWhileApplying = locksSelectionWhileApplying
+        self.load = load
+        self.onSelect = onSelect
+    }
+
     @State private var tracks: [PlaybackAudioTrack] = []
     @State private var selectedID: PlaybackAudioTrack.ID?
+    @State private var pendingID: PlaybackAudioTrack.ID?
     @State private var didLoad = false
 
     var body: some View {
-        // ScrollView + VStack, NOT List — see QualityTabView for why: a release with many dub
-        // languages (8+ audible renditions) must keep the bottom rows reachable. Matches the
-        // Quality/Speed menus.
-        ScrollView {
-            VStack(alignment: .leading, spacing: PlayerPickerMetrics.rowSpacing) {
-                if !didLoad {
-                    HStack {
-                        ProgressView()
-                        Text("Loading…")
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, PlayerPickerMetrics.rowVerticalPadding)
-                } else if tracks.isEmpty {
-                    Text("No alternate audio tracks")
+        PlayerPickerList {
+            if !didLoad {
+                HStack {
+                    ProgressView()
+                    Text("Loading…")
                         .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, PlayerPickerMetrics.rowVerticalPadding)
+            } else if tracks.isEmpty {
+                Text(emptyMessage)
+                    .foregroundStyle(.secondary)
                     .padding(.vertical, PlayerPickerMetrics.rowVerticalPadding)
-                } else {
-                    ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-                        Button {
-                            // Optimistically reflect the pick, then apply it; re-sync from
-                            // the player afterward in case the selection didn't take.
+            } else {
+                ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                    PlayerCheckmarkRow(
+                        title: track.displayName,
+                        isSelected: (pendingID ?? selectedID) == track.id
+                    ) {
+                        if locksSelectionWhileApplying {
+                            guard track.id != selectedID else { return }
+                            pendingID = track.id
+                        } else {
                             selectedID = track.id
-                            Task {
-                                await onSelect(track)
-                                await refresh()
-                            }
-                        } label: {
-                            HStack {
-                                Text(track.displayName)
-                                Spacer()
-                                if track.id == selectedID {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(.tint)
-                                }
-                            }
-                            .padding(.vertical, PlayerPickerMetrics.rowVerticalPadding)
-                            .frame(minHeight: PlayerPickerMetrics.rowHeight)
-                            .contentShape(Rectangle())
                         }
-                        .playerPickerButtonStyle()
-                        .accessibilityIdentifier("playback.audio.\(index)")
-                        .accessibilityValue(track.id == selectedID ? "Selected" : "Not selected")
+                        Task {
+                            await onSelect(track)
+                            await refresh()
+                            pendingID = nil
+                        }
                     }
+                    .accessibilityIdentifier("playback.audio.\(index)")
+                    .accessibilityValue(accessibilityValue(for: track.id))
+                    .disabled(locksSelectionWhileApplying && pendingID != nil)
                 }
             }
-            .padding(PlayerPickerMetrics.contentPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task {
-            // Load once on appear. `.task` is cancelled/re-run if the view identity changes,
-            // which is exactly when a reloaded item should be re-read.
             await refresh()
             didLoad = true
         }
     }
 
-    /// Pull the current track list + active selection from the player.
+    private func accessibilityValue(for id: PlaybackAudioTrack.ID) -> String {
+        if locksSelectionWhileApplying, pendingID == id { return "Pending" }
+        return selectedID == id ? "Selected" : "Not selected"
+    }
+
     private func refresh() async {
-        // `load` is doubly-optional: the outer `?` is the weak-self capture, the inner is "no
-        // audible group / single track". Flatten both to a single optional result.
         if let result = await load(), let snapshot = result {
             tracks = snapshot.tracks
             selectedID = snapshot.selectedID
@@ -746,74 +728,6 @@ struct AudioTabView: View {
             selectedID = nil
         }
     }
-}
-
-/// Audio menu for STREAMING sessions (#3): pick a soundtrack from the item's Plex part
-/// metadata (`Stream`, streamType=2) rather than the HLS audible group — PMS muxes only the
-/// active audio track into the transcode, so AVMediaSelection never lists alternates there.
-/// Always lists at least the active track (checkmarked), so a single-track title shows "English ✓"
-/// instead of a confusing empty state. Selecting a different track persists it server-side and
-/// rebuilds the transcode at the live playhead (a brief rebuffer, like a Quality switch).
-struct AudioStreamsTabView: View {
-    /// Reads the current track list from the item metadata (synchronous, pure).
-    let load: @MainActor () -> PlaybackTrackSnapshot<PlaybackAudioTrack>?
-    /// Applies a pick: PUTs the selection on the part + reloads the transcode.
-    let onSelect: @MainActor (PlaybackAudioTrack) async -> Void
-
-    @State private var snapshot: PlaybackTrackSnapshot<PlaybackAudioTrack>?
-    @State private var didLoad = false
-    /// Optimistic checkmark target while the PUT + reload is in flight.
-    @State private var pendingID: PlaybackAudioTrack.ID?
-
-    var body: some View {
-        // ScrollView + VStack, NOT List — see QualityTabView for why: a release with many dub
-        // languages must keep the bottom rows reachable. Matches the Quality/Speed menus.
-        ScrollView {
-            VStack(alignment: .leading, spacing: PlayerPickerMetrics.rowSpacing) {
-                if didLoad && snapshot == nil {
-                    Text("No audio track metadata")
-                        .foregroundStyle(.secondary)
-                    .padding(.vertical, PlayerPickerMetrics.rowVerticalPadding)
-                } else {
-                    ForEach(Array((snapshot?.tracks ?? []).enumerated()), id: \.element.id) { index, choice in
-                        Button {
-                            guard choice.id != snapshot?.selectedID else { return }
-                            pendingID = choice.id
-                            Task {
-                                await onSelect(choice)
-                                snapshot = load()
-                                pendingID = nil
-                            }
-                        } label: {
-                            HStack {
-                                Text(choice.displayName)
-                                Spacer()
-                                if (pendingID ?? activeID) == choice.id {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(.tint)
-                                }
-                            }
-                            .padding(.vertical, PlayerPickerMetrics.rowVerticalPadding)
-                            .frame(minHeight: PlayerPickerMetrics.rowHeight)
-                            .contentShape(Rectangle())
-                        }
-                        .playerPickerButtonStyle()
-                        .accessibilityIdentifier("playback.audio.\(index)")
-                        .accessibilityValue(pendingID == choice.id ? "Pending" : activeID == choice.id ? "Selected" : "Not selected")
-                        .disabled(pendingID != nil)
-                    }
-                }
-            }
-            .padding(PlayerPickerMetrics.contentPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .onAppear {
-            snapshot = load()
-            didLoad = true
-        }
-    }
-
-    private var activeID: PlaybackAudioTrack.ID? { snapshot?.selectedID }
 }
 
 /// Stats menu (#6, redesigned #331): the compact signal-chain summary with an in-place

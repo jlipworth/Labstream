@@ -50,26 +50,29 @@ struct PlaybackFormalModelFindingsTests {
     /// after `await oldProxy.stop`.
     @Test("#524: a proxy stand-up re-checks the generation after awaiting the old proxy's stop")
     func proxyStandUpRechecksGenerationAfterAwaitingOldProxyStop() throws {
-        let path = "Labstream/Shared/Player/PlaybackController.swift"
-        var windows: [String] = []
+        let path = "Labstream/Shared/Player/PlaybackController+Streaming.swift"
+        var callSites = 0
         for function in ["startStreaming", "prepareRemoteStreamURL"] {
             let body = try #require(Self.appFunctionSource(named: function, in: path), "\(function) not found")
             var searchStart = body.startIndex
-            while let stop = body.range(of: "await oldProxy.stop(generation: oldGeneration)",
-                                        range: searchStart..<body.endIndex) {
-                let install = try #require(body.range(of: "remoteHLSProxy = proxy",
-                                                      range: stop.upperBound..<body.endIndex),
-                                           "\(function): stop without a following install")
-                windows.append(String(body[stop.upperBound..<install.lowerBound]))
-                searchStart = install.upperBound
+            while let call = body.range(of: "installRemoteHLSProxy(", range: searchStart..<body.endIndex) {
+                callSites += 1
+                searchStart = call.upperBound
             }
         }
-        try #require(windows.count == 3, "expected the P7, DV-injection and Emby remote-HLS stand-ups, found \(windows.count)")
+        try #require(callSites == 3, "expected the P7, DV-injection and Emby remote-HLS stand-ups, found \(callSites)")
+
+        let helper = try #require(Self.appFunctionSource(named: "installRemoteHLSProxy", in: path),
+                                  "installRemoteHLSProxy not found")
+        let stop = try #require(helper.range(of: "await oldProxy.stop(generation: oldGeneration)"),
+                                "installRemoteHLSProxy: missing oldProxy.stop")
+        let install = try #require(helper.range(of: "remoteHLSProxy = proxy",
+                                                range: stop.upperBound..<helper.endIndex),
+                                   "installRemoteHLSProxy: stop without a following install")
+        let window = String(helper[stop.upperBound..<install.lowerBound])
         withKnownIssue("TLA+ finding Restart-ProxyAfterCleanup (#524): a stand-up installs its proxy after cleanup without re-checking the generation") {
-            for window in windows {
-                #expect(window.contains("playbackGeneration") || window.contains("isCurrentPlaybackLifecycle"),
-                        "no generation re-check between awaiting the old proxy's stop and installing the new one")
-            }
+            #expect(window.contains("playbackGeneration") || window.contains("isCurrentPlaybackLifecycle"),
+                    "no generation re-check between awaiting the old proxy's stop and installing the new one")
         }
     }
 
@@ -793,9 +796,14 @@ struct PlaybackFormalModelFindingsTests {
     /// declaration at the same indentation. Nil when the file or the function is missing.
     private static func appFunctionSource(named name: String, in relativePath: String) -> String? {
         guard let source = appSource(relativePath),
-              let start = source.range(of: "    private func \(name)(") else { return nil }
+              let start = source.range(of: "    private func \(name)(")
+                  ?? source.range(of: "    func \(name)(") else { return nil }
         let rest = source[start.upperBound...]
-        let end = rest.range(of: "\n    private func ")?.lowerBound ?? rest.endIndex
+        let endCandidates = [
+            rest.range(of: "\n    private func ")?.lowerBound,
+            rest.range(of: "\n    func ")?.lowerBound,
+        ].compactMap { $0 }
+        let end = endCandidates.min() ?? rest.endIndex
         return String(source[start.lowerBound..<end])
     }
 }

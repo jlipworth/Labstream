@@ -1,5 +1,33 @@
 import Foundation
 
+/// Forces video encoding for explicit Maximum intent, an approved fallback, or the DV guard.
+/// The caller retains the Original consent gate; an unapproved Original request stays copy-capable.
+public enum PlexVideoTranscodePolicy {
+    public static func shouldForceVideoTranscode(selectedQualityKbps: Int,
+                                                 directPlayProductionFallback: Bool,
+                                                 dolbyVisionGuardActive: Bool) -> Bool {
+        dolbyVisionGuardActive
+            || directPlayProductionFallback
+            || selectedQualityKbps == StreamingQuality.maxTranscodedKbps
+    }
+}
+
+/// Video-copy remux and audio conversion do not require video-encoding consent.
+/// Unknown decisions must not silently authorize video encoding for Original quality.
+public enum VideoTranscodeConsentPolicy {
+    public static func requiresConsent(selectedQualityKbps: Int,
+                                       approvedForCurrentItem: Bool,
+                                       videoDecision: String?,
+                                       forcesVideoEncoding: Bool) -> Bool {
+        guard selectedQualityKbps <= 0, !approvedForCurrentItem else { return false }
+        if forcesVideoEncoding { return true }
+        switch videoDecision?.lowercased() {
+        case "copy", "directplay": return false
+        default: return true
+        }
+    }
+}
+
 /// A single-rendition Plex HDR master can be rejected on an SDR display before decoding.
 /// Opening its media playlist preserves all encoded color metadata; never relabel HDR as SDR.
 /// Only same-origin HTTP(S) children of an unambiguous single variant are eligible.

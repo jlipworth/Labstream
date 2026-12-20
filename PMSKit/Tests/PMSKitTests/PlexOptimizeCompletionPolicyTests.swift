@@ -26,7 +26,7 @@ struct PlexOptimizeCompletionPolicyTests {
             #expect(PlexOptimizeCompletionPolicy.outcome(
                 state: state.uppercased(), successfulCount: nil, failedCount: nil) == .succeeded)
             let items = BackgroundProcessingItems(items: [.init(id: "1", title: "t", state: state)])
-            #expect(items.cancellableItemID(queueTitle: "t") == nil)
+            #expect(items.staleItemIDs(marker: "t", protectedTitles: []).isEmpty)
         }
         #expect(BackgroundProcessingItems.completedStates
             == PlexOptimizeCompletionPolicy.completedStates)

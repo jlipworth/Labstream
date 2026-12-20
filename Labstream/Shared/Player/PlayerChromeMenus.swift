@@ -288,7 +288,9 @@ struct CustomPlayerMenuPopover: View {
             )
         case .audio:
             if controller.supportsMetadataAudioSelection {
-                AudioStreamsTabView(
+                AudioTabView(
+                    emptyMessage: "No audio track metadata",
+                    locksSelectionWhileApplying: true,
                     load: { controller.loadAudioStreamChoices() },
                     onSelect: { choice in await controller.selectAudioStream(choice) }
                 )

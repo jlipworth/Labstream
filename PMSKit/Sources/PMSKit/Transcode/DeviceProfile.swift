@@ -34,19 +34,10 @@ public struct DeviceProfile: Sendable, Equatable {
     public static func streaming(maxVideoBitrateKbps: Int,
                                  maxAudioBitrateKbps: Int? = nil,
                                  advertiseDolbyVision: Bool = false) -> DeviceProfile {
-        // HEVC over HLS must use the fMP4 (mp4) container; H.264 works in both ts and mp4.
-        var directives = [
-            "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mp4&videoCodec=h264,hevc&audioCodec=aac,ac3)",
-            "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=ts&videoCodec=h264&audioCodec=aac,ac3)",
-            "add-limitation(scope=videoCodec&scopeName=*&type=upperBound&name=video.bitrate&value=\(maxVideoBitrateKbps))",
-        ]
-        if advertiseDolbyVision {
-            directives.insert(dolbyVisionDirectPlayDirective, at: 0)
-        }
-        if let maxAudioBitrateKbps {
-            directives.append("add-limitation(scope=audioCodec&scopeName=*&type=upperBound&name=audio.bitrate&value=\(maxAudioBitrateKbps))")
-        }
-        return DeviceProfile(clientProfileExtra: directives.joined(separator: "+"))
+        build(maxVideoBitrateKbps: maxVideoBitrateKbps,
+              maxAudioBitrateKbps: maxAudioBitrateKbps,
+              advertiseDolbyVision: advertiseDolbyVision,
+              includeDirectPlayProbe: false)
     }
 
     /// Direct-play-capable profile used ONLY by the decision probe (issue #7). Prepends an
@@ -67,15 +58,30 @@ public struct DeviceProfile: Sendable, Equatable {
     public static func directPlayProbe(maxVideoBitrateKbps: Int,
                                        maxAudioBitrateKbps: Int? = nil,
                                        advertiseDolbyVision: Bool = false) -> DeviceProfile {
-        var directives = [
-            "add-direct-play-profile(type=videoProfile&container=mp4,m4v,mov&videoCodec=h264,hevc&audioCodec=aac,ac3)",
+        build(maxVideoBitrateKbps: maxVideoBitrateKbps,
+              maxAudioBitrateKbps: maxAudioBitrateKbps,
+              advertiseDolbyVision: advertiseDolbyVision,
+              includeDirectPlayProbe: true)
+    }
+
+    private static func build(maxVideoBitrateKbps: Int,
+                              maxAudioBitrateKbps: Int?,
+                              advertiseDolbyVision: Bool,
+                              includeDirectPlayProbe: Bool) -> DeviceProfile {
+        // HEVC over HLS must use the fMP4 (mp4) container; H.264 works in both ts and mp4.
+        var directives: [String] = []
+        if advertiseDolbyVision {
+            directives.append(dolbyVisionDirectPlayDirective)
+        }
+        if includeDirectPlayProbe {
+            directives.append("add-direct-play-profile(type=videoProfile&container=mp4,m4v,mov&videoCodec=h264,hevc&audioCodec=aac,ac3)")
+        }
+        let videoBitrateSuffix = includeDirectPlayProbe ? "&isRequired=true" : ""
+        directives.append(contentsOf: [
             "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mp4&videoCodec=h264,hevc&audioCodec=aac,ac3)",
             "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=ts&videoCodec=h264&audioCodec=aac,ac3)",
-            "add-limitation(scope=videoCodec&scopeName=*&type=upperBound&name=video.bitrate&value=\(maxVideoBitrateKbps)&isRequired=true)",
-        ]
-        if advertiseDolbyVision {
-            directives.insert(dolbyVisionDirectPlayDirective, at: 0)
-        }
+            "add-limitation(scope=videoCodec&scopeName=*&type=upperBound&name=video.bitrate&value=\(maxVideoBitrateKbps)\(videoBitrateSuffix))",
+        ])
         if let maxAudioBitrateKbps {
             directives.append("add-limitation(scope=audioCodec&scopeName=*&type=upperBound&name=audio.bitrate&value=\(maxAudioBitrateKbps))")
         }

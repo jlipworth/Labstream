@@ -1,9 +1,183 @@
 import Foundation
 import SwiftUI
 
-// Target-exclusive visionOS Cinema controls. All mutation is delegated to the typed transition
-// coordinator; this leaf only supplies SwiftUI's environment actions.
+// Target-exclusive visionOS transport chrome and Cinema controls. All Cinema mutation is delegated
+// to the typed transition coordinator; this leaf supplies visionOS gaze-sized controls and
+// SwiftUI's environment actions.
 extension CustomPlayerChrome {
+    var regularControls: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            regularControlsHeader
+
+            if scrubState.isDragging, trickPlayProvider != nil {
+                trickPlayPreview
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            HStack(spacing: 16) {
+                playPauseButton
+
+                skipControls
+
+                Text(format(ms: scrubState.displayedPositionMs))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 62, alignment: .trailing)
+
+                timelineSlider
+
+                Text(format(ms: scrubState.durationMs))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 62, alignment: .leading)
+            }
+        }
+    }
+
+    @ViewBuilder
+    var regularControlsHeader: some View {
+        HStack(alignment: .center, spacing: 10) {
+            regularTitleLabel
+
+            Spacer(minLength: 6)
+
+            cinemaButton
+                .fixedSize(horizontal: true, vertical: false)
+
+            cinemaScreenButton
+                .fixedSize(horizontal: true, vertical: false)
+
+            menuStrip
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    var regularTitleLabel: some View {
+        Text(title)
+            .font(.headline)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(minWidth: 120, idealWidth: 260, maxWidth: 360, alignment: .leading)
+            .accessibilityLabel(title)
+    }
+
+    var playPauseButton: some View {
+        Button(action: {
+            revealChrome()
+            controller.togglePlayback()
+            scheduleChromeHideIfNeeded()
+        }) {
+            Image(systemName: controller.transport.showsPausedControl ? "play.fill" : "pause.fill")
+                .font(.title2.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityLabel(controller.transport.showsPausedControl ? "Play" : "Pause")
+        .accessibilityHint("Toggles playback")
+    }
+
+    var skipControls: some View {
+        HStack(spacing: 8) {
+            skipButton(seconds: -30)
+            skipButton(seconds: -10)
+            skipButton(seconds: 10)
+            skipButton(seconds: 30)
+        }
+    }
+
+    func skipButton(seconds: Int) -> some View {
+        let isForward = seconds > 0
+        let amount = abs(seconds)
+        // Keep every visible skip target at least 44pt; the old 38pt regular/visionOS
+        // square was too small for reliable gaze/pinch acquisition.
+        let side: CGFloat = 44
+        return Button {
+            performRelativeSkip(seconds: seconds)
+        } label: {
+            Label(isForward ? "Forward \(amount) seconds" : "Back \(amount) seconds",
+                  systemImage: isForward ? "goforward.\(amount)" : "gobackward.\(amount)")
+                .labelStyle(.iconOnly)
+                .font(.title3.weight(.semibold))
+                .frame(width: side, height: side)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.regular)
+        .disabled(scrubState.durationMs <= 0)
+        .accessibilityLabel(isForward ? "Skip forward \(amount) seconds" : "Skip back \(amount) seconds")
+    }
+
+    @ViewBuilder var cinemaButton: some View {
+        if !CustomCinemaMode.isUserVisible {
+            EmptyView()
+        } else if cinemaSession.presentationState == .open {
+            Button {
+                revealChrome(keepVisible: true)
+                Task { @MainActor in await toggleCinemaMode() }
+            } label: {
+                Label("Exit Cinema", systemImage: "rectangle.on.rectangle.slash")
+                    .labelStyle(.titleAndIcon)
+                    .font(.callout.weight(.semibold))
+                    .frame(minWidth: 112)
+                    .padding(.horizontal, 6)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!cinemaSession.hasActivePlayer || cinemaSession.presentationState == .inTransition)
+        } else {
+            Button {
+                revealChrome(keepVisible: true)
+                Task { @MainActor in await toggleCinemaMode() }
+            } label: {
+                Label("Cinema", systemImage: "theatermasks")
+                    .labelStyle(.titleAndIcon)
+                    .font(.callout.weight(.semibold))
+                    .frame(minWidth: 82)
+                    .padding(.horizontal, 6)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!cinemaSession.hasActivePlayer || cinemaSession.presentationState == .inTransition)
+        }
+    }
+
+    @ViewBuilder var cinemaScreenButton: some View {
+        if CustomCinemaMode.isUserVisible && cinemaSession.presentationState == .open {
+            Button {
+                openMenu(.screen)
+            } label: {
+                Label("Screen position", systemImage: "rectangle.arrowtriangle.2.outward")
+                    .labelStyle(.iconOnly)
+                    .font(.callout.weight(.semibold))
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!cinemaSession.hasActivePlayer || cinemaSession.presentationState == .inTransition)
+            .accessibilityLabel("Screen position")
+            .help("Adjust Cinema screen position")
+        }
+    }
+
+    @ViewBuilder var menuStrip: some View {
+        HStack(spacing: 8) {
+            ForEach(availableMenus) { menu in
+                Button {
+                    openMenu(menu)
+                } label: {
+                    Label(menu.shortTitle, systemImage: menu.systemImage)
+                        .labelStyle(.titleAndIcon)
+                        .font(.callout.weight(.semibold))
+                        .frame(minWidth: menu.minChromeWidth)
+                        .padding(.horizontal, 6)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+    }
+
     func toggleCinemaMode() async {
         let coordinator = cinemaSession.transitionCoordinator
         switch coordinator.presentationState {
