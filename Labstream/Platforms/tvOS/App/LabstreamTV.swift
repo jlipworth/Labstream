@@ -14,10 +14,8 @@ struct LabstreamTV: App {
         let runtime = AppRuntime.make()
         _runtime = State(initialValue: runtime)
         #if DEBUG
-        if let runtime {
-            DebugUITestLaunchConfiguration.configure(appModel: runtime.appModel,
-                                                     bootstrap: runtime.bootstrap)
-        }
+        DebugUITestLaunchConfiguration.configure(appModel: runtime.appModel,
+                                                 bootstrap: runtime.bootstrap)
         TVInputEvidence.installIfNeeded()
         #endif
     }
@@ -39,7 +37,7 @@ struct LabstreamTV: App {
                     }
                     #endif
             } else {
-                SecureStorageUnavailableView()
+                EmptyView()
             }
         }
     }

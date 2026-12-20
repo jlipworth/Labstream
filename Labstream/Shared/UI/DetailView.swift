@@ -250,9 +250,7 @@ struct DetailView: View {
     /// A track's parent album as a navigable item (same synthesis as
     /// NowPlayingView's go-to-album).
     private var parentAlbumItem: MediaItem? {
-        guard item.kind == .track, let key = item.parentRatingKey else { return nil }
-        return MediaItem(ratingKey: key, title: item.parentTitle ?? "Album",
-                         type: "album", thumb: item.parentThumb)
+        item.navigableMusicAlbum(fallbackTitle: "Album")
     }
 
     /// Poster + metadata arrangement. visionOS and macOS keep the canonical side-by-side HStack
@@ -550,9 +548,7 @@ struct DetailView: View {
             if PlatformFeaturePolicy.supportsDownloads {
                 downloadCircleButton
             }
-            if supportsWatchedToggle {
-                markWatchedCircleButton
-            }
+            markWatchedCircleButton
         }
     }
 
@@ -560,23 +556,13 @@ struct DetailView: View {
     private var downloadCircleButton: some View {
         if let identity = Self.offlinePlaybackIdentity(ratingKey: downloadRecordKey, manager: downloadManager) {
             Button {
-                musicPlayer.pauseForVideo()
-                remotePlayback = nil
-                playingItem = nil
-                presentingPlayer = false
-                // Capture rendered authority before orientation; admission runs after it.
-                let request = downloadManager.offlinePlaybackLaunchFactory.beginPresentationRequest()
-                Task { await presentLocalPlayer(identity, request: request) }
+                triggerOfflinePlayback(identity)
             } label: {
                 DetailCircleActionLabel(title: "Play Offline", systemImage: "arrow.down.circle.fill")
             }
             .detailCircleActionStyle(title: "Play Offline")
         } else {
-            Button {
-                guard !isPreparingDownloadOptions else { return }
-                isPreparingDownloadOptions = true
-                Task { await prepareDownloadOptions() }
-            } label: {
+            Button(action: triggerDownloadOptions) {
                 DetailCircleActionLabel(title: downloadLabel,
                                         systemImage: isDownloading ? "arrow.down.circle.dotted" : "arrow.down",
                                         isBusy: isPreparingDownloadOptions)
@@ -588,11 +574,7 @@ struct DetailView: View {
 
     private var markWatchedCircleButton: some View {
         let title = isWatched ? "Mark Unwatched" : "Mark Watched"
-        return Button {
-            guard !isTogglingWatched else { return }
-            isTogglingWatched = true
-            Task { await toggleWatched() }
-        } label: {
+        return Button(action: triggerWatchedToggle) {
             DetailCircleActionLabel(title: title,
                                     systemImage: isWatched ? "checkmark.circle.fill" : "checkmark")
         }
@@ -942,37 +924,9 @@ struct DetailView: View {
     // MARK: - Backdrop
 
     /// A heavily-blurred, dimmed wash of the item's `art` (or poster) bleeding behind
-    /// the detail content — the cinematic "key art" treatment Plex/Apple TV use. It is
-    /// purely decorative: a gradient scrim keeps text legible and it never intercepts
-    /// touches. Falls back to nothing (the window's own material) when art is absent.
-    @ViewBuilder
+    /// the detail content — the cinematic "key art" treatment Plex/Apple TV use.
     private var artBackdrop: some View {
-        if let art = detailed.art ?? detailed.thumb, !art.isEmpty {
-            // Color.clear.overlay, NOT a bare PosterImage: the 900×600 poster frame
-            // is an intrinsic size, and a ZStack consulting it inflates the whole
-            // page to ~900 pt on narrow windows (live on iPhone via the music twin
-            // of this backdrop). Zero-ideal-size + scale-to-cover + clipped keeps
-            // the wash purely decorative at any window size.
-            Color.clear
-                .overlay {
-                    GeometryReader { geo in
-                        let scale = max(geo.size.width / 900, geo.size.height / 600, 1)
-                        PosterImage(path: art, width: 900, height: 600, cornerRadius: 0, requestScale: 1.0,
-                                    showsLoadingShimmer: false)
-                            .scaleEffect(scale)
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .blur(radius: 60)
-                            .opacity(0.30)
-                    }
-                }
-                .clipped()
-                .overlay(
-                    LinearGradient(colors: [.clear, .black.opacity(0.55)],
-                                   startPoint: .top, endPoint: .bottom)
-                )
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-        }
+        BlurredArtBackdrop(art: detailed.art ?? detailed.thumb)
     }
 
     // MARK: - Actions
@@ -1101,9 +1055,7 @@ struct DetailView: View {
         #if os(tvOS)
         HStack(spacing: DS.Space.lg) {
             playButton
-            if supportsWatchedToggle {
-                markWatchedButton
-            }
+            markWatchedButton
             if let previous = episodeNeighbors.previous {
                 episodeStepButton(to: previous, isNext: false)
             }
@@ -1113,37 +1065,15 @@ struct DetailView: View {
         }
         .controlSize(.regular)
         #else
-        if compactWidth {
-            // Full-width stacked buttons with CENTERED labels — the system idiom for a
-            // prominent full-width action (App Store "Get", TV "Play"); a left-aligned
-            // label in a full-width pill reads as a list row. The width stretch lives on
-            // each button's label so the glass pill itself spans the column.
-            VStack(spacing: DS.Space.md) {
-                playButton
-                if PlatformFeaturePolicy.supportsDownloads {
-                    downloadButton
-                }
-                #if os(visionOS)
-                watchTogetherButton
-                #endif
-                if supportsWatchedToggle {
-                    markWatchedButton
-                }
+        HStack(spacing: DS.Space.lg) {
+            playButton
+            if PlatformFeaturePolicy.supportsDownloads {
+                downloadButton
             }
-            .controlSize(.large)
-        } else {
-            HStack(spacing: DS.Space.lg) {
-                playButton
-                if PlatformFeaturePolicy.supportsDownloads {
-                    downloadButton
-                }
-                #if os(visionOS)
-                watchTogetherButton
-                #endif
-                if supportsWatchedToggle {
-                    markWatchedButton
-                }
-            }
+            #if os(visionOS)
+            watchTogetherButton
+            #endif
+            markWatchedButton
         }
         #endif
     }
@@ -1214,8 +1144,6 @@ struct DetailView: View {
             .font(detailActionFont.weight(.semibold))
             #if os(iOS)
             .padding(.horizontal, DS.Space.sm)
-            #else
-            .frame(maxWidth: compactWidth ? .infinity : nil)
             #endif
         }
         .labstreamGlassProminentButtonStyle()
@@ -1232,36 +1160,40 @@ struct DetailView: View {
     /// "Play Offline" when a local copy exists, otherwise a button that opens the
     /// `DownloadOptionsSheet` (quality picker) with a live progress label mid-transfer.
     #if !os(tvOS)
+    private func triggerOfflinePlayback(_ identity: OfflineDownloadRowActionIdentity) {
+        musicPlayer.pauseForVideo()
+        remotePlayback = nil
+        playingItem = nil
+        presentingPlayer = false
+        // Capture rendered authority before orientation; admission runs after it.
+        let request = downloadManager.offlinePlaybackLaunchFactory.beginPresentationRequest()
+        Task { await presentLocalPlayer(identity, request: request) }
+    }
+
+    private func triggerDownloadOptions() {
+        guard !isPreparingDownloadOptions else { return }
+        isPreparingDownloadOptions = true
+        Task { await prepareDownloadOptions() }
+    }
+
     @ViewBuilder
     private var downloadButton: some View {
         if let identity = Self.offlinePlaybackIdentity(ratingKey: downloadRecordKey, manager: downloadManager) {
             Button {
-                musicPlayer.pauseForVideo()
-                remotePlayback = nil
-                playingItem = nil
-                presentingPlayer = false
-                // Capture rendered authority before orientation; admission runs after it.
-                let request = downloadManager.offlinePlaybackLaunchFactory.beginPresentationRequest()
-                Task { await presentLocalPlayer(identity, request: request) }
+                triggerOfflinePlayback(identity)
             } label: {
                 Label("Play Offline", systemImage: "arrow.down.circle.fill")
                     .font(detailActionFont)
-                    .frame(maxWidth: compactWidth ? .infinity : nil)
             }
             .labstreamGlassButtonStyle()
         } else {
-            Button {
-                guard !isPreparingDownloadOptions else { return }
-                isPreparingDownloadOptions = true
-                Task { await prepareDownloadOptions() }
-            } label: {
+            Button(action: triggerDownloadOptions) {
                 ZStack {
                     Label(downloadLabel, systemImage: "arrow.down.circle")
                         .opacity(isPreparingDownloadOptions ? 0 : 1)
                     if isPreparingDownloadOptions { ProgressView() }
                 }
                 .font(detailActionFont)
-                .frame(maxWidth: compactWidth ? .infinity : nil)
             }
             .labstreamGlassButtonStyle()
             .disabled(isDownloading || isPreparingDownloadOptions || !metadataReadyForActions)
@@ -1269,19 +1201,20 @@ struct DetailView: View {
     }
     #endif
 
+    private func triggerWatchedToggle() {
+        guard !isTogglingWatched else { return }
+        isTogglingWatched = true
+        Task { await toggleWatched() }
+    }
+
     /// Toggle that scrobbles / unscrobbles the item and flips the local watched state
     /// optimistically so the header updates instantly.
     @ViewBuilder
     private var markWatchedButton: some View {
-        Button {
-            guard !isTogglingWatched else { return }
-            isTogglingWatched = true
-            Task { await toggleWatched() }
-        } label: {
+        Button(action: triggerWatchedToggle) {
             Label(isWatched ? "Mark Unwatched" : "Mark Watched",
                   systemImage: isWatched ? "minus.circle" : "checkmark.circle")
                 .font(detailActionFont)
-                .frame(maxWidth: compactWidth ? .infinity : nil)
         }
         .labstreamGlassButtonStyle()
         .disabled(isTogglingWatched || !metadataReadyForActions)
@@ -1365,8 +1298,7 @@ struct DetailView: View {
         // episode on Up Next autoplay (#15). Fall back to `detailed` defensively.
         let playing = playingItem ?? detailed
         if let remote = remotePlayback {
-            switch remote.backend {
-            case .jellyfin:
+            if remote.backend.isMediaBrowser {
                 CustomPlayerView(item: playing,
                                  controllerFactory: {
                                      DetailPlaybackLauncher.playbackController(
@@ -1376,11 +1308,7 @@ struct DetailView: View {
                                         maxVideoBitrateKbps: activeMaxVideoBitrateKbps,
                                         qualityDefaultsKey: appModel.activeStreamingQualityDefaultsKey)
                                  },
-                                 trickPlayProvider: JellyfinTrickPlayThumbnailProvider(
-                                    item: playing,
-                                    server: appModel.jellyfinServerBaseURL,
-                                    token: appModel.jellyfinAccessToken,
-                                    identity: appModel.identity.jellyfin),
+                                 trickPlayProvider: mediaBrowserTrickPlayProvider(remote: remote, item: playing),
                                  onClose: { presentingPlayer = false })
                     #if os(iOS)
                     .withMobileOrientationCoordinator(mobilePlayerOrientationCoordinator)
@@ -1390,33 +1318,7 @@ struct DetailView: View {
                     #endif
                     .id(remote.id)
                     .customPlayerPresentationSafeArea()
-            case .emby:
-                CustomPlayerView(item: playing,
-                                 controllerFactory: {
-                                     DetailPlaybackLauncher.playbackController(
-                                        remote: remote,
-                                        item: playing,
-                                        appModel: appModel,
-                                        maxVideoBitrateKbps: activeMaxVideoBitrateKbps,
-                                        qualityDefaultsKey: appModel.activeStreamingQualityDefaultsKey)
-                                 },
-                                 trickPlayProvider: EmbyTrickPlayThumbnailProvider(
-                                    item: playing,
-                                    mediaSourceId: remote.mediaSourceId,
-                                    server: appModel.embyServerBaseURL,
-                                    token: appModel.embyAccessToken,
-                                    identity: appModel.identity.emby,
-                                    userId: appModel.embyUserID),
-                                 onClose: { presentingPlayer = false })
-                    #if os(iOS)
-                    .withMobileOrientationCoordinator(mobilePlayerOrientationCoordinator)
-                    #endif
-                    #if os(visionOS)
-                    .withCinemaOrigin(onlineCinemaOrigin)
-                    #endif
-                    .id(remote.id)
-                    .customPlayerPresentationSafeArea()
-            case .plex:
+            } else {
                 EmptyView()
             }
         } else if let token = appModel.serverToken, let server = appModel.serverBaseURL {
@@ -1471,6 +1373,30 @@ struct DetailView: View {
             ContentUnavailableView("Can’t play",
                                    systemImage: "exclamationmark.triangle",
                                    description: Text("No active server session."))
+        }
+    }
+
+    private func mediaBrowserTrickPlayProvider(
+        remote: MediaBrowserRemotePlayback,
+        item: MediaItem
+    ) -> (any TrickPlayThumbnailProviding)? {
+        switch remote.backend {
+        case .jellyfin:
+            return JellyfinTrickPlayThumbnailProvider(
+                item: item,
+                server: appModel.jellyfinServerBaseURL,
+                token: appModel.jellyfinAccessToken,
+                identity: appModel.identity.jellyfin)
+        case .emby:
+            return EmbyTrickPlayThumbnailProvider(
+                item: item,
+                mediaSourceId: remote.mediaSourceId,
+                server: appModel.embyServerBaseURL,
+                token: appModel.embyAccessToken,
+                identity: appModel.identity.emby,
+                userId: appModel.embyUserID)
+        case .plex:
+            return nil
         }
     }
 
@@ -1861,13 +1787,6 @@ struct DetailView: View {
             return override
         }
         return (detailed.viewCount ?? 0) > 0
-    }
-
-    private var supportsWatchedToggle: Bool {
-        switch appModel.activeBackend {
-        case .plex, .jellyfin, .emby:
-            return true
-        }
     }
 
     private var resumeLabel: String {

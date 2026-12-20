@@ -7,69 +7,55 @@ import PMSKit
 /// primary item's metadata and actions are untouched. The shelf is only rendered when
 /// there is something to show, so "no extras" is simply an absent section.
 struct DetailRelatedMediaShelf: View {
-    @Environment(\.labstreamCompactWidth) private var compactWidth
-
     let items: [MediaItem]
     /// True while the page is already resolving/presenting playback; cards disable so a
     /// second tap can't race the in-flight launch.
     let isBusy: Bool
     let onPlay: (MediaItem) -> Void
 
-    /// Extras are clips: 16:9 thumbs unless the backend reports a real ratio. Compact phones
-    /// shrink the card so more than one is visible on a ~390-pt rail.
+    /// Extras are clips: 16:9 thumbs unless the backend reports a real ratio.
     private static let cardWidth: CGFloat = 280
-    private static let compactCardWidth: CGFloat = 200
     private static let clipAspect = 16.0 / 9.0
 
     #if os(iOS)
-    @State private var railViewportWidth: CGFloat?
-    @State private var firstVisibleItemID: String?
+    @Environment(\.labstreamCompactWidth) private var compactWidth
+    private static let compactCardWidth: CGFloat = 200
 
     private var railMargin: CGFloat { DS.Scroll.railHorizontalMargin(compact: compactWidth) }
     private var gutter: CGFloat { compactWidth ? DS.Space.md : DS.Space.xl }
-
-    /// iPhone/iPad: measured from the rail viewport (global rule 7, landscape family).
-    private var cardWidth: CGFloat {
-        DS.Poster.measuredLandscapeRailWidth(viewport: railViewportWidth, compact: compactWidth,
-                                             margin: railMargin, gutter: gutter,
-                                             fallback: compactWidth ? Self.compactCardWidth : Self.cardWidth)
-    }
 
     /// iPhone/iPad: the same rail and type rules as Cast and More Like This (iPhone Duo design
     /// spec, global rules 6 and 7, Color & type): the shared section header, a viewport that is
     /// the content region with equal content margins, measured cards, Body title and Caption.
     var body: some View {
-        VStack(alignment: .leading, spacing: DS.Space.sm) {
-            RailSectionHeader(title: "Trailers & Extras", destination: nil)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: gutter) {
-                    ForEach(items) { item in
-                        card(for: item)
-                    }
-                }
-                .railScrollTargetLayout()
-                .padding(.vertical, DS.Space.sm)
+        MediaRailContainer(title: "Trailers & Extras",
+                           sectionSpacing: DS.Space.sm,
+                           itemSpacing: gutter,
+                           alignment: .top) { viewportWidth in
+            let cardWidth = DS.Poster.measuredLandscapeRailWidth(
+                viewport: viewportWidth,
+                compact: compactWidth,
+                margin: railMargin,
+                gutter: gutter,
+                fallback: compactWidth ? Self.compactCardWidth : Self.cardWidth)
+            ForEach(items) { item in
+                card(for: item, width: cardWidth)
             }
-            .mediaRailScrollStyle(horizontalMargin: railMargin)
-            .railScrollAnchor($firstVisibleItemID)
-            .railViewportWidth($railViewportWidth)
         }
     }
 
     private var titleFont: Font { .subheadline.weight(.semibold) }
     private var captionFont: Font { .caption }
     #else
-    private var cardWidth: CGFloat { compactWidth ? Self.compactCardWidth : Self.cardWidth }
-
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.lg) {
             Text("Trailers & Extras")
-                .font(compactWidth ? .title3.weight(.semibold) : .title2.weight(.semibold))
+                .font(.title2.weight(.semibold))
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: DS.Space.lg) {
                     ForEach(items) { item in
-                        card(for: item)
+                        card(for: item, width: Self.cardWidth)
                     }
                 }
             }
@@ -80,7 +66,7 @@ struct DetailRelatedMediaShelf: View {
     private var captionFont: Font { .subheadline }
     #endif
 
-    private func card(for item: MediaItem) -> some View {
+    private func card(for item: MediaItem, width cardWidth: CGFloat) -> some View {
         Button {
             onPlay(item)
         } label: {

@@ -512,52 +512,30 @@ private struct SearchHubSection: View {
     var showsHeader = true
 
     @Environment(\.labstreamCompactWidth) private var compactWidth
-    @State private var railViewportWidth: CGFloat?
-    @State private var firstVisibleItemID: String?
-
-    private var posterWidth: CGFloat {
-        DS.Poster.measuredRailWidth(viewport: railViewportWidth,
-                                    compact: compactWidth,
-                                    margin: DS.Scroll.railHorizontalMargin(compact: compactWidth),
-                                    gutter: compactWidth ? DS.Space.md : DS.Space.xl)
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compactWidth ? DS.Space.sm : DS.Space.lg) {
-            if showsHeader {
-                RailSectionHeader(title: section.title, destination: destination)
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: compactWidth ? DS.Space.md : DS.Space.xl) {
-                    ForEach(section.items) { item in
-                        NavigationLink(value: item) {
-                            RailMediaCell(item: item, posterWidth: posterWidth)
-                        }
-                        .cardLink()
-                        .videoCardContextMenu(for: item)
-                    }
-
-                    #if os(tvOS)
-                    if let destination {
-                        RailViewAllCard(title: section.title,
-                                        destination: destination,
-                                        width: viewAllCardSize.width,
-                                        height: viewAllCardSize.height)
-                    }
-                    #endif
+        MediaRailContainer(title: showsHeader ? section.title : nil,
+                           destination: destination) { viewportWidth in
+            let posterWidth = DS.Poster.measuredRailWidth(
+                viewport: viewportWidth,
+                compact: compactWidth,
+                margin: DS.Scroll.railHorizontalMargin(compact: compactWidth),
+                gutter: compactWidth ? DS.Space.md : DS.Space.xl)
+            ForEach(section.items) { item in
+                NavigationLink(value: item) {
+                    RailMediaCell(item: item, posterWidth: posterWidth)
                 }
-                .railScrollTargetLayout()
-                .padding(.vertical, DS.Space.sm)
+                .cardLink()
+                .videoCardContextMenu(for: item)
             }
-            // contentMargins, not .padding on the lazy content — see the hit-region
-            // gotcha in docs/DEVELOPMENT.md (padding shifts gaze/hit shapes left).
-            .mediaRailScrollStyle(horizontalMargin: DS.Scroll.railHorizontalMargin(compact: compactWidth))
-            .railScrollAnchor($firstVisibleItemID)
-            .railViewportWidth($railViewportWidth)
+
             #if os(tvOS)
-            // Declared focus row (see HubRail): whole-rail target for vertical moves.
-            .focusSection()
+            if let destination {
+                RailViewAllCard(title: section.title,
+                                destination: destination,
+                                width: viewAllCardSize.width,
+                                height: viewAllCardSize.height)
+            }
             #endif
         }
     }
@@ -582,42 +560,21 @@ private struct SearchMusicRail: View {
     let libraryID: String?
 
     @Environment(\.labstreamCompactWidth) private var compactWidth
-    @State private var railViewportWidth: CGFloat?
-    @State private var firstVisibleItemID: String?
-
-    private var posterWidth: CGFloat {
-        DS.Poster.measuredRailWidth(viewport: railViewportWidth,
-                                    compact: compactWidth,
-                                    margin: DS.Scroll.railHorizontalMargin(compact: compactWidth),
-                                    gutter: compactWidth ? DS.Space.md : DS.Space.xl)
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compactWidth ? DS.Space.sm : DS.Space.lg) {
-            Text(section.title)
-                .font(DS.railSectionTitleFont(compact: compactWidth))
-                .padding(.horizontal, DS.Scroll.railHorizontalMargin(compact: compactWidth))
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: compactWidth ? DS.Space.md : DS.Space.xl) {
-                    ForEach(section.items) { item in
-                        NavigationLink(value: SearchMusicDestination(item: item,
-                                                                     libraryID: libraryID)) {
-                            RailMediaCell(item: item, posterWidth: posterWidth)
-                        }
-                        .cardLink()
-                    }
+        MediaRailContainer(title: section.title) { viewportWidth in
+            let posterWidth = DS.Poster.measuredRailWidth(
+                viewport: viewportWidth,
+                compact: compactWidth,
+                margin: DS.Scroll.railHorizontalMargin(compact: compactWidth),
+                gutter: compactWidth ? DS.Space.md : DS.Space.xl)
+            ForEach(section.items) { item in
+                NavigationLink(value: SearchMusicDestination(item: item,
+                                                             libraryID: libraryID)) {
+                    RailMediaCell(item: item, posterWidth: posterWidth)
                 }
-                .railScrollTargetLayout()
-                .padding(.vertical, DS.Space.sm)
+                .cardLink()
             }
-            .mediaRailScrollStyle(horizontalMargin: DS.Scroll.railHorizontalMargin(compact: compactWidth))
-            .railScrollAnchor($firstVisibleItemID)
-            .railViewportWidth($railViewportWidth)
-            #if os(tvOS)
-            // Declared focus row (see HubRail): whole-rail target for vertical moves.
-            .focusSection()
-            #endif
         }
     }
 }
@@ -659,8 +616,11 @@ private struct SearchSongsSection: View {
                     Button {
                         Task { await play(from: track) }
                     } label: {
-                        SearchTrackRow(track: track,
-                                       isCurrent: player.current?.ratingKey == track.ratingKey)
+                        MusicTrackRow(track: track,
+                                      subtitle: songSubtitle(for: track),
+                                      isCurrent: player.current?.ratingKey == track.ratingKey,
+                                      leading: .artwork,
+                                      trailingIndicator: .playOrWaveform)
                     }
                     .cardLink(cornerRadius: DS.Radius.chip)
                     .disabled(isStarting)
@@ -785,77 +745,11 @@ private struct SearchSongsSection: View {
             playError = friendlyMessage(error)
         }
     }
-}
-
-/// One song result row: 44-pt album art, title, artist · album, duration, and a
-/// play glyph (tinted waveform when it's the playing track). Sibling of
-/// `AlbumDetailView`'s TrackRow with art instead of a track number.
-private struct SearchTrackRow: View {
-    let track: MediaItem
-    let isCurrent: Bool
-
-    var body: some View {
-        HStack(spacing: DS.Space.lg) {
-            PosterImage(path: track.musicArtPath, width: 44, height: 44,
-                        cornerRadius: DS.Radius.chip)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(track.title)
-                    .font(songTitleFont)
-                    .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
-                    .lineLimit(1)
-                // On a *track*, `grandparentTitle` is the artist and `parentTitle`
-                // the album (artist → album → track).
-                if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: DS.Space.md)
-
-            if let duration = track.duration {
-                Text(formatTrackDuration(milliseconds: duration))
-                    .font(songDurationFont)
-                    .foregroundStyle(.secondary)
-            }
-
-            Image(systemName: isCurrent ? "waveform" : "play.fill")
-                .font(.subheadline)
-                .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-        }
-        .padding(.horizontal, DS.Space.lg)
-        .padding(.vertical, DS.Space.sm)
-        .contentShape(Rectangle())
-        // Highlight comes from the wrapping button's `.cardLink(cornerRadius: .chip)` —
-        // a custom ButtonStyle misroutes pinches to neighboring rows (DEVELOPMENT.md).
-        // The outer inset keeps the row highlight clear of the card's corner curve.
-        .padding(.horizontal, DS.Space.sm)
-    }
-
-    /// iPhone/iPad: Body title and Caption duration (three-style type pass).
-    private var songTitleFont: Font {
-        #if os(iOS)
-        .subheadline
-        #else
-        .body
-        #endif
-    }
-
-    private var songDurationFont: Font {
-        #if os(iOS)
-        .caption.monospacedDigit()
-        #else
-        .subheadline.monospacedDigit()
-        #endif
-    }
-
-    private var subtitle: String {
-        [track.grandparentTitle, track.parentTitle]
+    private func songSubtitle(for track: MediaItem) -> String? {
+        let joined = [track.grandparentTitle, track.parentTitle]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
+        return joined.isEmpty ? nil : joined
     }
 }

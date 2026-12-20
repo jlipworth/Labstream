@@ -25,44 +25,305 @@ func formatTrackDuration(seconds: Double) -> String {
         : String(format: "%d:%02d", minutes, secs)
 }
 
-// MARK: - Art backdrop
+// MARK: - Music hierarchy navigation helpers
 
-/// Blurred, dimmed wash of artwork behind music content — the same decorative
-/// treatment shared by Now Playing, album, and playlist pages. Never hit-testable.
-/// Renders nothing when `art` is nil or empty.
-struct MusicArtBackdrop: View {
-    let art: String?
+extension MediaItem {
+    /// Navigable artist synthesized from an album's parent link or a track's grandparent link.
+    var navigableMusicArtist: MediaItem? {
+        switch kind {
+        case .album:
+            guard let key = parentRatingKey, !key.isEmpty,
+                  let title = parentTitle, !title.isEmpty else { return nil }
+            return MediaItem(ratingKey: key, title: title, type: "artist", thumb: parentThumb)
+        case .track:
+            guard let key = grandparentRatingKey, !key.isEmpty,
+                  let title = grandparentTitle, !title.isEmpty else { return nil }
+            return MediaItem(ratingKey: key, title: title, type: "artist", thumb: grandparentThumb)
+        default:
+            return nil
+        }
+    }
+
+    /// Navigable album synthesized from a track's parent link.
+    func navigableMusicAlbum(fallbackTitle: String? = nil) -> MediaItem? {
+        guard kind == .track,
+              let key = parentRatingKey, !key.isEmpty else { return nil }
+        let resolvedTitle = [parentTitle, fallbackTitle].compactMap { $0 }.first { !$0.isEmpty }
+        guard let title = resolvedTitle else { return nil }
+        return MediaItem(ratingKey: key, title: title, type: "album", thumb: parentThumb)
+    }
+}
+
+// MARK: - Shared music rows, actions, skeletons, and scrubber
+
+/// Shared track row used across album, playlist, artist popular, and search song lists.
+struct MusicTrackRow: View {
+    enum Leading {
+        /// Track number or rank; swaps to a tinted waveform glyph while playing.
+        case index(String)
+        /// 44-pt square album artwork (used where artwork varies per row).
+        case artwork
+    }
+
+    enum TrailingIndicator {
+        case none
+        case playingWaveformOnly
+        case playOrWaveform
+    }
+
+    let track: MediaItem
+    let subtitle: String?
+    let isCurrent: Bool
+    let leading: Leading
+    var trailingIndicator: TrailingIndicator = .none
+    var usesPlatformBodyCaptionFonts: Bool = true
 
     var body: some View {
-        if let art, !art.isEmpty {
-            // Color.clear.overlay, NOT a bare PosterImage: the 900×600 poster frame
-            // is an intrinsic size, and a ZStack consulting it inflates the WHOLE
-            // page to ~900 pt (live on iPhone: album title and track card laid out
-            // at 900 pt and bled off both screen edges; same mechanism as the
-            // NowPlayingView sheet-overflow note). Zero-ideal-size + clipped keeps
-            // the wash purely decorative at any window width.
-            Color.clear
-                .overlay {
-                    // Scale the fixed-size wash up to cover the container: a bare
-                    // 900×600 leaves un-washed bands on tall phone screens while the
-                    // full-height gradient keeps going.
-                    GeometryReader { geo in
-                        let scale = max(geo.size.width / 900, geo.size.height / 600, 1)
-                        PosterImage(path: art, width: 900, height: 600, cornerRadius: 0, requestScale: 1.0,
-                                    showsLoadingShimmer: false)
-                            .scaleEffect(scale)
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .blur(radius: 60)
-                            .opacity(0.30)
-                    }
+        HStack(spacing: DS.Space.lg) {
+            leadingView
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title)
+                    .font(titleFont)
+                    .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                    .lineLimit(1)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .clipped()
-                .overlay(
-                    LinearGradient(colors: [.clear, .black.opacity(0.55)],
-                                   startPoint: .top, endPoint: .bottom)
-                )
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+            }
+
+            Spacer(minLength: DS.Space.md)
+
+            if let duration = track.duration {
+                Text(formatTrackDuration(milliseconds: duration))
+                    .font(captionFont)
+                    .foregroundStyle(.secondary)
+            }
+
+            trailingView
         }
+        .padding(.horizontal, DS.Space.lg)
+        .padding(.vertical, verticalPadding)
+        .contentShape(Rectangle())
+        // Highlight comes from the wrapping button's `.cardLink(cornerRadius: .chip)` —
+        // a custom ButtonStyle misroutes pinches to neighboring rows (DEVELOPMENT.md).
+        // The outer inset keeps the row highlight clear of the card's corner curve.
+        .padding(.horizontal, DS.Space.sm)
+    }
+
+    @ViewBuilder
+    private var leadingView: some View {
+        switch leading {
+        case .index(let label):
+            Group {
+                if isCurrent {
+                    Image(systemName: "waveform")
+                        .foregroundStyle(.tint)
+                } else {
+                    Text(label)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(captionFont)
+            .frame(width: DS.Space.xxl, alignment: .trailing)
+        case .artwork:
+            PosterImage(path: track.musicArtPath, width: 44, height: 44,
+                        cornerRadius: DS.Radius.chip)
+        }
+    }
+
+    @ViewBuilder
+    private var trailingView: some View {
+        switch trailingIndicator {
+        case .none:
+            EmptyView()
+        case .playingWaveformOnly:
+            if isCurrent {
+                Image(systemName: "waveform")
+                    .font(.subheadline)
+                    .foregroundStyle(.tint)
+            }
+        case .playOrWaveform:
+            Image(systemName: isCurrent ? "waveform" : "play.fill")
+                .font(.subheadline)
+                .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+        }
+    }
+
+    private var verticalPadding: CGFloat {
+        switch leading {
+        case .index: DS.Space.sm + 2
+        case .artwork: DS.Space.sm
+        }
+    }
+
+    private var titleFont: Font {
+        #if os(iOS)
+        usesPlatformBodyCaptionFonts ? .subheadline : .body
+        #else
+        .body
+        #endif
+    }
+
+    private var captionFont: Font {
+        #if os(iOS)
+        usesPlatformBodyCaptionFonts ? .caption.monospacedDigit() : .subheadline.monospacedDigit()
+        #else
+        .subheadline.monospacedDigit()
+        #endif
+    }
+}
+
+/// Shared Play / Shuffle action pair for album, playlist, and artist detail headers.
+struct MusicPlayShuffleActions: View {
+    let isDisabled: Bool
+    var usesAdaptiveActionFont: Bool = true
+    let onPlay: () -> Void
+    let onShuffle: () -> Void
+
+    var body: some View {
+        HStack(spacing: DS.Space.lg) {
+            Button(action: onPlay) {
+                Label("Play", systemImage: "play.fill")
+                    .font(actionFont.weight(.semibold))
+            }
+            .labstreamGlassProminentButtonStyle()
+
+            Button(action: onShuffle) {
+                Label("Shuffle", systemImage: "shuffle")
+                    .font(actionFont)
+            }
+            .labstreamGlassButtonStyle()
+        }
+        .disabled(isDisabled)
+    }
+
+    private var actionFont: Font {
+        #if os(iOS)
+        usesAdaptiveActionFont ? .subheadline : .title3
+        #else
+        .title3
+        #endif
+    }
+}
+
+/// Shimmering row placeholders keeping a track card's footprint while tracks load.
+struct MusicTrackSkeleton: View {
+    let rowHeight: CGFloat
+
+    var body: some View {
+        VStack(spacing: DS.Space.md) {
+            ForEach(0..<8, id: \.self) { _ in
+                RoundedRectangle(cornerRadius: DS.Radius.chip, style: .continuous)
+                    .fill(.regularMaterial)
+                    .frame(height: rowHeight)
+                    .overlay { ShimmerView() }
+                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.chip, style: .continuous))
+            }
+        }
+    }
+}
+
+/// Playhead scrubber shared by `NowPlayingView` and the macOS `MiniPlayerBar`.
+/// Owns its own scrub state so the player's 0.5 s `elapsedSeconds` tick invalidates
+/// only this subtree, not the enclosing panel or bar.
+struct MusicPlaybackScrubber: View {
+    enum Style {
+        case fullWithTimeLabels
+        case compactMacBar
+    }
+
+    let style: Style
+
+    @Environment(MusicPlayerController.self) private var player
+    @State private var isScrubbing = false
+    @State private var scrubSeconds: Double = 0
+
+    private var displayedSeconds: Double {
+        isScrubbing ? scrubSeconds : player.elapsedSeconds
+    }
+
+    var body: some View {
+        switch style {
+        case .fullWithTimeLabels:
+            VStack(spacing: DS.Space.xs) {
+                #if os(tvOS)
+                ProgressView(value: displayedSeconds,
+                             total: max(player.durationSeconds, 1))
+                #else
+                slider
+                    .disabled(player.current == nil)
+                #endif
+
+                HStack {
+                    Text(formatTrackDuration(seconds: displayedSeconds))
+                    Spacer()
+                    Text(formatTrackDuration(seconds: player.durationSeconds))
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+        case .compactMacBar:
+            #if os(macOS)
+            slider
+                .controlSize(.small)
+                .accessibilityLabel("Playback position")
+                .accessibilityValue(compactAccessibilityValue)
+                .help("Scrub track")
+            #else
+            EmptyView()
+            #endif
+        }
+    }
+
+    #if !os(tvOS)
+    private var slider: some View {
+        Slider(
+            value: Binding(
+                get: { displayedSeconds },
+                set: { scrubSeconds = $0 }
+            ),
+            in: 0...max(player.durationSeconds, 1)
+        ) { editing in
+            if editing {
+                scrubSeconds = player.elapsedSeconds
+                isScrubbing = true
+            } else {
+                player.seek(to: scrubSeconds)
+                isScrubbing = false
+            }
+        }
+    }
+    #endif
+
+    private var compactAccessibilityValue: String {
+        let current = Int(displayedSeconds)
+        let duration = Int(player.durationSeconds)
+        return "\(current / 60):\(String(format: "%02d", current % 60)) of \(duration / 60):\(String(format: "%02d", duration % 60))"
+    }
+}
+
+/// Shared circular Close / Stop overlay button for Now Playing panels (preserves 60-pt
+/// gaze targets on visionOS via `minHitSide`).
+struct NowPlayingOverlayButton: View {
+    let systemImage: String
+    let accessibilityLabel: String
+    var minHitSide: CGFloat? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.body.weight(.semibold))
+                .padding(DS.Space.md)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.circle)
+        .frame(minWidth: minHitSide, minHeight: minHitSide)
+        .padding(DS.Space.lg)
+        .accessibilityLabel(accessibilityLabel)
     }
 }

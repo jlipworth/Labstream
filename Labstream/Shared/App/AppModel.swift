@@ -121,61 +121,132 @@ final class AppModel {
     /// between Home/Local and Internet/Remote quality caps without re-probing on playback.
     var selectedServerConnectionIsLocal = false
 
-    /// Jellyfin session state. These mirror the Plex fields above but are intentionally
-    /// separate so a Jellyfin sign-in never clobbers Plex credentials.
+    /// Raw backing storage for Jellyfin and Emby lanes, deliberately `@ObservationIgnored` so
+    /// every field is tracked independently via its computed property's `access(keyPath:)` and
+    /// equality-guarded `withMutation(keyPath:)`. That guarantees:
+    /// - writing an identical value never fires `withObservationTracking`,
+    /// - mutating one field (e.g. rotating an access token) never invalidates sibling-field
+    ///   observers (e.g. `jellyfinUserID`), and
+    /// - mutating Jellyfin never invalidates Emby observers (and vice versa).
+    private struct MediaBrowserLaneStorage {
+        var serverBaseURL: URL?
+        var accessToken: String?
+        var userID: String?
+        var serverID: String?
+    }
+
+    @ObservationIgnored private var jellyfinLaneStorage = MediaBrowserLaneStorage()
+    @ObservationIgnored private var embyLaneStorage = MediaBrowserLaneStorage()
+
+    /// Jellyfin session state. Separate from Plex and Emby so backend sessions never clobber
+    /// each other.
     var jellyfinServerBaseURL: URL? {
-        didSet {
-            if jellyfinServerBaseURL != oldValue { noteBrowseAuthorityChange(for: .jellyfin) }
+        get {
+            access(keyPath: \.jellyfinServerBaseURL)
+            return jellyfinLaneStorage.serverBaseURL
+        }
+        set {
+            setMediaBrowserField(.jellyfin,
+                                 storageKeyPath: \.serverBaseURL,
+                                 observationKeyPath: \.jellyfinServerBaseURL,
+                                 to: newValue)
         }
     }
     var jellyfinAccessToken: String? {
-        didSet {
-            if jellyfinAccessToken != oldValue {
-                jellyfinAuthSessionRevision += 1
-                noteBrowseAuthorityChange(for: .jellyfin)
-            }
+        get {
+            access(keyPath: \.jellyfinAccessToken)
+            return jellyfinLaneStorage.accessToken
         }
+        set { setMediaBrowserAccessToken(.jellyfin, to: newValue) }
     }
     var jellyfinUserID: String? {
-        didSet {
-            if jellyfinUserID != oldValue { noteBrowseAuthorityChange(for: .jellyfin) }
+        get {
+            access(keyPath: \.jellyfinUserID)
+            return jellyfinLaneStorage.userID
+        }
+        set {
+            setMediaBrowserField(.jellyfin,
+                                 storageKeyPath: \.userID,
+                                 observationKeyPath: \.jellyfinUserID,
+                                 to: newValue)
         }
     }
     var jellyfinServerID: String? {
-        didSet {
-            if jellyfinServerID != oldValue { noteBrowseAuthorityChange(for: .jellyfin) }
+        get {
+            access(keyPath: \.jellyfinServerID)
+            return jellyfinLaneStorage.serverID
+        }
+        set {
+            setMediaBrowserField(.jellyfin,
+                                 storageKeyPath: \.serverID,
+                                 observationKeyPath: \.jellyfinServerID,
+                                 to: newValue)
         }
     }
 
-    /// Emby session state. A separate parallel lane from Jellyfin (different auth header
-    /// scheme, base-path preservation, PlaybackInfo semantics) so the two never clobber
-    /// each other.
+    /// Emby session state. Separate lane from Jellyfin (different auth header scheme,
+    /// base-path preservation, PlaybackInfo semantics).
     var embyServerBaseURL: URL? {
-        didSet {
-            if embyServerBaseURL != oldValue { noteBrowseAuthorityChange(for: .emby) }
+        get {
+            access(keyPath: \.embyServerBaseURL)
+            return embyLaneStorage.serverBaseURL
+        }
+        set {
+            setMediaBrowserField(.emby,
+                                 storageKeyPath: \.serverBaseURL,
+                                 observationKeyPath: \.embyServerBaseURL,
+                                 to: newValue)
         }
     }
     var embyAccessToken: String? {
-        didSet {
-            if embyAccessToken != oldValue {
-                embyAuthSessionRevision += 1
-                noteBrowseAuthorityChange(for: .emby)
-            }
+        get {
+            access(keyPath: \.embyAccessToken)
+            return embyLaneStorage.accessToken
         }
+        set { setMediaBrowserAccessToken(.emby, to: newValue) }
     }
     var embyUserID: String? {
-        didSet {
-            if embyUserID != oldValue { noteBrowseAuthorityChange(for: .emby) }
+        get {
+            access(keyPath: \.embyUserID)
+            return embyLaneStorage.userID
+        }
+        set {
+            setMediaBrowserField(.emby,
+                                 storageKeyPath: \.userID,
+                                 observationKeyPath: \.embyUserID,
+                                 to: newValue)
         }
     }
     var embyServerID: String? {
-        didSet {
-            if embyServerID != oldValue { noteBrowseAuthorityChange(for: .emby) }
+        get {
+            access(keyPath: \.embyServerID)
+            return embyLaneStorage.serverID
+        }
+        set {
+            setMediaBrowserField(.emby,
+                                 storageKeyPath: \.serverID,
+                                 observationKeyPath: \.embyServerID,
+                                 to: newValue)
         }
     }
 
-    /// Per-backend, process-local non-secret auth/session revisions. These let runtime
-    /// SwiftUI identities refresh after same-server re-auth without ever embedding raw tokens.
+    func mediaBrowserServerBaseURL(for backend: MediaBackendKind) -> URL? {
+        switch backend {
+        case .jellyfin: jellyfinServerBaseURL
+        case .emby: embyServerBaseURL
+        case .plex: nil
+        }
+    }
+
+    func mediaBrowserUserID(for backend: MediaBackendKind) -> String? {
+        switch backend {
+        case .jellyfin: jellyfinUserID
+        case .emby: embyUserID
+        case .plex: nil
+        }
+    }
+
+    /// Per-backend, process-local non-secret auth/session revisions and browse authorities.
     private var plexAuthSessionRevision = 0
     private var jellyfinAuthSessionRevision = 0
     private var embyAuthSessionRevision = 0
@@ -205,12 +276,9 @@ final class AppModel {
             return selectedServerConnectionIsLocal
                 ? PlaybackPreferences.Keys.homeQualityKbps
                 : PlaybackPreferences.Keys.remoteQualityKbps
-        case .jellyfin:
-            // Jellyfin does not yet carry Plex resource-locality metadata; use the
-            // internet/remote cap so the default stays conservative.
-            return PlaybackPreferences.Keys.remoteQualityKbps
-        case .emby:
-            // Emby likewise has no locality metadata; conservative remote cap.
+        case .jellyfin, .emby:
+            // Jellyfin and Emby do not carry Plex resource-locality metadata; use the
+            // conservative internet/remote cap.
             return PlaybackPreferences.Keys.remoteQualityKbps
         }
     }
@@ -223,9 +291,7 @@ final class AppModel {
         switch activeBackend {
         case .plex:
             return selectedServerConnectionIsLocal ? "Home/Local" : "Internet/Remote"
-        case .jellyfin:
-            return "Internet/Remote"
-        case .emby:
+        case .jellyfin, .emby:
             return "Internet/Remote"
         }
     }
@@ -454,6 +520,52 @@ final class AppModel {
     /// accompanying `BackendSession`; this counter is safe to compare and log.
     func authSessionRevision(for kind: MediaBackendKind) -> Int {
         sessionIdentityInput(for: kind).authRevision
+    }
+
+    private func setMediaBrowserField<Value: Equatable>(
+        _ kind: MediaBackendKind,
+        storageKeyPath: WritableKeyPath<MediaBrowserLaneStorage, Value>,
+        observationKeyPath: KeyPath<AppModel, Value>,
+        to newValue: Value
+    ) {
+        let currentValue: Value = switch kind {
+        case .jellyfin: jellyfinLaneStorage[keyPath: storageKeyPath]
+        case .emby: embyLaneStorage[keyPath: storageKeyPath]
+        case .plex: preconditionFailure("MediaBrowser lane mutation called for Plex")
+        }
+        guard currentValue != newValue else { return }
+        withMutation(keyPath: observationKeyPath) {
+            switch kind {
+            case .jellyfin: jellyfinLaneStorage[keyPath: storageKeyPath] = newValue
+            case .emby: embyLaneStorage[keyPath: storageKeyPath] = newValue
+            case .plex: preconditionFailure("MediaBrowser lane mutation called for Plex")
+            }
+        }
+        noteBrowseAuthorityChange(for: kind)
+    }
+
+    private func setMediaBrowserAccessToken(_ kind: MediaBackendKind, to newValue: String?) {
+        let currentValue: String? = switch kind {
+        case .jellyfin: jellyfinLaneStorage.accessToken
+        case .emby: embyLaneStorage.accessToken
+        case .plex: preconditionFailure("MediaBrowser lane mutation called for Plex")
+        }
+        guard currentValue != newValue else { return }
+        switch kind {
+        case .jellyfin:
+            withMutation(keyPath: \.jellyfinAccessToken) {
+                jellyfinLaneStorage.accessToken = newValue
+            }
+            jellyfinAuthSessionRevision += 1
+        case .emby:
+            withMutation(keyPath: \.embyAccessToken) {
+                embyLaneStorage.accessToken = newValue
+            }
+            embyAuthSessionRevision += 1
+        case .plex:
+            preconditionFailure("MediaBrowser lane mutation called for Plex")
+        }
+        noteBrowseAuthorityChange(for: kind)
     }
 
     private func browseAuthority(for kind: MediaBackendKind) -> BrowseSessionAuthority {

@@ -37,24 +37,16 @@ struct HomeView: View {
 
     var body: some View {
         ScrollView {
-            switch loadState {
-            case .idle, .loading:
-                // Skeleton rails instead of a lone spinner: the page keeps its shape
-                // while content loads, so the transition to real posters is seamless.
-                SkeletonRails()
-            case .failed(let message):
-                ContentUnavailableView("Couldn’t load Home",
-                                       systemImage: "exclamationmark.triangle",
-                                       description: Text(message))
-                .frame(maxWidth: .infinity, minHeight: 360)
-            case .loaded:
+            BrowseStateContainer(state: loadState,
+                                 errorTitle: "Couldn’t load Home",
+                                 loading: { SkeletonRails() }) {
                 if appModel.activeBackend.isMediaBrowser {
                     mediaBrowserHome
                 } else if hubs.isEmpty {
-                    ContentUnavailableView("Nothing here yet",
-                                           systemImage: "house",
-                                           description: Text("No hubs returned by the server."))
-                    .frame(maxWidth: .infinity, minHeight: 360)
+                    BrowseUnavailablePlaceholder(title: "Nothing here yet",
+                                                 systemImage: "house",
+                                                 description: "No hubs returned by the server.",
+                                                 minHeight: 360)
                 } else {
                     LazyVStack(alignment: .leading,
                                spacing: HomeLayoutMetrics.sectionSpacing(compact: compactWidth,
@@ -481,11 +473,6 @@ private struct HubRail: View {
     @ScaledMetric(relativeTo: .headline) private var shelfLabelHeight: CGFloat = 46
     #endif
 
-    /// The rail viewport (content region) width, measured so posters show whole cards plus a cue.
-    @State private var railViewportWidth: CGFloat?
-    /// First visible card, kept across a fold or resize.
-    @State private var firstVisibleItemID: String?
-
     private var presentation: HomeRailArtworkPolicy.Presentation? {
         HomeShelfPresentationPolicy.presentation(for: hub)
     }
@@ -494,97 +481,77 @@ private struct HubRail: View {
         HomeShelfCaptionPolicy.kind(for: hub.metadata, shelfIdentifier: hub.id)
     }
 
-    private var shelfWidth: CGFloat {
+    private func shelfWidth(viewportWidth: CGFloat?) -> CGFloat {
         presentation == .landscape
             ? HomeRailCellMetrics.episodeWidth(compact: compactWidth)
-            : DS.Poster.measuredRailWidth(viewport: railViewportWidth,
+            : DS.Poster.measuredRailWidth(viewport: viewportWidth,
                                           compact: compactWidth,
                                           margin: DS.Scroll.railHorizontalMargin(compact: compactWidth),
                                           gutter: HomeLayoutMetrics.itemSpacing(compact: compactWidth))
     }
 
-    private var shelfImageHeight: CGFloat {
-        shelfWidth / CGFloat(presentation?.aspectRatio ?? Double(DS.Poster.aspect))
+    private func shelfImageHeight(width: CGFloat) -> CGFloat {
+        width / CGFloat(presentation?.aspectRatio ?? Double(DS.Poster.aspect))
     }
 
-    private var shelfHeight: CGFloat? {
+    private func shelfHeight(viewportWidth: CGFloat?) -> CGFloat? {
         guard let presentation else { return nil }
-        let contentHeight = shelfImageHeight + DS.Space.sm + shelfLabelHeight
+        let width = shelfWidth(viewportWidth: viewportWidth)
+        let contentHeight = shelfImageHeight(width: width) + DS.Space.sm + shelfLabelHeight
         if presentation == .landscape,
            HomeLayoutMetrics.reservePosterHeightForEpisodeRails(denseSections: denseSectionSpacing) {
-            return max(contentHeight, DS.Poster.height(for: shelfWidth)
+            return max(contentHeight, DS.Poster.height(for: width)
                        + DS.Space.sm + shelfLabelHeight)
         }
         return contentHeight
     }
 
     var body: some View {
-        VStack(alignment: .leading,
-               spacing: HomeLayoutMetrics.titleToRailSpacing(compact: compactWidth,
-                                                             denseSections: denseSectionSpacing)) {
-            RailSectionHeader(title: hub.title, destination: destination)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: HomeLayoutMetrics.itemSpacing(compact: compactWidth)) {
-                    ForEach(hub.metadata) { item in
-                        NavigationLink(value: item) {
-                            if let presentation {
-                                HomeShelfMediaCell(item: item, presentation: presentation,
-                                                   width: shelfWidth, imageHeight: shelfImageHeight,
-                                                   labelHeight: shelfLabelHeight,
-                                                   captionKind: captionKind)
-                            } else {
-                                RailMediaCell(item: item)
-                            }
-                        }
-                        .accessibilityIdentifier("labstream.home.\(hub.id).\(item.ratingKey)")
-                        #if os(tvOS)
-                        .tvPrefersDefaultFocus(item.id == hub.metadata.first?.id,
-                                               in: tvDefaultFocusNamespace)
-                        .tvFocusTracked(tvFocusBinding,
-                                        equals: TVHomeFocusTarget(rail: hub.id, item: item.id))
-                        #endif
-                        .cardLink()
-                        .videoCardContextMenu(for: item)
+        MediaRailContainer(
+            title: hub.title,
+            destination: destination,
+            sectionSpacing: HomeLayoutMetrics.titleToRailSpacing(compact: compactWidth,
+                                                                 denseSections: denseSectionSpacing),
+            itemSpacing: HomeLayoutMetrics.itemSpacing(compact: compactWidth),
+            alignment: .top,
+            verticalPadding: HomeLayoutMetrics.railVerticalPadding(denseSections: denseSectionSpacing),
+            scrollAccessibilityIdentifier: "labstream.home.rail.\(hub.id)",
+            fixedHeight: { shelfHeight(viewportWidth: $0) }
+        ) { viewportWidth in
+            let width = shelfWidth(viewportWidth: viewportWidth)
+            let imageHeight = shelfImageHeight(width: width)
+            ForEach(hub.metadata) { item in
+                NavigationLink(value: item) {
+                    if let presentation {
+                        HomeShelfMediaCell(item: item, presentation: presentation,
+                                           width: width, imageHeight: imageHeight,
+                                           labelHeight: shelfLabelHeight,
+                                           captionKind: captionKind)
+                    } else {
+                        RailMediaCell(item: item)
                     }
-
-                    #if os(tvOS)
-                    if let destination {
-                        RailViewAllCard(title: hub.title,
-                                        destination: destination,
-                                        width: viewAllCardSize.width,
-                                        height: viewAllCardSize.height)
-                    }
-                    #endif
                 }
-                .railScrollTargetLayout()
-                // LazyHStack must not infer the shelf height from its currently realized cards.
-                .frame(height: shelfHeight, alignment: .top)
-                .padding(.vertical,
-                         HomeLayoutMetrics.railVerticalPadding(denseSections: denseSectionSpacing))
+                .accessibilityIdentifier("labstream.home.\(hub.id).\(item.ratingKey)")
+                #if os(tvOS)
+                .tvPrefersDefaultFocus(item.id == hub.metadata.first?.id,
+                                       in: tvDefaultFocusNamespace)
+                .tvFocusTracked(tvFocusBinding,
+                                equals: TVHomeFocusTarget(rail: hub.id, item: item.id))
+                #endif
+                .cardLink()
+                .videoCardContextMenu(for: item)
             }
-            // Inset the scroll content via contentMargins, not .padding on the stack —
-            // keeps the inset out of the cards' own geometry (see the gaze-routing
-            // gotcha in docs/DEVELOPMENT.md).
-            .mediaRailScrollStyle(horizontalMargin: DS.Scroll.railHorizontalMargin(compact: compactWidth))
-            .railScrollAnchor($firstVisibleItemID)
-            .railViewportWidth($railViewportWidth)
-            .accessibilityIdentifier("labstream.home.rail.\(hub.id)")
+
             #if os(tvOS)
-            // Declared focus row: vertical moves treat the whole rail as a target, so a
-            // card whose column doesn't overlap the row above/below still routes into it.
-            .focusSection()
+            if let destination {
+                RailViewAllCard(title: hub.title,
+                                destination: destination,
+                                width: width,
+                                height: imageHeight)
+            }
             #endif
         }
     }
-
-    #if os(tvOS)
-    /// Match the trailing View All card to the rail's artwork frame: 16:9 for episode
-    /// shelves, the canonical 2:3 poster otherwise.
-    private var viewAllCardSize: CGSize {
-        CGSize(width: shelfWidth, height: shelfImageHeight)
-    }
-    #endif
 }
 
 /// Home-only card: uniform shelf geometry, with aspect-preserving fill and crop.

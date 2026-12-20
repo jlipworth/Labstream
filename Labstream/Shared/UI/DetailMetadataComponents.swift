@@ -102,7 +102,7 @@ struct DetailTitleHeader: View {
     }
 }
 
-/// Year/runtime/rating/watched row for a leaf detail item.
+/// Year/runtime/rating/watched row for a leaf detail item (tvOS, visionOS, macOS).
 struct DetailMetadataRow: View {
     let year: Int?
     let runtimeMinutes: Int?
@@ -111,30 +111,10 @@ struct DetailMetadataRow: View {
     let criticRating: Double?
     let isWatched: Bool
 
-    @Environment(\.labstreamCompactWidth) private var compactWidth
-
     var body: some View {
-        Group {
-            if compactWidth {
-                // Six children at .title3 overflow the ~358-pt compact budget, so fall
-                // back to a two-row layout (year/runtime/rating, then stars/critic/watched)
-                // when they can't fit on one line.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: DS.Space.md) {
-                        primaryItems
-                        secondaryItems
-                    }
-                    VStack(alignment: .leading, spacing: DS.Space.xs) {
-                        HStack(spacing: DS.Space.md) { primaryItems }
-                        HStack(spacing: DS.Space.md) { secondaryItems }
-                    }
-                }
-            } else {
-                HStack(spacing: 16) {
-                    primaryItems
-                    secondaryItems
-                }
-            }
+        HStack(spacing: 16) {
+            primaryItems
+            secondaryItems
         }
         .font(metadataFont)
         .foregroundStyle(.secondary)
@@ -144,7 +124,7 @@ struct DetailMetadataRow: View {
         #if os(tvOS)
         .body
         #else
-        compactWidth ? .subheadline : .title3
+        .title3
         #endif
     }
 
@@ -261,23 +241,21 @@ struct DetailMediaInfoSummary: View {
                 chips
             }
             .mediaRailScrollStyle(horizontalMargin: 0, clipDisabled: false)
-            #else
+            #elseif os(iOS)
             if compactWidth {
                 // A full spec set (4K · DOLBY VISION · HEVC · TRUEHD 7.1 · 24 MBPS · chapters)
                 // overflows a 390-pt phone, so let the chip row scroll horizontally.
+                // The chip row sits inside the metadata block's page padding, so a rail margin
+                // on top would indent it past the title, context line and overview.
                 ScrollView(.horizontal, showsIndicators: false) {
                     chips
                 }
-                #if os(iOS)
-                // The chip row sits inside the metadata block's page padding, so a rail margin
-                // on top would indent it past the title, context line and overview.
                 .mediaRailScrollStyle(horizontalMargin: 0)
-                #else
-                .mediaRailScrollStyle()
-                #endif
             } else {
                 chips
             }
+            #else
+            chips
             #endif
         }
         .padding(.top, DS.Space.xs)

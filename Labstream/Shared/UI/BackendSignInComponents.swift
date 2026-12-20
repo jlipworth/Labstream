@@ -227,90 +227,43 @@ struct BackendAuthErrorBanner: View {
 struct PlexLinkCodeView: View {
     let code: String
     let onOpenOnDevice: () -> Void
-    @Environment(\.openURL) private var openURL
-    @State private var copied = false
 
-    var body: some View {
-        VStack(spacing: DS.Space.lg) {
-            VStack(spacing: DS.Space.xs) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) {
-                        Text("Enter this code at")
-                        plexLink
-                    }
-                    VStack(spacing: 2) {
-                        Text("Enter this code at")
-                        plexLink
-                    }
-                }
-                    .font(.title3)
-                    .multilineTextAlignment(.center)
-                Text("on your phone, tablet, or computer")
-                    .font(.callout)
-                    .backendAuthSupportingTextStyle()
-            }
-
-            PairingCodeCells(code: code, width: 76, height: 96, fontSize: 54)
-
-            #if !os(tvOS)
-            Button(action: copyCode) {
-                Label(copied ? "Code copied" : "Copy code",
-                      systemImage: copied ? "checkmark" : "doc.on.doc")
-            }
-            .labstreamGlassButtonStyle()
-            .accessibilityLabel("Copy Plex pairing code")
-            .accessibilityHint("Copies the displayed short code for five minutes")
-            #endif
-
-            HStack(spacing: DS.Space.sm) {
-                ProgressView()
-                Text("Waiting for authorization…")
-                    .font(.callout)
-                    .backendAuthSupportingTextStyle()
-            }
-
-            // tvOS has no in-app browser (WebAuthSession cancels immediately), so the
-            // on-device fallback would be a focusable no-op — pairing is the only path.
-            #if !os(tvOS)
-            Button("Open Plex sign-in on this device instead", action: onOpenOnDevice)
-                .labstreamGlassButtonStyle()
-                #if os(macOS)
-                .controlSize(.regular)
-                #endif
-            #endif
-        }
-    }
-
-    @ViewBuilder
-    private var plexLink: some View {
-        // tvOS cannot open URLs — the address is instructional text there, not a dead
-        // focusable Link.
+    private var fallbackTitle: String? {
+        // tvOS has no in-app browser (WebAuthSession cancels immediately), so the
+        // on-device fallback would be a focusable no-op — pairing is the only path.
         #if os(tvOS)
-        Text("plex.tv/link")
-            .fontWeight(.semibold)
-            .foregroundStyle(DS.Brand.amber)
+        nil
         #else
-        Button("plex.tv/link") {
-            guard case .copyAndOpen(let url) = PairingCodeActionPolicy.browserHandoff(for: .plex)
-            else { return }
-            copyCode()
-            openURL(url)
-        }
-            .buttonStyle(.plain)
-            .fontWeight(.semibold)
-            .foregroundStyle(signInLinkStyle)
-            .accessibilityHint("Opens Plex sign-in in your default browser")
+        "Open Plex sign-in on this device instead"
         #endif
     }
 
-    private func copyCode() {
-        PlatformPasteboard.copyPairingCode(code)
-        copied = true
-        PlatformAccessibility.announce("Code copied")
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2))
-            copied = false
-        }
+    private var fallbackAction: (() -> Void)? {
+        #if os(tvOS)
+        nil
+        #else
+        onOpenOnDevice
+        #endif
+    }
+
+    var body: some View {
+        PairingCodeView(
+            code: code,
+            cellWidth: 76,
+            cellHeight: 96,
+            fontSize: 54,
+            backendName: "Plex",
+            fallbackTitle: fallbackTitle,
+            onFallback: fallbackAction) { copyCode in
+                PairingCodeBrowserHeader(
+                    code: code,
+                    displayURL: "plex.tv/link",
+                    backend: .plex,
+                    accessibilityHint: "Opens Plex sign-in in your default browser",
+                    subtitle: "on your phone, tablet, or computer",
+                    subtitleMaxWidth: nil,
+                    onCopyCode: copyCode)
+            }
     }
 }
 
@@ -408,8 +361,6 @@ struct JellyfinQuickConnectCodeView: View {
 struct EmbyConnectPinCodeView: View {
     let code: String
     let onUseServerURL: () -> Void
-    @Environment(\.openURL) private var openURL
-    @State private var linkCopied = false
 
     var body: some View {
         PairingCodeView(
@@ -417,57 +368,97 @@ struct EmbyConnectPinCodeView: View {
             backendName: "Emby",
             fallbackTitle: "Use a server URL instead",
             onFallback: onUseServerURL) {
-                VStack(spacing: DS.Space.xs) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 4) {
-                            Text("Enter this code at")
-                            embyLink
-                        }
-                        VStack(spacing: 2) {
-                            Text("Enter this code at")
-                            embyLink
-                        }
-                    }
-                        .font(.title3)
-                        .multilineTextAlignment(.center)
-                    Text("on your phone, tablet, or computer — sign in to Emby Connect there")
-                        .font(.callout)
-                        .backendAuthSupportingTextStyle()
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: BackendAuthMetrics.fieldWidth)
-                    if linkCopied {
-                        Label("Code copied", systemImage: "checkmark")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
+                PairingCodeBrowserHeader(
+                    code: code,
+                    displayURL: "emby.media/pin.html",
+                    backend: .emby,
+                    accessibilityHint: "Opens Emby Connect sign-in in your default browser",
+                    subtitle: "on your phone, tablet, or computer — sign in to Emby Connect there",
+                    subtitleMaxWidth: BackendAuthMetrics.fieldWidth)
+            }
+    }
+}
+
+private struct PairingCodeBrowserHeader: View {
+    let code: String
+    let displayURL: String
+    let backend: MediaBackendKind
+    let accessibilityHint: String
+    let subtitle: String
+    let subtitleMaxWidth: CGFloat?
+    var onCopyCode: (() -> Void)? = nil
+    @Environment(\.openURL) private var openURL
+    @State private var linkCopied = false
+    @State private var copyFeedbackGeneration = 0
+
+    var body: some View {
+        VStack(spacing: DS.Space.xs) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    Text("Enter this code at")
+                    browserLink
+                }
+                VStack(spacing: 2) {
+                    Text("Enter this code at")
+                    browserLink
                 }
             }
+            .font(.title3)
+            .multilineTextAlignment(.center)
+
+            Text(subtitle)
+                .font(.callout)
+                .backendAuthSupportingTextStyle()
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: subtitleMaxWidth)
+
+            if PairingCodeActionPolicy.browserCopyFeedbackPlacement(for: backend) == .inlineBelowInstructions,
+               linkCopied {
+                Label("Code copied", systemImage: "checkmark")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     @ViewBuilder
-    private var embyLink: some View {
-        // Same as plexLink: tvOS cannot open URLs, so render instructional text.
+    private var browserLink: some View {
+        // tvOS cannot open URLs — render instructional text rather than a dead focusable link.
         #if os(tvOS)
-        Text("emby.media/pin.html")
+        Text(displayURL)
             .fontWeight(.semibold)
             .foregroundStyle(DS.Brand.amber)
         #else
-        Button("emby.media/pin.html") {
-            guard case .copyAndOpen(let url) = PairingCodeActionPolicy.browserHandoff(for: .emby)
-            else { return }
-            PlatformPasteboard.copyPairingCode(code)
-            linkCopied = true
-            PlatformAccessibility.announce("Code copied")
-            openURL(url)
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(2))
-                linkCopied = false
-            }
+        Button(displayURL) {
+            PairingCodeActionPolicy.performBrowserHandoff(
+                for: backend,
+                copy: {
+                    switch PairingCodeActionPolicy.browserCopyFeedbackPlacement(for: backend) {
+                    case .copyButton:
+                        onCopyCode?()
+                    case .inlineBelowInstructions:
+                        PlatformPasteboard.copyPairingCode(code)
+                        linkCopied = true
+                        PlatformAccessibility.announce("Code copied")
+                        copyFeedbackGeneration += 1
+                        let generation = copyFeedbackGeneration
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(2))
+                            if copyFeedbackGeneration == generation {
+                                linkCopied = false
+                            }
+                        }
+                    case .none:
+                        break
+                    }
+                },
+                open: { openURL($0) }
+            )
         }
-            .buttonStyle(.plain)
-            .fontWeight(.semibold)
-            .foregroundStyle(signInLinkStyle)
-            .accessibilityHint("Opens Emby Connect sign-in in your default browser")
+        .buttonStyle(.plain)
+        .fontWeight(.semibold)
+        .foregroundStyle(signInLinkStyle)
+        .accessibilityHint(accessibilityHint)
         #endif
     }
 }

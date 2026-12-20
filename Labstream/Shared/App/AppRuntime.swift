@@ -31,7 +31,7 @@ struct AppRuntime {
     let bootstrap: SessionBootstrap
 
     static func make(keychain providedKeychain: KeychainStore? = nil,
-                     bootstrap: SessionBootstrap = SessionBootstrap()) -> AppRuntime? {
+                     bootstrap: SessionBootstrap = SessionBootstrap()) -> AppRuntime {
         #if os(tvOS)
         let downloadsCapable = 0
         #else
@@ -131,14 +131,6 @@ final class SessionBootstrap {
     var hasEverBeenBrowseReady = false
     /// B77: reruns the launch download recovery after a Reconnect from an offline launch.
     @ObservationIgnored var launchDownloadRecovery = LaunchDownloadRecoveryGate()
-}
-
-struct SecureStorageUnavailableView: View {
-    var body: some View {
-        ContentUnavailableView("Secure Storage Unavailable",
-                               systemImage: "lock.trianglebadge.exclamationmark",
-                               description: Text("Labstream couldn’t access secure storage. Quit and reopen the app, then try again."))
-    }
 }
 
 private enum AppKeychainService {

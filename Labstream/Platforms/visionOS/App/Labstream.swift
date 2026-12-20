@@ -12,7 +12,7 @@ struct Labstream: App {
     // (leaving Cinema) re-ran Plex server discovery/probing — the slow "Connecting…" splash. Owning
     // them on the `App` keeps the session alive across window teardown. Browse content stays fresh
     // because the browse views are still recreated with the window and re-fetch on appear.
-    @State private var runtime: AppRuntime?
+    @State private var runtime: AppRuntime
     @State private var watchTogetherCoordinator = WatchTogetherCoordinator()
     @State private var customCinemaSession = CustomCinemaSessionStore()
 
@@ -22,35 +22,28 @@ struct Labstream: App {
         let runtime = AppRuntime.make()
         _runtime = State(initialValue: runtime)
         #if DEBUG
-        if let runtime {
-            DebugUITestLaunchConfiguration.configure(appModel: runtime.appModel,
-                                                     bootstrap: runtime.bootstrap)
-        }
+        DebugUITestLaunchConfiguration.configure(appModel: runtime.appModel,
+                                                 bootstrap: runtime.bootstrap)
         #endif
     }
 
     var body: some Scene {
         WindowGroup(id: CustomCinemaMode.mainWindowID) {
-            if let runtime {
-                ContentView(runtime: runtime)
-                    .environment(customCinemaSession)
-                    .environment(watchTogetherCoordinator)
-                    .task {
-                        watchTogetherCoordinator.configure(
-                            appModel: runtime.appModel,
-                            catalogRepository: runtime.libraryCatalogRepository)
-                        watchTogetherCoordinator.startObservingSessionsIfNeeded()
-                    }
-                    .reportsAppSceneActivity(runtime.sceneActivity, role: .mainWindow)
-            } else {
-                SecureStorageUnavailableView()
-            }
+            ContentView(runtime: runtime)
+                .environment(customCinemaSession)
+                .environment(watchTogetherCoordinator)
+                .task {
+                    watchTogetherCoordinator.configure(
+                        appModel: runtime.appModel,
+                        catalogRepository: runtime.libraryCatalogRepository)
+                    watchTogetherCoordinator.startObservingSessionsIfNeeded()
+                }
+                .reportsAppSceneActivity(runtime.sceneActivity, role: .mainWindow)
         }
         .windowStyle(.plain)
 
         ImmersiveSpace(id: CustomCinemaMode.immersiveSpaceID) {
-            if let runtime,
-               let generation = customCinemaSession.transitionCoordinator.activeGeneration {
+            if let generation = customCinemaSession.transitionCoordinator.activeGeneration {
                 // Bind this scene instance to the generation that requested it. A late disappear
                 // from an older instance can then be rejected after a replacement session starts.
                 CustomCinemaScaffoldView(generation: generation)

@@ -56,23 +56,14 @@ struct MusicPagedGrid: View {
                 }
 
                 ScrollView {
-                    switch paging.loadState {
-                    case .idle, .loading:
-                        MusicSkeleton()
-                    case .failed(let message):
-                        ContentUnavailableView("Couldn’t load \(libraryTitle)",
-                                               systemImage: "exclamationmark.triangle",
-                                               description: Text(message))
-                            .frame(maxWidth: .infinity, minHeight: 360)
-                    case .loaded:
-                        if paging.slots.isEmpty {
-                            ContentUnavailableView(kind == .albums ? "No Albums" : "No Artists",
-                                                   systemImage: "music.note",
-                                                   description: Text("Nothing to show in \(libraryTitle)."))
-                                .frame(maxWidth: .infinity, minHeight: 360)
-                        } else {
-                            loadedGrid
-                        }
+                    BrowseStateContainer(state: paging.loadState,
+                                         isEmpty: paging.slots.isEmpty,
+                                         errorTitle: "Couldn’t load \(libraryTitle)",
+                                         emptyTitle: kind == .albums ? "No Albums" : "No Artists",
+                                         emptySystemImage: "music.note",
+                                         emptyDescription: "Nothing to show in \(libraryTitle).",
+                                         loading: { MusicSkeleton() }) {
+                        loadedGrid
                     }
                 }
             }

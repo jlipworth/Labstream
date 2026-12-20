@@ -58,23 +58,14 @@ struct ArtistDetailView: View {
             VStack(alignment: .leading, spacing: DS.Space.xxl) {
                 header
 
-                switch loadState {
-                case .idle, .loading:
-                    shelfSkeleton
-                case .failed(let message):
-                    ContentUnavailableView("Couldn’t load \(artist.title)",
-                                           systemImage: "exclamationmark.triangle",
-                                           description: Text(message))
-                        .frame(maxWidth: .infinity, minHeight: 360)
-                case .loaded:
-                    if isEmpty {
-                        ContentUnavailableView("No albums",
-                                               systemImage: "music.note",
-                                               description: Text("Nothing to show for \(artist.title)."))
-                            .frame(maxWidth: .infinity, minHeight: 360)
-                    } else {
-                        shelves
-                    }
+                BrowseStateContainer(state: loadState,
+                                     isEmpty: isEmpty,
+                                     errorTitle: "Couldn’t load \(artist.title)",
+                                     emptyTitle: "No albums",
+                                     emptySystemImage: "music.note",
+                                     emptyDescription: "Nothing to show for \(artist.title).",
+                                     loading: { shelfSkeleton }) {
+                    shelves
                 }
             }
             // Loading and loaded states both occupy the navigation viewport. In particular,
@@ -115,24 +106,12 @@ struct ArtistDetailView: View {
                 // Play/Shuffle the whole discography via `allLeaves` (MUSIC-DESIGN
                 // §3.5) — same button treatment as the album header. Radio is v2
                 // (Pass-gated, probe-only — §6).
-                HStack(spacing: DS.Space.lg) {
-                    Button {
-                        Task { await playDiscography(shuffled: false) }
-                    } label: {
-                        Label("Play", systemImage: "play.fill")
-                            .font(.title3.weight(.semibold))
-                    }
-                    .labstreamGlassProminentButtonStyle()
-
-                    Button {
-                        Task { await playDiscography(shuffled: true) }
-                    } label: {
-                        Label("Shuffle", systemImage: "shuffle")
-                            .font(.title3)
-                    }
-                    .labstreamGlassButtonStyle()
+                MusicPlayShuffleActions(isDisabled: isStartingPlayback,
+                                        usesAdaptiveActionFont: false) {
+                    Task { await playDiscography(shuffled: false) }
+                } onShuffle: {
+                    Task { await playDiscography(shuffled: true) }
                 }
-                .disabled(isStartingPlayback)
                 .padding(.top, DS.Space.md)
 
                 if let playError {
@@ -178,8 +157,11 @@ struct ArtistDetailView: View {
                     Button {
                         player.play(tracks: popular, startingAt: index)
                     } label: {
-                        PopularTrackRow(rank: index + 1, track: track,
-                                        isCurrent: player.current?.ratingKey == track.ratingKey)
+                        MusicTrackRow(track: track,
+                                      subtitle: track.parentTitle,
+                                      isCurrent: player.current?.ratingKey == track.ratingKey,
+                                      leading: .index(String(index + 1)),
+                                      usesPlatformBodyCaptionFonts: false)
                     }
                     .cardLink(cornerRadius: DS.Radius.chip)
                     // Queue actions (#17 Phase 4); §3.6 contextMenu-on-row-chrome caveat.
@@ -259,59 +241,6 @@ struct ArtistDetailView: View {
         } catch {
             loadState = .failed(friendlyMessage(error))
         }
-    }
-}
-
-/// One ranked popular-track row: rank (or a tinted waveform when playing), title,
-/// and duration. Sibling of `AlbumDetailView`'s TrackRow, with rank instead of
-/// track number and no per-row artist (it's always this artist's page).
-private struct PopularTrackRow: View {
-    let rank: Int
-    let track: MediaItem
-    let isCurrent: Bool
-
-    var body: some View {
-        HStack(spacing: DS.Space.lg) {
-            Group {
-                if isCurrent {
-                    Image(systemName: "waveform")
-                        .foregroundStyle(.tint)
-                } else {
-                    Text(String(rank))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .font(.subheadline.monospacedDigit())
-            .frame(width: DS.Space.xxl, alignment: .trailing)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(track.title)
-                    .font(.body)
-                    .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
-                    .lineLimit(1)
-                // On a track, `parentTitle` is the album.
-                if let album = track.parentTitle, !album.isEmpty {
-                    Text(album)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: DS.Space.md)
-
-            if let duration = track.duration {
-                Text(formatTrackDuration(milliseconds: duration))
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, DS.Space.lg)
-        .padding(.vertical, DS.Space.sm + 2)
-        .contentShape(Rectangle())
-        // Same treatment as the album track rows: highlight from the wrapping button's
-        // `.cardLink(cornerRadius: .chip)`; custom styles misroute pinches (DEVELOPMENT.md).
-        .padding(.horizontal, DS.Space.sm)
     }
 }
 

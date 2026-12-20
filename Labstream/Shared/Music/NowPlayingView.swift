@@ -70,7 +70,7 @@ struct NowPlayingView: View {
                                                                          style: .continuous)))
 
                         titleBlock
-                        NowPlayingScrubber()
+                        MusicPlaybackScrubber(style: .fullWithTimeLabels)
                             .frame(maxWidth: 420)
                         transportRow
 
@@ -123,7 +123,7 @@ struct NowPlayingView: View {
     /// Blurred wash of the current artwork behind everything — same decorative
     /// treatment as the album page. Never hit-testable.
     private var artBackdrop: some View {
-        MusicArtBackdrop(art: artPath)
+        BlurredArtBackdrop(art: artPath)
     }
 
     // MARK: - Metadata
@@ -179,20 +179,12 @@ struct NowPlayingView: View {
 
     /// The playing track's artist as a navigable item, when PMS linked one.
     private var artistItem: MediaItem? {
-        guard let track = player.current,
-              let key = track.grandparentRatingKey,
-              let title = track.grandparentTitle else { return nil }
-        return MediaItem(ratingKey: key, title: title, type: "artist",
-                         thumb: track.grandparentThumb)
+        player.current?.navigableMusicArtist
     }
 
     /// The playing track's album as a navigable item.
     private var albumItem: MediaItem? {
-        guard let track = player.current,
-              let key = track.parentRatingKey,
-              let title = track.parentTitle else { return nil }
-        return MediaItem(ratingKey: key, title: title, type: "album",
-                         thumb: track.parentThumb)
+        player.current?.navigableMusicAlbum()
     }
 
     private func goTo(_ item: MediaItem?) {
@@ -433,51 +425,5 @@ struct NowPlayingView: View {
             .padding(.vertical, DS.Space.sm)
             // Exposes the rows' Int ids to `scrollPosition` for the re-anchor.
             .scrollTargetLayout()
-    }
-}
-
-/// The playhead slider and time labels. Its own view so the player's 0.5 s `elapsedSeconds`
-/// tick invalidates only this subtree, not the whole Now Playing body (art, title, transport,
-/// and the Up Next queue).
-private struct NowPlayingScrubber: View {
-    @Environment(MusicPlayerController.self) private var player
-
-    /// While true, the slider shows `scrubSeconds` instead of the live elapsed time
-    /// so the thumb tracks the user's finger; the seek fires once on release.
-    @State private var isScrubbing = false
-    @State private var scrubSeconds: Double = 0
-
-    var body: some View {
-        VStack(spacing: DS.Space.xs) {
-            #if os(tvOS)
-            ProgressView(value: isScrubbing ? scrubSeconds : player.elapsedSeconds,
-                         total: max(player.durationSeconds, 1))
-            #else
-            Slider(
-                value: Binding(
-                    get: { isScrubbing ? scrubSeconds : player.elapsedSeconds },
-                    set: { scrubSeconds = $0 }
-                ),
-                in: 0...max(player.durationSeconds, 1)
-            ) { editing in
-                if editing {
-                    scrubSeconds = player.elapsedSeconds
-                    isScrubbing = true
-                } else {
-                    player.seek(to: scrubSeconds)
-                    isScrubbing = false
-                }
-            }
-            .disabled(player.current == nil)
-            #endif
-
-            HStack {
-                Text(formatTrackDuration(seconds: isScrubbing ? scrubSeconds : player.elapsedSeconds))
-                Spacer()
-                Text(formatTrackDuration(seconds: player.durationSeconds))
-            }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-        }
     }
 }

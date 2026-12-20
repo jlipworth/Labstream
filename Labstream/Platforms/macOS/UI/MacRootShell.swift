@@ -434,20 +434,11 @@ struct PlatformRootShell: View {
   }
 
   private var macSignOutConfirmationMessage: String {
-    switch appModel.activeBackend {
-    case .plex:
-      "Signing back in requires authorizing this device with plex.tv again."
-    case .jellyfin:
-      "Signing back in requires connecting to your Jellyfin server again."
-    case .emby:
-      "Signing back in requires connecting to your Emby server again."
-    }
+    SignOutConfirmationCopy.singleBackendMessage(for: appModel.activeBackend)
   }
 
   private var macSignOutAllConfirmationMessage: String {
-    let affected = MediaBackendSignOutAllPresentation.affectedBackendsDescription(
-      authManager.savedAuthenticatedBackends)
-    return "This signs out of \(affected). Downloaded media will remain on this device and can be used again after signing back in."
+    SignOutConfirmationCopy.allBackendsMessage(for: authManager.savedAuthenticatedBackends)
   }
 
   private func handleMacSignOutAllConfirmation(

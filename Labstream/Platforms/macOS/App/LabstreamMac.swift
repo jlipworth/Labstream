@@ -17,11 +17,9 @@ struct LabstreamMac: App {
         let runtime = AppRuntime.make()
         _runtime = State(initialValue: runtime)
         #if DEBUG
-        if let runtime {
-            DebugUITestLaunchConfiguration.configure(appModel: runtime.appModel,
-                                                     bootstrap: runtime.bootstrap)
-            DebugMacAgentFixtureWindow.scheduleFallbackIfNeeded(runtime: runtime)
-        }
+        DebugUITestLaunchConfiguration.configure(appModel: runtime.appModel,
+                                                 bootstrap: runtime.bootstrap)
+        DebugMacAgentFixtureWindow.scheduleFallbackIfNeeded(runtime: runtime)
         #endif
     }
 
@@ -40,7 +38,7 @@ struct LabstreamMac: App {
                     .reportsAppSceneActivity(runtime.sceneActivity, role: .mainWindow)
                     .background(MacMainWindowRegistrationView())
             } else {
-                SecureStorageUnavailableView()
+                EmptyView()
                     .background(MacMainWindowRegistrationView())
             }
         }

@@ -15,23 +15,11 @@ struct PlaylistDetailView: View {
 
     @State private var model = PlaylistPagingModel()
 
-    @Environment(\.labstreamCompactWidth) private var compactWidth
-
-    /// Hero art size, matching the album detail header (220 on compact).
-    private var coverSize: CGFloat { compactWidth ? 220 : 300 }
-
     private var source: PlaylistPagingSource {
         PlaylistPagingSource(playlist: playlist, appModel: appModel)
     }
 
     private var tracks: [MediaItem] { model.items }
-
-    #if os(iOS)
-    /// Readable-measure cap for the header + track list in regular width (iPad). Mirrors
-    /// `DetailView.readableMetadataWidth`; keeps rows from stretching edge-to-edge on a wide
-    /// landscape iPad. visionOS keeps its uncapped fixed-window layout.
-    private static let readableContentWidth: CGFloat = 800
-    #endif
 
     #if os(iOS)
     /// First visible track position, kept across the stack-to-columns reflow.
@@ -40,7 +28,7 @@ struct PlaylistDetailView: View {
 
     var body: some View {
         ZStack {
-            artBackdrop
+            BlurredArtBackdrop(art: playlist.musicArtPath)
 
             #if os(iOS)
             MusicDetailScaffold(trackAnchor: $trackAnchor) { mode in
@@ -62,7 +50,7 @@ struct PlaylistDetailView: View {
                     header
                     trackSection
                 }
-                .padding(.horizontal, DS.pagePadding(compact: compactWidth))
+                .padding(.horizontal, DS.pagePadding(compact: false))
                 .padding(.vertical, DS.Space.xl)
             }
             #endif
@@ -72,128 +60,49 @@ struct PlaylistDetailView: View {
         .refreshable { await load(force: true) }
     }
 
-    @ViewBuilder
     private var trackSection: some View {
-        switch model.loadState {
-        case .idle, .loading:
-            trackSkeleton
-        case .failed(let message):
-            ContentUnavailableView {
-                Label("Couldn’t load \(playlist.title)",
-                      systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(message)
-            } actions: {
-                Button("Retry") { Task { await load(force: true) } }
-            }
-                .frame(maxWidth: .infinity, minHeight: 240)
-        case .loaded:
-            if tracks.isEmpty {
-                ContentUnavailableView("No tracks",
-                                       systemImage: "music.note.list",
-                                       description: Text("Nothing to show for \(playlist.title)."))
-                    .frame(maxWidth: .infinity, minHeight: 240)
-            } else {
-                VStack(spacing: DS.Space.xxl) {
-                    trackList
-                    pagingStatus
-                }
+        BrowseStateContainer(state: model.loadState,
+                             isEmpty: tracks.isEmpty,
+                             errorTitle: "Couldn’t load \(playlist.title)",
+                             emptyTitle: "No tracks",
+                             emptySystemImage: "music.note.list",
+                             emptyDescription: "Nothing to show for \(playlist.title).",
+                             minHeight: 240,
+                             onRetry: { Task { await load(force: true) } },
+                             loading: { MusicTrackSkeleton(rowHeight: 52) }) {
+            VStack(spacing: DS.Space.xxl) {
+                trackList
+                pagingStatus
             }
         }
     }
 
     private var playActions: some View {
-        HStack(spacing: DS.Space.lg) {
-            Button {
-                player.play(tracks: tracks, startingAt: 0)
-            } label: {
-                Label("Play", systemImage: "play.fill")
-                    .font(actionFont.weight(.semibold))
-            }
-            .labstreamGlassProminentButtonStyle()
-
-            Button {
-                player.playAlbumShuffled(tracks: tracks)
-            } label: {
-                Label("Shuffle", systemImage: "shuffle")
-                    .font(actionFont)
-            }
-            .labstreamGlassButtonStyle()
-        }
         // The old unpaged loader always produced a complete queue. Keep that semantic:
         // page zero may render early, but transport controls stay disabled until every
         // positional row (including duplicates) is present.
-        .disabled(tracks.isEmpty || !model.isComplete)
-    }
-
-    private var actionFont: Font {
-        #if os(iOS)
-        .subheadline
-        #else
-        .title3
-        #endif
-    }
-
-    // MARK: - Backdrop
-
-    /// Blurred, dimmed wash of the composite art behind the content — same decorative
-    /// treatment as `AlbumDetailView`. Never hit-testable.
-    private var artBackdrop: some View {
-        MusicArtBackdrop(art: playlist.musicArtPath)
-    }
-
-    // MARK: - Header
-
-    /// Composite art + title + "N tracks · duration" + Play / Shuffle actions.
-    /// Compact widths stack the art above the metadata. Regular widths prefer the
-    /// side-by-side layout but fall back to the stacked one when the window is too
-    /// narrow to seat both without crushing the metadata column — an iPad 50/50
-    /// Split View pane is regular size class yet only ~507 pt wide, below the
-    /// ~580 pt the hero + fixed action row needs. `ViewThatFits` picks side-by-side
-    /// whenever it fits (so visionOS wide windows keep it) and stacks otherwise.
-    @ViewBuilder
-    private var header: some View {
-        if compactWidth {
-            stackedHeader
-        } else {
-            // iOS-only ViewThatFits: it measures the side-by-side variant's IDEAL
-            // width, which includes the unwrapped single-line title, so a long
-            // playlist title would flip visionOS to the stacked fallback where it
-            // previously just wrapped. Only iPad panes get too narrow for the hero.
-            #if os(iOS)
-            ViewThatFits(in: .horizontal) {
-                sideBySideHeader
-                stackedHeader
-            }
-            #else
-            sideBySideHeader
-            #endif
+        MusicPlayShuffleActions(isDisabled: tracks.isEmpty || !model.isComplete) {
+            player.play(tracks: tracks, startingAt: 0)
+        } onShuffle: {
+            player.playAlbumShuffled(tracks: tracks)
         }
     }
 
-    /// Hero beside the metadata column — the canonical wide layout.
-    private var sideBySideHeader: some View {
+    // MARK: - Header (non-iOS)
+
+    #if !os(iOS)
+    private static let coverSize: CGFloat = 300
+
+    /// Composite art beside title + "N tracks · duration" + Play / Shuffle actions.
+    private var header: some View {
         HStack(alignment: .bottom, spacing: DS.Space.xxl) {
-            headerCover(fillWidth: false)
+            PosterImage(path: playlist.musicArtPath, width: Self.coverSize, height: Self.coverSize,
+                        cornerRadius: DS.Radius.poster)
+                .background(DS.posterShadow(RoundedRectangle(cornerRadius: DS.Radius.poster,
+                                                             style: .continuous)))
             headerMetadata
             Spacer(minLength: 0)
         }
-    }
-
-    /// Hero centered above the metadata column — compact, and the narrow-regular fallback.
-    private var stackedHeader: some View {
-        VStack(alignment: .leading, spacing: DS.Space.lg) {
-            headerCover(fillWidth: true)
-            headerMetadata
-        }
-    }
-
-    private func headerCover(fillWidth: Bool) -> some View {
-        PosterImage(path: playlist.musicArtPath, width: coverSize, height: coverSize,
-                    cornerRadius: DS.Radius.poster)
-            .background(DS.posterShadow(RoundedRectangle(cornerRadius: DS.Radius.poster,
-                                                         style: .continuous)))
-            .frame(maxWidth: fillWidth ? .infinity : nil)
     }
 
     private var headerMetadata: some View {
@@ -207,9 +116,10 @@ struct PlaylistDetailView: View {
             }
 
             playActions
-            .padding(.top, DS.Space.md)
+                .padding(.top, DS.Space.md)
         }
     }
+    #endif
 
     /// "42 tracks · 2 hr 5 min" — counts the loaded items when present (truth), the
     /// playlist row's `leafCount`/`duration` before they arrive; drops missing halves.
@@ -238,8 +148,11 @@ struct PlaylistDetailView: View {
                 Button {
                     player.play(tracks: tracks, startingAt: index)
                 } label: {
-                    PlaylistTrackRow(track: track,
-                                     isCurrent: player.current?.ratingKey == track.ratingKey)
+                    MusicTrackRow(track: track,
+                                  subtitle: playlistTrackSubtitle(for: track),
+                                  isCurrent: player.current?.ratingKey == track.ratingKey,
+                                  leading: .artwork,
+                                  trailingIndicator: .playingWaveformOnly)
                 }
                 .cardLink(cornerRadius: DS.Radius.chip)
                 .disabled(!model.isComplete)
@@ -248,7 +161,7 @@ struct PlaylistDetailView: View {
                 .contextMenu { TrackQueueMenu(track: track, player: player) }
 
                 if index < tracks.count - 1 {
-                    // Align the hairline to where PlaylistTrackRow's text starts:
+                    // Align the hairline to where MusicTrackRow's text starts:
                     // outer inset (sm) + inner padding (lg) + 44-pt art + art→text spacing (lg).
                     Divider().padding(.leading, DS.Space.sm + DS.Space.lg + 44 + DS.Space.lg)
                 }
@@ -262,17 +175,16 @@ struct PlaylistDetailView: View {
                     in: RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
     }
 
-    /// Shimmering row placeholders keeping the card's footprint while items load.
-    private var trackSkeleton: some View {
-        VStack(spacing: DS.Space.md) {
-            ForEach(0..<8, id: \.self) { _ in
-                RoundedRectangle(cornerRadius: DS.Radius.chip, style: .continuous)
-                    .fill(.regularMaterial)
-                    .frame(height: 52)
-                    .overlay { ShimmerView() }
-                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.chip, style: .continuous))
-            }
-        }
+    /// "artist · album" — `originalTitle` (compilation performer) wins over
+    /// `grandparentTitle`; drops whichever half is missing.
+    private func playlistTrackSubtitle(for track: MediaItem) -> String? {
+        let artist = [track.originalTitle, track.grandparentTitle]
+            .compactMap { $0 }.first { !$0.isEmpty }
+        let joined = [artist, track.parentTitle]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+        return joined.isEmpty ? nil : joined
     }
 
     @ViewBuilder
@@ -302,83 +214,6 @@ struct PlaylistDetailView: View {
         await model.loadInitial(source: source, force: force)
         guard case .loaded = model.loadState else { return }
         await model.loadRemaining(source: source)
-    }
-}
-
-/// One playlist track row: 44-pt album art (artwork varies across a playlist),
-/// title — tinted with a leading waveform glyph when it's the playing track —
-/// "artist · album" subtitle, and duration.
-private struct PlaylistTrackRow: View {
-    let track: MediaItem
-    let isCurrent: Bool
-
-    var body: some View {
-        HStack(spacing: DS.Space.lg) {
-            PosterImage(path: track.musicArtPath, width: 44, height: 44,
-                        cornerRadius: DS.Radius.chip)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(track.title)
-                    .font(trackTitleFont)
-                    .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
-                    .lineLimit(1)
-                if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: DS.Space.md)
-
-            if let duration = track.duration {
-                Text(formatTrackDuration(milliseconds: duration))
-                    .font(trackDurationFont)
-                    .foregroundStyle(.secondary)
-            }
-
-            if isCurrent {
-                Image(systemName: "waveform")
-                    .font(.subheadline)
-                    .foregroundStyle(.tint)
-            }
-        }
-        .padding(.horizontal, DS.Space.lg)
-        .padding(.vertical, DS.Space.sm)
-        .contentShape(Rectangle())
-        // Highlight comes from the wrapping button's `.cardLink(cornerRadius: .chip)` —
-        // a custom ButtonStyle misroutes pinches to neighboring rows (DEVELOPMENT.md).
-        // The outer inset keeps the row highlight clear of the card's corner curve.
-        .padding(.horizontal, DS.Space.sm)
-    }
-
-    /// iPhone/iPad: Body title and Caption duration (three-style type pass).
-    private var trackTitleFont: Font {
-        #if os(iOS)
-        .subheadline
-        #else
-        .body
-        #endif
-    }
-
-    private var trackDurationFont: Font {
-        #if os(iOS)
-        .caption.monospacedDigit()
-        #else
-        .subheadline.monospacedDigit()
-        #endif
-    }
-
-    /// "artist · album" — `originalTitle` (compilation performer) wins over
-    /// `grandparentTitle`; drops whichever half is missing.
-    private var subtitle: String {
-        let artist = [track.originalTitle, track.grandparentTitle]
-            .compactMap { $0 }.first { !$0.isEmpty }
-        return [artist, track.parentTitle]
-            .compactMap { $0 }
-            .filter { !$0.isEmpty }
-            .joined(separator: " · ")
     }
 }
 

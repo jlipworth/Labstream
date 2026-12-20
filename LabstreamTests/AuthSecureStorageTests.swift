@@ -221,7 +221,7 @@ struct AuthSecureStorageTests {
         let bootstrap = SessionBootstrap()
 
         #expect(store.clientIdentifier() == nil)
-        let runtime = try #require(AppRuntime.make(keychain: store, bootstrap: bootstrap))
+        let runtime = AppRuntime.make(keychain: store, bootstrap: bootstrap)
         #expect(!runtime.appModel.identity.clientIdentifier.isEmpty)
         #if !os(tvOS)
         #expect(runtime.downloadManager.appModel === runtime.appModel)
