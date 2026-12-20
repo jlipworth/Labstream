@@ -108,12 +108,15 @@ struct OfflineDownloadFileInventoryTests {
         #expect(OfflineDownloadFileInventory.isLabstreamOwnedDownloadFilename(generation))
         #expect(OfflineDownloadFileInventory.isLabstreamOwnedDownloadFilename(checkpoint))
         #expect(OfflineDownloadFileInventory.isInfrastructureFilename(temporary))
+        #expect(!OfflineDownloadFileInventory.isInfrastructureFilename(generation))
+        #expect(!OfflineDownloadFileInventory.isInfrastructureFilename(checkpoint))
         let audit = OfflineDownloadFileInventory.audit(directoryFiles: [
             .init(relativePath: generation, byteCount: 3), .init(relativePath: temporary, byteCount: 2),
             .init(relativePath: checkpoint, byteCount: 1)], referencedRelativePaths: [])
         #expect(audit.directoryBytes == 6)
         #expect(audit.unreferencedBytes == 6)
-        #expect(!audit.orphanCandidates.contains { $0.relativePath == temporary })
+        #expect(audit.orphanCandidateBytes == 4)
+        #expect(Set(audit.orphanCandidates.map(\.relativePath)) == [generation, checkpoint])
     }
 
 }
