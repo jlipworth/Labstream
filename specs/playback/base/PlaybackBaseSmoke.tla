@@ -197,32 +197,4 @@ JoinCoversCleanup ==
             /\ \A r \in stopReqs : r.c = c => r.status # "inFlight"
             /\ UnslottedListeners(c) = {}
             /\ unwinding[c] = {}
-
-\* Reachability witnesses: each is the negation of a state that shows one
-\* server action, or one branch of it, was taken.  Checked as invariants
-\* they must be violated (see README.md); no config lists them.
-JobOf(r) == server[r.sid][r.gen]
-NeverAcked == \A r \in stopReqs : r.status # "acked"
-NeverFailedLost ==
-    \A r \in stopReqs : r.status = "failed" => JobOf(r).state # "encoding"
-NeverFailedApplied ==
-    \A r \in stopReqs :
-        r.status = "failed" =>
-            ~(JobOf(r).state = "stopped"
-              /\ \A q \in stopReqs : q.status # "acked")
-NeverLate == \A r \in stopReqs : ~r.late
-NeverLateThenAcked == \A r \in stopReqs : ~(r.late /\ r.status = "acked")
-NeverRecreated == \A j \in Jobs : ~server[j[1]][j[2]].serverRecreated
-NeverInWindow == \A c \in Controllers : ~jellyfinWindow[c]
-\* Two jobs run under one id; a stop ends only the newest of them; a stop
-\* meant for the newest ends only an older one.
-NeverTwoUnderOneId == \A s \in SessionIds : Cardinality(LiveUnder(s)) < 2
-NeverEndsNewestOnly ==
-    \A s \in SessionIds, g \in Incarnations :
-        ~(server[s][g].state \in LiveStates
-          /\ \E h \in Incarnations : h > g /\ server[s][h].endedBy = h)
-NeverEndsOlderOnly ==
-    \A s \in SessionIds, g \in Incarnations, h \in Incarnations :
-        ~(g < h /\ server[s][g].endedBy = h
-          /\ server[s][h].state \in LiveStates /\ server[s][h].endedBy = 0)
 =============================================================================

@@ -17,7 +17,7 @@ specs/
     base/                     modules every other folder imports
       DownloadsBase.tla         shared vocabulary, and the contract for writing a module
       DownloadsReducer.tla      DownloadLifecycleReducer.reduce as pure operators
-      DownloadsReducerTable.tla generated from the Swift reducer; do not edit by hand
+      DownloadsReducerTable.sha256 digest of generated reducer table (materialized on demand in build/tla/generated/)
       DownloadsReducerConformance.tla, Reducer-Conformance.cfg
     session/                  DownloadsSessionCore.tla: transfer, finalize and sweep;
                               DownloadsSessionRowMap.tla (how the session stores a reducer

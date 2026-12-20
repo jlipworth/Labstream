@@ -70,11 +70,6 @@ EventTypes ==
      "promotionAbandoned", "promotionRecovered", "localPlaybackProgressed",
      "sizeAuditFailed", "stallDetected", "relaunchObserved"}
 
-\* DownloadRetryMode
-RetryModes ==
-    {"freshAttempt", "resumeBlob", "staticCheckpoint", "prepReattach",
-     "convertResume"}
-
 \* An event without a payload: Ev("transferStarted").
 Ev(type) == [type |-> type]
 EvPause(cause) == [type |-> "pause", cause |-> cause]
@@ -86,7 +81,6 @@ EvReason(type, reason) == [type |-> type, reason |-> reason]
 EvIntent(type, intent) == [type |-> type, intent |-> intent]
 EvFinalize(id, outcome, source) ==
     [type |-> "finalizeOutcome", id |-> id, outcome |-> outcome, source |-> source]
-EvRevalidated(outcome) == [type |-> "publishedBodyRevalidated", outcome |-> outcome]
 \* promotionCommitted, promotionRecovered
 EvPromotion(type, terminal) == [type |-> type, terminal |-> terminal]
 

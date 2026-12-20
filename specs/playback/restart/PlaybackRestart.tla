@@ -1206,10 +1206,6 @@ SeekHoldFencing ==
 
 \* An exhausted budget stops recovery, and restarts with no user action
 \* are bounded.  Both are counts kept beside the code's own counters.
-BoundedRestartsNow ==
-    \A c \in Controllers :
-        /\ seekRun[c] <= RestartBudget
-        /\ autoRun[c] <= AutoRestartBound
 BoundedRestarts ==
     [][\A c \in Controllers :
            /\ seekRun'[c] <= RestartBudget
@@ -1322,11 +1318,7 @@ CleanedUp(c, X) ==
 CloseCleansUp ==
     \A c \in Controllers : life[c] = "closed" ~> CleanedUp(c, {})
 
-\* What the code keeps: the same but for a proxy raced at the yield.
-CloseCleansUpOutsideYieldRace ==
-    \A c \in Controllers : life[c] = "closed" ~> CleanedUp(c, Raced(c))
-
-\* CloseCleansUpOutsideYieldRace and AbandonedSessionStopped scoped for
+\* CloseCleansUp and AbandonedSessionStopped scoped for Raced(c) and
 \* CancelDropsAnswer = TRUE: a session in LostAnswer(c) is excused (nobody
 \* holds its id to stop it; Finding-CancelledReopenLosesAnswer), every other
 \* session is held to the full property.
@@ -1352,63 +1344,11 @@ AbandonedSessionStopped ==
 RetryRuns ==
     \A c \in Controllers : retryGen[c] # 0 ~> retryGen[c] = 0
 
-\* What the code keeps: the wait of a retry task that is still current
-\* ends.
-RetryJoinEnds ==
-    \A c \in Controllers :
-        retryGen[c] # 0 /\ retryGen[c] = gen[c]
-            ~> retryGen[c] = 0 \/ retryGen[c] # gen[c]
-
 \* The scrubber is never held for ever.  This holds by construction:
 \* SeekHoldCeiling is enabled whenever the hold is, under weak fairness.
 \* It is kept as a check of the model, not of the code.
 SeekHoldReleased ==
     \A c \in Controllers : seekHold[c].held ~> ~seekHold[c].held
-
------------------------------------------------------------------------------
-(* Witnesses.  Each is the negation of a state one branch of the model     *)
-(* reaches, so each is violated when checked as an invariant.  No config   *)
-(* lists them; the README says how to repeat the check.                    *)
-
-NeverTwoUnwinding == \A c \in Controllers : Cardinality(unwinding[c]) < 2
-NeverYieldRace == \A c \in Controllers : B("yieldRace") \notin breach[c]
-NeverRejectWait ==
-    \A c \in Controllers : \A t \in unwinding[c] : t.pc # "awaitReject"
-NeverOwnProxyStopped ==
-    \A c \in Controllers : \A t \in unwinding[c] : t.pc # "stopOwnProxy"
-\* The bounded wait for the prior stop gave up and the task went on.
-NeverLateStopPassed ==
-    \A c \in Controllers :
-        ~(/\ task[c] # NoTask /\ task[c].pc = "negotiate"
-          /\ \E r \in stopReqs : r.c = c /\ r.status = "inFlight" /\ r.late)
-NeverRetryWaits ==
-    \A c \in Controllers : ~(retryGen[c] # 0 /\ ~PendingStopsJoined(c))
-NeverRestartFromFailure ==
-    \A c \in Controllers : ~(failed[c] /\ task[c] # NoTask)
-NeverStaleSettle ==
-    \A c \in Controllers : settle[c] = 0 \/ settle[c] = gen[c]
-\* .alreadyRebuilding left a target for the running rebuild's tail.
-NeverAlreadyRebuilding ==
-    \A c \in Controllers :
-        ~(RebuildActive(c) /\ pendingTarget[c] /\ settle[c] = 0)
-\* The tail re-armed the settle timer under the generation after load().
-NeverTailRearms ==
-    \A c \in Controllers :
-        ~(item[c] = "attached" /\ pendingTarget[c] /\ settle[c] = gen[c])
-\* The next settle can only escalate.
-NeverBudgetExhausted ==
-    \A c \in Controllers :
-        ~(/\ budget[c] = 0 /\ pendingTarget[c] /\ settle[c] = gen[c]
-          /\ ~RebuildActive(c))
-NeverResumeFenced ==
-    \A c \in Controllers : \A g \in resumeDone[c] : g = gen[c]
-\* A second session-expiry reopen after sustained playback re-armed it.
-NeverExpiryReopenAfterRearm ==
-    \A c \in Controllers :
-        ~(rearmsLeft[c] < ExpiryRearms /\ expiryRun[c] = 1)
-NeverSeekFenced ==
-    \A c \in Controllers :
-        \A g \in seekDone[c] : seekHold[c].held => g = seekHold[c].gen
 
 -----------------------------------------------------------------------------
 (* The bound of the model                                                  *)

@@ -144,6 +144,44 @@ collect() {
   done
 }
 
+GENERATED_DIR="$CACHE_DIR/generated"
+REDUCER_TABLE_SHA="$SPECS_DIR/downloads/base/DownloadsReducerTable.sha256"
+REDUCER_TABLE_GEN="$GENERATED_DIR/DownloadsReducerTable.tla"
+NEEDS_REDUCER_TABLE=0
+
+# Materialize build/tla/generated/DownloadsReducerTable.tla on demand from the Swift
+# reducer generator when any selected module depends on DownloadsReducerTable.
+ensure_reducer_table() {
+  [[ -f "$REDUCER_TABLE_SHA" ]] || return 0
+  local mod
+  while IFS= read -r mod; do
+    [[ -f "$mod" ]] || continue
+    if grep -qE '\bDownloadsReducerTable\b' "$mod"; then
+      NEEDS_REDUCER_TABLE=1
+      break
+    fi
+  done <<<"$MODULE_LIST"
+  [[ "$NEEDS_REDUCER_TABLE" -eq 1 ]] || return 0
+
+  local expected
+  expected="$(tr -d '[:space:]' <"$REDUCER_TABLE_SHA")"
+  if [[ -f "$REDUCER_TABLE_GEN" && "$(sha256_of "$REDUCER_TABLE_GEN")" == "$expected" ]]; then
+    return 0
+  fi
+  mkdir -p "$GENERATED_DIR"
+  printf 'check-tla-specs: generating %s from PMSKit reducer\n' "${REDUCER_TABLE_GEN#"$ROOT"/}" >&2
+  LABSTREAM_WRITE_REDUCER_TABLE_PATH="$REDUCER_TABLE_GEN" \
+    swift test --package-path "$ROOT/PMSKit" --no-parallel \
+      --filter DownloadsFormalModelReducerTests.checkedInTableMatchesTheReducer >/dev/null \
+    || die "failed to generate DownloadsReducerTable.tla from PMSKit"
+  local actual
+  actual="$(sha256_of "$REDUCER_TABLE_GEN")"
+  if [[ "$actual" != "$expected" ]]; then
+    rm -f "$REDUCER_TABLE_GEN"
+    die "generated DownloadsReducerTable.tla SHA-256 mismatch: expected $expected, got $actual"
+  fi
+}
+
 # The shared-module folder for files in directory $1: the `base` folder beside it
 # (specs/<area>/base for specs/<area>/<module>). Empty when there is none, or $1 is that folder.
 library_dir() {
@@ -152,13 +190,26 @@ library_dir() {
   if [[ -d "$base" && "$base" != "$1" ]]; then printf '%s\n' "$base"; fi
 }
 
+# Colon-separated -DTLA-Library path for SANY/TLC, including build/tla/generated only when
+# this run materialized DownloadsReducerTable.tla.
+tla_library_path() {
+  local base parts=()
+  base="$(library_dir "$1")"
+  if [[ -n "$base" ]]; then parts+=("$base"); fi
+  if [[ "$NEEDS_REDUCER_TABLE" -eq 1 && -f "$REDUCER_TABLE_GEN" ]]; then parts+=("$GENERATED_DIR"); fi
+  if [[ ${#parts[@]} -gt 0 ]]; then
+    local IFS=":"
+    printf '%s\n' "${parts[*]}"
+  fi
+}
+
 # The .tla file a config checks: beside the config, else in the area's base folder.
 config_module() {
   local dir spec lib
   dir="$(dirname "$1")"
   spec="$(cfg_header "$1" SPEC)"
   spec="${spec:-$(basename "$1" .cfg)}"
-  lib="$(library_dir "$dir")"
+  lib="$(tla_library_path "$dir")"
   if [[ ! -f "$dir/$spec.tla" && -n "$lib" && -f "$lib/$spec.tla" ]]; then
     printf '%s\n' "$lib/$spec.tla"
   else
@@ -287,6 +338,7 @@ fi
 
 JAVA_BIN="$(find_java)"
 ensure_jar
+ensure_reducer_table
 
 FAILURES=0
 FAILED_MODULES=""
@@ -299,7 +351,7 @@ while IFS= read -r module; do
   [[ -f "$module" ]] || die "module not found: $module"
   log="$(output_path "$module").sany.log"
   mkdir -p "$(dirname "$log")"
-  lib="$(library_dir "$(dirname "$module")")"
+  lib="$(tla_library_path "$(dirname "$module")")"
   if (cd "$(dirname "$module")" \
         && "$JAVA_BIN" ${lib:+"-DTLA-Library=$lib"} -cp "$JAR" tla2sany.SANY \
             "$(basename "$module")") >"$log" 2>&1 \
@@ -475,7 +527,7 @@ while IFS= read -r cfg; do
   log="$out/tlc.log"
   rm -rf "$out"
   mkdir -p "$out"
-  lib="$(library_dir "$dir")"
+  lib="$(tla_library_path "$dir")"
   started=$SECONDS
   others=""
   rest_log=""
