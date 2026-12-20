@@ -32,10 +32,12 @@ extension MediaItem {
     var navigableMusicArtist: MediaItem? {
         switch kind {
         case .album:
-            guard let key = parentRatingKey, let title = parentTitle else { return nil }
+            guard let key = parentRatingKey, !key.isEmpty,
+                  let title = parentTitle, !title.isEmpty else { return nil }
             return MediaItem(ratingKey: key, title: title, type: "artist", thumb: parentThumb)
         case .track:
-            guard let key = grandparentRatingKey, let title = grandparentTitle else { return nil }
+            guard let key = grandparentRatingKey, !key.isEmpty,
+                  let title = grandparentTitle, !title.isEmpty else { return nil }
             return MediaItem(ratingKey: key, title: title, type: "artist", thumb: grandparentThumb)
         default:
             return nil
@@ -44,8 +46,10 @@ extension MediaItem {
 
     /// Navigable album synthesized from a track's parent link.
     func navigableMusicAlbum(fallbackTitle: String? = nil) -> MediaItem? {
-        guard kind == .track, let key = parentRatingKey,
-              let title = parentTitle ?? fallbackTitle else { return nil }
+        guard kind == .track,
+              let key = parentRatingKey, !key.isEmpty else { return nil }
+        let resolvedTitle = [parentTitle, fallbackTitle].compactMap { $0 }.first { !$0.isEmpty }
+        guard let title = resolvedTitle else { return nil }
         return MediaItem(ratingKey: key, title: title, type: "album", thumb: parentThumb)
     }
 }

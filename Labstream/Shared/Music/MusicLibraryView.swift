@@ -100,31 +100,135 @@ struct MusicLibraryView: View {
         // `.task` re-fires every time the stack pops back to this root view; without
         // this guard the reload tears down MusicHomeView and resets the pivot/scroll
         // state the user is popping back TO (live bug: Back always landed on a fresh
-        // Home pivot). Only pull-to-refresh and a real backend/server change refetch.
+        // Home pivot). Only pull-to-refresh, a real backend/server change, or an
+        // initially empty MediaBrowser catalog refetches.
         let activeIdentity = loadIdentity
-        if !force, loadedIdentity == activeIdentity, case .loaded = loadState { return }
-        let identityChanged = loadedIdentity != activeIdentity
+        let backend = appModel.activeBackend
+        if MusicLibraryCatalogPolicy.shouldSkipLoad(backend: backend,
+                                                    force: force,
+                                                    loadedIdentity: loadedIdentity,
+                                                    activeIdentity: activeIdentity,
+                                                    loadState: loadState,
+                                                    loadedLibraryCount: libraries.count) {
+            return
+        }
         loadGeneration += 1
         let generation = loadGeneration
-        if identityChanged { loadState = .loading }
-        else if case .loaded = loadState {} else { loadState = .loading }
+        if MusicLibraryCatalogPolicy.shouldTransitionToLoading(backend: backend,
+                                                               loadedIdentity: loadedIdentity,
+                                                               activeIdentity: activeIdentity,
+                                                               loadState: loadState) {
+            loadState = .loading
+        }
         do {
             let snapshot = try await catalogRepository.catalog(appModel: appModel,
                                                                forceRefresh: force)
             let fetched = MusicCatalogPolicy.musicLibraries(from: snapshot.descriptors)
                 .filter { allowedLibraryIDs?.contains($0.id) ?? true }
-            guard generation == loadGeneration, loadIdentity == activeIdentity, !Task.isCancelled else { return }
+            guard MusicLibraryCatalogPolicy.canPublish(generation: generation,
+                                                       currentGeneration: loadGeneration,
+                                                       requestedIdentity: activeIdentity,
+                                                       currentIdentity: loadIdentity,
+                                                       isCancelled: Task.isCancelled) else {
+                return
+            }
             libraries = fetched
-            let currentSelection = selectedLibraryBinding.wrappedValue
-            if currentSelection == nil || identityChanged || !fetched.contains(where: { $0.id == currentSelection }) {
-                selectedLibraryBinding.wrappedValue = fetched.first?.id
+            let resolvedSelection = MusicLibraryCatalogPolicy.resolvedSelectedLibraryID(
+                backend: backend,
+                currentSelection: selectedLibraryBinding.wrappedValue,
+                fetchedLibraries: fetched,
+                loadedIdentity: loadedIdentity,
+                activeIdentity: activeIdentity)
+            if selectedLibraryBinding.wrappedValue != resolvedSelection {
+                selectedLibraryBinding.wrappedValue = resolvedSelection
             }
             loadedIdentity = activeIdentity
             loadState = .loaded
         } catch {
-            guard generation == loadGeneration, loadIdentity == activeIdentity, !Task.isCancelled else { return }
+            guard MusicLibraryCatalogPolicy.canPublish(generation: generation,
+                                                       currentGeneration: loadGeneration,
+                                                       requestedIdentity: activeIdentity,
+                                                       currentIdentity: loadIdentity,
+                                                       isCancelled: Task.isCancelled) else {
+                return
+            }
             loadState = .failed(friendlyMessage(error))
         }
+    }
+}
+
+/// Pure catalog reload, loading-transition, selection, and publication policy for
+/// `MusicLibraryView`.
+///
+/// Preserves backend-specific behavior across the unified Plex / MediaBrowser view:
+/// - Plex skips redundant reloads whenever already `.loaded` for the active identity,
+///   preserves any valid external selection across view recreation and visibility-filter
+///   changes, and keeps mounted content alive when only `allowedLibraryIDs` changes.
+/// - MediaBrowser (Jellyfin / Emby) rechecks an initially empty catalog on return so
+///   libraries refreshed elsewhere appear, and resets selection on server/user/backend
+///   (`browse`) identity switches.
+enum MusicLibraryCatalogPolicy {
+    static func shouldSkipLoad(backend: MediaBackendKind,
+                               force: Bool,
+                               loadedIdentity: MusicCatalogLoadIdentity?,
+                               activeIdentity: MusicCatalogLoadIdentity,
+                               loadState: BrowseLoadState,
+                               loadedLibraryCount: Int) -> Bool {
+        guard !force, loadedIdentity == activeIdentity, case .loaded = loadState else {
+            return false
+        }
+        switch backend {
+        case .plex:
+            return true
+        case .jellyfin, .emby:
+            return loadedLibraryCount > 0
+        }
+    }
+
+    static func shouldTransitionToLoading(backend: MediaBackendKind,
+                                          loadedIdentity: MusicCatalogLoadIdentity?,
+                                          activeIdentity: MusicCatalogLoadIdentity,
+                                          loadState: BrowseLoadState) -> Bool {
+        if case .loaded = loadState {
+            guard let loadedIdentity else { return true }
+            return loadedIdentity.browse != activeIdentity.browse
+        }
+        return true
+    }
+
+    static func resolvedSelectedLibraryID(backend: MediaBackendKind,
+                                          currentSelection: String?,
+                                          fetchedLibraries: [MusicLibrary],
+                                          loadedIdentity: MusicCatalogLoadIdentity?,
+                                          activeIdentity: MusicCatalogLoadIdentity) -> String? {
+        let resetForIdentitySwitch: Bool
+        switch backend {
+        case .plex:
+            resetForIdentitySwitch = false
+        case .jellyfin, .emby:
+            if let loadedIdentity {
+                resetForIdentitySwitch = loadedIdentity.browse != activeIdentity.browse
+            } else {
+                resetForIdentitySwitch = false
+            }
+        }
+
+        if let currentSelection,
+           !resetForIdentitySwitch,
+           fetchedLibraries.contains(where: { $0.id == currentSelection }) {
+            return currentSelection
+        }
+        return fetchedLibraries.first?.id
+    }
+
+    static func canPublish(generation: Int,
+                           currentGeneration: Int,
+                           requestedIdentity: MusicCatalogLoadIdentity,
+                           currentIdentity: MusicCatalogLoadIdentity,
+                           isCancelled: Bool) -> Bool {
+        generation == currentGeneration
+            && requestedIdentity == currentIdentity
+            && !isCancelled
     }
 }
 

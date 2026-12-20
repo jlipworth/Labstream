@@ -5,12 +5,42 @@ enum PairingCodeActionPolicy: Equatable {
     case copyOnly
     case copyAndOpen(URL)
 
+    enum BrowserCopyFeedbackPlacement: Equatable {
+        case none
+        case copyButton
+        case inlineBelowInstructions
+    }
+
     static func browserHandoff(for backend: MediaBackendID) -> PairingCodeActionPolicy {
         switch backend {
         case .plex: .copyAndOpen(URL(string: "https://plex.tv/link")!)
         case .jellyfin: .copyOnly
         case .emby: .copyAndOpen(URL(string: "https://emby.media/pin.html")!)
         }
+    }
+
+    static func browserCopyFeedbackPlacement(for backend: MediaBackendID) -> BrowserCopyFeedbackPlacement {
+        switch backend {
+        case .plex: .copyButton
+        case .jellyfin: .none
+        case .emby: .inlineBelowInstructions
+        }
+    }
+
+    /// Executes the browser handoff contract for `backend`, copying before opening when a
+    /// browser link exists and returning where copy feedback should appear.
+    @discardableResult
+    static func performBrowserHandoff(
+        for backend: MediaBackendID,
+        copy: () -> Void,
+        open: (URL) -> Void
+    ) -> BrowserCopyFeedbackPlacement {
+        guard case .copyAndOpen(let url) = browserHandoff(for: backend) else {
+            return .none
+        }
+        copy()
+        open(url)
+        return browserCopyFeedbackPlacement(for: backend)
     }
 }
 

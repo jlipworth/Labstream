@@ -121,81 +121,138 @@ final class AppModel {
     /// between Home/Local and Internet/Remote quality caps without re-probing on playback.
     var selectedServerConnectionIsLocal = false
 
-    /// Stored per-backend MediaBrowser session lane. Kept as two distinct stored properties
-    /// (`jellyfinLane` and `embyLane`) so SwiftUI `@Observable` tracking stays strictly
-    /// per-backend and mutating one backend never invalidates observers of the other.
-    private struct MediaBrowserLaneState {
+    /// Raw backing storage for Jellyfin and Emby lanes, deliberately `@ObservationIgnored` so
+    /// every field is tracked independently via its computed property's `access(keyPath:)` and
+    /// equality-guarded `withMutation(keyPath:)`. That guarantees:
+    /// - writing an identical value never fires `withObservationTracking`,
+    /// - mutating one field (e.g. rotating an access token) never invalidates sibling-field
+    ///   observers (e.g. `jellyfinUserID`), and
+    /// - mutating Jellyfin never invalidates Emby observers (and vice versa).
+    private struct MediaBrowserLaneStorage {
         var serverBaseURL: URL?
         var accessToken: String?
         var userID: String?
         var serverID: String?
-        var authSessionRevision = 0
-        var browseAuthority = BrowseSessionAuthority()
-
-        var isBrowseReady: Bool {
-            serverBaseURL != nil && accessToken != nil && userID != nil
-        }
-
-        mutating func clear() {
-            serverBaseURL = nil
-            accessToken = nil
-            userID = nil
-            serverID = nil
-        }
     }
 
-    private var jellyfinLane = MediaBrowserLaneState()
-    private var embyLane = MediaBrowserLaneState()
+    @ObservationIgnored private var jellyfinLaneStorage = MediaBrowserLaneStorage()
+    @ObservationIgnored private var embyLaneStorage = MediaBrowserLaneStorage()
 
     /// Jellyfin session state. Separate from Plex and Emby so backend sessions never clobber
     /// each other.
     var jellyfinServerBaseURL: URL? {
-        get { jellyfinLane.serverBaseURL }
-        set { setMediaBrowserField(.jellyfin, \.serverBaseURL, to: newValue) }
+        get {
+            access(keyPath: \.jellyfinServerBaseURL)
+            return jellyfinLaneStorage.serverBaseURL
+        }
+        set {
+            setMediaBrowserField(.jellyfin,
+                                 storageKeyPath: \.serverBaseURL,
+                                 observationKeyPath: \.jellyfinServerBaseURL,
+                                 to: newValue)
+        }
     }
     var jellyfinAccessToken: String? {
-        get { jellyfinLane.accessToken }
+        get {
+            access(keyPath: \.jellyfinAccessToken)
+            return jellyfinLaneStorage.accessToken
+        }
         set { setMediaBrowserAccessToken(.jellyfin, to: newValue) }
     }
     var jellyfinUserID: String? {
-        get { jellyfinLane.userID }
-        set { setMediaBrowserField(.jellyfin, \.userID, to: newValue) }
+        get {
+            access(keyPath: \.jellyfinUserID)
+            return jellyfinLaneStorage.userID
+        }
+        set {
+            setMediaBrowserField(.jellyfin,
+                                 storageKeyPath: \.userID,
+                                 observationKeyPath: \.jellyfinUserID,
+                                 to: newValue)
+        }
     }
     var jellyfinServerID: String? {
-        get { jellyfinLane.serverID }
-        set { setMediaBrowserField(.jellyfin, \.serverID, to: newValue) }
+        get {
+            access(keyPath: \.jellyfinServerID)
+            return jellyfinLaneStorage.serverID
+        }
+        set {
+            setMediaBrowserField(.jellyfin,
+                                 storageKeyPath: \.serverID,
+                                 observationKeyPath: \.jellyfinServerID,
+                                 to: newValue)
+        }
     }
 
     /// Emby session state. Separate lane from Jellyfin (different auth header scheme,
     /// base-path preservation, PlaybackInfo semantics).
     var embyServerBaseURL: URL? {
-        get { embyLane.serverBaseURL }
-        set { setMediaBrowserField(.emby, \.serverBaseURL, to: newValue) }
+        get {
+            access(keyPath: \.embyServerBaseURL)
+            return embyLaneStorage.serverBaseURL
+        }
+        set {
+            setMediaBrowserField(.emby,
+                                 storageKeyPath: \.serverBaseURL,
+                                 observationKeyPath: \.embyServerBaseURL,
+                                 to: newValue)
+        }
     }
     var embyAccessToken: String? {
-        get { embyLane.accessToken }
+        get {
+            access(keyPath: \.embyAccessToken)
+            return embyLaneStorage.accessToken
+        }
         set { setMediaBrowserAccessToken(.emby, to: newValue) }
     }
     var embyUserID: String? {
-        get { embyLane.userID }
-        set { setMediaBrowserField(.emby, \.userID, to: newValue) }
+        get {
+            access(keyPath: \.embyUserID)
+            return embyLaneStorage.userID
+        }
+        set {
+            setMediaBrowserField(.emby,
+                                 storageKeyPath: \.userID,
+                                 observationKeyPath: \.embyUserID,
+                                 to: newValue)
+        }
     }
     var embyServerID: String? {
-        get { embyLane.serverID }
-        set { setMediaBrowserField(.emby, \.serverID, to: newValue) }
+        get {
+            access(keyPath: \.embyServerID)
+            return embyLaneStorage.serverID
+        }
+        set {
+            setMediaBrowserField(.emby,
+                                 storageKeyPath: \.serverID,
+                                 observationKeyPath: \.embyServerID,
+                                 to: newValue)
+        }
     }
 
     func mediaBrowserServerBaseURL(for backend: MediaBackendKind) -> URL? {
-        mediaBrowserLane(for: backend)?.serverBaseURL
+        switch backend {
+        case .jellyfin: jellyfinServerBaseURL
+        case .emby: embyServerBaseURL
+        case .plex: nil
+        }
     }
 
     func mediaBrowserUserID(for backend: MediaBackendKind) -> String? {
-        mediaBrowserLane(for: backend)?.userID
+        switch backend {
+        case .jellyfin: jellyfinUserID
+        case .emby: embyUserID
+        case .plex: nil
+        }
     }
 
-    /// Plex process-local non-secret auth/session revision and browse authority.
+    /// Per-backend, process-local non-secret auth/session revisions and browse authorities.
     private var plexAuthSessionRevision = 0
+    private var jellyfinAuthSessionRevision = 0
+    private var embyAuthSessionRevision = 0
     private var plexBrowseAuthority = BrowseSessionAuthority()
+    private var jellyfinBrowseAuthority = BrowseSessionAuthority()
+    private var embyBrowseAuthority = BrowseSessionAuthority()
     @ObservationIgnored private var browseAuthorityMutationDepth = 0
     @ObservationIgnored private var pendingBrowseAuthorityChanges: Set<MediaBackendKind> = []
 
@@ -206,8 +263,10 @@ final class AppModel {
         switch activeBackend {
         case .plex:
             return token != nil
-        case .jellyfin, .emby:
-            return mediaBrowserLane(for: activeBackend)?.accessToken != nil
+        case .jellyfin:
+            return jellyfinAccessToken != nil
+        case .emby:
+            return embyAccessToken != nil
         }
     }
 
@@ -261,11 +320,14 @@ final class AppModel {
             return LibraryVisibility.legacyRawBackendKeys(backend: .plex,
                                                           serverID: selectedServer?.clientIdentifier,
                                                           baseURLHost: serverBaseURL?.host)
-        case .jellyfin, .emby:
-            let lane = mediaBrowserLane(for: activeBackend)
-            return LibraryVisibility.legacyRawBackendKeys(backend: activeBackend,
-                                                          serverID: lane?.serverID,
-                                                          baseURLHost: lane?.serverBaseURL?.host)
+        case .jellyfin:
+            return LibraryVisibility.legacyRawBackendKeys(backend: .jellyfin,
+                                                          serverID: jellyfinServerID,
+                                                          baseURLHost: jellyfinServerBaseURL?.host)
+        case .emby:
+            return LibraryVisibility.legacyRawBackendKeys(backend: .emby,
+                                                          serverID: embyServerID,
+                                                          baseURLHost: embyServerBaseURL?.host)
         }
     }
 
@@ -278,8 +340,10 @@ final class AppModel {
         switch activeBackend {
         case .plex:
             return token != nil && serverToken != nil && serverBaseURL != nil
-        case .jellyfin, .emby:
-            return mediaBrowserLane(for: activeBackend)?.isBrowseReady == true
+        case .jellyfin:
+            return jellyfinServerBaseURL != nil && jellyfinAccessToken != nil && jellyfinUserID != nil
+        case .emby:
+            return embyServerBaseURL != nil && embyAccessToken != nil && embyUserID != nil
         }
     }
 
@@ -297,13 +361,18 @@ final class AppModel {
                                   token: srvToken,
                                   userID: nil,
                                   serverID: selectedServer?.clientIdentifier)
-        case .jellyfin, .emby:
-            guard let lane = mediaBrowserLane(for: kind),
-                  let server = lane.serverBaseURL,
-                  let token = lane.accessToken,
-                  let userID = lane.userID else { return nil }
-            return BackendSession(kind: kind, baseURL: server, token: token,
-                                  userID: userID, serverID: lane.serverID)
+        case .jellyfin:
+            guard let server = jellyfinServerBaseURL,
+                  let token = jellyfinAccessToken,
+                  let userID = jellyfinUserID else { return nil }
+            return BackendSession(kind: .jellyfin, baseURL: server, token: token,
+                                  userID: userID, serverID: jellyfinServerID)
+        case .emby:
+            guard let server = embyServerBaseURL,
+                  let token = embyAccessToken,
+                  let userID = embyUserID else { return nil }
+            return BackendSession(kind: .emby, baseURL: server, token: token,
+                                  userID: userID, serverID: embyServerID)
         }
     }
 
@@ -377,10 +446,20 @@ final class AppModel {
                                   serverID: String?) {
         precondition(backend != .plex, "Use applyPlexBrowseSession for Plex")
         withCoherentBrowseAuthorityMutation {
-            setMediaBrowserField(backend, \.serverBaseURL, to: server)
-            setMediaBrowserAccessToken(backend, to: token)
-            setMediaBrowserField(backend, \.userID, to: userID)
-            setMediaBrowserField(backend, \.serverID, to: serverID)
+            switch backend {
+            case .jellyfin:
+                jellyfinServerBaseURL = server
+                jellyfinAccessToken = token
+                jellyfinUserID = userID
+                jellyfinServerID = serverID
+            case .emby:
+                embyServerBaseURL = server
+                embyAccessToken = token
+                embyUserID = userID
+                embyServerID = serverID
+            case .plex:
+                preconditionFailure("Use applyPlexBrowseSession for Plex")
+            }
         }
     }
 
@@ -395,11 +474,16 @@ final class AppModel {
                 serverBaseURL = nil
                 selectedServerConnectionIsLocal = false
                 plexAccountProfile = nil
-            case .jellyfin, .emby:
-                setMediaBrowserField(backend, \.serverBaseURL, to: nil)
-                setMediaBrowserAccessToken(backend, to: nil)
-                setMediaBrowserField(backend, \.userID, to: nil)
-                setMediaBrowserField(backend, \.serverID, to: nil)
+            case .jellyfin:
+                jellyfinServerBaseURL = nil
+                jellyfinAccessToken = nil
+                jellyfinUserID = nil
+                jellyfinServerID = nil
+            case .emby:
+                embyServerBaseURL = nil
+                embyAccessToken = nil
+                embyUserID = nil
+                embyServerID = nil
             }
         }
     }
@@ -438,53 +522,57 @@ final class AppModel {
         sessionIdentityInput(for: kind).authRevision
     }
 
-    private func mediaBrowserLane(for kind: MediaBackendKind) -> MediaBrowserLaneState? {
-        switch kind {
-        case .jellyfin: jellyfinLane
-        case .emby: embyLane
-        case .plex: nil
-        }
-    }
-
-    private func mutateMediaBrowserLane(for kind: MediaBackendKind,
-                                        _ mutate: (inout MediaBrowserLaneState) -> Void) {
-        switch kind {
-        case .jellyfin: mutate(&jellyfinLane)
-        case .emby: mutate(&embyLane)
-        case .plex: preconditionFailure("MediaBrowser lane mutation called for Plex")
-        }
-    }
-
     private func setMediaBrowserField<Value: Equatable>(
         _ kind: MediaBackendKind,
-        _ keyPath: WritableKeyPath<MediaBrowserLaneState, Value>,
+        storageKeyPath: WritableKeyPath<MediaBrowserLaneStorage, Value>,
+        observationKeyPath: KeyPath<AppModel, Value>,
         to newValue: Value
     ) {
-        var didChange = false
-        mutateMediaBrowserLane(for: kind) { lane in
-            guard lane[keyPath: keyPath] != newValue else { return }
-            lane[keyPath: keyPath] = newValue
-            didChange = true
+        let currentValue: Value = switch kind {
+        case .jellyfin: jellyfinLaneStorage[keyPath: storageKeyPath]
+        case .emby: embyLaneStorage[keyPath: storageKeyPath]
+        case .plex: preconditionFailure("MediaBrowser lane mutation called for Plex")
         }
-        if didChange { noteBrowseAuthorityChange(for: kind) }
+        guard currentValue != newValue else { return }
+        withMutation(keyPath: observationKeyPath) {
+            switch kind {
+            case .jellyfin: jellyfinLaneStorage[keyPath: storageKeyPath] = newValue
+            case .emby: embyLaneStorage[keyPath: storageKeyPath] = newValue
+            case .plex: preconditionFailure("MediaBrowser lane mutation called for Plex")
+            }
+        }
+        noteBrowseAuthorityChange(for: kind)
     }
 
     private func setMediaBrowserAccessToken(_ kind: MediaBackendKind, to newValue: String?) {
-        var didChange = false
-        mutateMediaBrowserLane(for: kind) { lane in
-            guard lane.accessToken != newValue else { return }
-            lane.accessToken = newValue
-            lane.authSessionRevision += 1
-            didChange = true
+        let currentValue: String? = switch kind {
+        case .jellyfin: jellyfinLaneStorage.accessToken
+        case .emby: embyLaneStorage.accessToken
+        case .plex: preconditionFailure("MediaBrowser lane mutation called for Plex")
         }
-        if didChange { noteBrowseAuthorityChange(for: kind) }
+        guard currentValue != newValue else { return }
+        switch kind {
+        case .jellyfin:
+            withMutation(keyPath: \.jellyfinAccessToken) {
+                jellyfinLaneStorage.accessToken = newValue
+            }
+            jellyfinAuthSessionRevision += 1
+        case .emby:
+            withMutation(keyPath: \.embyAccessToken) {
+                embyLaneStorage.accessToken = newValue
+            }
+            embyAuthSessionRevision += 1
+        case .plex:
+            preconditionFailure("MediaBrowser lane mutation called for Plex")
+        }
+        noteBrowseAuthorityChange(for: kind)
     }
 
     private func browseAuthority(for kind: MediaBackendKind) -> BrowseSessionAuthority {
         switch kind {
         case .plex: plexBrowseAuthority
-        case .jellyfin: jellyfinLane.browseAuthority
-        case .emby: embyLane.browseAuthority
+        case .jellyfin: jellyfinBrowseAuthority
+        case .emby: embyBrowseAuthority
         }
     }
 
@@ -511,8 +599,10 @@ final class AppModel {
             switch kind {
             case .plex:
                 plexBrowseAuthority = BrowseSessionAuthority()
-            case .jellyfin, .emby:
-                mutateMediaBrowserLane(for: kind) { $0.browseAuthority = BrowseSessionAuthority() }
+            case .jellyfin:
+                jellyfinBrowseAuthority = BrowseSessionAuthority()
+            case .emby:
+                embyBrowseAuthority = BrowseSessionAuthority()
             }
         }
     }
@@ -527,12 +617,16 @@ final class AppModel {
                     serverBaseURL,
                     plexAccountProfile?.stableUserID,
                     plexAuthSessionRevision)
-        case .jellyfin, .emby:
-            let lane = mediaBrowserLane(for: kind)
-            return (lane?.serverID,
-                    lane?.serverBaseURL,
-                    lane?.userID,
-                    lane?.authSessionRevision ?? 0)
+        case .jellyfin:
+            return (jellyfinServerID,
+                    jellyfinServerBaseURL,
+                    jellyfinUserID,
+                    jellyfinAuthSessionRevision)
+        case .emby:
+            return (embyServerID,
+                    embyServerBaseURL,
+                    embyUserID,
+                    embyAuthSessionRevision)
         }
     }
 }

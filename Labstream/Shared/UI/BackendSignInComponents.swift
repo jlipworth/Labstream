@@ -256,6 +256,7 @@ struct PlexLinkCodeView: View {
             fallbackTitle: fallbackTitle,
             onFallback: fallbackAction) { copyCode in
                 PairingCodeBrowserHeader(
+                    code: code,
                     displayURL: "plex.tv/link",
                     backend: .plex,
                     accessibilityHint: "Opens Plex sign-in in your default browser",
@@ -366,26 +367,29 @@ struct EmbyConnectPinCodeView: View {
             code: code,
             backendName: "Emby",
             fallbackTitle: "Use a server URL instead",
-            onFallback: onUseServerURL) { copyCode in
+            onFallback: onUseServerURL) {
                 PairingCodeBrowserHeader(
+                    code: code,
                     displayURL: "emby.media/pin.html",
                     backend: .emby,
                     accessibilityHint: "Opens Emby Connect sign-in in your default browser",
                     subtitle: "on your phone, tablet, or computer — sign in to Emby Connect there",
-                    subtitleMaxWidth: BackendAuthMetrics.fieldWidth,
-                    onCopyCode: copyCode)
+                    subtitleMaxWidth: BackendAuthMetrics.fieldWidth)
             }
     }
 }
 
 private struct PairingCodeBrowserHeader: View {
+    let code: String
     let displayURL: String
     let backend: MediaBackendKind
     let accessibilityHint: String
     let subtitle: String
     let subtitleMaxWidth: CGFloat?
-    let onCopyCode: () -> Void
+    var onCopyCode: (() -> Void)? = nil
     @Environment(\.openURL) private var openURL
+    @State private var linkCopied = false
+    @State private var copyFeedbackGeneration = 0
 
     var body: some View {
         VStack(spacing: DS.Space.xs) {
@@ -407,6 +411,13 @@ private struct PairingCodeBrowserHeader: View {
                 .backendAuthSupportingTextStyle()
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: subtitleMaxWidth)
+
+            if PairingCodeActionPolicy.browserCopyFeedbackPlacement(for: backend) == .inlineBelowInstructions,
+               linkCopied {
+                Label("Code copied", systemImage: "checkmark")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -419,10 +430,30 @@ private struct PairingCodeBrowserHeader: View {
             .foregroundStyle(DS.Brand.amber)
         #else
         Button(displayURL) {
-            guard case .copyAndOpen(let url) = PairingCodeActionPolicy.browserHandoff(for: backend)
-            else { return }
-            onCopyCode()
-            openURL(url)
+            PairingCodeActionPolicy.performBrowserHandoff(
+                for: backend,
+                copy: {
+                    switch PairingCodeActionPolicy.browserCopyFeedbackPlacement(for: backend) {
+                    case .copyButton:
+                        onCopyCode?()
+                    case .inlineBelowInstructions:
+                        PlatformPasteboard.copyPairingCode(code)
+                        linkCopied = true
+                        PlatformAccessibility.announce("Code copied")
+                        copyFeedbackGeneration += 1
+                        let generation = copyFeedbackGeneration
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(2))
+                            if copyFeedbackGeneration == generation {
+                                linkCopied = false
+                            }
+                        }
+                    case .none:
+                        break
+                    }
+                },
+                open: { openURL($0) }
+            )
         }
         .buttonStyle(.plain)
         .fontWeight(.semibold)
