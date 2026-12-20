@@ -105,6 +105,16 @@ struct DownloadIndexCodingTests {
             data: data(#"{"schemaVersion":4,"rows":[{"a":1,}]}"#)) == .unreadable)
         #expect(DownloadIndexCoding.startupProbe(
             data: data(#"[{"title":"x"},]"#)) == .unreadable)
+
+        // Non-UTF-8 encodings (UTF-16/UTF-32 with or without BOM) and UTF-8 BOM must fail closed
+        // as unreadable rather than bypassing UTF-8 token checks.
+        for encoding in [String.Encoding.utf16, .utf16LittleEndian, .utf16BigEndian,
+                         .utf32, .utf32LittleEndian, .utf32BigEndian] {
+            let encoded = try #require(#"[{"title":"x"},]"#.data(using: encoding))
+            #expect(DownloadIndexCoding.startupProbe(data: encoded) == .unreadable)
+        }
+        let utf8WithBOM = Data([0xEF, 0xBB, 0xBF]) + data(#"{"schemaVersion":4,"rows":[]}"#)
+        #expect(DownloadIndexCoding.startupProbe(data: utf8WithBOM) == .unreadable)
     }
 
     // MARK: - Round trip + envelope

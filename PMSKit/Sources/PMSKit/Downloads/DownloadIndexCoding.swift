@@ -62,6 +62,13 @@ public enum DownloadIndexCoding {
 
     public static func startupProbe(data: Data?) -> StartupProbe {
         guard let data else { return .missing }
+        // RFC 8259 mandates UTF-8 without BOM; reject non-UTF-8 encodings (including UTF-16/UTF-32
+        // which carry raw NUL bytes or BOMs) before running UTF-8 byte-level token checks.
+        guard !data.contains(0x00),
+              !data.starts(with: [0xEF, 0xBB, 0xBF]),
+              String(data: data, encoding: .utf8) != nil else {
+            return .unreadable
+        }
         // Validate the entire JSON document before classifying or authorizing reset. `JSONDecoder`
         // skips unparsed fields and can silently accept malformed syntax inside `rows` or extra
         // keys, and rounds near-integer decimals like `4.0000000000000001`.
