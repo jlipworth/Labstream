@@ -42,10 +42,6 @@ final class EmbyConvertJobCoordinator {
 }
 
 extension DownloadManager {
-    /// Synthetic attempt-id prefix for intents migrated from legacy Emby tombstones, which carry no
-    /// attempt id of their own.
-    nonisolated static let legacyTombstoneAttemptPrefix = "legacy-tombstone-"
-
     func makeCleanupRunnerDependencies() -> DownloadCleanupIntentRunner.Dependencies {
         let journal = cleanupIntentJournal
         return DownloadCleanupIntentRunner.Dependencies(
@@ -53,7 +49,7 @@ extension DownloadManager {
             load: { journal.load() },
             replace: { journal.replace($0) },
             rowState: { [weak self] intent in self?.cleanupRowState(for: intent) ?? .unknown },
-            isBlocked: { [weak self] intent in await self?.cleanupIntentIsBlocked(intent) ?? true },
+            isBlocked: { [weak self] intent in self?.cleanupIntentIsBlocked(intent) ?? true },
             hasMatchingSession: { [weak self] intent in
                 guard let live = self?.appModel.backendSession(for: intent.backend) else {
                     return false
@@ -69,14 +65,13 @@ extension DownloadManager {
     }
 
     /// Backends that owe server cleanup and therefore need a session even while inactive: any
-    /// journaled intent, a terminal row whose launch sweep will journal a handle, or a legacy
-    /// tombstone awaiting migration. Read once per recovery pass, before session hydration.
+    /// journaled intent or a terminal row whose launch sweep will journal a handle. Read once per
+    /// recovery pass, before session hydration.
     func pendingCleanupBackends(deadline: DownloadStoreDeadline = .after(30)) async -> Set<DownloadBackendKind> {
-        let observation = DownloadStoreWork { [cleanupIntentJournal, store] in
-            (cleanupIntentJournal.load(), store.loadEmbyConvertCleanupTombstones(),
-             cleanupIntentJournal.hasLegacyQuarantineFiles())
+        let observation = DownloadStoreWork { [cleanupIntentJournal] in
+            (cleanupIntentJournal.load(), cleanupIntentJournal.hasLegacyQuarantineFiles())
         }
-        guard let (journal, tombstones, hasQuarantine) = await observation.observe(deadline: deadline),
+        guard let (journal, hasQuarantine) = await observation.observe(deadline: deadline),
               !Task.isCancelled else { return [.plex, .jellyfin, .emby] }
         var backends: Set<DownloadBackendKind> = []
         if case .loaded(let intents) = journal {
@@ -96,9 +91,6 @@ extension DownloadManager {
                 || metadata.hasEmbyConvertCrashWindowIdentity {
                 backends.insert(backend)
             }
-        }
-        if case .loaded(let entries) = tombstones, !entries.isEmpty {
-            backends.insert(.emby)
         }
         // Legacy quarantined Plex intents are imported by the sweep that runs after hydration.
         if hasQuarantine {
@@ -180,25 +172,24 @@ extension DownloadManager {
 
     // MARK: - Launch barriers
 
-    /// Runs on every recovery pass once startup recovery is ready: migrate legacy tombstones and
-    /// legacy quarantined Plex intents into the journal, then open the runner. Both barriers are
-    /// idempotent, so a transient failure (locked data, full disk) is retried by the next pass;
-    /// intents behind an unfinished barrier stay blocked meanwhile.
+    /// Runs on every recovery pass once startup recovery is ready: import legacy quarantined Plex
+    /// intents into the journal, then open the runner. The barrier is idempotent, so a transient
+    /// failure (locked data, full disk) is retried by the next pass; intents behind an unfinished
+    /// barrier stay blocked meanwhile.
     func prepareCleanupRunnerIfNeeded() {
         guard startupRecoveryState == .ready else { return }
         // The enabled runner owns the asynchronous, bounded barriers before its first pass.
         cleanupRunner?.enable()
     }
 
-    /// Migrate legacy tombstones and import legacy quarantined Plex intents. Idempotent and
-    /// cheap when there is nothing left; the runner calls it before every pass so a transient
-    /// failure retries on the runner's own timer. Returns true once both barriers are complete.
+    /// Import legacy quarantined Plex intents. Idempotent and cheap when there is nothing left;
+    /// the runner calls it before every pass so a transient failure retries on the runner's own
+    /// timer. Returns true once the barrier is complete.
     func runCleanupBarriers(deadline: DownloadStoreDeadline = .after(30)) async -> Bool {
-        let observation = DownloadStoreWork { [store, cleanupIntentJournal] in
-            let done = Self.migrateLegacyEmbyCleanupTombstones(store: store, journal: cleanupIntentJournal)
-            return (done, cleanupIntentJournal.importLegacyQuarantinedPlexIntents())
+        let observation = DownloadStoreWork { [cleanupIntentJournal] in
+            cleanupIntentJournal.importLegacyQuarantinedPlexIntents()
         }
-        guard let (tombstonesDone, imported) = await observation.observe(deadline: deadline),
+        guard let imported = await observation.observe(deadline: deadline),
               !Task.isCancelled, startupRecoveryState == .ready else {
             // A late worker may finish, but no unproven import receipt authorizes Plex cleanup.
             legacyCleanupImport.blocksAllPlex = true
@@ -213,59 +204,7 @@ extension DownloadManager {
                 "blocks_all": .bool(legacyCleanupImport.blocksAllPlex),
             ])
         }
-        return tombstonesDone && importDone
-    }
-
-    /// P2.5: each legacy tombstone becomes an `ambiguousCreate` abandonment intent with the
-    /// tombstone's UUID and a synthetic attempt, then the tombstone is removed. Until that removal
-    /// is durable the runner skips the intent (`cleanupIntentIsBlocked`), so a retained tombstone
-    /// can never recreate an intent that already drained. Tombstones that cannot be converted are
-    /// kept as evidence; an unreadable tombstone file is left untouched.
-    /// Returns true when no convertible tombstone remains (an unreadable file is not done).
-    @discardableResult
-    nonisolated static func migrateLegacyEmbyCleanupTombstones(
-        store: DownloadStore, journal: DownloadCleanupIntentJournal
-    ) -> Bool {
-        guard case .loaded(let tombstones) = store.loadEmbyConvertCleanupTombstones() else {
-            return false
-        }
-        guard !tombstones.isEmpty else { return true }
-        var migrated = 0
-        var unconvertible = 0
-        for tombstone in tombstones {
-            guard let attemptID = DownloadAttemptID(
-                    rawValue: Self.legacyTombstoneAttemptPrefix + tombstone.id.uuidString),
-                  let intent = Self.legacyTombstoneIntent(tombstone, attemptID: attemptID) else {
-                unconvertible += 1
-                continue
-            }
-            guard case .committed = journal.ensure(intent) else { continue }
-            if case .committed = store.removeEmbyConvertCleanupTombstone(id: tombstone.id) {
-                migrated += 1
-            }
-        }
-        AppDiagnostics.record(.downloads, "downloads.cleanup_tombstones_migrated", fields: [
-            "migrated": .int(migrated),
-            "unconvertible": .int(unconvertible),
-            "remaining": .int(tombstones.count - migrated),
-        ])
-        // Unconvertible tombstones stay as evidence and are not retried.
-        return migrated + unconvertible == tombstones.count
-    }
-
-    nonisolated static func legacyTombstoneIntent(
-        _ tombstone: DownloadStore.EmbyConvertCleanupTombstone,
-        attemptID: DownloadAttemptID
-    ) -> DurableDownloadCleanupIntent? {
-        let key = DownloadAttemptKey(ratingKey: tombstone.ratingKey, attemptID: attemptID)
-        guard let candidate = makeEmbyConvertCleanupIntent(
-            attemptKey: key, metadata: tombstone.metadata,
-            provenance: .abandonment(originAttempt: key)) else { return nil }
-        return DurableDownloadCleanupIntent(
-            id: tombstone.id, attemptKey: key, backend: candidate.backend,
-            server: candidate.server, operation: candidate.operation,
-            provenance: candidate.provenance,
-            recordedAtEpochSeconds: candidate.recordedAtEpochSeconds)
+        return importDone
     }
 
     // MARK: - Runner dependencies
@@ -295,16 +234,7 @@ extension DownloadManager {
         }
     }
 
-    func cleanupIntentIsBlocked(_ intent: DurableDownloadCleanupIntent) async -> Bool {
-        if intent.attemptKey.attemptID.rawValue.hasPrefix(Self.legacyTombstoneAttemptPrefix) {
-            let observation = DownloadStoreWork { [store] in store.loadEmbyConvertCleanupTombstones() }
-            guard let result = await observation.observe(deadline: .after(30)),
-                  !Task.isCancelled, startupRecoveryState == .ready else { return true }
-            switch result {
-            case .loaded(let tombstones): return tombstones.contains { $0.id == intent.id }
-            case .failed: return true
-            }
-        }
+    func cleanupIntentIsBlocked(_ intent: DurableDownloadCleanupIntent) -> Bool {
         if case .plexOptimize = intent.operation {
             return legacyCleanupImport.blocksAllPlex
                 || legacyCleanupImport.blockedIDs.contains(intent.id)
@@ -318,7 +248,7 @@ extension DownloadManager {
         _ intent: DurableDownloadCleanupIntent
     ) async -> DownloadCleanupIntentRunner.ExecutionOutcome {
         return await runAsRequiredCleanup(intent.attemptKey) { [weak self] in
-            guard let self, !Task.isCancelled, !(await self.cleanupIntentIsBlocked(intent)) else { return .waiting }
+            guard let self, !Task.isCancelled, !self.cleanupIntentIsBlocked(intent) else { return .waiting }
             guard self.cleanupStillEligible(intent) else { return .waiting }
             guard let live = self.appModel.backendSession(for: intent.backend),
                   intent.matches(session: live) else { return .failed }

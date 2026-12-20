@@ -676,6 +676,59 @@ struct DownloadLifecycleStoreTests {
         }
     }
 
+    @Test("Current v5 Plex prepared-static rows round-trip intact while ownerless side assets are still adopted")
+    func preparedStaticRoundTripsAndOwnerlessSideAssetsAdopt() throws {
+        try withDirectory { directory in
+            let store = DownloadTestFiles.store(baseDirectory: directory)
+            let posterName = "plex_prepared.poster.jpg"
+            let posterURL = directory.appendingPathComponent(posterName)
+            try Data([0xFF, 0xD8, 0xFF]).write(to: posterURL)
+
+            let metadata = OfflineMetadata(
+                ratingKey: "plex:prepared",
+                title: "Rendered Movie",
+                type: "movie",
+                optimizeTargetName: "8 Mbps 1080p",
+                posterRelativePath: posterName,
+                backendKind: .plex,
+                downloadLane: .original,
+                resumeMode: .staticByteRange,
+                serverPreparedVersion: true
+            )
+            let key = try seed("plex:prepared", status: .complete, metadata: metadata, in: store)
+
+            // Simulate a pre-owner row with cached side assets so reload exercises sideAssetBundleOwner adoption.
+            try rewriteRows(directory) { row in
+                guard var storedMetadata = row["metadata"] as? [String: Any] else { return }
+                storedMetadata.removeValue(forKey: "sideAssetBundleOwner")
+                row["metadata"] = storedMetadata
+            }
+
+            let reloaded = DownloadTestFiles.store(baseDirectory: directory)
+            let reloadedMetadata = try #require(reloaded.metadata(for: key.ratingKey))
+            #expect(reloadedMetadata.downloadLane == .original)
+            #expect(reloadedMetadata.resolvedResumeMode(ratingKey: key.ratingKey) == .staticByteRange)
+            #expect(reloadedMetadata.isServerPreparedVersion == true)
+            #expect(DownloadRowDisplayPolicy.routeBadge(
+                lane: reloadedMetadata.resolvedDownloadLane(),
+                isServerPreparedVersion: reloadedMetadata.isServerPreparedVersion) == .optimized)
+            #expect(reloadedMetadata.posterRelativePath == posterName)
+            #expect(reloadedMetadata.sideAssetBundleOwner == OfflineSideAssetBundleOwner(
+                attemptID: key.attemptID.rawValue,
+                source: reloadedMetadata.sideAssetSourceIdentity))
+            #expect(FileManager.default.fileExists(atPath: posterURL.path))
+
+            // A second reload proves both prepared-static fields and adopted owner persisted cleanly.
+            let relaunched = DownloadTestFiles.store(baseDirectory: directory)
+            let persisted = try #require(relaunched.metadata(for: key.ratingKey))
+            #expect(persisted.downloadLane == .original)
+            #expect(persisted.resolvedResumeMode(ratingKey: key.ratingKey) == .staticByteRange)
+            #expect(persisted.isServerPreparedVersion == true)
+            #expect(persisted.posterRelativePath == posterName)
+            #expect(persisted.sideAssetBundleOwner == reloadedMetadata.sideAssetBundleOwner)
+        }
+    }
+
     private func profiled(_ profile: String) -> OfflineMetadata {
         var metadata = OfflineMetadata(ratingKey: "plex:strike", title: "Item", type: "movie")
         metadata.requestedProfileLabel = profile

@@ -4,9 +4,8 @@ import Darwin
 import PMSKit
 
 // `DownloadStatus`, `OfflineMetadata`, and `DownloadRecord` — the pure, Codable value
-// types persisted on each offline row, plus the `reconciledStatus` transition table —
-// live in PMSKit (`Downloads/OfflineDownloadModels.swift`) so the silent-data-loss-on-
-// upgrade surface is testable without an app test target.
+// types persisted on each offline row — live in PMSKit (`Downloads/OfflineDownloadModels.swift`)
+// so the silent-data-loss-on-upgrade surface is testable without an app test target.
 
 /// Persisted index of `ratingKey -> local file` for offline content.
 ///
@@ -281,13 +280,6 @@ final class DownloadStore: @unchecked Sendable {
     ) -> DownloadArtifactLifecycleCoordinator.FlushResult {
         artifactLifecycle.waitSynchronously(through: watermark)
     }
-
-    // Compatibility aliases keep the Store-facing API stable while the Emby cleanup file has its
-    // own persistence owner and lock.
-    typealias EmbyConvertCleanupTombstone = EmbyConvertCleanupJournal.Tombstone
-    typealias EmbyCleanupPersistence = EmbyConvertCleanupJournal.Persistence
-    typealias EmbyCleanupLoadResult = EmbyConvertCleanupJournal.LoadResult
-    typealias EmbyCleanupRemoveResult = EmbyConvertCleanupJournal.RemoveResult
 
     struct StaticRangeRecoveryEvidence: Sendable, Equatable {
         let ratingKey: String
@@ -739,7 +731,6 @@ final class DownloadStore: @unchecked Sendable {
     private let indexURL: URL                        // baseDirectory/index.json
     private let cleanupAuthorityDirectory: URL       // survives destructive Downloads-root reset
     private let fileManager: FileManager
-    private let embyCleanupJournal: EmbyConvertCleanupJournal
     private let indexWriter: RevisionedPersistenceWriter<[Row]>
     private let rootIndexPersistence: IndexPersistence
     private let artifactFilesystem: DownloadArtifactFilesystem
@@ -819,7 +810,6 @@ final class DownloadStore: @unchecked Sendable {
     init(baseDirectory: URL? = nil,
          fileManager: FileManager = .default,
          indexPersistence: IndexPersistence = .live,
-         embyCleanupPersistence: EmbyCleanupPersistence? = nil,
          artifactFilesystem: DownloadArtifactFilesystem = .live,
          checkpointFilesystem: DownloadStaticCheckpointFilesystem = .live,
          promotionFilesystem: DownloadPromotionFilesystem = .live,
@@ -850,9 +840,6 @@ final class DownloadStore: @unchecked Sendable {
         let authority = dir.deletingLastPathComponent().appendingPathComponent(
             ".\(dir.lastPathComponent)-download-authority", isDirectory: true)
         self.cleanupAuthorityDirectory = authority
-        self.embyCleanupJournal = EmbyConvertCleanupJournal(
-            directory: authority,
-            persistence: embyCleanupPersistence ?? .live)
         self.indexWriter = RevisionedPersistenceWriter<[Row]>(
             encode: { rows in
                 try DownloadIndexCoding.encode(rows)
@@ -982,17 +969,15 @@ final class DownloadStore: @unchecked Sendable {
             for: indexURL,
             fileManager: fileManager)
         // B18: the cleanup-authority directory carries the same protection and backup exclusion as
-        // the media root, including directories created by older builds, and its journals' own
+        // the media root, including directories created by older builds, and its journal's own
         // abandoned commit temps are swept like the index's.
         try? CredentialArtifactStorage.applyProtectionAndBackupExclusion(
             to: authority,
             protection: CredentialArtifactStorage.authArtifactProtection,
             fileManager: fileManager)
-        for name in ["download-cleanup-intents.json", "emby-convert-cleanup.json"] {
-            try? DownloadIndexFileCommitter.cleanupAbandonedTemps(
-                for: authority.appendingPathComponent(name),
-                fileManager: fileManager)
-        }
+        try? DownloadIndexFileCommitter.cleanupAbandonedTemps(
+            for: authority.appendingPathComponent("download-cleanup-intents.json"),
+            fileManager: fileManager)
         try? DownloadArtifactFileCommitter.cleanupAbandonedResumeTemps(
             in: dir,
             fileManager: fileManager)
@@ -1272,41 +1257,29 @@ final class DownloadStore: @unchecked Sendable {
         }
     }
 
-    /// These queues have independent server-cleanup authority and must survive replacement of the
-    /// versioned media root. Migration is exact-file only and runs before root quarantine (and,
-    /// for a current root, before either queue is opened). Conflicting durable bytes fail closed.
+    /// The server-cleanup intent queue has independent authority and must survive replacement of
+    /// the versioned media root. Migration is exact-file only and runs before root quarantine (and,
+    /// for a current root, before the queue is opened). Conflicting durable bytes fail closed.
     private func moveCleanupAuthorityFilesOutOfVersionedRoot() throws {
-        for name in ["download-cleanup-intents.json", "emby-convert-cleanup.json"] {
-            let source = baseDirectory.appendingPathComponent(name)
-            guard fileManager.fileExists(atPath: source.path) else { continue }
-            let destination = cleanupAuthorityDirectory.appendingPathComponent(name)
-            if fileManager.fileExists(atPath: destination.path) {
-                guard try Data(contentsOf: source) == Data(contentsOf: destination) else {
-                    throw CocoaError(.fileWriteFileExists)
-                }
-                try fileManager.removeItem(at: source)
-            } else {
-                try fileManager.moveItem(at: source, to: destination)
-                try CredentialArtifactStorage.applyProtectionAndBackupExclusion(
-                    to: destination,
-                    protection: CredentialArtifactStorage.authArtifactProtection,
-                    fileManager: fileManager)
+        let name = "download-cleanup-intents.json"
+        let source = baseDirectory.appendingPathComponent(name)
+        guard fileManager.fileExists(atPath: source.path) else { return }
+        let destination = cleanupAuthorityDirectory.appendingPathComponent(name)
+        if fileManager.fileExists(atPath: destination.path) {
+            guard try Data(contentsOf: source) == Data(contentsOf: destination) else {
+                throw CocoaError(.fileWriteFileExists)
             }
-            try Self.syncDirectory(baseDirectory)
-            try Self.syncDirectory(cleanupAuthorityDirectory)
-            try Self.syncDirectory(baseDirectory.deletingLastPathComponent())
+            try fileManager.removeItem(at: source)
+        } else {
+            try fileManager.moveItem(at: source, to: destination)
+            try CredentialArtifactStorage.applyProtectionAndBackupExclusion(
+                to: destination,
+                protection: CredentialArtifactStorage.authArtifactProtection,
+                fileManager: fileManager)
         }
-    }
-
-    /// Missing means an empty queue. Read/decode failures remain distinct so no later mutation can
-    /// mistake an unreadable canonical queue for empty and erase orphan-cleanup intent.
-    func loadEmbyConvertCleanupTombstones() -> EmbyCleanupLoadResult {
-        embyCleanupJournal.load()
-    }
-
-    @discardableResult
-    func removeEmbyConvertCleanupTombstone(id: UUID) -> EmbyCleanupRemoveResult {
-        embyCleanupJournal.remove(id: id)
+        try Self.syncDirectory(baseDirectory)
+        try Self.syncDirectory(cleanupAuthorityDirectory)
+        try Self.syncDirectory(baseDirectory.deletingLastPathComponent())
     }
 
     /// The directory media files should be written into.
@@ -6222,19 +6195,12 @@ final class DownloadStore: @unchecked Sendable {
             lock.withLock { startupSchemaProbe = .unreadable }
             return
         }
-        var normalizedPreparedStaticRows = 0
         var fencedSideAssetRows = 0
         var adoptedSideAssetRows = 0
         var retiredSideAssetPaths: Set<String> = []
         var loaded: [String: Row] = [:]
         for row in result.rows {
             var repaired = row
-            if PreparedStaticLaneNormalizationPolicy.normalize(
-                metadata: &repaired.metadata, ratingKey: repaired.ratingKey) {
-                normalizedPreparedStaticRows += 1
-                NSLog("DownloadStore: normalized legacy Plex prepared-static lane for %@",
-                      row.ratingKey)
-            }
             if var metadata = repaired.metadata {
                 let expectedOwner = repaired.attemptID.map {
                     OfflineSideAssetBundleOwner(
@@ -6285,7 +6251,7 @@ final class DownloadStore: @unchecked Sendable {
         // Never let a best-effort cache repair stamp a pre-v4 snapshot as v4 before the startup
         // migration has durably closed admission and marked every nonterminal partial for reset.
         // The repaired values are already in memory and ride along with the migration snapshot.
-        if normalizedPreparedStaticRows > 0 || fencedSideAssetRows > 0 || adoptedSideAssetRows > 0,
+        if fencedSideAssetRows > 0 || adoptedSideAssetRows > 0,
            startupSchemaProbe == .current {
             lock.unlock()
             persist()
