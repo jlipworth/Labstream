@@ -248,12 +248,8 @@ struct CleanupAuthorityContractTests {
     }
 
     private func withDirectory(_ body: (URL) async throws -> Void) async throws {
-        let parent = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("cleanup-disposition-\(UUID().uuidString)", isDirectory: true)
-        let directory = parent.appendingPathComponent("Downloads", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        try await body(directory)
+        try await DownloadTestFiles.withTemporaryDirectory(
+            "cleanup-disposition", downloadsSubdirectory: true, body)
     }
 }
 

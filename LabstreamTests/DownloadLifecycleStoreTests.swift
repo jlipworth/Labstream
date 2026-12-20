@@ -732,12 +732,7 @@ struct DownloadLifecycleStoreTests {
     }
 
     private func withDirectory(_ body: (URL) throws -> Void) throws {
-        let parent = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("lifecycle-store-\(UUID().uuidString)", isDirectory: true)
-        let directory = parent.appendingPathComponent("Downloads", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        try body(directory)
+        try DownloadTestFiles.withTemporaryDirectory("lifecycle-store", downloadsSubdirectory: true, body)
     }
 }
 #endif

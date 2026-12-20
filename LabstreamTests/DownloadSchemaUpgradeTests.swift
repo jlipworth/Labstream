@@ -298,12 +298,7 @@ struct DownloadSchemaUpgradeTests {
     }
 
     private func withDirectory(_ body: (URL) throws -> Void) throws {
-        let parent = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("schema-upgrade-\(UUID().uuidString)", isDirectory: true)
-        let directory = parent.appendingPathComponent("Downloads", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        try body(directory)
+        try DownloadTestFiles.withTemporaryDirectory("schema-upgrade", downloadsSubdirectory: true, body)
     }
 }
 #endif

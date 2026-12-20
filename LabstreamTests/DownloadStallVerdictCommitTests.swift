@@ -109,11 +109,7 @@ struct DownloadStallVerdictCommitTests {
     }
 
     private func withDirectory(_ body: (URL) throws -> Void) throws {
-        let parent = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("stall-verdict-\(UUID().uuidString)", isDirectory: true)
-        let directory = parent.appendingPathComponent("Downloads", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try body(directory)
+        try DownloadTestFiles.withTemporaryDirectory("stall-verdict", downloadsSubdirectory: true, body)
     }
 }
 #endif

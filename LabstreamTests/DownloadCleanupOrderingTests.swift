@@ -667,19 +667,11 @@ struct DownloadCleanupOrderingTests {
     }
 
     private func withDirectory(_ body: (URL) throws -> Void) throws {
-        let directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent(
-            "download-cleanup-ordering-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        try body(directory)
+        try DownloadTestFiles.withTemporaryDirectory("download-cleanup-ordering", body)
     }
 
     private func withDirectory(_ body: (URL) async throws -> Void) async throws {
-        let directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent(
-            "download-cleanup-ordering-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        try await body(directory)
+        try await DownloadTestFiles.withTemporaryDirectory("download-cleanup-ordering", body)
     }
 
     private var liveRead: @Sendable (URL) throws -> Data? {
