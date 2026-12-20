@@ -103,9 +103,9 @@ the user's approval.
 ## Probe launch-argument reference
 
 The procedures live in two skills: the
-[`playback-frame-capture` skill](https://github.com/jlipworth/Labstream/blob/main/.claude/skills/playback-frame-capture/SKILL.md)
+[`playback-frame-capture` skill](https://github.com/jlipworth/Labstream/blob/main/.agents/skills/playback-frame-capture/SKILL.md)
 covers headless decoded-frame capture, and the
-[`headless-pmskit-probe` skill](https://github.com/jlipworth/Labstream/blob/main/.claude/skills/headless-pmskit-probe/SKILL.md)
+[`headless-pmskit-probe` skill](https://github.com/jlipworth/Labstream/blob/main/.agents/skills/headless-pmskit-probe/SKILL.md)
 covers PMSKit requests against a real server without a simulator. The table below is a
 compact map of the in-app flags. Unless noted, each flag is compiled only into DEBUG builds.
 Files are under `Labstream/`. "Alters player" means the flag changes shipping player or

@@ -3,15 +3,9 @@
   "entries": [
     {
       "surface": "tracked",
-      "location": ".claude/skills/headless-pmskit-probe/SKILL.md",
+      "location": ".agents/skills/headless-pmskit-probe/SKILL.md",
       "category": "plex_token_marker",
       "reason": "The maintainer skill documents prohibited Plex header and environment-variable terminology without containing a credential value."
-    },
-    {
-      "surface": "tracked",
-      "location": ".codex/skills/headless-pmskit-probe/SKILL.md",
-      "category": "plex_token_marker",
-      "reason": "The mirrored maintainer skill documents prohibited Plex header and environment-variable terminology without containing a credential value."
     },
     {
       "surface": "history",

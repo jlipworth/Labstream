@@ -486,7 +486,7 @@ lanes for links that MkDocs cannot see.
 ## Conventions
 
 - Do not add Anthropic/Claude co-author trailers to commits.
-- `.claude/skills/` and `.codex/skills/` are tracked mirrors; edit both together and keep each
-  `SKILL.md` identical (Codex-only `agents/openai.yaml` metadata lives only under `.codex`).
+- Canonical skills live in `.agents/skills/` (including any Codex `agents/openai.yaml`
+  metadata); `.claude/skills` and `.codex/skills` are relative symlinks to `../.agents/skills`.
 - Verified platform findings (what works windowed vs expanded, proven-impossible
   approaches) belong in `docs/DEVELOPMENT.md`, not just commit messages.
