@@ -4,69 +4,91 @@ import PMSKit
 import Testing
 @testable import Labstream
 
-/// P2 commit 3 manager pins: legacy tombstone migration and its receipt barrier, and the Emby
-/// 24-hour expiry journaling its abandonment before the row gives up its recovery identity.
+/// Manager integration pins for durable cleanup-intent journaling, runner drain/retry/retirement,
+/// ownership claims, and Emby 24-hour expiry journaling before clearing recovery identity.
 @MainActor
 @Suite("Cleanup runner manager integration", .downloadTestFiles, .serialized)
 struct CleanupRunnerManagerTests {
-    @Test("Legacy tombstones migrate into the journal; unconvertible ones are kept as evidence")
-    func tombstonesMigrateWithStableIdentity() async throws {
-        let directory = try makeDirectory("migrate")
+    @Test("Cleanup runner retains an intent on transient failure and durably retires it on confirmed cleanup")
+    func runnerDrainsRetriesAndRetiresJournaledIntent() async throws {
+        struct WireState: Sendable {
+            var deleteStatus = 503
+            var deleteAttempts = 0
+        }
+        let directory = try makeDirectory("drain-retry-retire")
+        let base = URL(string: "https://\(TestURLProtocolStub.uniqueHost("cleanup-drain"))")!
+        let queueTitle = "Item [Labstream drain123]"
+        let wire = TestLockedBox(WireState())
+        let stub = TestURLProtocolStub { request in
+            let path = request.url?.path ?? ""
+            let method = request.httpMethod ?? "GET"
+            var status = 200
+            var body = "{}"
+            if path == "/playlists" {
+                body = #"{"MediaContainer":{"Metadata":[{"key":"/playlists/9/items","playlistType":"42"}]}}"#
+            } else if path == "/playlists/9/items", method == "GET" {
+                body = #"{"MediaContainer":{"Item":[{"id":42,"title":"Item [Labstream drain123]","Status":{"state":"waiting"}}]}}"#
+            } else if path == "/playlists/9/items/42", method == "DELETE" {
+                status = wire.withValue { state in
+                    state.deleteAttempts += 1
+                    return state.deleteStatus
+                }
+            }
+            return (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+                                    headerFields: ["Content-Type": "application/json"])!,
+                    Data(body.utf8))
+        }
+        let transport = URLSession(configuration: stub.configuration)
+        defer { transport.invalidateAndCancel() }
 
         let store = DownloadTestFiles.store(baseDirectory: directory)
-        let convertible = LegacyEmbyTombstoneFixture.make(
-            ratingKey: "emby:item", metadata: crashWindowMetadata(ratingKey: "emby:item"))
-        let unconvertible = LegacyEmbyTombstoneFixture.make(
-            ratingKey: "emby:legacy", metadata: OfflineMetadata(
-                ratingKey: "emby:legacy", title: "Legacy", type: "movie", backendKind: .emby))
-        try LegacyEmbyTombstoneFixture.write([convertible, unconvertible], to: store)
-        let (manager, journal, session) = makeManager(store: store, directory: directory)
-        defer { session.invalidateInjectedSessionForTesting() }
-        #expect(await waitUntil { manager.startupRecoveryState == .ready })
+        let journal = DownloadCleanupIntentJournal(directory: store.durableCleanupAuthorityDirectory)
+        let key = DownloadAttemptKey(ratingKey: "plex:drain", attemptID: DownloadAttemptID(uuid: UUID()))
+        let server = try #require(DurableDownloadCleanupIntent.ServerIdentity(
+            baseURL: base, serverID: nil, userID: nil))
+        let intent = try #require(DurableDownloadCleanupIntent(
+            attemptKey: key, backend: .plex, server: server,
+            operation: .plexOptimize(queueTitle: queueTitle),
+            provenance: .rowDeletion, plexCreate: .confirmed))
+        guard case .committed = journal.ensure(intent) else {
+            Issue.record("Expected durable cleanup intent commit"); return
+        }
 
-        manager.teardownOrphanedEncodersOnLaunch()
-        await manager.launchSweepJournaling?.value
+        let identity = PlatformClientIdentity.make(clientIdentifier: "cleanup-drain-\(UUID().uuidString)")
+        let model = AppModel(identity: identity, token: "fixture",
+                             client: PlexClient(session: transport, identity: identity))
+        model.serverBaseURL = base
+        model.serverToken = "fixture"
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [])
+        defer { session.invalidateInjectedSessionForTesting() }
+        let manager = DownloadTestFiles.manager(
+            appModel: model, store: store, session: session,
+            cleanupIntentJournal: journal, registerForBackgroundEvents: false)
+        #expect(await waitUntil { manager.startupRecoveryState == .ready })
+        manager.prepareCleanupRunnerIfNeeded()
         await manager.cleanupRunner?.waitUntilIdle()
 
-        guard case .loaded(let intents) = journal.load() else {
-            Issue.record("Expected a readable journal"); return
+        // First pass hit 503: intent remains durable on disk and retry wake is scheduled.
+        #expect(wire.value.deleteAttempts == 1)
+        guard case .loaded(let afterFailure) = journal.load() else {
+            Issue.record("Expected readable journal after transient failure"); return
         }
-        let migrated = try #require(intents.first { $0.id == convertible.id })
-        #expect(migrated.attemptKey.attemptID.rawValue
-            == DownloadManager.legacyTombstoneAttemptPrefix + convertible.id.uuidString)
-        #expect(migrated.provenance == .abandonment(originAttempt: migrated.attemptKey))
-        guard case .embyConvert(.ambiguousCreate) = migrated.operation else {
-            Issue.record("Expected the ambiguous-create authority"); return
-        }
-        guard case .loaded(let remaining) = store.loadEmbyConvertCleanupTombstones() else {
-            Issue.record("Expected readable tombstones"); return
-        }
-        #expect(remaining.map(\.id) == [unconvertible.id])
-    }
+        #expect(afterFailure == [intent])
+        #expect(manager.cleanupRunner?.nextWakeForTesting != nil)
+        #expect(await manager.pendingCleanupBackends() == [.plex])
 
-    @Test("A migrated intent stays blocked while its source tombstone still exists")
-    func migrationReceiptBlocksReplay() async throws {
-        let directory = try makeDirectory("receipt")
-
-        let store = DownloadTestFiles.store(baseDirectory: directory)
-        let tombstone = LegacyEmbyTombstoneFixture.make(
-            ratingKey: "emby:item", metadata: crashWindowMetadata(ratingKey: "emby:item"))
-        try LegacyEmbyTombstoneFixture.write([tombstone], to: store)
-        let (manager, journal, session) = makeManager(store: store, directory: directory)
-        defer { session.invalidateInjectedSessionForTesting() }
-        #expect(await waitUntil { manager.startupRecoveryState == .ready })
-        manager.teardownOrphanedEncodersOnLaunch()
-        await manager.launchSweepJournaling?.value
+        // Second pass succeeds: runner retires the intent durably from disk.
+        wire.withValue { $0.deleteStatus = 200 }
+        manager.cleanupRunner?.resetBackoff(reason: "transient_recovered")
         await manager.cleanupRunner?.waitUntilIdle()
-        guard case .loaded(let intents) = journal.load(),
-              let migrated = intents.first(where: { $0.id == tombstone.id }) else {
-            Issue.record("Expected the migrated intent"); return
-        }
-        #expect(!(await manager.cleanupIntentIsBlocked(migrated)))
 
-        // Simulate a removal that did not become durable: the tombstone is still on disk.
-        try LegacyEmbyTombstoneFixture.write([tombstone], to: store)
-        #expect(await manager.cleanupIntentIsBlocked(migrated))
+        #expect(wire.value.deleteAttempts == 2)
+        let reopened = DownloadCleanupIntentJournal(directory: store.durableCleanupAuthorityDirectory)
+        guard case .loaded(let afterRetirement) = reopened.load() else {
+            Issue.record("Expected readable journal after retirement"); return
+        }
+        #expect(afterRetirement.isEmpty)
+        #expect(await manager.pendingCleanupBackends().isEmpty)
     }
 
     @Test("Expiry journals its abandonment before clearing the recovery identity")

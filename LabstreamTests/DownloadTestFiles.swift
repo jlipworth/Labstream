@@ -85,7 +85,6 @@ final class DownloadTestFiles: Sendable {
         baseDirectory: URL,
         fileManager: FileManager = .default,
         indexPersistence: DownloadStore.IndexPersistence = .live,
-        embyCleanupPersistence: DownloadStore.EmbyCleanupPersistence? = nil,
         artifactFilesystem: DownloadArtifactFilesystem = .live,
         checkpointFilesystem: DownloadStaticCheckpointFilesystem = .live,
         promotionFilesystem: DownloadPromotionFilesystem = .live,
@@ -102,7 +101,7 @@ final class DownloadTestFiles: Sendable {
                 .max { $0.key.count < $1.key.count }?.value
         }) else { preconditionFailure("Store base must be inside an owned test root") }
         let store = DownloadStore(baseDirectory: baseDirectory, fileManager: fileManager,
-            indexPersistence: indexPersistence, embyCleanupPersistence: embyCleanupPersistence,
+            indexPersistence: indexPersistence,
             artifactFilesystem: artifactFilesystem, checkpointFilesystem: checkpointFilesystem,
             promotionFilesystem: promotionFilesystem, storeFilesystem: storeFilesystem,
             availableStorageBytes: availableStorageBytes, startupOnWorker: startupOnWorker,
@@ -211,24 +210,6 @@ class DownloadFileTestCase: XCTestCase {
         let files = try DownloadTestFiles()
         downloadTestFiles = files
         addTeardownBlock { try await files.cleanup() }
-    }
-}
-
-// MARK: - LegacyEmbyTombstoneFixture
-
-/// Writes the legacy wire shape directly; new cleanup work uses the intent journal.
-enum LegacyEmbyTombstoneFixture {
-    static func make(ratingKey: String, metadata: OfflineMetadata? = nil)
-        -> DownloadStore.EmbyConvertCleanupTombstone {
-        .init(id: UUID(), ratingKey: ratingKey,
-              metadata: metadata ?? OfflineMetadata(ratingKey: ratingKey, title: "Fixture", type: "movie"))
-    }
-
-    static func write(_ values: [DownloadStore.EmbyConvertCleanupTombstone], to store: DownloadStore) throws {
-        let directory = store.durableCleanupAuthorityDirectory
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try JSONEncoder().encode(values).write(
-            to: directory.appendingPathComponent("emby-convert-cleanup.json"), options: .atomic)
     }
 }
 #endif
