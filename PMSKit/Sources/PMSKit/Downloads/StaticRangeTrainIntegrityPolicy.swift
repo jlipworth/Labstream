@@ -5,45 +5,12 @@ import Foundation
 ///
 /// `BackgroundDownloadSession` owns the URLSession tasks, the held-segment stashes, and the
 /// durable partial; this policy owns only the version-consistency logic:
-/// - which train-teardown events must supersede every in-flight sibling segment (a
-///   changed-resource restart or an adopted whole-file 200 makes every sibling's bytes stale —
-///   leaving them running lets the re-plan trust old-resource fetchers, and their late finishes
-///   would splice or destructively re-restart);
 /// - whether a finished body still belongs to the current train generation (a body whose train
 ///   was torn down after its delegate finish must be discarded, never applied);
 /// - how an arriving 206 body's resource validator relates to the pinned one (pin the first,
 ///   restart on a definite change, tolerate absence);
 /// - whether a held out-of-order stash may still be spliced at drain time.
 public enum StaticRangeTrainIntegrityPolicy {
-    /// Events that invalidate every other in-flight segment of a ratingKey's train.
-    public enum TrainTeardownTrigger: Equatable {
-        /// The pinned validator changed mid-download: partial deleted, restarting from 0.
-        case changedResourceRestart
-        /// An HTTP 200 whole-file body was adopted and replaced the durable partial.
-        case adoptedWholeFileReplace
-    }
-
-    public struct TrainTeardownActions: Equatable {
-        /// Remove every in-flight sibling from tracking and cancel its URLSession task, so the
-        /// re-plan cannot treat a stale old-resource fetcher as covering its offset.
-        public let supersedeInFlightTasks: Bool
-        /// Delete held out-of-order stashes — their bytes belong to the previous resource version.
-        public let purgeHeldSegments: Bool
-        /// Advance the train generation so bodies already past the delegate (stashed, queued for
-        /// apply) are recognized as stale and discarded instead of applied.
-        public let advanceTrainEpoch: Bool
-    }
-
-    /// Both teardown triggers require the full teardown: supersede, purge, and epoch advance.
-    public static func teardownActions(for trigger: TrainTeardownTrigger) -> TrainTeardownActions {
-        switch trigger {
-        case .changedResourceRestart, .adoptedWholeFileReplace:
-            return TrainTeardownActions(supersedeInFlightTasks: true,
-                                        purgeHeldSegments: true,
-                                        advanceTrainEpoch: true)
-        }
-    }
-
     /// A finished body may only be applied when its train generation is still current. A stale
     /// body (its train was superseded between the delegate finish and the off-queue apply) must
     /// be discarded: appending it would splice old-resource bytes, and letting it re-run the

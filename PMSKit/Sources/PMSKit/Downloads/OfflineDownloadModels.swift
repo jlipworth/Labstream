@@ -43,56 +43,6 @@ public enum DownloadStatus: String, Codable, Sendable, Equatable {
         }
     }
 
-    /// Reconcile a persisted row's status against disk reality at launch (D2).
-    ///
-    /// A row left `.queued`/`.downloading` from a previous run whose task did NOT
-    /// survive relaunch can't be trusted: it was never validated/marked `.complete`,
-    /// so even a file on disk may be partial. Such a row becomes `.failed`
-    /// (retryable) rather than letting the UI spin forever on a dead transfer. A
-    /// `.complete` row whose file has since vanished is likewise demoted to
-    /// `.failed`. `hasLiveTask` is true when the background session reattached to
-    /// this download — genuinely still in flight and left untouched.
-    ///
-    /// This is the pure transition table; the app side performs the disk-existence
-    /// check and the partial-file cleanup before/after calling it.
-    ///
-    /// `hasResumeData` (#95) is true when a persisted URLSession resume blob exists for the
-    /// row. A `.paused` row stays resumable across relaunch IFF that blob survived; without it
-    /// the partial can't be continued, so it demotes to `.failed` (retryable from 0).
-    public static func reconciledStatus(current: DownloadStatus,
-                                        fileExists: Bool,
-                                        hasLiveTask: Bool,
-                                        hasResumeData: Bool = false,
-                                        canRestartFromStaticCheckpoint: Bool = false) -> DownloadStatus {
-        switch current {
-        case .preparing:
-            // The convert job runs server-side and survives app death, so a `.preparing` row is
-            // never a dead transfer: keep it `.preparing` so the app resumes polling the Sync job
-            // (which fails the row itself if the job is gone). No local file exists yet, so the
-            // disk check is irrelevant here.
-            return .preparing
-        case .complete:
-            // A completed row is only usable if its validated file still exists.
-            return fileExists ? .complete : .failed
-        case .unverified:
-            // A probe-inconclusive completed row is still useful only while the file remains.
-            return fileExists ? .unverified : .failed
-        case .queued, .downloading:
-            if hasLiveTask { return current }   // task survived; leave it
-            // No live task and never validated -> can't trust it; make it retryable.
-            return .failed
-        case .paused:
-            // A recoverable interruption stays resumable only while its resume blob persists;
-            // static Range rows are the exception: they can always re-request from their durable
-            // checkpoint, including byte zero, without an opaque URLSession resume blob.
-            // If the task is somehow live again, let it run.
-            if hasLiveTask { return .downloading }
-            return hasResumeData || canRestartFromStaticCheckpoint ? .paused : .failed
-        case .failed:
-            return .failed
-        }
-    }
-
     /// Reconcile runs off-main in the reattach completion while the main actor keeps seeding new
     /// rows. A row created AFTER the live-task snapshot was captured is inherently absent from
     /// that snapshot's live-key set, so judging it against the snapshot demotes a healthy fresh

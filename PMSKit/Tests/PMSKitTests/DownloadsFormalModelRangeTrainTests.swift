@@ -118,8 +118,6 @@ struct DownloadsFormalModelRangeTrainTests {
         #expect(!StaticRangeTrainIntegrityPolicy.shouldProcessFinishedBody(
             bodyTrainEpoch: 0, currentTrainEpoch: 1))
         #expect(StaticRangeTrainIntegrityPolicy.terminalFailureTeardown().advanceTrainEpoch)
-        #expect(StaticRangeTrainIntegrityPolicy.teardownActions(for: .changedResourceRestart)
-            == .init(supersedeInFlightTasks: true, purgeHeldSegments: true, advanceTrainEpoch: true))
     }
 
     /// `AppendsAligned` (Mutant-NoAlignment): an append is allowed only at the body's own offset.

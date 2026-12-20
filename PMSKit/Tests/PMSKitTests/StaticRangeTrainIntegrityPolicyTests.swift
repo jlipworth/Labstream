@@ -3,18 +3,7 @@ import Testing
 
 @Suite("Static range train integrity policy")
 struct StaticRangeTrainIntegrityPolicyTests {
-    // MARK: Train teardown (B.2 restart, B.3(b) adopted 200)
-
-    @Test("Changed-resource restart and adopted whole-file 200 supersede the whole train, purge holds, and advance the epoch")
-    func teardownTriggersSupersedeTrain() {
-        for trigger in [StaticRangeTrainIntegrityPolicy.TrainTeardownTrigger.changedResourceRestart,
-                        .adoptedWholeFileReplace] {
-            let actions = StaticRangeTrainIntegrityPolicy.teardownActions(for: trigger)
-            #expect(actions.supersedeInFlightTasks, "\(trigger)")
-            #expect(actions.purgeHeldSegments, "\(trigger)")
-            #expect(actions.advanceTrainEpoch, "\(trigger)")
-        }
-    }
+    // MARK: Train generation and pre-append guards
 
     @Test("A late sibling body from a superseded train generation is ignored, never applied")
     func lateSiblingIgnoredAfterTeardown() {

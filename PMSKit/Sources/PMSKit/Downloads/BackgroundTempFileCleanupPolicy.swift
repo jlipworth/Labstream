@@ -6,7 +6,6 @@ import Foundation
 /// included in diagnostics and the exact task ownership of app-created Range body stashes.
 public enum BackgroundTempFileCleanupPolicy {
     public static let rangeBodyStashPrefix = "vp-range-body-"
-    public static let legacyRangeChunkStashPrefix = "vp-range-chunk-"
     public static let cfNetworkTempPrefix = "CFNetworkDownload_"
     public static let cfNetworkTempSuffix = ".tmp"
 
@@ -36,19 +35,10 @@ public enum BackgroundTempFileCleanupPolicy {
     }
 
     public static func rangeBodyStashTaskIdentifier(fileName: String) -> Int? {
-        func identifier(afterPrefix prefix: String) -> Int? {
-            guard fileName.hasPrefix(prefix) else { return nil }
-            var tail = String(fileName.dropFirst(prefix.count))
-            if let dashO = tail.range(of: "-o") { tail = String(tail[..<dashO.lowerBound]) }
-            return Int(tail)
-        }
-        return identifier(afterPrefix: rangeBodyStashPrefix)
-            ?? identifier(afterPrefix: legacyRangeChunkStashPrefix)
-    }
-
-    public static func rangeBodyStashOffset(fileName: String) -> Int? {
-        guard let dashO = fileName.range(of: "-o") else { return nil }
-        return Int(fileName[dashO.upperBound...])
+        guard fileName.hasPrefix(rangeBodyStashPrefix) else { return nil }
+        var tail = String(fileName.dropFirst(rangeBodyStashPrefix.count))
+        if let dashO = tail.range(of: "-o") { tail = String(tail[..<dashO.lowerBound]) }
+        return Int(tail)
     }
 
     public static func shouldDeleteRangeBodyStash(fileName: String,

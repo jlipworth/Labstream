@@ -5,6 +5,43 @@ import FoundationNetworking
 #endif
 @testable import PMSKit
 
+/// Test-only routing helper used by `LiveOfflinePlaybackDecisionProbeTests` and
+/// `OfflineDownloadDecisionTests`. Production offline playback uses `OfflinePlayableAvailability`.
+enum OfflinePlaybackDecision {
+    enum Route: Sendable, Equatable {
+        case localFile(URL)
+        case remoteStream
+    }
+
+    static func recordKey(for ratingKey: String, backend: DownloadBackendKind) -> String {
+        DownloadRecordIdentity.recordKey(for: ratingKey, backend: backend)
+    }
+
+    static func completedLocalRecord(
+        for item: MediaItem,
+        backend: DownloadBackendKind,
+        records: [DownloadRecord],
+        fileExists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }
+    ) -> DownloadRecord? {
+        let key = recordKey(for: item.ratingKey, backend: backend)
+        return records.first {
+            $0.ratingKey == key && $0.isComplete && fileExists($0.localURL)
+        }
+    }
+
+    static func route(
+        for item: MediaItem,
+        backend: DownloadBackendKind,
+        records: [DownloadRecord],
+        fileExists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }
+    ) -> Route {
+        if let record = completedLocalRecord(for: item, backend: backend, records: records, fileExists: fileExists) {
+            return .localFile(record.localURL)
+        }
+        return .remoteStream
+    }
+}
+
 /// Opt-in live fixture probe for offline playback routing (#120).
 ///
 /// This intentionally does NOT open AVPlayer or a server stream. It proves the routing invariant

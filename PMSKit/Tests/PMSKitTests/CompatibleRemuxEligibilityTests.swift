@@ -14,8 +14,7 @@ import Foundation
     #expect(e.isEligible == true)
     #expect(e.copiesVideo == true)
     #expect(e.copiesAudio == true)
-    #expect(e.needsAudioTranscode == false)
-    #expect(e.isHEVC == true)            // drives the hvc1 tag fixup downstream
+    #expect(e.videoCodec == "hevc")
     #expect(e.codecSummary == "HEVC + AAC → MP4")
 }
 
@@ -26,8 +25,7 @@ import Foundation
     #expect(e.isEligible == true)
     #expect(e.copiesVideo == true)
     #expect(e.copiesAudio == false)
-    #expect(e.needsAudioTranscode == true)
-    #expect(e.isHEVC == true)
+    #expect(e.videoCodec == "hevc")
     #expect(e.codecSummary == "HEVC + AAC → MP4")  // output audio is AAC after transcode
 }
 
@@ -38,7 +36,7 @@ import Foundation
     #expect(e.isEligible == true)
     #expect(e.copiesVideo == true)
     #expect(e.copiesAudio == true)
-    #expect(e.isHEVC == false)
+    #expect(e.videoCodec == "h264")
     #expect(e.codecSummary == "H.264 + E-AC-3 → MP4")
 }
 
@@ -63,12 +61,12 @@ import Foundation
     let upper = OfflineDownloadDecision.compatibleRemuxEligibility(
         videoCodec: "HEVC", audioCodec: "AAC", sourceContainer: "MKV")
     #expect(upper.isEligible == true)
-    #expect(upper.isHEVC == true)
+    #expect(upper.videoCodec == "hevc")
 
     let alias = OfflineDownloadDecision.compatibleRemuxEligibility(
         videoCodec: "h265", audioCodec: "ac3", sourceContainer: "mkv")
     #expect(alias.isEligible == true)
-    #expect(alias.isHEVC == true)
+    #expect(alias.videoCodec == "hevc")
     #expect(alias.copiesAudio == true)
 }
 
@@ -95,6 +93,6 @@ import Foundation
     let e = OfflineDownloadDecision.compatibleRemuxEligibility(part: part)
     #expect(e.isEligible == true)
     #expect(e.copiesVideo == true)
-    #expect(e.needsAudioTranscode == true)
-    #expect(e.isHEVC == true)
+    #expect(e.copiesAudio == false)
+    #expect(e.videoCodec == "hevc")
 }

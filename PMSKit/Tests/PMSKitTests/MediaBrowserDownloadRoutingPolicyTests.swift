@@ -217,34 +217,22 @@ struct EmbyDownloadKeepalivePolicyTests {
     func generationSafeRemoval() {
         let old = UUID()
         let replacement = UUID()
-        #expect(EmbyDownloadKeepalivePolicy.shouldRemoveTask(
+        #expect(DownloadKeepaliveLifecyclePolicy.shouldRemoveTask(
             completingGeneration: replacement, currentGeneration: replacement))
-        #expect(!EmbyDownloadKeepalivePolicy.shouldRemoveTask(
+        #expect(!DownloadKeepaliveLifecyclePolicy.shouldRemoveTask(
             completingGeneration: old, currentGeneration: replacement))
-        #expect(!EmbyDownloadKeepalivePolicy.shouldRemoveTask(
+        #expect(!DownloadKeepaliveLifecyclePolicy.shouldRemoveTask(
             completingGeneration: old, currentGeneration: nil))
     }
 
     @Test("Auth quarantine suppresses only the rejected session generation")
     func authQuarantine() {
-        #expect(EmbyDownloadKeepalivePolicy.authQuarantineAction(
+        #expect(DownloadKeepaliveLifecyclePolicy.authQuarantineAction(
             quarantinedGeneration: nil, currentGeneration: "session-a") == .none)
-        #expect(EmbyDownloadKeepalivePolicy.authQuarantineAction(
+        #expect(DownloadKeepaliveLifecyclePolicy.authQuarantineAction(
             quarantinedGeneration: "session-a", currentGeneration: "session-a") == .suppress)
-        #expect(EmbyDownloadKeepalivePolicy.authQuarantineAction(
+        #expect(DownloadKeepaliveLifecyclePolicy.authQuarantineAction(
             quarantinedGeneration: "session-a", currentGeneration: "session-b") == .clear)
-    }
-
-    @Test("Known persisted user must match; legacy missing user remains best effort")
-    func persistedUserOwnership() {
-        #expect(EmbyDownloadKeepalivePolicy.matchesPersistedUser(nil, currentUserID: "new-user"))
-        #expect(EmbyDownloadKeepalivePolicy.matchesPersistedUser(" ", currentUserID: nil))
-        #expect(EmbyDownloadKeepalivePolicy.matchesPersistedUser(
-            " user-a ", currentUserID: "user-a"))
-        #expect(!EmbyDownloadKeepalivePolicy.matchesPersistedUser(
-            "user-a", currentUserID: "user-b"))
-        #expect(!EmbyDownloadKeepalivePolicy.matchesPersistedUser(
-            "user-a", currentUserID: nil))
     }
 }
 

@@ -144,18 +144,25 @@ struct DownloadRowDisplayPolicyTests {
         #expect(DownloadRowDisplayPolicy.requestedProfileText(nil) == nil)
     }
 
-    @Test("Requested profile text is hidden after terminal successful downloads")
-    func requestedProfileTextStatusGate() {
-        #expect(DownloadRowDisplayPolicy.requestedProfileText("Existing server version",
-                                                              status: .downloading) == "Requested: Existing server version")
-        #expect(DownloadRowDisplayPolicy.requestedProfileText("Existing server version",
-                                                              status: .paused) == "Requested: Existing server version")
-        #expect(DownloadRowDisplayPolicy.requestedProfileText("Existing server version",
-                                                              status: .failed) == "Requested: Existing server version")
-        #expect(DownloadRowDisplayPolicy.requestedProfileText("Existing server version",
-                                                              status: .complete) == nil)
-        #expect(DownloadRowDisplayPolicy.requestedProfileText("Existing server version",
-                                                              status: .unverified) == nil)
+    @Test("Download quality text is hidden after terminal successful downloads")
+    func downloadQualityTextStatusGate() {
+        let metadata = OfflineMetadata(ratingKey: "emby:item",
+                                       title: "Title",
+                                       type: "movie",
+                                       requestedProfileLabel: "Existing server version")
+        func row(_ status: DownloadStatus) -> DownloadRecord {
+            DownloadRecord(ratingKey: "emby:item",
+                           title: "Title",
+                           localURL: URL(fileURLWithPath: "/tmp/title.mp4"),
+                           status: status,
+                           metadata: metadata)
+        }
+        for activeStatus in [DownloadStatus.queued, .preparing, .downloading, .paused, .failed] {
+            #expect(DownloadRowDisplayPolicy.downloadQualityText(for: row(activeStatus))
+                == "Requested: Existing server version")
+        }
+        #expect(DownloadRowDisplayPolicy.downloadQualityText(for: row(.complete)) == nil)
+        #expect(DownloadRowDisplayPolicy.downloadQualityText(for: row(.unverified)) == nil)
     }
 
     @Test("Active quality text shows requested intent instead of ambiguous backend bitrate")

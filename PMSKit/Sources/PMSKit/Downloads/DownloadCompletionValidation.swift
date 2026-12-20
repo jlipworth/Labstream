@@ -59,18 +59,6 @@ public enum DownloadCompletionValidation {
         "m4a": "audio/mp4", "ts": "video/mp2t", "mkv": "video/x-matroska",
     ]
 
-    /// A finished transfer whose HTTP response is an error page rather than a media body. Returns a
-    /// privacy-safe failure reason (suitable for `.invalidDownload`), or nil when the response looks
-    /// like real media. Mirrors the opaque pipeline's status + MIME guard so the rule is captured in
-    /// one tested place. (An HTML/JSON/XML body is a backend error page, not a container; a truncated
-    /// transcode still passes here and is caught later by the playability/truncation checks.)
-    public static func errorPageReason(httpStatusCode: Int?, mimeType: String?) -> String? {
-        if let status = httpStatusCode, !(200...299).contains(status) {
-            return "Server returned HTTP \(status)."
-        }
-        return errorPageMIME(mimeType).map { "Server returned a \($0) page, not a video." }
-    }
-
     static func errorPageMIME(_ mimeType: String?) -> String? {
         guard let mime = mimeType?.split(separator: ";").first?
             .trimmingCharacters(in: .whitespaces).lowercased(),

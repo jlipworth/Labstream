@@ -23,39 +23,56 @@ struct HEVCTagFixupTests {
         data.range(of: Data(fourcc.utf8)) != nil
     }
 
-    @Test func rewritesHev1FollowedByConfigBox() {
-        var data = sampleEntry(fourcc: "hev1", gap: 78)
-        let original = data.count
-        let count = HEVCTagFixup.rewriteSampleEntries(in: &data)
-
-        #expect(count == 1)
-        #expect(data.count == original)                          // length preserved
-        #expect(contains(data, "hvc1") == true)
-        #expect(contains(data, "hev1") == false)
+    private func withTempFile(contents: Data, body: (URL) throws -> Void) throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try contents.write(to: url)
+        try body(url)
     }
 
-    @Test func leavesAlreadyHvc1Untouched() {
-        var data = sampleEntry(fourcc: "hvc1", gap: 78)
-        let count = HEVCTagFixup.rewriteSampleEntries(in: &data)
-        #expect(count == 0)
-        #expect(contains(data, "hvc1") == true)
+    @Test func rewritesHev1FollowedByConfigBox() throws {
+        let data = sampleEntry(fourcc: "hev1", gap: 78)
+        try withTempFile(contents: data) { url in
+            let count = try HEVCTagFixup.rewriteFile(at: url)
+            let rewritten = try Data(contentsOf: url)
+            #expect(count == 1)
+            #expect(rewritten.count == data.count)                  // length preserved
+            #expect(contains(rewritten, "hvc1") == true)
+            #expect(contains(rewritten, "hev1") == false)
+        }
     }
 
-    @Test func ignoresHev1BytesWithoutNearbyConfigBox() {
+    @Test func leavesAlreadyHvc1Untouched() throws {
+        let data = sampleEntry(fourcc: "hvc1", gap: 78)
+        try withTempFile(contents: data) { url in
+            let count = try HEVCTagFixup.rewriteFile(at: url)
+            let after = try Data(contentsOf: url)
+            #expect(count == 0)
+            #expect(contains(after, "hvc1") == true)
+        }
+    }
+
+    @Test func ignoresHev1BytesWithoutNearbyConfigBox() throws {
         // A bare "hev1" byte run far from any hvcC (e.g. inside media payload) must NOT be flipped.
         var bytes = Array("hev1".utf8)
         bytes += [UInt8](repeating: 0x00, count: 4096)
         bytes += Array("hvcC".utf8)   // too far away → outside the 256-byte window
-        var data = Data(bytes)
-        let count = HEVCTagFixup.rewriteSampleEntries(in: &data)
-        #expect(count == 0)
+        try withTempFile(contents: Data(bytes)) { url in
+            let count = try HEVCTagFixup.rewriteFile(at: url)
+            #expect(count == 0)
+            #expect(contains(try Data(contentsOf: url), "hev1") == true)
+        }
     }
 
-    @Test func handlesEmptyOrTinyData() {
-        var empty = Data()
-        #expect(HEVCTagFixup.rewriteSampleEntries(in: &empty) == 0)
-        var tiny = Data([0x68, 0x65, 0x76])   // "hev" — incomplete FourCC
-        #expect(HEVCTagFixup.rewriteSampleEntries(in: &tiny) == 0)
+    @Test func handlesEmptyOrTinyData() throws {
+        try withTempFile(contents: Data()) { url in
+            let count = try HEVCTagFixup.rewriteFile(at: url)
+            #expect(count == 0)
+        }
+        try withTempFile(contents: Data([0x68, 0x65, 0x76])) { url in   // "hev" — incomplete FourCC
+            let count = try HEVCTagFixup.rewriteFile(at: url)
+            #expect(count == 0)
+        }
     }
 
     @Test func rewritesFileOnDiskOnlyWhenMatched() throws {

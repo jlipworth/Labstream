@@ -21,13 +21,6 @@ public struct OfflineDownloadStorageAudit: Equatable, Sendable {
     public var unreferencedFiles: [OfflineDownloadFileSnapshot]
     public var orphanCandidates: [OfflineDownloadFileSnapshot]
 
-    /// Index and atomic-index temporary files are accounted for, but never media sweep candidates.
-    public var infrastructureFiles: [OfflineDownloadFileSnapshot] {
-        unreferencedFiles.filter { OfflineDownloadFileInventory.isInfrastructureFilename($0.relativePath) }
-    }
-
-    public var infrastructureBytes: Int { infrastructureFiles.reduce(0) { $0 + $1.byteCount } }
-
     public var unreferencedBytes: Int {
         unreferencedFiles.reduce(0) { $0 + $1.byteCount }
     }

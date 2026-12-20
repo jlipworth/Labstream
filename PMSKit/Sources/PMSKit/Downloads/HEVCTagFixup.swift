@@ -22,37 +22,6 @@ public enum HEVCTagFixup {
     private static let fileChunkSize = 1024 * 1024
     private static let metadataScanWindowSize: UInt64 = 64 * 1024 * 1024
 
-    /// Rewrite `hev1` sample entries to `hvc1` in-place within `data`. Returns the number of entries
-    /// rewritten (0 when the file has no `hev1` HEVC sample entry — e.g. it is `hvc1` already, or not
-    /// HEVC at all).
-    @discardableResult
-    public static func rewriteSampleEntries(in data: inout Data) -> Int {
-        guard data.count >= 8 else { return 0 }
-        var bytes = [UInt8](data)
-        var rewritten = 0
-        var i = 0
-        // A `VisualSampleEntry` is `hev1` followed by a 78-byte header, then child boxes; the first
-        // child for HEVC is the `hvcC` config box. We confirm an `hvcC` appears in a bounded window
-        // after the FourCC so we only flip genuine HEVC sample entries, never an `hev1` byte run that
-        // happens to occur inside media data.
-        while i + 4 <= bytes.count {
-            if bytes[i] == hev1[0], bytes[i + 1] == hev1[1],
-               bytes[i + 2] == hev1[2], bytes[i + 3] == hev1[3],
-               hasConfigBox(in: bytes, near: i + 4, window: searchWindow) {
-                bytes[i] = hvc1[0]
-                bytes[i + 1] = hvc1[1]
-                bytes[i + 2] = hvc1[2]
-                bytes[i + 3] = hvc1[3]
-                rewritten += 1
-                i += 4
-            } else {
-                i += 1
-            }
-        }
-        if rewritten > 0 { data = Data(bytes) }
-        return rewritten
-    }
-
     private static func hasConfigBox(in bytes: [UInt8], near start: Int, window: Int) -> Bool {
         var j = start
         let limit = min(bytes.count - 4, start + window)

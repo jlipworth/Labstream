@@ -187,7 +187,7 @@ struct DownloadIntegrityEdgeTests {
     @Test(arguments: ["application/problem+json", "application/xhtml+xml"])
     func structuredErrorBody(mime: String) {
         #expect(ForwardOnlyFinishedBodyPolicy.responseRejection(httpStatus: 200, mimeType: mime) != nil)
-        #expect(DownloadCompletionValidation.errorPageReason(httpStatusCode: 200, mimeType: mime) != nil)
+        #expect(DownloadCompletionValidation.errorPageMIME(mime) != nil)
     }
 
     @Test(arguments: ["bytes 0-8/10", "bytes 1-9/10", "bytes 0-9/*", "invalid"])

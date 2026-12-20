@@ -286,22 +286,25 @@ struct BackgroundDownloadTaskIdentityTests {
         #expect(opaque == "jellyfin:abcd")
     }
 
-    @Test("Startup purge requires a current marker mapped to a row")
-    func startupPurgeClassification() {
+    @Test("Marker version distinguishes current segment/attempt markers from legacy and unmarked tasks")
+    func markerVersionClassification() {
         let attemptID = DownloadAttemptID(rawValue: "attempt-A")!
-        let current = DownloadAttemptMarker.taskDescription(
+        let currentAttempt = DownloadAttemptMarker.taskDescription(
             ratingKey: "plex:item", attemptID: attemptID)
+        let currentSegment = StaticRangeSegmentMarker.taskDescription(
+            ratingKey: "plex:item", offset: 0, attemptID: attemptID)
         let legacy = "plex:item\u{1F}lbs-attempt:v1:\(attemptID.rawValue)"
 
-        #expect(!BackgroundDownloadTaskIdentity.shouldPurgeBeforeAdmission(
-            taskDescription: current,
-            mapsToKnownRow: true))
-        #expect(BackgroundDownloadTaskIdentity.shouldPurgeBeforeAdmission(
-            taskDescription: legacy,
-            mapsToKnownRow: true))
-        #expect(BackgroundDownloadTaskIdentity.shouldPurgeBeforeAdmission(
-            taskDescription: current,
-            mapsToKnownRow: false))
+        #expect(BackgroundDownloadTaskIdentity.markerVersion(taskDescription: currentAttempt) == .currentAttemptV2)
+        #expect(BackgroundDownloadTaskIdentity.markerVersion(taskDescription: currentAttempt).isCurrent)
+        #expect(BackgroundDownloadTaskIdentity.markerVersion(taskDescription: currentSegment) == .currentSegmentV3)
+        #expect(BackgroundDownloadTaskIdentity.markerVersion(taskDescription: currentSegment).isCurrent)
+        #expect(BackgroundDownloadTaskIdentity.markerVersion(taskDescription: legacy) == .unmarked)
+        #expect(!BackgroundDownloadTaskIdentity.markerVersion(taskDescription: legacy).isCurrent)
+        #expect(BackgroundDownloadTaskIdentity.markerVersion(taskDescription: nil) == .unmarked)
+        #expect(BackgroundDownloadTaskIdentity.attemptIdentity(taskDescription: currentAttempt) == attemptID)
+        #expect(BackgroundDownloadTaskIdentity.attemptIdentity(taskDescription: currentSegment) == attemptID)
+        #expect(BackgroundDownloadTaskIdentity.attemptIdentity(taskDescription: legacy) == nil)
     }
 }
 
@@ -536,25 +539,19 @@ struct BackgroundTempFileCleanupPolicyTests {
         ))
     }
 
-    @Test("Range body stashes are deleted only when their task is no longer live")
+    @Test("Range body stashes classify active v5 prefixes and ignore retired legacy prefixes")
     func rangeBodyStashOwnership() {
         #expect(BackgroundTempFileCleanupPolicy.rangeBodyStashTaskIdentifier(
             fileName: "vp-range-body-42"
         ) == 42)
         #expect(BackgroundTempFileCleanupPolicy.rangeBodyStashTaskIdentifier(
-            fileName: "vp-range-chunk-42"
-        ) == 42)
-        #expect(BackgroundTempFileCleanupPolicy.rangeBodyStashTaskIdentifier(
             fileName: "vp-range-body-42-o536870912"
         ) == 42)
+        #expect(BackgroundTempFileCleanupPolicy.rangeBodyStashTaskIdentifier(
+            fileName: "vp-range-chunk-42"
+        ) == nil)
         #expect(BackgroundTempFileCleanupPolicy.rangeBodyStashTaskIdentifier(
             fileName: "vp-range-chunk-42-o536870912"
-        ) == 42)
-        #expect(BackgroundTempFileCleanupPolicy.rangeBodyStashOffset(
-            fileName: "vp-range-body-42-o536870912"
-        ) == 536870912)
-        #expect(BackgroundTempFileCleanupPolicy.rangeBodyStashOffset(
-            fileName: "vp-range-body-42"
         ) == nil)
         #expect(BackgroundTempFileCleanupPolicy.rangeBodyStashTaskIdentifier(
             fileName: "vp-range-body-not-a-number"
@@ -574,6 +571,10 @@ struct BackgroundTempFileCleanupPolicyTests {
         #expect(BackgroundTempFileCleanupPolicy.shouldDeleteRangeBodyStash(
             fileName: "vp-range-body-42-o536870912",
             liveTaskIdentifiers: [7]
+        ))
+        #expect(!BackgroundTempFileCleanupPolicy.shouldDeleteRangeBodyStash(
+            fileName: "vp-range-chunk-42-o536870912",
+            liveTaskIdentifiers: []
         ))
         #expect(!BackgroundTempFileCleanupPolicy.shouldDeleteRangeBodyStash(
             fileName: "unrelated",

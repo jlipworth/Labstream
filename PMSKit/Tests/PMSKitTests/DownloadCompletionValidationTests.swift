@@ -24,24 +24,20 @@ struct DownloadCompletionValidationTests {
         }
     }
 
-    // MARK: Error-page guard (status + MIME)
+    // MARK: Error-page MIME classifier (used by ForwardOnlyFinishedBodyPolicy)
 
-    @Test func errorPageReasonAcceptsRealMedia() {
-        #expect(DownloadCompletionValidation.errorPageReason(httpStatusCode: 200, mimeType: "video/mp4") == nil)
-        #expect(DownloadCompletionValidation.errorPageReason(httpStatusCode: 206, mimeType: "video/x-matroska") == nil)
-        #expect(DownloadCompletionValidation.errorPageReason(httpStatusCode: nil, mimeType: nil) == nil)
+    @Test func errorPageMIMEAcceptsRealMedia() {
+        #expect(DownloadCompletionValidation.errorPageMIME("video/mp4") == nil)
+        #expect(DownloadCompletionValidation.errorPageMIME("video/x-matroska") == nil)
+        #expect(DownloadCompletionValidation.errorPageMIME(nil) == nil)
     }
 
-    @Test func errorPageReasonRejectsNon2xx() {
-        #expect(DownloadCompletionValidation.errorPageReason(httpStatusCode: 400, mimeType: "video/mp4") == "Server returned HTTP 400.")
-        #expect(DownloadCompletionValidation.errorPageReason(httpStatusCode: 404, mimeType: nil) == "Server returned HTTP 404.")
-        #expect(DownloadCompletionValidation.errorPageReason(httpStatusCode: 500, mimeType: "text/html") == "Server returned HTTP 500.")
-    }
-
-    @Test func errorPageReasonRejectsTextualBodiesOn2xx() {
-        #expect(DownloadCompletionValidation.errorPageReason(httpStatusCode: 200, mimeType: "text/html") == "Server returned a text/html page, not a video.")
-        #expect(DownloadCompletionValidation.errorPageReason(httpStatusCode: 200, mimeType: "application/json") == "Server returned a application/json page, not a video.")
-        #expect(DownloadCompletionValidation.errorPageReason(httpStatusCode: 200, mimeType: "APPLICATION/XML") == "Server returned a application/xml page, not a video.")
+    @Test func errorPageMIMERejectsTextualAndStructuredBodies() {
+        #expect(DownloadCompletionValidation.errorPageMIME("text/html; charset=utf-8") == "text/html")
+        #expect(DownloadCompletionValidation.errorPageMIME("application/json") == "application/json")
+        #expect(DownloadCompletionValidation.errorPageMIME("APPLICATION/XML") == "application/xml")
+        #expect(DownloadCompletionValidation.errorPageMIME("application/problem+json") == "application/problem+json")
+        #expect(DownloadCompletionValidation.errorPageMIME("application/xhtml+xml") == "application/xhtml+xml")
     }
 
     // MARK: Truncation rule (0.80 of expected source duration)

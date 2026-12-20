@@ -498,8 +498,6 @@ struct SeasonDownloadPlanningPolicyTests {
     /// B69: a transient probe failure is not an "unsupported" verdict. (Lane admission moved
     /// to `DownloadAdmissionPolicy` in P4; see `DownloadAdmissionPolicyTests`.)
     @Test func aFailedProbeIsPlannedNotFailedAsUnsupported() {
-        #expect(SeasonDownloadOriginalQualityPolicy.shouldStartUnmatchedOriginal(probeFailed: true))
-        #expect(!SeasonDownloadOriginalQualityPolicy.shouldStartUnmatchedOriginal(probeFailed: false))
         let P = SeasonDownloadOriginalQualityPolicy.self
         #expect(P.resolve(hasOriginal: true, plexOriginalPreset: "orig", hasCompatibleRemux: true,
                           probeFailed: true) == .original)
