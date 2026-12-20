@@ -740,19 +740,7 @@ final class DownloadStore: @unchecked Sendable {
     private let cleanupAuthorityDirectory: URL       // survives destructive Downloads-root reset
     private let fileManager: FileManager
     private let embyCleanupJournal: EmbyConvertCleanupJournal
-    private let indexWriter: RevisionedPersistenceWriter<IndexSnapshot>
-    /// One persisted index revision: its rows and the schema version they are written as (P3b).
-    /// The version is captured with the snapshot under `lock`, so every snapshot enqueued after
-    /// `stampSchemaV5()` is v5 and every earlier one keeps the loaded version.
-    private struct IndexSnapshot: Sendable {
-        let schemaVersion: Int
-        let rows: [Row]
-    }
-    /// The version snapshots are encoded with (guarded by `lock`). An existing index keeps the
-    /// version it was loaded with (v4 until upgraded); a new or reset index is current.
-    private var indexSchemaVersion = DownloadIndexCoding.currentSchemaVersion
-    /// The version the index was loaded with, for the manager's upgrade decision.
-    private var loadedSchemaVersion = DownloadIndexCoding.currentSchemaVersion
+    private let indexWriter: RevisionedPersistenceWriter<[Row]>
     private let rootIndexPersistence: IndexPersistence
     private let artifactFilesystem: DownloadArtifactFilesystem
     private let storeFilesystem: DownloadStoreFilesystem
@@ -783,6 +771,12 @@ final class DownloadStore: @unchecked Sendable {
     /// Nil until the worker publishes classification AND the loaded row map. An unloaded map
     /// is never a missing/current index; admission, cleanup and persistence remain closed.
     private var startupSchemaProbe: DownloadIndexCoding.StartupProbe? // guarded by `lock`
+    /// Must be called with `lock` held. Only `.current` and `.missing` are admissible for
+    /// mutations and index writes; `nil`, `.unsupported`, and `.unreadable` must fail closed
+    /// without overwriting `index.json`.
+    private var isStartupProbeAdmissibleLocked: Bool {
+        startupSchemaProbe == .current || startupSchemaProbe == .missing
+    }
     private let startupReprobeWorkerLock = NSLock()
     private var startupReprobeEpoch = UUID() // guarded by `lock`
     private var seasonCommitIndeterminate = false // guarded by `lock`
@@ -859,9 +853,9 @@ final class DownloadStore: @unchecked Sendable {
         self.embyCleanupJournal = EmbyConvertCleanupJournal(
             directory: authority,
             persistence: embyCleanupPersistence ?? .live)
-        self.indexWriter = RevisionedPersistenceWriter<IndexSnapshot>(
-            encode: { snapshot in
-                try DownloadIndexCoding.encode(snapshot.rows, schemaVersion: snapshot.schemaVersion)
+        self.indexWriter = RevisionedPersistenceWriter<[Row]>(
+            encode: { rows in
+                try DownloadIndexCoding.encode(rows)
             },
             commit: { data in try indexPersistence.atomicWrite(data, indexURL) },
             failureObserver: { failure in
@@ -1031,11 +1025,120 @@ final class DownloadStore: @unchecked Sendable {
         case failed(stage: String, errorType: String)
     }
 
+    private struct V4CleanupIntentEnvelope: Decodable {
+        let schemaVersion: Int
+        let rows: [V4CleanupIntentRow]
+    }
+
+    private struct V4CleanupIntentRow: Decodable {
+        let ratingKey: String?
+        let attemptID: DownloadAttemptID?
+        let deletionPending: Bool?
+        let deletionPendingCleanupIntents: [DurableDownloadCleanupIntent]?
+    }
+
+    private enum V4CleanupIntentSource {
+        case v4Index(URL)
+        case notV4
+        case unreadableQuarantine(errorType: String)
+    }
+
+    private static func isMissingFileError(_ error: Error) -> Bool {
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain && ns.code == CocoaError.fileReadNoSuchFile.rawValue {
+            return true
+        }
+        if ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOENT) {
+            return true
+        }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isMissingFileError(underlying)
+        }
+        return false
+    }
+
+    private func v4CleanupIntentSource(
+        schemaVersion: Int?,
+        quarantine: URL
+    ) -> V4CleanupIntentSource {
+        if schemaVersion == 4 {
+            return .v4Index(indexURL)
+        }
+        if schemaVersion == nil,
+           !fileManager.fileExists(atPath: indexURL.path),
+           fileManager.fileExists(atPath: quarantine.path) {
+            let quarantinedIndex = quarantine.appendingPathComponent("index.json")
+            let data: Data
+            do {
+                data = try rootIndexPersistence.read(quarantinedIndex)
+            } catch {
+                if Self.isMissingFileError(error) {
+                    return .notV4
+                }
+                return .unreadableQuarantine(errorType: String(reflecting: type(of: error)))
+            }
+            switch DownloadIndexCoding.startupProbe(data: data) {
+            case .unsupported(schemaVersion: 4):
+                return .v4Index(quarantinedIndex)
+            case .unreadable:
+                return .unreadableQuarantine(errorType: "UnreadableQuarantinedIndex")
+            case .missing, .current, .unsupported:
+                return .notV4
+            }
+        }
+        return .notV4
+    }
+
+    private func decodeV4EmbeddedCleanupIntents(
+        at url: URL
+    ) throws -> [DurableDownloadCleanupIntent] {
+        let data = try rootIndexPersistence.read(url)
+        guard DownloadIndexCoding.startupProbe(data: data) == .unsupported(schemaVersion: 4) else {
+            throw CocoaError(.coderReadCorrupt)
+        }
+        let envelope = try JSONDecoder().decode(V4CleanupIntentEnvelope.self, from: data)
+        guard envelope.schemaVersion == 4 else {
+            throw CocoaError(.coderReadCorrupt)
+        }
+        var intents: [DurableDownloadCleanupIntent] = []
+        for row in envelope.rows {
+            let rowIntents = row.deletionPendingCleanupIntents ?? []
+            if row.deletionPending == true || !rowIntents.isEmpty {
+                // Enforce exact-attempt ownership matching active v5 deletion reservation and
+                // cleanup ordering so a corrupt row can never launder an unrelated attempt's
+                // server-cleanup intent into the durable journal.
+                guard let ratingKey = row.ratingKey, !ratingKey.isEmpty,
+                      let attemptID = row.attemptID else {
+                    throw CocoaError(.coderReadCorrupt)
+                }
+                if row.deletionPending == true && rowIntents.isEmpty {
+                    // A deletion-pending v4 row without decodable cleanup intents cannot prove
+                    // that no server-cleanup obligation is being dropped.
+                    throw CocoaError(.coderReadCorrupt)
+                }
+                let expectedAttemptKey = DownloadAttemptKey(
+                    ratingKey: ratingKey, attemptID: attemptID)
+                for intent in rowIntents {
+                    guard intent.attemptKey == expectedAttemptKey else {
+                        throw CocoaError(.coderReadCorrupt)
+                    }
+                }
+                intents.append(contentsOf: rowIntents)
+            }
+        }
+        return intents
+    }
+
     /// Called only after the background session has reached an empty task-list fixed point.
-    /// The old tree is never traversed: rename quarantines it atomically, parent fsync makes that
-    /// namespace transition durable, and an independently durable empty v4 envelope is installed.
-    func replaceUnsupportedRootWithCurrentEmptyStore() -> UnsupportedRootResetResult {
-        guard case .unsupported = lock.withLock({ startupSchemaProbe }) else {
+    /// For a v4 root, any embedded `deletionPendingCleanupIntents` are extracted and persisted
+    /// durably into the independent cleanup-intent journal BEFORE quarantining the root; if
+    /// extraction or preservation fails, reset aborts fail-closed without modifying `index.json`.
+    /// Otherwise, rename quarantines the old tree atomically, parent fsync makes that namespace
+    /// transition durable, and an independently durable empty v5 envelope is installed.
+    func replaceUnsupportedRootWithCurrentEmptyStore(
+        preserveCleanupIntents: (@Sendable ([DurableDownloadCleanupIntent]) -> Bool)? = nil
+    ) -> UnsupportedRootResetResult {
+        guard case .unsupported(let schemaVersion) = lock.withLock({ startupSchemaProbe }) else {
             return .notRequired
         }
         let parent = baseDirectory.deletingLastPathComponent()
@@ -1047,6 +1150,34 @@ final class DownloadStore: @unchecked Sendable {
                 at: cleanupAuthorityDirectory, withIntermediateDirectories: true)
             try Self.syncDirectory(parent)
             try moveCleanupAuthorityFilesOutOfVersionedRoot()
+            switch v4CleanupIntentSource(schemaVersion: schemaVersion, quarantine: quarantine) {
+            case .v4Index(let v4IndexURL):
+                let embeddedIntents: [DurableDownloadCleanupIntent]
+                do {
+                    embeddedIntents = try decodeV4EmbeddedCleanupIntents(at: v4IndexURL)
+                } catch {
+                    return .failed(
+                        stage: "decode_v4_cleanup_intents",
+                        errorType: String(reflecting: type(of: error)))
+                }
+                if !embeddedIntents.isEmpty {
+                    let preserve = preserveCleanupIntents ?? { [cleanupAuthorityDirectory] intents in
+                        DownloadCleanupIntentJournal(directory: cleanupAuthorityDirectory)
+                            .ensureAll(intents)
+                    }
+                    guard preserve(embeddedIntents) else {
+                        return .failed(
+                            stage: "preserve_v4_cleanup_intents",
+                            errorType: "CleanupIntentPreservationFailed")
+                    }
+                }
+            case .unreadableQuarantine(let errorType):
+                return .failed(
+                    stage: "probe_quarantined_v4_index",
+                    errorType: errorType)
+            case .notV4:
+                break
+            }
             if fileManager.fileExists(atPath: baseDirectory.path) {
                 if fileManager.fileExists(atPath: quarantine.path) {
                     let archived = parent.appendingPathComponent(
@@ -2431,7 +2562,7 @@ final class DownloadStore: @unchecked Sendable {
     func startChainAdmits(ratingKey: String, attemptID: DownloadAttemptID,
                           expectedPreviousOwner: DownloadAttemptID?) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard startupSchemaProbe != nil else { return false }
+        guard isStartupProbeAdmissibleLocked else { return false }
         guard let row = rows[ratingKey] else { return true }
         guard let owner = row.attemptID else {
             // A legacy terminal row without an owner is replaced by an unowned compare-and-swap.
@@ -2458,7 +2589,7 @@ final class DownloadStore: @unchecked Sendable {
 
     func cleanupDisposition(for key: DownloadAttemptKey) -> CleanupDisposition {
         lock.lock()
-        guard startupSchemaProbe == .current || startupSchemaProbe == .missing else {
+        guard isStartupProbeAdmissibleLocked else {
             lock.unlock()
             return .unknown
         }
@@ -2543,56 +2674,6 @@ final class DownloadStore: @unchecked Sendable {
         setRowLocked(row, for: key.ratingKey)
         _ = enqueueAttemptPersistenceLocked()
         lock.unlock()
-    }
-
-    /// P3b: true while the index was loaded as v4 and has not been stamped v5 in this process.
-    /// Until the stamp commits, the v4 file holds the latest committed v4 state (possibly with
-    /// some removals already barriered or done); a relaunch reclassifies what remains. The manager runs the upgrade pass exactly when this holds.
-    var requiresSchemaUpgrade: Bool {
-        lock.withLock { loadedSchemaVersion < DownloadIndexCoding.currentSchemaVersion
-            && indexSchemaVersion < DownloadIndexCoding.currentSchemaVersion }
-    }
-
-    /// P3b candidates, fixed when the upgrade pass starts (maintainer decision "keep partials"):
-    /// every owned row that is not complete, unverified or paused on the static-range route, and
-    /// is not already being deleted or publishing a legacy validated promotion.
-    func schemaUpgradeCandidates() -> [DownloadAttemptKey] {
-        lock.lock(); defer { lock.unlock() }
-        return rows.values.compactMap { row -> DownloadAttemptKey? in
-            guard let attemptID = row.attemptID else { return nil }
-            switch row.lifecycle {
-            case .complete, .unverified: return nil
-            case .paused where row.metadata?.resolvedResumeMode(ratingKey: row.ratingKey)
-                == .staticByteRange: return nil
-            default: break
-            }
-            guard row.pendingValidatedPromotionStatus == nil, !row.deletionPending,
-                  !Self.hasPendingRowDeletion(row) else { return nil }
-            return DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: attemptID)
-        }.sorted { $0.ratingKey < $1.ratingKey }
-    }
-
-    /// P3b rescue rule (rev 10): a candidate is spared only if transport has since completed it.
-    func schemaUpgradeRescues(_ key: DownloadAttemptKey) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard let row = rows[key.ratingKey], row.attemptID == key.attemptID else { return true }
-        return row.lifecycle == .complete || row.lifecycle == .unverified
-    }
-
-    /// P3b stamp: every snapshot enqueued from now on is v5. Unverified rows without a recorded
-    /// reason get `migratedUnknown` in the same snapshot. Not awaited by the caller: a failed
-    /// commit stays dirty for the ordinary writer, and a crash leaves the latest committed v4
-    /// state (no row created after the upgrade), so the next launch reclassifies what remains.
-    @discardableResult
-    func stampSchemaV5() -> PersistenceTicket {
-        lock.lock(); defer { lock.unlock() }
-        for (ratingKey, var row) in rows
-        where row.lifecycle == .unverified && row.history.unverifiedReason == nil {
-            row.history.unverifiedReason = .migratedUnknown
-            setRowLocked(row, for: ratingKey)
-        }
-        indexSchemaVersion = DownloadIndexCoding.currentSchemaVersion
-        return enqueuePersistenceLocked()
     }
 
     /// The exact attempt's P3a lifecycle and history.
@@ -3064,7 +3145,7 @@ final class DownloadStore: @unchecked Sendable {
     /// to wipe the metadata/poster captured earlier.
     func upsert(_ record: DownloadRecord) {
         lock.lock()
-        guard startupSchemaProbe != nil else { lock.unlock(); return }
+        guard isStartupProbeAdmissibleLocked else { lock.unlock(); return }
         let rel = record.localURL.lastPathComponent
         let existing = rows[record.ratingKey]
         let incomingAttemptID = record.attemptID ?? existing?.attemptID
@@ -3144,7 +3225,7 @@ final class DownloadStore: @unchecked Sendable {
         case persistenceIndeterminate
     }
 
-    /// Atomically publish new rows and mark exact failed attempts for retry in one schema-v4
+    /// Atomically publish new rows and mark exact failed attempts for retry in one schema-v5
     /// snapshot. The complete plan becomes visible to readers in one locked mutation whose full
     /// snapshot is submitted under the same lock hold, so no reader observes a partial plan and
     /// no other writer's snapshot interleaves with it. Waiting for durability happens after the
@@ -3158,7 +3239,7 @@ final class DownloadStore: @unchecked Sendable {
         guard !records.isEmpty || !retryAttempts.isEmpty else {
             return .applied(inserted: 0, retried: 0)
         }
-        guard lock.withLock({ startupSchemaProbe != nil }) else { return .staleInput }
+        guard lock.withLock({ isStartupProbeAdmissibleLocked }) else { return .staleInput }
         // Pre-plan authority is captured before the lock: it only classifies a failed rollback,
         // and that classification tolerates a stale copy (a mismatch degrades to indeterminate).
         let oldIndexData = try? Data(contentsOf: indexURL)
@@ -3166,7 +3247,8 @@ final class DownloadStore: @unchecked Sendable {
         lock.lock()
         let keys = records.map(\.ratingKey)
         let retryKeys = retryAttempts.map(\.ratingKey)
-        guard Set(keys).count == keys.count,
+        guard isStartupProbeAdmissibleLocked,
+              Set(keys).count == keys.count,
               Set(retryKeys).count == retryKeys.count,
               Set(keys).isDisjoint(with: Set(retryKeys)),
               records.allSatisfy({ $0.attemptID != nil && rows[$0.ratingKey] == nil }),
@@ -3196,10 +3278,10 @@ final class DownloadStore: @unchecked Sendable {
             row.history.admissionIntent = .retryRequested
             setRowLocked(row, for: key.ratingKey)
         }
-        let candidateSnapshot = IndexSnapshot(schemaVersion: indexSchemaVersion, rows: Array(rows.values))
+        let candidateRows = Array(rows.values)
         nextPersistenceRevision += 1
         let ticket = PersistenceTicket(revision: nextPersistenceRevision)
-        indexWriter.submit(revision: ticket.revision, snapshot: candidateSnapshot)
+        indexWriter.submit(revision: ticket.revision, snapshot: candidateRows)
         lock.unlock()
 
         let writerResult = indexWriter.waitSynchronouslyForOutcome(through: ticket.revision)
@@ -3209,8 +3291,7 @@ final class DownloadStore: @unchecked Sendable {
         // Atomic replacement can succeed and then surface an error. Encoding is deterministic
         // (`sortedKeys` over the exact submitted snapshot value), so byte equality proves the
         // candidate is already durable; keep the published plan rather than compensating it away.
-        let candidateData = try? DownloadIndexCoding.encode(
-            candidateSnapshot.rows, schemaVersion: candidateSnapshot.schemaVersion)
+        let candidateData = try? DownloadIndexCoding.encode(candidateRows)
         if let candidateData, (try? Data(contentsOf: indexURL)) == candidateData {
             return .applied(inserted: records.count, retried: retryAttempts.count)
         }
@@ -3331,7 +3412,7 @@ final class DownloadStore: @unchecked Sendable {
         }
         lock.lock()
         let existing = rows[record.ratingKey]
-        guard startupSchemaProbe != nil else {
+        guard isStartupProbeAdmissibleLocked else {
             lock.unlock()
             return .rejectedOwnership(expectedPreviousOwner: expectedPreviousOwner.map {
                 DownloadAttemptKey(ratingKey: record.ratingKey, attemptID: $0)
@@ -6185,8 +6266,6 @@ final class DownloadStore: @unchecked Sendable {
             loaded[repaired.ratingKey] = repaired
         }
         lock.lock(); defer { lock.unlock() }
-        indexSchemaVersion = result.schemaVersion
-        loadedSchemaVersion = result.schemaVersion
         rows = loaded
         startupSchemaProbe = probe
         if !retiredSideAssetPaths.isEmpty {
@@ -6241,13 +6320,13 @@ final class DownloadStore: @unchecked Sendable {
     }
 
     private func enqueuePersistenceLocked() -> PersistenceTicket {
-        // Defense in depth for legacy/global write entry points (including schema stamping):
-        // no snapshot can overwrite the real index before the startup worker has loaded it.
-        guard startupSchemaProbe != nil else { return PersistenceTicket(revision: nextPersistenceRevision) }
+        // Defense in depth for legacy/global write entry points:
+        // no snapshot can overwrite the real index unless startup probed an admissible schema
+        // (`.current` or `.missing`).
+        guard isStartupProbeAdmissibleLocked else { return PersistenceTicket(revision: nextPersistenceRevision) }
         nextPersistenceRevision += 1
         let ticket = PersistenceTicket(revision: nextPersistenceRevision)
-        indexWriter.submit(revision: ticket.revision, snapshot: IndexSnapshot(
-            schemaVersion: indexSchemaVersion, rows: Array(rows.values)))
+        indexWriter.submit(revision: ticket.revision, snapshot: Array(rows.values))
         #if DEBUG
         persistenceDidSubmitForP6Testing?(ticket)
         #endif
@@ -6334,7 +6413,7 @@ final class DownloadStore: @unchecked Sendable {
     }
 
     private static func mapPersistenceResult(
-        _ result: RevisionedPersistenceWriter<IndexSnapshot>.FlushResult
+        _ result: RevisionedPersistenceWriter<[Row]>.FlushResult
     ) -> PersistenceFlushResult {
         switch result {
         case .committed(let revision):

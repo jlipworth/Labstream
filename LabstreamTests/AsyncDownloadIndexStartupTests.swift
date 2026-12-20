@@ -92,7 +92,6 @@ struct AsyncDownloadIndexStartupTests {
             #expect(store.createAttemptOwnedRecord(added, attemptID: added.attemptID!)
                 != .committed(.init(ratingKey: added.ratingKey, attemptID: added.attemptID!)))
             store.upsert(added)
-            _ = store.stampSchemaV5()
         }
         #expect(writes.withLock { $0 } == 0)
         #expect(decodes.withLock { $0 } == 0)
@@ -361,7 +360,6 @@ struct AsyncDownloadIndexStartupTests {
         #expect(store.createAttemptOwnedRecord(added, attemptID: added.attemptID!)
             != .committed(.init(ratingKey: added.ratingKey, attemptID: added.attemptID!)))
         store.upsert(added)
-        _ = store.stampSchemaV5()
         #expect(store.applySeasonPlanAtomically(newRecords: [f.record("season", status: .queued,
             ratingKey: "plex:season", filename: "season.mp4")], retryAttempts: []) == .staleInput)
         #expect(writes.withLock { $0 } == 0)

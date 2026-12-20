@@ -335,7 +335,8 @@ extension DownloadManager {
     @discardableResult
     func requestAdmission(for record: DownloadRecord, origin: DownloadAdmissionOrigin,
                           exemptFromQueuePause: Bool = false) -> Bool {
-        guard let key = attemptKey(for: record), store.attemptAdmitsWork(key) else { return false }
+        guard startupRecoveryState == .ready,
+              let key = attemptKey(for: record), store.attemptAdmitsWork(key) else { return false }
         let intent: DownloadAdmissionIntent = record.lifecycle == .planned
             || record.admissionIntent == .seasonPlanned ? .seasonPlanned : .retryRequested
         let proofID = UUID()
@@ -389,6 +390,7 @@ extension DownloadManager {
     /// A user action on a row (Resume, Retry). Granted at once when a lane has room (and, during
     /// Pause All, exempt for that row only); otherwise it waits as a durable request.
     func admitRowAction(_ record: DownloadRecord) {
+        guard startupRecoveryState == .ready else { return }
         refillForwardOnlyStallBudgetForUserRetry(ratingKey: record.ratingKey)
         let exempt = isQueuePaused
         let lane = admissionLane(for: record)
@@ -414,6 +416,17 @@ extension DownloadManager {
                          choice: DownloadIntentChoice, mediaIndex: Int, partIndex: Int,
                          audioStreamIndex: Int?, mediaSourceIDOverride: String? = nil) async {
         let id = DownloadRecordIdentity.recordKey(for: item.ratingKey, backend: backend)
+        guard startupRecoveryState == .ready else {
+            lastError[id] = .transferFailed(
+                "Downloads are paused while recovery is completed. Retry recovery first.")
+            recordDownloadDiagnostic("downloads.start_blocked", fields: [
+                "download_id": .identifier(id),
+                "backend": .label(backend.rawValue),
+                "reason": .label("startup_admission_closed"),
+            ])
+            refreshRecords()
+            return
+        }
         let lane = DownloadAdmissionPolicy.lane(
             backend: backend, downloadLane: DownloadChoicePolicy.downloadLane(for: choice))
         if !admissionHasRoom(for: id, lane: lane) {

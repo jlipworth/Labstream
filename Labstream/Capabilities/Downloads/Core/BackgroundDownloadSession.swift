@@ -971,6 +971,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     /// adopted or decoded. Cancel every OS task, prove two consecutive empty enumerations, replace
     /// the opaque root durably, and only then open current recovery.
     func activateAfterResettingUnsupportedStore(
+        preserveCleanupIntents: (@Sendable ([DurableDownloadCleanupIntent]) -> Bool)? = nil,
         completion: @escaping @Sendable (StartupActivationResult) -> Void
     ) {
         lock.lock()
@@ -986,6 +987,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         }
         drainAllTasksForUnsupportedReset(
             in: urlSession, cancelledTaskIdentifiers: [], emptyPasses: 0, pass: 0,
+            preserveCleanupIntents: preserveCleanupIntents,
             completion: completion)
     }
 
@@ -994,6 +996,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         cancelledTaskIdentifiers: Set<Int>,
         emptyPasses: Int,
         pass: Int,
+        preserveCleanupIntents: (@Sendable ([DurableDownloadCleanupIntent]) -> Bool)?,
         completion: @escaping @Sendable (StartupActivationResult) -> Void
     ) {
         session.getAllTasks { [weak self] tasks in
@@ -1015,6 +1018,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                         cancelledTaskIdentifiers: cancelledTaskIdentifiers.union(ids),
                         emptyPasses: 0,
                         pass: pass + 1,
+                        preserveCleanupIntents: preserveCleanupIntents,
                         completion: completion)
                 }
                 return
@@ -1027,11 +1031,14 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                         cancelledTaskIdentifiers: cancelledTaskIdentifiers,
                         emptyPasses: emptyPasses + 1,
                         pass: pass + 1,
+                        preserveCleanupIntents: preserveCleanupIntents,
                         completion: completion)
                 }
                 return
             }
-            switch self.store.replaceUnsupportedRootWithCurrentEmptyStore() {
+            switch self.store.replaceUnsupportedRootWithCurrentEmptyStore(
+                preserveCleanupIntents: preserveCleanupIntents
+            ) {
             case .reset, .notRequired:
                 let opened = self.lock.withLock { () -> Bool in
                     guard self.startupAdmissionState == .purging else { return false }

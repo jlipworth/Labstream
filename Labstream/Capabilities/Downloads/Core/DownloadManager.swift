@@ -357,13 +357,6 @@ public final class DownloadManager {
     /// Attempt-scoped ownership for async finalizers and side-cache tails. A replacement seed
     /// cancels only the previous owner's cancellable work; durable cleanup remains registered.
     @ObservationIgnored let downloadWorkRegistry = DownloadWorkRegistry()
-    /// P3b: the in-flight upgrade pass; a coalesced activation never starts a second one.
-    @ObservationIgnored var schemaUpgradeTask: Task<Void, Never>?
-    /// Set by the synchronous part of Delete: whether this deletion could not represent a server
-    /// cleanup obligation (legacy row without server identity). Read right after the call.
-    @ObservationIgnored var deleteCleanupGapObserved = false
-    /// P3b: what the upgrade removed, shown once in the Offline library until dismissed.
-    public private(set) var upgradeNotice: DownloadUpgradeNotice?
     /// Process-wide pacing/coalescing for optional download hydration. DownloadManager remains the
     /// lifecycle owner, while the shared default prevents multiple app scenes/managers from creating
     /// independent request budgets for the same server origin.
@@ -602,8 +595,6 @@ public final class DownloadManager {
         downloadStoreSpan.end(fields: ["default_store": injectedStore == nil ? 1 : 0])
         #endif
         self.store = store
-        self.upgradeNotice = DownloadUpgradeNotice.load(
-            from: store.durableCleanupAuthorityDirectory)
         self.session = injectedSession ?? sessionConstruction(store)
         self.backgroundCompletionRegistry = backgroundCompletionRegistry
         let keepaliveSession = self.session
@@ -995,7 +986,12 @@ public final class DownloadManager {
     private func activateDownloadsAfterUnsupportedSchemaReset() {
         guard !session.startupAuthorizationExpired else { return }
         startupRecoveryInFlight = true
-        session.activateAfterResettingUnsupportedStore { [weak self] result in
+        let journal = cleanupIntentJournal
+        session.activateAfterResettingUnsupportedStore(
+            preserveCleanupIntents: { intents in
+                journal.ensureAll(intents)
+            }
+        ) { [weak self] result in
             Task { @MainActor in
                 guard let self else { return }
                 switch result {
@@ -1061,17 +1057,6 @@ public final class DownloadManager {
                 guard let self else { return }
                 switch result {
                 case .activated, .alreadyActive:
-                    // P3b: a v4 index is upgraded before `.ready`, with startup still in flight
-                    // so Retry Recovery and the transient retry cannot start a second pass.
-                    if self.store.requiresSchemaUpgrade {
-                        guard self.schemaUpgradeTask == nil else { return }
-                        self.schemaUpgradeTask = Task { @MainActor in
-                            await self.runSchemaUpgradePass()
-                            self.schemaUpgradeTask = nil
-                            self.publishCurrentStoreReady()
-                        }
-                        return
-                    }
                     self.publishCurrentStoreReady()
                 case .alreadyPurging:
                     // A coalesced caller owns the live completion. Keep admission visibly pending;
@@ -1093,30 +1078,6 @@ public final class DownloadManager {
         #endif
     }
 
-    /// Union the pass's confirmed handoffs into the persisted notice (idempotent across a
-    /// repeated pass after a crash).
-    /// Returns whether the notice (or the absence of anything to record) is durable.
-    private func recordUpgradeNotice(retired: [String], cleanupGaps: [String]) -> Bool {
-        let directory = store.durableCleanupAuthorityDirectory
-        var notice = upgradeNotice ?? DownloadUpgradeNotice()
-        notice.retiredAttemptIDs.formUnion(retired)
-        notice.cleanupGapAttemptIDs.formUnion(cleanupGaps)
-        if notice.retiredCount > 0 { upgradeNotice = notice }
-        guard notice.retiredCount > 0 else { return true }
-        guard notice.save(to: directory) else {
-            notice.saveFallback()
-            recordDownloadDiagnostic("downloads.upgrade_notice_save_failed")
-            return false
-        }
-        DownloadUpgradeNotice.clearFallback()
-        return true
-    }
-
-    public func dismissUpgradeNotice() {
-        DownloadUpgradeNotice.clear(from: store.durableCleanupAuthorityDirectory)
-        upgradeNotice = nil
-    }
-
     /// The `.ready` publication that ends a current-store activation.
     private func publishCurrentStoreReady() {
         startupRecoveryInFlight = false
@@ -1130,52 +1091,6 @@ public final class DownloadManager {
         startupRecoveryErrorKeys.removeAll()
         performInitialStartupReattachIfNeeded()
         if isAppSceneActive { recoverStaticRangeTransfersAfterForeground() }
-    }
-
-    /// P3b upgrade pass (plan revisions 7–10). Runs after activation and before `.ready`, so no
-    /// user action, queue, season or runner work can start. Every candidate fixed at the start
-    /// is removed through the ordinary Delete unless transport has since completed it; the
-    /// notice counts only confirmed handoffs; then every later snapshot is stamped v5.
-    func runSchemaUpgradePass() async {
-        let candidates = store.schemaUpgradeCandidates()
-        var retired: [String] = []
-        var cleanupGaps: [String] = []
-        for key in candidates {
-            if !store.schemaUpgradeRescues(key), let record = store.record(for: key) {
-                deleteCleanupGapObserved = false
-                var handoff = delete(record: record)
-                if case .preparing(let pendingKey) = handoff,
-                   let preparation = deletionPreparationTasks[pendingKey] {
-                    handoff = await preparation.task.value
-                }
-                switch handoff {
-                case .barriered, .capsule:
-                    // Full key: legacy attempt IDs need not be unique across items.
-                    let entry = DownloadUpgradeNotice.entry(for: key)
-                    retired.append(entry)
-                    if deleteCleanupGapObserved { cleanupGaps.append(entry) }
-                case .persistenceFailed, .stale, .preparing:
-                    break
-                }
-            }
-            await Task.yield()
-        }
-        // The stamp ends the upgrade for good, so it waits for a durable notice: a failed save
-        // keeps the index v4 (the next launch repeats the pass) and parks the entries in a
-        // fallback that the next load merges.
-        guard recordUpgradeNotice(retired: retired, cleanupGaps: cleanupGaps) else {
-            recordDownloadDiagnostic("downloads.schema_upgrade_deferred", fields: [
-                "reason": .label("notice_not_durable"),
-                "retired": .int(retired.count),
-            ])
-            return
-        }
-        store.stampSchemaV5()
-        recordDownloadDiagnostic("downloads.schema_upgraded", fields: [
-            "candidates": .int(candidates.count),
-            "retired": .int(retired.count),
-            "cleanup_gaps": .int(cleanupGaps.count),
-        ])
     }
 
     private func blockDownloadStartup(
@@ -4324,22 +4239,7 @@ public final class DownloadManager {
         return true
     }
 
-    /// What a Delete handed off before it returned (P3b, rev 8). The schema upgrade counts only
-    /// `barriered` and `capsule`; the UI ignores the value.
-    enum DeleteHandoff: Sendable, Equatable {
-        /// The row-deletion barrier is installed; the artifact queue finishes removal.
-        case barriered
-        case preparing(DownloadAttemptKey)
-        /// Journaling was unavailable; a durable deletion-pending reservation holds the row.
-        case capsule
-        /// The deletion could not be saved; the row is unchanged.
-        case persistenceFailed
-        /// A replacement owns the rating key, or the row has no exact owner.
-        case stale
-    }
-
-    @discardableResult
-    private func delete(record rowToDelete: DownloadRecord) -> DeleteHandoff {
+    private func delete(record rowToDelete: DownloadRecord) {
         fenceManagerOperations(ratingKey: rowToDelete.ratingKey)
         // P4: a delete ends the row's supervised start and forgets its request and exemption.
         withdrawAdmission(ratingKey: rowToDelete.ratingKey)
@@ -4419,29 +4319,23 @@ public final class DownloadManager {
                 }
             }
         }
-        deleteCleanupGapObserved = serverCleanupLeakDisclosure != nil
         if let rowAttemptKey, !cleanupIntentsToExecute.isEmpty {
             let reservation = store.submitDeletionPending(for: rowAttemptKey, cleanupIntents: cleanupIntentsToExecute)
-            guard case .accepted = reservation else { return .stale }
+            guard case .accepted = reservation else { return }
             haltManagerOwnedWorkForPendingDeletion(rowAttemptKey)
             let fence = managerActionGenerations[ratingKey, default: 0]
             let candidates = cleanupIntentsToExecute
             let disclosure = serverCleanupLeakDisclosure
-            let task = Task { @MainActor [weak self] () -> DeleteHandoff in
-                guard let self else { return .stale }
-                defer {
-                    if deletionPreparationTasks[rowAttemptKey]?.generation == fence {
-                        deletionPreparationTasks.removeValue(forKey: rowAttemptKey)
-                    }
-                }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
                 let result = await DownloadCleanupOrdering.prepareForDestructiveDeletionAsync(
                     candidates: candidates, key: rowAttemptKey, journal: cleanupIntentJournal,
                     store: store, deadline: .after(30), reservation: reservation)
                 guard managerActionGenerations[ratingKey, default: 0] == fence,
-                      store.isDeletionPending(for: rowAttemptKey) else { return .stale }
+                      store.isDeletionPending(for: rowAttemptKey) else { return }
                 switch result {
                 case .ready(let durable):
-                    return finishDeletion(record: rowToDelete, rowAttemptKey: rowAttemptKey,
+                    finishDeletion(record: rowToDelete, rowAttemptKey: rowAttemptKey,
                         wasDeletionPending: true, cleanupIntentsToExecute: durable,
                         serverCleanupLeakDisclosure: disclosure)
                 case .deletionPending(_, let failure):
@@ -4453,30 +4347,26 @@ public final class DownloadManager {
                         "authority": .label("index_deletion_pending"),
                     ])
                     refreshRecords()
-                    return .capsule
                 case .indexPersistenceFailed:
                     lastError[ratingKey] = .transferFailed(
                         "Deletion could not be saved. Free storage if needed, then tap Delete to retry.")
                     refreshRecords()
-                    return .persistenceFailed
-                case .staleOrMissing: return .stale
+                case .staleOrMissing:
+                    break
                 }
             }
-            deletionPreparationTasks[rowAttemptKey] = (fence, task)
-            return .preparing(rowAttemptKey)
+            return
         }
-        return finishDeletion(record: rowToDelete, rowAttemptKey: rowAttemptKey,
+        finishDeletion(record: rowToDelete, rowAttemptKey: rowAttemptKey,
             wasDeletionPending: wasDeletionPending, cleanupIntentsToExecute: cleanupIntentsToExecute,
             serverCleanupLeakDisclosure: serverCleanupLeakDisclosure)
     }
 
-    @ObservationIgnored private var deletionPreparationTasks: [DownloadAttemptKey: (generation: UInt64, task: Task<DeleteHandoff, Never>)] = [:]
-
     private func finishDeletion(record rowToDelete: DownloadRecord, rowAttemptKey: DownloadAttemptKey?,
         wasDeletionPending: Bool, cleanupIntentsToExecute: [DurableDownloadCleanupIntent],
-        serverCleanupLeakDisclosure: DownloadError?) -> DeleteHandoff {
+        serverCleanupLeakDisclosure: DownloadError?) {
         let ratingKey = rowToDelete.ratingKey
-        guard let deletedAttemptKey = rowAttemptKey else { return .stale }
+        guard let deletedAttemptKey = rowAttemptKey else { return }
         let deletionSubmission = wasDeletionPending
             ? store.submitCompletePendingDeletion(for: deletedAttemptKey)
             : store.submitRemove(for: deletedAttemptKey)
@@ -4489,7 +4379,7 @@ public final class DownloadManager {
                 "reason": .label("delete_owner_changed"),
             ])
             refreshRecords()
-            return .stale
+            return
         }
         // The barrier makes `ownsAttempt` false, so an ownership-checked Cancel would be a no-op
         // here: stop exactly this attempt's tasks, tracked or not (P3b, rev 8).
@@ -4553,7 +4443,6 @@ public final class DownloadManager {
             releaseInFlight(for: deletedAttemptKey, rowSnapshot: rowToDelete)
             refreshRecords()
         }
-        return .barriered
     }
 
     func recordDownloadDiagnostic(_ name: String,

@@ -165,6 +165,7 @@ extension DownloadManager {
     /// until durability is proven, so a published-but-unproven row is never granted (pu-05/06).
     func persistPlannedSeeds(_ records: [DownloadRecord],
                              retryAttempts: [DownloadAttemptKey] = []) async -> DownloadStore.SeasonPlanStoreApplyResult {
+        guard startupRecoveryState == .ready else { return .staleInput }
         seasonPlanCommitsInFlight += 1
         defer {
             seasonPlanCommitsInFlight -= 1
