@@ -1276,11 +1276,7 @@ struct UnverifiedRevalidationLifecycleTests {
     }
 
     private func withDirectory(_ body: (URL) throws -> Void) throws {
-        let directory = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("unverified-revalidation-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        try body(directory)
+        try DownloadTestFiles.withTemporaryDirectory("unverified-revalidation", body)
     }
 }
 

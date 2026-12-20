@@ -1,0 +1,509 @@
+#if !os(tvOS)
+import Foundation
+import PMSKit
+import Synchronization
+import Testing
+@testable import Labstream
+
+// MARK: - P6ContractTests
+
+/// Green seam/contract coverage is deliberately separate from behavioral red pins.
+@Suite(.downloadTestFiles)
+struct P6ContractTests {
+    @Test func pathLeaseLifetimeAndExactRelease() async throws {
+        let fixture = try P6Fixture()
+        let store = fixture.store()
+        let key = try fixture.seed(store)
+        let paths: Set<String> = ["body.part", "publication.mp4"]
+        guard case .acquired(let first) = store.tryAcquirePathLease(for: key, relativePaths: paths, purpose: .append) else {
+            Issue.record("first lease rejected"); return
+        }
+        #expect(await store.acquirePathLease(for: key, relativePaths: paths, purpose: .reconcile,
+                                             deadline: .after(0)) == .timedOut)
+        #expect(store.tryAcquirePathLease(for: key, relativePaths: paths, purpose: .artifact) == .busy)
+        store.releasePathLease(first)
+        guard case .acquired(let second) = store.tryAcquirePathLease(for: key, relativePaths: paths, purpose: .artifact) else {
+            Issue.record("successor lease rejected"); return
+        }
+        store.releasePathLease(first) // stale completion must not release successor ownership
+        #expect(store.tryAcquirePathLease(for: key, relativePaths: paths, purpose: .append) == .busy)
+        #expect(store.tryAcquirePathLease(for: key, relativePaths: ["../unsafe"], purpose: .artifact) == .invalidPath)
+        store.releasePathLease(second)
+    }
+
+}
+
+// MARK: - P6ManagerPersistenceTests
+
+@Suite("P6 lead manager pins", .downloadTestFiles, .serialized)
+struct P6ManagerPersistenceTests {
+    @Test("P6-pin-01 manager heartbeat survives a held index commit", arguments: [false, true], [false, true])
+    func commitHeartbeat(fails: Bool, replace: Bool) async throws {
+        let fixture = try P6Fixture()
+        let initial = fixture.store()
+        let key = try fixture.seed(initial, status: .paused)
+        let hold = P6Hold()
+        let store = fixture.store(index: .init { data, url in
+            hold.hit()
+            if fails { throw CocoaError(.fileWriteUnknown) }
+            try DownloadIndexFileCommitter().commit(data, to: url)
+        })
+        let pair = await MainActor.run {
+            let session = BackgroundDownloadSession(store: store, protocolClasses: [])
+            let model = AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "p6-fixture"))
+            return (DownloadTestFiles.manager(appModel: model, store: store, session: session,
+                                    registerForBackgroundEvents: false), session)
+        }
+        defer { hold.release.signal(); pair.1.invalidateInjectedSessionForTesting() }
+        try #require(await pair.0.awaitStartupRecoveryForTesting())
+        hold.arm()
+        let action = Task { @MainActor in
+            await pair.0.applyLifecycleEvent(.pause(.user), for: key, context: "p6_pin")
+        }
+        try #require(await p6Signal(hold.entered))
+        var replacementSubmission: DownloadStore.SeedSubmission?
+        if replace {
+            let acknowledged = DispatchSemaphore(value: 0)
+            let prior = store.currentPersistenceTicket()
+            store.persistenceDidSubmitForP6Testing = { ticket in
+                if ticket.revision > prior.revision { acknowledged.signal() }
+            }
+            let replacement = fixture.record("b", mode: .liveForwardOnly, filename: "replacement.mp4")
+            replacementSubmission = store.submitAttemptOwnedRecord(replacement, attemptID: replacement.attemptID!, replacing: key.attemptID)
+            try #require(await p6Signal(acknowledged))
+            #expect(!store.ownsAttempt(key))
+        }
+        let heartbeat = P6HeldProgress()
+        Task { @MainActor in heartbeat.acknowledge(hold) }
+        let acknowledged = await heartbeat.wait()
+        #expect(acknowledged)
+
+        hold.release.signal()
+        #expect(await action.value == (!fails && !replace))
+        if let replacementSubmission {
+            _ = await store.resolve(replacementSubmission, deadline: .after(2))
+            let current = try #require(store.record(for: key.ratingKey))
+            #expect(current.attemptID != key.attemptID)
+            #expect(current.status == .downloading)
+            let staleIdentity = OfflineDownloadRowActionIdentity(ratingKey: key.ratingKey, attemptID: key.attemptID)
+            #expect(await MainActor.run { pair.0.currentRecord(for: staleIdentity) } == nil)
+        }
+    }
+
+    @Test("P6-pin-01 amendment: lifecycle submission's stat does not block MainActor")
+    func lifecycleStatHeartbeat() async throws {
+        let fixture = try P6Fixture()
+        let initial = fixture.store()
+        let key = try fixture.seed(initial, status: .paused)
+        _ = try fixture.working(initial, key)
+        let hold = P6Hold()
+        let store = fixture.store(filesystem: .init(before: { operation, _ in
+            if operation == .stat { hold.hit() }
+        }))
+        let pair = await MainActor.run {
+            let session = BackgroundDownloadSession(store: store, protocolClasses: [])
+            return (DownloadTestFiles.manager(appModel: AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "p6-stat")),
+                                    store: store, session: session, registerForBackgroundEvents: false), session)
+        }
+        defer { hold.release.signal(); pair.1.invalidateInjectedSessionForTesting() }
+        try #require(await pair.0.awaitStartupRecoveryForTesting())
+        hold.arm()
+        let observationDone = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { _ = store.lifecycleFacts(for: key); observationDone.signal() }
+        try #require(await p6Signal(hold.entered))
+        let actionStarted = DispatchSemaphore(value: 0)
+        let action = Task { @MainActor in
+            actionStarted.signal()
+            return await pair.0.applyLifecycleEvent(.pause(.user), for: key, context: "p6_stat")
+        }
+        try #require(await p6Signal(actionStarted))
+        let heartbeat = P6HeldProgress()
+        Task { @MainActor in heartbeat.acknowledge(hold) }
+        let acknowledged = await heartbeat.wait()
+        #expect(acknowledged)
+
+        hold.release.signal()
+        #expect(await action.value)
+        try #require(await p6Signal(observationDone))
+    }
+    @Test("P6-pin-01 admission never grants an unproven request or revives a paused one", arguments: [false, true])
+    func admissionCommitFence(fails: Bool) async throws {
+        let fixture = try P6Fixture()
+        let initial = fixture.store()
+        let key = try fixture.seed(initial, status: .paused)
+        let hold = P6Hold()
+        let store = fixture.store(index: .init { data, url in
+            hold.hit()
+            if fails { throw CocoaError(.fileWriteUnknown) }
+            try DownloadIndexFileCommitter().commit(data, to: url)
+        })
+        let pair = await MainActor.run {
+            let session = BackgroundDownloadSession(store: store, protocolClasses: [])
+            let manager = DownloadTestFiles.manager(appModel: AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "p6-admission")),
+                store: store, session: session, registerForBackgroundEvents: false)
+            manager.setQueuePausedForTesting(false)
+            return (manager, session)
+        }
+        defer { hold.release.signal(); pair.1.invalidateInjectedSessionForTesting() }
+        try #require(await pair.0.awaitStartupRecoveryForTesting())
+        hold.arm()
+        let record = try #require(store.record(for: key))
+        #expect(await MainActor.run { pair.0.requestAdmission(for: record, origin: .user) })
+        try #require(await p6Signal(hold.entered))
+        await MainActor.run {
+            pair.0.pumpAdmission()
+            #expect(pair.0.admission.supervised[key.ratingKey] == nil)
+            #expect(!pair.1.isTrackingTransfer(ratingKey: key.ratingKey))
+            if !fails {
+                #expect(pair.0.pause(.init(ratingKey: key.ratingKey, attemptID: key.attemptID)))
+            }
+        }
+        hold.release.signal()
+        await pair.0.drainManagerOperationsForTesting()
+        await MainActor.run {
+            pair.0.pumpAdmission()
+            #expect(pair.0.admission.supervised[key.ratingKey] == nil)
+            #expect(!pair.1.isTrackingTransfer(ratingKey: key.ratingKey))
+        }
+    }
+
+}
+
+// MARK: - P6ManagerReworkTests
+
+@Suite("P6 store and manager review pins", .downloadTestFiles, .serialized)
+struct P6ManagerReworkTests {
+    @Test("Startup normalization leaves MainActor responsive and transport dormant", arguments: [false, true])
+    func initializationHeartbeat(fails: Bool) async throws {
+        let fixture = try P6Fixture()
+        let initial = fixture.store()
+        var record = fixture.record(status: .complete)
+        record.metadata?.posterRelativePath = "fixture.poster.jpg"
+        try Data([1]).write(to: record.localURL)
+        try #require(initial.createAttemptOwnedRecord(record, attemptID: record.attemptID!) == .committed(
+            DownloadAttemptKey(ratingKey: record.ratingKey, attemptID: record.attemptID!)))
+        let index = fixture.directory.appendingPathComponent("index.json")
+        var root = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: index)) as? [String: Any])
+        var rows = try #require(root["rows"] as? [[String: Any]])
+        var metadata = try #require(rows[0]["metadata"] as? [String: Any])
+        metadata.removeValue(forKey: "sideAssetBundleOwner")
+        rows[0]["metadata"] = metadata
+        root["rows"] = rows
+        try JSONSerialization.data(withJSONObject: root).write(to: index)
+        let hold = P6Hold()
+        hold.arm()
+        defer { hold.release.signal() }
+        let construction = Task { @MainActor in
+            let store = DownloadTestFiles.store(baseDirectory: fixture.directory, indexPersistence: .init { data, url in
+                hold.hit()
+                if fails { throw CocoaError(.fileWriteUnknown) }
+                try DownloadIndexFileCommitter().commit(data, to: url)
+            }, startupOnWorker: true)
+            let session = BackgroundDownloadSession(store: store, protocolClasses: [])
+            let manager = DownloadTestFiles.manager(appModel: AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "p6-startup")),
+                store: store, session: session, registerForBackgroundEvents: false)
+            return (manager, session)
+        }
+        try #require(await hold.acknowledgement.wait())
+        let heartbeat = P6HeldProgress()
+        let inspection = Task { @MainActor in
+            let (manager, session) = await construction.value
+            #expect(manager.startupRecoveryState == .preparing)
+            #expect(!manager.admission.recoveryComplete)
+            #expect(!session.startupAdmissionIsActiveForTesting)
+            #expect(manager.startupActivationSubmissionCountForTesting == 0)
+            heartbeat.acknowledge(hold)
+        }
+        #expect(await heartbeat.wait())
+        hold.release.signal()
+        let (manager, session) = await construction.value
+        defer { session.invalidateInjectedSessionForTesting() }
+        await inspection.value
+        let recovered = await manager.awaitStartupRecoveryForTesting()
+        #expect(recovered == !fails)
+        await MainActor.run {
+            if fails {
+                guard case .blocked = manager.startupRecoveryState else { Issue.record("failed normalization admitted transport"); return }
+                #expect(!session.startupAdmissionIsActiveForTesting)
+                #expect(!manager.admission.recoveryComplete)
+            } else {
+                #expect(manager.startupRecoveryState == .ready)
+                #expect(manager.admission.recoveryComplete)
+                #expect(manager.store.metadata(for: record.ratingKey)?.sideAssetBundleOwner != nil)
+            }
+        }
+    }
+
+    @Test("Pause of later Emby candidate survives an earlier candidate's held recovery commit")
+    func pauseLaterRecoveryCandidate() async throws {
+        let fixture = try P6Fixture()
+        let hold = P6Hold()
+        let store = fixture.store(index: .init { data, url in
+            hold.hit()
+            try DownloadIndexFileCommitter().commit(data, to: url)
+        })
+        let (manager, session) = await MainActor.run {
+            let session = BackgroundDownloadSession(store: store, protocolClasses: [])
+            let model = AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "p6-recovery"))
+            let manager = DownloadTestFiles.manager(appModel: model, store: store, session: session, registerForBackgroundEvents: false)
+            manager.setQueuePausedForTesting(true)
+            return (manager, session)
+        }
+        defer { hold.release.signal(); session.invalidateInjectedSessionForTesting() }
+        try #require(await manager.awaitStartupRecoveryForTesting())
+        var keys: [DownloadAttemptKey] = []
+        for suffix in ["a", "b"] {
+            var record = fixture.record(suffix, status: suffix == "a" ? .failed : .preparing,
+                mode: .serverPrepThenStatic, ratingKey: "emby:review-\(suffix)", filename: "\(suffix).mp4")
+            record.metadata?.backendKind = .emby
+            record.metadata?.backendBaseURLString = "https://emby.invalid"
+            record.metadata?.backendServerID = "fixture-server"
+            record.metadata?.backendUserID = "fixture-user"
+            record.metadata?.downloadLane = .optimize
+            record.metadata?.embyConvertJobBaselineIDs = [1]
+            record.metadata?.embyConvertRecoveryFingerprint = .init(itemId: suffix, quality: "Custom",
+                profile: "fixture", bitrate: 4_000_000, userId: "fixture-user")
+            record.metadata?.embyConvertRecoveryStartedAtEpochSeconds = Date().timeIntervalSince1970
+            record.metadata?.embyConvertRecoveryPhase = .dispatchAmbiguous
+            let key = DownloadAttemptKey(ratingKey: record.ratingKey, attemptID: record.attemptID!)
+            try #require(store.createAttemptOwnedRecord(record, attemptID: key.attemptID) == .committed(key))
+            keys.append(key)
+        }
+        await MainActor.run {
+            manager.appModel.embyServerBaseURL = URL(string: "https://emby.invalid")!
+            manager.appModel.embyAccessToken = "fixture-token"
+            manager.appModel.embyUserID = "fixture-user"
+            manager.appModel.embyServerID = "fixture-server"
+        }
+        hold.arm()
+        let recovery = Task { @MainActor in await manager.resumePendingEmbyConvertDownloadsAsync() }
+        try #require(await p6Signal(hold.entered))
+        let later = keys[1]
+        await MainActor.run {
+            #expect(manager.pause(.init(ratingKey: later.ratingKey, attemptID: later.attemptID)))
+            // Free the single prep slot while A's commit is held, so capacity cannot mask a
+            // stale B snapshot. A's own continuation is independently fenced by its pause.
+            #expect(manager.pause(.init(ratingKey: keys[0].ratingKey, attemptID: keys[0].attemptID)))
+        }
+        #expect(store.lifecycleState(for: later)?.lifecycle == .paused)
+        hold.release.signal()
+        await recovery.value
+        await manager.drainManagerOperationsForTesting()
+        await MainActor.run {
+            #expect(store.lifecycleState(for: later)?.lifecycle == .paused)
+            #expect(!manager.activeJobs.contains(later.ratingKey))
+            #expect(!manager.hasRegisteredServerPrepPoller(ratingKey: later.ratingKey))
+            _ = manager.pause(.init(ratingKey: keys[0].ratingKey, attemptID: keys[0].attemptID))
+        }
+        await manager.drainManagerOperationsForTesting()
+        _ = await store.flushPersistence(timeout: 2)
+        await store.drainArtifactWorkerForP6Testing()
+    }
+}
+
+// MARK: - P6ReconcileCleanupTests
+
+@Suite("P6 lead reconcile pins", .downloadTestFiles, .serialized)
+struct P6ReconcileCleanupTests {
+    @Test("P6-pin-05 interrupted forward-only cleanup retires durable resume authority")
+    func clearResumeAuthority() throws {
+        let fixture = try P6Fixture()
+        let store = fixture.store()
+        let key = try fixture.seed(store, mode: .liveForwardOnly)
+        // A legacy/non-resumable row may still have a blob left by an earlier transport.
+        let blob = fixture.directory.appendingPathComponent("fixture.resume")
+        try Data([7, 8]).write(to: blob)
+        #expect(store.updateMetadata(for: key) { $0.resumeDataRelativePath = blob.lastPathComponent } == .applied)
+        store.reconcile(liveRatingKeys: [], snapshotRatingKeys: [key.ratingKey])
+        #expect(!FileManager.default.fileExists(atPath: blob.path))
+        let reloaded = fixture.store()
+        #expect(reloaded.record(for: key)?.metadata?.resumeDataRelativePath == nil)
+
+    }
+
+    @Test("P6-pin-05 cleanup failure conserves authority and cleanup does not lock unrelated lookups")
+    func heldCleanupAndFailure() async throws {
+        let fixture = try P6Fixture()
+        let initial = fixture.store()
+        let key = try fixture.seed(initial, mode: .liveForwardOnly)
+        let blob = fixture.directory.appendingPathComponent("fixture.resume")
+        try Data([7]).write(to: blob)
+        #expect(initial.updateMetadata(for: key) { $0.resumeDataRelativePath = blob.lastPathComponent } == .applied)
+        let hold = P6Hold()
+        let store = fixture.store(filesystem: .init(
+            before: { operation, _ in if operation == .remove { hold.hit() } },
+            remove: { _, _ in throw CocoaError(.fileWriteUnknown) }))
+        let done = DispatchSemaphore(value: 0)
+        defer { hold.release.signal() }
+        hold.arm()
+        Thread.detachNewThread { store.reconcile(liveRatingKeys: [], snapshotRatingKeys: [key.ratingKey]); done.signal() }
+        try #require(await p6Signal(hold.entered))
+        try await p6ExpectReadableWhileHeld(store, key: key, hold: hold)
+        try #require(await p6Signal(done))
+        #expect(store.record(for: key)?.metadata?.resumeDataRelativePath == blob.lastPathComponent)
+        #expect(try Data(contentsOf: blob) == Data([7]))
+    }
+
+    @Test("P6-pin-05 a second row's reference prevents resume cleanup")
+    func crossRowReference() throws {
+        let fixture = try P6Fixture()
+        let store = fixture.store()
+        let key = try fixture.seed(store, mode: .liveForwardOnly)
+        let blob = fixture.directory.appendingPathComponent("shared.resume")
+        try Data([3]).write(to: blob)
+        #expect(store.updateMetadata(for: key) { $0.resumeDataRelativePath = blob.lastPathComponent } == .applied)
+        var second = fixture.record("other", status: .paused, ratingKey: "plex:other")
+        second.metadata?.resumeDataRelativePath = blob.lastPathComponent
+        #expect(store.createAttemptOwnedRecord(second, attemptID: second.attemptID!)
+                == .committed(.init(ratingKey: second.ratingKey, attemptID: second.attemptID!)))
+        store.reconcile(liveRatingKeys: [], snapshotRatingKeys: [key.ratingKey])
+        #expect(FileManager.default.fileExists(atPath: blob.path))
+
+    }
+}
+
+// MARK: - P6ReviewRegressionTests
+
+@Suite("P6 review regression pins", .downloadTestFiles, .serialized)
+struct P6ReviewRegressionTests {
+    @Test("cleanup journal failure and held index commit leave MainActor responsive", arguments: [false, true])
+    func cleanupRecoveryHeartbeat(relaunch: Bool) async throws {
+        let fixture = try P6Fixture()
+        let initial = fixture.store()
+        var row = fixture.record(status: .failed, mode: .serverPrepThenStatic, ratingKey: "emby:fixture")
+        row.metadata?.backendKind = .emby
+        row.metadata?.backendBaseURLString = "https://example.invalid"
+        row.metadata?.backendServerID = "fixture-server"
+        row.metadata?.backendUserID = "fixture-user"
+        row.metadata?.playSessionID = "fixture-session"
+        let key = DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: row.attemptID!)
+        try #require(initial.createAttemptOwnedRecord(row, attemptID: key.attemptID) == .committed(key))
+        let intent = try #require(DurableDownloadCleanupIntent(
+            attemptKey: key, backend: .emby,
+            server: .init(baseURL: URL(string: "https://example.invalid")!, serverID: "fixture-server", userID: "fixture-user")!,
+            operation: .activeEncoding(playSessionID: "fixture-session")))
+        if relaunch { try #require(initial.markDeletionPending(for: key, cleanupIntents: [intent]) == .applied) }
+        let hold = P6Hold()
+        let journalEntered = P6Acknowledgement<Bool>()
+        let journal = DownloadCleanupIntentJournal(directory: fixture.directory, persistence: .init(
+            read: DownloadCleanupIntentJournal.Persistence.live.read,
+            encode: { try JSONEncoder().encode($0) },
+            commit: { _, _ in journalEntered.signal(true); throw CocoaError(.fileWriteUnknown) }))
+        let store = fixture.store(index: .init { data, url in
+            hold.hit()
+            try DownloadIndexFileCommitter().commit(data, to: url)
+        })
+        let pair = await MainActor.run {
+            let session = BackgroundDownloadSession(store: store, protocolClasses: [])
+            return (DownloadTestFiles.manager(appModel: AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "cleanup-pin")),
+                store: store, session: session, cleanupIntentJournal: journal, registerForBackgroundEvents: false), session)
+        }
+        DownloadTestFiles.onCleanup { await pair.0.drainManagerOperationsForTesting() }
+        defer { hold.release.signal(); pair.1.invalidateInjectedSessionForTesting() }
+        if relaunch {
+            // Initial recovery can beat test arming; explicitly repeat the same production sweep.
+            try #require(await pair.0.awaitStartupRecoveryForTesting())
+        }
+        hold.arm()
+        Task { @MainActor in
+            if relaunch { pair.0.teardownOrphanedEncodersOnLaunch() }
+            else { pair.0.delete(ratingKey: key.ratingKey) }
+        }
+        try #require(await journalEntered.wait())
+        try #require(await hold.acknowledgement.wait())
+        let heartbeat = P6HeldProgress()
+        Task { @MainActor in heartbeat.acknowledge(hold) }
+        #expect(await heartbeat.wait())
+        #expect(store.isDeletionPending(for: key))
+        hold.release.signal()
+    }
+
+    @Test("startup completing after wake expiry cannot authorize probes or refill")
+    func lateStartupRespectsExpiredWake() async throws {
+        let fixture = try P6Fixture()
+        let initial = fixture.store()
+        let key = try fixture.seed(initial, status: .unverified)
+        try Data([1, 2, 3]).write(to: initial.record(for: key)!.localURL)
+        let hold = P6Hold()
+        hold.arm()
+        let store = DownloadTestFiles.store(baseDirectory: fixture.directory, startupOnWorker: true,
+            startupRepairWillBegin: { hold.hit() })
+        defer { hold.release.signal() }
+        try #require(await hold.acknowledgement.wait())
+        let clock = P6WakeClock()
+        let fired = Mutex(0)
+        let handlerDelivered = DispatchSemaphore(value: 0)
+        let refills = Mutex(0)
+        let activationDecision = P6Acknowledgement<Bool>()
+        let pair = await MainActor.run {
+            let registry = BackgroundDownloadCompletionRegistry(clockHooks: clock.hooks)
+            registry.store(identifier: BackgroundDownloadSession.identifier) { fired.withLock { $0 += 1 }; handlerDelivered.signal() }
+            let session = BackgroundDownloadSession(store: store, protocolClasses: [], wakeClockHooks: clock.hooks,
+                releaseBackgroundCompletion: { registry.fireCompletions(in: $0) })
+            let manager = DownloadTestFiles.manager(appModel: AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "late-startup")),
+                store: store, session: session, backgroundCompletionRegistry: registry)
+            manager.startupActivationDecisionForTesting = { activationDecision.signal(true) }
+            return (manager, session)
+        }
+        defer { pair.1.invalidateInjectedSessionForTesting() }
+        try clock.requireWakeTimers()
+        clock.advance(to: 26)
+        try #require(await p6Signal(handlerDelivered))
+        #expect(fired.withLock { $0 } == 1)
+        hold.release.signal()
+        let submission = try #require(store.initialStartupSubmission)
+        guard case .observed(.current) = await store.resolve(submission, deadline: .after(2)) else {
+            Issue.record("startup repair did not complete"); return
+        }
+        // Join the manager's initial repair waiter and deferred activation turn by observing
+        // startup submission; expiry must keep transport dormant even after repair is durable.
+        try #require(await activationDecision.wait())
+        await MainActor.run {
+            #expect(!pair.1.startupAdmissionIsActiveForTesting)
+            #expect(pair.0.startupActivationSubmissionCountForTesting == 0)
+        }
+        #expect(pair.1.revalidateCompletedDownload(ratingKey: key.ratingKey, validationLabel: "late_startup") == .deferredForBackgroundWake)
+        let refillRow = fixture.record("refill", ratingKey: "plex:refill", filename: "refill.mp4")
+        let refillKey = DownloadAttemptKey(ratingKey: refillRow.ratingKey, attemptID: refillRow.attemptID!)
+        try #require(store.createAttemptOwnedRecord(refillRow, attemptID: refillKey.attemptID) == .committed(refillKey))
+        try #require(store.attemptWorkingFileURL(for: refillKey) != nil)
+        pair.1.onRangeRequestNeeded = { _, _, _ in refills.withLock { $0 += 1 } }
+        pair.1.continueRangeAfterBodyForTesting(refillKey, partialSize: 3)
+        #expect(refills.withLock { $0 } == 0)
+        await MainActor.run { pair.0.noteAppSceneRecovery(.aggregateSceneBecameActive) }
+        try #require(await pair.0.awaitStartupRecoveryForTesting())
+        pair.1.continueRangeAfterBodyForTesting(refillKey, partialSize: 3)
+        #expect(refills.withLock { $0 } == 1)
+    }
+}
+
+// MARK: - RuntimeLifecycleCoordinatorTests
+
+@Suite("Runtime lifecycle coordinator")
+@MainActor
+struct RuntimeLifecycleCoordinatorTests {
+    @Test
+    func duplicateAggregateEventsProduceOneTypedRecoveryEdge() {
+        var reasons: [DownloadRecoveryReason] = []
+        var flushCount = 0
+        let coordinator = RuntimeLifecycleCoordinator(
+            requestDownloadRecovery: { reasons.append($0) },
+            flushBestEffortState: { flushCount += 1 }
+        )
+
+        coordinator.aggregateSceneActivityChanged(isActive: true)
+        coordinator.aggregateSceneActivityChanged(isActive: true)
+        coordinator.aggregateSceneActivityChanged(isActive: false)
+        coordinator.aggregateSceneActivityChanged(isActive: false)
+
+        #expect(reasons == [.aggregateSceneBecameActive, .aggregateSceneBecameInactive])
+        #expect(flushCount == 1)
+    }
+
+    @Test
+    func typedReasonsPreserveManagerScenePhaseLabels() {
+        #expect(DownloadRecoveryReason.aggregateSceneBecameActive.scenePhaseLabel == "active")
+        #expect(DownloadRecoveryReason.aggregateSceneBecameInactive.scenePhaseLabel == "inactive")
+    }
+}
+#endif

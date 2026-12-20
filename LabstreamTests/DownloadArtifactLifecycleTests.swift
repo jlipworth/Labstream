@@ -556,14 +556,8 @@ struct DownloadArtifactLifecycleTests {
         }
     }
 
-    private func withDirectory(
-        _ body: (URL) async throws -> Void
-    ) async throws {
-        let directory = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("artifact-lifecycle-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        try await body(directory)
+    private func withDirectory(_ body: (URL) async throws -> Void) async throws {
+        try await DownloadTestFiles.withTemporaryDirectory("artifact-lifecycle", body)
     }
 
     private func resumeKey() throws -> DownloadAttemptKey {
