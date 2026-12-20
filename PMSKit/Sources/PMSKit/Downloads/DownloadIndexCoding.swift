@@ -62,21 +62,155 @@ public enum DownloadIndexCoding {
 
     public static func startupProbe(data: Data?) -> StartupProbe {
         guard let data else { return .missing }
+        // Validate the entire JSON document before classifying or authorizing reset. `JSONDecoder`
+        // skips unparsed fields and can silently accept malformed syntax inside `rows` or extra
+        // keys, and rounds near-integer decimals like `4.0000000000000001`.
+        guard let jsonObject = try? JSONSerialization.jsonObject(with: data) else {
+            return .unreadable
+        }
+        if jsonObject is [Any] {
+            // The former bare-array schema is deliberately unsupported now.
+            return .unsupported(schemaVersion: 1)
+        }
+        guard let object = jsonObject as? [String: Any], object["rows"] is [Any] else {
+            return .unreadable
+        }
         guard let document = try? JSONDecoder().decode(ProbeDocument.self, from: data) else {
             return .unreadable
         }
         switch document {
         case .bareArray:
-            // The former bare-array schema is deliberately unsupported now.
             return .unsupported(schemaVersion: 1)
         case .envelope(let version):
             guard let version else {
                 return .unsupported(schemaVersion: nil)
             }
+            guard topLevelSchemaVersionIsExactInteger(in: data) else {
+                return .unreadable
+            }
             if version == currentSchemaVersion { return .current }
             if version > currentSchemaVersion { return .unreadable }
             return .unsupported(schemaVersion: version)
         }
+    }
+
+    /// Verifies that every top-level `"schemaVersion"` value token in an already-validated JSON
+    /// object is a raw integer token (`^-?[0-9]+$`), rejecting decimals (`4.0`,
+    /// `4.0000000000000001`) and exponents (`4e0`) identically on Darwin and Linux.
+    private static func topLevelSchemaVersionIsExactInteger(in data: Data) -> Bool {
+        let bytes = Array(data)
+        let count = bytes.count
+        var i = 0
+
+        func skipWhitespace() {
+            while i < count {
+                switch bytes[i] {
+                case 0x20, 0x09, 0x0A, 0x0D: i += 1
+                default: return
+                }
+            }
+        }
+
+        func scanString() -> Range<Int>? {
+            guard i < count, bytes[i] == 0x22 else { return nil }
+            let start = i
+            i += 1
+            while i < count {
+                let b = bytes[i]
+                if b == 0x5C { // backslash escape
+                    i += 2
+                    continue
+                }
+                if b == 0x22 { // closing quote
+                    i += 1
+                    return start..<i
+                }
+                i += 1
+            }
+            return nil
+        }
+
+        func scanValue() -> Range<Int>? {
+            guard i < count else { return nil }
+            let start = i
+            switch bytes[i] {
+            case 0x22:
+                return scanString()
+            case 0x7B, 0x5B: // '{' or '['
+                var depth = 0
+                while i < count {
+                    let b = bytes[i]
+                    if b == 0x22 {
+                        guard scanString() != nil else { return nil }
+                        continue
+                    }
+                    if b == 0x7B || b == 0x5B {
+                        depth += 1
+                    } else if b == 0x7D || b == 0x5D {
+                        depth -= 1
+                        if depth == 0 {
+                            i += 1
+                            return start..<i
+                        }
+                    }
+                    i += 1
+                }
+                return nil
+            default:
+                while i < count {
+                    switch bytes[i] {
+                    case 0x20, 0x09, 0x0A, 0x0D, 0x2C, 0x7D, 0x5D:
+                        return start..<i
+                    default:
+                        i += 1
+                    }
+                }
+                return start..<i
+            }
+        }
+
+        func isExactIntegerToken(_ slice: ArraySlice<UInt8>) -> Bool {
+            guard !slice.isEmpty else { return false }
+            var idx = slice.startIndex
+            if slice[idx] == 0x2D { // '-'
+                idx = slice.index(after: idx)
+                guard idx < slice.endIndex else { return false }
+            }
+            while idx < slice.endIndex {
+                let b = slice[idx]
+                guard b >= 0x30 && b <= 0x39 else { return false }
+                idx = slice.index(after: idx)
+            }
+            return true
+        }
+
+        skipWhitespace()
+        guard i < count, bytes[i] == 0x7B else { return false } // '{'
+        i += 1
+        var sawSchemaVersion = false
+        while i < count {
+            skipWhitespace()
+            if i < count, bytes[i] == 0x7D { return sawSchemaVersion } // '}'
+            guard let keyRange = scanString() else { return false }
+            skipWhitespace()
+            guard i < count, bytes[i] == 0x3A else { return false } // ':'
+            i += 1
+            skipWhitespace()
+            guard let valRange = scanValue() else { return false }
+            if let key = try? JSONDecoder().decode(String.self, from: Data(bytes[keyRange])),
+               key == "schemaVersion" {
+                sawSchemaVersion = true
+                guard isExactIntegerToken(bytes[valRange]) else { return false }
+            }
+            skipWhitespace()
+            if i < count, bytes[i] == 0x2C { // ','
+                i += 1
+                continue
+            }
+            if i < count, bytes[i] == 0x7D { return sawSchemaVersion }
+            return false
+        }
+        return false
     }
 
     /// Outcome of a current-envelope load: the rows that decoded, the schema version, and how many rows were

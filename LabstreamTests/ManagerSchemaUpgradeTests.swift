@@ -112,7 +112,8 @@ struct ManagerSchemaUpgradeTests {
             userID: "emby-user-1"))
         let intent = try #require(DurableDownloadCleanupIntent(
             id: UUID(), attemptKey: key, backend: .emby, server: server,
-            operation: .activeEncoding(playSessionID: "v4-interrupted-play-session")))
+            operation: .activeEncoding(playSessionID: "v4-interrupted-play-session"),
+            provenance: .rowDeletion))
         #expect(seedStore.markDeletionPending(for: key, cleanupIntents: [intent]) == .applied)
         guard case .committed = await seedStore.flushPersistence(timeout: 5) else {
             Issue.record("Expected v4 seed commit"); return
@@ -133,7 +134,14 @@ struct ManagerSchemaUpgradeTests {
         #expect(store.records.isEmpty)
         #expect(try schemaVersion(directory) == 5)
         #expect(try rowCount(directory) == 0)
-        #expect(journal.load() == .loaded([intent]))
+        guard case .loaded(let savedIntents) = journal.load() else {
+            Issue.record("Expected durable journal to load preserved intent")
+            return
+        }
+        #expect(savedIntents == [intent])
+        #expect(savedIntents.first?.id == intent.id)
+        #expect(savedIntents.first?.attemptKey == intent.attemptKey)
+        #expect(savedIntents.first?.operation == intent.operation)
     }
 
     @Test("Interrupted v4 reset fails closed without wiping index.json when journal preservation fails")

@@ -1031,33 +1031,71 @@ final class DownloadStore: @unchecked Sendable {
     }
 
     private struct V4CleanupIntentRow: Decodable {
+        let ratingKey: String?
+        let attemptID: DownloadAttemptID?
         let deletionPending: Bool?
         let deletionPendingCleanupIntents: [DurableDownloadCleanupIntent]?
     }
 
-    private func v4CleanupIntentSourceURL(
+    private enum V4CleanupIntentSource {
+        case v4Index(URL)
+        case notV4
+        case unreadableQuarantine(errorType: String)
+    }
+
+    private static func isMissingFileError(_ error: Error) -> Bool {
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain && ns.code == CocoaError.fileReadNoSuchFile.rawValue {
+            return true
+        }
+        if ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOENT) {
+            return true
+        }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isMissingFileError(underlying)
+        }
+        return false
+    }
+
+    private func v4CleanupIntentSource(
         schemaVersion: Int?,
         quarantine: URL
-    ) -> URL? {
+    ) -> V4CleanupIntentSource {
         if schemaVersion == 4 {
-            return indexURL
+            return .v4Index(indexURL)
         }
         if schemaVersion == nil,
-           !fileManager.fileExists(atPath: indexURL.path) {
+           !fileManager.fileExists(atPath: indexURL.path),
+           fileManager.fileExists(atPath: quarantine.path) {
             let quarantinedIndex = quarantine.appendingPathComponent("index.json")
-            if fileManager.fileExists(atPath: quarantinedIndex.path),
-               let data = try? rootIndexPersistence.read(quarantinedIndex),
-               DownloadIndexCoding.startupProbe(data: data) == .unsupported(schemaVersion: 4) {
-                return quarantinedIndex
+            let data: Data
+            do {
+                data = try rootIndexPersistence.read(quarantinedIndex)
+            } catch {
+                if Self.isMissingFileError(error) {
+                    return .notV4
+                }
+                return .unreadableQuarantine(errorType: String(reflecting: type(of: error)))
+            }
+            switch DownloadIndexCoding.startupProbe(data: data) {
+            case .unsupported(schemaVersion: 4):
+                return .v4Index(quarantinedIndex)
+            case .unreadable:
+                return .unreadableQuarantine(errorType: "UnreadableQuarantinedIndex")
+            case .missing, .current, .unsupported:
+                return .notV4
             }
         }
-        return nil
+        return .notV4
     }
 
     private func decodeV4EmbeddedCleanupIntents(
         at url: URL
     ) throws -> [DurableDownloadCleanupIntent] {
         let data = try rootIndexPersistence.read(url)
+        guard DownloadIndexCoding.startupProbe(data: data) == .unsupported(schemaVersion: 4) else {
+            throw CocoaError(.coderReadCorrupt)
+        }
         let envelope = try JSONDecoder().decode(V4CleanupIntentEnvelope.self, from: data)
         guard envelope.schemaVersion == 4 else {
             throw CocoaError(.coderReadCorrupt)
@@ -1065,12 +1103,28 @@ final class DownloadStore: @unchecked Sendable {
         var intents: [DurableDownloadCleanupIntent] = []
         for row in envelope.rows {
             let rowIntents = row.deletionPendingCleanupIntents ?? []
-            if row.deletionPending == true && rowIntents.isEmpty {
-                // A deletion-pending v4 row without decodable cleanup intents cannot prove
-                // that no server-cleanup obligation is being dropped.
-                throw CocoaError(.coderReadCorrupt)
+            if row.deletionPending == true || !rowIntents.isEmpty {
+                // Enforce exact-attempt ownership matching active v5 deletion reservation and
+                // cleanup ordering so a corrupt row can never launder an unrelated attempt's
+                // server-cleanup intent into the durable journal.
+                guard let ratingKey = row.ratingKey, !ratingKey.isEmpty,
+                      let attemptID = row.attemptID else {
+                    throw CocoaError(.coderReadCorrupt)
+                }
+                if row.deletionPending == true && rowIntents.isEmpty {
+                    // A deletion-pending v4 row without decodable cleanup intents cannot prove
+                    // that no server-cleanup obligation is being dropped.
+                    throw CocoaError(.coderReadCorrupt)
+                }
+                let expectedAttemptKey = DownloadAttemptKey(
+                    ratingKey: ratingKey, attemptID: attemptID)
+                for intent in rowIntents {
+                    guard intent.attemptKey == expectedAttemptKey else {
+                        throw CocoaError(.coderReadCorrupt)
+                    }
+                }
+                intents.append(contentsOf: rowIntents)
             }
-            intents.append(contentsOf: rowIntents)
         }
         return intents
     }
@@ -1096,8 +1150,8 @@ final class DownloadStore: @unchecked Sendable {
                 at: cleanupAuthorityDirectory, withIntermediateDirectories: true)
             try Self.syncDirectory(parent)
             try moveCleanupAuthorityFilesOutOfVersionedRoot()
-            if let v4IndexURL = v4CleanupIntentSourceURL(
-                schemaVersion: schemaVersion, quarantine: quarantine) {
+            switch v4CleanupIntentSource(schemaVersion: schemaVersion, quarantine: quarantine) {
+            case .v4Index(let v4IndexURL):
                 let embeddedIntents: [DurableDownloadCleanupIntent]
                 do {
                     embeddedIntents = try decodeV4EmbeddedCleanupIntents(at: v4IndexURL)
@@ -1117,6 +1171,12 @@ final class DownloadStore: @unchecked Sendable {
                             errorType: "CleanupIntentPreservationFailed")
                     }
                 }
+            case .unreadableQuarantine(let errorType):
+                return .failed(
+                    stage: "probe_quarantined_v4_index",
+                    errorType: errorType)
+            case .notV4:
+                break
             }
             if fileManager.fileExists(atPath: baseDirectory.path) {
                 if fileManager.fileExists(atPath: quarantine.path) {

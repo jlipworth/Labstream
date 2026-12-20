@@ -313,6 +313,132 @@ struct DownloadSchemaUpgradeTests {
         }
     }
 
+    @Test("Destructive v4 reset rejects embedded cleanup intents whose attempt ownership does not match the row")
+    func v4ResetRejectsMismatchedEmbeddedIntentOwnership() async throws {
+        try await withAsyncDirectory { directory in
+            let rowAttemptA = DownloadAttemptKey(
+                ratingKey: "emby:row-a", attemptID: DownloadAttemptID(uuid: UUID()))
+            let unrelatedAttemptB = DownloadAttemptKey(
+                ratingKey: "emby:row-b", attemptID: DownloadAttemptID(uuid: UUID()))
+            let server = try #require(DurableDownloadCleanupIntent.ServerIdentity(
+                baseURL: URL(string: "https://emby.example.internal")!,
+                serverID: "server-v4",
+                userID: "user-v4"))
+            let foreignIntent = try #require(DurableDownloadCleanupIntent(
+                id: UUID(), attemptKey: unrelatedAttemptB, backend: .emby, server: server,
+                operation: .activeEncoding(playSessionID: "foreign-session"),
+                provenance: .rowDeletion))
+            let intentObject = try #require(JSONSerialization.jsonObject(
+                with: JSONEncoder().encode(foreignIntent)) as? [String: Any])
+
+            let cases: [[String: Any]] = [
+                // Row A carrying valid intent belonging to unrelated Attempt B
+                [
+                    "ratingKey": rowAttemptA.ratingKey,
+                    "attemptID": rowAttemptA.attemptID.rawValue,
+                    "deletionPending": true,
+                    "deletionPendingCleanupIntents": [intentObject],
+                ],
+                // Row missing attemptID entirely while carrying an embedded intent
+                [
+                    "ratingKey": unrelatedAttemptB.ratingKey,
+                    "deletionPending": true,
+                    "deletionPendingCleanupIntents": [intentObject],
+                ],
+            ]
+
+            for (idx, row) in cases.enumerated() {
+                let caseDir = directory.appendingPathComponent("case-\(idx)", isDirectory: true)
+                try FileManager.default.createDirectory(at: caseDir, withIntermediateDirectories: true)
+                let indexURL = caseDir.appendingPathComponent("index.json")
+                let originalBytes = try JSONSerialization.data(
+                    withJSONObject: ["schemaVersion": 4, "rows": [row]],
+                    options: [.sortedKeys])
+                try originalBytes.write(to: indexURL, options: .atomic)
+
+                let store = DownloadTestFiles.store(baseDirectory: caseDir)
+                let journalURL = store.durableCleanupAuthorityDirectory
+                    .appendingPathComponent("download-cleanup-intents.json")
+                #expect(store.startupIndexProbe == .unsupported(schemaVersion: 4))
+                let result = store.replaceUnsupportedRootWithCurrentEmptyStore()
+                guard case .failed(let stage, _) = result else {
+                    Issue.record("Expected v4 reset to reject mismatched embedded intent ownership")
+                    return
+                }
+                #expect(stage == "decode_v4_cleanup_intents")
+                #expect(store.startupIndexProbe == .unsupported(schemaVersion: 4))
+                #expect(!FileManager.default.fileExists(atPath: journalURL.path))
+                #expect(try Data(contentsOf: indexURL) == originalBytes)
+            }
+        }
+    }
+
+    @Test("Unreadable pending quarantine index fails closed during reset and preserves quarantine for retry")
+    func unreadablePendingQuarantineFailsClosedAndPreservesForRetry() async throws {
+        try await withAsyncDirectory { directory in
+            let seedStore = DownloadTestFiles.store(baseDirectory: directory)
+            let key = try seed("emby:v4-quarantined", status: .downloading, in: seedStore)
+            let server = try #require(DurableDownloadCleanupIntent.ServerIdentity(
+                baseURL: URL(string: "https://emby.example.internal")!,
+                serverID: "server-v4",
+                userID: "user-v4"))
+            let intent = try #require(DurableDownloadCleanupIntent(
+                id: UUID(), attemptKey: key, backend: .emby, server: server,
+                operation: .activeEncoding(playSessionID: "quarantined-session"),
+                provenance: .rowDeletion))
+            #expect(seedStore.markDeletionPending(for: key, cleanupIntents: [intent]) == .applied)
+            guard case .committed = await seedStore.flushPersistence(timeout: 5) else {
+                Issue.record("Expected seed commit"); return
+            }
+            try rewriteEnvelope(directory) { $0["schemaVersion"] = 4 }
+
+            // Simulate an interrupted prior reset: live root was already moved to pending quarantine.
+            let parent = directory.deletingLastPathComponent()
+            let quarantine = parent.appendingPathComponent(
+                ".\(directory.lastPathComponent)-unsupported-reset-pending", isDirectory: true)
+            try FileManager.default.moveItem(at: directory, to: quarantine)
+            let quarantinedIndexURL = quarantine.appendingPathComponent("index.json")
+            let originalQuarantinedBytes = try Data(contentsOf: quarantinedIndexURL)
+
+            // Inject a read failure on the quarantined index: reset must fail closed and preserve quarantine.
+            let failingStore = DownloadTestFiles.store(
+                baseDirectory: directory,
+                indexPersistence: .init(
+                    read: { url in
+                        if url.standardizedFileURL == quarantinedIndexURL.standardizedFileURL {
+                            throw CocoaError(.fileReadUnknown)
+                        }
+                        return try Data(contentsOf: url)
+                    },
+                    atomicWrite: { data, url in
+                        try DownloadIndexFileCommitter().commit(data, to: url)
+                    }
+                )
+            )
+            #expect(failingStore.startupIndexProbe == .unsupported(schemaVersion: nil))
+            let failedResult = failingStore.replaceUnsupportedRootWithCurrentEmptyStore()
+            guard case .failed(let stage, _) = failedResult else {
+                Issue.record("Expected unreadable pending quarantine to fail closed")
+                return
+            }
+            #expect(stage == "probe_quarantined_v4_index")
+            #expect(FileManager.default.fileExists(atPath: quarantinedIndexURL.path))
+            #expect(try Data(contentsOf: quarantinedIndexURL) == originalQuarantinedBytes)
+
+            // Retry with healthy reads: embedded v4 intent is preserved durably and empty v5 installs.
+            let retryStore = DownloadTestFiles.store(baseDirectory: directory)
+            #expect(retryStore.startupIndexProbe == .unsupported(schemaVersion: nil))
+            guard case .reset = retryStore.replaceUnsupportedRootWithCurrentEmptyStore() else {
+                Issue.record("Expected retry reset to succeed once pending quarantine is readable")
+                return
+            }
+            #expect(try schemaVersion(directory) == 5)
+            #expect(try rowCount(directory) == 0)
+            let journal = DownloadCleanupIntentJournal(directory: retryStore.durableCleanupAuthorityDirectory)
+            #expect(journal.load() == .loaded([intent]))
+        }
+    }
+
     @Test("A row-deletion barrier or a capsule admits no work; a healthy owner does")
     func deletingRowsAdmitNoWork() throws {
         try withDirectory { directory in

@@ -64,11 +64,28 @@ struct DownloadIndexCodingTests {
         #expect(DownloadIndexCoding.startupProbe(
             data: data(#"{"schemaVersion":4.5,"rows":[]}"#)) == .unreadable)
         #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":4.0000000000000001,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":4.0,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":4e0,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
             data: data(#"{"schemaVersion":null,"rows":[]}"#)) == .unreadable)
         #expect(DownloadIndexCoding.startupProbe(
             data: data(#"{"schemaVersion":5,"rows":"wrong"}"#)) == .unreadable)
         #expect(DownloadIndexCoding.startupProbe(
             data: data(#"{"schemaVersion":5}"#)) == .unreadable)
+
+        // Malformed syntax inside rows or extra fields must fail closed as unreadable rather than
+        // authorizing destructive reset or passing as current.
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":4,"rows":[{"title":"\q"}]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":4,"rows":[{"bytes":01}]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":5,"rows":[],"x":"\q"}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"[{"title":"\q"}]"#)) == .unreadable)
     }
 
     // MARK: - Round trip + envelope
