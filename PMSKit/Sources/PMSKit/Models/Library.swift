@@ -1,14 +1,16 @@
 import Foundation
 
-// MARK: - Library sections (`/library/sections`)
+// MARK: - Generic MediaContainer.Directory response
 
-public struct SectionsResponse: Decodable, Sendable {
+/// Shared wrapper for Plex `MediaContainer.Directory` payloads (`/library/sections`,
+/// `/filters`, `/sorts`, `/firstCharacter`). Missing `Directory` keys decode as `[]`.
+public struct PlexDirectoryResponse<Element: Decodable & Sendable>: Decodable, Sendable {
     public let mediaContainer: Container
     enum CodingKeys: String, CodingKey { case mediaContainer = "MediaContainer" }
 
     public struct Container: Decodable, Sendable {
         public let size: Int?
-        public let directory: [Section]
+        public let directory: [Element]
         enum CodingKeys: String, CodingKey {
             case size
             case directory = "Directory"
@@ -18,10 +20,26 @@ public struct SectionsResponse: Decodable, Sendable {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.size = try c.decodeIfPresent(Int.self, forKey: .size)
             // Empty/no-access library responses can omit Directory entirely.
-            self.directory = try c.decodeIfPresent([Section].self, forKey: .directory) ?? []
+            self.directory = try c.decodeIfPresent([Element].self, forKey: .directory) ?? []
+        }
+
+        public init(size: Int? = nil, directory: [Element]) {
+            self.size = size
+            self.directory = directory
         }
     }
+
+    public init(mediaContainer: Container) {
+        self.mediaContainer = mediaContainer
+    }
 }
+
+extension PlexDirectoryResponse: Equatable where Element: Equatable {}
+extension PlexDirectoryResponse.Container: Equatable where Element: Equatable {}
+
+// MARK: - Library sections (`/library/sections`)
+
+public typealias SectionsResponse = PlexDirectoryResponse<Section>
 
 public struct Section: Decodable, Sendable, Identifiable {
     public let key: String
@@ -90,50 +108,26 @@ public struct MetadataResponse: Decodable, Sendable {
 /// can advance past rows that don't fit the expected model.
 private struct OpaqueRow: Decodable {}
 
-/// Backend-provided remote trailer metadata. Jellyfin/Emby surface these as URL-like
-/// descriptors on full item payloads; they are capability hints only until a UI/playback
-/// layer elects to resolve them safely.
-public struct MediaRemoteTrailer: Decodable, Sendable, Equatable {
-    public let name: String?
-    public let url: String?
-
-    enum CodingKeys: String, CodingKey {
-        case name = "Name"
-        case url = "Url"
-    }
-
-    public init(name: String? = nil, url: String? = nil) {
-        self.name = name
-        self.url = url
-    }
-}
-
 /// Cheap related-media availability lifted from backend detail payloads. The actual
 /// playable rows should still be fetched through backend-specific helpers (`/extras`,
-/// `LocalTrailers`, `SpecialFeatures`, `Intros`) so item ids/types are preserved. The
-/// first Labstream UI surface is intentionally one combined "Trailers & Extras" shelf;
-/// backend-specific subtype grouping can layer on later without changing this shape.
+/// `LocalTrailers`, `SpecialFeatures`, `Intros`) so item ids/types are preserved.
 public struct MediaRelatedAvailability: Sendable, Equatable {
     public let extraIds: [String]
     public let localTrailerCount: Int?
     public let specialFeatureCount: Int?
-    public let remoteTrailers: [MediaRemoteTrailer]
 
     public var hasLocalTrailers: Bool { (localTrailerCount ?? 0) > 0 }
     public var hasSpecialFeatures: Bool { (specialFeatureCount ?? 0) > 0 }
-    public var hasRemoteTrailers: Bool { !remoteTrailers.isEmpty }
     public var hasAnyRelatedMedia: Bool {
-        !extraIds.isEmpty || hasLocalTrailers || hasSpecialFeatures || hasRemoteTrailers
+        !extraIds.isEmpty || hasLocalTrailers || hasSpecialFeatures
     }
 
     public init(extraIds: [String] = [],
                 localTrailerCount: Int? = nil,
-                specialFeatureCount: Int? = nil,
-                remoteTrailers: [MediaRemoteTrailer] = []) {
+                specialFeatureCount: Int? = nil) {
         self.extraIds = extraIds
         self.localTrailerCount = localTrailerCount
         self.specialFeatureCount = specialFeatureCount
-        self.remoteTrailers = remoteTrailers
     }
 }
 
@@ -174,8 +168,8 @@ public struct MediaItem: Decodable, Sendable, Identifiable {
     /// "deletedScene", ...); `kind` folds it into `.trailer`/`.extra`.
     public let subtype: String?
     public let duration: Int?
-    public let viewOffset: Int?
-    public let viewCount: Int?
+    public var viewOffset: Int?
+    public var viewCount: Int?
     public let year: Int?
     public let summary: String?
     public let thumb: String?
@@ -286,7 +280,7 @@ public struct MediaItem: Decodable, Sendable, Identifiable {
     /// with a single version — this is NOT decoded from any backend payload (it is a purely
     /// client-side, UI-layer grouping carrier), so it stays out of `CodingKeys` and the
     /// decoder, and defaults to `nil` everywhere else.
-    public let versions: [MediaItem]?
+    public var versions: [MediaItem]?
 
     /// Backend external-provider ids (`ProviderIds` on Jellyfin/Emby, e.g.
     /// `{"Tmdb": "603", "Imdb": "tt0133093"}`), used to robustly identify the SAME logical
@@ -520,33 +514,20 @@ public struct MediaItem: Decodable, Sendable, Identifiable {
         self.relatedAvailability = relatedAvailability
     }
 
+    /// Return a value copy of `self` after applying `mutate`, automatically preserving every
+    /// untouched field so call sites never hand-copy all 46 properties (which previously caused
+    /// silent field loss when new fields were added).
+    public func updating(_ mutate: (inout MediaItem) -> Void) -> MediaItem {
+        var copy = self
+        mutate(&copy)
+        return copy
+    }
+
     /// Return a copy of `self` carrying `versions` as its selectable movie-version group
-    /// (#108), every other field preserved verbatim. Centralizing the copy here — next to
-    /// the memberwise init — means a future `MediaItem` field is preserved automatically
-    /// instead of being silently dropped by a hand-maintained field-by-field copy at the
-    /// call site (finding 9). Used by the grid collapser on the surviving representative tile.
+    /// (#108), every other field preserved verbatim. Used by the grid collapser on the
+    /// surviving representative tile.
     public func with(versions: [MediaItem]?) -> MediaItem {
-        MediaItem(ratingKey: ratingKey, key: key, title: title, type: type,
-                  subtype: subtype,
-                  duration: duration, viewOffset: viewOffset, viewCount: viewCount,
-                  year: year, summary: summary, thumb: thumb, art: art, media: media,
-                  librarySectionID: librarySectionID, librarySectionKey: librarySectionKey,
-                  chapters: chapters, markers: markers, rating: rating,
-                  contentRating: contentRating, tagline: tagline, genres: genres,
-                  criticRating: criticRating, roles: roles, directors: directors,
-                  studios: studios, logo: logo,
-                  grandparentTitle: grandparentTitle, grandparentRatingKey: grandparentRatingKey,
-                  grandparentThumb: grandparentThumb, parentTitle: parentTitle,
-                  parentRatingKey: parentRatingKey, parentThumb: parentThumb,
-                  parentIndex: parentIndex, index: index, originalTitle: originalTitle,
-                  lastViewedAt: lastViewedAt, parentYear: parentYear,
-                  ratingCount: ratingCount, composite: composite, leafCount: leafCount,
-                  playlistType: playlistType,
-                  primaryImageAspectRatio: primaryImageAspectRatio,
-                  versions: versions,
-                  providerIds: providerIds,
-                  relatedItems: relatedItems,
-                  relatedAvailability: relatedAvailability)
+        updating { $0.versions = versions }
     }
 }
 
@@ -833,6 +814,39 @@ public enum SubtitleStreamRole: String, Codable, Sendable, Equatable {
     case hearingImpaired
 }
 
+/// Lenient optional boolean decoder for PMS/MediaBrowser payloads that serialize flags as
+/// `Bool`, `Int` (`1`/`0`), or `String` (`"1"`, `"true"`, `"yes"`, `"0"`, `"false"`, `"no"`).
+@propertyWrapper
+public struct LenientBool: Decodable, Sendable, Equatable {
+    public var wrappedValue: Bool?
+
+    public init(wrappedValue: Bool? = nil) {
+        self.wrappedValue = wrappedValue
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { wrappedValue = nil; return }
+        if let b = try? c.decode(Bool.self) { wrappedValue = b; return }
+        if let i = try? c.decode(Int.self) { wrappedValue = i != 0; return }
+        if let s = try? c.decode(String.self) {
+            switch s.lowercased() {
+            case "1", "true", "yes": wrappedValue = true
+            case "0", "false", "no": wrappedValue = false
+            default: wrappedValue = nil
+            }
+            return
+        }
+        wrappedValue = nil
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decode(_ type: LenientBool.Type, forKey key: Key) throws -> LenientBool {
+        try decodeIfPresent(type, forKey: key) ?? LenientBool(wrappedValue: nil)
+    }
+}
+
 /// One media track inside a `Part` (`Stream` element): a video, audio or subtitle
 /// track. PMS attaches many optional attributes depending on the request and the
 /// track kind, so every field beyond `id`/`streamType` is optional and lenient.
@@ -863,11 +877,11 @@ public struct Stream: Decodable, Sendable, Identifiable {
     public let isDefault: Bool?
     /// Whether this is a forced subtitle track.
     public let forced: Bool?
-    public let hearingImpaired: Bool?
-    public let visualImpaired: Bool?
-    public let commentary: Bool?
-    public let external: Bool?
-    public let textSubtitle: Bool?
+    @LenientBool public var hearingImpaired: Bool?
+    @LenientBool public var visualImpaired: Bool?
+    @LenientBool public var commentary: Bool?
+    @LenientBool public var external: Bool?
+    @LenientBool public var textSubtitle: Bool?
     /// Audio channel count (audio tracks only).
     public let channels: Int?
     /// Free-form track title, when present.
@@ -886,18 +900,17 @@ public struct Stream: Decodable, Sendable, Identifiable {
     public let colorTrc: String?
     /// Dolby Vision facts as PMS reports them. Some endpoints emit these as 1/0 or
     /// "1"/"0" rather than booleans, so the boolean ones decode leniently. (#195)
-    public let doviPresent: Bool?
+    @LenientBool public var doviPresent: Bool?
     public let doviProfile: Int?
     public let doviLevel: Int?
     public let doviBLCompatID: Int?
-    public let doviBLPresent: Bool?
-    public let doviELPresent: Bool?
-    public let doviRPUPresent: Bool?
+    @LenientBool public var doviBLPresent: Bool?
+    @LenientBool public var doviELPresent: Bool?
+    @LenientBool public var doviRPUPresent: Bool?
     /// HDR10+ presence. PMS exposes no such attribute today, so Plex decoding always
     /// leaves this nil; the MediaBrowser→canonical bridge sets it from Jellyfin's
-    /// `Hdr10PlusPresentFlag` / Emby's `ExtendedVideoType` so the classification
-    /// survives `toCanonicalStream`. (#195)
-    public let hdr10PlusPresent: Bool?
+    /// `Hdr10PlusPresentFlag` / Emby's `ExtendedVideoType`. (#195)
+    public var hdr10PlusPresent: Bool? = nil
 
     /// Strongly-typed kind, or `nil` for an unrecognised `streamType`.
     public var kind: StreamType? { StreamType(rawValue: streamType) }
@@ -960,60 +973,6 @@ public struct Stream: Decodable, Sendable, Identifiable {
         case doviRPUPresent = "DOVIRPUPresent"
     }
 
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try c.decode(Int.self, forKey: .id)
-        self.streamType = try c.decode(Int.self, forKey: .streamType)
-        self.index = try c.decodeIfPresent(Int.self, forKey: .index)
-        self.codec = try c.decodeIfPresent(String.self, forKey: .codec)
-        self.language = try c.decodeIfPresent(String.self, forKey: .language)
-        self.languageTag = try c.decodeIfPresent(String.self, forKey: .languageTag)
-        self.languageCode = try c.decodeIfPresent(String.self, forKey: .languageCode)
-        self.key = try c.decodeIfPresent(String.self, forKey: .key)
-        self.displayTitle = try c.decodeIfPresent(String.self, forKey: .displayTitle)
-        self.extendedDisplayTitle = try c.decodeIfPresent(String.self, forKey: .extendedDisplayTitle)
-        self.selected = try c.decodeIfPresent(Bool.self, forKey: .selected)
-        self.isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault)
-        self.forced = try c.decodeIfPresent(Bool.self, forKey: .forced)
-        self.hearingImpaired = Self.decodeLenientBool(c, .hearingImpaired)
-        self.visualImpaired = Self.decodeLenientBool(c, .visualImpaired)
-        self.commentary = Self.decodeLenientBool(c, .commentary)
-        self.external = Self.decodeLenientBool(c, .external)
-        self.textSubtitle = Self.decodeLenientBool(c, .textSubtitle)
-        self.channels = try c.decodeIfPresent(Int.self, forKey: .channels)
-        self.title = try c.decodeIfPresent(String.self, forKey: .title)
-        self.profile = try c.decodeIfPresent(String.self, forKey: .profile)
-        self.bitDepth = try c.decodeIfPresent(Int.self, forKey: .bitDepth)
-        self.colorPrimaries = try c.decodeIfPresent(String.self, forKey: .colorPrimaries)
-        self.colorRange = try c.decodeIfPresent(String.self, forKey: .colorRange)
-        self.colorSpace = try c.decodeIfPresent(String.self, forKey: .colorSpace)
-        self.colorTrc = try c.decodeIfPresent(String.self, forKey: .colorTrc)
-        self.doviPresent = Self.decodeLenientBool(c, .doviPresent)
-        self.doviProfile = try c.decodeIfPresent(Int.self, forKey: .doviProfile)
-        self.doviLevel = try c.decodeIfPresent(Int.self, forKey: .doviLevel)
-        self.doviBLCompatID = try c.decodeIfPresent(Int.self, forKey: .doviBLCompatID)
-        self.doviBLPresent = Self.decodeLenientBool(c, .doviBLPresent)
-        self.doviELPresent = Self.decodeLenientBool(c, .doviELPresent)
-        self.doviRPUPresent = Self.decodeLenientBool(c, .doviRPUPresent)
-        self.hdr10PlusPresent = nil // no PMS attribute; set only via the MediaBrowser bridge
-    }
-
-    /// PMS is inconsistent about boolean attributes across endpoints/serializers:
-    /// `true`, `1`, and `"1"` all occur in the wild. Absent or unparseable → `nil`.
-    private static func decodeLenientBool(_ c: KeyedDecodingContainer<CodingKeys>,
-                                          _ key: CodingKeys) -> Bool? {
-        if let b = try? c.decodeIfPresent(Bool.self, forKey: key) { return b }
-        if let i = try? c.decodeIfPresent(Int.self, forKey: key) { return i != 0 }
-        if let s = try? c.decodeIfPresent(String.self, forKey: key) {
-            switch s.lowercased() {
-            case "1", "true", "yes": return true
-            case "0", "false", "no": return false
-            default: return nil
-            }
-        }
-        return nil
-    }
-
     public init(id: Int,
                 streamType: Int,
                 index: Int? = nil,
@@ -1061,11 +1020,11 @@ public struct Stream: Decodable, Sendable, Identifiable {
         self.selected = selected
         self.isDefault = isDefault
         self.forced = forced
-        self.hearingImpaired = hearingImpaired
-        self.visualImpaired = visualImpaired
-        self.commentary = commentary
-        self.external = external
-        self.textSubtitle = textSubtitle
+        self._hearingImpaired = LenientBool(wrappedValue: hearingImpaired)
+        self._visualImpaired = LenientBool(wrappedValue: visualImpaired)
+        self._commentary = LenientBool(wrappedValue: commentary)
+        self._external = LenientBool(wrappedValue: external)
+        self._textSubtitle = LenientBool(wrappedValue: textSubtitle)
         self.channels = channels
         self.title = title
         self.profile = profile
@@ -1074,13 +1033,13 @@ public struct Stream: Decodable, Sendable, Identifiable {
         self.colorRange = colorRange
         self.colorSpace = colorSpace
         self.colorTrc = colorTrc
-        self.doviPresent = doviPresent
+        self._doviPresent = LenientBool(wrappedValue: doviPresent)
         self.doviProfile = doviProfile
         self.doviLevel = doviLevel
         self.doviBLCompatID = doviBLCompatID
-        self.doviBLPresent = doviBLPresent
-        self.doviELPresent = doviELPresent
-        self.doviRPUPresent = doviRPUPresent
+        self._doviBLPresent = LenientBool(wrappedValue: doviBLPresent)
+        self._doviELPresent = LenientBool(wrappedValue: doviELPresent)
+        self._doviRPUPresent = LenientBool(wrappedValue: doviRPUPresent)
         self.hdr10PlusPresent = hdr10PlusPresent
     }
 }

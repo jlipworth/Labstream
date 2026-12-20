@@ -127,7 +127,7 @@ enum DebugPlexPlaybackProbe {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let output = directory.appendingPathComponent("plex.json")
         try? FileManager.default.removeItem(at: output) // stale results cannot masquerade as this run
-        let request = BrowseAPI.search(server: server, token: token, identity: appModel.identity, query: query)
+        let request = PlexBrowseRequest.search(server: server, token: token, identity: appModel.identity, query: query)
         let response = try await appModel.client.send(request, as: HubsResponse.self)
         let hits = response.mediaContainer.hub.flatMap(\.metadata).filter {
             ($0.type == "movie" || $0.type == "episode") &&
@@ -162,8 +162,8 @@ enum DebugPlexPlaybackProbe {
     private static func resolveItem(ratingKey: String, appModel: AppModel,
                                     server: URL, token: String) async throws -> MediaItem {
         // Fetch the manifest's exact item; never guess from a search result.
-        let metadataReq = BrowseAPI.metadata(server: server, token: token,
-                                             identity: appModel.identity, ratingKey: ratingKey)
+        let metadataReq = PlexBrowseRequest.metadata(server: server, token: token,
+                                                     identity: appModel.identity, ratingKey: ratingKey)
         let metadata = try await appModel.client.send(metadataReq, as: MetadataResponse.self)
         guard metadata.mediaContainer.metadata.count == 1,
               let item = metadata.mediaContainer.metadata.first else {

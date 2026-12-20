@@ -15,10 +15,8 @@ struct MediaBrowserMusicProvider: MusicProvider {
     let appModel: AppModel
 
     private var browser: MediaBrowserMusicBrowsing {
-        switch appModel.activeBackend {
-        case .emby: return EmbyBrowseService(appModel: appModel)
-        default:    return JellyfinBrowseService(appModel: appModel)
-        }
+        let backend: MediaBackendKind = appModel.activeBackend == .emby ? .emby : .jellyfin
+        return MediaBrowserBrowseService(backend: backend, appModel: appModel)
     }
 
     func musicLibraries(catalogRepository: LibraryCatalogRepository,
@@ -308,63 +306,7 @@ extension MediaBrowserMusicBrowsing {
     }
 }
 
-extension JellyfinBrowseService: MediaBrowserMusicBrowsing {
-    func musicItemsPage(parentId: String?,
-                        recursive: Bool,
-                        includeItemTypes: String,
-                        sortBy: String,
-                        sortOrder: String,
-                        albumArtistIds: String?,
-                        artistIds: String?,
-                        filters: [String],
-                        startIndex: Int?,
-                        limit: Int?,
-                        extraFields: [String]) async throws -> (items: [MediaItem], total: Int?) {
-        let fields = extraFields.isEmpty
-            ? MediaBrowserMetadataFieldProfiles.music.fields
-            : MediaBrowserMetadataFieldProfiles.music.fields + "," + extraFields.joined(separator: ",")
-        return try await itemsPage(parentId: parentId,
-                                   recursive: recursive,
-                                   startIndex: startIndex,
-                                   limit: limit,
-                                   sortBy: sortBy,
-                                   sortOrder: sortOrder,
-                                   includeItemTypes: includeItemTypes,
-                                   fields: fields,
-                                   albumArtistIds: albumArtistIds,
-                                   artistIds: artistIds,
-                                   filters: filters)
-    }
-
-    func musicAlbumArtistsPage(parentId: String?,
-                               sortBy: String,
-                               sortOrder: String,
-                               startIndex: Int?,
-                               limit: Int?) async throws -> (items: [MediaItem], total: Int?) {
-        try await albumArtistsPage(parentId: parentId,
-                                   startIndex: startIndex,
-                                   limit: limit,
-                                   sortBy: sortBy,
-                                   sortOrder: sortOrder)
-    }
-
-    func musicLatestItems(parentId: String,
-                          includeItemTypes: String,
-                          limit: Int) async throws -> [MediaItem] {
-        try await latestItems(parentId: parentId, includeItemTypes: includeItemTypes, limit: limit,
-                              metadataProfile: MediaBrowserMetadataFieldProfiles.music)
-    }
-
-    func musicPlaylistItemsPage(playlistId: String,
-                                startIndex: Int,
-                                limit: Int) async throws -> (items: [MediaItem], total: Int?) {
-        try await playlistItemsPage(playlistId: playlistId,
-                                    startIndex: startIndex,
-                                    limit: limit)
-    }
-}
-
-extension EmbyBrowseService: MediaBrowserMusicBrowsing {
+extension MediaBrowserBrowseService: MediaBrowserMusicBrowsing {
     func musicItemsPage(parentId: String?,
                         recursive: Bool,
                         includeItemTypes: String,

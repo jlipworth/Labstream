@@ -36,4 +36,21 @@ final class SharedTaskWaiter<Value: Sendable>: @unchecked Sendable {
             lock.unlock()
         }
     }
+
+    /// Wait for a shared `Task`'s result while allowing the calling waiter to exit promptly on
+    /// cancellation without cancelling the shared task for other waiters.
+    static func awaitWithoutCancelling(_ task: Task<Value, Error>) async throws -> Value {
+        let waiter = SharedTaskWaiter<Value>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                waiter.install(continuation)
+                Task {
+                    do { waiter.resolve(.success(try await task.value)) }
+                    catch { waiter.resolve(.failure(error)) }
+                }
+            }
+        } onCancel: {
+            waiter.resolve(.failure(CancellationError()))
+        }
+    }
 }

@@ -51,10 +51,11 @@ extension LibraryPagingSource {
                 // hides (its buckets would point into a non-alphabetical list).
                 guard sort.isAlphabetical else { return [] }
                 switch appModel.activeBackend {
-                case .jellyfin:
-                    return await jellyfinMusicAlphabetCounts(kind: kind, libraryID: libraryID, appModel: appModel)
-                case .emby:
-                    return await embyMusicAlphabetCounts(kind: kind, libraryID: libraryID, appModel: appModel)
+                case .jellyfin, .emby:
+                    return await mediaBrowserMusicAlphabetCounts(backend: appModel.activeBackend,
+                                                                 kind: kind,
+                                                                 libraryID: libraryID,
+                                                                 appModel: appModel)
                 case .plex:
                     return await plexMusicAlphabetCounts(kind: kind, sectionKey: libraryID, appModel: appModel)
                 }
@@ -81,43 +82,24 @@ private let musicAlphabetLetters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ").map(Strin
 
 /// Probe each A-Z letter's count with the shared four-request bound and return raw pairs;
 /// `LibraryPagingModel` turns them into `AlphabetBucket`s once the first page reports the
-/// listing total. Mirrors `jellyfinAlphabetCounts` for the video grids (#96, #111).
-private func jellyfinMusicAlphabetCounts(kind: MusicGridKind,
-                                         libraryID: String,
-                                         appModel: AppModel) async -> [(display: String, count: Int)] {
-    let service = JellyfinBrowseService(appModel: appModel)
+/// listing total. Mirrors `mediaBrowserAlphabetCounts` for the video grids (#96, #111).
+private func mediaBrowserMusicAlphabetCounts(backend: MediaBackendKind,
+                                             kind: MusicGridKind,
+                                             libraryID: String,
+                                             appModel: AppModel) async -> [(display: String, count: Int)] {
+    let service = MediaBrowserBrowseService(backend: backend, appModel: appModel)
     return (try? await AlphabetCountFanout.counts(letters: musicAlphabetLetters) { letter in
         switch kind {
         case .artists:
             return try await service.albumArtistsPage(parentId: libraryID,
-                                                       limit: 1,
-                                                       nameStartsWith: letter).total ?? 0
+                                                      limit: 1,
+                                                      nameStartsWith: letter).total ?? 0
         case .albums:
             return try await service.itemsPage(parentId: libraryID,
-                                                recursive: true,
-                                                limit: 1,
-                                                nameStartsWith: letter,
-                                                includeItemTypes: "MusicAlbum").total ?? 0
-        }
-    }) ?? []
-}
-
-private func embyMusicAlphabetCounts(kind: MusicGridKind,
-                                     libraryID: String,
-                                     appModel: AppModel) async -> [(display: String, count: Int)] {
-    let service = EmbyBrowseService(appModel: appModel)
-    return (try? await AlphabetCountFanout.counts(letters: musicAlphabetLetters) { letter in
-        switch kind {
-        case .artists:
-            return try await service.albumArtistsPage(parentId: libraryID,
-                                                       limit: 1,
-                                                       nameStartsWith: letter).total ?? 0
-        case .albums:
-            return try await service.itemsPage(parentId: libraryID,
-                                                recursive: true,
-                                                limit: 1,
-                                                nameStartsWith: letter,
-                                                includeItemTypes: "MusicAlbum").total ?? 0
+                                               recursive: true,
+                                               limit: 1,
+                                               nameStartsWith: letter,
+                                               includeItemTypes: "MusicAlbum").total ?? 0
         }
     }) ?? []
 }

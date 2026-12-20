@@ -514,10 +514,7 @@ struct LoginView: View {
 
     private func startJellyfinLogin() async {
         errorMessage = nil
-        let server: URL
-        do {
-            server = try JellyfinServerURL.normalized(jellyfinServer)
-        } catch {
+        guard let server = MediaBrowserURL.normalizedServerURL(jellyfinServer) else {
             errorMessage = "Enter a valid Jellyfin server URL."
             return
         }
@@ -537,10 +534,7 @@ struct LoginView: View {
 
     private func startJellyfinQuickConnect() async {
         errorMessage = nil
-        let server: URL
-        do {
-            server = try JellyfinServerURL.normalized(jellyfinServer)
-        } catch {
+        guard let server = MediaBrowserURL.normalizedServerURL(jellyfinServer) else {
             errorMessage = "Enter a valid Jellyfin server URL."
             return
         }
@@ -560,11 +554,7 @@ struct LoginView: View {
 
     private func startEmbyLogin() async {
         errorMessage = nil
-        let server: URL
-        do {
-            // DIVERGENCE: EmbyServerURL preserves any user-entered base path (e.g. /emby).
-            server = try EmbyServerURL.normalized(embyServer)
-        } catch {
+        guard let server = MediaBrowserURL.normalizedServerURL(embyServer) else {
             errorMessage = "Enter a valid Emby server URL."
             return
         }

@@ -177,15 +177,8 @@ final class MetadataRepository {
                                                 identity: context.clientIdentity,
                                                 client: appModel.client)
             load = { try await service.metadata(ratingKey: itemID) }
-        case .jellyfin:
-            let service = JellyfinBrowseService(appModel: appModel)
-            load = {
-                try await service.metadata(itemId: itemID,
-                                           session: context.session,
-                                           identity: context.clientIdentity)
-            }
-        case .emby:
-            let service = EmbyBrowseService(appModel: appModel)
+        case .jellyfin, .emby:
+            let service = MediaBrowserBrowseService(backend: backend, appModel: appModel)
             load = {
                 try await service.metadata(itemId: itemID,
                                            session: context.session,
@@ -249,7 +242,7 @@ final class MetadataRepository {
         // Both policies may join the exact native read already on the wire. A display caller with
         // a still-usable stale value returned above instead of waiting for this refresh.
         if let flight = flights[key] {
-            let loaded = try await Self.awaitWithoutCancellingSharedTask(flight.task)
+            let loaded = try await SharedTaskWaiter.awaitWithoutCancelling(flight.task)
             if let beforeNativeDelivery { await beforeNativeDelivery() }
             guard request.isCurrent() else { throw MetadataRepositoryError.authorityExpired }
             return snapshot(reconcilingWatchedPatch(in: loaded, for: key),
@@ -262,7 +255,7 @@ final class MetadataRepository {
         let task = startFlight(for: key,
                                request: request,
                                preserveCachedValueOnFailure: false)
-        let loaded = try await Self.awaitWithoutCancellingSharedTask(task)
+        let loaded = try await SharedTaskWaiter.awaitWithoutCancelling(task)
         if let beforeNativeDelivery { await beforeNativeDelivery() }
         guard request.isCurrent() else { throw MetadataRepositoryError.authorityExpired }
         return snapshot(reconcilingWatchedPatch(in: loaded, for: key),
@@ -476,49 +469,11 @@ final class MetadataRepository {
         let (deadline, overflow) = instant.addingReportingOverflow(interval)
         return overflow ? UInt64.max : deadline
     }
-
-    private static func awaitWithoutCancellingSharedTask(
-        _ task: Task<LoadedMetadata, Error>
-    ) async throws -> LoadedMetadata {
-        let waiter = SharedTaskWaiter<LoadedMetadata>()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                waiter.install(continuation)
-                Task {
-                    do { waiter.resolve(.success(try await task.value)) }
-                    catch { waiter.resolve(.failure(error)) }
-                }
-            }
-        } onCancel: {
-            waiter.resolve(.failure(CancellationError()))
-        }
-    }
 }
 
-/// Full-field copy used only for a server-accepted watched-state patch.
+/// Value-copy helper used only for a server-accepted watched-state patch.
 private enum MetadataItemCopy {
     static func withPlayed(_ item: MediaItem, played: Bool) -> MediaItem {
-        MediaItem(ratingKey: item.ratingKey, key: item.key, title: item.title, type: item.type,
-                  subtype: item.subtype, duration: item.duration, viewOffset: item.viewOffset,
-                  viewCount: played ? max(1, item.viewCount ?? 0) : 0,
-                  year: item.year, summary: item.summary, thumb: item.thumb, art: item.art,
-                  media: item.media, librarySectionID: item.librarySectionID,
-                  librarySectionKey: item.librarySectionKey, chapters: item.chapters,
-                  markers: item.markers, rating: item.rating, contentRating: item.contentRating,
-                  tagline: item.tagline, genres: item.genres, criticRating: item.criticRating,
-                  roles: item.roles, directors: item.directors, studios: item.studios,
-                  logo: item.logo, grandparentTitle: item.grandparentTitle,
-                  grandparentRatingKey: item.grandparentRatingKey,
-                  grandparentThumb: item.grandparentThumb, parentTitle: item.parentTitle,
-                  parentRatingKey: item.parentRatingKey, parentThumb: item.parentThumb,
-                  parentIndex: item.parentIndex, index: item.index,
-                  originalTitle: item.originalTitle, lastViewedAt: item.lastViewedAt,
-                  parentYear: item.parentYear, ratingCount: item.ratingCount,
-                  composite: item.composite, leafCount: item.leafCount,
-                  playlistType: item.playlistType,
-                  primaryImageAspectRatio: item.primaryImageAspectRatio,
-                  versions: item.versions, providerIds: item.providerIds,
-                  relatedItems: item.relatedItems,
-                  relatedAvailability: item.relatedAvailability)
+        item.updating { $0.viewCount = played ? max(1, $0.viewCount ?? 0) : 0 }
     }
 }

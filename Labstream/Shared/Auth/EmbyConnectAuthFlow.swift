@@ -232,10 +232,11 @@ final class EmbyConnectAuthFlow {
 
         // Secure persistence and runtime publication form the final exact-attempt commit.
         guard isCurrent() else { return false }
-        guard keychain.saveEmbySession(serverURLString: base.absoluteString,
-                                       accessToken: token,
-                                       userID: userID,
-                                       serverID: expectedSystemID) else {
+        guard keychain.saveMediaBrowserSession(backend: .emby,
+                                               serverURLString: base.absoluteString,
+                                               accessToken: token,
+                                               userID: userID,
+                                               serverID: expectedSystemID) else {
             throw EmbyAuthError.secureStorageFailed
         }
         appModel.applyMediaBrowserSession(backend: .emby,
@@ -261,7 +262,7 @@ final class EmbyConnectAuthFlow {
         ])
         if let localBase, await serverIdentityMatches(localBase,
                                                       expectedSystemID: expectedSystemID,
-                                                      session: Self.probeSession,
+                                                      session: AuthSharedTransport.probeSession,
                                                       route: "local") {
             record("auth.emby_connect.resolve_success", fields: ["route": .string("local")])
             return localBase
@@ -275,7 +276,7 @@ final class EmbyConnectAuthFlow {
         guard isCurrent() else { return nil }
         if let wanBase, await serverIdentityMatches(wanBase,
                                                     expectedSystemID: expectedSystemID,
-                                                    session: Self.authSession,
+                                                    session: AuthSharedTransport.mediaBrowserAuthSession,
                                                     route: "wan") {
             record("auth.emby_connect.resolve_success", fields: ["route": .string("wan")])
             return wanBase
@@ -375,16 +376,11 @@ final class EmbyConnectAuthFlow {
 
     private func record(_ name: String,
                         fields: [String: DiagnosticFieldValue] = [:]) {
-        AppDiagnostics.record(.auth, name, fields: fields)
+        AuthSharedTransport.recordDiagnostic(name, fields: fields)
     }
 
     private func errorFields(_ error: Error) -> [String: DiagnosticFieldValue] {
-        let nsError = error as NSError
-        return [
-            "error_class": .string(DiagnosticRedactor.errorClass(for: nsError)),
-            "error_domain": .string(DiagnosticRedactor.errorDomainFamily(nsError.domain)),
-            "error_code": .int(nsError.code)
-        ]
+        AuthSharedTransport.errorFields(error)
     }
 
     private func merging(_ fields: [String: DiagnosticFieldValue],
@@ -394,20 +390,4 @@ final class EmbyConnectAuthFlow {
         result[key] = value
         return result
     }
-
-    private static let probeSession: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 3
-        configuration.timeoutIntervalForResource = 3
-        configuration.waitsForConnectivity = false
-        return URLSession(configuration: configuration)
-    }()
-
-    private static let authSession: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 15
-        configuration.timeoutIntervalForResource = 30
-        configuration.waitsForConnectivity = false
-        return URLSession(configuration: configuration)
-    }()
 }

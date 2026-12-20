@@ -68,39 +68,28 @@ struct RailPagingSource {
 }
 
 @MainActor
+private func mediaBrowserService(appModel: AppModel) throws -> MediaBrowserBrowseService {
+    guard appModel.activeBackend.isMediaBrowser else { throw RailPagingSourceError.missingSession }
+    return MediaBrowserBrowseService(backend: appModel.activeBackend, appModel: appModel)
+}
+
+@MainActor
 private func mediaBrowserItemsPage(appModel: AppModel, parentID: String, start: Int, limit: Int,
                                    search: String?, itemTypes: String, sortBy: String,
                                    sortOrder: String) async throws -> (items: [MediaItem], total: Int?) {
-    switch appModel.activeBackend {
-    case .jellyfin:
-        return try await JellyfinBrowseService(appModel: appModel).itemsPage(parentId: parentID,
-            recursive: true, startIndex: start, limit: limit, searchTerm: search,
-            sortBy: sortBy, sortOrder: sortOrder, includeItemTypes: itemTypes)
-    case .emby:
-        return try await EmbyBrowseService(appModel: appModel).itemsPage(parentId: parentID,
-            recursive: true, startIndex: start, limit: limit, searchTerm: search,
-            sortBy: sortBy, sortOrder: sortOrder, includeItemTypes: itemTypes)
-    case .plex:
-        throw RailPagingSourceError.missingSession
-    }
+    try await mediaBrowserService(appModel: appModel).itemsPage(parentId: parentID,
+        recursive: true, startIndex: start, limit: limit, searchTerm: search,
+        sortBy: sortBy, sortOrder: sortOrder, includeItemTypes: itemTypes)
 }
 
 @MainActor
 private func mediaBrowserResumePage(appModel: AppModel, parentID: String?, start: Int, limit: Int) async throws -> (items: [MediaItem], total: Int?) {
-    switch appModel.activeBackend {
-    case .jellyfin: return try await JellyfinBrowseService(appModel: appModel).resumeItemsPage(parentId: parentID, startIndex: start, limit: limit)
-    case .emby: return try await EmbyBrowseService(appModel: appModel).resumeItemsPage(parentId: parentID, startIndex: start, limit: limit)
-    case .plex: throw RailPagingSourceError.missingSession
-    }
+    try await mediaBrowserService(appModel: appModel).resumeItemsPage(parentId: parentID, startIndex: start, limit: limit)
 }
 
 @MainActor
 private func mediaBrowserNextUpPage(appModel: AppModel, parentID: String?, start: Int, limit: Int) async throws -> (items: [MediaItem], total: Int?) {
-    switch appModel.activeBackend {
-    case .jellyfin: return try await JellyfinBrowseService(appModel: appModel).nextUpPage(parentId: parentID, startIndex: start, limit: limit)
-    case .emby: return try await EmbyBrowseService(appModel: appModel).nextUpPage(parentId: parentID, startIndex: start, limit: limit)
-    case .plex: throw RailPagingSourceError.missingSession
-    }
+    try await mediaBrowserService(appModel: appModel).nextUpPage(parentId: parentID, startIndex: start, limit: limit)
 }
 
 private enum RailPagingSourceError: LocalizedError {

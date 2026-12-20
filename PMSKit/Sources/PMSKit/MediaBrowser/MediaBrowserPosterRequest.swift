@@ -72,78 +72,38 @@ public struct MediaBrowserSyntheticChapterImageRef: Sendable, Equatable {
 }
 
 public extension JellyfinLibrary {
-    /// Build an authenticated poster-image request for a synthetic Jellyfin image ref
-    /// (`jellyfin://item/<id>/<Type>?tag=`). Used by the offline download poster cache —
-    /// unlike Plex, the Jellyfin image endpoint requires the `Authorization` header, so
-    /// the request must go through `authenticatedRequest`. Returns nil for an
-    /// unparseable / non-Jellyfin ref.
     static func posterRequest(syntheticRef ref: String?,
                               server: URL,
                               token: String,
                               identity: JellyfinClientIdentity,
                               width: Int = 400,
                               height: Int = 600) throws -> URLRequest? {
-        guard let parsed = MediaBrowserSyntheticImageRef.parse(ref, scheme: JellyfinFlavor.syntheticScheme) else {
-            return nil
-        }
-        let url = try imageURL(server: server,
-                               itemId: parsed.itemId,
-                               imageType: parsed.type,
-                               tag: parsed.tag,
-                               width: width,
-                               height: height)
-        var req = authenticatedRequest(url: url, token: token, identity: identity)
-        req.setValue("image/jpeg,*/*", forHTTPHeaderField: "Accept")
-        return req
+        try MediaBrowserLibrary.jellyfin.posterRequest(syntheticRef: ref, server: server,
+                                                       token: token, identity: identity,
+                                                       width: width, height: height)
     }
 
-    /// Build an authenticated chapter-image request for a synthetic Jellyfin chapter ref
-    /// (`jellyfin://item/<id>/Chapter/<index>?tag=`). Returns nil for an unparseable or
-    /// non-Jellyfin ref. Auth rides in the header; tokens must not be embedded in the URL.
     static func chapterImageRequest(syntheticRef ref: String?,
                                     server: URL,
                                     token: String,
                                     identity: JellyfinClientIdentity,
                                     width: Int = 480,
                                     height: Int = 270) throws -> URLRequest? {
-        guard let parsed = MediaBrowserSyntheticChapterImageRef.parse(ref, scheme: JellyfinFlavor.syntheticScheme) else {
-            return nil
-        }
-        let url = try chapterImageURL(server: server,
-                                      itemId: parsed.itemId,
-                                      chapterIndex: parsed.index,
-                                      tag: parsed.tag,
-                                      width: width,
-                                      height: height)
-        var req = authenticatedRequest(url: url, token: token, identity: identity)
-        req.setValue("image/jpeg,*/*", forHTTPHeaderField: "Accept")
-        return req
+        try MediaBrowserLibrary.jellyfin.chapterImageRequest(syntheticRef: ref, server: server,
+                                                             token: token, identity: identity,
+                                                             width: width, height: height)
     }
 
-    /// Resolve a synthetic Jellyfin chapter ref to the native chapter-image URL without
-    /// attaching auth. Prefer `chapterImageRequest` when identity/token are available; this
-    /// URL helper exists for app surfaces that already carry an authenticated header bag.
     static func chapterImageRequestURL(syntheticRef ref: String?,
                                        server: URL,
                                        width: Int = 480,
                                        height: Int = 270) throws -> URL? {
-        guard let parsed = MediaBrowserSyntheticChapterImageRef.parse(ref, scheme: JellyfinFlavor.syntheticScheme) else {
-            return nil
-        }
-        return try chapterImageURL(server: server,
-                                   itemId: parsed.itemId,
-                                   chapterIndex: parsed.index,
-                                   tag: parsed.tag,
-                                   width: width,
-                                   height: height)
+        try MediaBrowserLibrary.jellyfin.chapterImageRequestURL(syntheticRef: ref, server: server,
+                                                                width: width, height: height)
     }
 }
 
 public extension EmbyLibrary {
-    /// Build an authenticated poster-image request for a synthetic Emby image ref
-    /// (`emby://item/<id>/<Type>?tag=`). The Emby image endpoint authenticates via the
-    /// `Authorization` header (which also carries `userId`), so the request must go
-    /// through `authenticatedRequest`. Returns nil for an unparseable / non-Emby ref.
     static func posterRequest(syntheticRef ref: String?,
                               server: URL,
                               token: String,
@@ -151,24 +111,11 @@ public extension EmbyLibrary {
                               userId: String,
                               width: Int = 400,
                               height: Int = 600) throws -> URLRequest? {
-        guard let parsed = MediaBrowserSyntheticImageRef.parse(ref, scheme: EmbyFlavor.syntheticScheme) else {
-            return nil
-        }
-        let url = try imageURL(server: server,
-                               itemId: parsed.itemId,
-                               imageType: parsed.type,
-                               tag: parsed.tag,
-                               width: width,
-                               height: height)
-        var req = authenticatedRequest(url: url, token: token, identity: identity, userId: userId)
-        req.setValue("image/jpeg,*/*", forHTTPHeaderField: "Accept")
-        return req
+        try MediaBrowserLibrary.emby.posterRequest(syntheticRef: ref, server: server,
+                                                   token: token, identity: identity,
+                                                   userId: userId, width: width, height: height)
     }
 
-    /// Build an authenticated chapter-image request for a synthetic Emby chapter ref
-    /// (`emby://item/<id>/Chapter/<index>?tag=`). Returns nil for an unparseable or
-    /// non-Emby ref. Auth rides in the header/`X-Emby-Token`; tokens must not be embedded
-    /// in the URL.
     static func chapterImageRequest(syntheticRef ref: String?,
                                     server: URL,
                                     token: String,
@@ -176,35 +123,17 @@ public extension EmbyLibrary {
                                     userId: String?,
                                     width: Int = 480,
                                     height: Int = 270) throws -> URLRequest? {
-        guard let parsed = MediaBrowserSyntheticChapterImageRef.parse(ref, scheme: EmbyFlavor.syntheticScheme) else {
-            return nil
-        }
-        let url = try chapterImageURL(server: server,
-                                      itemId: parsed.itemId,
-                                      chapterIndex: parsed.index,
-                                      tag: parsed.tag,
-                                      width: width,
-                                      height: height)
-        var req = authenticatedRequest(url: url, token: token, identity: identity, userId: userId)
-        req.setValue("image/jpeg,*/*", forHTTPHeaderField: "Accept")
-        return req
+        try MediaBrowserLibrary.emby.chapterImageRequest(syntheticRef: ref, server: server,
+                                                         token: token, identity: identity,
+                                                         userId: userId,
+                                                         width: width, height: height)
     }
 
-    /// Resolve a synthetic Emby chapter ref to the native chapter-image URL without
-    /// attaching auth. Prefer `chapterImageRequest` when identity/token are available; this
-    /// URL helper exists for app surfaces that already carry an authenticated header bag.
     static func chapterImageRequestURL(syntheticRef ref: String?,
                                        server: URL,
                                        width: Int = 480,
                                        height: Int = 270) throws -> URL? {
-        guard let parsed = MediaBrowserSyntheticChapterImageRef.parse(ref, scheme: EmbyFlavor.syntheticScheme) else {
-            return nil
-        }
-        return try chapterImageURL(server: server,
-                                   itemId: parsed.itemId,
-                                   chapterIndex: parsed.index,
-                                   tag: parsed.tag,
-                                   width: width,
-                                   height: height)
+        try MediaBrowserLibrary.emby.chapterImageRequestURL(syntheticRef: ref, server: server,
+                                                            width: width, height: height)
     }
 }

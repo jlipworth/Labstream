@@ -396,6 +396,30 @@ final class KeychainStore {
         setOptional(serverID, for: Self.selectedPlexServerIDKey)
     }
 
+    struct MediaBrowserSessionKeys {
+        let serverURL: String
+        let accessToken: String
+        let userID: String
+        let serverID: String
+
+        static func forBackend(_ backend: MediaBackendKind) -> Self? {
+            switch backend {
+            case .jellyfin:
+                Self(serverURL: KeychainStore.jellyfinServerURLKey,
+                     accessToken: KeychainStore.jellyfinAccessTokenKey,
+                     userID: KeychainStore.jellyfinUserIDKey,
+                     serverID: KeychainStore.jellyfinServerIDKey)
+            case .emby:
+                Self(serverURL: KeychainStore.embyServerURLKey,
+                     accessToken: KeychainStore.embyAccessTokenKey,
+                     userID: KeychainStore.embyUserIDKey,
+                     serverID: KeychainStore.embyServerIDKey)
+            case .plex:
+                nil
+            }
+        }
+    }
+
     var jellyfinServerURLString: String? {
         get { read(Self.jellyfinServerURLKey) }
         set { setOptional(newValue, for: Self.jellyfinServerURLKey) }
@@ -442,18 +466,51 @@ final class KeychainStore {
         return delete(key)
     }
 
+    func readMediaBrowserSession(
+        for backend: MediaBackendKind
+    ) -> (server: URL, token: String, userID: String, serverID: String?)? {
+        guard let keys = MediaBrowserSessionKeys.forBackend(backend),
+              let urlString = read(keys.serverURL),
+              let server = URL(string: urlString),
+              let token = read(keys.accessToken),
+              let userID = read(keys.userID) else { return nil }
+        return (server, token, userID, read(keys.serverID))
+    }
+
+    @discardableResult
+    func saveMediaBrowserSession(backend: MediaBackendKind,
+                                 serverURLString: String,
+                                 accessToken: String,
+                                 userID: String,
+                                 serverID: String?) -> Bool {
+        guard let keys = MediaBrowserSessionKeys.forBackend(backend) else { return false }
+        return saveCredentialSet(
+            required: [
+                (keys.serverURL, serverURLString),
+                (keys.accessToken, accessToken),
+                (keys.userID, userID),
+            ],
+            optional: [(keys.serverID, serverID)])
+    }
+
+    func clearMediaBrowserSession(for backend: MediaBackendKind) {
+        guard let keys = MediaBrowserSessionKeys.forBackend(backend) else { return }
+        _ = delete(keys.serverURL)
+        _ = delete(keys.accessToken)
+        _ = delete(keys.userID)
+        _ = delete(keys.serverID)
+    }
+
     @discardableResult
     func saveJellyfinSession(serverURLString: String,
                              accessToken: String,
                              userID: String,
                              serverID: String?) -> Bool {
-        saveCredentialSet(
-            required: [
-                (Self.jellyfinServerURLKey, serverURLString),
-                (Self.jellyfinAccessTokenKey, accessToken),
-                (Self.jellyfinUserIDKey, userID),
-            ],
-            optional: [(Self.jellyfinServerIDKey, serverID)])
+        saveMediaBrowserSession(backend: .jellyfin,
+                                serverURLString: serverURLString,
+                                accessToken: accessToken,
+                                userID: userID,
+                                serverID: serverID)
     }
 
     @discardableResult
@@ -461,13 +518,11 @@ final class KeychainStore {
                          accessToken: String,
                          userID: String,
                          serverID: String?) -> Bool {
-        saveCredentialSet(
-            required: [
-                (Self.embyServerURLKey, serverURLString),
-                (Self.embyAccessTokenKey, accessToken),
-                (Self.embyUserIDKey, userID),
-            ],
-            optional: [(Self.embyServerIDKey, serverID)])
+        saveMediaBrowserSession(backend: .emby,
+                                serverURLString: serverURLString,
+                                accessToken: accessToken,
+                                userID: userID,
+                                serverID: serverID)
     }
 
     private func saveCredentialSet(required: [(String, String)],

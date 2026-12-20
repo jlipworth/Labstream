@@ -89,8 +89,8 @@ import Foundation
     let server = URL(string: "https://example.plex.direct:32400")!
     let identity = ClientIdentity(clientIdentifier: "abc", product: "Labstream",
                                   version: "1.0", deviceName: "Headset")
-    let req = ChildrenRequest.children(server: server, token: "TOKEN",
-                                       identity: identity, ratingKey: "100")
+    let req = PlexBrowseRequest.children(server: server, token: "TOKEN",
+                                         identity: identity, ratingKey: "100")
     #expect(req.method == "GET")
     #expect(req.url.path == "/library/metadata/100/children")
     let names = Set(req.queryItems.map(\.name))

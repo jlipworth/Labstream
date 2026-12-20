@@ -162,7 +162,7 @@ public enum EmbyConnect {
     /// result is what the rest of the Emby lane treats as `server` (path-preserving joins
     /// then produce `…/emby/<handler>`).
     public static func apiBaseURL(forConnectAddress address: String) throws -> URL {
-        let normalized = try EmbyServerURL.normalized(address)
+        let normalized = try MediaBrowserServerURL.normalized(address)
         let lastComponent = normalized.lastPathComponent.lowercased()
         if lastComponent == "emby" { return normalized }
         return normalized.appendingPathComponent("emby")

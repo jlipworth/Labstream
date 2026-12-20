@@ -21,11 +21,8 @@ enum DetailRelatedContentLoader {
         case .plex:
             guard let service = try? PlexBrowseService(appModel: appModel) else { return [] }
             return (try? await service.similar(ratingKey: item.ratingKey, count: similarLimit)) ?? []
-        case .jellyfin:
-            return await JellyfinBrowseService(appModel: appModel)
-                .similarItems(itemId: item.ratingKey, limit: similarLimit)
-        case .emby:
-            return await EmbyBrowseService(appModel: appModel)
+        case .jellyfin, .emby:
+            return await MediaBrowserBrowseService(backend: backend, appModel: appModel)
                 .similarItems(itemId: item.ratingKey, limit: similarLimit)
         }
     }
@@ -41,11 +38,8 @@ enum DetailRelatedContentLoader {
         case .plex:
             guard let service = try? PlexBrowseService(appModel: appModel) else { return [] }
             return (try? await service.showEpisodes(ratingKey: show.ratingKey)) ?? []
-        case .jellyfin:
-            return (try? await JellyfinBrowseService(appModel: appModel)
-                .showEpisodes(seriesId: show.ratingKey)) ?? []
-        case .emby:
-            return (try? await EmbyBrowseService(appModel: appModel)
+        case .jellyfin, .emby:
+            return (try? await MediaBrowserBrowseService(backend: backend, appModel: appModel)
                 .showEpisodes(seriesId: show.ratingKey)) ?? []
         }
     }

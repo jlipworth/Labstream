@@ -149,7 +149,7 @@ struct LiveMediaBrowserConfig {
         env: [String: String] = ProcessInfo.processInfo.environment
     ) -> LiveMediaBrowserConfig? {
         guard let serverString = env["EMBY_LIVE_SERVER"],
-              let server = try? EmbyServerURL.normalized(serverString),
+              let server = MediaBrowserURL.normalizedServerURL(serverString),
               let token = env["EMBY_LIVE_TOKEN"], !token.isEmpty,
               let userId = env["EMBY_LIVE_USER_ID"], !userId.isEmpty,
               let itemId = env["EMBY_LIVE_ITEM_ID"], !itemId.isEmpty
@@ -177,7 +177,7 @@ struct LiveMediaBrowserConfig {
         env: [String: String] = ProcessInfo.processInfo.environment
     ) -> LiveMediaBrowserConfig? {
         guard let serverString = env["JELLYFIN_SERVER_URL"],
-              let server = try? JellyfinServerURL.normalized(serverString),
+              let server = MediaBrowserURL.normalizedServerURL(serverString),
               let token = env["JELLYFIN_ACCESS_TOKEN"], !token.isEmpty,
               let userId = env["JELLYFIN_USER_ID"], !userId.isEmpty,
               let itemId = env["JELLYFIN_LIVE_ITEM_ID"], !itemId.isEmpty
@@ -544,8 +544,7 @@ struct LiveMediaBrowserBrowseTimelineRunner {
             let response = try EmbyPlaybackInfoResponse.decode(from: data)
             return try EmbyPlayback.resolveMediaBrowserStream(
                 response: response, server: cfg.server, identity: cfg.embyIdentity,
-                token: cfg.token, userId: cfg.userId, itemId: cfg.itemId,
-                startTimeTicks: startTimeTicks, maxVideoBitrate: cfg.maxStreamingBitrate)
+                token: cfg.token, userId: cfg.userId, itemId: cfg.itemId)
         case .jellyfin:
             let response = try JellyfinPlaybackInfoResponse.decode(from: data)
             return try JellyfinPlayback.resolveMediaBrowserStream(

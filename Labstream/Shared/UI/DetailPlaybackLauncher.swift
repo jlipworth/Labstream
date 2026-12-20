@@ -5,8 +5,10 @@ import PMSKit
 enum DetailPlaybackLauncher {
     static func itemWithResumeRewind(_ item: MediaItem, resumeRewindSeconds: Int) -> MediaItem {
         guard item.viewOffset != nil, resumeRewindSeconds > 0 else { return item }
-        return copy(item, viewOffset: adjustedResumeOffsetMs(item.viewOffset,
-                                                            resumeRewindSeconds: resumeRewindSeconds))
+        return item.updating {
+            $0.viewOffset = adjustedResumeOffsetMs(item.viewOffset,
+                                                   resumeRewindSeconds: resumeRewindSeconds)
+        }
     }
 
     static func metadataItem(ratingKey: String,
@@ -28,15 +30,11 @@ enum DetailPlaybackLauncher {
                                         resumeRewindSeconds: resumeRewindSeconds)
         }
         let fetched: MediaItem?
-        switch context.backend {
-        case .plex:
+        if context.backend.isMediaBrowser {
+            fetched = try? await MediaBrowserBrowseService(backend: context.backend, appModel: appModel)
+                .metadata(itemId: ratingKey, session: context.session, identity: context.identity)
+        } else {
             fetched = nil
-        case .jellyfin:
-            fetched = try? await JellyfinBrowseService(appModel: appModel).metadata(
-                itemId: ratingKey, session: context.session, identity: context.identity)
-        case .emby:
-            fetched = try? await EmbyBrowseService(appModel: appModel).metadata(
-                itemId: ratingKey, session: context.session, identity: context.identity)
         }
         return itemWithResumeRewind(fetched ?? fallback, resumeRewindSeconds: resumeRewindSeconds)
     }
@@ -82,32 +80,15 @@ enum DetailPlaybackLauncher {
                                                                                mediaIndex: mediaIndex)
         let mediaSourceID = MediaBrowserPlaybackPreferencePolicy.mediaSourceID(for: item,
                                                                                mediaIndex: mediaIndex)
-        let result: MediaBrowserPlaybackOpenResult
-        switch context.backend {
-        case .jellyfin:
-            result = try await JellyfinBrowseService(appModel: appModel)
-                .playbackOpen(item: item,
-                              session: context.session,
-                              identity: context.identity,
-                              maxVideoBitrateKbps: maxVideoBitrateKbps,
-                              mediaSourceId: mediaSourceID,
-                              audioStreamIndex: selection.audioStreamIndex,
-                              subtitleStreamIndex: selection.subtitleStreamIndex)
-        case .emby:
-            // The initial PlaybackInfo must carry explicit stream selection. Omitting the
-            // subtitle sentinel lets Emby's server-side user profile burn in a default subtitle
-            // while the app picker still shows Off.
-            result = try await EmbyBrowseService(appModel: appModel)
-                .playbackOpen(item: item,
-                              session: context.session,
-                              identity: context.identity,
-                              maxVideoBitrateKbps: maxVideoBitrateKbps,
-                              mediaSourceId: mediaSourceID,
-                              audioStreamIndex: selection.audioStreamIndex,
-                              subtitleStreamIndex: selection.subtitleStreamIndex)
-        case .plex:
-            throw OpenError.unsupportedBackend
-        }
+        guard context.backend.isMediaBrowser else { throw OpenError.unsupportedBackend }
+        let result = try await MediaBrowserBrowseService(backend: context.backend, appModel: appModel)
+            .playbackOpen(item: item,
+                          session: context.session,
+                          identity: context.identity,
+                          maxVideoBitrateKbps: maxVideoBitrateKbps,
+                          mediaSourceId: mediaSourceID,
+                          audioStreamIndex: selection.audioStreamIndex,
+                          subtitleStreamIndex: selection.subtitleStreamIndex)
         return DetailRemotePlaybackOpen(
             playback: MediaBrowserRemotePlayback(context: context,
                                                   result: result,
@@ -205,35 +186,19 @@ enum DetailPlaybackLauncher {
                                      appModel: AppModel,
                                      mediaSourceId: String,
                                      request: RemoteStreamReopenRequest) async throws -> RemoteStreamOpenResult {
-        let result: MediaBrowserPlaybackOpenResult
         guard context.isCurrent(in: appModel) else { throw OpenError.staleSession }
-        switch context.backend {
-        case .jellyfin:
-            result = try await JellyfinBrowseService(appModel: appModel)
-                .playbackOpen(item: item,
-                              session: context.session,
-                              identity: context.identity,
-                              maxVideoBitrateKbps: request.bitrateKbps,
-                              videoTranscodeApproved: request.videoTranscodeApproved,
-                              resumeOffsetMs: request.offsetMs,
-                              mediaSourceId: mediaSourceId,
-                              audioStreamIndex: request.audioStreamIndex,
-                              subtitleStreamIndex: request.subtitleStreamIndex)
-        case .emby:
-            result = try await EmbyBrowseService(appModel: appModel)
-                .playbackOpen(item: item,
-                              session: context.session,
-                              identity: context.identity,
-                              maxVideoBitrateKbps: request.bitrateKbps,
-                              videoTranscodeApproved: request.videoTranscodeApproved,
-                            preferVideoCopyHLS: request.preferVideoCopyHLS,
-                              resumeOffsetMs: request.offsetMs,
-                              mediaSourceId: mediaSourceId,
-                              audioStreamIndex: request.audioStreamIndex,
-                              subtitleStreamIndex: request.subtitleStreamIndex)
-        case .plex:
-            throw OpenError.unsupportedBackend
-        }
+        guard context.backend.isMediaBrowser else { throw OpenError.unsupportedBackend }
+        let result = try await MediaBrowserBrowseService(backend: context.backend, appModel: appModel)
+            .playbackOpen(item: item,
+                          session: context.session,
+                          identity: context.identity,
+                          maxVideoBitrateKbps: request.bitrateKbps,
+                          videoTranscodeApproved: request.videoTranscodeApproved,
+                          preferVideoCopyHLS: context.backend == .emby ? request.preferVideoCopyHLS : false,
+                          resumeOffsetMs: request.offsetMs,
+                          mediaSourceId: mediaSourceId,
+                          audioStreamIndex: request.audioStreamIndex,
+                          subtitleStreamIndex: request.subtitleStreamIndex)
         let reopened = MediaBrowserRemotePlayback(context: context, result: result)
         guard context.isCurrent(in: appModel) else {
             await stopActiveEncodingNow(remote: reopened, appModel: appModel)
@@ -272,21 +237,11 @@ enum DetailPlaybackLauncher {
             "backend": .label(remote.backend.rawValue),
             "play_session": .identifier(remote.playSessionId),
         ])
-        let acknowledged: Bool
-        switch remote.backend {
-        case .jellyfin:
-            acknowledged = await JellyfinBrowseService(appModel: appModel)
-                .stopActiveEncoding(playSessionId: remote.playSessionId,
-                                    session: remote.context.session,
-                                    identity: remote.context.identity)
-        case .emby:
-            acknowledged = await EmbyBrowseService(appModel: appModel)
-                .stopActiveEncoding(playSessionId: remote.playSessionId,
-                                    session: remote.context.session,
-                                    identity: remote.context.identity)
-        case .plex:
-            return true
-        }
+        guard remote.backend.isMediaBrowser else { return true }
+        let acknowledged = await MediaBrowserBrowseService(backend: remote.backend, appModel: appModel)
+            .stopActiveEncoding(playSessionId: remote.playSessionId,
+                                session: remote.context.session,
+                                identity: remote.context.identity)
         // HTTP acknowledgement is not proof of worker absence: already accepted HLS
         // requests may race with the server's active-job snapshot during teardown.
         AppDiagnostics.record(.playback, "playback.remote_stop_finished", fields: [
@@ -318,25 +273,6 @@ enum DetailPlaybackLauncher {
     private static func adjustedResumeOffsetMs(_ offset: Int?, resumeRewindSeconds: Int) -> Int? {
         guard let offset, offset > 0, resumeRewindSeconds > 0 else { return offset }
         return max(0, offset - resumeRewindSeconds * 1000)
-    }
-
-    private static func copy(_ item: MediaItem, viewOffset: Int?) -> MediaItem {
-        MediaItem(ratingKey: item.ratingKey, key: item.key, title: item.title, type: item.type,
-                  duration: item.duration, viewOffset: viewOffset, viewCount: item.viewCount,
-                  year: item.year, summary: item.summary, thumb: item.thumb, art: item.art, media: item.media,
-                  librarySectionID: item.librarySectionID, librarySectionKey: item.librarySectionKey,
-                  chapters: item.chapters, markers: item.markers, rating: item.rating,
-                  contentRating: item.contentRating, tagline: item.tagline, genres: item.genres,
-                  criticRating: item.criticRating, roles: item.roles, directors: item.directors,
-                  studios: item.studios, logo: item.logo,
-                  grandparentTitle: item.grandparentTitle, grandparentRatingKey: item.grandparentRatingKey,
-                  grandparentThumb: item.grandparentThumb, parentTitle: item.parentTitle,
-                  parentRatingKey: item.parentRatingKey, parentThumb: item.parentThumb,
-                  parentIndex: item.parentIndex, index: item.index, originalTitle: item.originalTitle,
-                  lastViewedAt: item.lastViewedAt, parentYear: item.parentYear,
-                  ratingCount: item.ratingCount, composite: item.composite, leafCount: item.leafCount,
-                  playlistType: item.playlistType,
-                  primaryImageAspectRatio: item.primaryImageAspectRatio)
     }
 }
 

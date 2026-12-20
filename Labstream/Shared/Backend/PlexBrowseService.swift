@@ -154,10 +154,10 @@ struct PlexBrowseService {
 
     func metadataItems(ratingKeys: String) async throws -> [MediaItem] {
         try await executor.execute({ snapshot in
-            BrowseAPI.metadata(server: snapshot.session.baseURL,
-                               token: snapshot.session.token,
-                               identity: snapshot.identity,
-                               ratingKey: ratingKeys)
+            PlexBrowseRequest.metadata(server: snapshot.session.baseURL,
+                                       token: snapshot.session.token,
+                                       identity: snapshot.identity,
+                                       ratingKey: ratingKeys)
         }, as: MetadataResponse.self) { response in
             response.mediaContainer.metadata
         }
@@ -165,10 +165,10 @@ struct PlexBrowseService {
 
     func children(ratingKey: String) async throws -> [MediaItem] {
         try await executor.execute({ snapshot in
-            BrowseAPI.children(server: snapshot.session.baseURL,
-                               token: snapshot.session.token,
-                               identity: snapshot.identity,
-                               ratingKey: ratingKey)
+            PlexBrowseRequest.children(server: snapshot.session.baseURL,
+                                       token: snapshot.session.token,
+                                       identity: snapshot.identity,
+                                       ratingKey: ratingKey)
         }, as: MetadataResponse.self) { response in
             response.mediaContainer.metadata
         }
@@ -201,9 +201,9 @@ struct PlexBrowseService {
 
     func libraries() async throws -> [PlexSection] {
         try await executor.execute({ snapshot in
-            BrowseAPI.sections(server: snapshot.session.baseURL,
-                               token: snapshot.session.token,
-                               identity: snapshot.identity)
+            PlexBrowseRequest.sections(server: snapshot.session.baseURL,
+                                       token: snapshot.session.token,
+                                       identity: snapshot.identity)
         }, as: SectionsResponse.self) { response in
             response.mediaContainer.directory
         }
@@ -216,15 +216,15 @@ struct PlexBrowseService {
                      firstCharacter: String? = nil,
                      browseQuery: LibraryBrowseQuery = .default) async throws -> PlexBrowsePage {
         try await executor.execute({ snapshot in
-            BrowseAPI.sectionItems(server: snapshot.session.baseURL,
-                                   token: snapshot.session.token,
-                                   identity: snapshot.identity,
-                                   sectionKey: sectionKey,
-                                   containerStart: startIndex,
-                                   containerSize: limit,
-                                   sort: sort,
-                                   firstCharacter: firstCharacter,
-                                   browseQuery: browseQuery)
+            PlexLibraryBrowseRequest.sectionItems(server: snapshot.session.baseURL,
+                                                  token: snapshot.session.token,
+                                                  identity: snapshot.identity,
+                                                  sectionKey: sectionKey,
+                                                  containerStart: startIndex,
+                                                  containerSize: limit,
+                                                  sort: sort,
+                                                  firstCharacter: firstCharacter,
+                                                  browseQuery: browseQuery)
         }, as: MetadataResponse.self) { response in
             PlexBrowsePage(items: response.mediaContainer.metadata,
                            total: response.mediaContainer.totalSize)
@@ -234,21 +234,23 @@ struct PlexBrowseService {
     func alphabetCounts(sectionKey: String,
                         type: Int? = nil) async throws -> [(display: String, count: Int)] {
         try await executor.execute({ snapshot in
-            BrowseAPI.firstCharacters(server: snapshot.session.baseURL,
-                                      token: snapshot.session.token,
-                                      identity: snapshot.identity,
-                                      sectionKey: sectionKey,
-                                      type: type)
-        }, as: PlexFirstCharacterResponse.self) { response in
-            response.libraryCounts()
+            PlexBrowseRequest.firstCharacters(server: snapshot.session.baseURL,
+                                              token: snapshot.session.token,
+                                              identity: snapshot.identity,
+                                              sectionKey: sectionKey,
+                                              type: type)
+        }, as: PlexDirectoryResponse<PlexFirstCharacterEntry>.self) { response in
+            response.mediaContainer.directory.map {
+                (display: $0.title ?? $0.key ?? "", count: $0.count)
+            }
         }
     }
 
     func hubs() async throws -> [Hub] {
         try await executor.execute({ snapshot in
-            BrowseAPI.hubs(server: snapshot.session.baseURL,
-                           token: snapshot.session.token,
-                           identity: snapshot.identity)
+            PlexBrowseRequest.hubs(server: snapshot.session.baseURL,
+                                   token: snapshot.session.token,
+                                   identity: snapshot.identity)
         }, as: HubsResponse.self) { response in
             response.mediaContainer.hub
         }
@@ -256,10 +258,10 @@ struct PlexBrowseService {
 
     func search(query: String) async throws -> [Hub] {
         try await executor.execute({ snapshot in
-            BrowseAPI.search(server: snapshot.session.baseURL,
-                             token: snapshot.session.token,
-                             identity: snapshot.identity,
-                             query: query)
+            PlexBrowseRequest.search(server: snapshot.session.baseURL,
+                                     token: snapshot.session.token,
+                                     identity: snapshot.identity,
+                                     query: query)
         }, as: HubsResponse.self) { response in
             response.mediaContainer.hub
         }
@@ -275,9 +277,9 @@ struct PlexBrowseService {
 
     func onDeck() async throws -> [MediaItem] {
         try await executor.execute({ snapshot in
-            BrowseAPI.onDeck(server: snapshot.session.baseURL,
-                             token: snapshot.session.token,
-                             identity: snapshot.identity)
+            PlexBrowseRequest.onDeck(server: snapshot.session.baseURL,
+                                     token: snapshot.session.token,
+                                     identity: snapshot.identity)
         }, as: MetadataResponse.self) { response in
             response.mediaContainer.metadata
         }
@@ -501,41 +503,20 @@ private struct PlexArtistDetailMappingInput: Sendable {
     }
 }
 
-private struct PlexFirstCharacterResponse: Decodable, Sendable {
-    let mediaContainer: Container
-    enum CodingKeys: String, CodingKey { case mediaContainer = "MediaContainer" }
+private struct PlexFirstCharacterEntry: Decodable, Sendable {
+    let key: String?
+    let title: String?
+    let count: Int
 
-    struct Container: Decodable, Sendable {
-        let directory: [Entry]
-        enum CodingKeys: String, CodingKey { case directory = "Directory" }
+    enum CodingKeys: String, CodingKey { case key, title, size, count }
 
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            directory = try container.decodeIfPresent([Entry].self, forKey: .directory) ?? []
-        }
-    }
-
-    struct Entry: Decodable, Sendable {
-        let key: String?
-        let title: String?
-        let count: Int
-
-        enum CodingKeys: String, CodingKey { case key, title, size, count }
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            key = try container.decodeIfPresent(String.self, forKey: .key)
-            title = try container.decodeIfPresent(String.self, forKey: .title)
-            count = (try? container.decodePlexLossyIntIfPresent(forKey: .size))
-                ?? (try? container.decodePlexLossyIntIfPresent(forKey: .count))
-                ?? 0
-        }
-    }
-
-    func libraryCounts() -> [(display: String, count: Int)] {
-        mediaContainer.directory.map {
-            (display: $0.title ?? $0.key ?? "", count: $0.count)
-        }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        key = try container.decodeIfPresent(String.self, forKey: .key)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        count = (try? container.decodePlexLossyIntIfPresent(forKey: .size))
+            ?? (try? container.decodePlexLossyIntIfPresent(forKey: .count))
+            ?? 0
     }
 }
 

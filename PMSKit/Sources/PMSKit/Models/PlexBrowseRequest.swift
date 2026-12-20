@@ -15,32 +15,6 @@ public enum PlexBrowseRequest {
                     headers: PlexHeaders.standard(identity: identity, token: token))
     }
 
-    /// `GET /library/sections/<key>/all` — items in one library section.
-    public static func sectionItems(server: URL,
-                                    token: String,
-                                    identity: ClientIdentity,
-                                    sectionKey: String,
-                                    containerStart: Int? = nil,
-                                    containerSize: Int? = nil,
-                                    sort: String? = nil,
-                                    firstCharacter: String? = nil) -> PlexRequest {
-        var queryItems: [URLQueryItem] = []
-        if let sort { queryItems.append(.init(name: "sort", value: sort)) }
-        if let firstCharacter {
-            queryItems.append(.init(name: "firstCharacter", value: firstCharacter))
-        }
-        if let containerStart, let containerSize {
-            queryItems.append(.init(name: "X-Plex-Container-Start", value: String(containerStart)))
-            queryItems.append(.init(name: "X-Plex-Container-Size", value: String(containerSize)))
-        }
-        return PlexRequest(
-            url: server.appendingPathComponent("/library/sections/\(sectionKey)/all"),
-            method: "GET",
-            queryItems: queryItems,
-            headers: PlexHeaders.standard(identity: identity, token: token)
-        )
-    }
-
     /// `GET /library/sections/<key>/firstCharacter` — initials and item counts.
     public static func firstCharacters(server: URL,
                                        token: String,
@@ -90,16 +64,19 @@ public enum PlexBrowseRequest {
                     headers: PlexHeaders.standard(identity: identity, token: token))
     }
 
-    /// `GET /library/metadata/<ratingKey>/children` — one hierarchy level.
-    /// Delegates to the existing authoritative builder rather than duplicating it.
+    /// `GET /library/metadata/<ratingKey>/children` — one hierarchy level (show → seasons or
+    /// season → episodes). Requests chapters/markers inline so resolved episodes are player-ready.
     public static func children(server: URL,
                                 token: String,
                                 identity: ClientIdentity,
                                 ratingKey: String) -> PlexRequest {
-        ChildrenRequest.children(server: server,
-                                 token: token,
-                                 identity: identity,
-                                 ratingKey: ratingKey)
+        PlexRequest(url: server.appendingPathComponent("/library/metadata/\(ratingKey)/children"),
+                    method: "GET",
+                    queryItems: [
+                        .init(name: "includeChapters", value: "1"),
+                        .init(name: "includeMarkers", value: "1"),
+                    ],
+                    headers: PlexHeaders.standard(identity: identity, token: token))
     }
 
     /// `GET /library/metadata/<ratingKey>/similar` — the "More Like This" items for a movie or

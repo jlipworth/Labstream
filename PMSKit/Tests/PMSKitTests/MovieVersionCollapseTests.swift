@@ -119,6 +119,37 @@ struct MovieVersionCollapseTests {
         #expect(original.with(versions: nil).versions == nil)
     }
 
+    @Test func updatingViewOffsetPreservesExtendedFields() {
+        let alternate = movie("rk-alt", title: "T", year: 1999)
+        let extra = MediaItem(ratingKey: "extra-1", title: "Behind the Scenes", type: "clip",
+                              subtype: "behindTheScenes")
+        let availability = MediaRelatedAvailability(extraIds: ["extra-1"],
+                                                    localTrailerCount: 2,
+                                                    specialFeatureCount: 1)
+        let original = MediaItem(ratingKey: "rk", key: "/k", title: "T", type: "clip",
+                                 subtype: "trailer", duration: 120_000, viewOffset: 60_000,
+                                 viewCount: 0, year: 1999, summary: "s",
+                                 primaryImageAspectRatio: 1.5,
+                                 versions: [alternate],
+                                 providerIds: ["Tmdb": "603", "Imdb": "tt0133093"],
+                                 relatedItems: [extra],
+                                 relatedAvailability: availability)
+        let updated = original.updating {
+            $0.viewOffset = 50_000
+            $0.viewCount = 1
+        }
+        #expect(updated.viewOffset == 50_000)
+        #expect(updated.viewCount == 1)
+        #expect(updated.subtype == "trailer")
+        #expect(updated.versions?.map(\.ratingKey) == ["rk-alt"])
+        #expect(updated.providerIds == ["Tmdb": "603", "Imdb": "tt0133093"])
+        #expect(updated.relatedItems?.map(\.ratingKey) == ["extra-1"])
+        #expect(updated.relatedAvailability == availability)
+        // Original value remains immutable.
+        #expect(original.viewOffset == 60_000)
+        #expect(original.viewCount == 0)
+    }
+
     // MARK: - providerIds backward-compatible decode
 
     @Test func providerIdsDecodeNilWhenAbsent() throws {

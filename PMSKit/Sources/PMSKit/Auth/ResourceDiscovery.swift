@@ -4,7 +4,7 @@ import Foundation
 ///
 /// The resources endpoint returns every server/device the account can reach,
 /// each with one or more candidate connections (local LAN, remote public, relay).
-/// `bestConnection` ranks them so we prefer a direct local connection, then any
+/// `rankedConnections` orders them so we prefer a direct local connection, then any
 /// direct (non-relay) connection, before falling back to a relay.
 public enum ResourceDiscovery {
     static let base = URL(string: "https://clients.plex.tv/api/v2/resources")!
@@ -27,8 +27,8 @@ public enum ResourceDiscovery {
     /// NOTE: priority is not reachability. A server advertises every interface it
     /// has as a "local" connection — including container/VPN/virtual interfaces
     /// (e.g. a Docker `10.42.x.x` bridge) that no real client can reach. Callers
-    /// MUST probe these in order and use the first that actually responds, rather
-    /// than blindly taking `bestConnection`. See `AuthManager.firstReachable`.
+    /// MUST probe these in order and use the first that actually responds.
+    /// See `AuthManager.firstReachable`.
     public static func rankedConnections(_ connections: [PlexConnection]) -> [PlexConnection] {
         connections
             .enumerated()
@@ -39,12 +39,6 @@ public enum ResourceDiscovery {
                 return lhs.offset < rhs.offset
             }
             .map(\.element)
-    }
-
-    /// Highest-priority connection by static rank. Convenience for tests and for
-    /// the fallback when no connection responds to a reachability probe.
-    public static func bestConnection(_ connections: [PlexConnection]) -> PlexConnection? {
-        rankedConnections(connections).first
     }
 }
 

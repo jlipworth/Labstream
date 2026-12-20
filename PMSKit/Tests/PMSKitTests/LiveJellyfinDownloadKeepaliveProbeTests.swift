@@ -30,7 +30,7 @@ struct LiveJellyfinDownloadKeepaliveProbeTests {
         init?(_ env: [String: String] = ProcessInfo.processInfo.environment) {
             guard env["JELLYFIN_KEEPALIVE_AB"] == "1",
                   let serverString = env["JELLYFIN_SERVER_URL"],
-                  let server = try? JellyfinServerURL.normalized(serverString)
+                  let server = MediaBrowserURL.normalizedServerURL(serverString)
             else { return nil }
             self.server = server
             self.token = env["JELLYFIN_ACCESS_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }

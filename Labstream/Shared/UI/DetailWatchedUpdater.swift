@@ -39,11 +39,8 @@ enum DetailWatchedUpdater {
                 throw DetailWatchedUpdateError.missingPlexSession
             }
             try await service.setPlayed(ratingKey: item.ratingKey, played: played)
-        case .jellyfin:
-            try await JellyfinBrowseService(appModel: appModel)
-                .setPlayed(itemId: item.ratingKey, played: played)
-        case .emby:
-            try await EmbyBrowseService(appModel: appModel)
+        case .jellyfin, .emby:
+            try await MediaBrowserBrowseService(backend: backend, appModel: appModel)
                 .setPlayed(itemId: item.ratingKey, played: played)
         }
     }

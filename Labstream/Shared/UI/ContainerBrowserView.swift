@@ -336,23 +336,17 @@ struct ContainerBrowserView: View {
                           let token = appModel.serverToken else {
                         throw LibraryPagingError.missingPlexServer
                     }
-                    let req = BrowseAPI.collectionItems(server: server,
-                                                        token: token,
-                                                        identity: appModel.identity,
-                                                        collectionId: container.ratingKey,
-                                                        containerStart: start,
-                                                        containerSize: limit)
+                    let req = CollectionRequest.plexCollectionItems(server: server,
+                                                                    token: token,
+                                                                    identity: appModel.identity,
+                                                                    collectionId: container.ratingKey,
+                                                                    containerStart: start,
+                                                                    containerSize: limit)
                     let resp = try await appModel.client.send(req, as: MetadataResponse.self)
                     return LibraryPagingPage(items: resp.mediaContainer.metadata,
                                              reportedTotal: resp.mediaContainer.totalSize)
-                case .jellyfin:
-                    let page = try await JellyfinBrowseService(appModel: appModel)
-                        .collectionItemsPage(collectionId: container.ratingKey,
-                                             startIndex: start,
-                                             limit: limit)
-                    return LibraryPagingPage(items: page.items, reportedTotal: page.total)
-                case .emby:
-                    let page = try await EmbyBrowseService(appModel: appModel)
+                case .jellyfin, .emby:
+                    let page = try await MediaBrowserBrowseService(backend: backend, appModel: appModel)
                         .collectionItemsPage(collectionId: container.ratingKey,
                                              startIndex: start,
                                              limit: limit)
@@ -410,14 +404,10 @@ struct ContainerBrowserView: View {
         let loaded: [MediaItem]
         let backendLabel: String
         switch appModel.activeBackend {
-        case .jellyfin:
-            loaded = try await JellyfinBrowseService(appModel: appModel)
+        case .jellyfin, .emby:
+            loaded = try await MediaBrowserBrowseService(backend: appModel.activeBackend, appModel: appModel)
                 .items(parentId: container.ratingKey, recursive: false)
-            backendLabel = "Jellyfin"
-        case .emby:
-            loaded = try await EmbyBrowseService(appModel: appModel)
-                .items(parentId: container.ratingKey, recursive: false)
-            backendLabel = "Emby"
+            backendLabel = appModel.activeBackend.displayName
         case .plex:
             guard let service = try? PlexBrowseService(appModel: appModel) else {
                 throw ContainerChildrenError.noServer

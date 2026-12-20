@@ -90,11 +90,11 @@ public enum MediaBrowserURL {
     }
 }
 
+public enum MediaBrowserServerURLError: Error, Sendable, Equatable {
+    case invalid
+}
+
 /// A server address that has passed the shared MediaBrowser-family validation rules.
-///
-/// App and backend APIs continue to traffic in `URL`; this small value keeps validation
-/// centralized behind `JellyfinServerURL` and `EmbyServerURL` without erasing their distinct
-/// thrown error types.
 public struct MediaBrowserServerURL: Sendable, Hashable {
     public let url: URL
 
@@ -111,6 +111,13 @@ public struct MediaBrowserServerURL: Sendable, Hashable {
             return nil
         }
         self.url = url
+    }
+
+    public static func normalized(_ input: String) throws -> URL {
+        guard let url = MediaBrowserURL.normalizedServerURL(input) else {
+            throw MediaBrowserServerURLError.invalid
+        }
+        return url
     }
 }
 
@@ -131,6 +138,74 @@ public enum MediaBrowserAuth {
             return "\(parameter.name)=\"\(quote(value))\""
         }
         return scheme + " " + encoded.joined(separator: ", ")
+    }
+
+    /// `POST /Users/AuthenticateByName` with `{"Username","Pw"}` plus the dialect identity header
+    /// and no token. Never persist or log the password.
+    public static func authenticateByNameRequest(dialect: MediaBrowserLibraryQueryDialect,
+                                                 server: URL,
+                                                 username: String,
+                                                 password: String,
+                                                 identity: MediaBrowserClientIdentity) throws -> URLRequest {
+        let url: URL
+        let authHeader: String
+        switch dialect {
+        case .jellyfin:
+            url = server.appendingPathComponent("Users/AuthenticateByName")
+            authHeader = JellyfinAuth.authorizationHeader(identity: identity)
+        case .emby:
+            url = try MediaBrowserPlayback.trustedURL(server: server, path: "/Users/AuthenticateByName")
+            authHeader = EmbyAuth.authorizationHeader(identity: identity)
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(authHeader, forHTTPHeaderField: "Authorization")
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "Username": username,
+            "Pw": password,
+        ], options: [.sortedKeys])
+        return req
+    }
+
+    /// `POST /Sessions/Logout` for an explicit user-initiated sign-out.
+    public static func logoutRequest(dialect: MediaBrowserLibraryQueryDialect,
+                                     server: URL,
+                                     token: String,
+                                     identity: MediaBrowserClientIdentity,
+                                     userId: String? = nil) throws -> URLRequest {
+        let url: URL = switch dialect {
+        case .jellyfin: server.appendingPathComponent("Sessions/Logout")
+        case .emby: try MediaBrowserPlayback.trustedURL(server: server, path: "/Sessions/Logout")
+        }
+        var req = MediaBrowserLibrary(dialect: dialect).authenticatedRequest(
+            url: url, token: token, identity: identity, userId: userId
+        )
+        req.httpMethod = "POST"
+        return req
+    }
+
+    /// Authenticated current-user probe: `/Users/Me` on Jellyfin, `/Users/{encodedUserID}` on Emby.
+    public static func currentUserRequest(dialect: MediaBrowserLibraryQueryDialect,
+                                          server: URL,
+                                          token: String,
+                                          identity: MediaBrowserClientIdentity,
+                                          userId: String? = nil) throws -> URLRequest {
+        let url: URL
+        switch dialect {
+        case .jellyfin:
+            url = server.appendingPathComponent("Users/Me")
+        case .emby:
+            let uid = userId ?? ""
+            let encodedUserID = uid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? uid
+            url = try MediaBrowserPlayback.trustedURL(server: server, path: "/Users/\(encodedUserID)")
+        }
+        var req = MediaBrowserLibrary(dialect: dialect).authenticatedRequest(
+            url: url, token: token, identity: identity, userId: userId
+        )
+        req.httpMethod = "GET"
+        return req
     }
 }
 
@@ -188,7 +263,7 @@ public enum MediaBrowserMetadataFieldProfiles {
         purpose: .music, fields: MediaBrowserLibraryFields.fullItem)
 }
 
-public enum MediaBrowserLibraryQueryName: Sendable {
+public enum MediaBrowserLibraryQueryName: String, Sendable {
     case userId
     case includeExternalContent
     case parentId
@@ -209,20 +284,20 @@ public enum MediaBrowserLibraryQueryName: Sendable {
     case excludeActiveSessions
     case enableResumable
     case groupItems
-    case deviceId
-    case maxStreamingBitrate
-    case container
-    case transcodingContainer
-    case transcodingProtocol
-    case audioCodec
+    case deviceId = "DeviceId"
+    case maxStreamingBitrate = "MaxStreamingBitrate"
+    case container = "Container"
+    case transcodingContainer = "TranscodingContainer"
+    case transcodingProtocol = "TranscodingProtocol"
+    case audioCodec = "AudioCodec"
     case tag
     case width
     case height
     case fillWidth
     case fillHeight
     case playSessionId
-    case streamUserId
-    case activeDeviceId
+    case streamUserId = "UserId"
+    case activeDeviceId = "deviceId"
 }
 
 public enum MediaBrowserLibraryPath: Sendable, Equatable {
@@ -295,94 +370,20 @@ public enum MediaBrowserLibraryQueryDialect: Sendable, Equatable {
     }
 
     public func queryName(_ name: MediaBrowserLibraryQueryName) -> String {
-        switch self {
-        case .jellyfin:
-            switch name {
-            case .userId: return "userId"
-            case .includeExternalContent: return "includeExternalContent"
-            case .parentId: return "parentId"
-            case .recursive: return "recursive"
-            case .startIndex: return "startIndex"
-            case .limit: return "limit"
-            case .searchTerm: return "searchTerm"
-            case .nameStartsWith: return "nameStartsWith"
-            case .albumArtistIds: return "albumArtistIds"
-            case .artistIds: return "artistIds"
-            case .includeItemTypes: return "includeItemTypes"
-            case .filters: return "filters"
-            case .sortBy: return "sortBy"
-            case .sortOrder: return "sortOrder"
-            case .fields: return "fields"
-            case .enableUserData: return "enableUserData"
-            case .enableImages: return "enableImages"
-            case .excludeActiveSessions: return "excludeActiveSessions"
-            case .enableResumable: return "enableResumable"
-            case .groupItems: return "groupItems"
-            case .deviceId: return "DeviceId"
-            case .maxStreamingBitrate: return "MaxStreamingBitrate"
-            case .container: return "Container"
-            case .transcodingContainer: return "TranscodingContainer"
-            case .transcodingProtocol: return "TranscodingProtocol"
-            case .audioCodec: return "AudioCodec"
-            case .tag: return "tag"
-            case .width: return "width"
-            case .height: return "height"
-            case .fillWidth: return "fillWidth"
-            case .fillHeight: return "fillHeight"
-            case .playSessionId: return "playSessionId"
-            case .streamUserId: return "UserId"
-            case .activeDeviceId: return "deviceId"
-            }
-        case .emby:
-            switch name {
-            case .userId: return "UserId"
-            case .includeExternalContent: return "IncludeExternalContent"
-            case .parentId: return "ParentId"
-            case .recursive: return "Recursive"
-            case .startIndex: return "StartIndex"
-            case .limit: return "Limit"
-            case .searchTerm: return "SearchTerm"
-            case .nameStartsWith: return "NameStartsWith"
-            case .albumArtistIds: return "AlbumArtistIds"
-            case .artistIds: return "ArtistIds"
-            case .includeItemTypes: return "IncludeItemTypes"
-            case .filters: return "Filters"
-            case .sortBy: return "SortBy"
-            case .sortOrder: return "SortOrder"
-            case .fields: return "Fields"
-            case .enableUserData: return "EnableUserData"
-            case .enableImages: return "EnableImages"
-            case .excludeActiveSessions: return "ExcludeActiveSessions"
-            case .enableResumable: return "EnableResumable"
-            case .groupItems: return "GroupItems"
-            case .deviceId: return "DeviceId"
-            case .maxStreamingBitrate: return "MaxStreamingBitrate"
-            case .container: return "Container"
-            case .transcodingContainer: return "TranscodingContainer"
-            case .transcodingProtocol: return "TranscodingProtocol"
-            case .audioCodec: return "AudioCodec"
-            case .tag: return "tag"
-            case .width: return "width"
-            case .height: return "height"
-            case .fillWidth: return "fillWidth"
-            case .fillHeight: return "fillHeight"
-            case .playSessionId: return "PlaySessionId"
-            case .streamUserId: return "UserId"
-            case .activeDeviceId: return "DeviceId"
-            }
+        switch name {
+        case .deviceId, .maxStreamingBitrate, .container, .transcodingContainer,
+             .transcodingProtocol, .audioCodec, .tag, .width, .height,
+             .fillWidth, .fillHeight, .streamUserId:
+            return name.rawValue
+        default:
+            let raw = name.rawValue
+            guard self == .emby, let first = raw.first else { return raw }
+            return first.uppercased() + raw.dropFirst()
         }
     }
 
     public func queryItem(_ name: MediaBrowserLibraryQueryName, value: String) -> URLQueryItem {
         URLQueryItem(name: queryName(name), value: value)
-    }
-}
-
-public struct MediaBrowserRequest: Sendable {
-    public let urlRequest: URLRequest
-
-    public init(_ urlRequest: URLRequest) {
-        self.urlRequest = urlRequest
     }
 }
 
@@ -412,23 +413,12 @@ public struct MediaBrowserRequestExecutor: Sendable {
     }
 
     @discardableResult
-    public func send(_ request: MediaBrowserRequest) async throws -> Data {
-        try await send(request.urlRequest)
-    }
-
-    @discardableResult
     public func send(_ request: URLRequest) async throws -> Data {
         let (data, response) = try await transport(request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw MediaBrowserRequestError.httpStatus(http.statusCode)
         }
         return data
-    }
-
-    public func send<T: Decodable>(_ request: MediaBrowserRequest,
-                                   as type: T.Type,
-                                   decoder: JSONDecoder = JSONDecoder()) async throws -> T {
-        try await send(request.urlRequest, as: type, decoder: decoder)
     }
 
     public func send<T: Decodable>(_ request: URLRequest,

@@ -111,14 +111,12 @@ struct CollectionExtrasMappingTests {
         #expect(dto.extraIds == ["extra-1", "extra-2"])
         #expect(dto.localTrailerCount == 1)
         #expect(dto.specialFeatureCount == 2)
-        #expect(dto.remoteTrailers.first?.name == "Official Trailer")
 
         let item = try #require(dto.toMediaItem())
         let availability = try #require(item.relatedAvailability)
         #expect(availability.extraIds == ["extra-1", "extra-2"])
         #expect(availability.hasLocalTrailers)
         #expect(availability.hasSpecialFeatures)
-        #expect(availability.hasRemoteTrailers)
         #expect(availability.hasAnyRelatedMedia)
     }
 

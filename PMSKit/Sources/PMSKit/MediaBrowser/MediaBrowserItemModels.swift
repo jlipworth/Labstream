@@ -16,14 +16,20 @@ import Foundation
 public protocol MediaBrowserFlavor: Sendable {
     /// Scheme used to mint synthetic image/media URIs, e.g. "emby" -> `emby://item/…`.
     static var syntheticScheme: String { get }
+    static var libraryDialect: MediaBrowserLibraryQueryDialect { get }
+    static var backendID: MediaBackendID { get }
 }
 
 public enum EmbyFlavor: MediaBrowserFlavor {
     public static let syntheticScheme = "emby"
+    public static let libraryDialect: MediaBrowserLibraryQueryDialect = .emby
+    public static let backendID: MediaBackendID = .emby
 }
 
 public enum JellyfinFlavor: MediaBrowserFlavor {
     public static let syntheticScheme = "jellyfin"
+    public static let libraryDialect: MediaBrowserLibraryQueryDialect = .jellyfin
+    public static let backendID: MediaBackendID = .jellyfin
 }
 
 public enum MediaBrowserImageType: String, Sendable, Equatable {
@@ -34,21 +40,7 @@ public enum MediaBrowserImageType: String, Sendable, Equatable {
     case thumb = "Thumb"
 }
 
-public struct MediaBrowserUserViewsResponse<Flavor: MediaBrowserFlavor>: Decodable, Sendable, Equatable {
-    public let items: [MediaBrowserBaseItemDto<Flavor>]
-    public let totalRecordCount: Int?
-
-    enum CodingKeys: String, CodingKey {
-        case items = "Items"
-        case totalRecordCount = "TotalRecordCount"
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        items = try c.decodeIfPresent([MediaBrowserBaseItemDto<Flavor>].self, forKey: .items) ?? []
-        totalRecordCount = try c.decodeIfPresent(Int.self, forKey: .totalRecordCount)
-    }
-}
+public typealias MediaBrowserUserViewsResponse<Flavor: MediaBrowserFlavor> = MediaBrowserItemsResponse<Flavor>
 
 public struct MediaBrowserItemsResponse<Flavor: MediaBrowserFlavor>: Decodable, Sendable, Equatable {
     public let items: [MediaBrowserBaseItemDto<Flavor>]
@@ -121,7 +113,6 @@ public struct MediaBrowserBaseItemDto<Flavor: MediaBrowserFlavor>: Decodable, Se
     public let extraIds: [String]
     public let localTrailerCount: Int?
     public let specialFeatureCount: Int?
-    public let remoteTrailers: [MediaRemoteTrailer]
 
     // MARK: - Parent/series image tags (artwork fallback — see #86)
     //
@@ -191,7 +182,6 @@ public struct MediaBrowserBaseItemDto<Flavor: MediaBrowserFlavor>: Decodable, Se
         case extraIds = "ExtraIds"
         case localTrailerCount = "LocalTrailerCount"
         case specialFeatureCount = "SpecialFeatureCount"
-        case remoteTrailers = "RemoteTrailers"
         case seriesPrimaryImageTag = "SeriesPrimaryImageTag"
         case parentThumbItemId = "ParentThumbItemId"
         case parentThumbImageTag = "ParentThumbImageTag"
@@ -240,7 +230,6 @@ public struct MediaBrowserBaseItemDto<Flavor: MediaBrowserFlavor>: Decodable, Se
         extraIds = try c.decodeIfPresent([String].self, forKey: .extraIds) ?? []
         localTrailerCount = try c.decodeIfPresent(Int.self, forKey: .localTrailerCount)
         specialFeatureCount = try c.decodeIfPresent(Int.self, forKey: .specialFeatureCount)
-        remoteTrailers = try c.decodeIfPresent([MediaRemoteTrailer].self, forKey: .remoteTrailers) ?? []
         seriesPrimaryImageTag = try c.decodeIfPresent(String.self, forKey: .seriesPrimaryImageTag)
         parentThumbItemId = try c.decodeIfPresent(String.self, forKey: .parentThumbItemId)
         parentThumbImageTag = try c.decodeIfPresent(String.self, forKey: .parentThumbImageTag)
@@ -425,8 +414,7 @@ public struct MediaBrowserBaseItemDto<Flavor: MediaBrowserFlavor>: Decodable, Se
     private var relatedAvailability: MediaRelatedAvailability? {
         let availability = MediaRelatedAvailability(extraIds: extraIds,
                                                     localTrailerCount: localTrailerCount,
-                                                    specialFeatureCount: specialFeatureCount,
-                                                    remoteTrailers: remoteTrailers)
+                                                    specialFeatureCount: specialFeatureCount)
         return availability.hasAnyRelatedMedia ? availability : nil
     }
 

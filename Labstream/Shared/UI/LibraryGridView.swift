@@ -1004,16 +1004,16 @@ struct LibraryGridView: View {
         }
         do {
             async let filterResponse = appModel.client.send(
-                BrowseAPI.sectionFilters(server: server,
-                                         token: token,
-                                         identity: appModel.identity,
-                                         sectionKey: section.key),
+                PlexLibraryBrowseRequest.sectionFilters(server: server,
+                                                        token: token,
+                                                        identity: appModel.identity,
+                                                        sectionKey: section.key),
                 as: PlexLibrarySectionFiltersResponse.self)
             async let sortResponse = appModel.client.send(
-                BrowseAPI.sectionSorts(server: server,
-                                       token: token,
-                                       identity: appModel.identity,
-                                       sectionKey: section.key),
+                PlexLibraryBrowseRequest.sectionSorts(server: server,
+                                                      token: token,
+                                                      identity: appModel.identity,
+                                                      sectionKey: section.key),
                 as: PlexLibrarySectionSortsResponse.self)
             let filters = try await filterResponse
             let sorts = try await sortResponse

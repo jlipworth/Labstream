@@ -80,18 +80,18 @@ final class PlaylistPagingModel {
     private(set) var nextError: String?
     private(set) var reportedTotal: Int?
 
-    @ObservationIgnored private var state: State?
-    @ObservationIgnored private var nextGeneration = 0
+    @ObservationIgnored private var sourceIdentity: PlaylistPagingSource.Identity?
+    @ObservationIgnored private var state: IncrementalPagingState?
 
     var isComplete: Bool { state?.isTerminal == true }
     var canLoadMore: Bool {
         guard let state else { return false }
-        return !state.isTerminal && state.inFlight == nil
+        return !state.isTerminal && state.inFlightOffset == nil
     }
 
     func loadInitial(source: PlaylistPagingSource, force: Bool = false) async {
         if !force,
-           state?.identity == source.identity,
+           sourceIdentity == source.identity,
            !items.isEmpty,
            case .loaded = loadState {
             return
@@ -103,7 +103,7 @@ final class PlaylistPagingModel {
 
     func loadNext(source: PlaylistPagingSource) async {
         guard let state,
-              state.identity == source.identity,
+              sourceIdentity == source.identity,
               !items.isEmpty,
               !state.isTerminal else { return }
         await request(offset: state.failedOffset ?? state.nextOffset,
@@ -112,7 +112,7 @@ final class PlaylistPagingModel {
     }
 
     func retryNext(source: PlaylistPagingSource) async {
-        guard state?.identity == source.identity, state?.failedOffset != nil else { return }
+        guard sourceIdentity == source.identity, state?.failedOffset != nil else { return }
         await loadNext(source: source)
     }
 
@@ -134,10 +134,14 @@ final class PlaylistPagingModel {
     }
 
     private func reset(source: PlaylistPagingSource) {
-        nextGeneration &+= 1
-        state = State(identity: source.identity,
-                      generation: nextGeneration,
-                      pageSize: source.pageSize)
+        sourceIdentity = source.identity
+        let token = UUID().uuidString
+        if var existing = state, existing.pageSize == source.pageSize {
+            existing.refresh(identity: token)
+            state = existing
+        } else {
+            state = IncrementalPagingState(identity: token, pageSize: source.pageSize)
+        }
         items = []
         reportedTotal = nil
         nextError = nil
@@ -148,8 +152,9 @@ final class PlaylistPagingModel {
                          source: PlaylistPagingSource,
                          initial: Bool) async {
         guard var snapshot = state,
-              snapshot.identity == source.identity,
-              let token = snapshot.begin(offset: offset) else { return }
+              sourceIdentity == source.identity,
+              offset == (snapshot.failedOffset ?? snapshot.nextOffset),
+              let token = snapshot.beginRequest(offset: offset) else { return }
         state = snapshot
         if initial {
             loadState = .loading
@@ -169,9 +174,9 @@ final class PlaylistPagingModel {
                 }
                 return
             }
-            guard current.accept(count: page.items.count,
-                                 reportedTotal: page.reportedTotal,
-                                 token: token) else { return }
+            guard current.acceptPositionalPage(count: page.items.count,
+                                               reportedTotal: page.reportedTotal,
+                                               token: token) else { return }
             state = current
             // Positional append: intentionally no Set, Dictionary, ratingKey filtering, or sort.
             items.append(contentsOf: page.items)
@@ -194,60 +199,6 @@ final class PlaylistPagingModel {
                 isLoadingNext = false
                 nextError = friendlyMessage(error)
             }
-        }
-    }
-
-    private struct State {
-        struct Token: Equatable {
-            let identity: PlaylistPagingSource.Identity
-            let generation: Int
-            let offset: Int
-            let limit: Int
-        }
-
-        let identity: PlaylistPagingSource.Identity
-        let generation: Int
-        let pageSize: Int
-        var nextOffset = 0
-        var inFlight: Token?
-        var failedOffset: Int?
-        var isTerminal = false
-
-        mutating func begin(offset: Int) -> Token? {
-            guard !isTerminal,
-                  inFlight == nil,
-                  offset == (failedOffset ?? nextOffset) else { return nil }
-            let token = Token(identity: identity,
-                              generation: generation,
-                              offset: offset,
-                              limit: pageSize)
-            inFlight = token
-            if failedOffset == offset { failedOffset = nil }
-            return token
-        }
-
-        mutating func accept(count: Int,
-                             reportedTotal: Int?,
-                             token: Token) -> Bool {
-            guard inFlight == token else { return false }
-            inFlight = nil
-            failedOffset = nil
-            nextOffset = token.offset + count
-            if let reportedTotal {
-                // Some servers clamp the requested page size. A short page is not terminal when
-                // the authoritative total says more positions remain.
-                isTerminal = count == 0 || nextOffset >= max(reportedTotal, 0)
-            } else {
-                isTerminal = count < token.limit
-            }
-            return true
-        }
-
-        mutating func acceptFailure(token: Token) -> Bool {
-            guard inFlight == token else { return false }
-            inFlight = nil
-            failedOffset = token.offset
-            return true
         }
     }
 }
