@@ -12,10 +12,6 @@ public struct ServerPrepAttemptTracker: Sendable, Equatable {
         public let releasedQueueTitle: String?
         public let clearedEmbyConvertAttempt: Bool
         public let clearedPlexPoller: Bool
-
-        public var didReleaseAnything: Bool {
-            releasedQueueTitle != nil || clearedEmbyConvertAttempt || clearedPlexPoller
-        }
     }
 
     private var queueTitleByAttempt: [DownloadAttemptKey: String] = [:]

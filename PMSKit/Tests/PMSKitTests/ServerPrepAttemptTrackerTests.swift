@@ -84,7 +84,6 @@ struct ServerPrepAttemptTrackerTests {
         #expect(released.releasedQueueTitle == "T [Labstream 12345678]")
         #expect(released.clearedPlexPoller)
         #expect(released.clearedEmbyConvertAttempt)
-        #expect(released.didReleaseAnything)
         #expect(tracker.allProtectedQueueTitles.isEmpty)
         #expect(!tracker.hasPlexPoller(for: attempt))
         #expect(!tracker.isCurrentEmbyConvertAttempt(for: attempt, id: emby))

@@ -44,14 +44,4 @@ public enum BackgroundDownloadTaskIdentity {
         case nil: return .unmarked
         }
     }
-
-    /// Startup admission is deliberately stricter than steady-state reattach. A task must use the
-    /// current marker format and map to a durable row with an exact current-attempt owner.
-    public static func shouldPurgeBeforeAdmission(
-        taskDescription: String?,
-        mapsToKnownRow: Bool
-    ) -> Bool {
-        !markerVersion(taskDescription: taskDescription).isCurrent
-            || !mapsToKnownRow
-    }
 }

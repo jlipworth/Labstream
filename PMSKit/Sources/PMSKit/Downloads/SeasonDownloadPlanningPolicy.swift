@@ -203,9 +203,4 @@ public enum SeasonDownloadOriginalQualityPolicy {
         if hasCompatibleRemux { return .compatibleRemux }
         return probeFailed ? .unresolved : .unsupported
     }
-
-    public static func shouldStartUnmatchedOriginal(probeFailed: Bool) -> Bool {
-        resolve(hasOriginal: false, plexOriginalPreset: nil, hasCompatibleRemux: false,
-                probeFailed: probeFailed) == .unresolved
-    }
 }

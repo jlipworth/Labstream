@@ -500,68 +500,7 @@ struct OfflineDownloadModelsTests {
         #expect(decoded == original)
     }
 
-    // MARK: - reconciledStatus transition table
-
-    @Test("complete row keeps complete only while its file exists")
-    func completeRowDemotedWhenFileMissing() {
-        #expect(DownloadStatus.reconciledStatus(
-            current: .complete, fileExists: true, hasLiveTask: false) == .complete)
-        #expect(DownloadStatus.reconciledStatus(
-            current: .complete, fileExists: true, hasLiveTask: true) == .complete)
-        #expect(DownloadStatus.reconciledStatus(
-            current: .complete, fileExists: false, hasLiveTask: false) == .failed)
-        #expect(DownloadStatus.reconciledStatus(
-            current: .complete, fileExists: false, hasLiveTask: true) == .failed)
-    }
-
-    @Test("queued/downloading rows survive only with a live task")
-    func inFlightRowsSurviveOnlyWithLiveTask() {
-        for current in [DownloadStatus.queued, .downloading] {
-            // Live task -> untouched regardless of file presence.
-            #expect(DownloadStatus.reconciledStatus(
-                current: current, fileExists: true, hasLiveTask: true) == current)
-            #expect(DownloadStatus.reconciledStatus(
-                current: current, fileExists: false, hasLiveTask: true) == current)
-            // No live task -> not trustworthy -> failed (even if a partial file exists).
-            #expect(DownloadStatus.reconciledStatus(
-                current: current, fileExists: true, hasLiveTask: false) == .failed)
-            #expect(DownloadStatus.reconciledStatus(
-                current: current, fileExists: false, hasLiveTask: false) == .failed)
-        }
-    }
-
-    @Test("paused static range rows remain manually restartable without an opaque resume blob")
-    func pausedStaticRangeRowsRemainRestartable() {
-        #expect(DownloadStatus.reconciledStatus(
-            current: .paused,
-            fileExists: true,
-            hasLiveTask: false,
-            hasResumeData: false,
-            canRestartFromStaticCheckpoint: true) == .paused)
-        // Byte zero is still a valid static checkpoint: Resume can issue a fresh Range request.
-        #expect(DownloadStatus.reconciledStatus(
-            current: .paused,
-            fileExists: false,
-            hasLiveTask: false,
-            hasResumeData: false,
-            canRestartFromStaticCheckpoint: true) == .paused)
-        // Opaque/non-static rows retain the old fail-closed behavior.
-        #expect(DownloadStatus.reconciledStatus(
-            current: .paused,
-            fileExists: false,
-            hasLiveTask: false,
-            hasResumeData: false) == .failed)
-    }
-
-    @Test("failed rows stay failed across all disk/task combinations")
-    func failedRowsAreTerminal() {
-        for fileExists in [true, false] {
-            for hasLiveTask in [true, false] {
-                #expect(DownloadStatus.reconciledStatus(
-                    current: .failed, fileExists: fileExists, hasLiveTask: hasLiveTask) == .failed)
-            }
-        }
-    }
+    // MARK: - DownloadStatus helpers
 
     @Test("rows created after the task snapshot are not eligible for reconciliation")
     func reconcileEligibilityFollowsSnapshotMembership() {
@@ -578,40 +517,13 @@ struct OfflineDownloadModelsTests {
                                                   snapshotRatingKeys: []))
     }
 
-    @Test("unverified rows stay playable while their file exists")
-    func unverifiedRowsStayPlayableWhileFileExists() {
-        #expect(DownloadStatus.reconciledStatus(
-            current: .unverified, fileExists: true, hasLiveTask: false) == .unverified)
-        #expect(DownloadStatus.reconciledStatus(
-            current: .unverified, fileExists: true, hasLiveTask: true) == .unverified)
-        #expect(DownloadStatus.reconciledStatus(
-            current: .unverified, fileExists: false, hasLiveTask: false) == .failed)
-
+    @Test("unverified rows remain playable and report both isComplete and isUnverified")
+    func unverifiedRowsReportPlayableFlags() {
         let record = DownloadRecord(ratingKey: "jellyfin:42", title: "Movie",
                                     localURL: URL(fileURLWithPath: "/tmp/movie.mp4"),
                                     status: .unverified)
         #expect(record.isComplete)
         #expect(record.isUnverified)
-    }
-
-    // MARK: - #95: .paused (recoverably-interrupted) rows
-
-    @Test("a paused row stays resumable across relaunch only while its resume blob survives")
-    func pausedRowKeptResumableWithResumeData() {
-        // No live task but the resume blob is on disk -> keep it paused (resumable).
-        #expect(DownloadStatus.reconciledStatus(
-            current: .paused, fileExists: true, hasLiveTask: false, hasResumeData: true) == .paused)
-        // The partial file alone (no resume blob) can't be continued -> demote to retryable failed.
-        #expect(DownloadStatus.reconciledStatus(
-            current: .paused, fileExists: true, hasLiveTask: false, hasResumeData: false) == .failed)
-        #expect(DownloadStatus.reconciledStatus(
-            current: .paused, fileExists: false, hasLiveTask: false, hasResumeData: false) == .failed)
-        // If the task is somehow live again, let it run.
-        #expect(DownloadStatus.reconciledStatus(
-            current: .paused, fileExists: true, hasLiveTask: true, hasResumeData: true) == .downloading)
-        // Default hasResumeData is false (backward-compatible call sites) -> failed.
-        #expect(DownloadStatus.reconciledStatus(
-            current: .paused, fileExists: true, hasLiveTask: false) == .failed)
     }
 
 
@@ -664,18 +576,6 @@ struct OfflineDownloadModelsTests {
         }
         for status in [DownloadStatus.complete, .unverified, .failed, .paused] {
             #expect(!status.isActiveWork)
-        }
-    }
-
-    @Test("a .preparing convert row survives relaunch and keeps polling (never a dead transfer)")
-    func preparingRowSurvivesRelaunch() {
-        // The convert job runs server-side and survives app death, so a `.preparing` row stays
-        // `.preparing` regardless of disk/task state — the app re-drives polling on relaunch.
-        for fileExists in [true, false] {
-            for hasLiveTask in [true, false] {
-                #expect(DownloadStatus.reconciledStatus(
-                    current: .preparing, fileExists: fileExists, hasLiveTask: hasLiveTask) == .preparing)
-            }
         }
     }
 

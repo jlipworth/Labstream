@@ -170,13 +170,6 @@ public struct CompatibleRemuxEligibility: Sendable, Equatable {
     /// original video bytes). Audio is always made compatible (copy or AAC transcode).
     public var isEligible: Bool { copiesVideo }
 
-    /// True when audio must be transcoded to AAC for the compatible output.
-    public var needsAudioTranscode: Bool { copiesVideo && !copiesAudio }
-
-    /// True when the (copyable) video stream is HEVC — drives the post-download `hev1`→`hvc1`
-    /// MP4 tag fixup that AVFoundation requires (an `hev1`-tagged HEVC track black-screens).
-    public var isHEVC: Bool { copiesVideo && videoCodec == "hevc" }
-
     /// Whether to OFFER this lane in the UI. Pointless when the raw container is already locally
     /// playable (use the byte-for-byte original lane instead) or when the video isn't copyable.
     public func shouldOffer(originalLocallyPlayable: Bool) -> Bool {

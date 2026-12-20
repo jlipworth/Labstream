@@ -41,8 +41,6 @@ public enum DownloadKeepaliveLifecyclePolicy {
 /// Explicit bitrate presets use persistent Convert jobs and originals/existing versions are static,
 /// so `.compatibleRemux` is the only Emby lane whose HTTP body is served by an idle-killable encoder.
 public enum EmbyDownloadKeepalivePolicy {
-    public static let intervalSeconds = JellyfinDownloadKeepalivePolicy.intervalSeconds
-
     public static func candidate(for record: DownloadRecord,
                                  hasExistingTask: Bool) -> EmbyDownloadKeepaliveCandidate? {
         guard !hasExistingTask,
@@ -55,30 +53,6 @@ public enum EmbyDownloadKeepalivePolicy {
 
         return EmbyDownloadKeepaliveCandidate(ratingKey: record.ratingKey,
                                               playSessionID: playSessionID)
-    }
-
-    /// Delegates kept for the existing Emby call sites/tests; the shared implementation lives in
-    /// `DownloadKeepaliveLifecyclePolicy` so the two backend loops cannot drift.
-    public static func shouldRemoveTask(completingGeneration: UUID,
-                                        currentGeneration: UUID?) -> Bool {
-        DownloadKeepaliveLifecyclePolicy.shouldRemoveTask(
-            completingGeneration: completingGeneration, currentGeneration: currentGeneration)
-    }
-
-    public typealias AuthQuarantineAction = DownloadKeepaliveLifecyclePolicy.AuthQuarantineAction
-
-    public static func authQuarantineAction(quarantinedGeneration: String?,
-                                            currentGeneration: String) -> AuthQuarantineAction {
-        DownloadKeepaliveLifecyclePolicy.authQuarantineAction(
-            quarantinedGeneration: quarantinedGeneration, currentGeneration: currentGeneration)
-    }
-
-    /// A PlaySession belongs to the user who minted it. Legacy rows without a persisted user keep
-    /// today's best-effort behavior, but a known user must match exactly before any ping is sent.
-    public static func matchesPersistedUser(_ persistedUserID: String?,
-                                            currentUserID: String?) -> Bool {
-        guard let persisted = trimmedNonEmpty(persistedUserID) else { return true }
-        return trimmedNonEmpty(currentUserID) == persisted
     }
 
     private static func trimmedNonEmpty(_ value: String?) -> String? {
