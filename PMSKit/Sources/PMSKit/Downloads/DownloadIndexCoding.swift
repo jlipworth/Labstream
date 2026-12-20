@@ -31,25 +31,52 @@ public enum DownloadIndexCoding {
         case unreadable
     }
 
+    private enum ProbeDocument: Decodable {
+        case bareArray
+        case envelope(schemaVersion: Int?)
+
+        private enum CodingKeys: String, CodingKey {
+            case schemaVersion
+            case rows
+        }
+
+        init(from decoder: Decoder) throws {
+            if (try? decoder.unkeyedContainer()) != nil {
+                self = .bareArray
+                return
+            }
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            // Every object envelope must carry `"rows"` as a JSON array before it can be
+            // classified as admissible or eligible for destructive reset.
+            _ = try container.nestedUnkeyedContainer(forKey: .rows)
+            if container.contains(.schemaVersion) {
+                // `JSONDecoder` strictly rejects JSON booleans (`true`/`false`), strings,
+                // floats, `null`, arrays, and objects when decoding `Int` on both Darwin and Linux.
+                let version = try container.decode(Int.self, forKey: .schemaVersion)
+                self = .envelope(schemaVersion: version)
+            } else {
+                self = .envelope(schemaVersion: nil)
+            }
+        }
+    }
+
     public static func startupProbe(data: Data?) -> StartupProbe {
         guard let data else { return .missing }
-        guard let object = try? JSONSerialization.jsonObject(with: data) else {
+        guard let document = try? JSONDecoder().decode(ProbeDocument.self, from: data) else {
             return .unreadable
         }
-        guard let envelope = object as? [String: Any] else {
+        switch document {
+        case .bareArray:
             // The former bare-array schema is deliberately unsupported now.
-            return object is [Any] ? .unsupported(schemaVersion: 1) : .unreadable
+            return .unsupported(schemaVersion: 1)
+        case .envelope(let version):
+            guard let version else {
+                return .unsupported(schemaVersion: nil)
+            }
+            if version == currentSchemaVersion { return .current }
+            if version > currentSchemaVersion { return .unreadable }
+            return .unsupported(schemaVersion: version)
         }
-        guard let rawVersion = envelope["schemaVersion"] else {
-            return .unsupported(schemaVersion: nil)
-        }
-        guard let version = rawVersion as? Int,
-              envelope["rows"] is [Any] else {
-            return .unreadable
-        }
-        if version == currentSchemaVersion { return .current }
-        if version > currentSchemaVersion { return .unreadable }
-        return .unsupported(schemaVersion: version)
     }
 
     /// Outcome of a current-envelope load: the rows that decoded, the schema version, and how many rows were

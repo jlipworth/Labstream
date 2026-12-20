@@ -327,8 +327,12 @@ struct DownloadOptionsSheetPolicyTests {
             isStartingDownload: false, selectedChoice: nil, storageLimitMessage: nil))
         #expect(DownloadOptionsSheetPolicy.isDownloadActionDisabled(
             isStartingDownload: false, selectedChoice: .original, storageLimitMessage: "Limit reached"))
+        #expect(DownloadOptionsSheetPolicy.isDownloadActionDisabled(
+            isStartingDownload: false, selectedChoice: .original, storageLimitMessage: nil,
+            isStartupRecoveryReady: false))
         #expect(!DownloadOptionsSheetPolicy.isDownloadActionDisabled(
-            isStartingDownload: false, selectedChoice: .original, storageLimitMessage: nil))
+            isStartingDownload: false, selectedChoice: .original, storageLimitMessage: nil,
+            isStartupRecoveryReady: true))
 
         let item4K = Self.makeItem(width: 3_840, height: 2_160)
         let item1080p = Self.makeItem(width: 1_920, height: 1_080)

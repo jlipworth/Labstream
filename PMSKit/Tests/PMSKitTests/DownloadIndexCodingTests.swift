@@ -24,9 +24,13 @@ struct DownloadIndexCodingTests {
         #expect(DownloadIndexCoding.startupProbe(
             data: data(#"{"schemaVersion":5,"rows":[]}"#)) == .current)
 
-        // Pre-1.8.0 schemas (v1 bare array and v2..v4 envelopes) and missing schemaVersion all
-        // classify as unsupported and require destructive reset.
+        // Pre-1.8.0 schemas (v1 bare array, v1..v4 envelopes) and missing schemaVersion (with a
+        // valid rows array) all classify as unsupported and require destructive reset.
         #expect(DownloadIndexCoding.startupProbe(data: data("[]")) == .unsupported(schemaVersion: 1))
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"[{"ratingKey":"plex:1"}]"#)) == .unsupported(schemaVersion: 1))
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":1,"rows":[]}"#)) == .unsupported(schemaVersion: 1))
         #expect(DownloadIndexCoding.startupProbe(
             data: data(#"{"schemaVersion":2,"rows":[]}"#)) == .unsupported(schemaVersion: 2))
         #expect(DownloadIndexCoding.startupProbe(
@@ -43,13 +47,24 @@ struct DownloadIndexCodingTests {
         #expect(DownloadIndexCoding.startupProbe(
             data: data(#"{"schemaVersion":99,"rows":[]}"#)) == .unreadable)
 
-        // Corrupt JSON, empty bytes, non-int schemaVersion, and non-array rows fail closed as
-        // unreadable.
+        // Corrupt JSON, empty bytes, missing/non-array rows, and non-integer schemaVersion
+        // (including booleans, floats, strings, and null) fail closed as unreadable.
         #expect(DownloadIndexCoding.startupProbe(data: Data()) == .unreadable)
         #expect(DownloadIndexCoding.startupProbe(data: data("not-json")) == .unreadable)
         #expect(DownloadIndexCoding.startupProbe(data: data("42")) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(data: data("{}")) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"rows":"bad"}"#)) == .unreadable)
         #expect(DownloadIndexCoding.startupProbe(
             data: data(#"{"schemaVersion":"5","rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":true,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":false,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":4.5,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":null,"rows":[]}"#)) == .unreadable)
         #expect(DownloadIndexCoding.startupProbe(
             data: data(#"{"schemaVersion":5,"rows":"wrong"}"#)) == .unreadable)
         #expect(DownloadIndexCoding.startupProbe(

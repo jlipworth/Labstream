@@ -986,7 +986,12 @@ public final class DownloadManager {
     private func activateDownloadsAfterUnsupportedSchemaReset() {
         guard !session.startupAuthorizationExpired else { return }
         startupRecoveryInFlight = true
-        session.activateAfterResettingUnsupportedStore { [weak self] result in
+        let journal = cleanupIntentJournal
+        session.activateAfterResettingUnsupportedStore(
+            preserveCleanupIntents: { intents in
+                journal.ensureAll(intents)
+            }
+        ) { [weak self] result in
             Task { @MainActor in
                 guard let self else { return }
                 switch result {

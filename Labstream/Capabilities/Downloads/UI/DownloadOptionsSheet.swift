@@ -215,8 +215,9 @@ enum DownloadOptionsSheetPolicy {
 
     static func isDownloadActionDisabled(isStartingDownload: Bool,
                                          selectedChoice: DownloadOptionsModel.Selection?,
-                                         storageLimitMessage: String?) -> Bool {
-        isStartingDownload || selectedChoice == nil || storageLimitMessage != nil
+                                         storageLimitMessage: String?,
+                                         isStartupRecoveryReady: Bool = true) -> Bool {
+        isStartingDownload || !isStartupRecoveryReady || selectedChoice == nil || storageLimitMessage != nil
     }
 
     static func requiresCompatibleRemuxConfirmation(selectedChoice: DownloadOptionsModel.Selection?,
@@ -311,7 +312,8 @@ struct DownloadOptionsSheet: View {
         DownloadOptionsSheetPolicy.isDownloadActionDisabled(
             isStartingDownload: isStartingDownload,
             selectedChoice: selectedChoice,
-            storageLimitMessage: selectedStorageLimitMessage)
+            storageLimitMessage: selectedStorageLimitMessage,
+            isStartupRecoveryReady: downloadManager.startupRecoveryState == .ready)
     }
 
     var body: some View {
@@ -484,6 +486,10 @@ struct DownloadOptionsSheet: View {
                 // #112: existing server versions go BELOW the quality presets as a distinct section.
                 if !existingVersions.isEmpty {
                     existingVersionsSection(existingVersions)
+                }
+                if case .blocked(let message) = downloadManager.startupRecoveryState {
+                    infoNoticeSection(systemImage: "exclamationmark.triangle",
+                                      message: message)
                 }
                 if let message = selectedStorageLimitMessage {
                     infoNoticeSection(systemImage: "internaldrive.fill.badge.exclamationmark",
@@ -804,7 +810,10 @@ struct DownloadOptionsSheet: View {
     // MARK: - Actions
 
     private func requestStartDownload() {
-        guard !isStartingDownload, existingRecord == nil, selectedChoice != nil else { return }
+        guard !isStartingDownload,
+              downloadManager.startupRecoveryState == .ready,
+              existingRecord == nil,
+              selectedChoice != nil else { return }
         if DownloadOptionsSheetPolicy.requiresCompatibleRemuxConfirmation(
             selectedChoice: selectedChoice,
             item: item,
@@ -818,7 +827,10 @@ struct DownloadOptionsSheet: View {
     }
 
     private func startDownload() {
-        guard !isStartingDownload, existingRecord == nil, let resolvedSelection else { return }
+        guard !isStartingDownload,
+              downloadManager.startupRecoveryState == .ready,
+              existingRecord == nil,
+              let resolvedSelection else { return }
         isStartingDownload = true
         let intent = resolvedSelection.intent
         let choice = intent.choice
