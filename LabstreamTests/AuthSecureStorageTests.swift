@@ -878,12 +878,10 @@ struct AuthSecureStorageTests {
         switch (probe, backend) {
         case (.unauthorized, _):
             expected = .invalidCredential
-        case (.otherUser, .jellyfin), (.forbidden, _):
-            // The server answered without accepting the session: keep the credential, no Offline.
+        case (.otherUser, _), (.forbidden, _):
+            // A 2xx response returning a different user id or a 403 does not prove revocation:
+            // keep saved credentials for both Jellyfin and Emby, and do not expose browse readiness.
             expected = .unconfirmedCredential
-        case (.otherUser, _):
-            // Emby's probe is /Users/{id}; a different id is treated as an auth failure.
-            expected = .invalidCredential
         case (.serverError, _), (.offline, _), (.timedOut, _):
             expected = .temporarilyUnavailable
         }
@@ -891,6 +889,36 @@ struct AuthSecureStorageTests {
         #expect(!model.isBrowseReady)
         let savedSnapshot = backend == .jellyfin ? store.jellyfinAccessToken : store.embyAccessToken
         #expect((savedSnapshot != nil) == expected.retainsSavedCredential)
+    }
+
+    @Test func embyRestorePreservesSavedCredentialsOnUserIDMismatch() async {
+        let store = KeychainStore(
+            service: "com.visionplay.tests.emby-mismatch.\(UUID().uuidString)",
+            synchronizesPlexToken: false, usesDevelopmentFileStorage: true)
+        defer { cleanupBackendKeys(store) }
+        #expect(store.saveSelectedBackend(.emby))
+        #expect(store.saveEmbySession(serverURLString: "https://emby.invalid",
+                                      accessToken: "emby-token",
+                                      userID: "saved-user",
+                                      serverID: "emby-server"))
+        let model = AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "emby-mismatch"))
+        let manager = AuthManager(appModel: model, keychain: store, authDataLoader: { request in
+            (Data(#"{"Id":"different-user"}"#.utf8),
+             HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+
+        #expect(await manager.restoreSession() == true)
+        #expect(manager.sessionRestoreOutcome == .unconfirmedCredential)
+        #expect(!model.isBrowseReady)
+        #expect(store.embyServerURLString == "https://emby.invalid")
+        #expect(store.embyAccessToken == "emby-token")
+        #expect(store.embyUserID == "saved-user")
+        #expect(store.embyServerID == "emby-server")
+        if case .failed = manager.state {
+            // Expected credential-preserving failure state.
+        } else {
+            Issue.record("Expected failed state on Emby user-ID mismatch, got \(manager.state)")
+        }
     }
 
     @Test func plexRestoreFailureClassificationIsIndependentOfUpdateState() {

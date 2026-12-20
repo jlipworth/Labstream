@@ -121,19 +121,38 @@ extension MediaBrowserBrowseFacade {
     }
 }
 
+/// Non-generic browse operations shared by both `JellyfinFlavor` and `EmbyFlavor` cores.
+protocol MediaBrowserBrowseCoreOperations: Sendable {
+    func userViewLinks() async throws -> [MediaBrowserLibraryLink]
+    func itemCount(parentID: String?, recursive: Bool,
+                   nameStartsWith: String?, includeItemTypes: String) async throws -> Int?
+    func itemsPage(_ query: MediaBrowserItemsQuery) async throws -> MediaBrowserBrowsePage
+    func albumArtistsPage(parentID: String?, startIndex: Int?, limit: Int?,
+                          nameStartsWith: String?, sortBy: String,
+                          sortOrder: String) async throws -> MediaBrowserBrowsePage
+    func playlistItems(playlistID: String) async throws -> [MediaItem]
+    func playlistItemsPage(playlistID: String,
+                           startIndex: Int?,
+                           limit: Int?) async throws -> MediaBrowserBrowsePage
+    func searchResults(query: String,
+                       limitPerLibrary: Int,
+                       views: [MediaBrowserLibraryLink]) async throws -> SearchResults
+    func resumeItemsPage(parentID: String?, startIndex: Int, limit: Int) async throws -> MediaBrowserBrowsePage
+    func nextUpPage(parentID: String?, startIndex: Int, limit: Int) async throws -> MediaBrowserBrowsePage
+    func latestItems(parentID: String?, includeItemTypes: String, limit: Int,
+                     metadataProfile: MediaBrowserMetadataFieldProfile) async throws -> [MediaItem]
+    func metadata(itemID: String) async throws -> MediaItem?
+    func setPlayed(itemID: String, played: Bool) async throws
+}
+
 /// An immutable Jellyfin/Emby browse lane captured in the same MainActor turn as a catalog
 /// request. Catalog-derived view ids must never be sent through a facade that can re-read a
 /// newer `AppModel` session after the catalog await; this value binds the opaque authority and
 /// request credentials together before either operation can suspend.
 struct MediaBrowserCatalogClient: Sendable {
-    private enum Core: Sendable {
-        case jellyfin(MediaBrowserBrowseCore<JellyfinBrowseCoreAdapter>)
-        case emby(MediaBrowserBrowseCore<EmbyBrowseCoreAdapter>)
-    }
-
     let backend: MediaBackendKind
     let authority: BrowseSessionAuthority
-    private let core: Core
+    private let core: any MediaBrowserBrowseCoreOperations
 
     @MainActor
     init(appModel: AppModel) throws {
@@ -143,14 +162,7 @@ struct MediaBrowserCatalogClient: Sendable {
         }
         backend = context.backend
         authority = context.authority
-        switch context.backend {
-        case .jellyfin:
-            core = .jellyfin(try JellyfinBrowseService(appModel: appModel).browseCore())
-        case .emby:
-            core = .emby(try EmbyBrowseService(appModel: appModel).browseCore())
-        case .plex:
-            throw LibraryCatalogRepositoryError.backendMismatch
-        }
+        core = try MediaBrowserBrowseService(backend: context.backend, appModel: appModel).anyBrowseCore()
     }
 
     func matches(_ catalog: LibraryCatalogSnapshot) -> Bool {
@@ -166,16 +178,9 @@ struct MediaBrowserCatalogClient: Sendable {
     func searchResults(query: String,
                        views: [MediaBrowserLibraryLink],
                        limitPerLibrary: Int = 50) async throws -> SearchResults {
-        switch core {
-        case .jellyfin(let core):
-            return try await core.searchResults(query: query,
-                                                limitPerLibrary: limitPerLibrary,
-                                                views: views)
-        case .emby(let core):
-            return try await core.searchResults(query: query,
-                                                limitPerLibrary: limitPerLibrary,
-                                                views: views)
-        }
+        try await core.searchResults(query: query,
+                                     limitPerLibrary: limitPerLibrary,
+                                     views: views)
     }
 
     func musicPlaylists(in viewID: String) async throws -> [MediaItem] {
@@ -187,10 +192,7 @@ struct MediaBrowserCatalogClient: Sendable {
             includeItemTypes: "Playlist",
             fields: MediaBrowserMetadataFieldProfiles.music.fields + ",ChildCount"
         )
-        switch core {
-        case .jellyfin(let core): return try await core.itemsPage(query).items
-        case .emby(let core): return try await core.itemsPage(query).items
-        }
+        return try await core.itemsPage(query).items
     }
 }
 
@@ -281,7 +283,7 @@ protocol MediaBrowserBrowseCoreAdapter: Sendable {
 /// authentication context before creating this Sendable value; request execution, response decode,
 /// and DTO mapping then stay off the main actor. PlaybackInfo, downloads, device profiles, and
 /// active-encoding cleanup deliberately remain outside this type so Phase 3 seams stay isolated.
-struct MediaBrowserBrowseCore<Adapter: MediaBrowserBrowseCoreAdapter>: Sendable {
+struct MediaBrowserBrowseCore<Adapter: MediaBrowserBrowseCoreAdapter>: MediaBrowserBrowseCoreOperations, Sendable {
     typealias Send = @Sendable (URLRequest) async throws -> Data
 
     let context: MediaBrowserBrowseContext<Adapter.Identity>
@@ -522,174 +524,93 @@ enum MediaBrowserSearchFanout {
     }
 }
 
-struct JellyfinBrowseCoreAdapter: MediaBrowserBrowseCoreAdapter {
-    typealias Flavor = JellyfinFlavor
-    typealias Identity = JellyfinClientIdentity
+struct MediaBrowserDialectBrowseCoreAdapter<Flavor: MediaBrowserFlavor>: MediaBrowserBrowseCoreAdapter {
+    typealias Identity = MediaBrowserClientIdentity
 
-    let backendID: MediaBackendID = .jellyfin
+    private let library = MediaBrowserLibrary(dialect: Flavor.libraryDialect)
+    var backendID: MediaBackendID { Flavor.backendID }
 
     func userViewsRequest(_ c: MediaBrowserBrowseContext<Identity>) throws -> URLRequest {
-        try JellyfinLibrary.userViewsRequest(server: c.server, token: c.token,
-                                             identity: c.identity, userId: c.userID)
+        try library.userViewsRequest(server: c.server, token: c.token,
+                                     identity: c.identity, userId: c.userID)
     }
 
     func itemCountRequest(_ c: MediaBrowserBrowseContext<Identity>,
                           parentID: String?, recursive: Bool,
                           nameStartsWith: String?, includeItemTypes: String) throws -> URLRequest {
-        try JellyfinLibrary.itemCountRequest(server: c.server, token: c.token, identity: c.identity,
-                                   userId: c.userID, parentId: parentID, recursive: recursive,
-                                   nameStartsWith: nameStartsWith,
-                                   includeItemTypes: includeItemTypes)
+        try library.itemCountRequest(server: c.server, token: c.token, identity: c.identity,
+                                     userId: c.userID, parentId: parentID, recursive: recursive,
+                                     nameStartsWith: nameStartsWith,
+                                     includeItemTypes: includeItemTypes)
     }
 
     func itemsRequest(_ c: MediaBrowserBrowseContext<Identity>,
                       query q: MediaBrowserItemsQuery) throws -> URLRequest {
-        try JellyfinLibrary.itemsRequest(server: c.server, token: c.token, identity: c.identity,
-                                         userId: c.userID, parentId: q.parentID,
-                                         recursive: q.recursive, startIndex: q.startIndex,
-                                         limit: q.limit, searchTerm: q.searchTerm,
-                                         nameStartsWith: q.nameStartsWith, sortBy: q.sortBy,
-                                         sortOrder: q.sortOrder, includeItemTypes: q.includeItemTypes,
-                                         fields: q.fields, albumArtistIds: q.albumArtistIDs,
-                                         artistIds: q.artistIDs, filters: q.filters,
-                                         browseQuery: q.browseQuery)
+        try library.itemsRequest(server: c.server, token: c.token, identity: c.identity,
+                                 userId: c.userID, parentId: q.parentID,
+                                 recursive: q.recursive, startIndex: q.startIndex,
+                                 limit: q.limit, searchTerm: q.searchTerm,
+                                 nameStartsWith: q.nameStartsWith, sortBy: q.sortBy,
+                                 sortOrder: q.sortOrder, includeItemTypes: q.includeItemTypes,
+                                 fields: q.fields, albumArtistIds: q.albumArtistIDs,
+                                 artistIds: q.artistIDs, filters: q.filters,
+                                 browseQuery: q.browseQuery)
     }
 
     func albumArtistsRequest(_ c: MediaBrowserBrowseContext<Identity>, parentID: String?,
                              startIndex: Int?, limit: Int?, nameStartsWith: String?,
                              sortBy: String, sortOrder: String) throws -> URLRequest {
-        try JellyfinLibrary.albumArtistsRequest(server: c.server, token: c.token,
-                                                identity: c.identity, userId: c.userID,
-                                                parentId: parentID, startIndex: startIndex,
-                                                limit: limit, nameStartsWith: nameStartsWith,
-                                                sortBy: sortBy, sortOrder: sortOrder)
+        try library.albumArtistsRequest(server: c.server, token: c.token,
+                                        identity: c.identity, userId: c.userID,
+                                        parentId: parentID, startIndex: startIndex,
+                                        limit: limit, nameStartsWith: nameStartsWith,
+                                        sortBy: sortBy, sortOrder: sortOrder)
     }
 
     func playlistItemsRequest(_ c: MediaBrowserBrowseContext<Identity>, playlistID: String,
                               startIndex: Int?, limit: Int?) throws -> URLRequest {
-        try JellyfinLibrary.playlistItemsRequest(server: c.server, token: c.token,
-                                                 identity: c.identity, userId: c.userID,
-                                                 playlistId: playlistID,
-                                                 startIndex: startIndex, limit: limit)
-    }
-
-    func resumeItemsRequest(_ c: MediaBrowserBrowseContext<Identity>, parentID: String?, startIndex: Int?, limit: Int) throws -> URLRequest {
-        try JellyfinLibrary.resumeItemsRequest(server: c.server, token: c.token,
-                                               identity: c.identity, userId: c.userID,
-                                               parentId: parentID, startIndex: startIndex, limit: limit)
-    }
-
-    func nextUpRequest(_ c: MediaBrowserBrowseContext<Identity>, parentID: String?, startIndex: Int?, limit: Int) throws -> URLRequest {
-        try JellyfinLibrary.nextUpRequest(server: c.server, token: c.token,
+        try library.playlistItemsRequest(server: c.server, token: c.token,
                                          identity: c.identity, userId: c.userID,
-                                         parentId: parentID, startIndex: startIndex, limit: limit)
+                                         playlistId: playlistID,
+                                         startIndex: startIndex, limit: limit)
+    }
+
+    func resumeItemsRequest(_ c: MediaBrowserBrowseContext<Identity>, parentID: String?,
+                            startIndex: Int?, limit: Int) throws -> URLRequest {
+        try library.resumeItemsRequest(server: c.server, token: c.token,
+                                       identity: c.identity, userId: c.userID,
+                                       parentId: parentID, startIndex: startIndex, limit: limit)
+    }
+
+    func nextUpRequest(_ c: MediaBrowserBrowseContext<Identity>, parentID: String?,
+                       startIndex: Int?, limit: Int) throws -> URLRequest {
+        try library.nextUpRequest(server: c.server, token: c.token,
+                                  identity: c.identity, userId: c.userID,
+                                  parentId: parentID, startIndex: startIndex, limit: limit)
     }
 
     func latestItemsRequest(_ c: MediaBrowserBrowseContext<Identity>, parentID: String?,
                             includeItemTypes: String, limit: Int,
                             metadataProfile: MediaBrowserMetadataFieldProfile) throws -> URLRequest {
-        try JellyfinLibrary.latestItemsRequest(server: c.server, token: c.token,
-                                               identity: c.identity, userId: c.userID,
-                                               parentId: parentID,
-                                               includeItemTypes: includeItemTypes, limit: limit,
-                                               metadataProfile: metadataProfile)
+        try library.latestItemsRequest(server: c.server, token: c.token,
+                                       identity: c.identity, userId: c.userID,
+                                       parentId: parentID,
+                                       includeItemTypes: includeItemTypes, limit: limit,
+                                       metadataProfile: metadataProfile)
     }
 
     func metadataRequest(_ c: MediaBrowserBrowseContext<Identity>, itemID: String) throws -> URLRequest {
-        try JellyfinLibrary.itemRequest(server: c.server, token: c.token,
-                                       identity: c.identity, userId: c.userID, itemId: itemID)
+        try library.itemRequest(server: c.server, token: c.token,
+                                identity: c.identity, userId: c.userID, itemId: itemID)
     }
 
     func setPlayedRequest(_ c: MediaBrowserBrowseContext<Identity>, itemID: String,
                           played: Bool) throws -> URLRequest {
-        try JellyfinLibrary.markPlayedRequest(server: c.server, token: c.token,
-                                              identity: c.identity, userId: c.userID,
-                                              itemId: itemID, played: played)
+        try library.markPlayedRequest(server: c.server, token: c.token,
+                                      identity: c.identity, userId: c.userID,
+                                      itemId: itemID, played: played)
     }
 }
 
-struct EmbyBrowseCoreAdapter: MediaBrowserBrowseCoreAdapter {
-    typealias Flavor = EmbyFlavor
-    typealias Identity = EmbyClientIdentity
-
-    let backendID: MediaBackendID = .emby
-
-    func userViewsRequest(_ c: MediaBrowserBrowseContext<Identity>) throws -> URLRequest {
-        try EmbyLibrary.userViewsRequest(server: c.server, token: c.token,
-                                        identity: c.identity, userId: c.userID)
-    }
-
-    func itemCountRequest(_ c: MediaBrowserBrowseContext<Identity>,
-                          parentID: String?, recursive: Bool,
-                          nameStartsWith: String?, includeItemTypes: String) throws -> URLRequest {
-        try EmbyLibrary.itemCountRequest(server: c.server, token: c.token, identity: c.identity,
-                                   userId: c.userID, parentId: parentID, recursive: recursive,
-                                   nameStartsWith: nameStartsWith,
-                                   includeItemTypes: includeItemTypes)
-    }
-
-    func itemsRequest(_ c: MediaBrowserBrowseContext<Identity>,
-                      query q: MediaBrowserItemsQuery) throws -> URLRequest {
-        try EmbyLibrary.itemsRequest(server: c.server, token: c.token, identity: c.identity,
-                                    userId: c.userID, parentId: q.parentID,
-                                    recursive: q.recursive, startIndex: q.startIndex,
-                                    limit: q.limit, searchTerm: q.searchTerm,
-                                    nameStartsWith: q.nameStartsWith, sortBy: q.sortBy,
-                                    sortOrder: q.sortOrder, includeItemTypes: q.includeItemTypes,
-                                    fields: q.fields, albumArtistIds: q.albumArtistIDs,
-                                    artistIds: q.artistIDs, filters: q.filters,
-                                    browseQuery: q.browseQuery)
-    }
-
-    func albumArtistsRequest(_ c: MediaBrowserBrowseContext<Identity>, parentID: String?,
-                             startIndex: Int?, limit: Int?, nameStartsWith: String?,
-                             sortBy: String, sortOrder: String) throws -> URLRequest {
-        try EmbyLibrary.albumArtistsRequest(server: c.server, token: c.token,
-                                           identity: c.identity, userId: c.userID,
-                                           parentId: parentID, startIndex: startIndex,
-                                           limit: limit, nameStartsWith: nameStartsWith,
-                                           sortBy: sortBy, sortOrder: sortOrder)
-    }
-
-    func playlistItemsRequest(_ c: MediaBrowserBrowseContext<Identity>, playlistID: String,
-                              startIndex: Int?, limit: Int?) throws -> URLRequest {
-        try EmbyLibrary.playlistItemsRequest(server: c.server, token: c.token,
-                                            identity: c.identity, userId: c.userID,
-                                            playlistId: playlistID,
-                                            startIndex: startIndex, limit: limit)
-    }
-
-    func resumeItemsRequest(_ c: MediaBrowserBrowseContext<Identity>, parentID: String?, startIndex: Int?, limit: Int) throws -> URLRequest {
-        try EmbyLibrary.resumeItemsRequest(server: c.server, token: c.token,
-                                          identity: c.identity, userId: c.userID,
-                                          parentId: parentID, startIndex: startIndex, limit: limit)
-    }
-
-    func nextUpRequest(_ c: MediaBrowserBrowseContext<Identity>, parentID: String?, startIndex: Int?, limit: Int) throws -> URLRequest {
-        try EmbyLibrary.nextUpRequest(server: c.server, token: c.token,
-                                     identity: c.identity, userId: c.userID,
-                                     parentId: parentID, startIndex: startIndex, limit: limit)
-    }
-
-    func latestItemsRequest(_ c: MediaBrowserBrowseContext<Identity>, parentID: String?,
-                            includeItemTypes: String, limit: Int,
-                            metadataProfile: MediaBrowserMetadataFieldProfile) throws -> URLRequest {
-        try EmbyLibrary.latestItemsRequest(server: c.server, token: c.token,
-                                          identity: c.identity, userId: c.userID,
-                                          parentId: parentID,
-                                          includeItemTypes: includeItemTypes, limit: limit,
-                                          metadataProfile: metadataProfile)
-    }
-
-    func metadataRequest(_ c: MediaBrowserBrowseContext<Identity>, itemID: String) throws -> URLRequest {
-        try EmbyLibrary.itemRequest(server: c.server, token: c.token,
-                                   identity: c.identity, userId: c.userID, itemId: itemID)
-    }
-
-    func setPlayedRequest(_ c: MediaBrowserBrowseContext<Identity>, itemID: String,
-                          played: Bool) throws -> URLRequest {
-        try EmbyLibrary.markPlayedRequest(server: c.server, token: c.token,
-                                         identity: c.identity, userId: c.userID,
-                                         itemId: itemID, played: played)
-    }
-}
+typealias JellyfinBrowseCoreAdapter = MediaBrowserDialectBrowseCoreAdapter<JellyfinFlavor>
+typealias EmbyBrowseCoreAdapter = MediaBrowserDialectBrowseCoreAdapter<EmbyFlavor>

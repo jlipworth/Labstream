@@ -1340,10 +1340,8 @@ struct DetailView: View {
                                           appModel: AppModel) async -> String? {
         let full: MediaItem?
         switch backend {
-        case .jellyfin:
-            full = try? await JellyfinBrowseService(appModel: appModel).metadata(itemId: ratingKey)
-        case .emby:
-            full = try? await EmbyBrowseService(appModel: appModel).metadata(itemId: ratingKey)
+        case .jellyfin, .emby:
+            full = try? await MediaBrowserBrowseService(backend: backend, appModel: appModel).metadata(itemId: ratingKey)
         case .plex:
             guard let service = try? PlexBrowseService(appModel: appModel) else { return nil }
             full = try? await service.metadata(ratingKey: ratingKey)
@@ -1976,14 +1974,9 @@ struct DetailView: View {
         switch actionBackend {
         case .plex:
             relatedShelf = detailed.relatedItems ?? []
-        case .jellyfin:
+        case .jellyfin, .emby:
             guard shouldFetchRelatedMedia else { relatedShelf = []; return }
-            let items = await JellyfinBrowseService(appModel: appModel).relatedMedia(itemId: key)
-            guard detailed.ratingKey == key, !Task.isCancelled else { return }
-            relatedShelf = items
-        case .emby:
-            guard shouldFetchRelatedMedia else { relatedShelf = []; return }
-            let items = await EmbyBrowseService(appModel: appModel).relatedMedia(itemId: key)
+            let items = await MediaBrowserBrowseService(backend: actionBackend, appModel: appModel).relatedMedia(itemId: key)
             guard detailed.ratingKey == key, !Task.isCancelled else { return }
             relatedShelf = items
         }

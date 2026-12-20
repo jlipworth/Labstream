@@ -3,35 +3,22 @@ import Foundation
 import os
 import PMSKit
 
-private protocol PlaybackProbeService: MediaBrowserBrowseFacade {
-    func metadata(itemId: String) async throws -> MediaItem
-    func probeSourceBinding(itemId: String) async throws -> Data
-}
-
-extension JellyfinBrowseService: PlaybackProbeService {}
-extension EmbyBrowseService: PlaybackProbeService {}
-
 /// Use the requested backend's restored session and the same playback path as Detail.
 @MainActor
 enum DebugMediaBrowserPlaybackProbe {
     static func runIfRequested(appModel: AppModel) async {
         let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("--vp-probe-jellyfin-playback") {
+        for (flag, backend) in [("--vp-probe-jellyfin-playback", MediaBackendKind.jellyfin),
+                                ("--vp-probe-emby-playback", MediaBackendKind.emby)] where arguments.contains(flag) {
             await DebugPlaybackProbeSupport.withTemporaryDiagnosticsEnabled {
-                await run(arguments, appModel: appModel, backend: .jellyfin,
-                          service: JellyfinBrowseService(appModel: appModel), fields: JellyfinLibrary.fullItemFields)
-            }
-        }
-        if arguments.contains("--vp-probe-emby-playback") {
-            await DebugPlaybackProbeSupport.withTemporaryDiagnosticsEnabled {
-                await run(arguments, appModel: appModel, backend: .emby,
-                          service: EmbyBrowseService(appModel: appModel), fields: EmbyLibrary.fullItemFields)
+                await run(arguments, appModel: appModel, backend: backend,
+                          service: MediaBrowserBrowseService(backend: backend, appModel: appModel))
             }
         }
     }
 
     private static func run(_ arguments: [String], appModel: AppModel, backend: MediaBackendKind,
-                            service: some PlaybackProbeService, fields: String) async {
+                            service: MediaBrowserBrowseService) async {
         let log = Logger(subsystem: "org.labstream.Labstream", category: backend.displayName + "Probe")
         let name = backend.rawValue
         guard let options = DebugPlaybackProbeSupport.launchOptions(from: arguments,
@@ -67,7 +54,7 @@ enum DebugMediaBrowserPlaybackProbe {
 
         var scenarioOwnsCleanup = false
         do {
-            let item = try await resolveItem(query: query, service: service, fields: fields,
+            let item = try await resolveItem(query: query, service: service,
                 expectedItemID: DebugLaunchArguments.value(after: "--vp-probe-expected-item-id", in: arguments))
             let detailed = try await service.metadata(itemId: item.ratingKey)
             if arguments.contains("--vp-probe-discover-source") {
@@ -114,11 +101,11 @@ enum DebugMediaBrowserPlaybackProbe {
         }
     }
 
-    private static func resolveItem(query: String, service: some PlaybackProbeService, fields: String,
+    private static func resolveItem(query: String, service: MediaBrowserBrowseService,
                                     expectedItemID: String?) async throws -> MediaItem {
-        let items = try await service.browseCore().items(MediaBrowserItemsQuery(
-            parentID: nil, recursive: true, limit: 20, searchTerm: query,
-            includeItemTypes: "Movie,Episode", fields: fields))
+        let items = try await service.items(parentId: nil, recursive: true, limit: 20,
+                                            searchTerm: query, includeItemTypes: "Movie,Episode",
+                                            fields: MediaBrowserLibrary.fullItemFields)
         let playable = items.filter { !$0.isContainer && !$0.isMusic }
         if let index = PlaybackProbeSelection.mediaBrowserItemIndex(
             items: playable, query: query, expectedItemID: expectedItemID) {

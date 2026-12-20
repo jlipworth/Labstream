@@ -74,20 +74,15 @@ struct LibraryCatalogLoader {
                 }
                 return try await service.libraries().map(LibraryCatalogDescriptor.init(plex:))
             }
-        case .jellyfin:
-            let core = try? JellyfinBrowseService(appModel: appModel).browseCore()
+        case .jellyfin, .emby:
+            let core = try? MediaBrowserBrowseService(backend: backend, appModel: appModel).anyBrowseCore()
+            let missingError: Error = backend == .emby
+                ? EmbyBrowseService.ServiceError.notAuthenticated
+                : JellyfinBrowseService.ServiceError.notAuthenticated
             fetch = {
-                guard let core else { throw JellyfinBrowseService.ServiceError.notAuthenticated }
+                guard let core else { throw missingError }
                 return try await core.userViewLinks().map {
-                    LibraryCatalogDescriptor(mediaBrowser: $0, backend: .jellyfin)
-                }
-            }
-        case .emby:
-            let core = try? EmbyBrowseService(appModel: appModel).browseCore()
-            fetch = {
-                guard let core else { throw EmbyBrowseService.ServiceError.notAuthenticated }
-                return try await core.userViewLinks().map {
-                    LibraryCatalogDescriptor(mediaBrowser: $0, backend: .emby)
+                    LibraryCatalogDescriptor(mediaBrowser: $0, backend: backend)
                 }
             }
         }

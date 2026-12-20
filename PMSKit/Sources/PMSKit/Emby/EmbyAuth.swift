@@ -17,11 +17,7 @@ public struct EmbyServerInfo: Decodable, Sendable, Equatable {
 }
 
 public enum EmbyAuth {
-    /// Build the canonical Emby identity header value.
-    ///
-    /// DIVERGENCE FROM JELLYFIN: the scheme prefix is `Emby ` (NOT `MediaBrowser `), and
-    /// the canonical Emby form additionally carries `UserId=".."` inside the header when
-    /// known. `UserId`/`Token` are only included once available.
+    /// Build the canonical Emby identity header value (`Emby UserId="..", Client="..", ...`).
     public static func authorizationHeader(identity: EmbyClientIdentity,
                                            userId: String? = nil,
                                            token: String? = nil) -> String {
@@ -50,7 +46,7 @@ public enum EmbyAuth {
 
     /// `GET /System/Info/Public` — UNAUTHENTICATED. Used for pre-login validation.
     public static func serverInfoRequest(server: URL) throws -> URLRequest {
-        let url = try EmbyPlayback.embyURL(server: server, path: "/System/Info/Public")
+        let url = try MediaBrowserPlayback.trustedURL(server: server, path: "/System/Info/Public")
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -63,17 +59,8 @@ public enum EmbyAuth {
                                                  username: String,
                                                  password: String,
                                                  identity: EmbyClientIdentity) throws -> URLRequest {
-        let url = try EmbyPlayback.embyURL(server: server, path: "/Users/AuthenticateByName")
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(authorizationHeader(identity: identity), forHTTPHeaderField: "Authorization")
-        req.httpBody = try JSONSerialization.data(withJSONObject: [
-            "Username": username,
-            "Pw": password,
-        ], options: [.sortedKeys])
-        return req
+        try MediaBrowserAuth.authenticateByNameRequest(
+            dialect: .emby, server: server, username: username, password: password, identity: identity)
     }
 
     /// `POST /Sessions/Logout`. Clear the local session even if this fails.
@@ -81,26 +68,16 @@ public enum EmbyAuth {
                                      token: String,
                                      identity: EmbyClientIdentity,
                                      userId: String) throws -> URLRequest {
-        let url = try EmbyPlayback.embyURL(server: server, path: "/Sessions/Logout")
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        applyAuth(to: &req, identity: identity, userId: userId, token: token)
-        return req
+        try MediaBrowserAuth.logoutRequest(
+            dialect: .emby, server: server, token: token, identity: identity, userId: userId)
     }
 
-    /// Authenticated user identity probe used to validate a saved `(server,user,token)` tuple
-    /// without depending on that user's current library-view permissions.
+    /// Authenticated user identity probe (`/Users/{id}`).
     public static func currentUserRequest(server: URL,
                                           token: String,
                                           identity: EmbyClientIdentity,
                                           userId: String) throws -> URLRequest {
-        let encodedUserID = userId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? userId
-        let url = try EmbyPlayback.embyURL(server: server, path: "/Users/\(encodedUserID)")
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        applyAuth(to: &req, identity: identity, userId: userId, token: token)
-        return req
+        try MediaBrowserAuth.currentUserRequest(
+            dialect: .emby, server: server, token: token, identity: identity, userId: userId)
     }
 }

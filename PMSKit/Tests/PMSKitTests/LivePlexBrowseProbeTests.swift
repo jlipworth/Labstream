@@ -59,7 +59,7 @@ struct LivePlexBrowseProbeTests {
     /// `X-Plex-Container-Start/-Size` query items the app's grid uses. Decoded with
     /// `MetadataResponse`.
     private func sectionGridRequest(_ cfg: LiveProbeConfig, sectionKey: String, start: Int, size: Int) -> PlexRequest {
-        PlexBrowseRequest.sectionItems(server: cfg.server,
+        PlexLibraryBrowseRequest.sectionItems(server: cfg.server,
                                        token: cfg.token,
                                        identity: cfg.identity,
                                        sectionKey: sectionKey,

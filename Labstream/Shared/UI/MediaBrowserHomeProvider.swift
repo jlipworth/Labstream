@@ -82,14 +82,8 @@ struct MediaBrowserHomeProvider {
         visibilityLegacyBackendKeys = appModel.libraryVisibilityLegacyBackendKeys
         visibilityStore = LibraryVisibilityStore()
 
-        switch appModel.activeBackend {
-        case .emby:
-            browser = EmbyBrowseService(appModel: appModel)
-        case .jellyfin:
-            browser = JellyfinBrowseService(appModel: appModel)
-        case .plex:
-            return nil
-        }
+        guard appModel.activeBackend.isMediaBrowser else { return nil }
+        browser = MediaBrowserBrowseService(backend: appModel.activeBackend, appModel: appModel)
     }
 
     /// Deterministic execution seam. Production still uses the initializer above; tests can bind
@@ -301,22 +295,7 @@ protocol MediaBrowserHomeBrowsing: Sendable {
     func homeLatestItems(parentId: String, includeItemTypes: String, limit: Int) async throws -> [MediaItem]
 }
 
-extension JellyfinBrowseService: MediaBrowserHomeBrowsing {
-    func homeResumeItems(limit: Int) async throws -> [MediaItem] {
-        try await resumeItems(limit: limit)
-    }
-
-    func homeNextUp(limit: Int) async throws -> [MediaItem] {
-        try await nextUp(limit: limit)
-    }
-
-    func homeLatestItems(parentId: String, includeItemTypes: String, limit: Int) async throws -> [MediaItem] {
-        try await latestItems(parentId: parentId, includeItemTypes: includeItemTypes, limit: limit,
-                              metadataProfile: MediaBrowserMetadataFieldProfiles.home)
-    }
-}
-
-extension EmbyBrowseService: MediaBrowserHomeBrowsing {
+extension MediaBrowserBrowseService: MediaBrowserHomeBrowsing {
     func homeResumeItems(limit: Int) async throws -> [MediaItem] {
         try await resumeItems(limit: limit)
     }

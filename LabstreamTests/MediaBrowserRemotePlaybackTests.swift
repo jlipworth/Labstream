@@ -97,6 +97,35 @@ struct MediaBrowserRemotePlaybackTests {
             requestStillCurrent: false, context: current, appModel: appModel))
     }
 
+    @Test func itemWithResumeRewindPreservesExtendedMediaItemFields() {
+        let altVersion = MediaItem(ratingKey: "v2", title: "Movie", type: "movie", year: 2024)
+        let extra = MediaItem(ratingKey: "extra-1", title: "Trailer", type: "clip", subtype: "trailer")
+        let availability = MediaRelatedAvailability(extraIds: ["extra-1"],
+                                                    localTrailerCount: 1,
+                                                    specialFeatureCount: 3)
+        let original = MediaItem(ratingKey: "m1",
+                                 key: "/library/metadata/m1",
+                                 title: "Movie",
+                                 type: "clip",
+                                 subtype: "trailer",
+                                 duration: 120_000,
+                                 viewOffset: 45_000,
+                                 viewCount: 0,
+                                 year: 2024,
+                                 versions: [altVersion],
+                                 providerIds: ["Tmdb": "42"],
+                                 relatedItems: [extra],
+                                 relatedAvailability: availability)
+
+        let rewound = DetailPlaybackLauncher.itemWithResumeRewind(original, resumeRewindSeconds: 5)
+        #expect(rewound.viewOffset == 40_000)
+        #expect(rewound.subtype == "trailer")
+        #expect(rewound.versions?.map(\.ratingKey) == ["v2"])
+        #expect(rewound.providerIds == ["Tmdb": "42"])
+        #expect(rewound.relatedItems?.map(\.ratingKey) == ["extra-1"])
+        #expect(rewound.relatedAvailability == availability)
+    }
+
     private func configuredAppModel(token: String) -> AppModel {
         let model = AppModel(identity: identity(), activeBackend: .jellyfin)
         model.jellyfinServerBaseURL = URL(string: "https://jellyfin.example.test")!

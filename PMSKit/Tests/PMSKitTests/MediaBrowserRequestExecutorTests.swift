@@ -32,7 +32,7 @@ struct MediaBrowserRequestExecutorTests {
         let executor = MediaBrowserRequestExecutor { _ in
             (body, Self.httpResponse(status: 204))
         }
-        let request = MediaBrowserRequest(URLRequest(url: URL(string: "https://media.example.test/Delete")!))
+        let request = URLRequest(url: URL(string: "https://media.example.test/Delete")!)
 
         let data = try await executor.send(request)
 

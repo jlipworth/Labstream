@@ -212,22 +212,14 @@ private func mediaBrowserItemsPage(backend: MediaBackendID,
                                    nameStartsWith: String? = nil,
                                    includeItemTypes: String,
                                    browseQuery: LibraryBrowseQuery = .default) async throws -> (items: [MediaItem], total: Int?) {
-    switch backend {
-    case .jellyfin:
-        return try await JellyfinBrowseService(appModel: appModel).itemsPage(
-            parentId: view.id, recursive: recursive, startIndex: startIndex, limit: limit,
-            nameStartsWith: nameStartsWith, includeItemTypes: includeItemTypes,
-            fields: MediaBrowserMetadataFieldProfiles.grid.fields, browseQuery: browseQuery
-        )
-    case .emby:
-        return try await EmbyBrowseService(appModel: appModel).itemsPage(
-            parentId: view.id, recursive: recursive, startIndex: startIndex, limit: limit,
-            nameStartsWith: nameStartsWith, includeItemTypes: includeItemTypes,
-            fields: MediaBrowserMetadataFieldProfiles.grid.fields, browseQuery: browseQuery
-        )
-    case .plex:
+    guard let kind = MediaBackendKind(rawValue: backend.rawValue), kind.isMediaBrowser else {
         preconditionFailure("Plex does not use MediaBrowser paging")
     }
+    return try await MediaBrowserBrowseService(backend: kind, appModel: appModel).itemsPage(
+        parentId: view.id, recursive: recursive, startIndex: startIndex, limit: limit,
+        nameStartsWith: nameStartsWith, includeItemTypes: includeItemTypes,
+        fields: MediaBrowserMetadataFieldProfiles.grid.fields, browseQuery: browseQuery
+    )
 }
 
 /// Probe each A-Z letter's MediaBrowser item count with a four-request bound (GH #96). Individual
@@ -236,25 +228,21 @@ private func mediaBrowserItemsPage(backend: MediaBackendID,
 private func mediaBrowserAlphabetCounts(backend: MediaBackendID,
                                         appModel: AppModel,
                                         view: MediaBrowserLibraryLink) async -> [(display: String, count: Int)] {
+    guard let kind = MediaBackendKind(rawValue: backend.rawValue), kind.isMediaBrowser else {
+        preconditionFailure("Plex does not use MediaBrowser paging")
+    }
+    let service = MediaBrowserBrowseService(backend: kind, appModel: appModel)
     let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ").map(String.init)
     let itemTypes = MediaBrowserLibraryGridPolicy.itemTypes(collectionType: view.collectionType)
     let recursive = MediaBrowserLibraryGridPolicy.recursive(collectionType: view.collectionType)
     return (try? await AlphabetCountFanout.counts(letters: letters) { letter in
         // Count-only request: the rail needs `TotalRecordCount`, never the rows. Fall back to
         // a one-row page if a server ever omits the total from a `Limit=0` response.
-        let count: Int? = switch backend {
-        case .jellyfin:
-            try await JellyfinBrowseService(appModel: appModel).itemCount(
-                parentId: view.id, recursive: recursive,
-                nameStartsWith: letter, includeItemTypes: itemTypes)
-        case .emby:
-            try await EmbyBrowseService(appModel: appModel).itemCount(
-                parentId: view.id, recursive: recursive,
-                nameStartsWith: letter, includeItemTypes: itemTypes)
-        case .plex:
-            preconditionFailure("Plex does not use MediaBrowser paging")
+        if let count = try await service.itemCount(
+            parentId: view.id, recursive: recursive,
+            nameStartsWith: letter, includeItemTypes: itemTypes) {
+            return count
         }
-        if let count { return count }
         let page = try await mediaBrowserItemsPage(
             backend: backend, view: view, appModel: appModel,
             recursive: recursive, startIndex: nil, limit: 1,

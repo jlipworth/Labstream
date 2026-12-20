@@ -17,10 +17,10 @@ struct WatchTogetherMediaLookup {
         let snapshots: [MediaItem]
         switch lookupContext.backend {
         case .plex:
-            let request = BrowseAPI.search(server: lookupContext.session.baseURL,
-                                           token: lookupContext.session.token,
-                                           identity: lookupContext.clientIdentity,
-                                           query: trimmed)
+            let request = PlexBrowseRequest.search(server: lookupContext.session.baseURL,
+                                                   token: lookupContext.session.token,
+                                                   identity: lookupContext.clientIdentity,
+                                                   query: trimmed)
             guard let response = try? await appModel.client.send(request, as: HubsResponse.self) else {
                 return []
             }

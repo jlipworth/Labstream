@@ -40,14 +40,8 @@ enum DetailMetadataLoader {
         }
 
         switch backend {
-        case .jellyfin:
-            if let full = try? await JellyfinBrowseService(appModel: appModel).metadata(itemId: ratingKey) {
-                return .success(full)
-            }
-            return .failure("metadata_unavailable")
-
-        case .emby:
-            if let full = try? await EmbyBrowseService(appModel: appModel).metadata(itemId: ratingKey) {
+        case .jellyfin, .emby:
+            if let full = try? await MediaBrowserBrowseService(backend: backend, appModel: appModel).metadata(itemId: ratingKey) {
                 return .success(full)
             }
             return .failure("metadata_unavailable")

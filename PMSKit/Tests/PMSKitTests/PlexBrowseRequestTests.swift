@@ -23,7 +23,7 @@ private struct BrowseRequestGolden {
         ),
         BrowseRequestGolden(
             name: "section items",
-            request: PlexBrowseRequest.sectionItems(
+            request: PlexLibraryBrowseRequest.sectionItems(
                 server: server,
                 token: token,
                 identity: identity,
@@ -119,21 +119,21 @@ private struct BrowseRequestGolden {
     let server = TestFixtures.plexServer
     let identity = TestFixtures.plexIdentity
 
-    let empty = PlexBrowseRequest.sectionItems(
+    let empty = PlexLibraryBrowseRequest.sectionItems(
         server: server, token: "tok", identity: identity, sectionKey: "1"
     )
-    #expect(empty.queryItems.isEmpty)
+    #expect(empty.queryItems == [URLQueryItem(name: "sort", value: "titleSort")])
 
-    let startOnly = PlexBrowseRequest.sectionItems(
+    let startOnly = PlexLibraryBrowseRequest.sectionItems(
         server: server, token: "tok", identity: identity,
         sectionKey: "1", containerStart: 20
     )
-    let sizeOnly = PlexBrowseRequest.sectionItems(
+    let sizeOnly = PlexLibraryBrowseRequest.sectionItems(
         server: server, token: "tok", identity: identity,
         sectionKey: "1", containerSize: 20
     )
-    #expect(startOnly.queryItems.isEmpty)
-    #expect(sizeOnly.queryItems.isEmpty)
+    #expect(startOnly.queryItems == [URLQueryItem(name: "sort", value: "titleSort")])
+    #expect(sizeOnly.queryItems == [URLQueryItem(name: "sort", value: "titleSort")])
 
     let untypedInitials = PlexBrowseRequest.firstCharacters(
         server: server, token: "tok", identity: identity, sectionKey: "1"
@@ -141,21 +141,9 @@ private struct BrowseRequestGolden {
     #expect(untypedInitials.queryItems.isEmpty)
 }
 
-@Test func plexBrowseChildrenDelegatesToAuthoritativeBuilder() {
-    let server = TestFixtures.plexServer
-    let identity = TestFixtures.plexIdentity
-    let forwarded = PlexBrowseRequest.children(
-        server: server, token: "tok", identity: identity, ratingKey: "42"
-    )
-    let authoritative = ChildrenRequest.children(
-        server: server, token: "tok", identity: identity, ratingKey: "42"
-    )
-    #expect(forwarded == authoritative)
-}
-
 @Test func plexBrowseBuilderPreservesBasePathAndOrderedEncodedQuery() throws {
     let server = try #require(URL(string: "https://plex.example.test/proxy/root"))
-    let request = PlexBrowseRequest.sectionItems(
+    let request = PlexLibraryBrowseRequest.sectionItems(
         server: server,
         token: "tok",
         identity: TestFixtures.plexIdentity,

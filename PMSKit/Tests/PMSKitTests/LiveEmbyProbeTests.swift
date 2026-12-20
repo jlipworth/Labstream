@@ -183,8 +183,7 @@ struct LiveEmbyProbeTests {
                 identity: cfg.embyIdentity,
                 token: cfg.token,
                 userId: cfg.userId,
-                itemId: cfg.itemId,
-                subtitleStreamIndex: subtitleIndex)
+                itemId: cfg.itemId)
             print(">>> LIVE [subtitle] resolved playMethod=\(resolvedSub.playMethod) usesServerEncoding=\(resolvedSub.usesServerEncoding)")
             // Burning a subtitle into the picture requires re-encoding the video → transcode.
             #expect(resolvedSub.playMethod == .transcode,

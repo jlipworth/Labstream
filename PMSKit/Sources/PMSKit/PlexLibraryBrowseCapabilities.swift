@@ -6,51 +6,8 @@ import Foundation
 /// Plex media-query facets the server/library wants a client to expose. The app
 /// maps only these descriptors into visible controls so unsupported facets are
 /// hidden instead of being sent and silently ignored.
-public struct PlexLibrarySectionFiltersResponse: Decodable, Sendable, Equatable {
-    public let mediaContainer: Container
-    enum CodingKeys: String, CodingKey { case mediaContainer = "MediaContainer" }
-
-    public struct Container: Decodable, Sendable, Equatable {
-        public let directory: [PlexLibraryFilterDescriptor]
-        enum CodingKeys: String, CodingKey { case directory = "Directory" }
-
-        public init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.directory = try c.decodeIfPresent([PlexLibraryFilterDescriptor].self, forKey: .directory) ?? []
-        }
-
-        public init(directory: [PlexLibraryFilterDescriptor]) {
-            self.directory = directory
-        }
-    }
-
-    public init(mediaContainer: Container) {
-        self.mediaContainer = mediaContainer
-    }
-}
-
-public struct PlexLibrarySectionSortsResponse: Decodable, Sendable, Equatable {
-    public let mediaContainer: Container
-    enum CodingKeys: String, CodingKey { case mediaContainer = "MediaContainer" }
-
-    public struct Container: Decodable, Sendable, Equatable {
-        public let directory: [PlexLibrarySortDescriptor]
-        enum CodingKeys: String, CodingKey { case directory = "Directory" }
-
-        public init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.directory = try c.decodeIfPresent([PlexLibrarySortDescriptor].self, forKey: .directory) ?? []
-        }
-
-        public init(directory: [PlexLibrarySortDescriptor]) {
-            self.directory = directory
-        }
-    }
-
-    public init(mediaContainer: Container) {
-        self.mediaContainer = mediaContainer
-    }
-}
+public typealias PlexLibrarySectionFiltersResponse = PlexDirectoryResponse<PlexLibraryFilterDescriptor>
+public typealias PlexLibrarySectionSortsResponse = PlexDirectoryResponse<PlexLibrarySortDescriptor>
 
 public struct PlexLibraryFilterDescriptor: Decodable, Sendable, Equatable {
     public let filter: String?

@@ -537,6 +537,8 @@ private struct ExecutionProbeObservation: Sendable {
 
 private enum ExecutionProbeFlavor: MediaBrowserFlavor {
     static let mapRanOnMain = TestLockedBox<Bool?>(nil)
+    static let libraryDialect: MediaBrowserLibraryQueryDialect = .jellyfin
+    static let backendID: MediaBackendID = .jellyfin
 
     static var syntheticScheme: String {
         mapRanOnMain.withValue { $0 = Thread.isMainThread }

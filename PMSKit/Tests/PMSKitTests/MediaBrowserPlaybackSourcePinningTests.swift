@@ -27,8 +27,7 @@ struct MediaBrowserPlaybackSourcePinningTests {
             identity: EmbyClientIdentity(client: "Labstream", device: "Test",
                                           deviceId: "device", version: "1"),
             token: "token", userId: "user", itemId: "item",
-            preferredMediaSourceId: "selected", audioStreamIndex: 12,
-            subtitleStreamIndex: 19)
+            preferredMediaSourceId: "selected", audioStreamIndex: 12)
         #expect(result.mediaSourceId == "selected")
         #expect(result.sourceMetadata.audioCodec == "aac")
     }

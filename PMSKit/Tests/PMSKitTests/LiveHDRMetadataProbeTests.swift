@@ -118,7 +118,7 @@ struct LiveHDRMetadataProbeTests {
     @Test func embyMediaStreamsClassify() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let serverString = env["EMBY_LIVE_SERVER"],
-              let server = try? EmbyServerURL.normalized(serverString),
+              let server = MediaBrowserURL.normalizedServerURL(serverString),
               let token = env["EMBY_LIVE_TOKEN"], !token.isEmpty,
               let userId = env["EMBY_LIVE_USER_ID"], !userId.isEmpty else {
             print(">>> LIVE [emby-hdr] skipped: EMBY_LIVE_SERVER / EMBY_LIVE_TOKEN / EMBY_LIVE_USER_ID not set")

@@ -136,12 +136,8 @@ struct MediaItemEntityQuery: EntityStringQuery {
             guard let service = plexBrowseService(context: ctx),
                   let items = try? await service.onDeck() else { return [] }
             suggestions = items
-        case .jellyfin:
-            let service = JellyfinBrowseService(appModel: appModel)
-            let resume = (try? await service.resumeItems(limit: 10)) ?? []
-            suggestions = resume.isEmpty ? ((try? await service.nextUp(limit: 10)) ?? []) : resume
-        case .emby:
-            let service = EmbyBrowseService(appModel: appModel)
+        case .jellyfin, .emby:
+            let service = MediaBrowserBrowseService(backend: ctx.backend, appModel: appModel)
             let resume = (try? await service.resumeItems(limit: 10)) ?? []
             suggestions = resume.isEmpty ? ((try? await service.nextUp(limit: 10)) ?? []) : resume
         }

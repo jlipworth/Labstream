@@ -56,6 +56,26 @@ public struct IncrementalPagingState: Equatable, Sendable {
         return true
     }
 
+    /// Accept a positional (non-deduplicating) page such as a playlist, where duplicate item IDs
+    /// at distinct positions are valid and a server-clamped short page is not terminal while
+    /// `reportedTotal` indicates more positions remain.
+    @discardableResult
+    public mutating func acceptPositionalPage(count: Int,
+                                              reportedTotal: Int?,
+                                              token: RequestToken) -> Bool {
+        guard accepts(token) else { return false }
+        inFlightOffset = nil
+        failedOffset = nil
+        self.reportedTotal = reportedTotal ?? self.reportedTotal
+        nextOffset = token.offset + count
+        if let reportedTotal {
+            isTerminal = count == 0 || nextOffset >= max(reportedTotal, 0)
+        } else {
+            isTerminal = count < token.limit
+        }
+        return true
+    }
+
     @discardableResult
     public mutating func acceptFailure(token: RequestToken) -> Bool {
         guard accepts(token) else { return false }

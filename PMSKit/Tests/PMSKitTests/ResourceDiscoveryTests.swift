@@ -16,7 +16,7 @@ private let id = TestFixtures.plexIdentity
         PlexConnection(uri: "https://relay", local: false, relay: true),
         PlexConnection(uri: "https://192-168", local: true, relay: false),
     ]
-    #expect(ResourceDiscovery.bestConnection(conns)?.uri == "https://192-168")
+    #expect(ResourceDiscovery.rankedConnections(conns).first?.uri == "https://192-168")
 }
 
 @Test func ranksNonRelayAboveRelayWhenNoLocal() {
@@ -24,11 +24,11 @@ private let id = TestFixtures.plexIdentity
         PlexConnection(uri: "https://relay", local: false, relay: true),
         PlexConnection(uri: "https://remote", local: false, relay: false),
     ]
-    #expect(ResourceDiscovery.bestConnection(conns)?.uri == "https://remote")
+    #expect(ResourceDiscovery.rankedConnections(conns).first?.uri == "https://remote")
 }
 
-@Test func bestConnectionEmptyIsNil() {
-    #expect(ResourceDiscovery.bestConnection([]) == nil)
+@Test func rankedConnectionsEmptyIsEmpty() {
+    #expect(ResourceDiscovery.rankedConnections([]).isEmpty)
 }
 
 @Test func decodesResourcesArray() throws {
@@ -45,7 +45,7 @@ private let id = TestFixtures.plexIdentity
     #expect(resp.devices.count == 1)
     #expect(resp.devices[0].clientIdentifier == "SRV-1")
     #expect(resp.devices[0].connections.count == 2)
-    let best = ResourceDiscovery.bestConnection(resp.devices[0].connections)
+    let best = ResourceDiscovery.rankedConnections(resp.devices[0].connections).first
     #expect(best?.local == true)
 }
 

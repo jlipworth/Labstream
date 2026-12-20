@@ -237,7 +237,7 @@ enum DebugPlexDownloadProbe {
         if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let episodeTarget = parseEpisodeTarget(query)
             let searchQuery = episodeTarget?.show ?? query
-            let req = BrowseAPI.search(server: server, token: token, identity: appModel.identity, query: searchQuery)
+            let req = PlexBrowseRequest.search(server: server, token: token, identity: appModel.identity, query: searchQuery)
             let response = try await appModel.client.send(req, as: HubsResponse.self)
             let matches = response.mediaContainer.hub.flatMap(\.metadata).filter { !$0.isContainer && !$0.isMusic }
             if let target = episodeTarget,
@@ -349,8 +349,8 @@ enum DebugPlexDownloadProbe {
 
     private static func fetchItem(ratingKey: String, appModel: AppModel,
                                   server: URL, token: String) async throws -> MediaItem {
-        let req = BrowseAPI.metadata(server: server, token: token,
-                                     identity: appModel.identity, ratingKey: ratingKey)
+        let req = PlexBrowseRequest.metadata(server: server, token: token,
+                                             identity: appModel.identity, ratingKey: ratingKey)
         let response = try await appModel.client.send(req, as: MetadataResponse.self)
         if let item = response.mediaContainer.metadata.first { return item }
         throw ProbeError.itemNotFound

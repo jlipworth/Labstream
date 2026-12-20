@@ -143,7 +143,7 @@ final class LibraryCatalogRepository {
             case .value(let descriptors):
                 return descriptors
             case .inFlight(let inFlight):
-                return try await Self.awaitWithoutCancellingSharedTask(inFlight.task)
+                return try await SharedTaskWaiter.awaitWithoutCancelling(inFlight.task)
             }
         }
 
@@ -181,7 +181,7 @@ final class LibraryCatalogRepository {
             }
         }
         entries[key] = .inFlight(InFlight(generation: generation, task: task))
-        return try await Self.awaitWithoutCancellingSharedTask(task)
+        return try await SharedTaskWaiter.awaitWithoutCancelling(task)
     }
 
     private func activate(_ key: Key) {
@@ -207,28 +207,5 @@ final class LibraryCatalogRepository {
         guard case .inFlight(let current)? = entries[key],
               current.generation == generation else { return }
         entries.removeValue(forKey: key)
-    }
-
-    /// Awaiting `Task.value` directly does not promptly end a cancelled waiter. This small bridge
-    /// lets that waiter throw CancellationError while a detached observation keeps the shared
-    /// repository task alive for all remaining waiters and for eventual cache publication.
-    private static func awaitWithoutCancellingSharedTask(
-        _ task: Task<[LibraryCatalogDescriptor], Error>
-    ) async throws -> [LibraryCatalogDescriptor] {
-        let waiter = SharedTaskWaiter<[LibraryCatalogDescriptor]>()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                waiter.install(continuation)
-                Task {
-                    do {
-                        waiter.resolve(.success(try await task.value))
-                    } catch {
-                        waiter.resolve(.failure(error))
-                    }
-                }
-            }
-        } onCancel: {
-            waiter.resolve(.failure(CancellationError()))
-        }
     }
 }

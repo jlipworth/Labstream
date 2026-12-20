@@ -5,11 +5,11 @@ import Foundation
 /// PMS exposes flat music listings on the standard section-listing endpoint
 /// `GET /library/sections/{sectionKey}/all`, filtered by the numeric item `type`:
 /// `8` == artist, `9` == album, `10` == track. Artist→album and album→track
-/// drill-down reuses `ChildrenRequest.children` (the same endpoint that walks
+/// drill-down reuses `PlexBrowseRequest.children` (the same endpoint that walks
 /// show→season→episode), so only the top-level listings live here.
 ///
 /// Kept pure (no networking) so the URLs/params are unit-testable, mirroring the
-/// other PMSKit builders (`ChildrenRequest`, `OptimizeRequest`, …).
+/// other PMSKit builders (`PlexBrowseRequest`, `OptimizeRequest`, …).
 public enum MusicRequest {
 
     /// List artists in a music section:

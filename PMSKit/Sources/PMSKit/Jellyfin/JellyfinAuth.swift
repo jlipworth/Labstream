@@ -66,96 +66,74 @@ public enum JellyfinAuth {
                                                  username: String,
                                                  password: String,
                                                  identity: JellyfinClientIdentity) throws -> URLRequest {
-        var req = URLRequest(url: server.appendingPathComponent("Users/AuthenticateByName"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(authorizationHeader(identity: identity), forHTTPHeaderField: "Authorization")
-        req.httpBody = try JSONSerialization.data(withJSONObject: [
-            "Username": username,
-            "Pw": password,
-        ], options: [.sortedKeys])
-        return req
+        try MediaBrowserAuth.authenticateByNameRequest(
+            dialect: .jellyfin, server: server, username: username, password: password, identity: identity)
     }
 
     /// `POST /Sessions/Logout` for an explicit user-initiated sign-out.
-    ///
-    /// Callers must clear the local credential even when this best-effort request fails.
-    /// Restore failures and background connectivity errors must never call this endpoint.
     public static func logoutRequest(server: URL,
                                      token: String,
                                      identity: JellyfinClientIdentity) -> URLRequest {
-        var req = URLRequest(url: server.appendingPathComponent("Sessions/Logout"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue(authorizationHeader(identity: identity, token: token),
-                     forHTTPHeaderField: "Authorization")
-        return req
+        // Jellyfin's logout path only appends a relative path component and cannot throw.
+        try! MediaBrowserAuth.logoutRequest(
+            dialect: .jellyfin, server: server, token: token, identity: identity)
     }
 
-    /// Current-user identity is a credential probe; unlike `userViews`, it does not conflate
-    /// token validity with whether this user may browse a particular library.
+    /// Current-user identity probe (`/Users/Me`).
     public static func currentUserRequest(server: URL,
                                           token: String,
                                           identity: JellyfinClientIdentity) -> URLRequest {
-        var req = URLRequest(url: server.appendingPathComponent("Users/Me"))
-        req.httpMethod = "GET"
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue(authorizationHeader(identity: identity, token: token),
-                     forHTTPHeaderField: "Authorization")
-        return req
+        try! MediaBrowserAuth.currentUserRequest(
+            dialect: .jellyfin, server: server, token: token, identity: identity)
     }
 
     public static func quickConnectEnabledRequest(server: URL,
                                                   identity: JellyfinClientIdentity) -> URLRequest {
-        var req = URLRequest(url: server.appendingPathComponent("QuickConnect/Enabled"))
-        req.httpMethod = "GET"
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue(authorizationHeader(identity: identity), forHTTPHeaderField: "Authorization")
-        return req
+        quickConnectRequest(url: server.appendingPathComponent("QuickConnect/Enabled"),
+                            method: "GET", identity: identity)
     }
 
     public static func initiateQuickConnectRequest(server: URL,
                                                    identity: JellyfinClientIdentity) -> URLRequest {
-        var req = URLRequest(url: server.appendingPathComponent("QuickConnect/Initiate"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue(authorizationHeader(identity: identity), forHTTPHeaderField: "Authorization")
-        return req
+        quickConnectRequest(url: server.appendingPathComponent("QuickConnect/Initiate"),
+                            method: "POST", identity: identity)
     }
 
     public static func quickConnectStateRequest(server: URL,
                                                 secret: String,
                                                 identity: JellyfinClientIdentity) throws -> URLRequest {
         let url = try quickConnectStateURL(server: server, secret: secret)
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue(authorizationHeader(identity: identity), forHTTPHeaderField: "Authorization")
-        return req
+        return quickConnectRequest(url: url, method: "GET", identity: identity)
     }
 
     public static func authenticateWithQuickConnectRequest(server: URL,
                                                            secret: String,
                                                            identity: JellyfinClientIdentity) throws -> URLRequest {
-        var req = URLRequest(url: server.appendingPathComponent("Users/AuthenticateWithQuickConnect"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        var req = quickConnectRequest(
+            url: server.appendingPathComponent("Users/AuthenticateWithQuickConnect"),
+            method: "POST", identity: identity)
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["Secret": secret], options: [.sortedKeys])
+        return req
+    }
+
+    private static func quickConnectRequest(url: URL,
+                                            method: String,
+                                            identity: JellyfinClientIdentity) -> URLRequest {
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue(authorizationHeader(identity: identity), forHTTPHeaderField: "Authorization")
-        req.httpBody = try JSONSerialization.data(withJSONObject: [
-            "Secret": secret,
-        ], options: [.sortedKeys])
         return req
     }
 
     private static func quickConnectStateURL(server: URL, secret: String) throws -> URL {
         let endpoint = server.appendingPathComponent("QuickConnect/Connect")
         guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
-            throw JellyfinServerURLError.invalid
+            throw MediaBrowserServerURLError.invalid
         }
         components.queryItems = [URLQueryItem(name: "secret", value: secret)]
-        guard let url = components.url else { throw JellyfinServerURLError.invalid }
+        guard let url = components.url else { throw MediaBrowserServerURLError.invalid }
         return url
     }
 }

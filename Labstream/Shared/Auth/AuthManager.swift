@@ -113,7 +113,7 @@ final class AuthManager {
         self.appModel = appModel
         self.keychain = keychain
         let resolvedAuthDataLoader = authDataLoader ?? { request in
-            try await AuthManager.mediaBrowserAuthSession.data(for: request)
+            try await AuthSharedTransport.mediaBrowserAuthSession.data(for: request)
         }
         self.authDataLoader = resolvedAuthDataLoader
         self.plexSessionDiscoverer = plexSessionDiscoverer
@@ -195,14 +195,11 @@ final class AuthManager {
         switch selected {
         case .plex:
             helperOutcome = await restorePlexSession(updateState: true, attemptID: attemptID)
-        case .jellyfin:
-            helperOutcome = await restoreJellyfinSession(validateReachability: true,
-                                                          updateState: true,
-                                                          attemptID: attemptID)
-        case .emby:
-            helperOutcome = await restoreEmbySession(validateReachability: true,
-                                                     updateState: true,
-                                                     attemptID: attemptID)
+        case .jellyfin, .emby:
+            helperOutcome = await restoreMediaBrowserSession(backend: selected,
+                                                             validateReachability: true,
+                                                             updateState: true,
+                                                             attemptID: attemptID)
         }
 
         guard isCurrentAuthAttempt(attemptID), let helperOutcome else {
@@ -281,14 +278,11 @@ final class AuthManager {
         switch backend {
         case .plex:
             outcome = await restorePlexSession(updateState: false, attemptID: attemptID)
-        case .jellyfin:
-            outcome = await restoreJellyfinSession(validateReachability: false,
-                                                    updateState: false,
-                                                    attemptID: attemptID)
-        case .emby:
-            outcome = await restoreEmbySession(validateReachability: false,
-                                               updateState: false,
-                                               attemptID: attemptID)
+        case .jellyfin, .emby:
+            outcome = await restoreMediaBrowserSession(backend: backend,
+                                                       validateReachability: false,
+                                                       updateState: false,
+                                                       attemptID: attemptID)
         }
         guard isCurrentAuthAttempt(attemptID) else { return false }
         finishAuthAttempt(attemptID)
@@ -371,179 +365,81 @@ final class AuthManager {
         }
     }
 
-    /// Returns `nil` when the attempt was superseded or cancelled; the caller discards it.
-    private func restoreJellyfinSession(validateReachability: Bool = true,
-                                        updateState: Bool = true,
-                                        attemptID: AuthAttemptID) async -> SessionRestoreOutcome? {
-        guard let snapshot = readJellyfinSessionSnapshot() else {
-            // The durable Jellyfin credential has already been removed (for example, a
-            // sign-out immediately before process termination). Do not let a reattached
-            // background request continue with the old header.
-            onBackendWillSignOut?(.jellyfin)
-            return .missingCredential
-        }
-        guard validateReachability else {
-            applyJellyfinSessionSnapshot(snapshot)
-            return .restored
-        }
-        do {
-            try await validateJellyfinSession(server: snapshot.server,
-                                              token: snapshot.token,
-                                              expectedUserID: snapshot.userID)
-            guard isCurrentAuthAttempt(attemptID) else { return nil }
-            applyJellyfinSessionSnapshot(snapshot)
-            if updateState { state = .authenticated }
-            return .restored
-        } catch JellyfinAuthError.unauthorized {
-            guard isCurrentAuthAttempt(attemptID) else { return nil }
-            NSLog("[#93] restoreJellyfinSession wiping creds: probe returned unauthorized (updateState=%@)",
-                  updateState ? "true" : "false")
-            onBackendWillSignOut?(.jellyfin)
-            signOutJellyfin()
-            if updateState { state = .idle }
-            return .invalidCredential
-        } catch JellyfinAuthError.identityMismatch {
-            guard isCurrentAuthAttempt(attemptID) else { return nil }
-            // Ambiguous, not a proven-bad credential: the probe succeeded (2xx) but reported a
-            // different user id. Preserve the keychain snapshot for a later retry (a true 401 is the
-            // only wipe trigger), but clear the runtime lane so browse/download paths don't act on a
-            // session the live probe did not confirm — same credential-preserving handling as the
-            // generic transport-failure branch below.
-            NSLog("[#93] restoreJellyfinSession preserving creds: probe user id mismatch (updateState=%@)",
-                  updateState ? "true" : "false")
-            clearRuntimeState(for: .jellyfin)
-            if updateState { state = .failed("Signed in, but the Jellyfin session could not be confirmed.") }
-            return .unconfirmedCredential
-        } catch {
-            guard isCurrentAuthAttempt(attemptID) else { return nil }
-            // Preserve the keychain snapshot for a later retry, but do not leave the runtime lane
-            // looking browse-ready when the live probe did not prove the session. Otherwise
-            // ContentView/download/browse paths can act on a half-restored Jellyfin lane while the
-            // user is trying to re-authenticate on a flaky network.
-            clearRuntimeState(for: .jellyfin)
-            if updateState { state = .failed("Signed in, but the Jellyfin server could not be reached.") }
-            var status: Int?
-            if case JellyfinAuthError.http(let code) = error { status = code }
-            return .preservedFailure(httpStatus: status)
-        }
-    }
-
-    /// Validate the saved Jellyfin session with a live current-user identity probe.
+    /// Unified MediaBrowser (Jellyfin / Emby) session restore.
     ///
-    /// Only a 401 proves that the token is invalid. A 403 is an authorization/policy failure,
-    /// not evidence of revocation, so it must preserve the credential just like availability
-    /// and server errors. This keeps a restricted library or reverse proxy from signing users out.
-    private func validateJellyfinSession(server: URL, token: String, expectedUserID: String) async throws {
-        let request = JellyfinAuth.currentUserRequest(server: server, token: token, identity: jellyfinIdentity)
-        let (data, response) = try await authDataLoader(request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
-        switch CredentialValidationPolicy.decision(httpStatus: status) {
-        case .valid:
-            let user = try JSONDecoder().decode(JellyfinAuthenticatedUser.self, from: data)
-            // Compare GUID-format-insensitively (dashed/dashless, case) so a server or proxy that
-            // re-serializes the same id doesn't read as a different user. A normalized MISMATCH on
-            // an otherwise-valid 2xx probe is ambiguous (proxy/user remap), NOT proof the credential
-            // is invalid — surface it as identity-mismatch so restore PRESERVES the credential.
-            // Only a real 401 (`.invalidCredential`) wipes.
-            guard MediaBrowserUserIdentity.sameUser(user.id, expectedUserID) else {
-                throw JellyfinAuthError.identityMismatch
-            }
-        case .invalidCredential:
-            throw JellyfinAuthError.unauthorized
-        case .preserveCredential, .refreshExpiredCredential:
-            throw JellyfinAuthError.http(status)
-        }
-    }
-
-    private func readJellyfinSessionSnapshot() -> JellyfinSessionSnapshot? {
-        guard let urlString = keychain.jellyfinServerURLString,
-              let server = URL(string: urlString),
-              let token = keychain.jellyfinAccessToken,
-              let userID = keychain.jellyfinUserID else { return nil }
-        return JellyfinSessionSnapshot(server: server,
-                                       token: token,
-                                       userID: userID,
-                                       serverID: keychain.jellyfinServerID)
-    }
-
-    private func applyJellyfinSessionSnapshot(_ snapshot: JellyfinSessionSnapshot) {
-        appModel.applyMediaBrowserSession(backend: .jellyfin,
-                                          server: snapshot.server,
-                                          token: snapshot.token,
-                                          userID: snapshot.userID,
-                                          serverID: snapshot.serverID)
-    }
-
-
-
-    /// Returns `nil` when the attempt was superseded or cancelled; the caller discards it.
-    private func restoreEmbySession(validateReachability: Bool = true,
-                                    updateState: Bool = true,
-                                    attemptID: AuthAttemptID) async -> SessionRestoreOutcome? {
+    /// Only a 401 proves the credential was revoked (wiping saved credentials). Both a 403 and
+    /// a 2xx response reporting a different user id are ambiguous, so both Jellyfin and Emby
+    /// preserve saved credentials and report `.unconfirmedCredential` while clearing runtime state.
+    /// Returns `nil` when the attempt was superseded or cancelled.
+    private func restoreMediaBrowserSession(backend: MediaBackendKind,
+                                            validateReachability: Bool = true,
+                                            updateState: Bool = true,
+                                            attemptID: AuthAttemptID) async -> SessionRestoreOutcome? {
+        let isEmby = backend == .emby
+        let backendName = backend.displayName
         let restoreFields: [String: DiagnosticFieldValue] = [
             "validate_reachability": .bool(validateReachability),
             "update_state": .bool(updateState)
         ]
-        guard let snapshot = readEmbySessionSnapshot() else {
-            // See the matching Jellyfin case: a background task may have survived a prior
-            // process while secure storage records that the account is signed out.
-            onBackendWillSignOut?(.emby)
-            recordAuthDiagnostic("auth.emby.restore.missing_snapshot", fields: restoreFields)
+        guard let snapshot = readMediaBrowserSessionSnapshot(for: backend) else {
+            onBackendWillSignOut?(backend)
+            if isEmby { recordAuthDiagnostic("auth.emby.restore.missing_snapshot", fields: restoreFields) }
             return .missingCredential
         }
         guard validateReachability else {
-            applyEmbySessionSnapshot(snapshot)
-            recordAuthDiagnostic("auth.emby.restore.snapshot_loaded", fields: restoreFields)
+            applyMediaBrowserSessionSnapshot(snapshot, for: backend)
+            if isEmby { recordAuthDiagnostic("auth.emby.restore.snapshot_loaded", fields: restoreFields) }
             return .restored
         }
-        recordAuthDiagnostic("auth.emby.restore.start", fields: restoreFields)
+        if isEmby { recordAuthDiagnostic("auth.emby.restore.start", fields: restoreFields) }
         do {
-            let req = try EmbyAuth.currentUserRequest(server: snapshot.server,
-                                                      token: snapshot.token,
-                                                      identity: embyIdentity,
-                                                      userId: snapshot.userID)
-            let (data, response) = try await authDataLoader(req)
-            if let http = response as? HTTPURLResponse {
-                switch CredentialValidationPolicy.decision(httpStatus: http.statusCode) {
-                case .valid: break
-                case .invalidCredential: throw EmbyAuthError.unauthorized
-                case .preserveCredential, .refreshExpiredCredential:
-                    throw EmbyAuthError.http(http.statusCode)
-                }
-            }
+            try await validateMediaBrowserSession(backend: backend,
+                                                  server: snapshot.server,
+                                                  token: snapshot.token,
+                                                  expectedUserID: snapshot.userID)
             guard isCurrentAuthAttempt(attemptID) else { return nil }
-            let user = try JSONDecoder().decode(EmbyAuthenticatedUser.self, from: data)
-            // GUID-format-insensitive compare for parity with Jellyfin restore. The Emby probe is
-            // /Users/{id}, which echoes the requested id, so a mismatch here is not expected.
-            guard MediaBrowserUserIdentity.sameUser(user.id, snapshot.userID) else {
-                throw EmbyAuthError.unauthorized
-            }
-            applyEmbySessionSnapshot(snapshot)
+            applyMediaBrowserSessionSnapshot(snapshot, for: backend)
             if updateState { state = .authenticated }
-            recordAuthDiagnostic("auth.emby.restore.success", fields: restoreFields)
+            if isEmby { recordAuthDiagnostic("auth.emby.restore.success", fields: restoreFields) }
             return .restored
-        } catch EmbyAuthError.unauthorized {
+        } catch MediaBrowserAuthError.unauthorized {
             guard isCurrentAuthAttempt(attemptID) else { return nil }
-            // Invalid/expired creds — drop the saved session and require re-login.
-            onBackendWillSignOut?(.emby)
-            signOutEmby()
+            if !isEmby {
+                NSLog("[#93] restoreJellyfinSession wiping creds: probe returned unauthorized (updateState=%@)",
+                      updateState ? "true" : "false")
+            }
+            onBackendWillSignOut?(backend)
+            signOutMediaBrowser(backend)
             if updateState { state = .idle }
-            recordAuthDiagnostic("auth.emby.restore.unauthorized", fields: restoreFields)
+            if isEmby { recordAuthDiagnostic("auth.emby.restore.unauthorized", fields: restoreFields) }
             return .invalidCredential
+        } catch MediaBrowserAuthError.identityMismatch {
+            guard isCurrentAuthAttempt(attemptID) else { return nil }
+            // Ambiguous, not a proven-bad credential: the 2xx probe returned a different user id.
+            // Preserve the keychain snapshot for retry (only a 401 wipes), but clear runtime state
+            // so browse/download paths never act on an unconfirmed session.
+            if !isEmby {
+                NSLog("[#93] restoreJellyfinSession preserving creds: probe user id mismatch (updateState=%@)",
+                      updateState ? "true" : "false")
+            }
+            clearRuntimeState(for: backend)
+            if updateState { state = .failed("Signed in, but the \(backendName) session could not be confirmed.") }
+            if isEmby { recordAuthDiagnostic("auth.emby.restore.identity_mismatch", fields: restoreFields) }
+            return .unconfirmedCredential
         } catch {
             guard isCurrentAuthAttempt(attemptID) else { return nil }
-            // Unreachable host (or other transient error) — keep the saved session so a
-            // later launch with connectivity restores cleanly, but clear the runtime lane so
-            // `isBrowseReady`/`backendSession(for:)` do not expose an unproven Emby session.
-            clearRuntimeState(for: .emby)
-            if updateState { state = .failed("Signed in, but the Emby server could not be reached.") }
-            var fields = restoreFields
+            clearRuntimeState(for: backend)
+            if updateState { state = .failed("Signed in, but the \(backendName) server could not be reached.") }
             var httpStatus: Int?
-            if case EmbyAuthError.http(let status) = error {
+            if case MediaBrowserAuthError.http(let status) = error {
                 httpStatus = status
-                fields["status"] = .int(status)
-                recordAuthDiagnostic("auth.emby.restore.http", fields: fields)
-            } else {
+                if isEmby {
+                    var fields = restoreFields
+                    fields["status"] = .int(status)
+                    recordAuthDiagnostic("auth.emby.restore.http", fields: fields)
+                }
+            } else if isEmby {
+                var fields = restoreFields
                 fields.merge(authErrorFields(error)) { _, new in new }
                 recordAuthDiagnostic("auth.emby.restore.transport", fields: fields)
             }
@@ -551,19 +447,46 @@ final class AuthManager {
         }
     }
 
-    private func readEmbySessionSnapshot() -> EmbySessionSnapshot? {
-        guard let urlString = keychain.embyServerURLString,
-              let server = URL(string: urlString),
-              let token = keychain.embyAccessToken,
-              let userID = keychain.embyUserID else { return nil }
-        return EmbySessionSnapshot(server: server,
-                                   token: token,
-                                   userID: userID,
-                                   serverID: keychain.embyServerID)
+    /// Validate a saved MediaBrowser session with a live current-user identity probe
+    /// (`/Users/Me` on Jellyfin; `/Users/{id}` on Emby).
+    private func validateMediaBrowserSession(backend: MediaBackendKind,
+                                             server: URL,
+                                             token: String,
+                                             expectedUserID: String) async throws {
+        let dialect: MediaBrowserLibraryQueryDialect = backend == .emby ? .emby : .jellyfin
+        let request = try MediaBrowserAuth.currentUserRequest(
+            dialect: dialect,
+            server: server,
+            token: token,
+            identity: mediaBrowserIdentity(for: backend),
+            userId: backend == .emby ? expectedUserID : nil
+        )
+        let (data, response) = try await authDataLoader(request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+        switch CredentialValidationPolicy.decision(httpStatus: status) {
+        case .valid:
+            let user = try JSONDecoder().decode(MediaBrowserAuthenticatedUser.self, from: data)
+            guard MediaBrowserUserIdentity.sameUser(user.id, expectedUserID) else {
+                throw MediaBrowserAuthError.identityMismatch
+            }
+        case .invalidCredential:
+            throw MediaBrowserAuthError.unauthorized
+        case .preserveCredential, .refreshExpiredCredential:
+            throw MediaBrowserAuthError.http(status)
+        }
     }
 
-    private func applyEmbySessionSnapshot(_ snapshot: EmbySessionSnapshot) {
-        appModel.applyMediaBrowserSession(backend: .emby,
+    private func readMediaBrowserSessionSnapshot(for backend: MediaBackendKind) -> MediaBrowserSessionSnapshot? {
+        guard let stored = keychain.readMediaBrowserSession(for: backend) else { return nil }
+        return MediaBrowserSessionSnapshot(server: stored.server,
+                                           token: stored.token,
+                                           userID: stored.userID,
+                                           serverID: stored.serverID)
+    }
+
+    private func applyMediaBrowserSessionSnapshot(_ snapshot: MediaBrowserSessionSnapshot,
+                                                  for backend: MediaBackendKind) {
+        appModel.applyMediaBrowserSession(backend: backend,
                                           server: snapshot.server,
                                           token: snapshot.token,
                                           userID: snapshot.userID,
@@ -680,66 +603,111 @@ final class AuthManager {
     }
 
     func loginToJellyfin(server: URL, username: String, password: String) async {
+        await loginToMediaBrowser(backend: .jellyfin, server: server, username: username, password: password)
+    }
+
+    func loginToEmby(server: URL, username: String, password: String) async {
+        await loginToMediaBrowser(backend: .emby, server: server, username: username, password: password)
+    }
+
+    private func loginToMediaBrowser(backend: MediaBackendKind,
+                                     server: URL,
+                                     username: String,
+                                     password: String) async {
+        let isEmby = backend == .emby
+        let backendName = backend.displayName
         cancelPendingLogin()
-        guard keychain.saveSelectedBackend(.jellyfin) else {
+        guard keychain.saveSelectedBackend(backend) else {
             state = .failed("Couldn’t securely save the selected backend.")
             return
         }
-        let attemptID = beginAuthAttempt(.jellyfinCredentials)
+        let attemptID = beginAuthAttempt(isEmby ? .embyCredentials : .jellyfinCredentials)
         defer { cleanupCancelledAuthAttempt(attemptID) }
-        appModel.activeBackend = .jellyfin
+        appModel.activeBackend = backend
         state = .idle
+        if isEmby { recordAuthDiagnostic("auth.emby.login.start") }
         do {
-            let request = try JellyfinAuth.authenticateByNameRequest(server: server,
-                                                                    username: username,
-                                                                    password: password,
-                                                                    identity: jellyfinIdentity)
+            let dialect: MediaBrowserLibraryQueryDialect = isEmby ? .emby : .jellyfin
+            let request = try MediaBrowserAuth.authenticateByNameRequest(
+                dialect: dialect,
+                server: server,
+                username: username,
+                password: password,
+                identity: mediaBrowserIdentity(for: backend)
+            )
             let (data, response) = try await authDataLoader(request)
             if let http = response as? HTTPURLResponse {
                 switch http.statusCode {
                 case 200..<300:
                     break
                 case 401:
-                    throw JellyfinAuthError.unauthorized
+                    throw MediaBrowserAuthError.unauthorized
                 case 403:
                     // The server refused this account (disabled or locked out, remote access not
-                    // allowed, outside its access schedule) rather than the password. As in
-                    // session restore, only a 401 means the credentials were rejected.
-                    throw JellyfinAuthError.forbidden
+                    // allowed, outside its access schedule) rather than the password.
+                    throw MediaBrowserAuthError.forbidden
                 default:
-                    throw JellyfinAuthError.http(http.statusCode)
+                    throw MediaBrowserAuthError.http(http.statusCode)
                 }
             }
-            let result = try JSONDecoder().decode(JellyfinAuthenticationResult.self, from: data)
+            let result = try JSONDecoder().decode(MediaBrowserAuthenticationResult.self, from: data)
             guard isCurrentAuthAttempt(attemptID) else { return }
-            try persistJellyfinAuthentication(result, server: server)
+            try persistMediaBrowserAuthentication(result, backend: backend, server: server)
             finishAuthAttempt(attemptID)
             state = .authenticated
-        } catch JellyfinAuthError.unauthorized {
+            if isEmby { recordAuthDiagnostic("auth.emby.login.success") }
+        } catch MediaBrowserAuthError.unauthorized {
             guard isCurrentAuthAttempt(attemptID) else { return }
             finishAuthAttempt(attemptID)
-            state = .failed("Invalid Jellyfin username or password.")
-        } catch JellyfinAuthError.forbidden {
+            if isEmby { recordAuthDiagnostic("auth.emby.login.unauthorized") }
+            state = .failed("Invalid \(backendName) username or password.")
+        } catch MediaBrowserAuthError.forbidden {
             guard isCurrentAuthAttempt(attemptID) else { return }
             finishAuthAttempt(attemptID)
-            state = .failed(Self.forbiddenSignInMessage(backendName: "Jellyfin"))
-        } catch JellyfinAuthError.http(let status) {
+            if isEmby { recordAuthDiagnostic("auth.emby.login.forbidden") }
+            state = .failed(Self.forbiddenSignInMessage(backendName: backendName))
+        } catch MediaBrowserAuthError.http(let status) {
             guard isCurrentAuthAttempt(attemptID) else { return }
             finishAuthAttempt(attemptID)
-            state = .failed("Jellyfin sign-in failed (HTTP \(status)).")
-        } catch JellyfinAuthError.missingCredentials {
+            if isEmby { recordAuthDiagnostic("auth.emby.login.http", fields: ["status": .int(status)]) }
+            state = .failed("\(backendName) sign-in failed (HTTP \(status)).")
+        } catch MediaBrowserAuthError.missingCredentials {
             guard isCurrentAuthAttempt(attemptID) else { return }
             finishAuthAttempt(attemptID)
-            state = .failed("Jellyfin did not return a usable session.")
-        } catch JellyfinAuthError.secureStorageFailed {
+            if isEmby { recordAuthDiagnostic("auth.emby.login.failed", fields: ["reason": .string("missing_credentials")]) }
+            state = .failed("\(backendName) did not return a usable session.")
+        } catch MediaBrowserAuthError.secureStorageFailed {
             guard isCurrentAuthAttempt(attemptID) else { return }
             finishAuthAttempt(attemptID)
-            state = .failed("Couldn’t securely save the Jellyfin session.")
+            if isEmby { recordAuthDiagnostic("auth.emby.login.failed", fields: ["reason": .string("secure_storage")]) }
+            state = .failed("Couldn’t securely save the \(backendName) session.")
         } catch {
             guard isCurrentAuthAttempt(attemptID) else { return }
             finishAuthAttempt(attemptID)
-            state = .failed("Couldn’t reach Jellyfin server.")
+            if isEmby { recordAuthDiagnostic("auth.emby.login.transport", fields: authErrorFields(error)) }
+            state = .failed("Couldn’t reach \(backendName) server.")
         }
+    }
+
+    private func persistMediaBrowserAuthentication(_ result: MediaBrowserAuthenticationResult,
+                                                   backend: MediaBackendKind,
+                                                   server: URL) throws {
+        guard let token = result.accessToken, !token.isEmpty,
+              let userID = result.user?.id, !userID.isEmpty else {
+            throw MediaBrowserAuthError.missingCredentials
+        }
+        guard keychain.saveMediaBrowserSession(backend: backend,
+                                               serverURLString: server.absoluteString,
+                                               accessToken: token,
+                                               userID: userID,
+                                               serverID: result.serverId) else {
+            throw MediaBrowserAuthError.secureStorageFailed
+        }
+        appModel.applyMediaBrowserSession(backend: backend,
+                                          server: server,
+                                          token: token,
+                                          userID: userID,
+                                          serverID: result.serverId)
     }
 
     func startJellyfinQuickConnect(server: URL) async {
@@ -769,7 +737,7 @@ final class AuthManager {
             let result = try JSONDecoder().decode(JellyfinQuickConnectResult.self, from: data)
             guard let code = result.code, !code.isEmpty,
                   let secret = result.secret, !secret.isEmpty else {
-                throw JellyfinAuthError.missingCredentials
+                throw MediaBrowserAuthError.missingCredentials
             }
 
             guard isCurrentAuthAttempt(attemptID) else { return }
@@ -778,19 +746,19 @@ final class AuthManager {
                                                              secret: secret,
                                                              attemptID: attemptID) }
             authorizationPolling.install(ownerID: attemptID, task: task)
-        } catch JellyfinAuthError.quickConnectDisabled {
+        } catch MediaBrowserAuthError.quickConnectDisabled {
             guard isCurrentAuthAttempt(attemptID) else { return }
             finishAuthAttempt(attemptID)
             state = .failed("Jellyfin Quick Connect is disabled on this server. Use username and password instead.")
-        } catch JellyfinAuthError.unauthorized {
+        } catch MediaBrowserAuthError.unauthorized {
             guard isCurrentAuthAttempt(attemptID) else { return }
             finishAuthAttempt(attemptID)
             state = .failed("Jellyfin Quick Connect is disabled on this server. Use username and password instead.")
-        } catch JellyfinAuthError.http(let status) {
+        } catch MediaBrowserAuthError.http(let status) {
             guard isCurrentAuthAttempt(attemptID) else { return }
             finishAuthAttempt(attemptID)
             state = .failed("Jellyfin Quick Connect failed (HTTP \(status)).")
-        } catch JellyfinAuthError.missingCredentials {
+        } catch MediaBrowserAuthError.missingCredentials {
             guard isCurrentAuthAttempt(attemptID) else { return }
             finishAuthAttempt(attemptID)
             state = .failed("Jellyfin did not return a Quick Connect code. Use username and password instead.")
@@ -830,17 +798,17 @@ final class AuthManager {
                 guard result.authenticated else { continue }
                 do {
                     try await finishJellyfinQuickConnect(server: server, secret: secret, attemptID: attemptID)
-                } catch JellyfinAuthError.http(let status) {
+                } catch MediaBrowserAuthError.http(let status) {
                     guard isCurrentAuthAttempt(attemptID) else { return }
                     finishAuthAttempt(attemptID)
                     authorizationPolling.finish(ownerID: attemptID)
                     state = .failed("Jellyfin Quick Connect sign-in failed (HTTP \(status)). Use username and password instead.")
-                } catch JellyfinAuthError.missingCredentials {
+                } catch MediaBrowserAuthError.missingCredentials {
                     guard isCurrentAuthAttempt(attemptID) else { return }
                     finishAuthAttempt(attemptID)
                     authorizationPolling.finish(ownerID: attemptID)
                     state = .failed("Jellyfin did not return a usable session. Use username and password instead.")
-                } catch JellyfinAuthError.secureStorageFailed {
+                } catch MediaBrowserAuthError.secureStorageFailed {
                     guard isCurrentAuthAttempt(attemptID) else { return }
                     finishAuthAttempt(attemptID)
                     authorizationPolling.finish(ownerID: attemptID)
@@ -852,15 +820,13 @@ final class AuthManager {
                     state = .failed("Jellyfin Quick Connect sign-in failed. Use username and password instead.")
                 }
                 return
-            } catch JellyfinAuthError.http(404) {
+            } catch MediaBrowserAuthError.http(404) {
                 guard isCurrentAuthAttempt(attemptID) else { return }
                 finishAuthAttempt(attemptID)
                 authorizationPolling.finish(ownerID: attemptID)
                 state = .failed("Jellyfin Quick Connect code expired or was cancelled. Try again or use username and password.")
                 return
             } catch {
-                // Transient network/server errors can happen while the user is
-                // still authorizing. Keep polling until the deadline.
                 continue
             }
         }
@@ -877,126 +843,12 @@ final class AuthManager {
                                                                           secret: secret,
                                                                           identity: jellyfinIdentity)
         let data = try await jellyfinData(for: request, disabledMeansUnauthorized: false)
-        let result = try JSONDecoder().decode(JellyfinAuthenticationResult.self, from: data)
+        let result = try JSONDecoder().decode(MediaBrowserAuthenticationResult.self, from: data)
         guard isCurrentAuthAttempt(attemptID) else { return }
-        try persistJellyfinAuthentication(result, server: server)
+        try persistMediaBrowserAuthentication(result, backend: .jellyfin, server: server)
         finishAuthAttempt(attemptID)
         authorizationPolling.finish(ownerID: attemptID)
         state = .authenticated
-    }
-
-    private func persistJellyfinAuthentication(_ result: JellyfinAuthenticationResult, server: URL) throws {
-        guard let token = result.accessToken, !token.isEmpty,
-              let userID = result.user?.id, !userID.isEmpty else {
-            throw JellyfinAuthError.missingCredentials
-        }
-        guard keychain.saveJellyfinSession(serverURLString: server.absoluteString,
-                                            accessToken: token,
-                                            userID: userID,
-                                            serverID: result.serverId) else {
-            throw JellyfinAuthError.secureStorageFailed
-        }
-        appModel.applyMediaBrowserSession(backend: .jellyfin,
-                                          server: server,
-                                          token: token,
-                                          userID: userID,
-                                          serverID: result.serverId)
-    }
-
-    /// Emby username/password sign-in (NO Quick Connect — slice 1 is password-only).
-    /// Mirrors `loginToJellyfin` but uses the Emby-specific auth/header lane.
-    func loginToEmby(server: URL, username: String, password: String) async {
-        cancelPendingLogin()
-        guard keychain.saveSelectedBackend(.emby) else {
-            state = .failed("Couldn’t securely save the selected backend.")
-            return
-        }
-        let attemptID = beginAuthAttempt(.embyCredentials)
-        defer { cleanupCancelledAuthAttempt(attemptID) }
-        appModel.activeBackend = .emby
-        state = .idle
-        recordAuthDiagnostic("auth.emby.login.start")
-        do {
-            let request = try EmbyAuth.authenticateByNameRequest(server: server,
-                                                                 username: username,
-                                                                 password: password,
-                                                                 identity: embyIdentity)
-            let (data, response) = try await authDataLoader(request)
-            if let http = response as? HTTPURLResponse {
-                switch http.statusCode {
-                case 200..<300:
-                    break
-                case 401:
-                    throw EmbyAuthError.unauthorized
-                case 403:
-                    // Same split as Jellyfin: a refused account is not a wrong password.
-                    throw EmbyAuthError.forbidden
-                default:
-                    throw EmbyAuthError.http(http.statusCode)
-                }
-            }
-            let result = try JSONDecoder().decode(EmbyAuthenticationResult.self, from: data)
-            guard isCurrentAuthAttempt(attemptID) else { return }
-            try persistEmbyAuthentication(result, server: server)
-            finishAuthAttempt(attemptID)
-            state = .authenticated
-            recordAuthDiagnostic("auth.emby.login.success")
-        } catch EmbyAuthError.unauthorized {
-            guard isCurrentAuthAttempt(attemptID) else { return }
-            finishAuthAttempt(attemptID)
-            recordAuthDiagnostic("auth.emby.login.unauthorized")
-            state = .failed("Invalid Emby username or password.")
-        } catch EmbyAuthError.forbidden {
-            guard isCurrentAuthAttempt(attemptID) else { return }
-            finishAuthAttempt(attemptID)
-            recordAuthDiagnostic("auth.emby.login.forbidden")
-            state = .failed(Self.forbiddenSignInMessage(backendName: "Emby"))
-        } catch EmbyAuthError.http(let status) {
-            guard isCurrentAuthAttempt(attemptID) else { return }
-            finishAuthAttempt(attemptID)
-            recordAuthDiagnostic("auth.emby.login.http", fields: ["status": .int(status)])
-            state = .failed("Emby sign-in failed (HTTP \(status)).")
-        } catch EmbyAuthError.missingCredentials {
-            guard isCurrentAuthAttempt(attemptID) else { return }
-            finishAuthAttempt(attemptID)
-            recordAuthDiagnostic("auth.emby.login.failed", fields: ["reason": .string("missing_credentials")])
-            state = .failed("Emby did not return a usable session.")
-        } catch EmbyAuthError.secureStorageFailed {
-            guard isCurrentAuthAttempt(attemptID) else { return }
-            finishAuthAttempt(attemptID)
-            recordAuthDiagnostic("auth.emby.login.failed", fields: ["reason": .string("secure_storage")])
-            state = .failed("Couldn’t securely save the Emby session.")
-        } catch {
-            guard isCurrentAuthAttempt(attemptID) else { return }
-            finishAuthAttempt(attemptID)
-            recordAuthDiagnostic("auth.emby.login.transport", fields: authErrorFields(error))
-            state = .failed("Couldn’t reach Emby server.")
-        }
-    }
-
-    private func persistEmbyAuthentication(_ result: EmbyAuthenticationResult, server: URL) throws {
-        guard let token = result.accessToken, !token.isEmpty,
-              let userID = result.user?.id, !userID.isEmpty else {
-            throw EmbyAuthError.missingCredentials
-        }
-        try persistEmbySession(server: server, token: token, userID: userID, serverID: result.serverId)
-    }
-
-    /// Persist a resolved Emby server session to keychain + app model. Shared by the
-    /// username/password path and the Emby Connect PIN path — once Connect exchange yields a
-    /// normal per-server token, the saved session is identical, so restore/refresh is shared.
-    private func persistEmbySession(server: URL, token: String, userID: String, serverID: String?) throws {
-        guard keychain.saveEmbySession(serverURLString: server.absoluteString,
-                                       accessToken: token,
-                                       userID: userID,
-                                       serverID: serverID) else {
-            throw EmbyAuthError.secureStorageFailed
-        }
-        appModel.applyMediaBrowserSession(backend: .emby,
-                                          server: server,
-                                          token: token,
-                                          userID: userID,
-                                          serverID: serverID)
     }
 
     // MARK: - Emby Connect PIN sign-in (GH #72)
@@ -1210,16 +1062,11 @@ final class AuthManager {
 
     private func recordAuthDiagnostic(_ name: String,
                                       fields: [String: DiagnosticFieldValue] = [:]) {
-        AppDiagnostics.record(.auth, name, fields: fields)
+        AuthSharedTransport.recordDiagnostic(name, fields: fields)
     }
 
     private func authErrorFields(_ error: Error) -> [String: DiagnosticFieldValue] {
-        let nsError = error as NSError
-        return [
-            "error_class": .string(DiagnosticRedactor.errorClass(for: nsError)),
-            "error_domain": .string(DiagnosticRedactor.errorDomainFamily(nsError.domain)),
-            "error_code": .int(nsError.code)
-        ]
+        AuthSharedTransport.errorFields(error)
     }
 
     private func jellyfinData(for request: URLRequest, disabledMeansUnauthorized: Bool) async throws -> Data {
@@ -1230,11 +1077,11 @@ final class AuthManager {
                 break
             case 401, 403:
                 if disabledMeansUnauthorized {
-                    throw JellyfinAuthError.quickConnectDisabled
+                    throw MediaBrowserAuthError.quickConnectDisabled
                 }
-                throw JellyfinAuthError.unauthorized
+                throw MediaBrowserAuthError.unauthorized
             default:
-                throw JellyfinAuthError.http(http.statusCode)
+                throw MediaBrowserAuthError.http(http.statusCode)
             }
         }
         return data
@@ -1416,13 +1263,7 @@ final class AuthManager {
     }
 
     /// Short-timeout session used only for connection reachability probes.
-    private static let probeSession: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 3
-        cfg.timeoutIntervalForResource = 3
-        cfg.waitsForConnectivity = false
-        return URLSession(configuration: cfg)
-    }()
+    private static var probeSession: URLSession { AuthSharedTransport.probeSession }
 
     /// Probe every candidate connection in parallel by hitting `<uri>/identity`
     /// and return the highest-priority one (lowest index in `ranked`) that
@@ -1454,7 +1295,7 @@ final class AuthManager {
             req.setValue(token, forHTTPHeaderField: "X-Plex-Token")
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             do {
-                let (data, resp) = try await Self.probeSession.data(for: req)
+                let (data, resp) = try await AuthSharedTransport.probeSession.data(for: req)
                 guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                     return nil
                 }
@@ -1525,12 +1366,9 @@ final class AuthManager {
         switch backend {
         case .plex:
             signOutPlex()
-        case .jellyfin:
-            revokeJellyfinSessionIfPossible()
-            signOutJellyfin()
-        case .emby:
-            revokeEmbySessionIfPossible()
-            signOutEmby()
+        case .jellyfin, .emby:
+            revokeMediaBrowserSessionIfPossible(for: backend)
+            signOutMediaBrowser(backend)
         }
         state = .idle
         sessionRestoreOutcome = .missingCredential
@@ -1542,8 +1380,8 @@ final class AuthManager {
     func signOutAll() {
         cancelPendingLogin()
         let affectedBackends = savedAuthenticatedBackends
-        let jellyfinSnapshot = readJellyfinSessionSnapshot()
-        let embySnapshot = readEmbySessionSnapshot()
+        let jellyfinSnapshot = readMediaBrowserSessionSnapshot(for: .jellyfin)
+        let embySnapshot = readMediaBrowserSessionSnapshot(for: .emby)
 
         appModel.isSwitchingBackend = false
         for backend in affectedBackends {
@@ -1554,17 +1392,17 @@ final class AuthManager {
             case .plex:
                 break
             case .jellyfin:
-                revokeJellyfinSessionIfPossible(snapshot: jellyfinSnapshot)
+                revokeMediaBrowserSessionIfPossible(for: .jellyfin, snapshot: jellyfinSnapshot)
             case .emby:
-                revokeEmbySessionIfPossible(snapshot: embySnapshot)
+                revokeMediaBrowserSessionIfPossible(for: .emby, snapshot: embySnapshot)
             }
         }
 
         // Clear every lane, not only the complete profiles listed in the dialog. This also
         // retires partial credential remnants and makes repeated invocation idempotent.
         signOutPlex()
-        signOutJellyfin()
-        signOutEmby()
+        signOutMediaBrowser(.jellyfin)
+        signOutMediaBrowser(.emby)
         if !keychain.resetSelectedBackend() {
             _ = keychain.saveSelectedBackend(.plex)
         }
@@ -1578,30 +1416,22 @@ final class AuthManager {
 
     /// Remote revocation is deliberately best effort. Capture the live values before local
     /// clearing, then always complete the local sign-out synchronously from the caller's view.
-    private func revokeJellyfinSessionIfPossible() {
-        revokeJellyfinSessionIfPossible(snapshot: nil)
-    }
-
-    private func revokeJellyfinSessionIfPossible(snapshot: JellyfinSessionSnapshot?) {
-        guard let server = snapshot?.server ?? appModel.jellyfinServerBaseURL,
-              let token = snapshot?.token ?? appModel.jellyfinAccessToken else { return }
-        let request = JellyfinAuth.logoutRequest(server: server, token: token, identity: jellyfinIdentity)
-        Task { _ = try? await Self.mediaBrowserAuthSession.data(for: request) }
-    }
-
-    private func revokeEmbySessionIfPossible() {
-        revokeEmbySessionIfPossible(snapshot: nil)
-    }
-
-    private func revokeEmbySessionIfPossible(snapshot: EmbySessionSnapshot?) {
-        guard let server = snapshot?.server ?? appModel.embyServerBaseURL,
-              let token = snapshot?.token ?? appModel.embyAccessToken,
-              let userID = snapshot?.userID ?? appModel.embyUserID,
-              let request = try? EmbyAuth.logoutRequest(server: server,
-                                                        token: token,
-                                                        identity: embyIdentity,
-                                                        userId: userID) else { return }
-        Task { _ = try? await Self.mediaBrowserAuthSession.data(for: request) }
+    private func revokeMediaBrowserSessionIfPossible(for backend: MediaBackendKind,
+                                                     snapshot: MediaBrowserSessionSnapshot? = nil) {
+        let isEmby = backend == .emby
+        let server = snapshot?.server ?? (isEmby ? appModel.embyServerBaseURL : appModel.jellyfinServerBaseURL)
+        let token = snapshot?.token ?? (isEmby ? appModel.embyAccessToken : appModel.jellyfinAccessToken)
+        let userID = snapshot?.userID ?? (isEmby ? appModel.embyUserID : appModel.jellyfinUserID)
+        guard let server, let token, (!isEmby || userID != nil) else { return }
+        let dialect: MediaBrowserLibraryQueryDialect = isEmby ? .emby : .jellyfin
+        guard let request = try? MediaBrowserAuth.logoutRequest(
+            dialect: dialect,
+            server: server,
+            token: token,
+            identity: mediaBrowserIdentity(for: backend),
+            userId: isEmby ? userID : nil
+        ) else { return }
+        Task { _ = try? await AuthSharedTransport.mediaBrowserAuthSession.data(for: request) }
     }
 
     private func signOutPlex() {
@@ -1611,23 +1441,14 @@ final class AuthManager {
         clearRuntimeState(for: .plex)
     }
 
-    private func signOutJellyfin() {
-        // #93: log every Jellyfin credential wipe so a future live repro of the unexpected
-        // sign-out shows which path fired (manual Settings sign-out vs restore probe).
-        NSLog("[#93] signOutJellyfin: clearing saved Jellyfin session")
-        keychain.jellyfinServerURLString = nil
-        keychain.jellyfinAccessToken = nil
-        keychain.jellyfinUserID = nil
-        keychain.jellyfinServerID = nil
-        clearRuntimeState(for: .jellyfin)
-    }
-
-    private func signOutEmby() {
-        keychain.embyServerURLString = nil
-        keychain.embyAccessToken = nil
-        keychain.embyUserID = nil
-        keychain.embyServerID = nil
-        clearRuntimeState(for: .emby)
+    private func signOutMediaBrowser(_ backend: MediaBackendKind) {
+        if backend == .jellyfin {
+            // #93: log every Jellyfin credential wipe so a future live repro of the unexpected
+            // sign-out shows which path fired (manual Settings sign-out vs restore probe).
+            NSLog("[#93] signOutJellyfin: clearing saved Jellyfin session")
+        }
+        keychain.clearMediaBrowserSession(for: backend)
+        clearRuntimeState(for: backend)
     }
 
     private func clearRuntimeState(for backend: MediaBackendKind) {
@@ -1686,23 +1507,39 @@ final class AuthManager {
         appModel.identity.jellyfin
     }
 
-    private var embyIdentity: EmbyClientIdentity {
-        appModel.identity.emby
+    private func mediaBrowserIdentity(for backend: MediaBackendKind) -> MediaBrowserClientIdentity {
+        backend == .emby ? appModel.identity.emby : appModel.identity.jellyfin
     }
+}
 
+/// Shared URLSessions and privacy-safe diagnostic helpers used by `AuthManager` and
+/// `EmbyConnectAuthFlow`.
+enum AuthSharedTransport {
+    static let probeSession: URLSession = makeEphemeralSession(requestTimeout: 3, resourceTimeout: 3)
+    static let mediaBrowserAuthSession: URLSession = makeEphemeralSession(requestTimeout: 15, resourceTimeout: 30)
 
-
-
-
-
-
-    private static let mediaBrowserAuthSession: URLSession = {
+    private static func makeEphemeralSession(requestTimeout: TimeInterval,
+                                             resourceTimeout: TimeInterval) -> URLSession {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 15
-        cfg.timeoutIntervalForResource = 30
+        cfg.timeoutIntervalForRequest = requestTimeout
+        cfg.timeoutIntervalForResource = resourceTimeout
         cfg.waitsForConnectivity = false
         return URLSession(configuration: cfg)
-    }()
+    }
+
+    static func recordDiagnostic(_ name: String,
+                                 fields: [String: DiagnosticFieldValue] = [:]) {
+        AppDiagnostics.record(.auth, name, fields: fields)
+    }
+
+    static func errorFields(_ error: Error) -> [String: DiagnosticFieldValue] {
+        let nsError = error as NSError
+        return [
+            "error_class": .string(DiagnosticRedactor.errorClass(for: nsError)),
+            "error_domain": .string(DiagnosticRedactor.errorDomainFamily(nsError.domain)),
+            "error_code": .int(nsError.code)
+        ]
+    }
 }
 
 private struct DownloadAuthHydrationWork {
@@ -1714,14 +1551,7 @@ private enum AuthCoordinationError: Error {
     case secureStorageFailed
 }
 
-private struct JellyfinSessionSnapshot {
-    let server: URL
-    let token: String
-    let userID: String
-    let serverID: String?
-}
-
-private struct EmbySessionSnapshot {
+private struct MediaBrowserSessionSnapshot {
     let server: URL
     let token: String
     let userID: String
@@ -1737,7 +1567,7 @@ struct PlexSessionDiscovery {
     let accountProfile: PlexAccountProfile?
 }
 
-private enum JellyfinAuthError: Error {
+enum MediaBrowserAuthError: Error {
     case unauthorized
     /// Username/password sign-in refused with HTTP 403 (account not allowed), not a bad password.
     case forbidden
@@ -1750,14 +1580,7 @@ private enum JellyfinAuthError: Error {
     case secureStorageFailed
 }
 
-enum EmbyAuthError: Error {
-    case unauthorized
-    /// Username/password sign-in refused with HTTP 403 (account not allowed), not a bad password.
-    case forbidden
-    case http(Int)
-    case missingCredentials
-    case secureStorageFailed
-}
+typealias EmbyAuthError = MediaBrowserAuthError
 
 private extension KeychainStore {
     var mediaBackendCredentialSnapshot: MediaBackendCredentialSnapshot {
