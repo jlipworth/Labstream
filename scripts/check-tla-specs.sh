@@ -90,10 +90,18 @@ find_java() {
   printf '%s\n' "$candidate"
 }
 
-sha256_of() { shasum -a 256 "$1" | awk '{print $1}'; }
+# Alpine provides sha256sum through BusyBox. Older macOS has only shasum.
+# Read stdin so the digest is independent of filename escaping in either tool.
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum
+  else
+    shasum -a 256
+  fi | awk '{print $1}'
+}
 
 ensure_jar() {
-  if [[ -f "$JAR" && "$(sha256_of "$JAR")" == "$TLA_JAR_SHA256" ]]; then
+  if [[ -f "$JAR" && "$(sha256_of <"$JAR")" == "$TLA_JAR_SHA256" ]]; then
     return
   fi
   mkdir -p "$CACHE_DIR"
@@ -102,7 +110,7 @@ ensure_jar() {
   curl --fail --silent --show-error --location --output "$tmp" "$TLA_JAR_URL" \
     || { rm -f "$tmp"; die "download failed: $TLA_JAR_URL"; }
   local actual
-  actual="$(sha256_of "$tmp")"
+  actual="$(sha256_of <"$tmp")"
   if [[ "$actual" != "$TLA_JAR_SHA256" ]]; then
     rm -f "$tmp"
     die "SHA-256 mismatch for tla2tools.jar $TLA_VERSION: expected $TLA_JAR_SHA256, got $actual"
@@ -141,7 +149,7 @@ ensure_table() {
   [[ -f "$sha" ]] || die "missing digest for $name.tla: $sha"
   NEEDS_TABLES=1
   expected="$(tr -d '[:space:]' <"$sha")"
-  if [[ -f "$generated" && "$(sha256_of "$generated")" == "$expected" ]]; then
+  if [[ -f "$generated" && "$(sha256_of <"$generated")" == "$expected" ]]; then
     return 0
   fi
   mkdir -p "$GENERATED_DIR"
@@ -149,7 +157,7 @@ ensure_table() {
   env "$env_name=$generated" swift test --package-path "$ROOT/PMSKit" --no-parallel \
     --filter "$test" >/dev/null || die "failed to generate $name.tla from PMSKit"
   [[ -f "$generated" ]] || die "$test did not generate $name.tla"
-  actual="$(sha256_of "$generated")"
+  actual="$(sha256_of <"$generated")"
   if [[ "$actual" != "$expected" ]]; then
     rm -f "$generated"
     die "generated $name.tla SHA-256 mismatch: expected $expected, got $actual"
@@ -184,7 +192,7 @@ output_path() {
   case "$file" in
     *"/.."*|*"/../"*|".."*) die "refusing unsafe output path: $1" ;;
     "$SPECS_DIR"/*) printf '%s\n' "$CACHE_DIR/${file#"$SPECS_DIR"/}" ;;
-    *) printf '%s\n' "$WORK/$(printf '%s' "$file" | shasum | cut -c 1-12)-$(basename "$file")" ;;
+    *) printf '%s\n' "$WORK/$(printf '%s' "$file" | sha256_of | cut -c 1-12)-$(basename "$file")" ;;
   esac
 }
 

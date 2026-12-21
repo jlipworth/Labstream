@@ -225,12 +225,14 @@ exit "${status:-13}"
         jar.write_bytes(b"")
         log = self.root / "java.log"
         log.unlink(missing_ok=True)
-        # An empty file's SHA-256 never matches the pin, so stop the download instead.
+        # Pin the empty fixture jar so even fake runs exercise the real cache check.
         script = self.root / "scripts" / "check.sh"
         script.parent.mkdir(exist_ok=True)
-        script.write_text(SCRIPT.read_text(encoding="utf-8").replace(
-            'if [[ -f "$JAR" && "$(sha256_of "$JAR")" == "$TLA_JAR_SHA256" ]]; then',
-            'if [[ -f "$JAR" ]]; then'), encoding="utf-8")
+        digest = hashlib.sha256(jar.read_bytes()).hexdigest()
+        runner, pins = re.subn(r'^TLA_JAR_SHA256="[0-9a-f]{64}"$', f'TLA_JAR_SHA256="{digest}"',
+                               SCRIPT.read_text(encoding="utf-8"), flags=re.MULTILINE)
+        self.assertEqual(pins, 1)
+        script.write_text(runner, encoding="utf-8")
         clean = {key: value for key, value in os.environ.items() if not key.startswith("TLC_")}
         result = subprocess.run(["bash", str(script), *args], capture_output=True, text=True,
                                 env={**clean, "PATH": f"{self.root}{os.pathsep}{clean['PATH']}",
@@ -250,8 +252,11 @@ printf 'fixture' > "$out"
         swift.chmod(0o755)
         calls = self.root / "java.log.swift"
         generated = self.root / "cache" / "generated"
+        self.write("alpha/Current-One.cfg", "\\* SPEC: Alpha\n\\* EXPECT: pass\n"
+                   "\\* FAKE-OUT: Model checking completed. No error has been found.\n\\* FAKE-EXIT: 0\n")
         for folder, name in [("status", "DownloadsPresentationTable"), ("base", "DownloadsReducerTable")]:
             with self.subTest(name=name):
+                calls.unlink(missing_ok=True)
                 module = self.write("alpha/Alpha.tla",
                                     f"---- MODULE Alpha ----\nEXTENDS Shared, {name}\n====\n")
                 digest = self.root / "specs" / "downloads" / folder / f"{name}.sha256"
@@ -259,10 +264,12 @@ printf 'fixture' > "$out"
                 digest.write_text(hashlib.sha256(b"fixture").hexdigest() + "\n")
                 self.listed(str(module))
                 self.assertFalse(calls.exists())
-                _, java = self.fake_run(str(module))
+                result, java = self.fake_run(str(module))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertTrue(any(f":{generated}" in line for line in java))
                 self.assertEqual((generated / f"{name}.tla").read_bytes(), b"fixture")
-                self.fake_run(str(module))
+                result, _ = self.fake_run(str(module))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(len(calls.read_text().splitlines()), 1)
                 calls.unlink()
 
