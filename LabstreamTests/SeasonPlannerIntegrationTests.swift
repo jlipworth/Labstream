@@ -265,8 +265,10 @@ struct SeasonPlannerIntegrationTests {
         }
     }
 
-    private func makeHarness(_ label: String, defaults: UserDefaults = .standard,
-                             indexHold: P6Hold? = nil) async throws -> Harness {
+    private func makeHarness(
+        _ label: String, defaults: UserDefaults = .standard, indexHold: P6Hold? = nil,
+        beforeStartup: ((AppModel, DownloadStore, BackgroundDownloadSession) async throws -> Void)? = nil
+    ) async throws -> Harness {
         let directory = DownloadTestFiles.temporaryDirectory
             .appendingPathComponent("admission-\(label)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -286,6 +288,7 @@ struct SeasonPlannerIntegrationTests {
             events.signal()
         })
         let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
+        try await beforeStartup?(model, store, session)
         let manager = DownloadTestFiles.manager(appModel: model, store: store, session: session,
                                       registerForBackgroundEvents: false, preferencesDefaults: defaults)
         manager.setQueuePausedForTesting(false)
@@ -417,20 +420,21 @@ struct SeasonPlannerIntegrationTests {
 
     // MARK: - P5 storage pins
 
-    /// A paused static Plex row with a known 1 000-byte source and `bytes` already on disk.
-    private func seedPausedSizedRow(_ id: String, bytes: Int, host: String, in store: DownloadStore,
-                                    serverPreparedVersion: Bool = true) async throws -> DownloadAttemptKey {
+    /// A static Plex row with a known source size and `bytes` already on disk.
+    private func seedSizedRow(_ id: String, bytes: Int, host: String, in store: DownloadStore,
+                              serverPreparedVersion: Bool = true, status: DownloadStatus = .paused,
+                              sourceBytes: Int = 1_000) async throws -> DownloadAttemptKey {
         let attemptID = DownloadAttemptID.generated()
         let metadata = OfflineMetadata(
             ratingKey: id, title: "Episode fixture", type: "episode", duration: 2_400_000,
-            mediaIndex: 0, partIndex: 0, sourcePartID: 11, sourcePartSize: 1_000,
+            mediaIndex: 0, partIndex: 0, sourcePartID: 11, sourcePartSize: sourceBytes,
             backendKind: .plex, backendBaseURLString: "https://\(host)",
             downloadLane: .original, resumeMode: .staticByteRange,
             serverPreparedVersion: serverPreparedVersion)
         let record = DownloadRecord(
             ratingKey: id, attemptID: attemptID, title: "Episode fixture",
             localURL: store.destinationURL(ratingKey: id, ext: "mp4"), bytes: bytes,
-            status: .paused, metadata: metadata)
+            status: status, metadata: metadata)
         let key = DownloadAttemptKey(ratingKey: id, attemptID: attemptID)
         #expect(await store.createAttemptOwnedRecordAsync(record, attemptID: attemptID) == .committed(key))
         return key
@@ -439,6 +443,63 @@ struct SeasonPlannerIntegrationTests {
     private func isStorageLimit(_ error: DownloadManager.DownloadError?) -> Bool {
         if case .storageLimitExceeded = error { return true }
         return false
+    }
+
+    /// S1. At the end of launch enumeration, inject both results of a full-disk
+    /// append. Only a candidate captured before that failure can be redriven.
+    @Test(arguments: [false, true])
+    func interruptedRecoveryKeepsStorageFailure(backendReady: Bool) async throws {
+        let id = "episode-1"
+        let injected = TestLockedBox(false)
+        let h = try await makeHarness("storage-park") { model, store, session in
+            let host = try #require(model.serverBaseURL?.host)
+            let directory = DownloadTestFiles.temporaryDirectory
+            let available = try #require(DownloadVolumeFreeSpace.measure(directory: directory))
+            // Exercise the real space gate without filling the simulator.
+            let expected = Int(available.bytes) + 10_000_000_000
+            let key = try await seedSizedRow(id, bytes: 3, host: host, in: store,
+                                             status: .downloading, sourceBytes: expected)
+            let working = try #require(store.attemptWorkingFileURL(for: key))
+            try Data([1, 2, 3]).write(to: working)
+            if !backendReady { model.serverBaseURL = nil }
+            try #require((model.backendSession(for: .plex) != nil) == backendReady)
+            try #require(store.interruptedStaticByteRangeKeys() == [id])
+            session.rangeBodyDirectoryForTesting = working.deletingLastPathComponent()
+            session.rangeStashSweepDidEnumerateForTesting = { [weak session] in
+                guard case .accepted = store.submitLifecycleEvent(.transferFailed(.storage), for: key) else {
+                    Issue.record("could not record storage failure during enumeration")
+                    return
+                }
+                session?.onError?(key, .storageFull)
+                injected.withValue { $0 = true }
+            }
+        }
+        h.session.rangeStashSweepDidEnumerateForTesting = nil
+        try #require(injected.value)
+        let attempt = try #require(h.store.record(for: id)?.attemptID)
+        let key = DownloadAttemptKey(ratingKey: id, attemptID: attempt)
+        let working = try #require(h.store.attemptWorkingFileURL(for: key))
+        try #require(await eventually { h.manager.hasPendingStaticRangeResumes })
+        let history = try #require(h.store.lifecycleState(for: key)?.history)
+        let stored = history.lastFailure == .storage || history.storagePark != nil
+        let message = h.manager.lastError[id]
+        try #require(h.gate.metadataIDs.isEmpty)
+        h.manager.appModel.serverBaseURL = URL(string: "https://\(h.host)")
+        h.manager.drainPendingStaticRangeResumes()
+        let retried = h.manager.admission.supervised[id]?.origin == .automatic
+        if retried {
+            #expect(!stored)
+            #expect(message == .interruptedResumable)
+            try #require(await waitUntil { h.gate.heldIDs == [id] })
+            h.gate.releaseMetadata(id: id, failing: true)
+        } else {
+            #expect(stored)
+            #expect(message == .storageFull)
+        }
+        withKnownIssue("#486: a missing backend overwrites storage-full before recovery retries") {
+            #expect(!retried)
+        } when: { !backendReady }
+        #expect(try Data(contentsOf: working) == Data([1, 2, 3]))
     }
 
     enum PeerReply: CaseIterable { case missingFirst, missingLast, bothFit }
@@ -499,7 +560,7 @@ struct SeasonPlannerIntegrationTests {
     /// B24 (P5 review 4): the cap counts the larger of the durable checkpoint and `bytes`.
     @Test func capRowsCountTheDurableCheckpointWhenItIsAheadOfBytes() async throws {
         let h = try await makeHarness("cap-checkpoint")
-        let key = try await seedPausedSizedRow("episode-1", bytes: 100, host: h.host, in: h.store)
+        let key = try await seedSizedRow("episode-1", bytes: 100, host: h.host, in: h.store)
         let working = try #require(h.store.attemptWorkingFileURL(for: key))
         try FileManager.default.createDirectory(at: working.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
@@ -511,7 +572,7 @@ struct SeasonPlannerIntegrationTests {
     /// P5 pin 6: a season commit charges its retried rows' remaining bytes.
     @Test func aSeasonCommitChargesRetriedRowsRemainingBytes() async throws {
         let h = try await makeHarness("season-retry-cap")
-        let key = try await seedPausedSizedRow("episode-1", bytes: 100, host: h.host, in: h.store)
+        let key = try await seedSizedRow("episode-1", bytes: 100, host: h.host, in: h.store)
         h.manager.refreshRecords()
         h.manager.storageLimitBytesOverrideForTesting = 500
         let expected = try #require(h.manager.storageLimitMessage(adding: 900))
@@ -526,7 +587,7 @@ struct SeasonPlannerIntegrationTests {
     /// P5 review 3: a persisted-blob Resume passes the cap first and keeps its blob on refusal.
     @Test func aBlobResumeOverTheCapIsRefusedAndKeepsItsBlob() async throws {
         let h = try await makeHarness("blob-cap")
-        let key = try await seedPausedSizedRow("episode-1", bytes: 100, host: h.host, in: h.store)
+        let key = try await seedSizedRow("episode-1", bytes: 100, host: h.host, in: h.store)
         #expect(await h.store.resolve(h.store.submitResumeData(for: key, Data("fixture-blob".utf8)), deadline: .after(30)) == .applied)
         h.manager.refreshRecords()
         h.manager.storageLimitBytesOverrideForTesting = 500
@@ -541,7 +602,7 @@ struct SeasonPlannerIntegrationTests {
     /// B41 (P5 pin 4): the validation fallback checks the cap before creating an optimize job.
     @Test func theValidationFallbackChecksTheCapBeforeCreatingAnOptimizeJob() async throws {
         let h = try await makeHarness("fallback-cap")
-        _ = try await seedPausedSizedRow("episode-1", bytes: 100, host: h.host, in: h.store,
+        _ = try await seedSizedRow("episode-1", bytes: 100, host: h.host, in: h.store,
                                    serverPreparedVersion: false)
         h.manager.refreshRecords()
         h.manager.storageLimitBytesOverrideForTesting = 1_000

@@ -37,7 +37,9 @@ also requires start and failure callbacks to settle under weak fairness.
 ## Storage accounting and recovery
 
 - **Actors:** User (`Enqueue`, `UserRetry`, `UserPause`, `UserDelete`), Start (`CloneBegin`, `CloneCommit`, `Start` preflight), URLSession daemon (`DaemonWrites`, `DaemonOutOfSpace`, `DaemonFinishes`), Session (`DidFinish`, `AppendHeld`, `HandleOutOfSpace`, `Finalize`, `SideAsset`), Recovery (`AutoRedrive`, two-step `Relaunch`/`Reattach`), and Environment (`ForeignGrows`, `ForeignShrinks`, `BackendFlips`, `Crash`).
-- **Policy parity:** `RequiredAdditional`, `Contribution`, `Usage`, `Projection`, `CapRejects`, and `AuditEnumeratedKinds` mirror the Swift policy functions tested in `DownloadsFormalModelStorageTests`.
+- **Policy parity.** `DownloadsFormalModelStorageTests` checks the arithmetic of `RequiredAdditional`, `Contribution`, `Usage`, `Projection` and `CapRejects` against Swift over small bounds. It also checks the lifecycle reducer on a storage failure.
+- **Inventory.** `P6StoreInventoryTests.auditAllBytes` and `DownloadStoreLookupTests.embyBIFHydratesCountsAuditsAndDeletesWithItsRecord` compare audit output against fixture files. `BackgroundDownloadStartupAdmissionTests.invalidHeldManifestDeleteFaultRetainsIntentUntilHealthyRelaunch` checks that a failed deletion stays accounted for until cleanup.
+- **Session ownership.** `DownloadRecoveryRaceTests.adoptedBodyRequestsARebuild` delivers the same partial response on a tracked task and on one whose in-memory mapping has been lost. Only the latter needs a manager request rebuild. Both advance the file by the same number of bytes.
 - **Bounds:** 2–3 rows, `Size = 2`, 1 side-asset byte, disk 6, foreign bytes ≤ 4, cap 3 or Unlimited, headroom 0–1; `TypeOK` enforces `Used <= Disk`.
 
 ## Key properties
@@ -49,7 +51,21 @@ also requires start and failure callbacks to settle under weak fairness.
 List all configs with `scripts/check-tla-specs.sh --list specs/downloads/storage`.
 
 - `Current-*`, `Faithful-B{01,19,24,24R,26,31,86}-off`, `Mutant-AuditSkipsHeld`, `Proposed-S1-DurableParkGate`.
-- **Storage S1:** `Finding-S1-RequeueErasesPark` (#486, low severity) — when a redelivered body hits ENOSPC before launch task enumeration and the backend session is absent, `deferStaticRangeResume` requeues the row and overwrites `lastError`, letting the next backend-return edge attempt one redrive before preflight re-latches storage full (`Proposed-S1-DurableParkGate` checks reading durable `lastFailure == .storage` before the backend check).
+
+### A storage failure during launch
+
+[Storage S1](https://github.com/jlipworth/Labstream/issues/486) starts with an active
+static download. Launch saves its key, then an out-of-space failure arrives before
+reconciliation. If the backend is unavailable, the automatic resume path queues the
+row and overwrites the failure. The backend's return triggers an unnecessary retry.
+`Finding-S1-RequeueErasesPark` checks this order. `Proposed-S1-DurableParkGate`
+checks the durable storage reason before backend availability.
+
+`SeasonPlannerIntegrationTests.interruptedRecoveryKeepsStorageFailure` runs startup
+with and without an available backend. During session enumeration it supplies the
+failure event and error callback that a full-disk append produces. A source larger
+than available space exercises the real free-space gate without filling the simulator.
+The test observes whether the manager issues another metadata request.
 
 ## Scope limits
 
