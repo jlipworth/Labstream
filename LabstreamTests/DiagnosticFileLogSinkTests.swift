@@ -416,6 +416,23 @@ struct MetricKitDiagnosticsCacheTests {
         first.invalidateCache()
         #expect(first.storedSummaries() == [seeded])
         #expect(first.decodeCountForTesting == countBeforeInvalidate + 1)
+
+        // Fractional timestamps must agree identically between writer cache and reader instances.
+        first.clear()
+        first.recordInputs([
+            MetricKitDiagnosticInput(
+                kind: .crash,
+                date: Date(timeIntervalSince1970: 1.9999),
+                exceptionType: "EXC_BAD_ACCESS",
+                signal: "SIGSEGV"
+            )
+        ])
+        let writerSummaries = first.storedSummaries()
+        let readerSummaries = second.storedSummaries()
+        #expect(writerSummaries == readerSummaries)
+        #expect(writerSummaries.count == 1)
+        #expect(MetricKitDiagnosticSummarizer.reportLines(for: writerSummaries[0])
+                == MetricKitDiagnosticSummarizer.reportLines(for: readerSummaries[0]))
     }
 }
 #endif

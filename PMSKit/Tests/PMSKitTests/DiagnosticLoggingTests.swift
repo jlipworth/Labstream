@@ -592,25 +592,96 @@ final class DiagnosticLoggingTests: XCTestCase {
 
     func testRedactsAuthorizationEqualsBearerAndLibraryPathsWithSpacedFilenames() {
         let authHeader = DiagnosticRedactor.redact("Authorization = Bearer abc123")
-        XCTAssertFalse(authHeader.contains("abc123"), authHeader)
-        XCTAssertFalse(authHeader.contains("Bearer abc123"), authHeader)
-        XCTAssertTrue(authHeader.contains("[redacted]"), authHeader)
+        XCTAssertEqual(authHeader, "Authorization = [redacted]")
         XCTAssertEqual(DiagnosticRedactor.redact(authHeader), authHeader)
 
+        let doubleQuotedAuth = DiagnosticRedactor.redact(#"Authorization = "Bearer abc123" trailing"#)
+        XCTAssertEqual(doubleQuotedAuth, #"Authorization = "[redacted]" trailing"#)
+        XCTAssertFalse(doubleQuotedAuth.contains("abc123"), doubleQuotedAuth)
+        XCTAssertEqual(DiagnosticRedactor.redact(doubleQuotedAuth), doubleQuotedAuth)
+
+        let singleQuotedAuth = DiagnosticRedactor.redact("Authorization: 'Bearer abc123'")
+        XCTAssertEqual(singleQuotedAuth, "Authorization: '[redacted]'")
+        XCTAssertFalse(singleQuotedAuth.contains("abc123"), singleQuotedAuth)
+        XCTAssertEqual(DiagnosticRedactor.redact(singleQuotedAuth), singleQuotedAuth)
+
+        let colonAuth = DiagnosticRedactor.redact("Authorization: Bearer abc123")
+        XCTAssertEqual(colonAuth, "Authorization: [redacted]")
+        XCTAssertEqual(DiagnosticRedactor.redact(colonAuth), colonAuth)
+
+        let unterminatedAuth = DiagnosticRedactor.redact(#"Authorization = "Bearer abc123"#)
+        XCTAssertEqual(unterminatedAuth, #"Authorization = "[redacted]"#)
+        XCTAssertFalse(unterminatedAuth.contains("abc123"), unterminatedAuth)
+
+        let standaloneDoubleQuotedBearer = DiagnosticRedactor.redact(#"header "Bearer abc123" next"#)
+        XCTAssertEqual(standaloneDoubleQuotedBearer, #"header "Bearer [redacted]" next"#)
+        XCTAssertEqual(DiagnosticRedactor.redact(standaloneDoubleQuotedBearer), standaloneDoubleQuotedBearer)
+
+        let standaloneSingleQuotedBearer = DiagnosticRedactor.redact("header 'Bearer abc123' next")
+        XCTAssertEqual(standaloneSingleQuotedBearer, "header 'Bearer [redacted]' next")
+        XCTAssertEqual(DiagnosticRedactor.redact(standaloneSingleQuotedBearer), standaloneSingleQuotedBearer)
+
         let bareBearer = DiagnosticRedactor.redact("header Bearer secretTok99 next")
-        XCTAssertFalse(bareBearer.contains("secretTok99"), bareBearer)
         XCTAssertEqual(bareBearer, "header Bearer [redacted] next")
         XCTAssertEqual(DiagnosticRedactor.redact(bareBearer), bareBearer)
 
         let mediaPath = DiagnosticRedactor.redact("HTTP 404 /library/parts/42/My Film.mp4")
-        XCTAssertFalse(mediaPath.contains("/library/"), mediaPath)
-        XCTAssertFalse(mediaPath.contains("My Film"), mediaPath)
-        XCTAssertFalse(mediaPath.contains("Film.mp4"), mediaPath)
         XCTAssertEqual(mediaPath, "HTTP 404 [path]")
         XCTAssertEqual(DiagnosticRedactor.redact(mediaPath), mediaPath)
 
+        let parenthesizedFilm = DiagnosticRedactor.redact("/library/parts/42/My Private Film (2023).mkv")
+        XCTAssertEqual(parenthesizedFilm, "[path]")
+        XCTAssertEqual(DiagnosticRedactor.redact(parenthesizedFilm), parenthesizedFilm)
+
+        let wrappedParenthesizedFilm = DiagnosticRedactor.redact("see (/library/parts/42/My Private Film (2023).mkv) ok")
+        XCTAssertEqual(wrappedParenthesizedFilm, "see ([path]) ok")
+
+        let multilineNote = "/library/parts/42/My Private Film (2023).mkv\nNext line is normal prose about playback."
+        XCTAssertEqual(DiagnosticRedactor.redact(multilineNote),
+                       "[path]\nNext line is normal prose about playback.")
+
+        let multilineDoesNotCrossNewline = "Error at /library/metadata/42\nPlayback paused on clip.mkv"
+        XCTAssertEqual(DiagnosticRedactor.redact(multilineDoesNotCrossNewline),
+                       "Error at [path]\nPlayback paused on [file]")
+
         let metadataPath = DiagnosticRedactor.redact("HTTP 404 /library/metadata/12345")
         XCTAssertEqual(metadataPath, "HTTP 404 [path]")
+    }
+
+    func testRedactorStaysLinearOnAdversarialRepeatedPathsAndSpaces() {
+        let clock = ContinuousClock()
+
+        let repeatedLibrary = String(repeating: "/library", count: 2_000)
+        var libraryResult = ""
+        let libraryElapsed = clock.measure {
+            libraryResult = DiagnosticRedactor.redact(repeatedLibrary)
+        }
+        XCTAssertEqual(libraryResult, "[path]")
+        XCTAssertLessThan(libraryElapsed, .milliseconds(250), "repeated /library took \(libraryElapsed)")
+
+        let spacedLibraries = String(repeating: "/library/ ", count: 2_000)
+        var spacedResult = ""
+        let spacedElapsed = clock.measure {
+            spacedResult = DiagnosticRedactor.redact(spacedLibraries)
+        }
+        XCTAssertFalse(spacedResult.contains("/library/"))
+        XCTAssertLessThan(spacedElapsed, .milliseconds(250), "spaced /library/ took \(spacedElapsed)")
+
+        let authSpaces = "Authorization" + String(repeating: " ", count: 16_000)
+        var authResult = ""
+        let authElapsed = clock.measure {
+            authResult = DiagnosticRedactor.redact(authSpaces)
+        }
+        XCTAssertEqual(authResult, authSpaces)
+        XCTAssertLessThan(authElapsed, .milliseconds(250), "Authorization + spaces took \(authElapsed)")
+
+        let bearerSpaces = "Bearer" + String(repeating: " ", count: 16_000)
+        var bearerResult = ""
+        let bearerElapsed = clock.measure {
+            bearerResult = DiagnosticRedactor.redact(bearerSpaces)
+        }
+        XCTAssertEqual(bearerResult, bearerSpaces)
+        XCTAssertLessThan(bearerElapsed, .milliseconds(250), "Bearer + spaces took \(bearerElapsed)")
     }
 
     func testURLShapePathFamilyASCIIScansMatchRegexParity() {

@@ -145,7 +145,10 @@ final class MetricKitDiagnostics: NSObject, MXMetricManagerSubscriber, @unchecke
         }
         defaults.set(data, forKey: Self.defaultsKey)
         cachedRawData = data
-        cachedSummaries = summaries
+        // Cache the canonical persisted representation (ISO 8601 1-second timestamp precision)
+        // so writer and reader instances agree identically on fractional timestamps.
+        cachedSummaries = (try? JSONDecoder.iso8601.decode([MetricKitDiagnosticSummary].self, from: data))
+            ?? summaries
         hasCachedValue = true
     }
 

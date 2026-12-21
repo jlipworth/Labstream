@@ -73,10 +73,14 @@ enum AppDiagnostics {
                        _ name: String,
                        fields: @autoclosure () -> [String: DiagnosticFieldValue] = [:]) -> DiagnosticEvent? {
         guard store.isEnabled else { return nil }
-        var contextualFields = fields()
-        contextualFields["process_run_id"] = processRunIDField
-        contextualFields["process_id"] = processIdentifierField
-        guard let event = store.record(category: category, name: name, fields: contextualFields) else {
+        // Pass the lazy field-merging expression into `store.record` so `fields()` runs after
+        // `DiagnosticLogStore` captures `clearGeneration`.
+        guard let event = store.record(category: category, name: name, fields: {
+            var contextualFields = fields()
+            contextualFields["process_run_id"] = processRunIDField
+            contextualFields["process_id"] = processIdentifierField
+            return contextualFields
+        }()) else {
             return nil
         }
         logger(for: category).debug("\(event.summaryLine, privacy: .public)")
