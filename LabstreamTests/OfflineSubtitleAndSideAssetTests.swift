@@ -22,22 +22,37 @@ struct P7OfflineSubtitleTests {
         return (asset, embedded)
     }
 
+    private func awaitReadyToPlay(_ item: AVPlayerItem) async throws {
+        if item.status == .readyToPlay { return }
+        let ready = P6Acknowledgement<AVPlayerItem.Status>()
+        let observation = item.observe(\.status, options: [.initial, .new]) { observed, _ in
+            if observed.status != .unknown {
+                ready.signal(observed.status)
+            }
+        }
+        defer { observation.invalidate() }
+        let status = await ready.wait(seconds: 10)
+        try #require(status == .readyToPlay, "AVPlayerItem did not reach readyToPlay (status=\(String(describing: status)))")
+    }
+
     private func controller(asset: AVURLAsset,
-                            loader: @escaping OfflineSubtitleCueLoader) -> PlaybackController {
+                            loader: @escaping OfflineSubtitleCueLoader) async throws -> PlaybackController {
         let identity = PlatformClientIdentity.make(clientIdentifier: "p7-subtitles")
         let controller = PlaybackController(item: MediaItem(ratingKey: "fixture", title: "Fixture", type: "movie"),
             sessionSource: .offline(.init(fileURL: asset.url, textSubtitles: [
                 .init(id: 1, displayName: "Fixture sidecar", relativePath: "fixture.srt")])),
             identity: identity, client: PlexClient(identity: identity), offlineSubtitleCueLoader: loader,
             trackPreferenceDefaults: preferences.defaults)
-        controller.player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
+        let item = AVPlayerItem(asset: asset)
+        controller.player.replaceCurrentItem(with: item)
+        try await awaitReadyToPlay(item)
         return controller
     }
 
     @Test func embeddedAndSidecarAppearInOneMenu() async throws {
         let (asset, _) = try await asset()
         let loads = Mutex(0)
-        let controller = controller(asset: asset, loader: { _ in
+        let controller = try await controller(asset: asset, loader: { _ in
             loads.withLock { $0 += 1 }
             return []
         })
@@ -51,20 +66,27 @@ struct P7OfflineSubtitleTests {
 
     @Test func sidecarAndOffRevokeEmbeddedSelection() async throws {
         let (asset, group) = try await asset()
-        let controller = controller(asset: asset, loader: { _ in
+        let controller = try await controller(asset: asset, loader: { _ in
             [.init(startMs: 0, endMs: 1_000, text: "Fixture")]
         })
         defer { controller.stop() }
         let embedded = PlaybackSubtitleTrack(displayName: "Embedded",
             mechanism: .avFoundation(index: 0, option: group.options[0]))
         try await controller.selectSubtitle(embedded)
+        try #require(await eventually(timeout: .seconds(5), interval: .milliseconds(5)) {
+            controller.player.currentItem?.currentMediaSelection.selectedMediaOption(in: group) == group.options[0]
+        })
         let menu = try #require(try await controller.loadSubtitleTracks())
         let sidecar = try #require(menu.tracks.first { $0.id == .offlineSidecar(1) })
         let off = try #require(menu.tracks.first { $0.displayName == "Off" })
         try await controller.selectSubtitle(sidecar)
-        #expect(controller.player.currentItem?.currentMediaSelection.selectedMediaOption(in: group) == nil)
+        #expect(await eventually(timeout: .seconds(5), interval: .milliseconds(5)) {
+            controller.player.currentItem?.currentMediaSelection.selectedMediaOption(in: group) == nil
+        })
         try await controller.selectSubtitle(off)
-        #expect(controller.player.currentItem?.currentMediaSelection.selectedMediaOption(in: group) == nil)
+        #expect(await eventually(timeout: .seconds(5), interval: .milliseconds(5)) {
+            controller.player.currentItem?.currentMediaSelection.selectedMediaOption(in: group) == nil
+        })
         #expect(controller.offlineSubtitleOverlay.text == nil)
     }
 
@@ -79,7 +101,9 @@ struct P7OfflineSubtitleTests {
         }
         let controller = try await (fromDetail ? f.detailController() : f.libraryController())
         controller.trackPreferenceDefaults = preferences.defaults
-        controller.player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
+        let item = AVPlayerItem(asset: asset)
+        controller.player.replaceCurrentItem(with: item)
+        try await awaitReadyToPlay(item)
         controller.setOfflineSubtitleCueLoaderForP7Testing { _ in
             entered.signal(true)
             _ = await release.wait()

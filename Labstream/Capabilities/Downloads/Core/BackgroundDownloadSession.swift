@@ -795,9 +795,12 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     var durableHeldBodyDidRenameForTesting: ((URL) -> Void)?
     var durableStashSweepDidEnumerateForTesting: (() -> Void)?
     var rangeStashSweepDidEnumerateForTesting: (() -> Void)?
+    var delayedRetryWillCheckCurrencyForTesting: (@Sendable () -> Void)?
+    var delayedRetryDidSuppressCurrencyForTesting: (@Sendable () -> Void)?
     var delayedRetryDidPassCurrencyForTesting: (() -> Void)?
     var delayedRetryWillRegisterForTesting: (() -> Void)?
     var delayedRetryRegistrationRejectedForTesting: (() -> Void)?
+    var rangeHTTPRetryDelayOverrideForTesting: (@Sendable (Int) -> TimeInterval)?
     var rangeBodyDidConsumeForTesting: ((URL) -> Void)?
     /// A finished opaque body has just been moved out of the URLSession temp, to its capture
     /// path or its stash, and the delegate has not queued its publication yet.
@@ -6865,7 +6868,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         lock.unlock()
 
         guard let request = entry.request else { return false }
-        let delay = Self.rangeHTTPRetryDelay(nextAttempt: nextAttempt)
+        let delay = rangeHTTPRetryDelay(nextAttempt: nextAttempt)
         AppDiagnostics.record(.downloads, "downloads.range_move_retry", fields: [
             "download_id": .identifier(entry.ratingKey),
             "stage": .label(stage),
@@ -8479,7 +8482,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         lock.unlock()
 
         downloadLog.error("range-http-rehydrate ratingKey=\(entry.ratingKey, privacy: .public) attempt=\(nextAttempt, privacy: .public) status=\(statusCode, privacy: .public) bytes=\(durableBytes, privacy: .public)")
-        let delay = Self.rangeHTTPRetryDelay(nextAttempt: nextAttempt)
+        let delay = rangeHTTPRetryDelay(nextAttempt: nextAttempt)
         AppDiagnostics.record(.downloads, "downloads.range_http_rehydrate", fields: [
             "download_id": .identifier(entry.ratingKey),
             "attempt": .int(nextAttempt),
@@ -8529,7 +8532,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         retryCounts[entry.attemptKey] = nextAttempt
         lock.unlock()
 
-        let delay = Self.rangeHTTPRetryDelay(nextAttempt: nextAttempt)
+        let delay = rangeHTTPRetryDelay(nextAttempt: nextAttempt)
         downloadLog.error("range-http-retry ratingKey=\(entry.ratingKey, privacy: .public) attempt=\(nextAttempt, privacy: .public) status=\(statusCode, privacy: .public) bytes=\(durableBytes, privacy: .public) delay=\(delay, privacy: .public)")
         AppDiagnostics.record(.downloads, "downloads.range_http_retry", fields: [
             "download_id": .identifier(entry.ratingKey),
@@ -8597,12 +8600,29 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 endPendingStaticRangeWork(ratingKey: key.ratingKey)
                 endPendingBackgroundCompletionOperation(backgroundOperation)
             }
-            guard isDelayedRetryCurrent(currency) else { return }
+            #if DEBUG
+            delayedRetryWillCheckCurrencyForTesting?()
+            #endif
+            guard isDelayedRetryCurrent(currency) else {
+                #if DEBUG
+                delayedRetryDidSuppressCurrencyForTesting?()
+                #endif
+                return
+            }
             #if DEBUG
             delayedRetryDidPassCurrencyForTesting?()
             #endif
             action(currency)
         }
+    }
+
+    private func rangeHTTPRetryDelay(nextAttempt: Int) -> TimeInterval {
+        #if DEBUG
+        if let override = rangeHTTPRetryDelayOverrideForTesting {
+            return override(nextAttempt)
+        }
+        #endif
+        return Self.rangeHTTPRetryDelay(nextAttempt: nextAttempt)
     }
 
     private static func rangeHTTPRetryDelay(nextAttempt: Int) -> TimeInterval {

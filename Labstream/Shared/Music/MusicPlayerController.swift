@@ -51,39 +51,6 @@ final class MusicPlayerController {
     /// Index into `queue` of the playing track; `nil` when nothing has been loaded.
     private(set) var currentIndex: Int?
 
-    /// The currently loaded track, derived from `queue`/`currentIndex`.
-    var current: MediaItem? {
-        guard let currentIndex, queue.indices.contains(currentIndex) else { return nil }
-        return queue[currentIndex]
-    }
-
-    /// The track the listener will actually hear when the current one ends — the single
-    /// source of truth for any "up next" surface, mirroring `advance(auto:)` and
-    /// `handleTrackEnded` exactly so a label can't drift from real playback:
-    ///   • repeat-one → the current track (it replays in place; callers should present
-    ///     this as "repeating", not "up next")
-    ///   • end of `playOrder` + repeat-all → wraps to the first track in play order
-    ///   • end of `playOrder` + repeat-off → `nil` (playback stops at the queue end)
-    ///   • otherwise → the next entry in `playOrder` (so shuffle names its real traversal)
-    /// Touches `shuffleEnabled` so SwiftUI re-derives when a reshuffle rewrites the
-    /// observation-ignored `playOrder` without moving `currentIndex`.
-    var upNextTrack: MediaItem? {
-        _ = shuffleEnabled
-        guard let currentIndex, queue.indices.contains(currentIndex) else { return nil }
-        if repeatMode == .one { return queue[currentIndex] }
-        guard let pos = playOrder.firstIndex(of: currentIndex) else { return nil }
-        let nextPos = pos + 1
-        let nextIndex: Int
-        if nextPos < playOrder.count {
-            nextIndex = playOrder[nextPos]
-        } else if repeatMode == .all, let firstIdx = playOrder.first {
-            nextIndex = firstIdx
-        } else {
-            return nil
-        }
-        return queue.indices.contains(nextIndex) ? queue[nextIndex] : nil
-    }
-
     /// Whether playback is actively running (mirrors the player's `timeControlStatus`).
     private(set) var isPlaying = false
 
@@ -94,16 +61,6 @@ final class MusicPlayerController {
 
     /// Live playhead (seconds), updated by a 0.5s periodic time observer.
     private(set) var elapsedSeconds: Double = 0
-
-    /// Duration (seconds) of the current track: the live `AVPlayerItem` duration once
-    /// known, falling back to the Plex metadata duration (ms) until then.
-    var durationSeconds: Double {
-        if let secs = player.currentItem?.duration.seconds, secs.isFinite, secs > 0 {
-            return secs
-        }
-        if let ms = current?.duration { return Double(ms) / 1000 }
-        return 0
-    }
 
     /// Whether shuffle is on. Toggling reshuffles the UPCOMING traversal only; the
     /// current track keeps playing and `queue`'s display order is untouched.
@@ -205,6 +162,51 @@ final class MusicPlayerController {
         fileprivate let sessionKey: String
     }
     @ObservationIgnored private var pendingQueueIntent: PendingQueueIntent?
+}
+
+extension MusicPlayerController {
+    /// The currently loaded track, derived from `queue`/`currentIndex`.
+    var current: MediaItem? {
+        guard let currentIndex, queue.indices.contains(currentIndex) else { return nil }
+        return queue[currentIndex]
+    }
+
+    /// The track the listener will actually hear when the current one ends — the single
+    /// source of truth for any "up next" surface, mirroring `advance(auto:)` and
+    /// `handleTrackEnded` exactly so a label can't drift from real playback:
+    ///   • repeat-one → the current track (it replays in place; callers should present
+    ///     this as "repeating", not "up next")
+    ///   • end of `playOrder` + repeat-all → wraps to the first track in play order
+    ///   • end of `playOrder` + repeat-off → `nil` (playback stops at the queue end)
+    ///   • otherwise → the next entry in `playOrder` (so shuffle names its real traversal)
+    /// Touches `shuffleEnabled` so SwiftUI re-derives when a reshuffle rewrites the
+    /// observation-ignored `playOrder` without moving `currentIndex`.
+    var upNextTrack: MediaItem? {
+        _ = shuffleEnabled
+        guard let currentIndex, queue.indices.contains(currentIndex) else { return nil }
+        if repeatMode == .one { return queue[currentIndex] }
+        guard let pos = playOrder.firstIndex(of: currentIndex) else { return nil }
+        let nextPos = pos + 1
+        let nextIndex: Int
+        if nextPos < playOrder.count {
+            nextIndex = playOrder[nextPos]
+        } else if repeatMode == .all, let firstIdx = playOrder.first {
+            nextIndex = firstIdx
+        } else {
+            return nil
+        }
+        return queue.indices.contains(nextIndex) ? queue[nextIndex] : nil
+    }
+
+    /// Duration (seconds) of the current track: the live `AVPlayerItem` duration once
+    /// known, falling back to the Plex metadata duration (ms) until then.
+    var durationSeconds: Double {
+        if let secs = player.currentItem?.duration.seconds, secs.isFinite, secs > 0 {
+            return secs
+        }
+        if let ms = current?.duration { return Double(ms) / 1000 }
+        return 0
+    }
 
     /// Reserve queue publication before an asynchronous catalog fetch. New playback,
     /// another fetch, and stop each revoke earlier reservations.

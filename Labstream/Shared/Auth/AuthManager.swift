@@ -77,12 +77,6 @@ final class AuthManager {
     /// it must never receive credentials. `AppRuntime` wires the download manager here.
     @ObservationIgnored var onBackendWillSignOut: ((MediaBackendKind) -> Void)?
 
-    /// Complete saved authenticated profiles, used by Settings/menu presentation. Reading this
-    /// never hydrates a session or changes the selected backend.
-    var savedAuthenticatedBackends: [MediaBackendKind] {
-        keychain.mediaBackendCredentialSnapshot.savedAuthenticatedBackends
-    }
-
     /// Poll cadence and ceiling for the PIN flow.
     private let pollInterval: Duration = .seconds(1)
     private let pollTimeout: Duration = .seconds(300)
@@ -124,6 +118,14 @@ final class AuthManager {
         self.embyConnectFlow = EmbyConnectAuthFlow(appModel: appModel,
                                                    keychain: keychain,
                                                    dataLoader: resolvedAuthDataLoader)
+    }
+}
+
+extension AuthManager {
+    /// Complete saved authenticated profiles, used by Settings/menu presentation. Reading this
+    /// never hydrates a session or changes the selected backend.
+    var savedAuthenticatedBackends: [MediaBackendKind] {
+        keychain.mediaBackendCredentialSnapshot.savedAuthenticatedBackends
     }
 
     @discardableResult

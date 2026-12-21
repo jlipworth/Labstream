@@ -17,5 +17,5 @@ steps:
       # (each runner passes fine on its own; the hang is in SwiftPM's combined-runner handoff).
       # macOS runs the combined suite fine. --no-parallel keeps the Swift Testing runner off
       # its Linux-flaky parallel path. Keep counts out of this file; the suites grow frequently.
-      - swift test --no-parallel --disable-swift-testing   # XCTest only
-      - swift test --no-parallel --disable-xctest          # Swift Testing only
+      - swift test --no-parallel --disable-swift-testing              # XCTest only (builds test targets)
+      - swift test --no-parallel --skip-build --disable-xctest        # Swift Testing only (reuses build)

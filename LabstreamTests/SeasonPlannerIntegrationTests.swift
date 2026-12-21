@@ -5,61 +5,27 @@ import Testing
 @testable import Labstream
 
 @MainActor
-@Suite(.downloadTestFiles)
+@Suite(.downloadTestFiles, .serialized)
 struct SeasonPlannerIntegrationTests {
     private let events = TestEvents()
     enum Change: CaseIterable { case deleteCurrent, deleteCurrentError, deleteLater, pauseCurrent, unchanged }
 
     @Test(arguments: Change.allCases)
     func persistedSeasonAdmissionHonorsDeletionDuringRealMetadataRequest(change: Change) async throws {
-        let directory = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("season-integration-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        let host = "\(UUID().uuidString.lowercased()).season.test.invalid"
-        let gate = SeasonMetadataGate(events: events)
-        let stub = TestURLProtocolStub(route: .host(host), onStart: { gate.receive($0) })
-        defer { stub.invalidate() }
-        let transport = URLSession(configuration: stub.configuration)
-        defer { transport.invalidateAndCancel() }
-        let identity = PlatformClientIdentity.make(clientIdentifier: "season-integration")
-        let model = AppModel(identity: identity, token: "fixture-token",
-                             client: PlexClient(session: transport, identity: identity))
-        model.serverToken = "fixture-token"
-        model.serverBaseURL = URL(string: "https://\(host)")
-        let events = self.events
-        let store = DownloadTestFiles.store(baseDirectory: directory, indexPersistence: .init { data, url in
-            try DownloadIndexFileCommitter().commit(data, to: url)
-            events.signal()
-        })
-        let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
-        let manager = DownloadTestFiles.manager(appModel: model, store: store, session: session,
-                                      registerForBackgroundEvents: false)
-        let completions = AdmissionCompletions(manager)
-        manager.setQueuePausedForTesting(false)
-        defer {
-            manager.admissionPumpTask?.cancel()
-            session.invalidateInjectedSessionForTesting()
-        }
-        try #require(await manager.awaitStartupRecoveryForTesting())
+        let h = try await makeHarness("season-integration")
         let ids = change == .deleteLater ? ["episode-1", "episode-2"] : ["episode-1"]
-        let plans = try ids.map { id in
-            SeasonEpisodeDownloadPlan(
-                item: try JSONDecoder().decode(MediaItem.self, from: SeasonMetadataGate.itemData(id)),
-                backend: .plex, choice: .existingVersion, mediaIndex: 0, partIndex: 0,
-                audioStreamIndex: nil, mediaSourceIDOverride: nil, estimatedBytes: 100, shouldStart: true)
-        }
-        let result = await manager.commitSeasonPlan(.init(newPlans: plans, retryAttempts: []))
+        let plans = try ids.map { try plan($0) }
+        let result = await h.manager.commitSeasonPlan(.init(newPlans: plans, retryAttempts: []))
         #expect(result.succeeded)
         #expect(result.added == ids.count)
         // Every admitted row refreshes concurrently (#362): both static episodes fit the
         // two-row static lane, so both metadata requests are in flight at once.
-        try #require(await waitUntil { gate.heldIDs.count == ids.count })
+        try #require(await waitUntil { h.gate.heldIDs.count == ids.count })
         let generations = try ids.map { id in
-            try #require(manager.admission.supervised[id]?.generation)
+            try #require(h.manager.admission.supervised[id]?.generation)
         }
-        let first = try #require(gate.heldID)
-        let original = try #require(store.record(for: first)?.attemptID)
+        let first = try #require(h.gate.heldID)
+        let original = try #require(h.store.record(for: first)?.attemptID)
         let deleted: String?
         switch change {
         case .deleteCurrent, .deleteCurrentError: deleted = first
@@ -67,136 +33,100 @@ struct SeasonPlannerIntegrationTests {
         default: deleted = nil
         }
         if let deleted {
-            manager.delete(ratingKey: deleted)
+            h.manager.delete(ratingKey: deleted)
             try #require(await waitUntil {
-                store.record(for: deleted) == nil && !store.isDeletionPending(ratingKey: deleted)
+                h.store.record(for: deleted) == nil && !h.store.isDeletionPending(ratingKey: deleted)
             })
             // Row removal precedes the artifact worker's terminal index commit. In-memory
             // absence is not a durability barrier; await the already-submitted revision
             // before asking a fresh store to prove deletion survived reopening.
-            let deletionTicket = store.currentPersistenceTicket()
-            let flush = await store.flushPersistence(through: deletionTicket, timeout: 10)
+            let deletionTicket = h.store.currentPersistenceTicket()
+            let flush = await h.store.flushPersistence(through: deletionTicket, timeout: 10)
             guard case .committed(let revision) = flush else {
                 Issue.record("Deletion snapshot did not commit: \(flush)")
                 return
             }
             #expect(revision >= deletionTicket.revision)
             // A newly opened index must agree before the suspended response is released.
-            #expect(DownloadTestFiles.store(baseDirectory: directory).record(for: deleted) == nil)
+            #expect(DownloadTestFiles.store(baseDirectory: h.directory).record(for: deleted) == nil)
         }
         if change == .pauseCurrent {
             let row = OfflineDownloadRowActionIdentity(ratingKey: first, attemptID: original)
-            #expect(manager.pause(row))
-            #expect(store.record(for: first)?.status == .paused)
+            #expect(h.manager.pause(row))
+            #expect(h.store.record(for: first)?.status == .paused)
         }
-        gate.releaseMetadata(id: first, failing: change == .deleteCurrentError)
+        h.gate.releaseMetadata(id: first, failing: change == .deleteCurrentError)
         if change == .deleteLater, let deleted {
             // The deleted row's refresh was already in flight; its late response must be revoked.
-            gate.releaseMetadata(id: deleted, failing: false)
+            h.gate.releaseMetadata(id: deleted, failing: false)
         }
-        try #require(await completions.wait(for: generations))
-        try #require(manager.admission.supervised.isEmpty)
+        try #require(await h.completions.wait(for: generations))
+        try #require(h.manager.admission.supervised.isEmpty)
         if change == .unchanged || change == .deleteLater {
-            try #require(await waitUntil { gate.transferPaths.count == 1 })
-            #expect(store.record(for: first)?.attemptID != original)
-            #expect(Set(gate.metadataIDs) == Set(ids))
-            #expect(gate.transferPaths == ["/library/parts/\(first)/file.mp4"])
+            try #require(await waitUntil { h.gate.transferPaths.count == 1 })
+            #expect(h.store.record(for: first)?.attemptID != original)
+            #expect(Set(h.gate.metadataIDs) == Set(ids))
+            #expect(h.gate.transferPaths == ["/library/parts/\(first)/file.mp4"])
         } else {
-            #expect(gate.transferPaths.isEmpty)
-            #expect(manager.activeJobs.isEmpty)
-            #expect(gate.metadataIDs == [first])
+            #expect(h.gate.transferPaths.isEmpty)
+            #expect(h.manager.activeJobs.isEmpty)
+            #expect(h.gate.metadataIDs == [first])
             if change == .pauseCurrent {
-                #expect(store.record(for: first)?.attemptID == original)
-                #expect(store.record(for: first)?.status == .paused)
+                #expect(h.store.record(for: first)?.attemptID == original)
+                #expect(h.store.record(for: first)?.status == .paused)
             }
         }
         if let deleted {
-            #expect(store.record(for: deleted) == nil)
-            #expect(DownloadTestFiles.store(baseDirectory: directory).record(for: deleted) == nil)
-            #expect(!manager.activeJobs.contains(deleted))
+            #expect(h.store.record(for: deleted) == nil)
+            #expect(DownloadTestFiles.store(baseDirectory: h.directory).record(for: deleted) == nil)
+            #expect(!h.manager.activeJobs.contains(deleted))
         }
-        #expect(gate.unexpectedPaths.isEmpty) // No backend negotiation or auxiliary fetch.
-        for row in store.records { manager.delete(ratingKey: row.ratingKey) }
-        try #require(await waitUntil { store.records.isEmpty })
+        #expect(h.gate.unexpectedPaths.isEmpty) // No backend negotiation or auxiliary fetch.
+        for row in h.store.records { h.manager.delete(ratingKey: row.ratingKey) }
+        try #require(await waitUntil { h.store.records.isEmpty })
     }
 
     /// #362: a long-running admitted start (an Emby Convert or Plex optimize chain does not return
     /// until the server job finishes) must not hold back other admitted rows, and in-flight starts
     /// must still count against lane caps across repeated admission passes.
     @Test func seasonAdmissionStartsRowsConcurrentlyWithinLaneCaps() async throws {
-        let directory = DownloadTestFiles.temporaryDirectory
-            .appendingPathComponent("season-concurrency-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        let host = "\(UUID().uuidString.lowercased()).season.test.invalid"
-        let gate = SeasonMetadataGate(events: events)
-        let stub = TestURLProtocolStub(route: .host(host), onStart: { gate.receive($0) })
-        defer { stub.invalidate() }
-        let transport = URLSession(configuration: stub.configuration)
-        defer { transport.invalidateAndCancel() }
-        let identity = PlatformClientIdentity.make(clientIdentifier: "season-concurrency")
-        let model = AppModel(identity: identity, token: "fixture-token",
-                             client: PlexClient(session: transport, identity: identity))
-        model.serverToken = "fixture-token"
-        model.serverBaseURL = URL(string: "https://\(host)")
-        let events = self.events
-        let store = DownloadTestFiles.store(baseDirectory: directory, indexPersistence: .init { data, url in
-            try DownloadIndexFileCommitter().commit(data, to: url)
-            events.signal()
-        })
-        let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
-        let manager = DownloadTestFiles.manager(appModel: model, store: store, session: session,
-                                      registerForBackgroundEvents: false)
-        let completions = AdmissionCompletions(manager)
-        manager.setQueuePausedForTesting(false)
-        defer {
-            manager.admissionPumpTask?.cancel()
-            session.invalidateInjectedSessionForTesting()
-        }
-        try #require(await manager.awaitStartupRecoveryForTesting())
+        let h = try await makeHarness("season-concurrency")
         let ids = ["episode-1", "episode-2", "episode-3"]
-        let plans = try ids.map { id in
-            SeasonEpisodeDownloadPlan(
-                item: try JSONDecoder().decode(MediaItem.self, from: SeasonMetadataGate.itemData(id)),
-                backend: .plex, choice: .existingVersion, mediaIndex: 0, partIndex: 0,
-                audioStreamIndex: nil, mediaSourceIDOverride: nil, estimatedBytes: 100, shouldStart: true)
-        }
-        let result = await manager.commitSeasonPlan(.init(newPlans: plans, retryAttempts: []))
+        let plans = try ids.map { try plan($0) }
+        let result = await h.manager.commitSeasonPlan(.init(newPlans: plans, retryAttempts: []))
         #expect(result.succeeded)
         #expect(result.added == ids.count)
 
         // The static lane admits two rows at once; their starts run concurrently.
-        try #require(await waitUntil { gate.heldIDs.count == 2 })
-        let held = gate.heldIDs
+        try #require(await waitUntil { h.gate.heldIDs.count == 2 })
+        let held = h.gate.heldIDs
         let stuck = held[0]
         let moving = held[1]
-        let movingGeneration = try #require(manager.admission.supervised[moving]?.generation)
-        let stuckGeneration = try #require(manager.admission.supervised[stuck]?.generation)
+        let movingGeneration = try #require(h.manager.admission.supervised[moving]?.generation)
+        let stuckGeneration = try #require(h.manager.admission.supervised[stuck]?.generation)
         // P4: supervised starts occupy the lane, so later admission passes do not admit the
         // third row while both starts are still running (B72).
-        for _ in 0..<3 { manager.pumpAdmission() }
-        #expect(Set(manager.admission.supervised.keys) == Set(held))
-        #expect(gate.metadataIDs.count == 2)
+        for _ in 0..<3 { h.manager.pumpAdmission() }
+        #expect(Set(h.manager.admission.supervised.keys) == Set(held))
+        #expect(h.gate.metadataIDs.count == 2)
 
         // A start that never returns (standing in for a server-prep chain) does not block the
         // other admitted row from reaching its transfer.
-        gate.releaseMetadata(id: moving, failing: false)
-        try #require(await waitUntil { gate.transferPaths == ["/library/parts/\(moving)/file.mp4"] })
-        try #require(await completions.wait(for: [movingGeneration]))
-        #expect(gate.heldIDs == [stuck])
-        #expect(Set(manager.admission.supervised.keys) == [stuck])
+        h.gate.releaseMetadata(id: moving, failing: false)
+        try #require(await waitUntil { h.gate.transferPaths == ["/library/parts/\(moving)/file.mp4"] })
+        try #require(await h.completions.wait(for: [movingGeneration]))
+        #expect(h.gate.heldIDs == [stuck])
+        #expect(Set(h.manager.admission.supervised.keys) == [stuck])
         // Both static slots remain occupied (one transferring, one still starting).
-        #expect(gate.metadataIDs.count == 2)
+        #expect(h.gate.metadataIDs.count == 2)
 
-        gate.releaseMetadata(id: stuck, failing: false)
-        try #require(await waitUntil { gate.transferPaths.count == 2 })
-        try #require(await completions.wait(for: [stuckGeneration]))
-        try #require(manager.admission.supervised.isEmpty)
-        #expect(gate.unexpectedPaths.isEmpty)
-        for row in store.records { manager.delete(ratingKey: row.ratingKey) }
-        try #require(await waitUntil { store.records.isEmpty })
-        // Release any metadata request admitted during teardown so no URLProtocol stays pending.
-        while gate.heldID != nil { gate.releaseMetadata(failing: true) }
+        h.gate.releaseMetadata(id: stuck, failing: false)
+        try #require(await waitUntil { h.gate.transferPaths.count == 2 })
+        try #require(await h.completions.wait(for: [stuckGeneration]))
+        try #require(h.manager.admission.supervised.isEmpty)
+        #expect(h.gate.unexpectedPaths.isEmpty)
+        for row in h.store.records { h.manager.delete(ratingKey: row.ratingKey) }
+        try #require(await waitUntil { h.store.records.isEmpty })
     }
 
     // MARK: - P4 admission pins
@@ -246,7 +176,7 @@ struct SeasonPlannerIntegrationTests {
         }
     }
 
-    private func makeHarness(_ label: String, defaults: UserDefaults = .standard) async throws -> Harness {
+    private func makeHarness(_ label: String, defaults: UserDefaults? = nil) async throws -> Harness {
         let directory = DownloadTestFiles.temporaryDirectory
             .appendingPathComponent("admission-\(label)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -331,7 +261,6 @@ struct SeasonPlannerIntegrationTests {
         #expect(h.gate.metadataIDs.count == 2, "occupancy equal to the lowered cap still blocks admission")
         h.manager.delete(ratingKey: running[1])
         try #require(await waitUntil { h.gate.metadataIDs.count == 3 })
-        await h.teardown()
     }
 
     @Test func raisingConcurrencyWakesAdmissionWithoutAnotherQueueAction() async throws {
@@ -351,7 +280,6 @@ struct SeasonPlannerIntegrationTests {
         try #require(await waitUntil { h.gate.heldIDs.count == 4 })
         #expect(h.manager.admission.supervised.count == 4)
         #expect(h.store.records.filter { $0.lifecycle == .planned }.count == 1)
-        await h.teardown()
     }
 
     @Test(arguments: [1, 3, 5])
@@ -368,7 +296,6 @@ struct SeasonPlannerIntegrationTests {
         let flush = await h.store.flushPersistence(through: h.store.currentPersistenceTicket(), timeout: 10)
         guard case .committed = flush else {
             Issue.record("Waiting downloads did not persist")
-            await h.teardown()
             return
         }
         let reopenedDefaults = try #require(UserDefaults(suiteName: suiteName))
@@ -390,7 +317,6 @@ struct SeasonPlannerIntegrationTests {
         relaunched.admissionPumpTask?.cancel()
         relaunched.admissionWakeTask?.cancel()
         reopenedSession.invalidateInjectedSessionForTesting()
-        await h.teardown()
     }
 
     // MARK: - P5 storage pins
@@ -429,7 +355,6 @@ struct SeasonPlannerIntegrationTests {
         try Data(count: 600).write(to: working)
         let row = try #require(h.manager.storageCapRows().first { $0.id == "episode-1" })
         #expect(row.retainedBytes == 600)
-        await h.teardown()
     }
 
     /// P5 pin 6: a season commit charges its retried rows' remaining bytes.
@@ -445,7 +370,6 @@ struct SeasonPlannerIntegrationTests {
         // 100 held + 900 remaining fits exactly in 1 000.
         h.manager.storageLimitBytesOverrideForTesting = 1_000
         #expect(h.manager.seasonStorageLimitMessage(newKnownBytes: 0, retryAttempts: [key]) == nil)
-        await h.teardown()
     }
 
     /// P5 review 3: a persisted-blob Resume passes the cap first and keeps its blob on refusal.
@@ -461,7 +385,6 @@ struct SeasonPlannerIntegrationTests {
         #expect(isStorageLimit(h.manager.lastError["episode-1"]))
         #expect(h.store.resumeData(for: key) != nil, "the blob survives the refusal")
         #expect(h.store.record(for: "episode-1")?.status == .paused)
-        await h.teardown()
     }
 
     /// B41 (P5 pin 4): the validation fallback checks the cap before creating an optimize job.
@@ -474,7 +397,6 @@ struct SeasonPlannerIntegrationTests {
         await h.manager.fallbackOriginalValidationFailureIfPossible(ratingKey: "episode-1")
         #expect(isStorageLimit(h.manager.lastError["episode-1"]))
         #expect(!h.manager.activeJobs.contains("episode-1"), "no optimize job was started")
-        await h.teardown()
     }
 
     /// B63 + B72: Resume All queues every parked row and admits only the static cap; the rest
@@ -503,17 +425,10 @@ struct SeasonPlannerIntegrationTests {
         #expect(h.gate.metadataIDs.count == 2)
         h.manager.delete(ratingKey: first)
         try #require(await waitUntil { h.gate.metadataIDs.count == 3 })
-        await h.teardown()
     }
 
     @Test func bulkToolbarTracksAdmissionAndPausesTheWholeMixedQueue() async throws {
         let h = try await makeHarness("bulk-mixed")
-        let defaults = UserDefaults.standard
-        let prior = defaults.object(forKey: "downloads.queuePaused")
-        defer {
-            if let prior { defaults.set(prior, forKey: "downloads.queuePaused") }
-            else { defaults.removeObject(forKey: "downloads.queuePaused") }
-        }
         for id in (1...5).map({ "episode-\($0)" }) {
             try await seedPausedStaticRow(id, host: h.host, in: h.store)
         }
@@ -526,6 +441,7 @@ struct SeasonPlannerIntegrationTests {
         let generations = h.manager.admission.supervised.values.map(\.generation)
         h.manager.pauseQueue()
         #expect(h.manager.isQueuePaused)
+        #expect(h.manager.preferencesDefaults.bool(forKey: "downloads.queuePaused"))
         #expect(h.manager.admission.supervised.isEmpty)
         // These starts are still held at metadata, so there is no URLSession task to drain.
         #expect(h.store.records.allSatisfy { $0.status == .paused && $0.admissionIntent == nil })
@@ -538,13 +454,50 @@ struct SeasonPlannerIntegrationTests {
         #expect(h.gate.transferPaths.isEmpty)
         for _ in 0..<3 { h.manager.pumpAdmission() }
         #expect(h.gate.metadataIDs.count == 2)
-        await h.teardown()
+    }
+
+    @Test func queuePausedPreferenceIsIsolatedPerPreferencesDefaults() async throws {
+        let defaultsA = TestUserDefaults()
+        let defaultsB = TestUserDefaults()
+        let hA = try await makeHarness("queue-paused-a", defaults: defaultsA.defaults)
+        let hB = try await makeHarness("queue-paused-b", defaults: defaultsB.defaults)
+
+        hA.manager.pauseQueue()
+        #expect(hA.manager.isQueuePaused)
+        #expect(defaultsA.defaults.bool(forKey: "downloads.queuePaused"))
+        #expect(!hB.manager.isQueuePaused)
+        #expect(!defaultsB.defaults.bool(forKey: "downloads.queuePaused"))
+
+        // Fresh managers constructed against each domain read only their own persisted flag.
+        let dirA = try DownloadTestFiles.makeDirectory("relaunch-a")
+        let dirB = try DownloadTestFiles.makeDirectory("relaunch-b")
+        let relaunchedA = DownloadTestFiles.manager(
+            appModel: hA.manager.appModel,
+            store: DownloadTestFiles.store(baseDirectory: dirA),
+            registerForBackgroundEvents: false,
+            preferencesDefaults: defaultsA.defaults
+        )
+        let relaunchedB = DownloadTestFiles.manager(
+            appModel: hB.manager.appModel,
+            store: DownloadTestFiles.store(baseDirectory: dirB),
+            registerForBackgroundEvents: false,
+            preferencesDefaults: defaultsB.defaults
+        )
+        #expect(relaunchedA.isQueuePaused)
+        #expect(!relaunchedB.isQueuePaused)
+
+        hA.manager.resumeQueue()
+        #expect(!defaultsA.defaults.bool(forKey: "downloads.queuePaused"))
     }
 
     /// B67: a season row whose metadata refresh fails (an unreachable server) waits again as
     /// planned and is retried after backoff; it never becomes a failed row.
     @Test func aRefreshOutageDefersAPlannedRowInsteadOfFailingIt() async throws {
         let h = try await makeHarness("refresh-outage")
+        // Cancel any startup coalesced refresh timer so a 500 ms background refresh cannot
+        // pump admission during the frozen-clock deferral persistence await.
+        h.manager.scheduledRefreshTaskForTesting?.cancel()
+        await h.manager.scheduledRefreshTaskForTesting?.value
         var now: TimeInterval = 0
         h.manager.admission.now = { now }
         let result = await h.manager.commitSeasonPlan(.init(newPlans: [try plan("episode-1")],
@@ -569,7 +522,6 @@ struct SeasonPlannerIntegrationTests {
         now = backoff.eligibleAt
         h.manager.pumpAdmission()
         try #require(await waitUntil { h.gate.metadataIDs.count == 2 })
-        await h.teardown()
     }
 
     /// P4.3: a tap while the static lane is full waits as a durable planned row (the season seed
@@ -596,7 +548,6 @@ struct SeasonPlannerIntegrationTests {
 
         h.manager.delete(ratingKey: "episode-1")
         try #require(await waitUntil { h.gate.metadataIDs.contains("episode-3") })
-        await h.teardown()
     }
 
     /// B62: the Plex prep scanner never attaches a poller to a planned (waiting) row.
@@ -617,7 +568,6 @@ struct SeasonPlannerIntegrationTests {
         #expect(!h.manager.activeJobs.contains("episode-1"))
         #expect(!h.manager.hasRegisteredServerPrepPoller(ratingKey: "episode-1"))
         #expect(h.gate.metadataIDs.isEmpty)
-        await h.teardown()
     }
 
     /// B64/B65: pausing a waiting row parks it at once and keeps its first-start intent; Resume
@@ -641,7 +591,6 @@ struct SeasonPlannerIntegrationTests {
         #expect(h.manager.retry(identity))
         #expect(h.store.record(for: "episode-1")?.lifecycle == .planned)
         try #require(await waitUntil { h.gate.metadataIDs == ["episode-1"] })
-        await h.teardown()
     }
 
     private func waitUntil(_ condition: () -> Bool) async -> Bool {

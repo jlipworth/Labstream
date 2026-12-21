@@ -196,6 +196,8 @@ run_logged visionos-build \
   -destination 'generic/platform=visionOS Simulator' \
   -derivedDataPath "$derived_data/visionos" \
   -resultBundlePath "$evidence_dir/visionos-build.xcresult" \
+  ARCHS=arm64 \
+  ONLY_ACTIVE_ARCH=YES \
   CODE_SIGNING_ALLOWED=NO \
   build
 check_result_bundle "$evidence_dir/visionos-build.xcresult"
@@ -210,11 +212,13 @@ run_logged ios-ipados-build \
   -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath "$derived_data/ios-ipados" \
   -resultBundlePath "$evidence_dir/ios-ipados-build.xcresult" \
+  ARCHS=arm64 \
+  ONLY_ACTIVE_ARCH=YES \
   CODE_SIGNING_ALLOWED=NO \
   build
 check_result_bundle "$evidence_dir/ios-ipados-build.xcresult"
 
 run_logged pmskit-tests \
-  swift test --package-path PMSKit --scratch-path "$swift_scratch" --no-parallel
+  swift test --package-path PMSKit --scratch-path "$swift_scratch"
 
 printf 'ci-macos: all native checks passed\n'

@@ -192,7 +192,7 @@ PAYLOAD_DIR="$OUT_DIR/payload"
 mkdir -p "$OUT_DIR"
 
 VERSION_ARGS=()
-while IFS= read -r arg; do VERSION_ARGS+=("$arg"); done < <(scripts/build-version-args.sh)
+while IFS= read -r arg; do VERSION_ARGS+=("$arg"); done < <(scripts/build-version-args.sh -configuration Release archive)
 
 echo "archiving Release visionOS app with Apple Distribution signing…"
 xcodebuild "${VERSION_ARGS[@]}" \

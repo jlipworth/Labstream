@@ -1,5 +1,5 @@
 #if os(iOS) || os(visionOS)
-import SwiftUI
+import UIKit
 
 /// App delegate whose ONLY job is to receive background `URLSession` relaunch events.
 ///

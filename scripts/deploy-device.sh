@@ -174,7 +174,7 @@ fi
 if [ "$BUILD" -eq 1 ]; then
   rm -rf "$DD"
   VERSION_ARGS=()
-  while IFS= read -r arg; do VERSION_ARGS+=("$arg"); done < <(scripts/build-version-args.sh)
+  while IFS= read -r arg; do VERSION_ARGS+=("$arg"); done < <(scripts/build-version-args.sh -configuration Debug)
   echo "building ($BUILD_LABEL)…"
   xcodebuild "${VERSION_ARGS[@]}" -project Labstream.xcodeproj -scheme "$SCHEME" \
     -destination "platform=$DEST_PLATFORM,id=$DEVICE_ID" \

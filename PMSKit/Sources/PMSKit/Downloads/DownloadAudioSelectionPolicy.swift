@@ -46,12 +46,7 @@ public enum DownloadAudioSelectionPolicy {
             })
         }
         let fallback = preferredLanguage == nil ? streams : streams.filter { $0.audioRole == preferredRole }
-        let existingFallback = fallback.first(where: { $0.selected == true })
-            ?? fallback.first(where: { $0.isDefault == true })
-            ?? fallback.first
-            ?? streams.first(where: { $0.selected == true })
-            ?? streams.first(where: { $0.isDefault == true })
-            ?? streams.first
+        let existingFallback = preferredFallback(in: fallback) ?? preferredFallback(in: streams)
         guard let selected = preferred ?? existingFallback else {
             return nil
         }
@@ -66,6 +61,16 @@ public enum DownloadAudioSelectionPolicy {
         let streams = part?.audioStreams ?? []
         return streams.first { $0.id == streamIdentifier }
             ?? streams.first { $0.index == streamIdentifier }
+    }
+
+    private static func preferredFallback(in streams: [Stream]) -> Stream? {
+        if let selected = streams.first(where: { $0.selected == true }) {
+            return selected
+        }
+        if let defaultStream = streams.first(where: { $0.isDefault == true }) {
+            return defaultStream
+        }
+        return streams.first
     }
 
     private static func best(in streams: [Stream]) -> Stream? {

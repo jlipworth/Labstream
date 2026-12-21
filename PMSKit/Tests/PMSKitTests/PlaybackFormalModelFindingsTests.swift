@@ -44,15 +44,15 @@ struct PlaybackFormalModelFindingsTests {
         try await Self.waitUntilReady(client, queue: queue)
         defer { client.cancel() }
         // Let the listener hand the accepted connection to its handler.
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(50))
         await proxy.stop(generation: handle.generation)
         #expect(await proxy.status().isOpen == false)
 
         let head = "GET /start.m3u8 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
         client.send(content: Data(head.utf8), completion: .contentProcessed { _ in })
-        // Long enough for the handler to parse the head and run the fetch (loopback is
-        // sub-millisecond); the fetch closure above returns immediately.
-        try await Task.sleep(for: .milliseconds(750))
+        // Wait for the fetch event (sub-millisecond on loopback) with a bounded ceiling so a
+        // future fix that stops serving does not block longer than needed.
+        _ = await fetches.waitForPositive(timeout: .milliseconds(250))
 
         withKnownIssue("TLA+ finding Proxy-HandlerOutlivesListener (#533): a stopped proxy still serves a connection accepted before stop") {
             #expect(fetches.value == 0, "the proxy fetched upstream \(fetches.value) time(s) after stop(generation:) returned")
@@ -73,7 +73,7 @@ struct PlaybackFormalModelFindingsTests {
             forStream: try #require(URL(string: "https://upstream.example.invalid/start.m3u8")))
         await proxy.stop(generation: handle.generation)
         // Invalidation is reported asynchronously on the session's delegate queue.
-        for _ in 0..<50 where !delegate.invalidated { try await Task.sleep(for: .milliseconds(20)) }
+        _ = await delegate.waitForInvalidation(timeout: .milliseconds(100))
 
         withKnownIssue("TLA+ finding Proxy-UpstreamSessionNeverInvalidated (#534): stop leaves the upstream URLSession valid") {
             #expect(delegate.invalidated, "the upstream URLSession was not invalidated by stop(generation:)")
@@ -103,17 +103,72 @@ struct PlaybackFormalModelFindingsTests {
 private final class LockedCount: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
-    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    private var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    var value: Int { lock.withLock { count } }
     @discardableResult
-    func increment() -> Int { lock.lock(); defer { lock.unlock() }; count += 1; return count }
+    func increment() -> Int {
+        let (updated, pending) = lock.withLock { () -> (Int, [CheckedContinuation<Bool, Never>]) in
+            count += 1
+            let pending = Array(waiters.values)
+            waiters.removeAll()
+            return (count, pending)
+        }
+        for waiter in pending { waiter.resume(returning: true) }
+        return updated
+    }
+    func waitForPositive(timeout: Duration) async -> Bool {
+        let id = UUID()
+        return await withCheckedContinuation { continuation in
+            let alreadyPositive = lock.withLock { () -> Bool in
+                if count > 0 { return true }
+                waiters[id] = continuation
+                return false
+            }
+            if alreadyPositive {
+                continuation.resume(returning: true)
+                return
+            }
+            Task {
+                try? await Task.sleep(for: timeout)
+                let waiter = self.lock.withLock { self.waiters.removeValue(forKey: id) }
+                waiter?.resume(returning: false)
+            }
+        }
+    }
 }
 
 private final class InvalidationObserver: NSObject, URLSessionDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var didInvalidate = false
-    var invalidated: Bool { lock.lock(); defer { lock.unlock() }; return didInvalidate }
+    private var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    var invalidated: Bool { lock.withLock { didInvalidate } }
     func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
-        lock.lock(); didInvalidate = true; lock.unlock()
+        let pending = lock.withLock { () -> [CheckedContinuation<Bool, Never>] in
+            didInvalidate = true
+            let pending = Array(waiters.values)
+            waiters.removeAll()
+            return pending
+        }
+        for waiter in pending { waiter.resume(returning: true) }
+    }
+    func waitForInvalidation(timeout: Duration) async -> Bool {
+        let id = UUID()
+        return await withCheckedContinuation { continuation in
+            let alreadyInvalidated = lock.withLock { () -> Bool in
+                if didInvalidate { return true }
+                waiters[id] = continuation
+                return false
+            }
+            if alreadyInvalidated {
+                continuation.resume(returning: true)
+                return
+            }
+            Task {
+                try? await Task.sleep(for: timeout)
+                let waiter = self.lock.withLock { self.waiters.removeValue(forKey: id) }
+                waiter?.resume(returning: false)
+            }
+        }
     }
 }
 #endif

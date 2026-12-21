@@ -1,4 +1,7 @@
+import AVFoundation
+#if !os(macOS)
 import AVKit
+#endif
 import Foundation
 import PMSKit
 #if DEBUG
@@ -58,9 +61,10 @@ extension PlaybackController {
         let req = TranscodeRequest.stop(server: server, token: token,
                                         identity: identity, sessionID: sessionID)
         let client = self.client
+        let timeout = stopPreviousTranscodeTimeout
         await withTaskGroup(of: Void.self) { group in
             group.addTask { _ = try? await client.send(req) }
-            group.addTask { try? await Task.sleep(for: .seconds(2)) }
+            group.addTask { try? await Task.sleep(for: timeout) }
             _ = await group.next()
             group.cancelAll()
         }

@@ -67,38 +67,6 @@ final class PlaybackDiagnostics {
     private(set) var displayPotentialEDR: Double?
     private(set) var displayCurrentEDR: Double?
 
-    func applyHDRDisplayEligibility(_ eligible: Bool) {
-        #if DEBUG
-        guard !isFixtureFrozen else { return }
-        #endif
-        runtimeEligibleForHDR = eligible
-    }
-
-    func applyHDRDisplayScreen(potentialEDR: Double?, currentEDR: Double?) {
-        displayPotentialEDR = potentialEDR.flatMap { $0.isFinite && $0 >= 1 ? $0 : nil }
-        displayCurrentEDR = currentEDR.flatMap { $0.isFinite && $0 >= 1 ? $0 : nil }
-    }
-
-    /// Prefer the player window's screen over a device-wide positive answer. Before
-    /// the view attaches, only the AVFoundation capability is available.
-    var playerDisplayHDREligible: Bool {
-        runtimeEligibleForHDR == true && (displayPotentialEDR.map { $0 > 1 } ?? true)
-    }
-
-    /// Capability is not proof that the current stream is being displayed in HDR.
-    var displayCapabilityLabel: String {
-        let eligibility = runtimeEligibleForHDR.map { $0 ? "AVPlayer HDR eligible" : "AVPlayer HDR unavailable" }
-            ?? "AVPlayer HDR eligibility unknown"
-        #if os(macOS)
-        guard let potential = displayPotentialEDR else { return "Player display unknown · " + eligibility }
-        let capability = potential > 1 ? "HDR-capable player display" : "SDR player display"
-        let headroom = displayCurrentEDR.map { String(format: " · EDR headroom %.1f×", $0) } ?? ""
-        return capability + " · " + eligibility + headroom
-        #else
-        return eligibility
-        #endif
-    }
-
     /// GH #196: true when the experimental DV-signalling lane is active for this session
     /// (playlist injection proxy or dvh1 direct play under the experimental setting).
     var dvSignallingActive: Bool = false
@@ -108,37 +76,6 @@ final class PlaybackDiagnostics {
     /// at ffmpeg spawn time, so the runtime codec can provide an additional signal (#196).
     private var isMediaBrowserLane = false
 
-    /// Codec-family agreement is a useful copy signal, but not encoder proof: a server can
-    /// re-encode to the same codec. The explanation keeps this refinement explicitly inferred.
-    private var runtimeSuggestsVideoCopy: Bool {
-        guard let fourCC = runtimeVideoCodecFourCC else { return false }
-        let source = videoCodec.lowercased()
-        switch fourCC.lowercased() {
-        case "hvc1", "hev1", "dvh1", "dvhe": return source == "hevc" || source == "h265"
-        case "avc1", "avc3": return source == "h264" || source == "avc"
-        default: return false
-        }
-    }
-
-    /// Stream signaling is not proof of HDR light output. Do not promote source metadata,
-    /// a copy decision, or a tone-map request into an observed rendering claim.
-    var renderedLabel: String? {
-        guard sourceHDRFormat != nil || runtimeContainsHDR != nil else { return nil }
-        let displayIsSDROnly = displayPotentialEDR.map { $0 <= 1 } ?? false
-        let suffix = runtimeEligibleForHDR == false || displayIsSDROnly
-            ? " · display not HDR-eligible" : ""
-        if let runtimeContainsHDR {
-            guard runtimeContainsHDR else { return "SDR stream (observed)" + suffix }
-            // containsHDRVideo cannot establish preservation/application of DV or HDR10+
-            // dynamic metadata. Report only the transfer function actually observed.
-            let transfer = runtimeTransferFunction.map { " · " + $0 } ?? ""
-            return "HDR stream (observed)" + transfer + suffix
-        }
-        guard sourceHDRFormat != .sdr else { return nil }
-        return (isTranscoding || dvGuardReason != nil
-            ? "Unverified (video encoding requested)"
-            : "Unverified (video copy requested)") + suffix
-    }
     /// Source media bitrate (kbps), when PMS exposes it on the chosen Media row.
     var sourceBitrateKbps: Int = 0
     /// Whether PMS decided to transcode (vs direct play / direct stream).
@@ -158,12 +95,6 @@ final class PlaybackDiagnostics {
     /// GH #196: non-nil when the DV P5 guard forced this session onto a tone-map transcode
     /// (e.g. "DV P5 guard (no fallback layer)"). Suffixes the Stats Decision row.
     var dvGuardReason: String?
-    /// Decision row text with the DV-guard reason appended when the guard fired.
-    var decisionDisplayText: String {
-        guard let dvGuardReason else { return decisionText }
-        return decisionText == "—" ? "video transcode · \(dvGuardReason)"
-                                   : "\(decisionText) · \(dvGuardReason)"
-    }
     /// The host:port we are streaming from (no token, ever).
     var connectionHost: String = "—"
     /// True when AVFoundation is reading through the app's loopback HLS proxy. In that mode
@@ -204,6 +135,82 @@ final class PlaybackDiagnostics {
     /// clip's facts.
     var isFixtureFrozen = false
     #endif
+
+    private var lastAccessLogProgress: AccessLogProgressSignature?
+    private var lastObservedProgressUptime: TimeInterval?
+}
+
+extension PlaybackDiagnostics {
+    func applyHDRDisplayEligibility(_ eligible: Bool) {
+        #if DEBUG
+        guard !isFixtureFrozen else { return }
+        #endif
+        runtimeEligibleForHDR = eligible
+    }
+
+    func applyHDRDisplayScreen(potentialEDR: Double?, currentEDR: Double?) {
+        displayPotentialEDR = potentialEDR.flatMap { $0.isFinite && $0 >= 1 ? $0 : nil }
+        displayCurrentEDR = currentEDR.flatMap { $0.isFinite && $0 >= 1 ? $0 : nil }
+    }
+
+    /// Prefer the player window's screen over a device-wide positive answer. Before
+    /// the view attaches, only the AVFoundation capability is available.
+    var playerDisplayHDREligible: Bool {
+        runtimeEligibleForHDR == true && (displayPotentialEDR.map { $0 > 1 } ?? true)
+    }
+
+    /// Capability is not proof that the current stream is being displayed in HDR.
+    var displayCapabilityLabel: String {
+        let eligibility = runtimeEligibleForHDR.map { $0 ? "AVPlayer HDR eligible" : "AVPlayer HDR unavailable" }
+            ?? "AVPlayer HDR eligibility unknown"
+        #if os(macOS)
+        guard let potential = displayPotentialEDR else { return "Player display unknown · " + eligibility }
+        let capability = potential > 1 ? "HDR-capable player display" : "SDR player display"
+        let headroom = displayCurrentEDR.map { String(format: " · EDR headroom %.1f×", $0) } ?? ""
+        return capability + " · " + eligibility + headroom
+        #else
+        return eligibility
+        #endif
+    }
+
+    /// Codec-family agreement is a useful copy signal, but not encoder proof: a server can
+    /// re-encode to the same codec. The explanation keeps this refinement explicitly inferred.
+    private var runtimeSuggestsVideoCopy: Bool {
+        guard let fourCC = runtimeVideoCodecFourCC else { return false }
+        let source = videoCodec.lowercased()
+        switch fourCC.lowercased() {
+        case "hvc1", "hev1", "dvh1", "dvhe": return source == "hevc" || source == "h265"
+        case "avc1", "avc3": return source == "h264" || source == "avc"
+        default: return false
+        }
+    }
+
+    /// Stream signaling is not proof of HDR light output. Do not promote source metadata,
+    /// a copy decision, or a tone-map request into an observed rendering claim.
+    var renderedLabel: String? {
+        guard sourceHDRFormat != nil || runtimeContainsHDR != nil else { return nil }
+        let displayIsSDROnly = displayPotentialEDR.map { $0 <= 1 } ?? false
+        let suffix = runtimeEligibleForHDR == false || displayIsSDROnly
+            ? " · display not HDR-eligible" : ""
+        if let runtimeContainsHDR {
+            guard runtimeContainsHDR else { return "SDR stream (observed)" + suffix }
+            // containsHDRVideo cannot establish preservation/application of DV or HDR10+
+            // dynamic metadata. Report only the transfer function actually observed.
+            let transfer = runtimeTransferFunction.map { " · " + $0 } ?? ""
+            return "HDR stream (observed)" + transfer + suffix
+        }
+        guard sourceHDRFormat != .sdr else { return nil }
+        return (isTranscoding || dvGuardReason != nil
+            ? "Unverified (video encoding requested)"
+            : "Unverified (video copy requested)") + suffix
+    }
+
+    /// Decision row text with the DV-guard reason appended when the guard fired.
+    var decisionDisplayText: String {
+        guard let dvGuardReason else { return decisionText }
+        return decisionText == "—" ? "video transcode · \(dvGuardReason)"
+                                   : "\(decisionText) · \(dvGuardReason)"
+    }
 
     /// Keep Observed active briefly between bursty HLS segment downloads. Without this, a player
     /// that fetches one segment every other sampling tick flips between a real bitrate and `idle`,
@@ -459,9 +466,6 @@ final class PlaybackDiagnostics {
         }
         return "—"
     }
-
-    private var lastAccessLogProgress: AccessLogProgressSignature?
-    private var lastObservedProgressUptime: TimeInterval?
 
     private func resetDynamicAccessLogFacts() {
         runtimeContainsHDR = nil

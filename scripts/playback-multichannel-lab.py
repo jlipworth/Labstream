@@ -60,6 +60,11 @@ def measure(samples):
                 sourceChannels=LABELS, outputChannels=LABELS if samples.shape[1] == 6 else ['L', 'R'], scope=scope)
 
 
+def measure_file(path, channels):
+    import numpy as np
+    return measure(np.fromfile(path, dtype='<f4').reshape(-1, channels))
+
+
 def self_test():
     import numpy as np
     clean = source()
@@ -154,8 +159,7 @@ def run(root, profiles=None, channel_counts=(6, 2)):
                         offset += int(row['frames'])*channels*4
                         previous = row['pts']+row['frames']/48000
                     if (directory/'audio.f32le').stat().st_size != offset: raise ValueError('truncated PCM')
-                    samples = np.fromfile(directory/'audio.f32le', dtype='<f4').reshape(-1, channels)
-                    result.update(measure(samples))
+                    result.update(measure_file(directory/'audio.f32le', channels))
                     result['status'] = 'routing-mismatch' if result['failures'] else 'routing-pass'
                     result['observedChannelLayoutTags'] = data.get('observedChannelLayoutTags', [])
                     result['requestedChannelLayoutTag'] = data.get('requestedChannelLayoutTag')

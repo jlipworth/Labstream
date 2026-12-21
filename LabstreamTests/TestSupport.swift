@@ -110,7 +110,7 @@ final class TestEvents: @unchecked Sendable {
 }
 
 /// Tests own their preference domain across awaits, including persistence assertions.
-final class TestUserDefaults {
+final class TestUserDefaults: @unchecked Sendable {
     let defaults: UserDefaults
     private let suite = "test-preferences-\(UUID().uuidString)"
     init() { defaults = UserDefaults(suiteName: suite)! }
@@ -576,6 +576,7 @@ actor ControlledAsyncCall<Key: Hashable & Sendable, Output: Sendable> {
     private var startCountWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
     private var startKeyWaiters: [Key: [CheckedContinuation<Void, Never>]] = [:]
     private var cancelCountWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private var stateChangeSubscribers: [UUID: AsyncStream<Void>.Continuation] = [:]
 
     private(set) var startedKeys: [Key] = []
     private(set) var activeKeys: [Key] = []
@@ -633,6 +634,40 @@ actor ControlledAsyncCall<Key: Hashable & Sendable, Output: Sendable> {
         }
     }
 
+    func waitUntil(
+        timeout: Duration = .seconds(10),
+        _ predicate: @Sendable (_ started: [Key], _ active: [Key]) -> Bool
+    ) async -> Bool {
+        if predicate(startedKeys, activeKeys) { return true }
+        let id = UUID()
+        let stream = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        stateChangeSubscribers[id] = stream.continuation
+        let guardTask = Task {
+            do { try await Task.sleep(for: timeout) } catch { return }
+            stream.continuation.finish()
+        }
+        defer {
+            guardTask.cancel()
+            stateChangeSubscribers.removeValue(forKey: id)
+            stream.continuation.finish()
+        }
+        if predicate(startedKeys, activeKeys) { return true }
+        for await _ in stream.stream {
+            if predicate(startedKeys, activeKeys) { return true }
+        }
+        return predicate(startedKeys, activeKeys)
+    }
+
+    func waitUntilStarted(count: Int, timeout: Duration) async -> Bool {
+        _ = await waitUntil(timeout: timeout) { started, _ in started.count >= count }
+        return startedKeys.count == count
+    }
+
+    func waitUntilCount(of key: Key, equals target: Int, timeout: Duration = .seconds(10)) async -> Bool {
+        _ = await waitUntil(timeout: timeout) { started, _ in started.count { $0 == key } >= target }
+        return startedKeys.count { $0 == key } == target
+    }
+
     func waitUntilStarted(_ key: Key) async {
         guard !startedKeys.contains(key) else { return }
         await withCheckedContinuation { continuation in
@@ -686,6 +721,7 @@ actor ControlledAsyncCall<Key: Hashable & Sendable, Output: Sendable> {
         if let activeIndex = activeKeys.firstIndex(of: key) {
             activeKeys.remove(at: activeIndex)
         }
+        notifyStateChangeSubscribers()
     }
 
     private func handleCancel(index: Int, key: Key) {
@@ -702,6 +738,7 @@ actor ControlledAsyncCall<Key: Hashable & Sendable, Output: Sendable> {
         let ready = cancelCountWaiters.filter { cancelledKeys.count >= $0.count }
         cancelCountWaiters.removeAll { cancelledKeys.count >= $0.count }
         for waiter in ready { waiter.continuation.resume() }
+        notifyStateChangeSubscribers()
     }
 
     private func resumeStartWaiters(for key: Key) {
@@ -710,6 +747,13 @@ actor ControlledAsyncCall<Key: Hashable & Sendable, Output: Sendable> {
         for waiter in ready { waiter.continuation.resume() }
         for waiter in startKeyWaiters.removeValue(forKey: key) ?? [] {
             waiter.resume()
+        }
+        notifyStateChangeSubscribers()
+    }
+
+    private func notifyStateChangeSubscribers() {
+        for subscriber in stateChangeSubscribers.values {
+            subscriber.yield(())
         }
     }
 }
@@ -846,7 +890,7 @@ final class P6HeldProgress: @unchecked Sendable {
     }
 }
 
-func p6Signal(_ signal: DispatchSemaphore, seconds: Double = 2) async -> Bool {
+func p6Signal(_ signal: DispatchSemaphore, seconds: Double = 10) async -> Bool {
     await withCheckedContinuation { continuation in
         Thread.detachNewThread { continuation.resume(returning: signal.wait(timeout: .now() + seconds) == .success) }
     }

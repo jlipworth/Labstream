@@ -113,13 +113,15 @@ struct HEVCTagFixupTests {
     }
     @Test("A middle moov is scanned even after a window match, past an extended-size predecessor")
     func scansWholeMiddleMoovAfterWindowMatch() throws {
+        #expect(HEVCTagFixup.defaultMetadataScanWindowSize == 64 * 1024 * 1024)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
         FileManager.default.createFile(atPath: url.path, contents: nil)
         let handle = try FileHandle(forUpdating: url)
         defer { try? handle.close() }
-        let middle: UInt64 = 66 * 1024 * 1024
-        let end: UInt64 = 140 * 1024 * 1024
+        let scanWindow: UInt64 = 64 * 1024
+        let middle: UInt64 = 66 * 1024
+        let end: UInt64 = 140 * 1024
         // Extended-size free box contains a visible sample entry in the front scan window.
         try handle.write(contentsOf: boxHeader(size: 1, type: "free") + uint64(middle))
         try handle.write(contentsOf: sampleEntry(fourcc: "hev1", gap: 78))
@@ -128,7 +130,7 @@ struct HEVCTagFixupTests {
         try handle.write(contentsOf: boxHeader(size: UInt32(entry.count + 8), type: "moov") + entry)
         try handle.write(contentsOf: boxHeader(size: 0, type: "mdat"))
         try handle.truncate(atOffset: end)
-        #expect(try HEVCTagFixup.rewriteFile(at: url) == 2)
+        #expect(try HEVCTagFixup.rewriteFile(at: url, metadataScanWindowSize: scanWindow) == 2)
         try handle.seek(toOffset: middle + 8)
         let rewritten = try handle.read(upToCount: entry.count) ?? Data()
         #expect(contains(rewritten, "hvc1"))

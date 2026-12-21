@@ -275,11 +275,11 @@ struct MediaBrowserHomeProviderTests {
             try await harness.provider.loadHome { recorder.record($0) }
         }
 
-        await waitUntil("catalog request") { await harness.catalog.startedCount == 1 }
+        await harness.catalog.waitUntilStarted(count: 1, description: "catalog request")
         #expect(await harness.browser.started.isEmpty)
         await harness.catalog.succeed(with: providerCatalogDescriptors())
 
-        await waitUntil("initial total rail window") { await harness.browser.started.count == 4 }
+        await harness.browser.waitUntilStarted(count: 4, description: "initial total rail window")
         #expect(Set(await harness.browser.started) == Set([
             .resume, .nextUp, .latest("one"), .latest("two"),
         ]))
@@ -291,12 +291,10 @@ struct MediaBrowserHomeProviderTests {
         for (snapshotIndex, id) in ["two", "three", "four", "five", "six", "seven"].enumerated() {
             let previousStarted = await harness.browser.started.count
             await harness.browser.succeed(.latest(id), with: [item("latest-\(id)")])
-            await waitUntil("progressive snapshot \(snapshotIndex + 1)") {
-                recorder.snapshots.count == snapshotIndex + 1
-            }
-            await waitUntil("replacement rail request") {
-                await harness.browser.started.count == previousStarted + 1
-            }
+            await recorder.waitUntilCount(snapshotIndex + 1,
+                                          description: "progressive snapshot \(snapshotIndex + 1)")
+            await harness.browser.waitUntilStarted(count: previousStarted + 1,
+                                                   description: "replacement rail request")
         }
 
         let expectedLatest = Set(["one", "two", "three", "four",
@@ -323,9 +321,8 @@ struct MediaBrowserHomeProviderTests {
             // Resuming a transport continuation does not order task-group consumption.
             // Observe this publication before releasing the next controlled result, as in
             // the earlier progressive loop; the indexed assertions below require that order.
-            await waitUntil("final progressive snapshot \(completionIndex + 7)") {
-                recorder.snapshots.count == completionIndex + 7
-            }
+            await recorder.waitUntilCount(completionIndex + 7,
+                                          description: "final progressive snapshot \(completionIndex + 7)")
         }
 
         let content = try await load.value
@@ -377,17 +374,16 @@ struct MediaBrowserHomeProviderTests {
         defer { harness.removeDefaults() }
         let recorder = HomeSnapshotRecorder()
         let load = Task { try await harness.provider.loadHome { recorder.record($0) } }
-        await waitUntil("three planned requests") { await harness.browser.started.count == 3 }
+        await harness.browser.waitUntilStarted(count: 3, description: "three planned requests")
 
         await harness.browser.fail(.latest("one"))
-        await waitUntil("failed snapshot") { recorder.snapshots.count == 1 }
+        await recorder.waitUntilCount(1, description: "failed snapshot")
         await harness.browser.succeed(.resume, with: [item("resume")])
-        await waitUntil("successful snapshot") { recorder.snapshots.count == 2 }
+        await recorder.waitUntilCount(2, description: "successful snapshot")
         await harness.browser.succeed(.nextUp, with: [])
 
-        await waitUntil("failed-key retry") {
-            await harness.browser.count(of: .latest("one")) == 2
-        }
+        await harness.browser.waitUntilCount(of: .latest("one"), equals: 2,
+                                             description: "failed-key retry")
         #expect(recorder.snapshots.count == 4)
         #expect(await harness.browser.count(of: .resume) == 1)
         #expect(await harness.browser.count(of: .nextUp) == 1)
@@ -419,15 +415,14 @@ struct MediaBrowserHomeProviderTests {
         defer { harness.removeDefaults() }
         let recorder = HomeSnapshotRecorder()
         let load = Task { try await harness.provider.loadHome { recorder.record($0) } }
-        await waitUntil("four initial requests") { await harness.browser.started.count == 4 }
+        await harness.browser.waitUntilStarted(count: 4, description: "four initial requests")
 
         await harness.browser.succeed(.resume, with: [item("resume")])
         await harness.browser.succeed(.nextUp, with: [])
         await harness.browser.fail(.latest("one"))
         await harness.browser.succeed(.latest("two"), with: [item("two")])
-        await waitUntil("only failed key retried") {
-            await harness.browser.count(of: .latest("one")) == 2
-        }
+        await harness.browser.waitUntilCount(of: .latest("one"), equals: 2,
+                                             description: "only failed key retried")
         #expect(await harness.browser.count(of: .latest("two")) == 1)
         await harness.browser.fail(.latest("one"))
 
@@ -446,13 +441,12 @@ struct MediaBrowserHomeProviderTests {
         defer { harness.removeDefaults() }
         let recorder = HomeSnapshotRecorder()
         let load = Task { try await harness.provider.loadHome { recorder.record($0) } }
-        await waitUntil("initial requests") { await harness.browser.started.count == 3 }
+        await harness.browser.waitUntilStarted(count: 3, description: "initial requests")
         await harness.browser.succeed(.resume, with: [item("resume")])
         await harness.browser.succeed(.nextUp, with: [])
         await harness.browser.fail(.latest("one"))
-        await waitUntil("failed-key retry") {
-            await harness.browser.count(of: .latest("one")) == 2
-        }
+        await harness.browser.waitUntilCount(of: .latest("one"), equals: 2,
+                                             description: "failed-key retry")
         #expect(recorder.snapshots.count == 4)
 
         harness.model.identity = PlatformClientIdentity.make(
@@ -478,14 +472,12 @@ struct MediaBrowserHomeProviderTests {
         defer { harness.removeDefaults() }
         let recorder = HomeSnapshotRecorder()
         let load = Task { try await harness.provider.loadHome { recorder.record($0) } }
-        await waitUntil("two initial global rails") { await harness.browser.started.count == 2 }
+        await harness.browser.waitUntilStarted(count: 2, description: "two initial global rails")
 
         await harness.browser.fail(.resume)
         await harness.browser.fail(.nextUp)
-        await waitUntil("held retry phase") {
-            let resumeCount = await harness.browser.count(of: .resume)
-            let nextUpCount = await harness.browser.count(of: .nextUp)
-            return resumeCount == 2 && nextUpCount == 2
+        await harness.browser.waitUntil(description: "held retry phase") { started, _ in
+            started.count { $0 == .resume } == 2 && started.count { $0 == .nextUp } == 2
         }
 
         let retryPending = try #require(recorder.snapshots.last)
@@ -510,7 +502,7 @@ struct MediaBrowserHomeProviderTests {
         defer { harness.removeDefaults() }
 
         let first = Task { try await harness.provider.loadHome() }
-        await waitUntil("first full rail plan") { await harness.browser.started.count == 3 }
+        await harness.browser.waitUntilStarted(count: 3, description: "first full rail plan")
         await harness.browser.succeed(.resume, with: [item("resume-first")])
         await harness.browser.succeed(.nextUp, with: [])
         await harness.browser.succeed(.latest("one"), with: [item("latest-first")])
@@ -518,10 +510,10 @@ struct MediaBrowserHomeProviderTests {
         #expect(await harness.catalog.startedCount == 1)
 
         let forced = Task { try await harness.provider.loadHome(forceRefresh: true) }
-        await waitUntil("forced catalog read") { await harness.catalog.startedCount == 2 }
+        await harness.catalog.waitUntilStarted(count: 2, description: "forced catalog read")
         #expect(await harness.browser.started.count == 3)
         await harness.catalog.succeed(with: [descriptor("one")])
-        await waitUntil("forced full rail plan") { await harness.browser.started.count == 6 }
+        await harness.browser.waitUntilStarted(count: 6, description: "forced full rail plan")
         #expect(await harness.browser.count(of: .resume) == 2)
         #expect(await harness.browser.count(of: .nextUp) == 2)
         #expect(await harness.browser.count(of: .latest("one")) == 2)
@@ -540,16 +532,15 @@ struct MediaBrowserHomeProviderTests {
         defer { harness.removeDefaults() }
         let load = Task { try await harness.provider.loadHome() }
         let plannedCount = 10
-        await waitUntil("initial rail window") { await harness.browser.started.count == 4 }
+        await harness.browser.waitUntilStarted(count: 4, description: "initial rail window")
 
         // Advance the initial pass one failure at a time until all ten planned keys have started.
         for expectedStartedCount in 5...plannedCount {
             let activeRequests = await harness.browser.activeRequests
             let request = try #require(activeRequests.first)
             await harness.browser.fail(request)
-            await waitUntil("initial request \(expectedStartedCount)") {
-                await harness.browser.started.count == expectedStartedCount
-            }
+            await harness.browser.waitUntilStarted(count: expectedStartedCount,
+                                                   description: "initial request \(expectedStartedCount)")
         }
         let finalInitialWindow = await harness.browser.activeRequests
         for request in finalInitialWindow.dropLast() {
@@ -557,10 +548,8 @@ struct MediaBrowserHomeProviderTests {
         }
         await harness.browser.fail(try #require(finalInitialWindow.last))
 
-        await waitUntil("retry four-request window") {
-            let startedCount = await harness.browser.started.count
-            let activeCount = await harness.browser.activeRequests.count
-            return startedCount == plannedCount + 4 && activeCount == 4
+        await harness.browser.waitUntil(description: "retry four-request window") { started, active in
+            started.count == plannedCount + 4 && active.count == 4
         }
         #expect(await harness.browser.maximumTotalInFlight
                 == MediaBrowserHomeProvider.maximumConcurrentRailRequests)
@@ -570,9 +559,8 @@ struct MediaBrowserHomeProviderTests {
             let activeRequests = await harness.browser.activeRequests
             let request = try #require(activeRequests.first)
             await harness.browser.succeed(request, with: [item("retried")])
-            await waitUntil("retry request \(expectedStartedCount)") {
-                await harness.browser.started.count == expectedStartedCount
-            }
+            await harness.browser.waitUntilStarted(count: expectedStartedCount,
+                                                   description: "retry request \(expectedStartedCount)")
         }
         for request in await harness.browser.activeRequests {
             await harness.browser.succeed(request, with: [item("retried")])
@@ -588,11 +576,11 @@ struct MediaBrowserHomeProviderTests {
         defer { harness.removeDefaults() }
         let recorder = HomeSnapshotRecorder()
         let load = Task { try await harness.provider.loadHome { recorder.record($0) } }
-        await waitUntil("initial plan") { await harness.browser.started.count == 3 }
+        await harness.browser.waitUntilStarted(count: 3, description: "initial plan")
         await harness.browser.fail(.resume)
         await harness.browser.fail(.nextUp)
         await harness.browser.fail(.latest("one"))
-        await waitUntil("retry plan") { await harness.browser.started.count == 6 }
+        await harness.browser.waitUntilStarted(count: 6, description: "retry plan")
         let snapshotCountBeforeCancellation = recorder.snapshots.count
 
         load.cancel()
@@ -615,7 +603,7 @@ struct MediaBrowserHomeProviderTests {
         defer { harness.removeDefaults() }
         let recorder = HomeSnapshotRecorder()
         let load = Task { try await harness.provider.loadHome { recorder.record($0) } }
-        await waitUntil("planned requests") { await harness.browser.started.count == 3 }
+        await harness.browser.waitUntilStarted(count: 3, description: "planned requests")
 
         let oldSessionKey = harness.model.activeBrowseSessionKey
         let oldLoadIdentity = AuthenticatedBrowseLoadIdentity(appModel: harness.model)
@@ -645,7 +633,7 @@ struct MediaBrowserHomeProviderTests {
         defer { harness.removeDefaults() }
         let recorder = HomeSnapshotRecorder()
         let load = Task { try await harness.provider.loadHome { recorder.record($0) } }
-        await waitUntil("bounded requests") { await harness.browser.started.count == 4 }
+        await harness.browser.waitUntilStarted(count: 4, description: "bounded requests")
         load.cancel()
         for request in await harness.browser.activeRequests {
             await harness.browser.succeed(request, with: [item("cancelled")])
@@ -825,14 +813,6 @@ struct MediaBrowserHomeProviderTests {
         )
     }
 
-    private func waitUntil(_ description: String,
-                           _ predicate: @escaping () async -> Bool) async {
-        let satisfied = await eventually(timeout: .seconds(5), interval: .milliseconds(2), predicate)
-        if !satisfied {
-            Issue.record("Timed out waiting for \(description)")
-        }
-    }
-
     private enum TestFailure: Error {
         case expected
     }
@@ -854,9 +834,44 @@ private struct HomeProviderHarness {
 @MainActor
 private final class HomeSnapshotRecorder {
     private(set) var snapshots: [MediaBrowserHomeContent] = []
+    private var subscribers: [UUID: AsyncStream<Void>.Continuation] = [:]
 
     func record(_ content: MediaBrowserHomeContent) {
         snapshots.append(content)
+        for subscriber in subscribers.values {
+            subscriber.yield(())
+        }
+    }
+
+    func waitUntilCount(_ target: Int,
+                        description: String,
+                        timeout: Duration = .seconds(10)) async {
+        if snapshots.count >= target {
+            if snapshots.count != target {
+                Issue.record("Expected \(target) snapshots for \(description), got \(snapshots.count)")
+            }
+            return
+        }
+        let id = UUID()
+        let stream = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        subscribers[id] = stream.continuation
+        let guardTask = Task {
+            do { try await Task.sleep(for: timeout) } catch { return }
+            stream.continuation.finish()
+        }
+        defer {
+            guardTask.cancel()
+            subscribers.removeValue(forKey: id)
+            stream.continuation.finish()
+        }
+        if snapshots.count < target {
+            for await _ in stream.stream {
+                if snapshots.count >= target { break }
+            }
+        }
+        if snapshots.count != target {
+            Issue.record("Expected \(target) snapshots for \(description), got \(snapshots.count)")
+        }
     }
 }
 
@@ -864,6 +879,14 @@ private final class HomeControlledCatalog: Sendable {
     private let call = ControlledAsyncCall<Int, [LibraryCatalogDescriptor]>()
 
     var startedCount: Int { get async { await call.startedCount } }
+
+    func waitUntilStarted(count: Int, description: String, timeout: Duration = .seconds(10)) async {
+        let satisfied = await call.waitUntilStarted(count: count, timeout: timeout)
+        if !satisfied {
+            let actual = await call.startedCount
+            Issue.record("Expected \(count) catalog starts for \(description), got \(actual)")
+        }
+    }
 
     func fetch() async throws -> [LibraryCatalogDescriptor] {
         try await call.call()
@@ -901,6 +924,34 @@ private final class HomeControlledBrowser: MediaBrowserHomeBrowsing {
     }
     var activeRequests: [Request] { get async { await state.activeKeys } }
     var maximumTotalInFlight: Int { get async { await state.maximumActiveCount } }
+
+    func waitUntilStarted(count: Int, description: String, timeout: Duration = .seconds(10)) async {
+        let satisfied = await state.waitUntilStarted(count: count, timeout: timeout)
+        if !satisfied {
+            let actual = await state.startedCount
+            Issue.record("Expected \(count) started requests for \(description), got \(actual)")
+        }
+    }
+
+    func waitUntilCount(of request: Request,
+                        equals count: Int,
+                        description: String,
+                        timeout: Duration = .seconds(10)) async {
+        let satisfied = await state.waitUntilCount(of: request, equals: count, timeout: timeout)
+        if !satisfied {
+            let actual = await state.count(of: request)
+            Issue.record("Expected \(count) starts of \(request) for \(description), got \(actual)")
+        }
+    }
+
+    func waitUntil(description: String,
+                   timeout: Duration = .seconds(10),
+                   _ predicate: @Sendable ([Request], [Request]) -> Bool) async {
+        let satisfied = await state.waitUntil(timeout: timeout, predicate)
+        if !satisfied {
+            Issue.record("Timed out waiting for \(description)")
+        }
+    }
 
     func count(of request: Request) async -> Int {
         await state.count(of: request)

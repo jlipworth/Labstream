@@ -1,5 +1,5 @@
 import Foundation
-import AVKit
+import AVFoundation
 import AVFAudio
 import os
 import PMSKit
@@ -396,6 +396,8 @@ final class PlaybackController {
     var finalTargetSettleTask: Task<Void, Never>?
     var activeFinalTargetRebuildGeneration: Int?
     static let finalTargetSettleNanos: UInt64 = 500_000_000
+    /// Internal instance override so tests can shorten the settle window while preserving the 500 ms default.
+    @ObservationIgnored var finalTargetSettleNanos: UInt64 = PlaybackController.finalTargetSettleNanos
     static let diagnosticSnapshotIntervalSeconds: TimeInterval = 15
     static let defaultAdaptiveUpshiftBufferSeconds: Double = 45
     static let remoteTranscodeAdaptiveUpshiftBufferSeconds: Double = 10
@@ -1250,6 +1252,8 @@ final class PlaybackController {
     /// slow server to answer, short enough that Retry is not held for the default 60 s.
     /// Internal so tests can shorten it.
     var failedAttemptStopTimeout: TimeInterval = 30
+    /// Bound on `stopPreviousTranscode` before an in-place restart proceeds; internal so tests can shorten it.
+    @ObservationIgnored var stopPreviousTranscodeTimeout: Duration = .seconds(2)
     /// The bound on the one re-sent stop a Retry tap makes when the failure's stop is still
     /// unconfirmed (#539). Also a judgment call: the user is waiting on the tap.
     var failedAttemptRestopTimeout: TimeInterval = 10

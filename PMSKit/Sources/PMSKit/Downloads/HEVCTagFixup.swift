@@ -20,7 +20,7 @@ public enum HEVCTagFixup {
     private static let hvcC: [UInt8] = Array("hvcC".utf8)
     private static let searchWindow = 256
     private static let fileChunkSize = 1024 * 1024
-    private static let metadataScanWindowSize: UInt64 = 64 * 1024 * 1024
+    internal static let defaultMetadataScanWindowSize: UInt64 = 64 * 1024 * 1024
 
     private static func hasConfigBox(in bytes: [UInt8], near start: Int, window: Int) -> Bool {
         var j = start
@@ -43,6 +43,11 @@ public enum HEVCTagFixup {
     /// Returns the number of entries rewritten; 0 when nothing matched. Throws only on I/O.
     @discardableResult
     public static func rewriteFile(at url: URL) throws -> Int {
+        try rewriteFile(at: url, metadataScanWindowSize: defaultMetadataScanWindowSize)
+    }
+
+    @discardableResult
+    internal static func rewriteFile(at url: URL, metadataScanWindowSize: UInt64) throws -> Int {
         let handle = try FileHandle(forUpdating: url)
         defer { try? handle.close() }
 
@@ -51,7 +56,7 @@ public enum HEVCTagFixup {
 
         var rewritten = 0
         var rewrittenOffsets = Set<UInt64>()
-        for range in metadataScanRanges(fileSize: fileSize) {
+        for range in metadataScanRanges(fileSize: fileSize, windowSize: metadataScanWindowSize) {
             rewritten += try scanAndRewrite(handle: handle, range: range, rewrittenOffsets: &rewrittenOffsets)
         }
         for range in try movieBoxRanges(handle: handle, fileSize: fileSize) {
@@ -95,8 +100,8 @@ public enum HEVCTagFixup {
         return ranges
     }
 
-    private static func metadataScanRanges(fileSize: UInt64) -> [Range<UInt64>] {
-        let window = min(metadataScanWindowSize, fileSize)
+    private static func metadataScanRanges(fileSize: UInt64, windowSize: UInt64) -> [Range<UInt64>] {
+        let window = min(windowSize, fileSize)
         let front: Range<UInt64> = 0..<window
         let tailStart = fileSize - window
         let tail: Range<UInt64> = tailStart..<fileSize

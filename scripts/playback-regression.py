@@ -169,7 +169,6 @@ def matrix_results(root):
 
 
 def multichannel_results(root):
-    import numpy as np
     module = load_module("playback-multichannel-lab")
     rows = read_json(root / "results.json")
     manifest = read_json(root / "manifest.json")
@@ -214,7 +213,7 @@ def multichannel_results(root):
             if samples_metadata[0]["pts"] > .25 or previous_end < 9.5:
                 raise InvalidEvidence("incomplete multichannel observation")
             if (directory / "audio.f32le").stat().st_size != offset: raise InvalidEvidence("truncated multichannel PCM")
-            measured = module.measure(np.fromfile(directory / "audio.f32le", dtype="<f4").reshape(-1, channels))
+            measured = module.measure_file(directory / "audio.f32le", channels)
             if measured["failures"] != row.get("failures"):
                 raise InvalidEvidence("routing report differs from raw PCM")
             if old == "routing-pass" and row.get("failures") != []: raise InvalidEvidence("contradictory routing pass")
