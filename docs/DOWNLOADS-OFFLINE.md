@@ -161,8 +161,11 @@ Rules that follow from this:
     writes the body; it supersedes and cancels only tasks that are still transferring. A
     progress callback under the pause makes the same decision, so the last progress of a
     finished task does not drop it either. Relaunch leaves an exact-attempt, finished segment
-    on a paused row for its pending callback. An aligned head arriving on an empty working
+    on a paused row for its pending callback. An aligned, complete first segment on an empty
     file can establish the first validator. Other adopted segments must match the pinned one.
+    If recovery counts a queued first segment as live and the session then rejects it for
+    being short, the row can stay active at zero bytes without requesting a replacement
+    ([#627](https://github.com/jlipworth/Labstream/issues/627)).
   - The watchdog charges a restart after the verdict commits. Capture reserves the attempt
     before the filesystem move so the watchdog cannot cancel a finished body in that window.
 - **Reconcile asks the session what it owns when it decides.** Its live keys are a snapshot

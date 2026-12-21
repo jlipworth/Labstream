@@ -17,6 +17,7 @@
       "CheckAlignment": "TRUE",
       "AdoptedEvidence": "\"match\"",
       "AdoptionMutation": "\"none\"",
+      "FixRejectedHead": "FALSE",
       "IntervalAwarePlan": "TRUE",
       "FixDrainContinues": "FALSE",
       "FixReconcileOwnedWork": "TRUE",
@@ -110,15 +111,43 @@
       "invariants": ["TypeOK", "ExhaustionOnly", "PublishedFromCurrentTrain"],
       "properties": ["AttemptSettles"]
     },
+    "Current-ShortHead": {
+      "expect": "pass",
+      "constants": { "NSeg": "1", "SegBytes": "2", "Depth": "1", "AdoptedEvidence": "\"shortHead\"" },
+      "properties": ["RejectedFinishIsInert", "CheckpointNeverDiscarded", "PauseKeepsFinishedSegment"]
+    },
+    "Mutant-AdoptShortHead": {
+      "expect": "violation RejectedFinishIsInert",
+      "constants": { "NSeg": "1", "SegBytes": "2", "Depth": "1", "AdoptedEvidence": "\"shortHead\"", "AdoptionMutation": "\"acceptShort\"" },
+      "properties": ["RejectedFinishIsInert"]
+    },
+    "Current-RejectedFullHead": {
+      "expect": "pass",
+      "constants": { "NSeg": "1", "SegBytes": "2", "Depth": "1", "AdoptedEvidence": "\"missing\"", "AllowFailure": "FALSE", "ForegroundReattach": "FALSE" },
+      "invariants_add": ["EmptyCheckpointHasWork"],
+      "properties": ["RejectedFinishIsInert"]
+    },
+    "Finding-R7-ShortHeadStranded": {
+      "expect": "violation EmptyCheckpointHasWork",
+      "constants": { "NSeg": "1", "SegBytes": "2", "Depth": "1", "AdoptedEvidence": "\"shortHead\"", "AllowFailure": "FALSE", "ForegroundReattach": "FALSE" },
+      "invariants": ["EmptyCheckpointHasWork"],
+      "properties": []
+    },
+    "Proposed-R7-RebuildAtZero": {
+      "expect": "pass",
+      "constants": { "NSeg": "1", "SegBytes": "2", "Depth": "1", "AdoptedEvidence": "\"shortHead\"", "AllowFailure": "FALSE", "ForegroundReattach": "FALSE", "FixRejectedHead": "TRUE" },
+      "invariants_add": ["EmptyCheckpointHasWork"],
+      "properties": ["RejectedFinishIsInert", "NoStartWhileUserPaused"]
+    },
     "Current-MissingValidator": {
       "expect": "pass",
       "constants": { "NSeg": "2", "MaxRestarts": "1", "AdoptedEvidence": "\"missing\"" },
-      "properties": ["RejectedFinishIsInert", "FirstValidatorApplies", "CheckpointNeverDiscarded", "PauseKeepsFinishedSegment"]
+      "properties": ["RejectedFinishIsInert", "CheckpointNeverDiscarded", "PauseKeepsFinishedSegment"]
     },
     "Current-MismatchedValidator": {
       "expect": "pass",
       "constants": { "NSeg": "2", "MaxRestarts": "1", "AdoptedEvidence": "\"different\"" },
-      "properties": ["RejectedFinishIsInert", "FirstValidatorApplies", "CheckpointNeverDiscarded", "PauseKeepsFinishedSegment"]
+      "properties": ["RejectedFinishIsInert", "CheckpointNeverDiscarded", "PauseKeepsFinishedSegment"]
     },
     "Current-FirstValidator": {
       "expect": "pass",

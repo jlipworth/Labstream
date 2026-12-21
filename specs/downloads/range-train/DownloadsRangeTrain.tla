@@ -90,7 +90,8 @@ CONSTANTS
     FixB03,             \* the tmp/ stash sweep rechecks the claim of a queued append
     FixB22,             \* the durable held path is claimed before the rename; the sweep honours it
     CheckTrainEpoch,    \* MUTATION SWITCH: FALSE applies a body whose train was torn down
-    AdoptedEvidence,    \* at apply: match, missing response, mismatch or no saved pin
+    AdoptedEvidence,    \* validator comparison, or a short head with no saved pin
+    FixRejectedHead,    \* PROPOSED: restore work after rejecting a short empty head
     AdoptionMutation,   \* remove one validator check or refuse a valid first pin
     CheckAlignment,     \* MUTATION SWITCH: FALSE appends a body wherever the checkpoint is
     IntervalAwarePlan,  \* MUTATION SWITCH: FALSE plans a fresh full-size grid from the
@@ -117,8 +118,9 @@ CONSTANTS
     EnvBudget
 
 ASSUME /\ NSeg \in Nat \ {0} /\ SegBytes \in Nat \ {0} /\ Depth \in Nat \ {0}
-       /\ AdoptedEvidence \in {"match", "missing", "different", "noPin"}
-       /\ AdoptionMutation \in {"none", "ignoreValidator", "rejectFirst", "pinAhead"}
+       /\ AdoptedEvidence \in {"match", "missing", "different", "noPin", "shortHead"}
+       /\ FixRejectedHead \in BOOLEAN
+       /\ AdoptionMutation \in {"none", "ignoreValidator", "rejectFirst", "pinAhead", "acceptShort"}
        /\ MaxAttempt \in Nat \ {0} /\ MaxRestarts \in Nat /\ EnvBudget \in Nat
 
 Attempts == 1..MaxAttempt
@@ -459,15 +461,18 @@ Usable(r, b) ==
     /\ Owns(r, b) /\ halt[r] # "cancel"
     /\ (CheckTrainEpoch => b \notin staleq[r])
 
-\* The modeled bodies are complete, well-formed bounded 206 responses.
-\* With no saved pin, a response validator can establish it only at the
-\* aligned head of an empty file. A missing response validator never can.
-EmptyHead(r, b) == b[2] = 0 /\ dur[r] = 0
+\* A first pin requires a complete aligned response at the empty head.
+\* shortHead supplies a validator but returns one byte of the two requested.
+\* A tracked response or a later one-byte gap is otherwise complete.
+ShortHead(r, b) ==
+    AdoptedEvidence = "shortHead" /\ b \in adopted[r] /\ b[2] = 0 /\ b[3] > 1
+EmptyHead(r, b) ==
+    b[2] = 0 /\ dur[r] = 0 /\ (~ShortHead(r, b) \/ AdoptionMutation = "acceptShort")
 PassesValidator(r, b) ==
     \/ b \notin adopted[r]
     \/ AdoptionMutation = "ignoreValidator"
     \/ AdoptedEvidence = "match"
-    \/ /\ AdoptedEvidence = "noPin" /\ AdoptionMutation # "rejectFirst"
+    \/ /\ AdoptedEvidence \in {"noPin", "shortHead"} /\ AdoptionMutation # "rejectFirst"
        /\ (EmptyHead(r, b) \/ AdoptionMutation = "pinAhead")
 
 \* applyFinishedRangeBody.  The claim is released when the block ends.
@@ -500,10 +505,11 @@ Apply(r, b) ==
            /\ plan' = IF b \in adopted[r] THEN plan ELSE replan
            /\ UNCHANGED <<row, manifest, dur, heldFile, renamed, held, retire, fin, ghosts>>
        ELSE IF ~PassesValidator(r, b) THEN
-           \* Discard and keep the checkpoint. Only a rejected aligned
-           \* empty head can ask for a replacement, subject to the pause.
+           \* Rejecting a full empty head already requests a rebuild.
+           \* The proposal also covers a short response at byte zero.
            /\ stash' = gone
-           /\ plan' = IF EmptyHead(r, b) THEN replan ELSE plan
+           /\ plan' = IF EmptyHead(r, b) \/ (FixRejectedHead /\ ShortHead(r, b) /\ d = 0)
+                      THEN replan ELSE plan
            /\ UNCHANGED <<row, manifest, dur, heldFile, renamed, held, retire, fin, ghosts>>
        ELSE IF CheckAlignment /\ b[2] > d THEN
            \* Ahead of the checkpoint: hold it.  The durable path is claimed,
@@ -517,7 +523,8 @@ Apply(r, b) ==
        ELSE
            \* At the checkpoint: append, then drain what became contiguous.
            /\ stash' = gone
-           /\ LET dp == DrainPass(r, d + b[3], held[r], retire[r])
+           /\ LET delivered == IF ShortHead(r, b) THEN 1 ELSE b[3]
+                  dp == DrainPass(r, d + delivered, held[r], retire[r])
               IN /\ Continue(r, dp.dur, dp.retire)
                  /\ misaligned' = (misaligned \/ b[2] # d \/ dp.bad)
            /\ staleUse' = used
@@ -953,7 +960,8 @@ RejectedFinishIsInert ==
     [][\A r \in Rows : \A b \in adopted[r] :
           (/\ up' /\ b \notin ioq'[r]
            /\ AdoptedEvidence # "match"
-           /\ (AdoptedEvidence # "noPin" \/ b[2] # 0 \/ dur[r] # 0))
+           /\ (AdoptedEvidence \notin {"noPin", "shortHead"} \/ b[2] # 0 \/ dur[r] # 0
+               \/ ShortHead(r, b)))
           => /\ UNCHANGED <<dur, heldFile, manifest, row, restarts>>
              /\ b \notin stash'[r]]_vars
 
@@ -1033,9 +1041,13 @@ PauseKeepsFinishedSegment ==
 InFlight(r) ==
     \/ SessionOwnsWork(r) \/ renamed[r] # {} \/ retire[r] # {}
     \/ \E b \in Bodies : task[r][b] \in {"finished", "failed"}
-TrainNeverStranded ==
-    \A r \in Rows :
-        up /\ ActiveRow(r) /\ halt[r] = "none" /\ recon[r] = "idle" => InFlight(r)
+HasWork(r) ==
+    up /\ ActiveRow(r) /\ halt[r] = "none" /\ recon[r] = "idle" => InFlight(r)
+TrainNeverStranded == \A r \in Rows : HasWork(r)
+
+\* R7. A nonempty partial has a separate foreground repair path.
+\* At zero the manager's stale-row scan cannot restore work.
+EmptyCheckpointHasWork == \A r \in Rows : dur[r] = 0 => HasWork(r)
 
 \* R4: the train is never wedged.  An active, unhalted row with an unfinished
 \* file, no task anywhere, nothing queued and nothing a drain can append can
