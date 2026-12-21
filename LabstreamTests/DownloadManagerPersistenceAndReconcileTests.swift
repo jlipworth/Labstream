@@ -309,6 +309,111 @@ struct P6ManagerReworkTests {
         }
     }
 
+    private func embyRecoveryRecord(_ fixture: P6Fixture, suffix: String, status: DownloadStatus,
+                                    ambiguous: Bool = true) -> DownloadRecord {
+        var record = fixture.record(suffix, status: status,
+            mode: .serverPrepThenStatic, ratingKey: "emby:review-\(suffix)", filename: "\(suffix).mp4")
+        record.metadata?.backendKind = .emby
+        record.metadata?.backendBaseURLString = "https://emby.invalid"
+        record.metadata?.backendServerID = "fixture-server"
+        record.metadata?.backendUserID = "fixture-user"
+        record.metadata?.downloadLane = .optimize
+        guard ambiguous else { return record }
+        record.metadata?.embyConvertJobBaselineIDs = [1]
+        record.metadata?.embyConvertRecoveryFingerprint = .init(itemId: suffix, quality: "Custom",
+            profile: "fixture", bitrate: 4_000_000, userId: "fixture-user")
+        record.metadata?.embyConvertRecoveryStartedAtEpochSeconds = Date().timeIntervalSince1970
+        record.metadata?.embyConvertRecoveryPhase = .dispatchAmbiguous
+        return record
+    }
+
+    @MainActor
+    private func configureEmby(_ model: AppModel) {
+        model.embyServerBaseURL = URL(string: "https://emby.invalid")!
+        model.embyAccessToken = "fixture-token"
+        model.embyUserID = "fixture-user"
+        model.embyServerID = "fixture-server"
+    }
+
+    /// Prep P1. A detached row is visible to the pump before its scanner runs.
+    /// Supply that snapshot directly, without scheduling a real server poll.
+    @MainActor
+    @Test("A submitted Convert job with no local poller still counts toward the server cap")
+    func detachedPrepRowStillCountsAgainstItsServer() async throws {
+        let f = try await P7PlaybackFixture(status: .complete)
+        var row = embyRecoveryRecord(f.files, suffix: "submitted", status: .preparing, ambiguous: false)
+        row.metadata?.embyConvertJobID = 3
+        row.lifecycle = .serverPrep
+        try #require(!f.manager.hasRegisteredServerPrepPoller(ratingKey: row.ratingKey))
+        let occupants = f.manager.admissionOccupants([row])
+        withKnownIssue("Prep P1: the detached job is invisible while its poller is absent") {
+            #expect(occupants.contains { $0.id == row.ratingKey && $0.lane == .serverPreparation })
+        }
+        await f.finish()
+    }
+
+    /// Prep P1. The launch scan can suspend on the first candidate's repair while
+    /// later rows already have server jobs. Keep the session available throughout.
+    @MainActor
+    @Test("An unfinished Emby launch scan counts submitted jobs before granting new work")
+    func embyLaunchCountsSubmittedJobs() async throws {
+        let fixture = try P6Fixture()
+        let initial = fixture.store()
+        let cap = DownloadAdmissionLimits.maximumServerPreparationsPerServer
+        let first = embyRecoveryRecord(fixture, suffix: "a", status: .failed)
+        var records = [first]
+        for index in 1...cap {
+            var row = embyRecoveryRecord(fixture, suffix: "b\(index)", status: .preparing, ambiguous: false)
+            row.metadata?.embyConvertJobID = index
+            records.append(row)
+        }
+        let next = embyRecoveryRecord(fixture, suffix: "c", status: .paused, ambiguous: false)
+        records.append(next)
+        for record in records {
+            let key = DownloadAttemptKey(ratingKey: record.ratingKey, attemptID: record.attemptID!)
+            try #require(initial.createAttemptOwnedRecord(record, attemptID: key.attemptID) == .committed(key))
+        }
+
+        let pending = DownloadAttemptKey(ratingKey: next.ratingKey, attemptID: try #require(next.attemptID))
+        guard case .accepted = initial.submitLifecycleEvent(.admissionRequested(.seasonPlanned), for: pending),
+              case .committed = await initial.flushPersistence(timeout: 5) else {
+            Issue.record("Could not persist the next planned episode")
+            return
+        }
+        let hold = P6Hold()
+        // These records need no normalization or launch repair. The first write
+        // after opening the store promotes the failed candidate into recovery.
+        let store = fixture.store(index: .init { data, url in
+            hold.hit()
+            try DownloadIndexFileCommitter().commit(data, to: url)
+        })
+        hold.arm()
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [])
+        defer { hold.release.signal(); session.invalidateInjectedSessionForTesting() }
+        let model = AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "p6-emby-launch"))
+        configureEmby(model)
+        let manager = DownloadTestFiles.manager(appModel: model, store: store, session: session,
+                                                registerForBackgroundEvents: false)
+        manager.setQueuePausedForTesting(false)
+        try #require(await hold.acknowledgement.wait(seconds: 5) == true)
+        try #require(hold.isHeld)
+        try #require(store.record(for: first.ratingKey)?.lifecycle == .serverPrep)
+        try #require(store.records.filter { $0.metadata?.embyConvertJobID != nil }.count == cap)
+        try #require(manager.admissionLane(for: next) == .serverPreparation)
+        try #require(manager.admissionServerKey(for: next) == manager.admissionServerKey(for: records[1]))
+        manager.pumpAdmission()
+        withKnownIssue("#613: the initial Emby scan is still resolving its first candidate") {
+            #expect(manager.admission.supervised[next.ratingKey] == nil)
+        }
+        // Fence every candidate before the held repair returns. No request reaches a server.
+        for record in records {
+            _ = manager.pause(.init(ratingKey: record.ratingKey, attemptID: record.attemptID))
+        }
+        hold.release.signal()
+        await manager.drainManagerOperationsForTesting()
+        _ = await store.flushPersistence(timeout: 5)
+    }
+
     @Test("Pause of later Emby candidate survives an earlier candidate's held recovery commit")
     func pauseLaterRecoveryCandidate() async throws {
         let fixture = try P6Fixture()
@@ -328,28 +433,12 @@ struct P6ManagerReworkTests {
         try #require(await manager.awaitStartupRecoveryForTesting())
         var keys: [DownloadAttemptKey] = []
         for suffix in ["a", "b"] {
-            var record = fixture.record(suffix, status: suffix == "a" ? .failed : .preparing,
-                mode: .serverPrepThenStatic, ratingKey: "emby:review-\(suffix)", filename: "\(suffix).mp4")
-            record.metadata?.backendKind = .emby
-            record.metadata?.backendBaseURLString = "https://emby.invalid"
-            record.metadata?.backendServerID = "fixture-server"
-            record.metadata?.backendUserID = "fixture-user"
-            record.metadata?.downloadLane = .optimize
-            record.metadata?.embyConvertJobBaselineIDs = [1]
-            record.metadata?.embyConvertRecoveryFingerprint = .init(itemId: suffix, quality: "Custom",
-                profile: "fixture", bitrate: 4_000_000, userId: "fixture-user")
-            record.metadata?.embyConvertRecoveryStartedAtEpochSeconds = Date().timeIntervalSince1970
-            record.metadata?.embyConvertRecoveryPhase = .dispatchAmbiguous
+            let record = embyRecoveryRecord(fixture, suffix: suffix, status: suffix == "a" ? .failed : .preparing)
             let key = DownloadAttemptKey(ratingKey: record.ratingKey, attemptID: record.attemptID!)
             try #require(store.createAttemptOwnedRecord(record, attemptID: key.attemptID) == .committed(key))
             keys.append(key)
         }
-        await MainActor.run {
-            manager.appModel.embyServerBaseURL = URL(string: "https://emby.invalid")!
-            manager.appModel.embyAccessToken = "fixture-token"
-            manager.appModel.embyUserID = "fixture-user"
-            manager.appModel.embyServerID = "fixture-server"
-        }
+        await configureEmby(manager.appModel)
         hold.arm()
         let recovery = Task { @MainActor in await manager.resumePendingEmbyConvertDownloadsAsync() }
         try #require(await p6Signal(hold.entered))

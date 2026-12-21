@@ -22,16 +22,16 @@
 (*   Coordinator  PumpGrant (pumpAdmission, DownloadAdmissionPolicy.grants)*)
 (*   Scanner      ScannerAttach (resumePendingServerPrepDownloads and      *)
 (*                resumePendingEmbyConvertDownloadsAsync, after startup    *)
-(*                recovery); Recover holds the launch scan                 *)
+(*                recovery). Recover schedules the Emby scan and runs Plex *)
 (*   Poller       PollerDrops (the poll finds its backend session gone and *)
-(*                parks the row for the scanner), Handoff                  *)
-(*                (awaitStaticHandoffRoom)                                 *)
+(*                parks the row for the scanner), AwaitStaticRoom and      *)
+(*                Handoff                                                  *)
 (*   Server       JobFinishes, SessionLost, SessionReturns                 *)
 (*   Static lane  TransferCompletes, OtherTakes, OtherReleases             *)
 (*   User         UserPause, UserResume                                    *)
 (*   Crash        Crash, Relaunch, Recover                                 *)
 (*                                                                         *)
-(* The four parts of the fix under test are BOOLEAN constants.  The        *)
+(* The four parts of the original fix are BOOLEAN constants. The          *)
 (* shipping values are CapPerServer = TRUE, ReattachNeedsRoom = FALSE,     *)
 (* HandoffWaitHoldsPrepSlot = FALSE and PersistOrder = TRUE.               *)
 (*                                                                         *)
@@ -44,9 +44,8 @@
 (*  - A grant creates the server job in the same step.  The create         *)
 (*    request, its failures and the poll loop are DownloadsServerPrep's.   *)
 (*  - A row occupies the prep lane while it is in `prep` with live work    *)
-(*    behind it (occupiesAdmissionLane).  An attached row whose job is     *)
-(*    done is a hand-off waiter (staticHandoffWaiters): the poll that      *)
-(*    finds the render is folded into JobFinishes.                         *)
+(*    behind it until a poller registers a waiter or takes a reservation.  *)
+(*    A server can finish while its poller is asleep or the app is down.   *)
 (*  - A pump pass is one grant.  The code grants up to two rows per server *)
 (*    per pass and runs again after the spacing                            *)
 (*    (serverPrepSubmissionsWithheld); one grant at a time, in the same    *)
@@ -58,10 +57,9 @@
 (*    same origin (a user request); a row with no known order sorts after  *)
 (*    every row that has one, and rows with no order are granted in any    *)
 (*    order (the code falls back to the row ID).                           *)
-(*  - The static lane is a count: this model's transfers plus `other`      *)
-(*    downloads.  A new transfer start waits while a render can hand off   *)
-(*    (staticHandoffIsPending).  The order among waiting renders is not    *)
-(*    modelled.                                                            *)
+(*  - The static lane counts reservations, transfers and other downloads. *)
+(*    A waiter joins in poll order. The first gets the next slot before a *)
+(*    new transfer. Pause and poller exit include their token cleanup.     *)
 (*  - Index and order-file writes are atomic per action.                   *)
 (***************************************************************************)
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadAdmissionPolicy.swift
@@ -69,6 +67,8 @@
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+Admission.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadAdmissionCoordinator.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+PlexOptimize.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+EmbyConvert.swift
 EXTENDS DownloadsBase, TLC
 
 CONSTANTS
@@ -84,6 +84,8 @@ CONSTANTS
                         \* a finished render waiting for a transfer slot still occupies the
                         \*   prep lane (FALSE: admissionOccupants leaves it out)
     PersistOrder,       \* request order is saved beside the index and loaded at launch
+    AsyncServers,       \* servers whose launch scanner can yield before taking ownership
+    HandoffMutation,    \* "none" in shipping code
     FairServers,        \* the servers whose jobs finish under FairSpec
     FairStatic,         \* the static lane drains under FairSpec
     BoundEnvironment,   \* TRUE: at most EnvBudget user, crash and fault steps
@@ -97,7 +99,8 @@ ASSUME /\ RowsOnA \subseteq Rows /\ SA # SB
        /\ PrepCap \in Nat \ {0} /\ StaticCap \in Nat \ {0}
        /\ {CapPerServer, ReattachNeedsRoom, HandoffWaitHoldsPrepSlot, PersistOrder,
            FairStatic, BoundEnvironment} \subseteq BOOLEAN
-       /\ FairServers \subseteq Servers
+       /\ HandoffMutation \in {"none", "ignoreReservation", "skipHead", "newTransferFirst"}
+       /\ FairServers \subseteq Servers /\ AsyncServers \subseteq Servers
        /\ EnvBudget \in Nat
 
 \* Rows of one server are interchangeable.
@@ -115,6 +118,8 @@ VARIABLES
     up,             \* BOOLEAN: the app process is alive
     recovered,      \* BOOLEAN: startup recovery finished; admission is open
     attached,       \* [Rows -> BOOLEAN]: live work backs the prep row
+    waiters,        \* Seq(Rows): staticHandoffWaiters ordered by registration sequence
+    reserved,       \* SUBSET Rows: staticHandoffReservations until the start returns
     queue,          \* Seq(Rows): the coordinator's request order (requestStates)
     \* ---- ghost (never read by a guard) ----
     asked,          \* Seq(Rows): the order the requests were made in
@@ -122,7 +127,7 @@ VARIABLES
     budget          \* 0..EnvBudget
 
 vars == <<phase, saved, job, session, other, up, recovered, attached, queue, asked,
-          grandfathered, budget>>
+          waiters, reserved, grandfathered, budget>>
 
 Phases == {"waiting", "prep", "transfer", "done", "paused"}
 
@@ -143,7 +148,8 @@ Orders ==
 \* occupiesAdmissionLane and admissionOccupants, for the prep lane.
 PrepOccupant(r) ==
     /\ phase[r] = "prep" /\ attached[r]
-    /\ HandoffWaitHoldsPrepSlot \/ job[r] # "done"
+    /\ r \notin reserved
+    /\ HandoffWaitHoldsPrepSlot \/ ~InSeq(waiters, r)
 \* DownloadAdmissionPolicy.LaneSlot: the rows a row shares its prep cap with.
 Bucket(r) == IF CapPerServer THEN RowsOf(ServerOf(r)) ELSE Rows
 Buckets == IF CapPerServer THEN {RowsOf(s) : s \in Servers} ELSE {Rows}
@@ -151,9 +157,15 @@ Occupants(B) == {x \in B : PrepOccupant(x)}
 \* admissionHasRoom / mayEnter: the row's own occupancy is not counted.
 PrepRoom(r) == Cardinality(Occupants(Bucket(r)) \ {r}) < PrepCap
 
-\* A finished render that waits for a transfer slot.
-Waiter(r) == phase[r] = "prep" /\ attached[r] /\ job[r] = "done"
-StaticUsed == Cardinality({r \in Rows : phase[r] = "transfer"}) + other
+Ready(r) == phase[r] = "prep" /\ attached[r] /\ job[r] = "done"
+Transferring == {r \in Rows : phase[r] = "transfer"}
+StaticUsed == Cardinality(Transferring) + Cardinality(reserved) + other
+StaticRoom ==
+    IF HandoffMutation = "ignoreReservation" THEN Cardinality(Transferring) + other < StaticCap
+    ELSE StaticUsed < StaticCap
+FirstInLine(r) == waiters = <<>> \/ Head(waiters) = r
+ReleaseHandoff(r) == waiters' = Without(waiters, r) /\ reserved' = reserved \ {r}
+handoffs == <<waiters, reserved>>
 
 \* The requests that compete with r's in a pump pass: waiting rows of the same
 \* bucket whose start would not defer.
@@ -173,6 +185,7 @@ TypeOK ==
     /\ attached \in [Rows -> BOOLEAN]
     /\ \A r \in Rows : attached[r] => up /\ phase[r] = "prep"
     /\ \A q \in {queue, saved, asked} : \A i \in 1..Len(q) : q[i] \in Rows
+    /\ waiters \in Seq(Rows) /\ reserved \subseteq Rows
     /\ grandfathered \subseteq {r \in Rows : attached[r]}
     /\ budget \in 0..EnvBudget
 
@@ -188,6 +201,7 @@ Init ==
     /\ up = TRUE
     /\ recovered = TRUE
     /\ attached = Const(Rows, FALSE)
+    /\ waiters = <<>> /\ reserved = {}
     /\ grandfathered = {}
     /\ budget = IF BoundEnvironment THEN EnvBudget ELSE 0
 
@@ -207,7 +221,7 @@ PumpGrant(r) ==
     /\ attached' = Upd(attached, r, TRUE)
     /\ queue' = Without(queue, r) /\ saved' = Without(saved, r)
     /\ asked' = Without(asked, r)
-    /\ UNCHANGED <<session, other, up, recovered, grandfathered, budget>>
+    /\ UNCHANGED <<handoffs, session, other, up, recovered, grandfathered, budget>>
 
 \* The prep scanner, once admission is open: a row in preparation with no live
 \* work gets a poller.  The row is neither an occupant nor a waiting request,
@@ -218,25 +232,42 @@ ScannerAttach(r) ==
     /\ ReattachNeedsRoom => PrepRoom(r)
     /\ attached' = Upd(attached, r, TRUE)
     /\ grandfathered' = IF PrepRoom(r) THEN grandfathered ELSE grandfathered \cup {r}
-    /\ UNCHANGED <<phase, saved, job, session, other, up, recovered, queue, asked, budget>>
+    /\ UNCHANGED <<handoffs, phase, saved, job, session, other, up, recovered, queue, asked, budget>>
 
 \* The poll loop finds no session for its server (signed out, or a session for
 \* another server): it keeps the row as it is and gives up its slot and its
 \* poller (plexSessionUnavailable).
 PollerDrops(r) ==
     /\ up /\ phase[r] = "prep" /\ attached[r] /\ ~session[ServerOf(r)]
+    /\ ReleaseHandoff(r)
     /\ attached' = Upd(attached, r, FALSE)
     /\ grandfathered' = grandfathered \ {r}
     /\ UNCHANGED <<phase, saved, job, session, other, up, recovered, queue, asked, budget>>
 
-\* awaitStaticHandoffRoom: the finished render takes a free transfer slot.
+\* awaitStaticHandoffRoom: on its first check the poller reserves a slot
+\* immediately or joins the tail. Later checks can only move it to reserved.
+\* A server's completion order need not be the pollers' registration order.
+AwaitStaticRoom(r) ==
+    /\ up /\ Ready(r) /\ r \notin reserved
+    /\ IF StaticRoom /\ (FirstInLine(r) \/ HandoffMutation = "skipHead") THEN
+           /\ reserved' = reserved \cup {r}
+           /\ waiters' = Without(waiters, r)
+       ELSE
+           /\ ~InSeq(waiters, r)
+           /\ waiters' = Append(waiters, r)
+           /\ UNCHANGED reserved
+    /\ UNCHANGED <<phase, saved, job, session, other, up, recovered, attached,
+                   queue, asked, grandfathered, budget>>
+
+\* The reservation protects the async start. Once its transfer is observable
+\* endStaticHandoff releases the matching token in the same step.
 Handoff(r) ==
-    /\ up /\ Waiter(r)
-    /\ StaticUsed < StaticCap
+    /\ up /\ r \in reserved /\ session[ServerOf(r)]
+    /\ reserved' = reserved \ {r}
     /\ phase' = Upd(phase, r, "transfer")
     /\ attached' = Upd(attached, r, FALSE)
     /\ grandfathered' = grandfathered \ {r}
-    /\ UNCHANGED <<saved, job, session, other, up, recovered, queue, asked, budget>>
+    /\ UNCHANGED <<waiters, saved, job, session, other, up, recovered, queue, asked, budget>>
 
 -----------------------------------------------------------------------------
 (* Servers and the static lane                                             *)
@@ -245,40 +276,40 @@ Handoff(r) ==
 JobFinishes(r) ==
     /\ job[r] = "running"
     /\ job' = Upd(job, r, "done")
-    /\ UNCHANGED <<phase, saved, session, other, up, recovered, attached, queue, asked,
+    /\ UNCHANGED <<handoffs, phase, saved, session, other, up, recovered, attached, queue, asked,
                    grandfathered, budget>>
 
 SessionLost(s) ==
     /\ session[s] /\ Spend
     /\ session' = Upd(session, s, FALSE)
-    /\ UNCHANGED <<phase, saved, job, other, up, recovered, attached, queue, asked,
+    /\ UNCHANGED <<handoffs, phase, saved, job, other, up, recovered, attached, queue, asked,
                    grandfathered>>
 
 SessionReturns(s) ==
     /\ ~session[s]
     /\ session' = Upd(session, s, TRUE)
-    /\ UNCHANGED <<phase, saved, job, other, up, recovered, attached, queue, asked,
+    /\ UNCHANGED <<handoffs, phase, saved, job, other, up, recovered, attached, queue, asked,
                    grandfathered, budget>>
 
 TransferCompletes(r) ==
     /\ phase[r] = "transfer"
     /\ phase' = Upd(phase, r, "done")
-    /\ UNCHANGED <<saved, job, session, other, up, recovered, attached, queue, asked,
+    /\ UNCHANGED <<handoffs, saved, job, session, other, up, recovered, attached, queue, asked,
                    grandfathered, budget>>
 
 \* Another download starts a static transfer.  It yields to a render that can
 \* hand off now.
 OtherTakes ==
     /\ up /\ recovered /\ Spend
-    /\ StaticUsed < StaticCap /\ ~\E r \in Rows : Waiter(r)
+    /\ StaticRoom /\ (waiters = <<>> \/ HandoffMutation = "newTransferFirst")
     /\ other' = other + 1
-    /\ UNCHANGED <<phase, saved, job, session, up, recovered, attached, queue, asked,
+    /\ UNCHANGED <<handoffs, phase, saved, job, session, up, recovered, attached, queue, asked,
                    grandfathered>>
 
 OtherReleases ==
     /\ other > 0
     /\ other' = other - 1
-    /\ UNCHANGED <<phase, saved, job, session, up, recovered, attached, queue, asked,
+    /\ UNCHANGED <<handoffs, phase, saved, job, session, up, recovered, attached, queue, asked,
                    grandfathered, budget>>
 
 -----------------------------------------------------------------------------
@@ -289,6 +320,7 @@ OtherReleases ==
 UserPause(r) ==
     /\ up /\ phase[r] \in {"waiting", "prep"} /\ Spend
     /\ phase' = Upd(phase, r, "paused")
+    /\ ReleaseHandoff(r)
     /\ attached' = Upd(attached, r, FALSE)
     /\ grandfathered' = grandfathered \ {r}
     /\ queue' = Without(queue, r) /\ saved' = Without(saved, r)
@@ -302,7 +334,7 @@ UserResume(r) ==
     /\ phase' = Upd(phase, r, "waiting")
     /\ queue' = Append(queue, r) /\ asked' = Append(asked, r)
     /\ saved' = IF PersistOrder THEN Append(saved, r) ELSE saved
-    /\ UNCHANGED <<job, session, other, up, recovered, attached, grandfathered>>
+    /\ UNCHANGED <<handoffs, job, session, other, up, recovered, attached, grandfathered>>
 
 -----------------------------------------------------------------------------
 (* Process death                                                           *)
@@ -311,6 +343,7 @@ Crash ==
     /\ up /\ Spend
     /\ up' = FALSE /\ recovered' = FALSE
     /\ attached' = Const(Rows, FALSE)
+    /\ waiters' = <<>> /\ reserved' = {}
     /\ queue' = <<>>
     /\ grandfathered' = {}
     /\ UNCHANGED <<phase, saved, job, session, other, asked>>
@@ -320,30 +353,36 @@ Relaunch ==
     /\ ~up
     /\ up' = TRUE
     /\ queue' = IF PersistOrder THEN saved ELSE <<>>
-    /\ UNCHANGED <<phase, saved, job, session, other, recovered, attached, asked,
+    /\ UNCHANGED <<handoffs, phase, saved, job, session, other, recovered, attached, asked,
                    grandfathered, budget>>
 
-\* Startup recovery: the launch scan attaches every prep row whose session is
-\* there, with no room check, and then admission opens (recoveryComplete).  A
-\* row whose session is missing is left for the scanner.
+\* Plex attaches during resumePendingServerPrepDownloads. Emby queues an
+\* operation which can suspend on an earlier candidate's prepReattached
+\* write. Admission can open before the scan finishes. ScannerAttach may
+\* run before or after the first grant. Either scanner can lack a session.
 Recover ==
     /\ up /\ ~recovered
-    /\ LET adopted == {r \in Rows : phase[r] = "prep" /\ session[ServerOf(r)]}
+    /\ LET adopted == {r \in Rows : phase[r] = "prep" /\ session[ServerOf(r)]
+                                        /\ ServerOf(r) \notin AsyncServers}
        IN /\ attached' = [r \in Rows |-> r \in adopted]
           /\ grandfathered' = adopted
     /\ recovered' = TRUE
-    /\ UNCHANGED <<phase, saved, job, session, other, up, queue, asked, budget>>
+    /\ UNCHANGED <<handoffs, phase, saved, job, session, other, up, queue, asked, budget>>
 
 -----------------------------------------------------------------------------
-Next ==
+SteadySessionStep ==
     \/ Crash \/ Relaunch \/ Recover \/ OtherTakes \/ OtherReleases
-    \/ \E s \in Servers : SessionLost(s) \/ SessionReturns(s)
     \/ \E r \in Rows :
-          \/ PumpGrant(r) \/ ScannerAttach(r) \/ PollerDrops(r) \/ Handoff(r)
+          \/ PumpGrant(r) \/ ScannerAttach(r) \/ PollerDrops(r) \/ AwaitStaticRoom(r) \/ Handoff(r)
           \/ JobFinishes(r) \/ TransferCompletes(r)
           \/ UserPause(r) \/ UserResume(r)
 
+Next == SteadySessionStep \/ \E s \in Servers : SessionLost(s) \/ SessionReturns(s)
 Spec == Init /\ [][Next]_vars
+
+\* Isolate launch ordering from P1's session-loss path. With budget one,
+\* the crash consumes the only external step. Both sessions stay available.
+LaunchSpec == Init /\ [][SteadySessionStep]_vars
 
 \* Liveness assumptions: the app relaunches and recovers, a pump pass and a
 \* scanner pass run, and a lost session comes back.  A server's jobs finish
@@ -356,6 +395,7 @@ Fairness ==
     /\ \A s \in Servers : WF_vars(SessionReturns(s))
     /\ \A r \in Rows :
           /\ WF_vars(PumpGrant(r)) /\ WF_vars(ScannerAttach(r))
+          /\ WF_vars(AwaitStaticRoom(r))
           /\ ServerOf(r) \in FairServers => WF_vars(JobFinishes(r))
           /\ FairStatic => WF_vars(Handoff(r)) /\ WF_vars(TransferCompletes(r))
     /\ FairStatic => WF_vars(OtherReleases)
@@ -378,10 +418,7 @@ SubmittedRowCanAttach ==
 GrantRespectsPrepCap ==
     [][\A r \in Rows :
           (phase[r] = "waiting" /\ phase'[r] = "prep")
-             => Cardinality({x \in Bucket(r) :
-                               /\ phase'[x] = "prep" /\ attached'[x]
-                               /\ HandoffWaitHoldsPrepSlot \/ job'[x] # "done"})
-                  <= PrepCap]_vars
+             => Cardinality(Occupants(Bucket(r))') <= PrepCap]_vars
 
 \* What the cap bounds.  A bucket's occupants exceed the cap only by rows that
 \* were attached without a room check that passed: a scanner reattach into a
@@ -393,6 +430,18 @@ SubmittedWithinServerCap ==
 \* Transfers stay within the static lane: a render takes a slot only when one
 \* is free, however many jobs were submitted.
 TransfersWithinCap == StaticUsed <= StaticCap
+
+\* A cancelled poller cannot leave behind a slot or a position in the queue.
+HandoffOwnership ==
+    /\ \A r \in reserved : Ready(r)
+    /\ \A i \in DOMAIN waiters : Ready(waiters[i]) /\ waiters[i] \notin reserved
+    /\ Cardinality({waiters[i] : i \in DOMAIN waiters}) = Len(waiters)
+
+\* Priority is by arrival at awaitStaticHandoffRoom, not by job submission.
+HandoffPriority ==
+    [][waiters # <<>> =>
+        /\ reserved' \ reserved \subseteq {Head(waiters)}
+        /\ other' <= other]_vars
 
 \* The order the pump uses is the order the requests were made in, across
 \* Pause, Resume and relaunch.
@@ -406,7 +455,7 @@ GrantsInPersistedOrder ==
           (phase[r] = "waiting" /\ phase'[r] = "prep")
              => \A x \in Competing(r) : ~Precedes(asked, x, r)]_vars
 
-\* Finding P1.  The cap is stated as a bound on the jobs submitted to one
+\* Finding P1 (#613). The cap is stated as a bound on the jobs submitted to one
 \* server at once.  It bounds attached pollers: a row in preparation whose
 \* poller is gone leaves the lane while its job runs on.
 PreparingJobsWithinCap ==
@@ -429,7 +478,7 @@ ServerIsolation ==
         ServerOf(r) \in FairServers => ((phase[r] = "waiting") ~> (phase[r] # "waiting"))
 
 \* A queued row reaches its server and is rendered whatever the transfer lane
-\* does.  Meaningful with FairStatic = FALSE: no render is ever handed off.
+\* does.  With FairStatic = FALSE no handoff is required to make progress.
 PrepIndependentOfTransfers ==
     \A r \in Rows :
         ServerOf(r) \in FairServers

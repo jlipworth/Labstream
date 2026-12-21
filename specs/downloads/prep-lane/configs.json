@@ -15,42 +15,53 @@
       "ReattachNeedsRoom": "FALSE",
       "HandoffWaitHoldsPrepSlot": "FALSE",
       "PersistOrder": "TRUE",
+      "AsyncServers": "{SA}",
+      "HandoffMutation": "\"none\"",
       "FairServers": "{SA, SB}",
       "FairStatic": "TRUE",
       "BoundEnvironment": "FALSE",
       "EnvBudget": "0"
-    }
+    },
+    "invariants": [
+      "TypeOK",
+      "SubmittedRowCanAttach",
+      "SubmittedWithinServerCap",
+      "TransfersWithinCap",
+      "HandoffOwnership",
+      "OrderIsKnown",
+      "RequestsAreWaitingRows"
+    ],
+    "properties": ["GrantRespectsPrepCap", "GrantsInPersistedOrder", "HandoffPriority"]
   },
   "configs": {
     "Current-CapTwo": {
       "expect": "pass",
-      "constants": { "Rows": "{a1, a2, a3, b1}", "RowsOnA": "{a1, a2, a3}", "PrepCap": "2" },
-      "invariants": [
-        "TypeOK",
-        "SubmittedRowCanAttach",
-        "SubmittedWithinServerCap",
-        "TransfersWithinCap",
-        "OrderIsKnown",
-        "RequestsAreWaitingRows"
-      ],
-      "properties": ["GrantRespectsPrepCap", "GrantsInPersistedOrder"]
+      "constants": { "Rows": "{a1, a2, a3, b1}", "RowsOnA": "{a1, a2, a3}", "PrepCap": "2" }
     },
     "Current-TwoServers": {
       "expect": "pass",
-      "constants": { "Rows": "{a1, a2, b1, b2}" },
-      "invariants": [
-        "TypeOK",
-        "SubmittedRowCanAttach",
-        "SubmittedWithinServerCap",
-        "TransfersWithinCap",
-        "OrderIsKnown",
-        "RequestsAreWaitingRows"
-      ],
-      "properties": ["GrantRespectsPrepCap", "GrantsInPersistedOrder"]
+      "constants": { "Rows": "{a1, a2, b1, b2}" }
+    },
+    "Current-TwoTransferSlots": {
+      "expect": "pass",
+      "constants": { "StaticCap": "2" }
+    },
+    "Mutant-HandoffDisregardsReservation": {
+      "expect": "violation TransfersWithinCap",
+      "constants": { "HandoffMutation": "\"ignoreReservation\"" }
+    },
+    "Mutant-HandoffSkipsHead": {
+      "expect": "violation HandoffPriority",
+      "constants": { "HandoffMutation": "\"skipHead\"" }
+    },
+    "Mutant-NewTransferFirst": {
+      "expect": "violation HandoffPriority",
+      "constants": { "HandoffMutation": "\"newTransferFirst\"" }
     },
     "Faithful-Q1-off": {
       "expect": "violation SubmittedRowCanAttach",
       "constants": { "CapPerServer": "FALSE", "ReattachNeedsRoom": "TRUE" },
+      "properties": [],
       "invariants": ["SubmittedRowCanAttach"]
     },
     "Faithful-Q1-off-Liveness": {
@@ -66,11 +77,29 @@
         "BoundEnvironment": "TRUE",
         "EnvBudget": "2"
       },
+      "invariants": ["TypeOK"],
       "properties": ["NoLimbo"]
     },
     "Finding-P1-DetachedJobFreesItsSlot": {
       "expect": "violation PreparingJobsWithinCap",
+      "constants": { "AsyncServers": "{}" },
+      "properties": [],
       "invariants": ["PreparingJobsWithinCap"]
+    },
+    "Finding-P1-EmbyLaunch": {
+      "expect": "violation PreparingJobsWithinCap",
+      "note": "The Emby launch scan can still be pending even when the session is present throughout.",
+      "specification": "LaunchSpec",
+      "constants": { "Rows": "{a1, a2}", "BoundEnvironment": "TRUE", "EnvBudget": "1" },
+      "invariants": ["TypeOK", "PreparingJobsWithinCap"],
+      "properties": []
+    },
+    "Proposed-P1-JoinLaunchScan": {
+      "expect": "pass",
+      "specification": "LaunchSpec",
+      "constants": { "Rows": "{a1, a2}", "AsyncServers": "{}", "BoundEnvironment": "TRUE", "EnvBudget": "1" },
+      "invariants": ["TypeOK", "PreparingJobsWithinCap"],
+      "properties": []
     },
     "Liveness-Drain": {
       "expect": "pass",
@@ -100,6 +129,7 @@
         "BoundEnvironment": "TRUE",
         "EnvBudget": "2"
       },
+      "invariants": ["TypeOK"],
       "properties": ["ServerIsolation"]
     },
     "Mutant-HandoffHoldsPrepSlot": {
@@ -113,16 +143,19 @@
         "BoundEnvironment": "TRUE",
         "EnvBudget": "2"
       },
+      "invariants": ["TypeOK"],
       "properties": ["PrepIndependentOfTransfers"]
     },
     "Mutant-OrderInMemory": {
       "expect": "violation GrantsInPersistedOrder",
       "constants": { "PersistOrder": "FALSE" },
+      "invariants": ["TypeOK"],
       "properties": ["GrantsInPersistedOrder"]
     },
     "Mutant-ReattachNeedsRoom": {
       "expect": "violation SubmittedRowCanAttach",
       "constants": { "ReattachNeedsRoom": "TRUE" },
+      "properties": [],
       "invariants": ["SubmittedRowCanAttach"]
     }
   }
