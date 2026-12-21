@@ -30,6 +30,22 @@ can still leave the app idle ([#493](https://github.com/jlipworth/Labstream/issu
 `Proposed-S5-RerunWithinLaunch` checks a bounded retry. `DurableFairSpec` separately assumes
 repeated launches, which replenish the per-resource dispatch budget.
 
+## Publication and pause checks
+
+`P7SideAssetOrderingTests` checks a new poster fetch after cancellation, Resume All on a
+completed row and the session's finalizer callback after a pause. The last case already
+has a finalizer registered, so the callback must unpark the owner before it checks for
+a duplicate. `DownloadSideAssetRetryBudgetTests` charges the five allowed dispatches
+and checks that a sixth is refused. `SideAssetFetchCoordinatorTests` checks the two
+concurrent requests allowed per origin.
+
+[Issue #496](https://github.com/jlipworth/Labstream/issues/496) concerns the transition
+from staging to a usable file. `SideAssetRefreshReviewTests.promotionChecksTheSource`
+holds the rename and changes the playback position. The store rejects the poster even
+though the attempt and Part are unchanged. With no intervening write, the file is published.
+Changing the Part correctly prevents publication. The model tracks published files.
+A rejected write may leave a reusable staging path, which is outside this check.
+
 ## Key properties
 
 - **Liveness:** `NeverForgotten` (`LaunchSpec` and `DurableFairSpec` while `Quiet(r)`), `CachedThisLaunch` (`FairSpec`).

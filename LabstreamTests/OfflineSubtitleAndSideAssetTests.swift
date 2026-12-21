@@ -306,7 +306,7 @@ struct P7SideAssetOrderingTests {
     /// The pause parked the attempt's owner and a finished row has no Resume, so the publishing
     /// finalizer's admission unparks it. Behind Pause All it stays parked for Resume All.
     @Test func finishedBodyUnparksTheOwnerItsPauseParked() async throws {
-        let f = try await P7PlaybackFixture(status: .complete)
+        let f = try await P7PlaybackFixture(status: .paused)
         let owner = DownloadManager.sideAssetOwner(for: f.key)
         let parked = P6Acknowledgement<Bool>()
         let unparked = P6Acknowledgement<Bool>()
@@ -323,7 +323,22 @@ struct P7SideAssetOrderingTests {
         f.manager.setQueuePausedForTesting(false)
         let heldBehindPauseAll = await f.manager.sideAssetFetchCoordinator.isParkedForP7Testing(owner)
         #expect(heldBehindPauseAll)
-        f.manager.unparkOptionalSideAssetsForFinishedBody(f.key)
+        // Drive the session's actual broker callback. A finalizer already
+        // owns the slot, so the unpark must happen before deduplication.
+        _ = try f.files.working(f.store, f.key)
+        let release = P6Acknowledgement<Bool>()
+        let running = Task { _ = await release.wait(seconds: 10) }
+        let registry = f.manager.downloadWorkRegistry
+        let token = registry.register(running, for: f.key, kind: .finalizer)
+        defer {
+            release.signal(true)
+            registry.complete(key: f.key, token: token)
+        }
+        let session = f.session
+        let id = f.key.ratingKey
+        try #require(await Task.detached {
+            session.finalizeCompletedStaticRangeFile(ratingKey: id, validationLabel: "fixture")
+        }.value)
         #expect(await unparked.wait(seconds: 10) == true)
         let stillParked = await f.manager.sideAssetFetchCoordinator.isParkedForP7Testing(owner)
         #expect(!stillParked)

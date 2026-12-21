@@ -242,6 +242,55 @@ struct SideAssetRefreshReviewTests {
         await f.finish()
     }
 
+    enum DuringPromotion: CaseIterable { case noWrite, playbackPosition, newPart }
+
+    /// S8. Hold the rename after the store took its snapshot. A playback
+    /// position update leaves both the attempt and the media source intact.
+    @Test(arguments: DuringPromotion.allCases)
+    func promotionChecksTheSource(_ change: DuringPromotion) async throws {
+        let files = try P6Fixture()
+        let hold = P6Hold()
+        let store = files.store(filesystem: .init(before: { operation, _ in
+            if operation == .rename { hold.hit() }
+        }))
+        let row = files.record(status: .complete)
+        try Data([1, 2, 3]).write(to: row.localURL)
+        let key = DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: try #require(row.attemptID))
+        try #require(await store.createAttemptOwnedRecordAsync(row, attemptID: key.attemptID) == .committed(key))
+        let source = try #require(store.sideAssetSourceIdentity(for: key))
+        let stable = files.directory.appendingPathComponent("fixture.poster.jpg")
+        let stage = try #require(store.attemptStagingURL(for: key, stableURL: stable))
+        try Self.png.write(to: stage)
+        hold.arm()
+        defer { hold.release.signal() }
+        let publish = Task {
+            await DownloadManager.promoteSideAsset(store: store, key: key, expectedSource: source,
+                                                    stagingURL: stage, stableURL: stable)
+        }
+        try #require(await hold.acknowledgement.wait(seconds: 5) == true)
+        if change != .noWrite {
+            let update = store.submitMetadata(for: key) { metadata in
+                if change == .newPart { metadata.sourcePartID = 42 }
+                else { metadata.localPlaybackPositionMs = 12_000 }
+            }
+            try #require(await store.resolve(update, deadline: .after(5)) == .applied)
+        }
+        let sameSource = store.sideAssetSourceIdentity(for: key) == source
+        try #require(sameSource == (change != .newPart) && hold.isHeld)
+        hold.release.signal()
+        let promoted = await publish.value
+        // Rejection can leave the attempt's reusable staging path in place.
+        // Only a successful rename should publish the bytes at the stable path.
+        #expect(FileManager.default.fileExists(atPath: stable.path) == promoted)
+        if promoted {
+            #expect(!FileManager.default.fileExists(atPath: stage.path))
+            #expect(try Data(contentsOf: stable) == Self.png)
+        }
+        withKnownIssue("#496: a position write discards a poster for the same source") {
+            #expect(promoted == sameSource)
+        } when: { change == .playbackPosition }
+    }
+
     /// Under Pause All launch asks for no side-asset-only backend (and so restores no inactive
     /// session, with its network discovery). Resume All's pass hydrates the owed backend from its
     /// own inventory; an ordinary edge afterwards hydrates nothing.
