@@ -117,6 +117,82 @@ struct DownloadIndexCodingTests {
         #expect(DownloadIndexCoding.startupProbe(data: utf8WithBOM) == .unreadable)
     }
 
+    @Test func startupProbeHandlesUnicodeEscapedKeysAndExactIntegerBounds() throws {
+        // Unicode-escaped top-level keys decode identically to plain ASCII keys.
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"\u0073chemaVersion":5,"rows":[]}"#)) == .current)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":5,"\u0072ows":[]}"#)) == .current)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"\u0073chemaVersion":4,"\u0072ows":[]}"#)) == .unsupported(schemaVersion: 4))
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"\u0072ows":[]}"#)) == .unsupported(schemaVersion: nil))
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"\u0073chemaVersion":6,"\u0072ows":[]}"#)) == .unreadable)
+
+        // Duplicate top-level keys (including unicode-escaped aliases) must fail closed.
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":4,"\u0073chemaVersion":4,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"\u0073chemaVersion":5,"schemaVersion":5,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":5,"rows":[],"\u0072ows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"\u0072ows":"bad","schemaVersion":5}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"\u0073chemaVersion":4.0,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"\u0073chemaVersion":5,"rows":[],"bad\q":1}"#)) == .unreadable)
+
+        // Exact integer edge values: 0, -0, negative ints, Int.min, Int.max, overflow, leading zeros.
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":0,"rows":[]}"#)) == .unsupported(schemaVersion: 0))
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":-0,"rows":[]}"#)) == .unsupported(schemaVersion: 0))
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":-1,"rows":[]}"#)) == .unsupported(schemaVersion: -1))
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":\#(Int.min),"rows":[]}"#)) == .unsupported(schemaVersion: Int.min))
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":\#(Int.max),"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":9223372036854775808,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":-9223372036854775809,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":99999999999999999999999999999,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":-99999999999999999999999999999,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":01,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":00,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":-01,"rows":[]}"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":+5,"rows":[]}"#)) == .unreadable)
+
+        // Multi-byte valid UTF-8, invalid UTF-8, raw embedded NUL, trailing garbage, and Data slices.
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":5,"rows":[{"title":"Café 映画 🎬,}"}]}"#)) == .current)
+        var invalidUTF8 = data(#"{"schemaVersion":5,"rows":[{"title":""#)
+        invalidUTF8.append(contentsOf: [0xFF, 0xFE])
+        invalidUTF8.append(data(#""}]}"#))
+        #expect(DownloadIndexCoding.startupProbe(data: invalidUTF8) == .unreadable)
+        var embeddedNUL = data(#"{"schemaVersion":5,"rows":["a"#)
+        embeddedNUL.append(0x00)
+        embeddedNUL.append(data(#"b"]}"#))
+        #expect(DownloadIndexCoding.startupProbe(data: embeddedNUL) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"{"schemaVersion":5,"rows":[]} 1"#)) == .unreadable)
+        #expect(DownloadIndexCoding.startupProbe(
+            data: data(#"[] 1"#)) == .unreadable)
+
+        let padded = Data("prefix".utf8) + data(#"{"schemaVersion":5,"rows":[]}"#)
+        let slice = padded[6..<padded.count]
+        #expect(DownloadIndexCoding.startupProbe(data: slice) == .current)
+    }
+
     // MARK: - Round trip + envelope
 
     @Test func roundTripPreservesRowsAndWritesSchemaV5() throws {

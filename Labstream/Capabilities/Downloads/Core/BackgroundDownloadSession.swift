@@ -402,6 +402,11 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         /// Resume-watermark rebase latched on this task's first progress callback (#502): how its
         /// counter relates to `resumeDisplayBytes` is fixed for the task's life. Nil until then.
         var resumeDisplayRebase: Int?
+        /// Source part size already submitted to `DownloadStore` by this task's progress callbacks
+        /// (#605), along with whether it was submitted as an authoritative `Content-Range`
+        /// overwrite. Latching skips repeated no-op metadata submissions on every `didWriteData`.
+        var persistedExpectedBytes: Int?
+        var persistedExpectedBytesAuthoritative: Bool
 
         var ratingKey: String { attemptKey.ratingKey }
         var attemptID: DownloadAttemptID { attemptKey.attemptID }
@@ -409,17 +414,20 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         var totalBytes: Int { baseOffset + bodyBytesWritten }
 
         func replacingExpectedBytes(_ expectedBytes: Int?) -> RangeTransfer {
-            RangeTransfer(ratingKey: ratingKey,
-                          attemptID: attemptID,
-                          request: request,
-                          destination: workingURL,
-                          expectedBytes: expectedBytes,
-                          baseOffset: baseOffset,
-                          segmentLength: segmentLength,
-                          responseStatus: responseStatus,
-                          bodyBytesWritten: bodyBytesWritten,
-                          remainderReason: remainderReason, creationContext: creationContext)
+            var copy = RangeTransfer(ratingKey: ratingKey,
+                                     attemptID: attemptID,
+                                     request: request,
+                                     destination: workingURL,
+                                     expectedBytes: expectedBytes,
+                                     baseOffset: baseOffset,
+                                     segmentLength: segmentLength,
+                                     responseStatus: responseStatus,
+                                     bodyBytesWritten: bodyBytesWritten,
+                                     remainderReason: remainderReason, creationContext: creationContext)
                 .withResumeDisplayRebase(resumeDisplayRebase)
+            copy.persistedExpectedBytes = persistedExpectedBytes
+            copy.persistedExpectedBytesAuthoritative = persistedExpectedBytesAuthoritative
+            return copy
         }
 
         func withResumeDisplayRebase(_ rebase: Int?) -> RangeTransfer {
@@ -443,6 +451,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             self.remainderReason = remainderReason
             self.creationContext = creationContext
             self.resumeDisplayRebase = nil
+            self.persistedExpectedBytes = nil
+            self.persistedExpectedBytesAuthoritative = false
         }
     }
 
@@ -809,6 +819,11 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     var opaquePublicationDidParkForTesting: (() -> Void)?
     var rangeBodyDirectoryForTesting: URL?
     var availableStorageBytesForTesting: Int64?
+    var diagnosticsEnabledOverrideForTesting: Bool?
+    private var debugSessionInvalidated = false
+    private var debugInvalidationWaiters: [CheckedContinuation<Void, Never>] = []
+    private let debugPendingSessionQueries = DispatchGroup()
+    private let debugPendingCheckpoints = DispatchGroup()
     /// B00: the instant a finished/errored task leaves live tracking, before disposition.
     var rangeTrackingDroppedForTesting: ((String) -> Void)?
 
@@ -822,6 +837,49 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     var debugIsStartupAdmissionActive: Bool { isStartupAdmissionActive }
     var debugHealthBookkeepingCounts: (used: Int, waiting: Int, refills: Int) {
         (healthUsed.count, healthWaiting.count, healthRefills.count)
+    }
+    func debugWaitForSessionInvalidation() async {
+        guard injectedProtocolClasses != nil else { return }
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if debugSessionInvalidated {
+                lock.unlock()
+                continuation.resume()
+            } else {
+                debugInvalidationWaiters.append(continuation)
+                lock.unlock()
+            }
+        }
+    }
+    func debugWaitForPendingSessionQueries() async {
+        await withCheckedContinuation { continuation in
+            debugPendingSessionQueries.notify(queue: DownloadWaitTimerQueue.shared) {
+                continuation.resume()
+            }
+        }
+    }
+    func debugWaitForPendingCheckpoints() async {
+        await withCheckedContinuation { continuation in
+            debugPendingCheckpoints.notify(queue: DownloadWaitTimerQueue.shared) {
+                continuation.resume()
+            }
+        }
+    }
+    func debugMarkSessionInvalidated() {
+        lock.lock()
+        debugSessionInvalidated = true
+        let waiters = debugInvalidationWaiters
+        debugInvalidationWaiters.removeAll()
+        lock.unlock()
+        for waiter in waiters { waiter.resume() }
+    }
+    var debugDiagnosticBookkeepingCounts: (rangeSnapshots: Int, opaqueMilestones: Int) {
+        lock.withLock {
+            (
+                lastRangeProgressDiagnostic.count,
+                loggedProgressMilestones.values.reduce(0) { $0 + $1.count }
+            )
+        }
     }
     var debugRangeInflight: [Int: RangeTransfer] {
         get { rangeInflight }
@@ -3331,12 +3389,18 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let deadline = persistenceDeadline
         beginPendingStaticRangeWork(ratingKey: key.ratingKey)
         let operation = beginPendingBackgroundCompletionOperation(kind: .heldLifecycle)
+        #if DEBUG
+        debugPendingCheckpoints.enter()
+        #endif
         DownloadStoreCallback.resolve(returningOn: rangeIOQueue, operation: { [store] in
             await store.resolveStaticCheckpoint(submission, deadline: deadline)
         }, completion: { [self] result in
             defer {
                 endPendingStaticRangeWork(ratingKey: key.ratingKey)
                 endPendingBackgroundCompletionOperation(operation)
+                #if DEBUG
+                debugPendingCheckpoints.leave()
+                #endif
             }
             #if DEBUG
             defer { checkpointDidResolveForTesting?() }
@@ -3565,7 +3629,13 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         // #169: opaque and range tasks share one session now — enumerate it once and dispatch each
         // matched task by lane (range entries are removed as `pauseRangeTask` matches them).
         guard isStartupAdmissionActive else { return }
+        #if DEBUG
+        debugPendingSessionQueries.enter()
+        #endif
         urlSession.getAllTasks { tasks in
+            #if DEBUG
+            defer { self.debugPendingSessionQueries.leave() }
+            #endif
             var matched = false
             for task in tasks {
                 if rangeIds.contains(task.taskIdentifier) {
@@ -3851,7 +3921,13 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
 
         // #169: opaque and range tasks both live on `urlSession` now — cancel by id on one session.
         let all = ids.union(rangeIds)
+        #if DEBUG
+        debugPendingSessionQueries.enter()
+        #endif
         urlSession.getAllTasks { tasks in
+            #if DEBUG
+            defer { self.debugPendingSessionQueries.leave() }
+            #endif
             for task in tasks where all.contains(task.taskIdentifier)
                 || (cancelMarkedTasks && Self.taskCarries(attemptKey, task)) {
                 task.cancel()
@@ -4126,12 +4202,35 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             let effectiveExpectedBytes = responseExpectedBytes ?? rangeEntry.expectedBytes
             // An UNOWNED (dead-finish-adopted) task's response must never overwrite the stored
             // source size — a prior attempt's Content-Range total belongs to the OLD part.
-            if responseExpectedBytes != nil,
-               StaticRangeTrainIntegrityPolicy.adoptedFinishRestriction(
-                   remainderReason: rangeEntry.remainderReason) == .unrestricted {
-                resolveLifecycleSubmission(store.submitSourcePartSize(for: rangeEntry.attemptKey, effectiveExpectedBytes))
-            } else {
-                resolveLifecycleSubmission(store.submitSourcePartSizeIfMissing(for: rangeEntry.attemptKey, effectiveExpectedBytes))
+            let authoritativeExpectedBytes = responseExpectedBytes != nil
+                && StaticRangeTrainIntegrityPolicy.adoptedFinishRestriction(
+                    remainderReason: rangeEntry.remainderReason) == .unrestricted
+            // Gate store metadata submission on first callback or changed/newly-authoritative size
+            // (#605) so repeated identical `didWriteData` callbacks do not re-enter `submitMetadata`.
+            let shouldSubmitExpectedBytes: Bool = {
+                guard let size = effectiveExpectedBytes, size > 0 else { return false }
+                return lock.withLock {
+                    guard var live = rangeInflight[downloadTask.taskIdentifier] else { return firstCallback }
+                    if live.persistedExpectedBytes == size {
+                        if !firstCallback && (!authoritativeExpectedBytes || live.persistedExpectedBytesAuthoritative) {
+                            return false
+                        }
+                        live.persistedExpectedBytesAuthoritative =
+                            live.persistedExpectedBytesAuthoritative || authoritativeExpectedBytes
+                    } else {
+                        live.persistedExpectedBytes = size
+                        live.persistedExpectedBytesAuthoritative = authoritativeExpectedBytes
+                    }
+                    rangeInflight[downloadTask.taskIdentifier] = live
+                    return true
+                }
+            }()
+            if shouldSubmitExpectedBytes {
+                if authoritativeExpectedBytes {
+                    resolveLifecycleSubmission(store.submitSourcePartSize(for: rangeEntry.attemptKey, effectiveExpectedBytes))
+                } else {
+                    resolveLifecycleSubmission(store.submitSourcePartSizeIfMissing(for: rangeEntry.attemptKey, effectiveExpectedBytes))
+                }
             }
             // Never publish a live sample past the known total — a transient overlap between a
             // just-superseded segment and its replacement must not flash the row past 100%.
@@ -4191,7 +4290,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let progress = totalBytesExpectedToWrite > 0
             ? Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
             : 0
-        if totalBytesExpectedToWrite > 0 {
+        if isDiagnosticsEnabled, totalBytesExpectedToWrite > 0 {
             let percent = Int((progress * 100).rounded(.down))
             var reached: [Int] = []
             lock.lock()
@@ -6972,10 +7071,16 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         var appended = 0
         let blockSize = 4 * 1_024 * 1_024
         while true {
-            let data = try reader.read(upToCount: blockSize) ?? Data()
-            if data.isEmpty { break }
-            try writer.write(contentsOf: data)
-            appended += data.count
+            // Drain Foundation's autoreleased read buffer on every 4 MiB chunk so multi-hundred-MiB
+            // range appends stay at flat RSS instead of accumulating until the queue block returns (#605).
+            let chunkCount = try autoreleasepool { () throws -> Int in
+                let data = try reader.read(upToCount: blockSize) ?? Data()
+                guard !data.isEmpty else { return 0 }
+                try writer.write(contentsOf: data)
+                return data.count
+            }
+            if chunkCount == 0 { break }
+            appended += chunkCount
         }
         return appended
     }
@@ -7931,6 +8036,13 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         onChange?()
     }
 
+    private var isDiagnosticsEnabled: Bool {
+        #if DEBUG
+        if let override = diagnosticsEnabledOverrideForTesting { return override }
+        #endif
+        return AppDiagnostics.isEnabled
+    }
+
     private func recordRangeProgressIfNeeded(taskIdentifier: Int,
                                              entry: RangeTransfer,
                                              bodyBytes: Int,
@@ -7939,6 +8051,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                                              expectedBytes: Int?,
                                              progress: Double,
                                              firstCallback: Bool) {
+        guard isDiagnosticsEnabled else { return }
         let now = Date()
         lock.lock()
         let shouldRecord = BackgroundDownloadProgressPolicy.shouldRecordRangeProgress(
@@ -8641,6 +8754,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     /// transaction used cellular/expensive/constrained networking without logging addresses/hosts.
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     didFinishCollecting metrics: URLSessionTaskMetrics) {
+        guard isDiagnosticsEnabled else { return }
         guard admitsTaskCallback(task) else { return }
         lock.lock()
         let rangeEntry = rangeInflight[task.taskIdentifier]
@@ -8669,6 +8783,12 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             "network_protocol": .label(transactions.last?.networkProtocolName ?? "unknown"),
         ])
     }
+
+    #if DEBUG
+    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+        debugMarkSessionInvalidated()
+    }
+    #endif
 
     /// Called when the background session has delivered all events queued while the
     /// app was suspended/terminated (after a relaunch). We invoke the system-supplied

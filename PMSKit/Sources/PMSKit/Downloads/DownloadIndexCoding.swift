@@ -31,124 +31,99 @@ public enum DownloadIndexCoding {
         case unreadable
     }
 
-    private enum ProbeDocument: Decodable {
+    private enum ZeroCopyProbeScan {
         case bareArray
         case envelope(schemaVersion: Int?)
-
-        private enum CodingKeys: String, CodingKey {
-            case schemaVersion
-            case rows
-        }
-
-        init(from decoder: Decoder) throws {
-            if (try? decoder.unkeyedContainer()) != nil {
-                self = .bareArray
-                return
-            }
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            // Every object envelope must carry `"rows"` as a JSON array before it can be
-            // classified as admissible or eligible for destructive reset.
-            _ = try container.nestedUnkeyedContainer(forKey: .rows)
-            if container.contains(.schemaVersion) {
-                // `JSONDecoder` strictly rejects JSON booleans (`true`/`false`), strings,
-                // floats, `null`, arrays, and objects when decoding `Int` on both Darwin and Linux.
-                let version = try container.decode(Int.self, forKey: .schemaVersion)
-                self = .envelope(schemaVersion: version)
-            } else {
-                self = .envelope(schemaVersion: nil)
-            }
-        }
+        case unreadable
     }
 
     public static func startupProbe(data: Data?) -> StartupProbe {
         guard let data else { return .missing }
-        // RFC 8259 mandates UTF-8 without BOM; reject non-UTF-8 encodings (including UTF-16/UTF-32
-        // which carry raw NUL bytes or BOMs) before running UTF-8 byte-level token checks.
-        guard !data.contains(0x00),
-              !data.starts(with: [0xEF, 0xBB, 0xBF]),
-              String(data: data, encoding: .utf8) != nil else {
-            return .unreadable
-        }
-        // Validate the entire JSON document before classifying or authorizing reset. `JSONDecoder`
-        // skips unparsed fields and can silently accept malformed syntax inside `rows` or extra
-        // keys, and rounds near-integer decimals like `4.0000000000000001`.
-        guard let jsonObject = try? JSONSerialization.jsonObject(with: data),
-              !containsTrailingComma(in: data) else {
-            return .unreadable
-        }
-        if jsonObject is [Any] {
-            // The former bare-array schema is deliberately unsupported now.
-            return .unsupported(schemaVersion: 1)
-        }
-        guard let object = jsonObject as? [String: Any], object["rows"] is [Any] else {
-            return .unreadable
-        }
-        guard let document = try? JSONDecoder().decode(ProbeDocument.self, from: data) else {
-            return .unreadable
-        }
-        switch document {
-        case .bareArray:
-            return .unsupported(schemaVersion: 1)
-        case .envelope(let version):
-            guard validateTopLevelEnvelope(in: data, expectSchemaVersion: version != nil) else {
+        guard !data.isEmpty else { return .unreadable }
+        // Single zero-copy pass over the raw buffer: reject UTF-8 BOM, raw NUL bytes (including
+        // UTF-16/UTF-32), invalid UTF-8, trailing commas anywhere in the document, duplicate
+        // top-level envelope keys (including unicode-escaped duplicates), non-array `rows`, and
+        // non-exact-integer `schemaVersion` tokens (floats, exponents, leading zeros, overflow,
+        // booleans, strings, null) without allocating `String` or `[UInt8]` copies.
+        let scanResult: ZeroCopyProbeScan = data.withUnsafeBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            guard !bytes.isEmpty else { return .unreadable }
+            if bytes.count >= 3, bytes[0] == 0xEF, bytes[1] == 0xBB, bytes[2] == 0xBF {
                 return .unreadable
             }
-            guard let version else {
-                return .unsupported(schemaVersion: nil)
+            guard isValidNULFreeUTF8(bytes) else {
+                return .unreadable
             }
-            if version == currentSchemaVersion { return .current }
-            if version > currentSchemaVersion { return .unreadable }
-            return .unsupported(schemaVersion: version)
+            return scanEnvelopeAndTrailingCommas(bytes)
         }
+        guard case .unreadable = scanResult else {
+            // Full-document RFC 8259 syntax backstop: rejects malformed escapes (e.g. `\q`),
+            // invalid numbers (`01`) inside `rows` or extra fields, unescaped control chars,
+            // mismatched delimiters, and any other syntax error anywhere in the document.
+            guard (try? JSONSerialization.jsonObject(with: data)) != nil else {
+                return .unreadable
+            }
+            switch scanResult {
+            case .bareArray:
+                // The former bare-array schema is deliberately unsupported now.
+                return .unsupported(schemaVersion: 1)
+            case .envelope(let version):
+                guard let version else {
+                    return .unsupported(schemaVersion: nil)
+                }
+                if version == currentSchemaVersion { return .current }
+                if version > currentSchemaVersion { return .unreadable }
+                return .unsupported(schemaVersion: version)
+            case .unreadable:
+                return .unreadable
+            }
+        }
+        return .unreadable
     }
 
-    /// Rejects non-RFC-8259 trailing commas anywhere in an already-parsed JSON document
-    /// (Foundation's `JSONSerialization` can tolerate trailing commas in objects and arrays).
-    private static func containsTrailingComma(in data: Data) -> Bool {
-        let bytes = Array(data)
-        let count = bytes.count
+    /// Validates that `bytes` is strictly valid UTF-8 and contains no raw NUL (`0x00`) bytes,
+    /// scanning ASCII directly and delegating any multi-byte tail to `Unicode.UTF8.ForwardParser`
+    /// with zero heap allocations.
+    private static func isValidNULFreeUTF8(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
         var i = 0
+        let count = bytes.count
         while i < count {
             let b = bytes[i]
-            if b == 0x22 { // '"'
+            if b == 0x00 { return false }
+            if b < 0x80 {
                 i += 1
-                while i < count {
-                    let c = bytes[i]
-                    if c == 0x5C { // backslash escape
-                        i += 2
-                        continue
-                    }
-                    if c == 0x22 {
-                        i += 1
-                        break
-                    }
-                    i += 1
-                }
                 continue
             }
-            if b == 0x2C { // ','
-                var j = i + 1
-                while j < count
-                    && (bytes[j] == 0x20 || bytes[j] == 0x09 || bytes[j] == 0x0A || bytes[j] == 0x0D) {
-                    j += 1
-                }
-                if j < count && (bytes[j] == 0x7D || bytes[j] == 0x5D) { // '}' or ']'
+            var iterator = bytes[i...].makeIterator()
+            var parser = Unicode.UTF8.ForwardParser()
+            while true {
+                switch parser.parseScalar(from: &iterator) {
+                case .valid(let encoded):
+                    if encoded.count == 1 && encoded[encoded.startIndex] == 0x00 {
+                        return false
+                    }
+                case .emptyInput:
                     return true
+                case .error:
+                    return false
                 }
             }
-            i += 1
         }
-        return false
+        return true
     }
 
-    /// Verifies that an already-validated JSON object envelope has exactly one `"rows"` key,
-    /// zero or one `"schemaVersion"` key (matching `expectSchemaVersion`), and that any
-    /// `"schemaVersion"` value token is a raw integer (`^-?[0-9]+$`), rejecting duplicate keys,
-    /// decimals (`4.0`, `4.0000000000000001`), and exponents (`4e0`) identically on Darwin/Linux.
-    private static func validateTopLevelEnvelope(
-        in data: Data, expectSchemaVersion: Bool
-    ) -> Bool {
-        let bytes = Array(data)
+    /// Single-pass zero-copy structural scan over `bytes` that simultaneously:
+    /// 1. Rejects non-RFC-8259 trailing commas anywhere in the document (Foundation's
+    ///    `JSONSerialization` can tolerate trailing commas in objects and arrays).
+    /// 2. Classifies a bare root JSON array as `.bareArray`.
+    /// 3. Validates a root JSON object envelope has exactly one `"rows"` key whose value starts
+    ///    with `[` and zero or one `"schemaVersion"` key whose value is an exact RFC 8259 integer
+    ///    representable as `Int`, rejecting duplicate keys (including unicode-escaped keys),
+    ///    decimals (`4.0`, `4.0000000000000001`), exponents (`4e0`), leading zeros (`01`), and
+    ///    overflow identically across Darwin and Linux.
+    private static func scanEnvelopeAndTrailingCommas(
+        _ bytes: UnsafeBufferPointer<UInt8>
+    ) -> ZeroCopyProbeScan {
         let count = bytes.count
         var i = 0
 
@@ -161,117 +136,223 @@ public enum DownloadIndexCoding {
             }
         }
 
-        func scanString() -> Range<Int>? {
+        func scanString() -> (range: Range<Int>, hasEscape: Bool)? {
             guard i < count, bytes[i] == 0x22 else { return nil }
             let start = i
+            var hasEscape = false
             i += 1
             while i < count {
                 let b = bytes[i]
                 if b == 0x5C { // backslash escape
+                    hasEscape = true
+                    guard i + 1 < count else { return nil }
                     i += 2
                     continue
                 }
                 if b == 0x22 { // closing quote
                     i += 1
-                    return start..<i
+                    return (start..<i, hasEscape)
                 }
                 i += 1
             }
             return nil
         }
 
-        func scanValue() -> Range<Int>? {
+        /// Scans a `{...}` or `[...]` value starting at `i` while rejecting any trailing comma
+        /// (`,` followed by optional JSON whitespace and `}` or `]`) at any nesting depth.
+        func scanContainerCheckingTrailingCommas() -> Range<Int>? {
+            guard i < count, bytes[i] == 0x7B || bytes[i] == 0x5B else { return nil }
+            let start = i
+            var depth = 0
+            while i < count {
+                let b = bytes[i]
+                if b == 0x22 {
+                    guard scanString() != nil else { return nil }
+                    continue
+                }
+                if b == 0x2C { // ','
+                    var j = i + 1
+                    while j < count {
+                        switch bytes[j] {
+                        case 0x20, 0x09, 0x0A, 0x0D: j += 1
+                        default:
+                            if bytes[j] == 0x7D || bytes[j] == 0x5D { // '}' or ']'
+                                return nil
+                            }
+                            j = count
+                        }
+                    }
+                    i += 1
+                    continue
+                }
+                if b == 0x7B || b == 0x5B {
+                    depth += 1
+                } else if b == 0x7D || b == 0x5D {
+                    depth -= 1
+                    if depth == 0 {
+                        i += 1
+                        return start..<i
+                    }
+                }
+                i += 1
+            }
+            return nil
+        }
+
+        func scanValueCheckingTrailingCommas() -> Range<Int>? {
             guard i < count else { return nil }
             let start = i
             switch bytes[i] {
             case 0x22:
-                return scanString()
-            case 0x7B, 0x5B: // '{' or '['
-                var depth = 0
-                while i < count {
-                    let b = bytes[i]
-                    if b == 0x22 {
-                        guard scanString() != nil else { return nil }
-                        continue
-                    }
-                    if b == 0x7B || b == 0x5B {
-                        depth += 1
-                    } else if b == 0x7D || b == 0x5D {
-                        depth -= 1
-                        if depth == 0 {
-                            i += 1
-                            return start..<i
-                        }
-                    }
-                    i += 1
-                }
-                return nil
+                return scanString()?.range
+            case 0x7B, 0x5B:
+                return scanContainerCheckingTrailingCommas()
             default:
                 while i < count {
                     switch bytes[i] {
                     case 0x20, 0x09, 0x0A, 0x0D, 0x2C, 0x7D, 0x5D:
-                        return start..<i
+                        return i > start ? start..<i : nil
                     default:
                         i += 1
                     }
                 }
-                return start..<i
+                return i > start ? start..<i : nil
             }
         }
 
-        func isExactIntegerToken(_ slice: ArraySlice<UInt8>) -> Bool {
-            guard !slice.isEmpty else { return false }
-            var idx = slice.startIndex
-            if slice[idx] == 0x2D { // '-'
-                idx = slice.index(after: idx)
-                guard idx < slice.endIndex else { return false }
+        enum TopLevelKey {
+            case schemaVersion
+            case rows
+            case other
+            case invalid
+        }
+
+        func matchASCIIContent(_ content: Range<Int>, _ literal: StaticString) -> Bool {
+            guard content.count == literal.utf8CodeUnitCount else { return false }
+            return literal.withUTF8Buffer { expected in
+                for offset in 0..<content.count {
+                    if bytes[content.lowerBound + offset] != expected[offset] {
+                        return false
+                    }
+                }
+                return true
             }
-            while idx < slice.endIndex {
-                let b = slice[idx]
-                guard b >= 0x30 && b <= 0x39 else { return false }
-                idx = slice.index(after: idx)
+        }
+
+        func classifyKey(range: Range<Int>, hasEscape: Bool) -> TopLevelKey {
+            if !hasEscape {
+                let content = (range.lowerBound + 1)..<(range.upperBound - 1)
+                if matchASCIIContent(content, "schemaVersion") { return .schemaVersion }
+                if matchASCIIContent(content, "rows") { return .rows }
+                return .other
             }
-            return true
+            guard let base = bytes.baseAddress else { return .invalid }
+            let sliceData = Data(bytes: base.advanced(by: range.lowerBound), count: range.count)
+            guard let decoded = try? JSONDecoder().decode(String.self, from: sliceData) else {
+                return .invalid
+            }
+            if decoded == "schemaVersion" { return .schemaVersion }
+            if decoded == "rows" { return .rows }
+            return .other
+        }
+
+        /// Parses a raw RFC 8259 exact integer (`-?(0|[1-9][0-9]*)`) into `Int` with strict
+        /// overflow checks, rejecting floats, exponents, leading zeros, booleans, strings, null.
+        func parseExactInt(_ range: Range<Int>) -> Int? {
+            guard !range.isEmpty else { return nil }
+            var idx = range.lowerBound
+            let end = range.upperBound
+            var isNegative = false
+            if bytes[idx] == 0x2D { // '-'
+                isNegative = true
+                idx += 1
+                guard idx < end else { return nil }
+            }
+            let first = bytes[idx]
+            guard first >= 0x30 && first <= 0x39 else { return nil }
+            if first == 0x30 { // '0' — RFC 8259 forbids leading zeros like `01` or `-01`
+                return idx + 1 == end ? 0 : nil
+            }
+            var value = 0
+            while idx < end {
+                let b = bytes[idx]
+                guard b >= 0x30 && b <= 0x39 else { return nil }
+                let digit = Int(b - 0x30)
+                let (scaled, mulOverflow) = value.multipliedReportingOverflow(by: 10)
+                guard !mulOverflow else { return nil }
+                let (next, addOverflow) = isNegative
+                    ? scaled.subtractingReportingOverflow(digit)
+                    : scaled.addingReportingOverflow(digit)
+                guard !addOverflow else { return nil }
+                value = next
+                idx += 1
+            }
+            return value
         }
 
         skipWhitespace()
-        guard i < count, bytes[i] == 0x7B else { return false } // '{'
+        guard i < count else { return .unreadable }
+        if bytes[i] == 0x5B { // '[' bare array
+            guard scanContainerCheckingTrailingCommas() != nil else { return .unreadable }
+            skipWhitespace()
+            return i == count ? .bareArray : .unreadable
+        }
+        guard bytes[i] == 0x7B else { return .unreadable } // '{'
         i += 1
+        skipWhitespace()
+        if i < count, bytes[i] == 0x7D { // empty `{}` lacks `"rows"`
+            return .unreadable
+        }
+
         var schemaVersionCount = 0
+        var parsedSchemaVersion: Int?
         var rowsCount = 0
-        let expectedSchemaVersionCount = expectSchemaVersion ? 1 : 0
+
         while i < count {
             skipWhitespace()
-            if i < count, bytes[i] == 0x7D { // '}'
-                return rowsCount == 1 && schemaVersionCount == expectedSchemaVersionCount
-            }
-            guard let keyRange = scanString() else { return false }
+            guard let (keyRange, keyHasEscape) = scanString() else { return .unreadable }
+            let keyKind = classifyKey(range: keyRange, hasEscape: keyHasEscape)
+            if case .invalid = keyKind { return .unreadable }
             skipWhitespace()
-            guard i < count, bytes[i] == 0x3A else { return false } // ':'
+            guard i < count, bytes[i] == 0x3A else { return .unreadable } // ':'
             i += 1
             skipWhitespace()
-            guard let valRange = scanValue() else { return false }
-            if let key = try? JSONDecoder().decode(String.self, from: Data(bytes[keyRange])) {
-                if key == "schemaVersion" {
-                    schemaVersionCount += 1
-                    guard schemaVersionCount == 1,
-                          isExactIntegerToken(bytes[valRange]) else { return false }
-                } else if key == "rows" {
-                    rowsCount += 1
-                    guard rowsCount == 1 else { return false }
-                }
+            guard let valRange = scanValueCheckingTrailingCommas() else { return .unreadable }
+
+            switch keyKind {
+            case .schemaVersion:
+                schemaVersionCount += 1
+                guard schemaVersionCount == 1,
+                      let version = parseExactInt(valRange) else { return .unreadable }
+                parsedSchemaVersion = version
+            case .rows:
+                rowsCount += 1
+                guard rowsCount == 1,
+                      bytes[valRange.lowerBound] == 0x5B else { return .unreadable } // must be '['
+            case .other:
+                break
+            case .invalid:
+                return .unreadable
             }
+
             skipWhitespace()
-            if i < count, bytes[i] == 0x2C { // ','
+            guard i < count else { return .unreadable }
+            if bytes[i] == 0x2C { // ','
                 i += 1
+                skipWhitespace()
+                // Reject top-level trailing comma (`{"rows":[],}`).
+                guard i < count, bytes[i] != 0x7D else { return .unreadable }
                 continue
             }
-            if i < count, bytes[i] == 0x7D {
-                return rowsCount == 1 && schemaVersionCount == expectedSchemaVersionCount
+            if bytes[i] == 0x7D { // '}'
+                i += 1
+                skipWhitespace()
+                guard i == count, rowsCount == 1 else { return .unreadable }
+                return .envelope(schemaVersion: parsedSchemaVersion)
             }
-            return false
+            return .unreadable
         }
-        return false
+        return .unreadable
     }
 
     /// Outcome of a current-envelope load: the rows that decoded, the schema version, and how many rows were

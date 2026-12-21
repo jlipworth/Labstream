@@ -135,7 +135,7 @@ public enum DownloadExistingVersionOptionPolicy {
             parts.append(container)
         }
         if let size = part.size, size > 0 {
-            parts.append(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+            parts.append(DownloadFileByteCountFormatter.string(fromByteCount: size))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -161,7 +161,7 @@ public enum DownloadExistingVersionOptionPolicy {
         var parts: [String] = []
         if let container = version.container?.uppercased(), !container.isEmpty { parts.append(container) }
         if let size = version.size, size > 0 {
-            parts.append(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+            parts.append(DownloadFileByteCountFormatter.string(fromByteCount: size))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }

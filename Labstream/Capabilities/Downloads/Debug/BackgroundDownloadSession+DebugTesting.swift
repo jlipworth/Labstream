@@ -44,6 +44,22 @@ extension BackgroundDownloadSession {
         debugURLSession.invalidateAndCancel()
     }
 
+    /// Invalidate an injected test URLSession and wait for pending `getAllTasks` callbacks,
+    /// in-flight durable checkpoint callbacks, final `didBecomeInvalidWithError` delivery, and
+    /// queued `rangeIOQueue` callbacks before test teardown deletes the store root.
+    func drainInjectedSessionForTesting() async {
+        await debugWaitForPendingSessionQueries()
+        await debugWaitForPendingCheckpoints()
+        guard debugInjectedProtocolClasses != nil else {
+            await drainRangeIOForTesting()
+            return
+        }
+        debugURLSession.invalidateAndCancel()
+        await debugWaitForSessionInvalidation()
+        await debugWaitForPendingCheckpoints()
+        await drainRangeIOForTesting()
+    }
+
     var healthBookkeepingForTesting: (used: Int, waiting: Int, refills: Int) {
         debugLock.withLock { debugHealthBookkeepingCounts }
     }
@@ -183,7 +199,12 @@ extension BackgroundDownloadSession {
         let settled = DispatchSemaphore(value: 0)
         let admitted = debugRecoverRangeMoveFailure(entry: entry, error: CocoaError(.fileNoSuchFile),
             stage: "test", settled: { settled.signal() })
-        return admitted && settled.wait(timeout: .now() + 2) == .success
+        guard admitted, settled.wait(timeout: .now() + 2) == .success else { return false }
+        // `settled()` fires inside `withDurableStaticCheckpoint`'s completion on `rangeIOQueue`
+        // before its enclosing `defer` releases the checkpoint's background-completion operation;
+        // join the serial queue so callers observe the settled count deterministically.
+        debugRangeIOQueue.sync {}
+        return true
     }
 
     func continueRangeAfterBodyForTesting(_ key: DownloadAttemptKey, partialSize: Int) {

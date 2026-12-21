@@ -164,6 +164,7 @@ final class DownloadTestFiles: Sendable {
             if let manager {
                 await stopManager(manager)
             } else {
+                await weakSession?.drainInjectedSessionForTesting()
                 await weakCleanupRunner?.waitUntilIdle()
                 await weakSession?.drainRangeIOForTesting()
             }
@@ -184,7 +185,7 @@ final class DownloadTestFiles: Sendable {
         manager.session.onError = nil
         manager.session.onRangeRequestNeeded = nil
         manager.session.onFinalizerRequest = nil
-        manager.session.invalidateInjectedSessionForTesting()
+        await manager.session.drainInjectedSessionForTesting()
         await pump?.value
         await wake?.value
         await manager.launchSweepJournaling?.value
