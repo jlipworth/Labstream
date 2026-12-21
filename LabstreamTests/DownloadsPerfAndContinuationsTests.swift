@@ -821,9 +821,9 @@ struct DownloadsPerfAndContinuationsTests {
         }
 
         // Part 2: legacy `updateMetadata` registers its persistence ticket before releasing
-        // `DownloadStore.lock`, so a concurrent `submitMetadata` `.noChange` barrier parked on
-        // `DownloadStore.lock` immediately after the mutation cannot observe a clean writer during
-        // an unlock gap (and would fail if `updateMetadata` unlocked before calling `persist()`).
+        // `DownloadStore.lock`. Deterministic hook inspection immediately before `lock.unlock()`
+        // guarantees this test fails 100% of the time if `enqueuePersistenceLocked()` moves past
+        // `lock.unlock()`, with zero sleeps or scheduling races.
         do {
             let fixture = try P6Fixture()
             let blockCommit = Mutex(false)
@@ -836,54 +836,52 @@ struct DownloadsPerfAndContinuationsTests {
             })
             let key = try fixture.seed(store)
             _ = await store.flushPersistence(timeout: 2)
+            let baselineRevision = store.currentPersistenceTicket().revision
 
             let submittedTicket = Mutex<DownloadStore.PersistenceTicket?>(nil)
-            let submittedSignal = DispatchSemaphore(value: 0)
+            let preUnlockObservation = Mutex<(
+                nextRevision: UInt64,
+                newestSubmittedRevision: UInt64,
+                ticketAlreadySubmitted: Bool
+            )?>(nil)
+            let preUnlockObserved = DispatchSemaphore(value: 0)
+
             store.persistenceDidSubmitForP6Testing = { ticket in
                 submittedTicket.withLock { $0 = ticket }
-                submittedSignal.signal()
             }
-            defer { store.persistenceDidSubmitForP6Testing = nil }
+            store.updateMetadataWillUnlockForTesting = { nextRevision, newestSubmittedRevision in
+                let alreadySubmitted = submittedTicket.withLock { $0?.revision == nextRevision }
+                preUnlockObservation.withLock {
+                    $0 = (nextRevision, newestSubmittedRevision, alreadySubmitted)
+                }
+                preUnlockObserved.signal()
+            }
+            defer {
+                store.persistenceDidSubmitForP6Testing = nil
+                store.updateMetadataWillUnlockForTesting = nil
+            }
 
             blockCommit.withLock { $0 = true }
-            let insideMutate = DispatchSemaphore(value: 0)
-            let allowMutateFinish = DispatchSemaphore(value: 0)
             let updateDone = DispatchSemaphore(value: 0)
             defer {
-                allowMutateFinish.signal()
                 blockCommit.withLock { $0 = false }
                 releaseCommit.signal()
             }
             DispatchQueue.global(qos: .userInitiated).async {
-                store.updateMetadataForTesting(ratingKey: key.ratingKey) { meta in
-                    meta.rangeValidator = "etag-under-lock"
-                    insideMutate.signal()
-                    _ = allowMutateFinish.wait(timeout: .now() + 2)
-                }
+                store.setRangeValidator(ratingKey: key.ratingKey, "etag-under-lock")
                 updateDone.signal()
             }
-            #expect(await p6Signal(insideMutate, seconds: 2))
+            #expect(await p6Signal(preUnlockObserved, seconds: 2))
 
-            // Park a concurrent `submitMetadata` `.noChange` caller on `DownloadStore.lock` while
-            // `updateMetadata` still holds the lock inside `mutate`. When `updateMetadata` unlocks,
-            // this waiter immediately acquires `DownloadStore.lock` and must observe the already-
-            // registered persistence revision (never `ticket: nil`).
-            let barrierResult = Mutex<DownloadStore.AttemptMutationSubmission?>(nil)
-            let barrierDone = DispatchSemaphore(value: 0)
-            DispatchQueue.global(qos: .userInitiated).async {
-                let result = store.submitMetadata(for: key) { $0.rangeValidator = "etag-under-lock" }
-                barrierResult.withLock { $0 = result }
-                barrierDone.signal()
-            }
-            try? await Task.sleep(for: .milliseconds(5))
-            allowMutateFinish.signal()
+            let observed = try #require(preUnlockObservation.withLock { $0 })
+            #expect(observed.nextRevision == baselineRevision + 1)
+            #expect(observed.newestSubmittedRevision == baselineRevision + 1)
+            #expect(observed.ticketAlreadySubmitted)
 
-            #expect(await p6Signal(barrierDone, seconds: 2))
-            #expect(await p6Signal(submittedSignal, seconds: 2))
+            let expectedTicket = try #require(submittedTicket.withLock { $0 })
+            #expect(expectedTicket.revision == baselineRevision + 1)
 
-            let expectedTicket = submittedTicket.withLock { $0 }
-            #expect(expectedTicket != nil)
-            let noOpBarrier = try #require(barrierResult.withLock { $0 })
+            let noOpBarrier = store.submitMetadata(for: key) { $0.rangeValidator = "etag-under-lock" }
             #expect(noOpBarrier == .accepted(change: .noChange, ticket: expectedTicket))
 
             blockCommit.withLock { $0 = false }

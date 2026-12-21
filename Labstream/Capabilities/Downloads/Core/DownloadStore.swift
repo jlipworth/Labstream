@@ -22,6 +22,10 @@ final class DownloadStore: @unchecked Sendable {
     var persistenceDidSubmitForP6Testing: (@Sendable (PersistenceTicket) -> Void)?
     /// Admission acknowledgement under the row lock; the hook must not reenter the store.
     var pathLeaseAdmissionForP6Testing: (@Sendable (DownloadAttemptKey, DownloadPathLease.Purpose) -> Void)?
+    /// Invoked under `lock` immediately before `updateMetadata` unlocks after mutating a row,
+    /// reporting `(nextPersistenceRevision, indexWriter.state.newestSubmittedRevision)` so tests
+    /// can deterministically verify uninterrupted lock ownership through ticket registration.
+    var updateMetadataWillUnlockForTesting: (@Sendable (UInt64, UInt64) -> Void)?
     #endif
     private static let unsupportedRootCleanupQueue = DispatchQueue(
         label: "org.labstream.Labstream.download-unsupported-root-cleanup", qos: .utility)
@@ -250,12 +254,6 @@ final class DownloadStore: @unchecked Sendable {
     /// Deterministically hold `lock` in contention/deadlock regression tests.
     func holdLockForTesting(_ body: () -> Void) {
         lock.withLock(body)
-    }
-
-    /// Expose legacy `updateMetadata(ratingKey:mutate:)` to verify lock-linearized persistence
-    /// ticket registration in tests without widening production visibility.
-    func updateMetadataForTesting(ratingKey: String, mutate: (inout OfflineMetadata) -> Void) {
-        updateMetadata(ratingKey: ratingKey, mutate: mutate)
     }
 
     var pathLeaseWaiterCountForTesting: Int {
@@ -5259,6 +5257,12 @@ final class DownloadStore: @unchecked Sendable {
         setRowLocked(row, for: ratingKey)
         sideAssetHydrationCache.removeValue(forKey: ratingKey)
         let ticket = enqueuePersistenceLocked()
+        #if DEBUG
+        updateMetadataWillUnlockForTesting?(
+            nextPersistenceRevision,
+            indexWriter.state.newestSubmittedRevision
+        )
+        #endif
         lock.unlock()
         let persistence = waitForPersistence(through: ticket)
         if persistence.result.committed(through: persistence.ticket),
