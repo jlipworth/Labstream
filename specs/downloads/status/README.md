@@ -43,6 +43,20 @@ behavior, including [#610](https://github.com/jlipworth/Labstream/issues/610).
 - **Timing assumptions:** A1 (post-wake catch-up within 4 s; lifted by `LateCatchUp`), A2 (refresh between callbacks doesn't zero a flowing rate), A3 (scheduled refresh runs before next tap), A4 (flowing row calls back within 3.5 s; lifted by `SlowRows`).
 - **Bounds:** 1–2 rows, byte counters `0..2`, restart cap 2, bounded `EnvBudget` over pause/resume/stall/sleep/crash/backend faults.
 
+## Published values
+
+`PublishedBytesAgree` checks the effective media count at refresh against the record, active
+live bytes and eligible resume watermark. The aggregate also includes side assets and inactive
+rows. `Current-Mixed` gives one static row a side asset. `PublishedBytesMonotone` compares
+successive publications during a continuous transfer. A pause, relaunch or change of the
+underlying file needs a different comparison. The [range restart checks](../range-train/README.md#a-changed-resource)
+cover discarding a prior file’s optimistic bytes after the server changes its validator.
+
+`RowSampleVisible` requires a speed when the row has a baseline, new bytes and no suppression.
+`FlowShowsRowRate` rejects an indefinitely blank row during sustained flow. These checks use
+speed categories. `DownloadsFormalModelStatusTests` exercises numeric estimator behavior and
+`OfflineLibrarySnapshotBuilderTests` checks the published totals with real byte counts.
+
 ## Key properties
 
 - **Safety & action:** `NoPartialSum` (#379), `NoUnsharedWindow` (#379), `NoInflatedAggregate` (#224), `NoInflatedRowRate` (#224), `AggregateMatchesBatch`, `NoSpuriousReset` (#416), `PhaseNoGhostWork`, `PhaseNeverIdleWhileTaskRuns`, `PhaseBackendHonest`, `SidebarHonest`, `HealthHonest`, `WaitingReadsAsWaiting` (pu-33), `StallRestartsCapped` (#497), `NoRestartOfMovingStream` (#501), `ResumedBytesHonest` & `PublishedSampleMonotone` (#502), `BytesMonotone`, `RelaunchKeepsBytes` (S3).

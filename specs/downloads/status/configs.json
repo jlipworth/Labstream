@@ -83,19 +83,49 @@
     "Current-Mixed": {
       "expect": "pass",
       "constants": { "Rows": "{r1, r2}", "ForwardRows": "{r2}", "StallRows": "{r1, r2}", "MaxBytes": "1" },
+      "overrides": { "SideAssetRows": "StaticRows" },
       "invariants_remove": ["NoInflatedRowRate"],
-      "properties": ["BytesMonotone"]
+      "properties": ["BytesMonotone", "PublishedBytesAgree", "PublishedBytesMonotone", "RowSampleVisible"]
     },
     "Current-OneForward": {
       "expect": "pass",
       "constants": { "ForwardRows": "{r1}", "StallRows": "{r1}", "EnvBudget": "5" },
       "invariants_remove": ["NoInflatedRowRate"],
-      "properties": ["BytesMonotone"]
+      "properties": ["BytesMonotone", "PublishedBytesAgree", "PublishedBytesMonotone", "RowSampleVisible"]
+    },
+    "Mutant-ZeroPublishedBytes": {
+      "expect": "violation PublishedBytesAgree",
+      "constants": { "Mutant": "\"zeroBytes\"", "EnvBudget": "0" },
+      "properties": ["PublishedBytesAgree"]
+    },
+    "Mutant-OmitSideAssetBytes": {
+      "expect": "violation PublishedBytesAgree",
+      "constants": { "Mutant": "\"omitSide\"", "EnvBudget": "0" },
+      "overrides": { "SideAssetRows": "Rows" },
+      "properties": ["PublishedBytesAgree"]
+    },
+    "Mutant-RegressPublishedBytes": {
+      "expect": "violation PublishedBytesMonotone",
+      "constants": { "Mutant": "\"regress\"", "EnvBudget": "0" },
+      "properties": ["PublishedBytesMonotone"]
+    },
+    "Mutant-BlankRow": {
+      "expect": "violation RowSampleVisible",
+      "constants": { "Mutant": "\"blankRow\"", "EnvBudget": "0" },
+      "properties": ["RowSampleVisible"]
+    },
+    "Mutant-BlankFlow": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "note": "FlowShowsRowRate must reject a persistently blank row during continued flow.",
+      "constants": { "Mutant": "\"blankRow\"", "EnvBudget": "0", "MaxBytes": "1", "Endless": "TRUE" },
+      "invariants": ["TypeOK"],
+      "properties": ["FlowShowsRowRate"]
     },
     "Current-OneStatic": {
       "expect": "pass",
       "constants": { "StallRows": "{r1}", "EnvBudget": "5" },
-      "properties": ["BytesMonotone"]
+      "properties": ["BytesMonotone", "PublishedBytesAgree", "PublishedBytesMonotone", "RowSampleVisible"]
     },
     "Current-Planned": {
       "expect": "pass",
@@ -124,7 +154,7 @@
         "NoRestartOfMovingStream",
         "ResumedBytesHonest"
       ],
-      "properties": ["BytesMonotone", "PublishedSampleMonotone"]
+      "properties": ["BytesMonotone", "PublishedBytesAgree", "PublishedBytesMonotone", "RowSampleVisible", "PublishedSampleMonotone"]
     },
     "Current-StallFinishing": {
       "expect": "pass",
@@ -154,7 +184,7 @@
       "expect": "pass",
       "symmetry": "RowSymmetry",
       "constants": { "Rows": "{r1, r2}", "MaxBytes": "1" },
-      "properties": ["BytesMonotone"]
+      "properties": ["BytesMonotone", "PublishedBytesAgree", "PublishedBytesMonotone", "RowSampleVisible"]
     },
     "Deep-LivenessFlow": {
       "expect": "pass",
@@ -366,14 +396,14 @@
         "Endless": "TRUE"
       },
       "invariants": ["TypeOK"],
-      "properties": ["UpdatingResolves", "EventuallyStable", "SpeedSettlesAfterStall", "ForwardStallGetsVerdict"]
+      "properties": ["UpdatingResolves", "EventuallyStable", "SpeedSettlesAfterStall", "ForwardStallGetsVerdict", "FlowShowsRowRate"]
     },
     "Liveness-FlowOneStatic": {
       "expect": "pass",
       "specification": "FairSpec",
       "constants": { "StallRows": "{r1}", "MaxBytes": "1", "EnvBudget": "3", "Endless": "TRUE" },
       "invariants": ["TypeOK"],
-      "properties": ["UpdatingResolves", "EventuallyStable", "SpeedSettlesAfterStall"]
+      "properties": ["UpdatingResolves", "EventuallyStable", "SpeedSettlesAfterStall", "FlowShowsRowRate"]
     },
     "Liveness-FlowStall": {
       "expect": "pass",
