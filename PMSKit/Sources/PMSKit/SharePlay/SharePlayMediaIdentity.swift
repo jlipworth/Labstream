@@ -1,7 +1,5 @@
 #if canImport(CryptoKit)
 import CryptoKit
-#else
-import Crypto
 #endif
 import Foundation
 
@@ -215,8 +213,12 @@ public struct SharePlayMediaIdentity: Codable, Sendable, Equatable, Hashable {
     }
 
     private static func sha256Hex(_ raw: String) -> String {
+        #if canImport(CryptoKit)
         let digest = SHA256.hash(data: Data(raw.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
+        #else
+        return PortableSHA256.hexDigest(raw)
+        #endif
     }
 }
 
