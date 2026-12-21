@@ -6,6 +6,9 @@ import Observation
 import PMSKit
 import Synchronization
 import Testing
+#if os(macOS)
+import AppKit
+#endif
 @testable import Labstream
 
 // MARK: - Helpers
@@ -215,27 +218,43 @@ struct PlaybackDiagnosticsObservationTests {
                                                  bufferedAheadSeconds: 18.5)
         })
 
-        // First access-log sample changes fields -> invalidates.
+        // Baseline access-log sample establishes counters without asserting `.active`.
         #expect(didTriggerObservation(observing: readAllDynamic) {
             diagnostics.applyDynamicAccessLogSample(indicatedBitrateKbps: 12_000,
                                                     indicatedAverageBitrateKbps: 10_000,
                                                     averageVideoBitrateKbps: 9_500,
                                                     transferredBytes: 1_000_000,
                                                     observedBitrateKbps: 45_000,
-                                                    progressAdvanced: true,
+                                                    progress: AccessLogProgressSignature(transferredBytes: 1_000_000),
                                                     sampleUptime: 100,
                                                     droppedFrames: 0,
                                                     stalls: 0)
         })
+        #expect(diagnostics.observedBitrateState == .idle)
+
+        // Consecutive tick advancing bytes transitions to `.active`.
+        #expect(didTriggerObservation(observing: readAllDynamic) {
+            diagnostics.applyDynamicAccessLogSample(indicatedBitrateKbps: 12_000,
+                                                    indicatedAverageBitrateKbps: 10_000,
+                                                    averageVideoBitrateKbps: 9_500,
+                                                    transferredBytes: 1_200_000,
+                                                    observedBitrateKbps: 45_000,
+                                                    progress: AccessLogProgressSignature(transferredBytes: 1_200_000),
+                                                    sampleUptime: 101,
+                                                    droppedFrames: 0,
+                                                    stalls: 0)
+        })
+        #expect(diagnostics.observedBitrateState == .active)
+
         // Identical access-log sample inside grace window -> zero invalidations.
         #expect(!didTriggerObservation(observing: readAllDynamic) {
             diagnostics.applyDynamicAccessLogSample(indicatedBitrateKbps: 12_000,
                                                     indicatedAverageBitrateKbps: 10_000,
                                                     averageVideoBitrateKbps: 9_500,
-                                                    transferredBytes: 1_000_000,
+                                                    transferredBytes: 1_200_000,
                                                     observedBitrateKbps: 45_000,
-                                                    progressAdvanced: false,
-                                                    sampleUptime: 101,
+                                                    progress: AccessLogProgressSignature(transferredBytes: 1_200_000),
+                                                    sampleUptime: 102,
                                                     droppedFrames: 0,
                                                     stalls: 0)
         })
@@ -244,10 +263,10 @@ struct PlaybackDiagnosticsObservationTests {
             diagnostics.applyDynamicAccessLogSample(indicatedBitrateKbps: 12_000,
                                                     indicatedAverageBitrateKbps: 10_000,
                                                     averageVideoBitrateKbps: 9_500,
-                                                    transferredBytes: 1_000_000,
+                                                    transferredBytes: 1_200_000,
                                                     observedBitrateKbps: 45_000,
-                                                    progressAdvanced: false,
-                                                    sampleUptime: 110,
+                                                    progress: AccessLogProgressSignature(transferredBytes: 1_200_000),
+                                                    sampleUptime: 104,
                                                     droppedFrames: 0,
                                                     stalls: 0)
         })
@@ -256,13 +275,109 @@ struct PlaybackDiagnosticsObservationTests {
             diagnostics.applyDynamicAccessLogSample(indicatedBitrateKbps: 12_000,
                                                     indicatedAverageBitrateKbps: 10_000,
                                                     averageVideoBitrateKbps: 9_500,
-                                                    transferredBytes: 1_000_000,
+                                                    transferredBytes: 1_200_000,
                                                     observedBitrateKbps: 45_000,
-                                                    progressAdvanced: false,
-                                                    sampleUptime: 111,
+                                                    progress: AccessLogProgressSignature(transferredBytes: 1_200_000),
+                                                    sampleUptime: 105,
                                                     droppedFrames: 0,
                                                     stalls: 0)
         })
+    }
+
+    @Test func delayedSamplingAfterGapTreatsReopenAsFreshBaselineNotActive() {
+        let diagnostics = PlaybackDiagnostics()
+
+        // 1. Opening Stats for the first time while paused with historical counters must not
+        // report `.active`, even though historical bytes > 0 and observedBitrate > 0.
+        diagnostics.applyDynamicAccessLogSample(
+            indicatedBitrateKbps: 12_000,
+            indicatedAverageBitrateKbps: nil,
+            averageVideoBitrateKbps: nil,
+            transferredBytes: 50_000_000,
+            observedBitrateKbps: 45_000,
+            progress: AccessLogProgressSignature(transferredBytes: 50_000_000, transferDurationMs: 12_000),
+            sampleUptime: 60,
+            droppedFrames: 0,
+            stalls: 0
+        )
+        #expect(diagnostics.observedBitrateState == .idle)
+        #expect(diagnostics.observedBitrateKbps == 45_000)
+        #expect(diagnostics.currentObservedBitrateForAdaptationKbps == 0)
+
+        // Follow-up tick while still paused stays `.idle`.
+        diagnostics.applyDynamicAccessLogSample(
+            indicatedBitrateKbps: 12_000,
+            indicatedAverageBitrateKbps: nil,
+            averageVideoBitrateKbps: nil,
+            transferredBytes: 50_000_000,
+            observedBitrateKbps: 45_000,
+            progress: AccessLogProgressSignature(transferredBytes: 50_000_000, transferDurationMs: 12_000),
+            sampleUptime: 61,
+            droppedFrames: 0,
+            stalls: 0
+        )
+        #expect(diagnostics.observedBitrateState == .idle)
+
+        // 2. Resuming playback and observing fresh consecutive progress flips to `.active`.
+        diagnostics.applyDynamicAccessLogSample(
+            indicatedBitrateKbps: 12_000,
+            indicatedAverageBitrateKbps: nil,
+            averageVideoBitrateKbps: nil,
+            transferredBytes: 52_000_000,
+            observedBitrateKbps: 48_000,
+            progress: AccessLogProgressSignature(transferredBytes: 52_000_000, transferDurationMs: 12_500),
+            sampleUptime: 62,
+            droppedFrames: 0,
+            stalls: 0
+        )
+        #expect(diagnostics.observedBitrateState == .active)
+        #expect(diagnostics.observedBitrateKbps == 48_000)
+
+        // 3. Stats closes for a gated sampling gap (30s > 3s grace); playback downloads more and
+        // pauses. Reopening Stats must reset baseline to `.idle` rather than falsely claiming `.active`.
+        diagnostics.applyDynamicAccessLogSample(
+            indicatedBitrateKbps: 12_000,
+            indicatedAverageBitrateKbps: nil,
+            averageVideoBitrateKbps: nil,
+            transferredBytes: 80_000_000,
+            observedBitrateKbps: 40_000,
+            progress: AccessLogProgressSignature(transferredBytes: 80_000_000, transferDurationMs: 20_000),
+            sampleUptime: 92,
+            droppedFrames: 0,
+            stalls: 0
+        )
+        #expect(diagnostics.observedBitrateState == .idle)
+        #expect(diagnostics.observedBitrateKbps == 40_000)
+        #expect(diagnostics.currentObservedBitrateForAdaptationKbps == 0)
+
+        // Next paused tick stays `.idle`.
+        diagnostics.applyDynamicAccessLogSample(
+            indicatedBitrateKbps: 12_000,
+            indicatedAverageBitrateKbps: nil,
+            averageVideoBitrateKbps: nil,
+            transferredBytes: 80_000_000,
+            observedBitrateKbps: 40_000,
+            progress: AccessLogProgressSignature(transferredBytes: 80_000_000, transferDurationMs: 20_000),
+            sampleUptime: 93,
+            droppedFrames: 0,
+            stalls: 0
+        )
+        #expect(diagnostics.observedBitrateState == .idle)
+
+        // Real fresh download on the next consecutive tick restores `.active`.
+        diagnostics.applyDynamicAccessLogSample(
+            indicatedBitrateKbps: 12_000,
+            indicatedAverageBitrateKbps: nil,
+            averageVideoBitrateKbps: nil,
+            transferredBytes: 82_000_000,
+            observedBitrateKbps: 42_000,
+            progress: AccessLogProgressSignature(transferredBytes: 82_000_000, transferDurationMs: 20_400),
+            sampleUptime: 94,
+            droppedFrames: 0,
+            stalls: 0
+        )
+        #expect(diagnostics.observedBitrateState == .active)
+        #expect(diagnostics.observedBitrateKbps == 42_000)
     }
 
     @Test func statsPanelVisibilityTracksReferenceCountAndGatesTickSampling() {
@@ -292,23 +407,43 @@ struct PlaybackDiagnosticsObservationTests {
     }
 
     #if os(macOS)
-    @Test func macPlayerLayerHostViewIgnoresIdenticalDiagnosticsReassignment() async {
+    @Test func macPlayerLayerHostViewSchedulesRefreshOnlyOnDistinctAssignmentWindowOrScreenChange() async throws {
         let hostView = PlayerLayerHostView()
-        let diagnostics = PlaybackDiagnostics()
-        diagnostics.applyHDRDisplayEligibility(AVPlayer.eligibleForHDRPlayback)
+        let diagnosticsA = PlaybackDiagnostics()
+        let diagnosticsB = PlaybackDiagnostics()
+        defer { hostView.stopDisplayObservation() }
 
-        hostView.displayDiagnostics = diagnostics
-        await Task.yield()
+        #expect(hostView.debugDisplayRefreshScheduleCount == 0)
 
-        let changed = didTriggerObservation(observing: {
-            _ = diagnostics.runtimeEligibleForHDR
-            _ = diagnostics.displayPotentialEDR
-            _ = diagnostics.displayCurrentEDR
-        }) {
-            hostView.displayDiagnostics = diagnostics
-        }
-        await Task.yield()
-        #expect(!changed)
+        // Initial assignment schedules a refresh.
+        hostView.displayDiagnostics = diagnosticsA
+        #expect(hostView.debugDisplayRefreshScheduleCount == 1)
+
+        // Repeated identical reassignments (e.g. SwiftUI updateNSView churn) do not schedule refreshes.
+        hostView.displayDiagnostics = diagnosticsA
+        hostView.displayDiagnostics = diagnosticsA
+        #expect(hostView.debugDisplayRefreshScheduleCount == 1)
+
+        // Replacing with a different diagnostics instance schedules a refresh.
+        hostView.displayDiagnostics = diagnosticsB
+        #expect(hostView.debugDisplayRefreshScheduleCount == 2)
+
+        // Attaching to a window triggers viewDidMoveToWindow -> schedules a refresh.
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.contentView = nil }
+        window.contentView = hostView
+        #expect(hostView.debugDisplayRefreshScheduleCount == 3)
+
+        // Screen-change notification on the hosting window schedules a refresh.
+        NotificationCenter.default.post(name: NSWindow.didChangeScreenNotification, object: window)
+        try #require(await eventually(timeout: .seconds(5), interval: .milliseconds(5)) {
+            hostView.debugDisplayRefreshScheduleCount == 4
+        })
     }
     #endif
 }
@@ -361,9 +496,25 @@ struct BufferedAheadSecondsTests {
         let overlapping = [range(0, duration: 20), range(15, duration: 30)]
         #expect(abs(PlaybackDiagnostics.bufferedAheadSeconds(at: 18.0, loadedTimeRanges: overlapping) - 27.0) < 0.001)
 
-        // Segment-boundary slack within 1s before range start still counts.
+        // Segment-boundary slack within 1s before range start still counts for nonempty ranges.
         let slackRange = [range(120, duration: 30)]
         #expect(abs(PlaybackDiagnostics.bufferedAheadSeconds(at: 119.5, loadedTimeRanges: slackRange) - 30.5) < 0.001)
+    }
+
+    @Test func zeroDurationInvalidRangeAndExactRangeEndReturnZero() {
+        // Zero-duration range must never contribute positive buffered time even within start slack.
+        let zeroDuration = [range(120, duration: 0)]
+        #expect(PlaybackDiagnostics.bufferedAheadSeconds(at: 119.5, loadedTimeRanges: zeroDuration) == 0.0)
+        #expect(PlaybackDiagnostics.bufferedAheadSeconds(at: 120.0, loadedTimeRanges: zeroDuration) == 0.0)
+
+        // Invalid / indefinite / negative-duration ranges return 0.
+        let negativeDuration = CMTimeRange(start: CMTime(seconds: 10, preferredTimescale: 600),
+                                           duration: CMTime(seconds: -5, preferredTimescale: 600))
+        #expect(PlaybackDiagnostics.bufferedAheadSeconds(at: 10.0, loadedTimeRanges: [.invalid, .zero, negativeDuration]) == 0.0)
+
+        // Exact end of a valid range has 0s remaining ahead.
+        let exactEnd = [range(0, duration: 30)]
+        #expect(PlaybackDiagnostics.bufferedAheadSeconds(at: 30.0, loadedTimeRanges: exactEnd) == 0.0)
     }
 }
 
@@ -500,14 +651,25 @@ struct PlaybackScrubStoreAndCinemaPlacementTests {
     }
 }
 
-// MARK: - 5. Observation-Driven Attachment Driver (#381 player-7)
+// MARK: - 5. Event-Driven Attachment Driver (#381 player-7)
 
-@Observable
 @MainActor
 private final class MockAttachmentCoordinator {
-    var hasActiveSession = false
-    var playbackSessionGeneration: UInt64 = 0
-    var attachmentReadinessRevision: UInt64 = 0
+    let notifier = PlaybackSessionAttachmentNotifier()
+    private(set) var hasActiveSession = false
+    private(set) var playbackSessionGeneration: UInt64 = 0
+    private(set) var attachmentReadinessRevision: UInt64 = 0
+
+    func setSession(active: Bool, generation: UInt64) {
+        hasActiveSession = active
+        playbackSessionGeneration = generation
+        notifier.notify()
+    }
+
+    func advanceReadiness() {
+        attachmentReadinessRevision &+= 1
+        notifier.notify()
+    }
 }
 
 @MainActor
@@ -526,6 +688,7 @@ struct PlaybackSessionAttachmentDriverTests {
         let driverTask = Task { @MainActor in
             await PlaybackSessionAttachmentDriver.run(
                 player: player,
+                notifier: coordinator.notifier,
                 readState: {
                     .init(hasActiveSession: coordinator.hasActiveSession,
                           sessionGeneration: coordinator.playbackSessionGeneration,
@@ -549,13 +712,13 @@ struct PlaybackSessionAttachmentDriverTests {
 
         // Wait for the initial pass, then confirm zero idle wakeups over 150ms.
         try #require(await events.wait { iterations == 1 })
+        #expect(coordinator.notifier.activeObserverCount == 1)
         try await Task.sleep(for: .milliseconds(150))
         #expect(iterations == 1, "Inactive SharePlay must produce zero idle wakeups")
         #expect(attachedItems.isEmpty)
 
         // Activating SharePlay immediately wakes and attaches item1.
-        coordinator.hasActiveSession = true
-        coordinator.playbackSessionGeneration = 1
+        coordinator.setSession(active: true, generation: 1)
         try #require(await events.wait { attachedItems.count == 1 })
         #expect(attachedItems == [ObjectIdentifier(item1)])
         let countAfterAttach = iterations
@@ -568,18 +731,18 @@ struct PlaybackSessionAttachmentDriverTests {
         #expect(attachedItems.last == ObjectIdentifier(item2))
 
         // Advancing session generation immediately wakes and re-attaches item2.
-        coordinator.playbackSessionGeneration = 2
+        coordinator.setSession(active: true, generation: 2)
         try #require(await events.wait { attachedItems.count == 3 })
         #expect(attachedItems.last == ObjectIdentifier(item2))
 
         driverTask.cancel()
         await driverTask.value
+        #expect(coordinator.notifier.activeObserverCount == 0)
     }
 
     @Test func boundedRetryStopsAfterLimitAndStillWakesOnReadinessChange() async throws {
         let coordinator = MockAttachmentCoordinator()
-        coordinator.hasActiveSession = true
-        coordinator.playbackSessionGeneration = 1
+        coordinator.setSession(active: true, generation: 1)
 
         let player = AVPlayer()
         let item = AVPlayerItem(url: URL(fileURLWithPath: "/fixture-retry.invalid"))
@@ -592,6 +755,7 @@ struct PlaybackSessionAttachmentDriverTests {
         let driverTask = Task { @MainActor in
             await PlaybackSessionAttachmentDriver.run(
                 player: player,
+                notifier: coordinator.notifier,
                 readState: {
                     .init(hasActiveSession: coordinator.hasActiveSession,
                           sessionGeneration: coordinator.playbackSessionGeneration,
@@ -616,11 +780,81 @@ struct PlaybackSessionAttachmentDriverTests {
 
         // Readiness change wakes immediately and completes attachment.
         allowAttach = true
-        coordinator.attachmentReadinessRevision &+= 1
+        coordinator.advanceReadiness()
         try #require(await events.wait { attachAttempts == 4 })
 
         driverTask.cancel()
         await driverTask.value
+        #expect(coordinator.notifier.activeObserverCount == 0)
+    }
+
+    @Test func repeatedlyCancelledInactiveDriversLeaveZeroLingeringObserversAndLiveAttachStillWorks() async throws {
+        let coordinator = MockAttachmentCoordinator()
+
+        for _ in 0..<25 {
+            let player = AVPlayer()
+            let started = TestEvents()
+            var didEnter = false
+            let task = Task { @MainActor in
+                await PlaybackSessionAttachmentDriver.run(
+                    player: player,
+                    notifier: coordinator.notifier,
+                    readState: {
+                        .init(hasActiveSession: coordinator.hasActiveSession,
+                              sessionGeneration: coordinator.playbackSessionGeneration,
+                              readinessRevision: coordinator.attachmentReadinessRevision)
+                    },
+                    attach: { _ in true },
+                    isOwner: { true },
+                    onIteration: {
+                        didEnter = true
+                        started.signal()
+                    }
+                )
+            }
+            try #require(await started.wait { didEnter })
+            #expect(coordinator.notifier.activeObserverCount == 1)
+            task.cancel()
+            await task.value
+            #expect(coordinator.notifier.activeObserverCount == 0)
+        }
+
+        // After 25 inactive mount/teardown cycles, zero observers remain and a live driver attaches immediately.
+        #expect(coordinator.notifier.activeObserverCount == 0)
+        let livePlayer = AVPlayer()
+        let liveItem = AVPlayerItem(url: URL(fileURLWithPath: "/fixture-live.invalid"))
+        livePlayer.replaceCurrentItem(with: liveItem)
+        let events = TestEvents()
+        var attachedID: ObjectIdentifier?
+
+        let liveTask = Task { @MainActor in
+            await PlaybackSessionAttachmentDriver.run(
+                player: livePlayer,
+                notifier: coordinator.notifier,
+                readState: {
+                    .init(hasActiveSession: coordinator.hasActiveSession,
+                          sessionGeneration: coordinator.playbackSessionGeneration,
+                          readinessRevision: coordinator.attachmentReadinessRevision)
+                },
+                attach: { item in
+                    attachedID = ObjectIdentifier(item)
+                    events.signal()
+                    return true
+                },
+                isOwner: { true }
+            )
+        }
+        defer { liveTask.cancel() }
+
+        try #require(await eventually(timeout: .seconds(5), interval: .milliseconds(5)) {
+            coordinator.notifier.activeObserverCount == 1
+        })
+        coordinator.setSession(active: true, generation: 1)
+        try #require(await events.wait { attachedID == ObjectIdentifier(liveItem) })
+
+        liveTask.cancel()
+        await liveTask.value
+        #expect(coordinator.notifier.activeObserverCount == 0)
     }
 }
 
@@ -649,6 +883,172 @@ struct TrickPlayZeroReencodeAndSingleFlightTests {
         #expect(cropped.cgImage.bytesPerRow < sheet.cgImage.bytesPerRow)
         let (r, g, b) = try centerRGB(cropped.cgImage)
         #expect(Int(b) > max(Int(r), Int(g)) * 3)
+    }
+
+    @Test func jellyfinTileCropReturnsNilWhenDetachedMaterializationFailsInsteadOfRetainingSheet() async throws {
+        let sheetData = try makeTwoColorSheetPNG(width: 64, height: 32)
+        let sheet = try #require(DecodedImage(data: sheetData))
+        let tile = JellyfinTrickPlayTile(uri: "sheet0.jpg",
+                                         startMs: 0,
+                                         durationMs: 20_000,
+                                         tileDurationMs: 10_000,
+                                         tileWidth: 32,
+                                         tileHeight: 32,
+                                         columns: 2,
+                                         rows: 1)
+        let playlist = JellyfinTrickPlayPlaylist(tiles: [tile])
+        let frame = try #require(playlist.frame(nearMs: 0))
+
+        // Direct crop must return nil (never fall back to undetached CGImage.cropping sub-image).
+        #expect(JellyfinTrickPlayTileRenderer.crop(sheet: sheet, frame: frame, materializer: { _ in nil }) == nil)
+
+        // Provider with failing materializer returns nil so no undetached image enters the preview cache.
+        let provider = JellyfinTileSheetTrickPlayThumbnailProvider(
+            playlistLoader: { playlist },
+            tileDataLoader: { _ in sheetData },
+            tileMaterializer: { _ in nil }
+        )
+        let previewCache = await MainActor.run { TrickPlayPreviewImageCache(limit: 8) }
+        let resolved = await provider.decodedThumbnail(nearMs: 0)
+        #expect(resolved == nil)
+        let cached = await MainActor.run { previewCache.image(for: 0) }
+        #expect(cached == nil)
+    }
+
+    @Test func jellyfinTileProviderCancelsAbandonedURILoadSharesLiveWaitersAndRetriesAfterFailure() async throws {
+        let sheetAData = try makeTwoColorSheetPNG(width: 64, height: 32)
+        let sheetBData = try makeTwoColorSheetPNG(width: 64, height: 32)
+        let playlist = JellyfinTrickPlayPlaylist(tiles: [
+            JellyfinTrickPlayTile(uri: "sheet-A.jpg",
+                                  startMs: 0,
+                                  durationMs: 20_000,
+                                  tileDurationMs: 10_000,
+                                  tileWidth: 32,
+                                  tileHeight: 32,
+                                  columns: 2,
+                                  rows: 1),
+            JellyfinTrickPlayTile(uri: "sheet-B.jpg",
+                                  startMs: 20_000,
+                                  durationMs: 20_000,
+                                  tileDurationMs: 10_000,
+                                  tileWidth: 32,
+                                  tileHeight: 32,
+                                  columns: 2,
+                                  rows: 1),
+            JellyfinTrickPlayTile(uri: "sheet-retry.jpg",
+                                  startMs: 40_000,
+                                  durationMs: 20_000,
+                                  tileDurationMs: 10_000,
+                                  tileWidth: 32,
+                                  tileHeight: 32,
+                                  columns: 2,
+                                  rows: 1)
+        ])
+
+        struct TransientError: Error {}
+        let loadCounts = TestLockedBox<[String: Int]>([:])
+        let sheetACancelled = TestLockedBox(false)
+        let sheetAEntered = TestGate()
+        let sheetBEntered = TestGate()
+        let sheetBRelease = TestGate()
+        let events = TestEvents()
+
+        let provider = JellyfinTileSheetTrickPlayThumbnailProvider(
+            playlistLoader: { playlist },
+            tileDataLoader: { uri in
+                let attempt = loadCounts.withValue { counts -> Int in
+                    let next = (counts[uri] ?? 0) + 1
+                    counts[uri] = next
+                    return next
+                }
+                switch uri {
+                case "sheet-A.jpg":
+                    await sheetAEntered.open()
+                    do {
+                        try await Task.sleep(for: .seconds(10))
+                    } catch is CancellationError {
+                        sheetACancelled.withValue { $0 = true }
+                        events.signal()
+                        throw CancellationError()
+                    }
+                    return sheetAData
+                case "sheet-B.jpg":
+                    await sheetBEntered.open()
+                    await sheetBRelease.wait()
+                    return sheetBData
+                case "sheet-retry.jpg":
+                    if attempt == 1 { throw TransientError() }
+                    return sheetAData
+                default:
+                    throw TransientError()
+                }
+            }
+        )
+
+        // 1. Cross-URI cancellation: cancelling the sole waiter for sheet-A cancels sheet-A's load.
+        let abandonedTask = Task { await provider.decodedThumbnail(nearMs: 0) }
+        await sheetAEntered.wait()
+        abandonedTask.cancel()
+        #expect(await abandonedTask.value == nil)
+        try #require(await events.wait { sheetACancelled.value })
+        #expect(loadCounts.value["sheet-A.jpg"] == 1)
+
+        // 2. Same-URI sharing: 2 live waiters share 1 load; cancelling waiter 1 does NOT cancel
+        // sheet-B's load while waiter 2 remains live.
+        let waiter1 = Task { await provider.decodedThumbnail(nearMs: 20_000) }
+        let waiter2 = Task { await provider.decodedThumbnail(nearMs: 32_000) }
+        await sheetBEntered.wait()
+        try #require(await eventually(timeout: .seconds(10), interval: .milliseconds(5)) {
+            await provider.inFlightWaiterCount(for: "sheet-B.jpg") == 2
+        })
+        waiter1.cancel()
+        #expect(await waiter1.value == nil)
+        #expect(await provider.inFlightWaiterCount(for: "sheet-B.jpg") == 1)
+        await sheetBRelease.open()
+        let survived = try #require(await waiter2.value)
+        #expect(survived.timeMs == 30_000)
+        #expect(survived.image.pixelWidth == 32)
+        #expect(loadCounts.value["sheet-B.jpg"] == 1)
+
+        // 3. Clean retry after transient failure.
+        #expect(await provider.decodedThumbnail(nearMs: 40_000) == nil)
+        let retried = try #require(await provider.decodedThumbnail(nearMs: 40_000))
+        #expect(retried.timeMs == 40_000)
+        #expect(loadCounts.value["sheet-retry.jpg"] == 2)
+    }
+
+    @Test func jellyfinTileProviderSkipsTileLoadWhenCancelledDuringPlaylistAwait() async throws {
+        let playlistGate = TestGate()
+        let playlistEntered = TestGate()
+        let tileLoads = TestLockedBox(0)
+        let playlist = JellyfinTrickPlayPlaylist(tiles: [
+            JellyfinTrickPlayTile(uri: "sheet-0.jpg",
+                                  startMs: 0,
+                                  durationMs: 20_000,
+                                  tileDurationMs: 10_000,
+                                  tileWidth: 32,
+                                  tileHeight: 32,
+                                  columns: 2,
+                                  rows: 1)
+        ])
+        let provider = JellyfinTileSheetTrickPlayThumbnailProvider(
+            playlistLoader: {
+                await playlistEntered.open()
+                await playlistGate.wait()
+                return playlist
+            },
+            tileDataLoader: { _ in
+                tileLoads.withValue { $0 += 1 }
+                return try makeTwoColorSheetPNG(width: 64, height: 32)
+            }
+        )
+
+        let task = Task { await provider.decodedThumbnail(nearMs: 0) }
+        await playlistEntered.wait()
+        task.cancel()
+        await playlistGate.open()
+        #expect(await task.value == nil)
+        #expect(tileLoads.value == 0)
     }
 
     @Test func jellyfinTileProviderCoalescesConcurrentLoadsAndReturnsDecodedImageWithoutJPEGReencode() async throws {
@@ -680,8 +1080,9 @@ struct TrickPlayZeroReencodeAndSingleFlightTests {
             }
         }
 
-        while await loadCount.value == 0 { await Task.yield() }
-        for _ in 0..<30 { await Task.yield() }
+        try #require(await eventually(timeout: .seconds(10), interval: .milliseconds(5)) {
+            await provider.inFlightWaiterCount(for: "sheet-0.jpg") == 8
+        })
         await gate.open()
 
         var results: [DecodedTrickPlayThumbnail] = []

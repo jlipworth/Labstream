@@ -1,5 +1,4 @@
 import AVFoundation
-import Observation
 import PMSKit
 import SwiftUI
 import Synchronization
@@ -102,13 +101,43 @@ struct CinemaScreenPlacementTracker: Equatable, Sendable {
     }
 }
 
-/// Observation-driven attachment maintenance loop for session-scoped AVPlayer coordination
+/// Explicitly removable observer registry for session-scoped attachment state.
+///
+/// Unlike `withObservationTracking`, tokens registered here are removed immediately when a player
+/// surface disappears or its attachment task cancels, so repeatedly opening and closing ordinary
+/// playback while SharePlay is inactive accumulates zero dormant callbacks on the coordinator.
+@MainActor
+final class PlaybackSessionAttachmentNotifier {
+    private var observers: [UUID: @MainActor () -> Void] = [:]
+
+    var activeObserverCount: Int { observers.count }
+
+    func addObserver(_ handler: @escaping @MainActor () -> Void) -> UUID {
+        let token = UUID()
+        observers[token] = handler
+        return token
+    }
+
+    func removeObserver(_ token: UUID) {
+        observers.removeValue(forKey: token)
+    }
+
+    func notify() {
+        let snapshot = Array(observers.values)
+        for handler in snapshot {
+            handler()
+        }
+    }
+}
+
+/// Event-driven attachment maintenance loop for session-scoped AVPlayer coordination
 /// (e.g. visionOS SharePlay `AVPlayerPlaybackCoordinator`).
 ///
-/// Replaces unconditional 4Hz `@MainActor` polling with `withObservationTracking` on the
-/// coordinator state plus KVO on `AVPlayer.currentItem`. Sleeps with zero wakeups while no
-/// session is active or once the current `(sessionGeneration, itemID)` is attached, and uses
-/// only a bounded fallback retry while a session is active and attachment has not yet landed.
+/// Replaces unconditional 4Hz `@MainActor` polling with an explicitly removable coordinator
+/// observer token plus KVO on `AVPlayer.currentItem`. Sleeps with zero wakeups while no session
+/// is active or once the current `(sessionGeneration, itemID)` is attached, unregisters cleanly
+/// on cancellation with zero dormant closures left behind, and uses only a bounded fallback retry
+/// while a session is active and attachment has not yet landed.
 @MainActor
 enum PlaybackSessionAttachmentDriver {
     struct State: Equatable, Sendable {
@@ -183,6 +212,7 @@ enum PlaybackSessionAttachmentDriver {
 
     static func run(
         player: AVPlayer,
+        notifier: PlaybackSessionAttachmentNotifier,
         readState: @escaping @MainActor () -> State,
         attach: @escaping @MainActor (AVPlayerItem) -> Bool,
         isOwner: @escaping @MainActor () -> Bool,
@@ -191,11 +221,14 @@ enum PlaybackSessionAttachmentDriver {
         onIteration: (@MainActor () -> Void)? = nil
     ) async {
         let gate = SignalGate()
-        let observationArmed = Mutex(false)
+        let observerToken = notifier.addObserver {
+            gate.signal()
+        }
         let itemObserver = player.observe(\.currentItem, options: [.new]) { _, _ in
             gate.signal()
         }
         defer {
+            notifier.removeObserver(observerToken)
             itemObserver.invalidate()
             gate.finish()
         }
@@ -209,23 +242,7 @@ enum PlaybackSessionAttachmentDriver {
                 guard isOwner() else { return }
                 onIteration?()
 
-                let needsRearm = observationArmed.withLock { armed in
-                    if armed { return false }
-                    armed = true
-                    return true
-                }
-                let state: State
-                if needsRearm {
-                    state = withObservationTracking {
-                        readState()
-                    } onChange: {
-                        observationArmed.withLock { $0 = false }
-                        gate.signal()
-                    }
-                } else {
-                    state = readState()
-                }
-
+                let state = readState()
                 let currentItem = player.currentItem
                 let itemID = currentItem.map(ObjectIdentifier.init)
                 var needsBoundedRetry = false

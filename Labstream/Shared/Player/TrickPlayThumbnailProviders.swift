@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import PMSKit
+import Synchronization
 
 /// App-local decoded scrub preview produced directly by providers that already hold or validate
 /// a `DecodedImage` (cropped Jellyfin tiles, validated Emby per-position/chapter frames).
@@ -184,7 +185,13 @@ actor LocalBIFTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
 /// in one place. Materializes each cropped tile into its own small bitmap so caching a preview
 /// tile never pins the full 3200×1800 tile sheet's `CGDataProvider` in memory.
 enum JellyfinTrickPlayTileRenderer {
-    static func crop(sheet: DecodedImage, frame: JellyfinTrickPlayFrame) -> DecodedImage? {
+    typealias DetachMaterializer = @Sendable (CGImage) -> CGImage?
+
+    static func crop(
+        sheet: DecodedImage,
+        frame: JellyfinTrickPlayFrame,
+        materializer: DetachMaterializer = JellyfinTrickPlayTileRenderer.materializeDetachedCopy
+    ) -> DecodedImage? {
         let cgImage = sheet.cgImage
         let scaleX = CGFloat(cgImage.width) / CGFloat(frame.tile.columns * frame.tile.tileWidth)
         let scaleY = CGFloat(cgImage.height) / CGFloat(frame.tile.rows * frame.tile.tileHeight)
@@ -192,8 +199,8 @@ enum JellyfinTrickPlayTileRenderer {
                           y: CGFloat(frame.row * frame.tile.tileHeight) * scaleY,
                           width: CGFloat(frame.tile.tileWidth) * scaleX,
                           height: CGFloat(frame.tile.tileHeight) * scaleY).integral
-        guard let cropped = cgImage.cropping(to: rect) else { return nil }
-        let detached = materializeDetachedCopy(of: cropped) ?? cropped
+        guard let cropped = cgImage.cropping(to: rect),
+              let detached = materializer(cropped) else { return nil }
         return DecodedImage(cgImage: detached, scale: sheet.scale, orientation: sheet.orientation)
     }
 
@@ -201,23 +208,48 @@ enum JellyfinTrickPlayTileRenderer {
         let width = image.width
         let height = image.height
         guard width > 0, height > 0 else { return nil }
-        let colorSpace: CGColorSpace
+
+        // First attempt: preserve RGB or monochrome source color space when supported.
         if let sourceSpace = image.colorSpace,
            sourceSpace.model == .rgb || sourceSpace.model == .monochrome {
-            colorSpace = sourceSpace
-        } else {
-            colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            let isMonochrome = sourceSpace.model == .monochrome
+            let bytesPerPixel = isMonochrome ? 1 : 4
+            let bitmapInfo: UInt32 = isMonochrome
+                ? CGImageAlphaInfo.none.rawValue
+                : (CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+            if let copy = renderDetachedBitmap(image: image,
+                                               width: width,
+                                               height: height,
+                                               bytesPerRow: width * bytesPerPixel,
+                                               colorSpace: sourceSpace,
+                                               bitmapInfo: bitmapInfo) {
+                return copy
+            }
         }
-        let isMonochrome = colorSpace.model == .monochrome
-        let bytesPerPixel = isMonochrome ? 1 : 4
-        let bitmapInfo: UInt32 = isMonochrome
-            ? CGImageAlphaInfo.none.rawValue
-            : (CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+
+        // Retry once with an explicit 8-bit sRGB RGBA context before giving up. Never return the
+        // undetached `CGImage.cropping` sub-image, which would retain the full ~22 MiB sheet.
+        guard let sRGB = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let sRGBBitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        return renderDetachedBitmap(image: image,
+                                    width: width,
+                                    height: height,
+                                    bytesPerRow: width * 4,
+                                    colorSpace: sRGB,
+                                    bitmapInfo: sRGBBitmapInfo)
+    }
+
+    private static func renderDetachedBitmap(image: CGImage,
+                                             width: Int,
+                                             height: Int,
+                                             bytesPerRow: Int,
+                                             colorSpace: CGColorSpace,
+                                             bitmapInfo: UInt32) -> CGImage? {
         guard let context = CGContext(data: nil,
                                       width: width,
                                       height: height,
                                       bitsPerComponent: 8,
-                                      bytesPerRow: width * bytesPerPixel,
+                                      bytesPerRow: bytesPerRow,
                                       space: colorSpace,
                                       bitmapInfo: bitmapInfo) else {
             return nil
@@ -249,33 +281,140 @@ struct JellyfinTrickPlayTileCache {
     }
 }
 
+/// Per-URI single-flight coordinator for Jellyfin tile-sheet fetches.
+///
+/// Shares one load/decode task across concurrent live waiters for the same sheet URI, wakes any
+/// individual cancelled waiter immediately without aborting siblings, and cancels the underlying
+/// tile load as soon as its last waiter leaves so abandoned scrubs do not delay newer sheets.
+private final class JellyfinTileSheetFlight: Sendable {
+    let id = UUID()
+
+    private struct Storage {
+        var task: Task<Void, Never>?
+        var pendingWaiters: Set<UUID> = []
+        var continuations: [UUID: CheckedContinuation<DecodedImage?, Never>] = [:]
+        var completed = false
+        var cancelled = false
+        var result: DecodedImage?
+    }
+
+    private let storage = Mutex(Storage())
+
+    func registerWaiter(_ waiterID: UUID) -> Bool {
+        storage.withLock { state in
+            guard !state.completed else { return false }
+            state.pendingWaiters.insert(waiterID)
+            return true
+        }
+    }
+
+    func bindTask(_ task: Task<Void, Never>) {
+        let shouldCancel = storage.withLock { state -> Bool in
+            state.task = task
+            return state.completed || state.pendingWaiters.isEmpty
+        }
+        if shouldCancel { task.cancel() }
+    }
+
+    func attachContinuation(_ waiterID: UUID,
+                            _ continuation: CheckedContinuation<DecodedImage?, Never>) {
+        let immediate: (Bool, DecodedImage?)? = storage.withLock { state in
+            if state.completed {
+                state.pendingWaiters.remove(waiterID)
+                return (true, state.result)
+            }
+            guard state.pendingWaiters.contains(waiterID) else {
+                return (true, nil)
+            }
+            state.continuations[waiterID] = continuation
+            return nil
+        }
+        if let (_, value) = immediate {
+            continuation.resume(returning: value)
+        }
+    }
+
+    /// Cancels a single waiter. Returns `true` if that was the last live waiter and the shared
+    /// tile load was cancelled.
+    func cancelWaiter(_ waiterID: UUID) -> Bool {
+        let (continuation, taskToCancel, didCancelFlight):
+            (CheckedContinuation<DecodedImage?, Never>?, Task<Void, Never>?, Bool) =
+            storage.withLock { state in
+                state.pendingWaiters.remove(waiterID)
+                let waiterCont = state.continuations.removeValue(forKey: waiterID)
+                guard !state.completed, state.pendingWaiters.isEmpty else {
+                    return (waiterCont, nil, false)
+                }
+                state.completed = true
+                state.cancelled = true
+                state.result = nil
+                return (waiterCont, state.task, true)
+            }
+        continuation?.resume(returning: nil)
+        taskToCancel?.cancel()
+        return didCancelFlight
+    }
+
+    var wasCancelled: Bool {
+        storage.withLock { $0.cancelled }
+    }
+
+    var waiterCount: Int {
+        storage.withLock { $0.pendingWaiters.count }
+    }
+
+    func complete(with image: DecodedImage?) {
+        let toResume: [CheckedContinuation<DecodedImage?, Never>] = storage.withLock { state in
+            guard !state.completed else { return [] }
+            state.completed = true
+            state.result = image
+            state.pendingWaiters.removeAll()
+            let list = Array(state.continuations.values)
+            state.continuations.removeAll()
+            return list
+        }
+        for continuation in toResume {
+            continuation.resume(returning: image)
+        }
+    }
+}
+
 /// Shared Jellyfin tile-sheet trick-play engine used by both online and offline providers,
 /// mirroring `BIFBackedTrickPlayThumbnailProvider`. Owns single-flight playlist and tile-sheet
-/// loading, bounded LRU decoded-sheet caching, off-main eager ImageIO decode, and detached tile
-/// cropping (no JPEG re-encode on the `DecodedTrickPlayThumbnailProviding` fast path).
+/// loading (cancelling abandoned sheets when their last waiter leaves), bounded LRU decoded-sheet
+/// caching, off-main eager ImageIO decode, and detached tile cropping (no JPEG re-encode on the
+/// `DecodedTrickPlayThumbnailProviding` fast path).
 actor JellyfinTileSheetTrickPlayThumbnailProvider: DecodedTrickPlayThumbnailProviding {
     typealias PlaylistLoader = @Sendable () async throws -> JellyfinTrickPlayPlaylist?
     typealias TileDataLoader = @Sendable (String) async throws -> Data
 
     private let playlistLoader: PlaylistLoader
     private let tileDataLoader: TileDataLoader
+    private let tileMaterializer: JellyfinTrickPlayTileRenderer.DetachMaterializer
     private var loadedPlaylist: JellyfinTrickPlayPlaylist?
     private var playlistTask: Task<JellyfinTrickPlayPlaylist?, Never>?
     private var tileCache = JellyfinTrickPlayTileCache()
-    private var inFlightTileTasks: [String: Task<DecodedImage?, Never>] = [:]
+    private var inFlightTiles: [String: JellyfinTileSheetFlight] = [:]
 
     init(playlistLoader: @escaping PlaylistLoader,
-         tileDataLoader: @escaping TileDataLoader) {
+         tileDataLoader: @escaping TileDataLoader,
+         tileMaterializer: @escaping JellyfinTrickPlayTileRenderer.DetachMaterializer = JellyfinTrickPlayTileRenderer.materializeDetachedCopy) {
         self.playlistLoader = playlistLoader
         self.tileDataLoader = tileDataLoader
+        self.tileMaterializer = tileMaterializer
     }
 
     func decodedThumbnail(nearMs targetMs: Int) async -> DecodedTrickPlayThumbnail? {
         guard !Task.isCancelled else { return nil }
-        guard let playlist = await playlist(), let frame = playlist.frame(nearMs: targetMs) else { return nil }
+        guard let playlist = await playlist() else { return nil }
+        guard !Task.isCancelled, let frame = playlist.frame(nearMs: targetMs) else { return nil }
         guard let sheet = await tileImage(for: frame.tile) else { return nil }
         guard !Task.isCancelled else { return nil }
-        guard let cropped = JellyfinTrickPlayTileRenderer.crop(sheet: sheet, frame: frame) else { return nil }
+        guard let cropped = JellyfinTrickPlayTileRenderer.crop(
+            sheet: sheet,
+            frame: frame,
+            materializer: tileMaterializer
+        ) else { return nil }
         return DecodedTrickPlayThumbnail(timeMs: frame.timeMs, image: cropped)
     }
 
@@ -297,34 +436,78 @@ actor JellyfinTileSheetTrickPlayThumbnailProvider: DecodedTrickPlayThumbnailProv
     }
 
     private func tileImage(for tile: JellyfinTrickPlayTile) async -> DecodedImage? {
+        guard !Task.isCancelled else { return nil }
         if let cached = tileCache.image(for: tile.uri) { return cached }
-        let task: Task<DecodedImage?, Never>
-        if let existing = inFlightTileTasks[tile.uri] {
-            task = existing
+
+        let waiterID = UUID()
+        let uri = tile.uri
+        let flight: JellyfinTileSheetFlight
+        if let existing = inFlightTiles[uri], existing.registerWaiter(waiterID) {
+            flight = existing
         } else {
+            let created = JellyfinTileSheetFlight()
+            _ = created.registerWaiter(waiterID)
+            inFlightTiles[uri] = created
             let loader = tileDataLoader
-            let uri = tile.uri
-            // Single-flight unstructured task so cancelling one scrub target never aborts an
-            // in-flight sheet fetch shared by newer targets on the same sheet.
-            task = Task {
+            let task = Task { [weak self] in
+                let image: DecodedImage?
                 do {
+                    guard !Task.isCancelled else {
+                        await self?.finishTileFlight(uri: uri, flight: created, image: nil)
+                        return
+                    }
                     let data = try await loader(uri)
-                    return await DecodedImage.decodeEagerlyOffMain(data: data)
+                    guard !Task.isCancelled else {
+                        await self?.finishTileFlight(uri: uri, flight: created, image: nil)
+                        return
+                    }
+                    image = await DecodedImage.decodeEagerlyOffMain(data: data)
                 } catch {
-                    return nil
+                    image = nil
+                }
+                await self?.finishTileFlight(uri: uri, flight: created, image: image)
+            }
+            created.bindTask(task)
+            flight = created
+        }
+
+        let image = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<DecodedImage?, Never>) in
+                flight.attachContinuation(waiterID, continuation)
+            }
+        } onCancel: {
+            if flight.cancelWaiter(waiterID) {
+                Task { [weak self] in
+                    await self?.removeTileFlightIfMatching(uri: uri, flightID: flight.id)
                 }
             }
-            inFlightTileTasks[uri] = task
-        }
-        let image = await task.value
-        if inFlightTileTasks[tile.uri] == task {
-            inFlightTileTasks.removeValue(forKey: tile.uri)
-        }
-        if let image {
-            tileCache.insert(image, for: tile.uri)
         }
         guard !Task.isCancelled else { return nil }
         return image
+    }
+
+    private func removeTileFlightIfMatching(uri: String, flightID: UUID) {
+        if inFlightTiles[uri]?.id == flightID {
+            inFlightTiles.removeValue(forKey: uri)
+        }
+    }
+
+    func inFlightWaiterCount(for uri: String) -> Int {
+        inFlightTiles[uri]?.waiterCount ?? 0
+    }
+
+    private func finishTileFlight(uri: String,
+                                  flight: JellyfinTileSheetFlight,
+                                  image: DecodedImage?) {
+        removeTileFlightIfMatching(uri: uri, flightID: flight.id)
+        guard !flight.wasCancelled else {
+            flight.complete(with: nil)
+            return
+        }
+        if let image {
+            tileCache.insert(image, for: uri)
+        }
+        flight.complete(with: image)
     }
 }
 

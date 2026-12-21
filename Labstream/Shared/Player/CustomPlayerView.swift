@@ -600,6 +600,7 @@ func maintainWatchTogetherAttachment(coordinator: WatchTogetherCoordinator,
                                      isOwner: @escaping @MainActor () -> Bool) async {
     await PlaybackSessionAttachmentDriver.run(
         player: controller.player,
+        notifier: coordinator.attachmentNotifier,
         readState: {
             PlaybackSessionAttachmentDriver.State(
                 hasActiveSession: coordinator.hasActiveSession,
@@ -667,6 +668,9 @@ final class PlayerLayerHostView: NSView {
         }
     }
     private var displayObservers: [NSObjectProtocol] = []
+    #if DEBUG
+    private(set) var debugDisplayRefreshScheduleCount = 0
+    #endif
 
     func stopDisplayObservation() {
         displayObservers.forEach(NotificationCenter.default.removeObserver)
@@ -677,6 +681,9 @@ final class PlayerLayerHostView: NSView {
 
     private func scheduleDisplayRefresh() {
         guard displayDiagnostics != nil else { return }
+        #if DEBUG
+        debugDisplayRefreshScheduleCount += 1
+        #endif
         // Avoid publishing Observable changes synchronously inside SwiftUI's view update.
         Task { @MainActor [weak self] in
             guard let self, let diagnostics = self.displayDiagnostics else { return }

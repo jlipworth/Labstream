@@ -137,6 +137,7 @@ final class PlaybackDiagnostics {
     #endif
 
     @ObservationIgnored private var lastAccessLogProgress: AccessLogProgressSignature?
+    @ObservationIgnored private var lastAccessLogSampleUptime: TimeInterval?
     @ObservationIgnored private var lastObservedProgressUptime: TimeInterval?
     /// Reference count of currently mounted Stats for Nerds views. `@ObservationIgnored` so
     /// opening/closing the panel never causes spurious observable invalidations.
@@ -166,10 +167,10 @@ extension PlaybackDiagnostics {
             let start = range.start.seconds
             let duration = range.duration.seconds
             let end = (range.start + range.duration).seconds
-            guard start.isFinite, duration.isFinite, duration >= 0,
-                  end.isFinite, end >= nowSeconds else { continue }
+            guard start.isFinite, duration.isFinite, duration > 0,
+                  end.isFinite, end > nowSeconds else { continue }
             if nowSeconds >= start - 1 {
-                bestAhead = max(bestAhead, max(0, end - nowSeconds))
+                bestAhead = max(bestAhead, end - nowSeconds)
             }
         }
         return bestAhead
@@ -540,6 +541,7 @@ extension PlaybackDiagnostics {
         likelyToKeepUp = false
         bufferedAheadSeconds = 0
         lastAccessLogProgress = nil
+        lastAccessLogSampleUptime = nil
         lastObservedProgressUptime = nil
     }
 
@@ -550,6 +552,7 @@ extension PlaybackDiagnostics {
         observedBitrateKbps = 0
         observedBitrateState = usesLocalMediaProxy ? .localProxy : .unavailable
         lastAccessLogProgress = nil
+        lastAccessLogSampleUptime = nil
         lastObservedProgressUptime = nil
     }
 
@@ -578,17 +581,13 @@ extension PlaybackDiagnostics {
 
         guard includeAccessLog, let access = item.accessLog(), let event = access.events.last else { return }
         let progress = AccessLogProgressSignature(event: event)
-        let progressAdvanced = progress.isAhead(of: lastAccessLogProgress)
-        let firstProgressSample = lastAccessLogProgress == nil && progress.hasProgress
-        lastAccessLogProgress = progress
-
         applyDynamicAccessLogSample(
             indicatedBitrateKbps: event.indicatedBitrate > 0 ? event.indicatedBitrate / 1000 : nil,
             indicatedAverageBitrateKbps: event.indicatedAverageBitrate > 0 ? event.indicatedAverageBitrate / 1000 : nil,
             averageVideoBitrateKbps: event.averageVideoBitrate > 0 ? event.averageVideoBitrate / 1000 : nil,
             transferredBytes: event.numberOfBytesTransferred >= 0 ? event.numberOfBytesTransferred : nil,
             observedBitrateKbps: event.observedBitrate > 0 ? event.observedBitrate / 1000 : nil,
-            progressAdvanced: progressAdvanced || firstProgressSample,
+            progress: progress,
             sampleUptime: sampleUptime,
             droppedFrames: event.numberOfDroppedVideoFrames >= 0 ? event.numberOfDroppedVideoFrames : nil,
             stalls: event.numberOfStalls >= 0 ? event.numberOfStalls : nil
@@ -619,13 +618,31 @@ extension PlaybackDiagnostics {
                                      averageVideoBitrateKbps nextAverageVideo: Double?,
                                      transferredBytes nextTransferredBytes: Int64?,
                                      observedBitrateKbps nextObservedKbps: Double?,
-                                     progressAdvanced: Bool,
+                                     progress: AccessLogProgressSignature,
                                      sampleUptime: TimeInterval,
                                      droppedFrames nextDroppedFrames: Int?,
                                      stalls nextStalls: Int?) {
         #if DEBUG
         guard !isFixtureFrozen else { return }
         #endif
+        let previousSampleUptime = lastAccessLogSampleUptime
+        let previousProgress = lastAccessLogProgress
+        lastAccessLogSampleUptime = sampleUptime
+        lastAccessLogProgress = progress
+
+        // Only treat counter advancement as live throughput when measured against a recent
+        // consecutive sample inside the idle grace window. After a gated sampling gap (e.g.,
+        // Stats closed while playback ran and then paused), counters reflect historical bytes
+        // downloaded long ago; record them as a fresh baseline instead of claiming `.active`.
+        let hasRecentBaseline: Bool
+        if let previousSampleUptime {
+            let elapsed = sampleUptime - previousSampleUptime
+            hasRecentBaseline = elapsed >= 0 && elapsed <= Self.observedIdleGraceSeconds
+        } else {
+            hasRecentBaseline = false
+        }
+        let progressAdvanced = hasRecentBaseline && progress.isAhead(of: previousProgress)
+
         if let nextIndicated, indicatedBitrateKbps != nextIndicated {
             indicatedBitrateKbps = nextIndicated
         }
@@ -647,7 +664,11 @@ extension PlaybackDiagnostics {
             if observedBitrateKbps != 0 { observedBitrateKbps = 0 }
             lastObservedProgressUptime = nil
         } else if let nextObservedKbps, nextObservedKbps > 0 {
-            if progressAdvanced {
+            if !hasRecentBaseline {
+                if observedBitrateKbps != nextObservedKbps { observedBitrateKbps = nextObservedKbps }
+                if observedBitrateState != .idle { observedBitrateState = .idle }
+                lastObservedProgressUptime = nil
+            } else if progressAdvanced {
                 if observedBitrateKbps != nextObservedKbps { observedBitrateKbps = nextObservedKbps }
                 if observedBitrateState != .active { observedBitrateState = .active }
                 lastObservedProgressUptime = sampleUptime
@@ -659,6 +680,7 @@ extension PlaybackDiagnostics {
                 // Stats does not alternate between `idle` and a real bitrate every sample.
                 if observedBitrateState != .active { observedBitrateState = .active }
             } else {
+                if observedBitrateKbps == 0 { observedBitrateKbps = nextObservedKbps }
                 if observedBitrateState != .idle { observedBitrateState = .idle }
             }
         } else {
@@ -689,10 +711,16 @@ enum ObservedBitrateState: Equatable {
     case idle
 }
 
-private struct AccessLogProgressSignature: Equatable {
+struct AccessLogProgressSignature: Equatable {
     let transferredBytes: Int64
     let transferDurationMs: Int
     let downloadedDurationMs: Int
+
+    init(transferredBytes: Int64, transferDurationMs: Int = 0, downloadedDurationMs: Int = 0) {
+        self.transferredBytes = max(0, transferredBytes)
+        self.transferDurationMs = max(0, transferDurationMs)
+        self.downloadedDurationMs = max(0, downloadedDurationMs)
+    }
 
     init(event: AVPlayerItemAccessLogEvent) {
         transferredBytes = max(0, event.numberOfBytesTransferred)

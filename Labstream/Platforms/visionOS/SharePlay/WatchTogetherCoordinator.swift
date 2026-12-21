@@ -76,6 +76,9 @@ final class WatchTogetherCoordinator {
     /// Advances whenever any non-observable prerequisite of `attachPlaybackCoordinatorIfReady`
     /// (`activeSession`, `resolvedItem`, `didLaunchResolvedItem`, `playerLaunchEpoch`) changes.
     private(set) var attachmentReadinessRevision: UInt64 = 0
+    /// Explicitly removable observer registry so cancelled player surfaces leave zero dormant
+    /// callbacks on this app-lifetime coordinator when SharePlay is inactive.
+    @ObservationIgnored let attachmentNotifier = PlaybackSessionAttachmentNotifier()
 
     @ObservationIgnored private var observationTask: Task<Void, Never>?
     @ObservationIgnored private var activeSessionStateTask: Task<Void, Never>?
@@ -201,7 +204,7 @@ extension WatchTogetherCoordinator {
         activeSession = session
         hasActiveSession = true
         playbackSessionGeneration &+= 1
-        attachmentReadinessRevision &+= 1
+        notifyAttachmentStateChanged()
         isLocalInitiator = session.isLocallyInitiated
         activePayload = payload
         messenger = GroupSessionMessenger(session: session)
@@ -269,7 +272,7 @@ extension WatchTogetherCoordinator {
     private func acceptResolvedItem(_ item: MediaItem) {
         guard let payload = activePayload else { return }
         resolvedItem = item
-        attachmentReadinessRevision &+= 1
+        notifyAttachmentStateChanged()
         if var prompt = joinPrompt { prompt.isReady = true; prompt.isSearching = false; joinPrompt = prompt }
         state = .ready(context(for: payload))
         setLocalStatus(.ready)
@@ -304,7 +307,7 @@ extension WatchTogetherCoordinator {
         // and it can no longer attach — while the replacement minted by this open captures the new
         // epoch (see `playerLaunchEpoch`).
         playerLaunchEpoch &+= 1
-        attachmentReadinessRevision &+= 1
+        notifyAttachmentStateChanged()
         SystemEntryRouter.shared.open(item: item, autoPlay: true)
     }
 
@@ -589,7 +592,6 @@ extension WatchTogetherCoordinator {
         activeSessionStateTask = nil; participantTask = nil; messageTask = nil; lookupTask = nil
         activeSession = nil; messenger = nil; activePayload = nil; resolvedItem = nil; joinPrompt = nil
         if hasActiveSession { hasActiveSession = false }
-        attachmentReadinessRevision &+= 1
         outboundStatusTail.cancelAll()
         terminalLeaveFallback.cancel()
         participantStatuses = [:]; participantStatusRevisions = [:]; bufferedParticipantMessages = [:]
@@ -600,6 +602,12 @@ extension WatchTogetherCoordinator {
         // `playerLaunchEpoch` deliberately survives: it is a monotonic epoch, not per-session state.
         playbackCoordinatorDelegate = nil
         state = .inactive
+        notifyAttachmentStateChanged()
+    }
+
+    private func notifyAttachmentStateChanged() {
+        attachmentReadinessRevision &+= 1
+        attachmentNotifier.notify()
     }
 }
 
