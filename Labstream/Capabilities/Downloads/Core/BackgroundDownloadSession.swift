@@ -2050,12 +2050,6 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         return DownloadVolumeFreeSpace.measure(directory: store.directory, fileManager: fileManager)
     }
 
-    /// Sync accessor for async contexts (`finalizeTransferredFile`): NSLock is unavailable in
-    /// async functions, and a pending handler means the app is background-launched right now.
-    private func hasPendingBackgroundCompletionHandler() -> Bool {
-        backgroundWakeCoordinator.hasPendingHandler
-    }
-
     var startupAuthorizationExpired: Bool { backgroundWakeCoordinator.hasExpiredBackgroundAuthorization }
     var onBackgroundWakeAuthorized: (@Sendable () -> Void)?
 

@@ -857,21 +857,6 @@ extension DownloadManager {
         }
     }
 
-    private func cancelEmbyConvertJob(jobId: Int, ratingKey: String,
-                                      server: URL, token: String,
-                                      identity: EmbyClientIdentity) {
-        recordDownloadDiagnostic("downloads.convert_cancel", fields: [
-            "download_id": .identifier(ratingKey),
-            "job_id": .int(jobId),
-        ])
-        Task {
-            if let req = try? EmbyConvertRequest.deleteJobRequest(
-                server: server, token: token, identity: identity, jobId: jobId) {
-                _ = try? await embyConvertSession.data(for: req)
-            }
-        }
-    }
-
     /// On a Completed convert job: fetch UNFILTERED PlaybackInfo (`mediaSourceId:nil`), pick the
     /// `File` source NOT in the pre-conversion snapshot (fallback: an h264/mp4 non-primary source),
     /// then hand off to the resumable `.original` static lane via `downloadEmby(…override:)`. The
