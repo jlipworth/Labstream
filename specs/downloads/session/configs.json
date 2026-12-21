@@ -30,6 +30,13 @@
       "QueuedBodyNotSwept",
       "StaleCallbackInert",
       "FinishedBodyNotLost"
+    ],
+    "properties": [
+      "NoStartWhileUserPaused",
+      "ReplayedOutcomeIsNoOp",
+      "WorkingBodyKept",
+      "UserPauseSticky",
+      "FinishedBodySurvivesPause"
     ]
   },
   "presets": {
@@ -125,61 +132,26 @@
       "properties": ["EventuallyPublished"]
     },
     "Current-Forward": {
-      "expect": "pass",
-      "properties": [
-        "NoStartWhileUserPaused",
-        "ReplayedOutcomeIsNoOp",
-        "WorkingBodyKept",
-        "UserPauseSticky",
-        "FinishedBodySurvivesPause"
-      ]
+      "expect": "pass"
     },
     "Current-Static": {
       "expect": "pass",
-      "constants": { "ForwardRows": "{}" },
-      "properties": [
-        "NoStartWhileUserPaused",
-        "ReplayedOutcomeIsNoOp",
-        "WorkingBodyKept",
-        "UserPauseSticky",
-        "FinishedBodySurvivesPause"
-      ]
+      "constants": { "ForwardRows": "{}" }
     },
     "Current-TwoForward": {
       "expect": "pass",
       "symmetry": "RowSymmetry",
-      "constants": { "Rows": "{r1, r2}", "ForwardRows": "{r1, r2}", "MaxAttempt": "1" },
-      "properties": [
-        "NoStartWhileUserPaused",
-        "ReplayedOutcomeIsNoOp",
-        "WorkingBodyKept",
-        "UserPauseSticky",
-        "FinishedBodySurvivesPause"
-      ]
+      "constants": { "Rows": "{r1, r2}", "ForwardRows": "{r1, r2}", "MaxAttempt": "1" }
     },
     "Current-TwoRows": {
       "expect": "pass",
-      "constants": { "Rows": "{r1, r2}", "MaxAttempt": "1", "Outcomes": "{\"complete\"}" },
-      "properties": [
-        "NoStartWhileUserPaused",
-        "ReplayedOutcomeIsNoOp",
-        "WorkingBodyKept",
-        "UserPauseSticky",
-        "FinishedBodySurvivesPause"
-      ]
+      "constants": { "Rows": "{r1, r2}", "MaxAttempt": "1", "Outcomes": "{\"complete\"}" }
     },
     "Deep-TwoStatic": {
       "expect": "pass",
       "tier": "deep",
       "symmetry": "RowSymmetry",
-      "constants": { "Rows": "{r1, r2}", "ForwardRows": "{}", "MaxAttempt": "1", "Outcomes": "{\"complete\"}" },
-      "properties": [
-        "NoStartWhileUserPaused",
-        "ReplayedOutcomeIsNoOp",
-        "WorkingBodyKept",
-        "UserPauseSticky",
-        "FinishedBodySurvivesPause"
-      ]
+      "constants": { "Rows": "{r1, r2}", "ForwardRows": "{}", "MaxAttempt": "1", "Outcomes": "{\"complete\"}" }
     },
     "Faithful-B02-off": {
       "expect": "violation NoStartWhileUserPaused",
@@ -190,7 +162,8 @@
     "Faithful-B03-off": {
       "expect": "violation QueuedBodyNotSwept",
       "constants": { "ForwardRows": "{}", "FixB03": "FALSE" },
-      "invariants": ["QueuedBodyNotSwept"]
+      "invariants": ["QueuedBodyNotSwept"],
+      "properties": []
     },
     "Faithful-B09-off": {
       "expect": "violation UserPauseSticky",
@@ -207,7 +180,8 @@
     "Faithful-B12-off": {
       "expect": "violation StaleCallbackInert",
       "constants": { "FixB12": "FALSE" },
-      "invariants": ["StaleCallbackInert"]
+      "invariants": ["StaleCallbackInert"],
+      "properties": []
     },
     "Faithful-F1-off": {
       "expect": "violation FinishedBodyNotLost",
@@ -217,7 +191,8 @@
         "DurableCapture": "FALSE",
         "ForegroundReattach": "FALSE"
       },
-      "invariants": ["FinishedBodyNotLost"]
+      "invariants": ["FinishedBodyNotLost"],
+      "properties": []
     },
     "Faithful-F2-off": {
       "expect": "violation UserPauseSticky",
@@ -275,7 +250,8 @@
     "Finding-F4-FinalizingRowWithoutBody": {
       "expect": "violation FinalizingAlwaysHasBody",
       "constants": { "MaxAttempt": "1", "ForegroundReattach": "FALSE" },
-      "invariants": ["FinalizingAlwaysHasBody"]
+      "invariants": ["FinalizingAlwaysHasBody"],
+      "properties": []
     },
     "Finding-F4-VerdictRenameCrash": {
       "expect": "violation VerdictSurvivesCrash",
@@ -307,7 +283,8 @@
         "UsedEventTypes": "{\"pause\", \"retry\", \"admissionGranted\", \"transferStarted\", \"transferProgress\", \"transferRebuilding\", \"taskAdopted\", \"transferFailed\", \"stallDetected\", \"bodyCaptured\", \"bodyAtWorking\", \"finalizeOutcome\", \"promotionCommitted\", \"promotionAbandoned\", \"relaunchObserved\"}",
         "Mutation": "\"none\""
       },
-      "invariants": ["ProjectionSound"]
+      "invariants": ["ProjectionSound"],
+      "properties": []
     },
     "Proposed-F4-VerdictBeforeRename": {
       "expect": "pass",

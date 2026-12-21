@@ -44,7 +44,16 @@
       "FixRestartResetsStopLatch": "TRUE",
       "FixRetryBailClearsTask": "TRUE"
     },
-    "invariants": ["TypeOK"]
+    "invariants": [
+      "TypeOK",
+      "GenerationFencing",
+      "SeekHoldFencing",
+      "PauseIntent",
+      "DetachBeforeStop",
+      "ProxyOwnershipOutsideYieldRace",
+      "NoOrphansOutsideLostAnswer",
+      "CloseStaysEnabled"
+    ]
   },
   "configs": {
     "Current-AutoRecovery": {
@@ -62,16 +71,6 @@
         "EnvFails": "FALSE",
         "AutoRecovery": "TRUE"
       },
-      "invariants": [
-        "TypeOK",
-        "GenerationFencing",
-        "SeekHoldFencing",
-        "PauseIntent",
-        "DetachBeforeStop",
-        "ProxyOwnershipOutsideYieldRace",
-        "NoOrphansOutsideLostAnswer",
-        "CloseStaysEnabled"
-      ],
       "properties": ["BoundedRestarts"]
     },
     "Current-CancelPastCheck": {
@@ -84,30 +83,10 @@
         "ResumeSeeks": "FALSE",
         "EnvFails": "FALSE"
       },
-      "invariants": [
-        "TypeOK",
-        "GenerationFencing",
-        "SeekHoldFencing",
-        "PauseIntent",
-        "DetachBeforeStop",
-        "ProxyOwnershipOutsideYieldRace",
-        "NoOrphansOutsideLostAnswer",
-        "CloseStaysEnabled"
-      ],
       "properties": ["BoundedRestarts"]
     },
     "Current-Core": {
       "expect": "pass",
-      "invariants": [
-        "TypeOK",
-        "GenerationFencing",
-        "SeekHoldFencing",
-        "PauseIntent",
-        "DetachBeforeStop",
-        "ProxyOwnershipOutsideYieldRace",
-        "NoOrphansOutsideLostAnswer",
-        "CloseStaysEnabled"
-      ],
       "properties": ["BoundedRestarts"]
     },
     "Current-RetryRetry": {
@@ -120,16 +99,6 @@
         "ResumeSeeks": "FALSE",
         "UsesProxy": "FALSE"
       },
-      "invariants": [
-        "TypeOK",
-        "GenerationFencing",
-        "SeekHoldFencing",
-        "PauseIntent",
-        "DetachBeforeStop",
-        "ProxyOwnershipOutsideYieldRace",
-        "NoOrphansOutsideLostAnswer",
-        "CloseStaysEnabled"
-      ],
       "properties": ["BoundedRestarts"]
     },
     "Current-SessionExpiry": {
@@ -151,16 +120,8 @@
         "RejectedResultStopped": "FALSE",
         "StopLatchPerSession": "FALSE"
       },
-      "invariants": [
-        "TypeOK",
-        "GenerationFencing",
-        "SeekHoldFencing",
-        "PauseIntent",
-        "DetachBeforeStop",
-        "ProxyOwnershipOutsideYieldRace",
-        "CloseStaysEnabled",
-        "ExpiryReopenOneShot"
-      ],
+      "invariants_remove": ["NoOrphansOutsideLostAnswer"],
+      "invariants_add": ["ExpiryReopenOneShot"],
       "properties": ["BoundedRestarts"]
     },
     "Current-SessionExpiryUser": {
@@ -176,41 +137,25 @@
         "RejectedResultStopped": "FALSE",
         "StopLatchPerSession": "FALSE"
       },
-      "invariants": [
-        "TypeOK",
-        "GenerationFencing",
-        "SeekHoldFencing",
-        "PauseIntent",
-        "DetachBeforeStop",
-        "ProxyOwnershipOutsideYieldRace",
-        "CloseStaysEnabled",
-        "ExpiryReopenOneShot"
-      ],
+      "invariants_remove": ["NoOrphansOutsideLostAnswer"],
+      "invariants_add": ["ExpiryReopenOneShot"],
       "properties": ["BoundedRestarts"]
     },
     "Current-StartStreamingShape": {
       "expect": "pass",
       "constants": { "RejectedResultStopped": "FALSE", "StopLatchPerSession": "FALSE" },
-      "invariants": [
-        "TypeOK",
-        "GenerationFencing",
-        "SeekHoldFencing",
-        "PauseIntent",
-        "DetachBeforeStop",
-        "ProxyOwnershipOutsideYieldRace",
-        "CloseStaysEnabled"
-      ],
+      "invariants_remove": ["NoOrphansOutsideLostAnswer"],
       "properties": ["BoundedRestarts"]
     },
     "Faithful-DetachBeforeStop-off": {
       "expect": "violation DetachBeforeStop",
       "constants": { "StopDetachesFirst": "FALSE" },
-      "invariants_add": ["DetachBeforeStop"]
+      "invariants": ["TypeOK", "DetachBeforeStop"]
     },
     "Faithful-RestartAfterFailureSkipsFinalStop-off": {
       "expect": "violation NoOrphansOutsideLostAnswer",
       "constants": { "StopLatchPerSession": "FALSE", "FixRestartResetsStopLatch": "FALSE" },
-      "invariants_add": ["NoOrphansOutsideLostAnswer"]
+      "invariants": ["TypeOK", "NoOrphansOutsideLostAnswer"]
     },
     "Faithful-RetryWedgedByAttach-off": {
       "expect": "violation TEMPORAL",
@@ -224,11 +169,12 @@
         "FixRetryBailClearsTask": "FALSE"
       },
       "overrides": { "KeepOverlayErrorDuringRestart": "HistoricalOverlayError" },
+      "invariants": ["TypeOK"],
       "properties": ["RetryRuns"]
     },
     "Finding-CancelledReopenLosesAnswer": {
       "expect": "violation NoOrphans",
-      "invariants_add": ["NoOrphans"]
+      "invariants": ["TypeOK", "NoOrphans"]
     },
     "Finding-CancelledReopenLosesAnswer-JoinFix": {
       "expect": "violation JoinCoversCleanup",
@@ -237,11 +183,11 @@
         "FixJoinCancelledTasks": "TRUE",
         "FixSettleSurvivesAttach": "TRUE"
       },
-      "invariants_add": ["JoinCoversCleanup"]
+      "invariants": ["TypeOK", "JoinCoversCleanup"]
     },
     "Finding-ProxyAfterCleanup": {
       "expect": "violation ProxyOwnership",
-      "invariants_add": ["ProxyOwnership"]
+      "invariants": ["TypeOK", "ProxyOwnership"]
     },
     "Finding-ProxyAfterCleanup-Liveness": {
       "expect": "violation TEMPORAL",
@@ -252,15 +198,16 @@
         "MaxUserActions": "1",
         "CancelDropsAnswer": "FALSE"
       },
+      "invariants": ["TypeOK"],
       "properties": ["CloseCleansUp"]
     },
     "Finding-SeekDroppedByAttach": {
       "expect": "violation SeekIntentSurvivesAttach",
-      "invariants_add": ["SeekIntentSurvivesAttach"]
+      "invariants": ["TypeOK", "SeekIntentSurvivesAttach"]
     },
     "Finding-StopNoJoin": {
       "expect": "violation JoinCoversCleanup",
-      "invariants_add": ["JoinCoversCleanup"]
+      "invariants": ["TypeOK", "JoinCoversCleanup"]
     },
     "Finding-StopNoJoin-LateStart": {
       "expect": "violation NoOrphans",
@@ -270,7 +217,7 @@
         "EnvFails": "FALSE",
         "RejectedResultStopped": "FALSE"
       },
-      "invariants_add": ["NoOrphans"]
+      "invariants": ["TypeOK", "NoOrphans"]
     },
     "Finding-UnattendedRestartResetsSeekBudget": {
       "expect": "violation BoundedRestarts",
@@ -292,6 +239,7 @@
       "expect": "pass",
       "specification": "FairSpec",
       "constants": { "UserSeeks": "FALSE", "UserPauses": "FALSE", "ResumeSeeks": "FALSE", "UsesProxy": "FALSE" },
+      "invariants": ["TypeOK"],
       "properties": [
         "CloseCleansUpOutsideRaceAndLost",
         "AbandonedSessionStoppedOutsideLost",
@@ -303,6 +251,7 @@
       "expect": "pass",
       "specification": "FairSpec",
       "constants": { "SessionIds": "{s1, s2}", "MaxGeneration": "6", "MaxUserActions": "1" },
+      "invariants": ["TypeOK"],
       "properties": [
         "CloseCleansUpOutsideRaceAndLost",
         "AbandonedSessionStoppedOutsideLost",
@@ -313,22 +262,23 @@
     "Mutant-AttachUnfenced": {
       "expect": "violation GenerationFencing",
       "constants": { "AttachChecksGeneration": "FALSE" },
-      "invariants_add": ["GenerationFencing"]
+      "invariants": ["TypeOK", "GenerationFencing"]
     },
     "Mutant-BudgetNotEnforced": {
       "expect": "violation BoundedRestarts",
       "constants": { "UsesProxy": "FALSE", "EnvFails": "FALSE", "EscalateOnExhaustedBudget": "FALSE" },
+      "invariants": ["TypeOK"],
       "properties": ["BoundedRestarts"]
     },
     "Mutant-CleanupKeepsProxy": {
       "expect": "violation ProxyOwnershipOutsideYieldRace",
       "constants": { "CleanupClearsProxySlot": "FALSE" },
-      "invariants_add": ["ProxyOwnershipOutsideYieldRace"]
+      "invariants": ["TypeOK", "ProxyOwnershipOutsideYieldRace"]
     },
     "Mutant-CloseSkipsFinalStop": {
       "expect": "violation NoOrphansOutsideLostAnswer",
       "constants": { "CloseSendsFinalStop": "FALSE" },
-      "invariants_add": ["NoOrphansOutsideLostAnswer"]
+      "invariants": ["TypeOK", "NoOrphansOutsideLostAnswer"]
     },
     "Mutant-ExpiryNotOneShot": {
       "expect": "violation ExpiryReopenOneShot",
@@ -347,7 +297,7 @@
         "StopLatchPerSession": "FALSE",
         "ExpiryOneShot": "FALSE"
       },
-      "invariants_add": ["ExpiryReopenOneShot"]
+      "invariants": ["TypeOK", "ExpiryReopenOneShot"]
     },
     "Mutant-RestartRoomTwo": {
       "expect": "violation CloseStaysEnabled",
@@ -357,22 +307,22 @@
     "Mutant-ResumeUnguarded": {
       "expect": "violation PauseIntent",
       "constants": { "ResumeSeekGuarded": "FALSE" },
-      "invariants_add": ["PauseIntent"]
+      "invariants": ["TypeOK", "PauseIntent"]
     },
     "Mutant-RetryDropsPause": {
       "expect": "violation PauseIntent",
       "constants": { "RetryPreservesPause": "FALSE" },
-      "invariants_add": ["PauseIntent"]
+      "invariants": ["TypeOK", "PauseIntent"]
     },
     "Mutant-RetrySkipsJoin": {
       "expect": "violation NoOrphansOutsideLostAnswer",
       "constants": { "RetryJoinsPendingStops": "FALSE" },
-      "invariants_add": ["NoOrphansOutsideLostAnswer"]
+      "invariants": ["TypeOK", "NoOrphansOutsideLostAnswer"]
     },
     "Mutant-SeekClearUnfenced": {
       "expect": "violation SeekHoldFencing",
       "constants": { "SeekClearChecksGeneration": "FALSE" },
-      "invariants_add": ["SeekHoldFencing"]
+      "invariants": ["TypeOK", "SeekHoldFencing"]
     },
     "Mutant-StartupRetryRearms": {
       "expect": "violation BoundedRestarts",
@@ -383,6 +333,7 @@
         "AutoRecovery": "TRUE",
         "StartupRetryOneShot": "FALSE"
       },
+      "invariants": ["TypeOK"],
       "properties": ["BoundedRestarts"]
     },
     "Proposed-ControllerLatch": {
@@ -443,6 +394,7 @@
         "FixJoinCancelledTasks": "TRUE",
         "FixSettleSurvivesAttach": "TRUE"
       },
+      "invariants": ["TypeOK"],
       "properties": ["CloseCleansUp", "AbandonedSessionStopped", "RetryRuns", "SeekHoldReleased"]
     },
     "Proposed-LivenessProxy": {
@@ -457,6 +409,7 @@
         "FixJoinCancelledTasks": "TRUE",
         "FixSettleSurvivesAttach": "TRUE"
       },
+      "invariants": ["TypeOK"],
       "properties": ["CloseCleansUp", "AbandonedSessionStopped", "RetryRuns", "SeekHoldReleased"]
     }
   }

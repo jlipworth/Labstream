@@ -39,109 +39,49 @@
       "FinalizingHasBody",
       "CompleteIsWhole",
       "TrainNeverWedged"
+    ],
+    "properties": [
+      "PlannerRespectsDepth",
+      "PlannerFillsGapsOnly",
+      "CheckpointNeverDiscarded",
+      "NoStartWhileUserPaused",
+      "PauseKeepsHeldBodies",
+      "ReconcileKeepsQueuedBody",
+      "ReconcileNeverFailsOwnedWork",
+      "PauseKeepsFinishedSegment"
     ]
   },
   "configs": {
     "Current-FourSegments": {
       "expect": "pass",
-      "constants": { "NSeg": "4", "WakeWindsDown": "TRUE" },
-      "properties": [
-        "PlannerRespectsDepth",
-        "PlannerFillsGapsOnly",
-        "CheckpointNeverDiscarded",
-        "NoStartWhileUserPaused",
-        "PauseKeepsHeldBodies",
-        "ReconcileKeepsQueuedBody",
-        "ReconcileNeverFailsOwnedWork",
-        "PauseKeepsFinishedSegment"
-      ]
+      "constants": { "NSeg": "4", "WakeWindsDown": "TRUE" }
     },
     "Current-MidAppend": {
       "expect": "pass",
       "constants": { "SegBytes": "2", "NSeg": "2", "WakeWindsDown": "TRUE" },
-      "invariants_remove": ["TrainNeverWedged"],
-      "properties": [
-        "PlannerRespectsDepth",
-        "PlannerFillsGapsOnly",
-        "CheckpointNeverDiscarded",
-        "NoStartWhileUserPaused",
-        "PauseKeepsHeldBodies",
-        "ReconcileKeepsQueuedBody",
-        "ReconcileNeverFailsOwnedWork",
-        "PauseKeepsFinishedSegment"
-      ]
+      "invariants_remove": ["TrainNeverWedged"]
     },
     "Current-Restart": {
       "expect": "pass",
-      "constants": { "MaxRestarts": "1", "WakeWindsDown": "TRUE" },
-      "properties": [
-        "PlannerRespectsDepth",
-        "PlannerFillsGapsOnly",
-        "CheckpointNeverDiscarded",
-        "NoStartWhileUserPaused",
-        "PauseKeepsHeldBodies",
-        "ReconcileKeepsQueuedBody",
-        "ReconcileNeverFailsOwnedWork",
-        "PauseKeepsFinishedSegment"
-      ]
+      "constants": { "MaxRestarts": "1", "WakeWindsDown": "TRUE" }
     },
     "Current-Retry": {
       "expect": "pass",
-      "constants": { "MaxAttempt": "2" },
-      "properties": [
-        "PlannerRespectsDepth",
-        "PlannerFillsGapsOnly",
-        "CheckpointNeverDiscarded",
-        "NoStartWhileUserPaused",
-        "PauseKeepsHeldBodies",
-        "ReconcileKeepsQueuedBody",
-        "ReconcileNeverFailsOwnedWork",
-        "PauseKeepsFinishedSegment"
-      ]
+      "constants": { "MaxAttempt": "2" }
     },
     "Current-Train": {
-      "expect": "pass",
-      "properties": [
-        "PlannerRespectsDepth",
-        "PlannerFillsGapsOnly",
-        "CheckpointNeverDiscarded",
-        "NoStartWhileUserPaused",
-        "PauseKeepsHeldBodies",
-        "ReconcileKeepsQueuedBody",
-        "ReconcileNeverFailsOwnedWork",
-        "PauseKeepsFinishedSegment"
-      ]
+      "expect": "pass"
     },
     "Deep-RetryRestart": {
       "expect": "pass",
       "tier": "deep",
-      "constants": { "MaxAttempt": "2", "MaxRestarts": "1" },
-      "properties": [
-        "PlannerRespectsDepth",
-        "PlannerFillsGapsOnly",
-        "CheckpointNeverDiscarded",
-        "NoStartWhileUserPaused",
-        "PauseKeepsHeldBodies",
-        "ReconcileKeepsQueuedBody",
-        "ReconcileNeverFailsOwnedWork",
-        "PauseKeepsFinishedSegment"
-      ]
+      "constants": { "MaxAttempt": "2", "MaxRestarts": "1" }
     },
     "Deep-TwoRows": {
       "expect": "pass",
       "tier": "deep",
       "symmetry": "RowSymmetry",
-      "constants": { "Rows": "{r1, r2}", "NSeg": "2", "AllowFailure": "FALSE" },
-      "properties": [
-        "PlannerRespectsDepth",
-        "PlannerFillsGapsOnly",
-        "CheckpointNeverDiscarded",
-        "NoStartWhileUserPaused",
-        "PauseKeepsHeldBodies",
-        "ReconcileKeepsQueuedBody",
-        "ReconcileNeverFailsOwnedWork",
-        "PauseKeepsFinishedSegment"
-      ]
+      "constants": { "Rows": "{r1, r2}", "NSeg": "2", "AllowFailure": "FALSE" }
     },
     "Faithful-B00-off": {
       "expect": "violation CheckpointNeverDiscarded",
@@ -159,12 +99,14 @@
     "Faithful-B03-off": {
       "expect": "violation QueuedBodyNotSwept",
       "constants": { "FixB03": "FALSE" },
-      "invariants": ["QueuedBodyNotSwept"]
+      "invariants": ["QueuedBodyNotSwept"],
+      "properties": []
     },
     "Faithful-B22-off": {
       "expect": "violation HeldBodyNotSweptBeforeManifest",
       "constants": { "FixB22": "FALSE" },
-      "invariants": ["HeldBodyNotSweptBeforeManifest"]
+      "invariants": ["HeldBodyNotSweptBeforeManifest"],
+      "properties": []
     },
     "Faithful-R2-off": {
       "expect": "violation ReconcileKeepsQueuedBody",
@@ -203,7 +145,8 @@
     "Finding-R1-StrandedDrain": {
       "expect": "violation TrainNeverStranded",
       "constants": { "AllowFailure": "FALSE", "ForegroundReattach": "FALSE" },
-      "invariants": ["TrainNeverStranded"]
+      "invariants": ["TrainNeverStranded"],
+      "properties": []
     },
     "Finding-R2-UndeliveredBodyLost": {
       "expect": "violation ReconcileKeepsUndeliveredBody",
@@ -214,7 +157,8 @@
     "Finding-R4-HeldBodiesStarveHead": {
       "expect": "violation TrainNeverWedged",
       "constants": { "SegBytes": "2", "WakeWindsDown": "TRUE" },
-      "invariants": ["TrainNeverWedged"]
+      "invariants": ["TrainNeverWedged"],
+      "properties": []
     },
     "Liveness-Train": {
       "expect": "pass",
@@ -226,12 +170,14 @@
     "Mutant-NoAlignment": {
       "expect": "violation AppendsAligned",
       "constants": { "CheckAlignment": "FALSE" },
-      "invariants": ["AppendsAligned"]
+      "invariants": ["AppendsAligned"],
+      "properties": []
     },
     "Mutant-NoEpochCheck": {
       "expect": "violation StaleTrainBodyInert",
       "constants": { "MaxRestarts": "1", "CheckTrainEpoch": "FALSE" },
-      "invariants": ["StaleTrainBodyInert"]
+      "invariants": ["StaleTrainBodyInert"],
+      "properties": []
     },
     "Mutant-NoForegroundRefresh": {
       "expect": "violation TEMPORAL",
@@ -262,33 +208,13 @@
     },
     "Proposed-MidAppend": {
       "expect": "pass",
-      "constants": { "SegBytes": "2", "NSeg": "2", "FixHeadGapPlanned": "TRUE", "WakeWindsDown": "TRUE" },
-      "properties": [
-        "PlannerRespectsDepth",
-        "PlannerFillsGapsOnly",
-        "CheckpointNeverDiscarded",
-        "NoStartWhileUserPaused",
-        "PauseKeepsHeldBodies",
-        "ReconcileKeepsQueuedBody",
-        "ReconcileNeverFailsOwnedWork",
-        "PauseKeepsFinishedSegment"
-      ]
+      "constants": { "SegBytes": "2", "NSeg": "2", "FixHeadGapPlanned": "TRUE", "WakeWindsDown": "TRUE" }
     },
     "Proposed-Train": {
       "expect": "pass",
       "constants": { "FixDrainContinues": "TRUE" },
       "invariants_remove": ["TrainNeverWedged"],
-      "invariants_add": ["TrainNeverStranded"],
-      "properties": [
-        "PlannerRespectsDepth",
-        "PlannerFillsGapsOnly",
-        "CheckpointNeverDiscarded",
-        "NoStartWhileUserPaused",
-        "PauseKeepsHeldBodies",
-        "ReconcileKeepsQueuedBody",
-        "ReconcileNeverFailsOwnedWork",
-        "PauseKeepsFinishedSegment"
-      ]
+      "invariants_add": ["TrainNeverStranded"]
     }
   }
 }
