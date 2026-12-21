@@ -31,7 +31,7 @@ private func fakeProbe(delays: [Duration], successes: Set<Int>,
     let start = clock.now
     let result = await PreferredProbe.firstSuccess(
         count: 4,
-        fakeProbe(delays: [.milliseconds(10), .seconds(30), .seconds(30), .milliseconds(50)],
+        fakeProbe(delays: [.milliseconds(10), .seconds(30), .seconds(30), .seconds(5)],
                   successes: [0, 3], log: log))
     let elapsed = clock.now - start
     #expect(result?.index == 0)
@@ -122,13 +122,19 @@ private func gaugedProbe(delays: [Duration], successes: Set<Int>,
 }
 
 /// A probe that ignores cancellation, like a connection attempt the system keeps open
+private let uncancellableProbeQueue = DispatchQueue(
+    label: "PreferredProbeTests.uncancellable",
+    qos: .userInitiated,
+    attributes: .concurrent
+)
+
 /// until its own timeout: it always takes `delays[index]`.
 private func uncancellableProbe(delays: [Duration], successes: Set<Int>) -> @Sendable (Int) async -> Int? {
     { index in
         let nanoseconds = UInt64(delays[index].components.seconds) * 1_000_000_000
             + UInt64(delays[index].components.attoseconds / 1_000_000_000)
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            DispatchQueue.global().asyncAfter(deadline: .now() + .nanoseconds(Int(nanoseconds))) {
+            uncancellableProbeQueue.asyncAfter(deadline: .now() + .nanoseconds(Int(nanoseconds))) {
                 continuation.resume()
             }
         }
@@ -148,7 +154,7 @@ private func uncancellableProbe(delays: [Duration], successes: Set<Int>) -> @Sen
     #expect(clock.now - start < .seconds(1))
 }
 
-private let directOnly = PreferredProbe.EarlyAcceptance(grace: .milliseconds(100)) { $0 != 2 }
+private let directOnly = PreferredProbe.EarlyAcceptance(grace: .milliseconds(40)) { $0 != 2 }
 
 @Test func graceAcceptsLowerRankedSuccessWhenPreferredCandidateHangs() async {
     // The preferred (local) candidate is unroutable and hangs until its timeout; the remote
@@ -157,7 +163,7 @@ private let directOnly = PreferredProbe.EarlyAcceptance(grace: .milliseconds(100
     let start = clock.now
     let result = await PreferredProbe.firstSuccess(
         count: 2, earlyAcceptance: directOnly,
-        uncancellableProbe(delays: [.seconds(3), .milliseconds(10)], successes: [1]))
+        uncancellableProbe(delays: [.seconds(3), .milliseconds(5)], successes: [1]))
     #expect(result?.index == 1)
     #expect(clock.now - start < .seconds(1))
 }
@@ -165,8 +171,8 @@ private let directOnly = PreferredProbe.EarlyAcceptance(grace: .milliseconds(100
 @Test func preferredCandidateAnsweringWithinGraceStillWins() async {
     // The remote candidate answers first, but the preferred one answers inside the grace.
     let result = await PreferredProbe.firstSuccess(
-        count: 2, earlyAcceptance: PreferredProbe.EarlyAcceptance(grace: .milliseconds(400)) { _ in true },
-        fakeProbe(delays: [.milliseconds(60), .milliseconds(5)], successes: [0, 1]))
+        count: 2, earlyAcceptance: PreferredProbe.EarlyAcceptance(grace: .milliseconds(250)) { _ in true },
+        fakeProbe(delays: [.milliseconds(15), .milliseconds(2)], successes: [0, 1]))
     #expect(result?.index == 0)
 }
 
@@ -175,7 +181,7 @@ private let directOnly = PreferredProbe.EarlyAcceptance(grace: .milliseconds(100
     // candidate is awaited even though it answers well after the grace.
     let result = await PreferredProbe.firstSuccess(
         count: 3, earlyAcceptance: directOnly,
-        fakeProbe(delays: [.milliseconds(300), .milliseconds(5), .milliseconds(5)],
+        fakeProbe(delays: [.milliseconds(100), .milliseconds(2), .milliseconds(2)],
                   successes: [0, 2]))
     #expect(result?.index == 0)
 }
@@ -186,19 +192,46 @@ private let directOnly = PreferredProbe.EarlyAcceptance(grace: .milliseconds(100
     let early = PreferredProbe.EarlyAcceptance(grace: .milliseconds(150)) { _ in true }
     let result = await PreferredProbe.firstSuccess(
         count: 3, earlyAcceptance: early,
-        uncancellableProbe(delays: [.seconds(3), .milliseconds(40), .milliseconds(5)],
+        uncancellableProbe(delays: [.seconds(3), .milliseconds(10), .milliseconds(2)],
                            successes: [1, 2]))
     #expect(result?.index == 1)
 }
 
+private actor StartedCountGate {
+    private var started: Set<Int> = []
+    private var waiters: [(target: Int, continuation: CheckedContinuation<Void, Never>)] = []
+
+    func recordStart(_ index: Int) {
+        started.insert(index)
+        let ready = waiters.filter { started.count >= $0.target }
+        waiters.removeAll { started.count >= $0.target }
+        for waiter in ready { waiter.continuation.resume() }
+    }
+
+    func waitUntilStarted(count target: Int) async {
+        guard started.count < target else { return }
+        await withCheckedContinuation { continuation in
+            waiters.append((target, continuation))
+        }
+    }
+}
+
 @Test func callerCancellationReturnsNilAndCancelsProbes() async {
     let log = CancellationLog()
+    let started = StartedCountGate()
     let task = Task {
-        await PreferredProbe.firstSuccess(
-            count: 2,
-            fakeProbe(delays: [.seconds(30), .seconds(30)], successes: [0, 1], log: log))
+        await PreferredProbe.firstSuccess(count: 2) { index -> Int? in
+            await started.recordStart(index)
+            do {
+                try await Task.sleep(for: .seconds(30))
+            } catch {
+                await log.record(index)
+                return nil
+            }
+            return index
+        }
     }
-    try? await Task.sleep(for: .milliseconds(50))
+    await started.waitUntilStarted(count: 2)
     task.cancel()
     let result = await task.value
     #expect(result == nil)

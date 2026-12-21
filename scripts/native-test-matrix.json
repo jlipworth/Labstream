@@ -28,7 +28,7 @@
     "pmskit-correctness": {
       "kind": "correctness",
       "command": [
-        "swift", "test", "--package-path", "PMSKit", "--no-parallel",
+        "swift", "test", "--package-path", "PMSKit",
         "--skip", "Live.*ProbeTests"
       ]
     },

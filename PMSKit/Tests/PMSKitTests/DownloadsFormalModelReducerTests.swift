@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import Testing
 @testable import PMSKit
@@ -97,57 +98,170 @@ struct DownloadsFormalModelReducerTests {
     }
 
     @Test("Only relaunchObserved reads facts")
-    func onlyRelaunchReadsFacts() {
+    func onlyRelaunchReadsFacts() async {
         // The table stores one result per state and event for every event but relaunchObserved,
         // so that result must not depend on the facts. Every state with at most one history
         // field set is tried against the whole fact space; every other state against a spread
         // of it in which every value of every fact field occurs.
         let spread = stride(from: 0, to: Table.facts.count, by: 37).map { Table.facts[$0] }
             + [Table.facts[Table.facts.count - 1]]
-        var failures: [String] = []
-        func check(_ states: [DownloadLifecycleState], against probes: [DownloadRowFacts]) {
-            for state in states {
-                for event in Table.events {
-                    let expected = Table.reduce(state, event, Table.facts[0])
-                    for facts in probes where !Table.same(Table.reduce(state, event, facts), expected) {
-                        failures.append("\(Table.encode(event)) reads \(Table.encode(facts))")
-                        break
+        let events = Table.events
+        let defaultFacts = Table.facts[0]
+        let failures = LockedFailureCollector()
+        func check(_ states: [DownloadLifecycleState], against probes: [DownloadRowFacts]) async {
+            await parallelForChunks(count: states.count) { range in
+                var localFailures: [String] = []
+                for index in range {
+                    let state = states[index]
+                    for event in events {
+                        let expected = Table.reduce(state, event, defaultFacts)
+                        for facts in probes where !Table.same(Table.reduce(state, event, facts), expected) {
+                            localFailures.append("\(Table.encode(event)) reads \(Table.encode(facts))")
+                            break
+                        }
                     }
                 }
+                if !localFailures.isEmpty { failures.append(contentsOf: localFailures) }
             }
         }
-        check(Table.singleFieldStates, against: Table.facts)
-        check(Table.states, against: spread)
-        #expect(failures.isEmpty, "\(failures.prefix(5))")
+        await check(Table.singleFieldStates, against: Table.facts)
+        await check(Table.states, against: spread)
+        let collected = failures.snapshot()
+        #expect(collected.isEmpty, "\(collected.prefix(5))")
     }
 
     @Test("relaunchObserved reads lifecycle and pauseCause, and writes those, lastFailure and admissionIntent")
-    func relaunchIsLocal() {
+    func relaunchIsLocal() async {
         // The relaunch grid holds only the states whose history is empty but for pauseCause.
         // For every other state the result is that grid's result with the other fields carried
         // over; lastFailure and admissionIntent are the ones relaunch set, or else the state's own.
-        var failures: [String] = []
-        for state in Table.states {
-            let core = Table.relaunchCore(state)
-            for facts in Table.facts {
-                let whole = Table.reduce(state, .relaunchObserved, facts)
-                guard case .applied(let coreNext, let effects) =
-                        Table.reduce(core, .relaunchObserved, facts) else {
-                    failures.append("rejected: \(Table.encode(core)) \(Table.encode(facts))")
-                    continue
-                }
-                var carried = state
-                carried.lifecycle = coreNext.lifecycle
-                carried.history.pauseCause = coreNext.history.pauseCause
-                carried.history.lastFailure = coreNext.history.lastFailure ?? state.history.lastFailure
-                carried.history.admissionIntent = coreNext.history.admissionIntent
-                    ?? state.history.admissionIntent
-                if !Table.same(whole, .applied(carried, effects)) {
-                    failures.append("\(Table.encode(state)) \(Table.encode(facts))")
-                }
+        let allFacts = Table.facts
+        let allStates = Table.states
+        let coreStates = Array(allStates.prefix(Table.relaunchStateCount))
+        let pauseStride = Table.pauseCauses.count + 1
+        var lifecycleIndices: [DownloadLifecycle: Int] = [:]
+        for (offset, lifecycle) in DownloadLifecycle.allCases.enumerated() {
+            lifecycleIndices[lifecycle] = offset
+        }
+        var pauseIndices: [DownloadPauseCause: Int] = [:]
+        for (offset, cause) in Table.pauseCauses.enumerated() {
+            pauseIndices[cause] = offset + 1
+        }
+        let lifecycleLookup = lifecycleIndices
+        let pauseLookup = pauseIndices
+
+        // Precompute the 63 x 1,280 relaunchCore grid once rather than per full state.
+        let gridStorage = LockedGridRows(count: coreStates.count)
+        await parallelForChunks(count: coreStates.count) { range in
+            for coreIndex in range {
+                let core = coreStates[coreIndex]
+                let row = allFacts.map { Table.reduce(core, .relaunchObserved, $0) }
+                gridStorage.set(row, at: coreIndex)
             }
         }
-        #expect(failures.isEmpty, "\(failures.prefix(5))")
+        let relaunchGrid = gridStorage.rows()
+
+        let failures = LockedFailureCollector()
+        await parallelForChunks(count: allStates.count) { range in
+            var localFailures: [String] = []
+            for stateIndex in range {
+                let state = allStates[stateIndex]
+                let coreIndex = lifecycleLookup[state.lifecycle]! * pauseStride
+                    + (state.history.pauseCause.flatMap { pauseLookup[$0] } ?? 0)
+                let core = coreStates[coreIndex]
+                let coreRow = relaunchGrid[coreIndex]
+                for (factIndex, facts) in allFacts.enumerated() {
+                    let whole = Table.reduce(state, .relaunchObserved, facts)
+                    guard case .applied(let coreNext, let effects) = coreRow[factIndex] else {
+                        localFailures.append("rejected: \(Table.encode(core)) \(Table.encode(facts))")
+                        continue
+                    }
+                    var carried = state
+                    carried.lifecycle = coreNext.lifecycle
+                    carried.history.pauseCause = coreNext.history.pauseCause
+                    carried.history.lastFailure = coreNext.history.lastFailure ?? state.history.lastFailure
+                    carried.history.admissionIntent = coreNext.history.admissionIntent
+                        ?? state.history.admissionIntent
+                    if !Table.same(whole, .applied(carried, effects)) {
+                        localFailures.append("\(Table.encode(state)) \(Table.encode(facts))")
+                    }
+                }
+            }
+            if !localFailures.isEmpty { failures.append(contentsOf: localFailures) }
+        }
+        let collected = failures.snapshot()
+        #expect(collected.isEmpty, "\(collected.prefix(5))")
+    }
+}
+
+private let reducerTestWorkerQueue = DispatchQueue(
+    label: "DownloadsFormalModelReducerTests.worker",
+    qos: .utility,
+    attributes: .concurrent
+)
+
+/// Runs `body` across bounded `.utility` worker chunks without blocking Swift Concurrency's
+/// cooperative thread pool or saturating the default global GCD queue needed by concurrent tests.
+private func parallelForChunks(
+    count: Int,
+    body: @escaping @Sendable (Range<Int>) -> Void
+) async {
+    guard count > 0 else { return }
+    let cpus = ProcessInfo.processInfo.activeProcessorCount
+    let maxWorkers = cpus > 4 ? min(6, cpus - 2) : max(1, cpus)
+    let workers = min(count, maxWorkers)
+    let chunkSize = (count + workers - 1) / workers
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        let group = DispatchGroup()
+        for worker in 0..<workers {
+            let start = worker * chunkSize
+            guard start < count else { break }
+            let end = min(count, start + chunkSize)
+            reducerTestWorkerQueue.async(group: group) {
+                body(start..<end)
+            }
+        }
+        group.notify(queue: reducerTestWorkerQueue) {
+            continuation.resume()
+        }
+    }
+}
+
+private final class LockedFailureCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+
+    func append(contentsOf newItems: [String]) {
+        lock.lock()
+        items.append(contentsOf: newItems)
+        lock.unlock()
+    }
+
+    func snapshot() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return items
+    }
+}
+
+private final class LockedGridRows: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [[DownloadLifecycleTransition]]
+
+    init(count: Int) {
+        storage = Array(repeating: [], count: count)
+    }
+
+    func set(_ row: [DownloadLifecycleTransition], at index: Int) {
+        lock.lock()
+        storage[index] = row
+        lock.unlock()
+    }
+
+    func rows() -> [[DownloadLifecycleTransition]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
     }
 }
 

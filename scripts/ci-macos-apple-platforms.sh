@@ -215,6 +215,6 @@ run_logged ios-ipados-build \
 check_result_bundle "$evidence_dir/ios-ipados-build.xcresult"
 
 run_logged pmskit-tests \
-  swift test --package-path PMSKit --scratch-path "$swift_scratch" --no-parallel
+  swift test --package-path PMSKit --scratch-path "$swift_scratch"
 
 printf 'ci-macos: all native checks passed\n'
