@@ -13,6 +13,69 @@ struct SideAssetRefreshReviewTests {
     nonisolated private static let png = Data(base64Encoded:
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
 
+    @Test(arguments: [DownloadBackendKind.jellyfin, .emby])
+    func mediaBrowserSubtitlesPreserveStreamIdentityAndAuth(_ backend: DownloadBackendKind) async throws {
+        let f = try await P7PlaybackFixture(status: .complete)
+        try #require(await p6AwaitTask(f.manager.completedSideAssetInventoryWorker))
+        f.manager.setQueuePausedForTesting(false)
+        _ = await f.store.updateMetadataAsync(for: f.key) {
+            $0.backendKind = backend
+            $0.mediaSourceID = "source"
+        }
+        let requests = TestLockedBox<[URLRequest]>([])
+        let stub = TestURLProtocolStub { request in
+            requests.withValue { $0.append(request) }
+            let body = Data("1\n00:00:00,000 --> 00:00:01,000\nTest\n\n".utf8)
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+        }
+        let transport = URLSession(configuration: stub.configuration)
+        defer { transport.invalidateAndCancel() }
+        f.manager.optionalSideAssetSessionForTesting = transport
+        let server = URL(string: "https://media.example.invalid/base")!
+        let identity = MediaBrowserClientIdentity(client: "test", device: "test", deviceId: "test", version: "1")
+        let part = Part(id: 1, key: "part", streams: [
+            .init(id: 10, streamType: 3, codec: "pgs"),
+            .init(id: 11, streamType: 3, index: 4, codec: "subrip"),
+            .init(id: 12, streamType: 3, codec: "webvtt")
+        ])
+        func cache(source: String?, part: Part?) {
+            if backend == .emby {
+                f.manager.cacheEmbyTextSubtitles(for: f.key, itemId: "item", mediaSourceId: source, part: part,
+                    server: server, token: "fixture", identity: identity, userId: "user")
+            } else {
+                f.manager.cacheJellyfinTextSubtitles(for: f.key, itemId: "item", mediaSourceId: source, part: part,
+                    server: server, token: "fixture", identity: identity)
+            }
+        }
+        let registry = f.manager.downloadWorkRegistry
+        let before = registry.snapshot()
+        cache(source: nil, part: part)
+        cache(source: "", part: part)
+        cache(source: "source", part: nil)
+        #expect(registry.snapshot() == before)
+
+        cache(source: "source", part: part)
+        try #require(await p6AwaitTask(Task { await registry.waitForSideCacheForTesting(for: f.key) }))
+        let paths = requests.value.compactMap { $0.url?.path }
+        #expect(paths == ["/base/Videos/item/source/Subtitles/4/Stream.srt",
+                          "/base/Videos/item/source/Subtitles/12/Stream.vtt"])
+        for request in requests.value {
+            let auth = try #require(request.value(forHTTPHeaderField: "Authorization"))
+            #expect(auth.contains("Token=\"fixture\""))
+            #expect(auth.contains("UserId=\"user\"") == (backend == .emby))
+            #expect(request.url?.query == nil)
+        }
+        let tracks = try #require(f.store.record(for: f.key)?.metadata?.offlineTextSubtitles)
+        #expect(tracks.map(\.id) == [11, 12])
+        #expect(tracks.map(\.displayName) == ["Subtitle 2", "Subtitle 3"])
+        let destinations = [(11, "srt"), (12, "vtt")].map { id, ext in
+            f.store.textSubtitleDestinationURL(ratingKey: f.key.ratingKey, streamID: id, ext: ext)
+        }
+        #expect(tracks.map(\.relativePath) == destinations.map(\.lastPathComponent))
+        #expect(destinations.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+        await f.finish()
+    }
+
     enum SavedPart: CaseIterable {
         case reordered, legacy, removed
 

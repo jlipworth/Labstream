@@ -2,13 +2,8 @@ import Foundation
 import PMSKit
 import os
 
-// GH #135 Stage 5c: the offline SIDE-ASSET caching cluster, split out of the DownloadManager
-// god-object into its own file. Behavior-unchanged — the same @MainActor methods (an extension of a
-// @MainActor class inherits its isolation), relocated verbatim: poster art (Plex/Jellyfin/Emby),
-// text subtitles (Plex/Jellyfin), Plex/Emby BIF trick-play indices, and per-chapter images — each a
-// best-effort cache that never fails the media download. (Stage 7 will further unify these into one
-// fetch→write→persist→refresh helper; this is the file-level separation.)
-
+// Optional artwork, subtitles and trick-play data are scoped to a download attempt.
+// A failed side-asset fetch must never fail the media download.
 extension DownloadManager {
 
     /// Poster-only hydration must not wait for P4 admission or backend negotiation. Reuse the
@@ -525,63 +520,42 @@ extension DownloadManager {
         cacheTextSubtitles(for: attemptKey, pending: pending)
     }
 
-    func cacheJellyfinTextSubtitles(for attemptKey: DownloadAttemptKey,
-                                           itemId: String,
-                                           mediaSourceId: String?,
-                                           part: Part?,
-                                           server: URL,
-                                           token: String,
-                                           identity: JellyfinClientIdentity) {
-        guard let mediaSourceId, !mediaSourceId.isEmpty, let part else { return }
-        let pending: [PendingSubtitle] = part.subtitleStreams.enumerated()
-            .filter { OfflineTextSubtitleCachePlanner.isCompatibleTextSubtitle($0.element) }
-            .compactMap { fallbackIndex, stream in
-                let ext = OfflineTextSubtitleCachePlanner.fileExtension(for: stream)
-                let streamIndex = stream.index ?? stream.id
-                guard let request = try? JellyfinLibrary.textSubtitleRequest(server: server, token: token,
-                                                                             identity: identity, itemId: itemId,
-                                                                             mediaSourceId: mediaSourceId,
-                                                                             streamIndex: streamIndex, format: ext)
-                else { return nil }
-                let destination = store.textSubtitleDestinationURL(ratingKey: attemptKey.ratingKey, streamID: stream.id, ext: ext)
-                guard let staging = store.attemptStagingURL(for: attemptKey, stableURL: destination) else { return nil }
-                return PendingSubtitle(
-                    request: request, destination: destination, staging: staging,
-                    track: OfflineTextSubtitleCachePlanner.track(for: stream,
-                                                                 relativePath: destination.lastPathComponent,
-                                                                 fallbackIndex: fallbackIndex))
-            }
-        cacheTextSubtitles(for: attemptKey, pending: pending)
+    func cacheJellyfinTextSubtitles(for attemptKey: DownloadAttemptKey, itemId: String,
+                                    mediaSourceId: String?, part: Part?, server: URL, token: String,
+                                    identity: JellyfinClientIdentity) {
+        cacheMediaBrowserTextSubtitles(for: attemptKey, mediaSourceId: mediaSourceId, part: part) { source, index, ext in
+            try JellyfinLibrary.textSubtitleRequest(server: server, token: token, identity: identity,
+                                                    itemId: itemId, mediaSourceId: source, streamIndex: index, format: ext)
+        }
     }
 
-    func cacheEmbyTextSubtitles(for attemptKey: DownloadAttemptKey,
-                                itemId: String,
-                                mediaSourceId: String?,
-                                part: Part?,
-                                server: URL,
-                                token: String,
-                                identity: EmbyClientIdentity,
-                                userId: String) {
+    func cacheEmbyTextSubtitles(for attemptKey: DownloadAttemptKey, itemId: String,
+                               mediaSourceId: String?, part: Part?, server: URL, token: String,
+                               identity: EmbyClientIdentity, userId: String) {
+        cacheMediaBrowserTextSubtitles(for: attemptKey, mediaSourceId: mediaSourceId, part: part) { source, index, ext in
+            try EmbyLibrary.textSubtitleRequest(server: server, token: token, identity: identity, userId: userId,
+                                                itemId: itemId, mediaSourceId: source, streamIndex: index, format: ext)
+        }
+    }
+
+    private func cacheMediaBrowserTextSubtitles(
+        for attemptKey: DownloadAttemptKey, mediaSourceId: String?, part: Part?,
+        makeRequest: (String, Int, String) throws -> URLRequest
+    ) {
         guard let mediaSourceId, !mediaSourceId.isEmpty, let part else { return }
-        let pending: [PendingSubtitle] = part.subtitleStreams.enumerated()
-            .filter { OfflineTextSubtitleCachePlanner.isCompatibleTextSubtitle($0.element) }
-            .compactMap { fallbackIndex, stream in
-                let ext = OfflineTextSubtitleCachePlanner.fileExtension(for: stream)
-                let streamIndex = stream.index ?? stream.id
-                guard let request = try? EmbyLibrary.textSubtitleRequest(server: server, token: token,
-                                                                         identity: identity, userId: userId,
-                                                                         itemId: itemId,
-                                                                         mediaSourceId: mediaSourceId,
-                                                                         streamIndex: streamIndex, format: ext)
-                else { return nil }
-                let destination = store.textSubtitleDestinationURL(ratingKey: attemptKey.ratingKey, streamID: stream.id, ext: ext)
-                guard let staging = store.attemptStagingURL(for: attemptKey, stableURL: destination) else { return nil }
-                return PendingSubtitle(
-                    request: request, destination: destination, staging: staging,
-                    track: OfflineTextSubtitleCachePlanner.track(for: stream,
-                                                                 relativePath: destination.lastPathComponent,
-                                                                 fallbackIndex: fallbackIndex))
-            }
+        // Keep the original subtitle ordinal for unnamed tracks. The server wants the stream
+        // index, but the local path and saved track always use the stable stream ID.
+        let pending = part.subtitleStreams.enumerated().compactMap { fallbackIndex, stream -> PendingSubtitle? in
+            guard OfflineTextSubtitleCachePlanner.isCompatibleTextSubtitle(stream) else { return nil }
+            let ext = OfflineTextSubtitleCachePlanner.fileExtension(for: stream)
+            guard let request = try? makeRequest(mediaSourceId, stream.index ?? stream.id, ext) else { return nil }
+            let destination = store.textSubtitleDestinationURL(ratingKey: attemptKey.ratingKey, streamID: stream.id, ext: ext)
+            guard let staging = store.attemptStagingURL(for: attemptKey, stableURL: destination) else { return nil }
+            return PendingSubtitle(
+                request: request, destination: destination, staging: staging,
+                track: OfflineTextSubtitleCachePlanner.track(for: stream, relativePath: destination.lastPathComponent,
+                                                             fallbackIndex: fallbackIndex))
+        }
         cacheTextSubtitles(for: attemptKey, pending: pending)
     }
 
@@ -596,12 +570,7 @@ extension DownloadManager {
         let track: OfflineTextSubtitleTrack?
     }
 
-    /// #135 Stage 7: shared text-subtitle cache tail for Plex and Jellyfin. Fetch+write each
-    /// pre-resolved sidecar OFF the main actor; a stream that fails is skipped, and on success its
-    /// pre-computed track is accumulated. Persist the lot + refresh if any landed. Best-effort — the
-    /// whole cache failing never fails the media download. The two public entry points differ ONLY in
-    /// how each stream's request is built (Plex token-in-query URL from the stream key; Jellyfin
-    /// authenticated request by stream index), so that is all they resolve before delegating.
+    /// All three backends publish only tracks whose sidecars were reused or successfully promoted.
     private func cacheTextSubtitles(for attemptKey: DownloadAttemptKey, pending: [PendingSubtitle]) {
         guard !pending.isEmpty else { return }
         guard let sourceIdentity = store.sideAssetSourceIdentity(for: attemptKey) else { return }
