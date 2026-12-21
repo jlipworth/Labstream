@@ -1280,8 +1280,9 @@ extension PlaybackController {
         finalTargetRebuildPolicy.recordFinalTarget(offsetMs: targetMs)
         finalTargetSettleTask?.cancel()
         let observedPlaybackGeneration = playbackGeneration
+        let settleNanos = finalTargetSettleNanos
         finalTargetSettleTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: Self.finalTargetSettleNanos)
+            try? await Task.sleep(nanoseconds: settleNanos)
             guard let self else { return }
             // Any early-out here means the rebuild won't actually run, so release the hold to
             // avoid freezing the label. Cancellation = superseded by a newer seek (which set its

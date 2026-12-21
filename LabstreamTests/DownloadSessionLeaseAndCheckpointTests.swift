@@ -156,10 +156,10 @@ struct P6OpaqueResumeTests {
         let request = URLRequest(url: URL(string: "https://\(host)/opaque")!)
         try session.start(ratingKey: key.ratingKey, with: request, byteRangeCheckpoint: false)
         try #require(await requests.waitForCount(1).count == 1)
-        let paused = DispatchSemaphore(value: 0)
-        session.onChange = { if store.record(for: key)?.status == .paused { paused.signal() } }
+        let paused = P6Acknowledgement<Void>()
+        session.onChange = { if store.record(for: key)?.status == .paused { paused.signal(()) } }
         session.pause(ratingKey: key.ratingKey)
-        try #require(await p6Signal(paused))
+        try #require(await paused.wait(seconds: 10) != nil)
         // CFNetwork blob decoding is outside this pin. The factory returns a REAL suspended
         // download task, which must pass the production persistence/halt/generation admission.
         session.opaqueResumeTaskForTesting = { [weak session] transport, _ in

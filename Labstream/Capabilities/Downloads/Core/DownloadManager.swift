@@ -381,9 +381,12 @@ public final class DownloadManager {
 
     private static let queuePausedDefaultsKey = "downloads.queuePaused"
 
+    /// Preference store backing persisted queue pause and admission preferences (`.standard` in production).
+    @ObservationIgnored let preferencesDefaults: UserDefaults
+
     /// User-controlled queue pause. Persisted so a relaunch does not immediately restart
     /// server-prep polling or paused transfers the user intentionally stopped before refreshing.
-    public private(set) var isQueuePaused: Bool = UserDefaults.standard.bool(forKey: queuePausedDefaultsKey)
+    public private(set) var isQueuePaused: Bool
 
     /// Last error per ratingKey, for UI surfacing.
     public internal(set) var lastError: [String: DownloadError] = [:]
@@ -503,6 +506,9 @@ public final class DownloadManager {
     /// separate persisted deadline and server-truth grace policies.
     var optimizePollInterval: TimeInterval = 5
     var embyConvertPollInterval: TimeInterval = 5
+    #if DEBUG
+    @ObservationIgnored var staticHandoffCheckInterval: Duration = DownloadManager.staticHandoffCheckInterval
+    #endif
     var embyConvertSession: URLSession = .shared
 
     init(appModel: AppModel,
@@ -520,6 +526,8 @@ public final class DownloadManager {
         Self.debugConstructionCount += 1
         #endif
         self.appModel = appModel
+        self.preferencesDefaults = preferencesDefaults
+        self.isQueuePaused = preferencesDefaults.bool(forKey: Self.queuePausedDefaultsKey)
         self.admission = DownloadAdmissionCoordinator(defaults: preferencesDefaults)
         self.startupIndexDeadline = startupIndexDeadline
         #if PERFORMANCE_AUDIT
@@ -2090,7 +2098,7 @@ extension DownloadManager {
         // P4.6: another Pause All revokes every row's manual-resume exemption.
         admission.revokeAllExemptions()
         staticRangeRecovery.removeAllManualQueueResumes()
-        UserDefaults.standard.set(true, forKey: Self.queuePausedDefaultsKey)
+        preferencesDefaults.set(true, forKey: Self.queuePausedDefaultsKey)
         // Admission can advance a row before the coalesced UI snapshot is published. Pause
         // the store's current attempts, not an older waiting/paused presentation of those rows.
         for record in store.records where DownloadPausePolicy.shouldPauseDuringQueuePause(record)
@@ -2113,7 +2121,7 @@ extension DownloadManager {
     public func resumeQueue() {
         isQueuePaused = false
         staticRangeRecovery.removeAllManualQueueResumes()
-        UserDefaults.standard.set(false, forKey: Self.queuePausedDefaultsKey)
+        preferencesDefaults.set(false, forKey: Self.queuePausedDefaultsKey)
         admission.revokeAllExemptions()
         // B63: Resume All queues every parked row for a lane instead of starting them all at once.
         for record in store.records

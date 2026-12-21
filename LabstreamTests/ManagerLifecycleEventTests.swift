@@ -142,7 +142,8 @@ struct ManagerLifecycleEventTests {
         session.onError?(stale, .storageFull)
         session.onRangeRequestNeeded?(stale, .requestRebuildNeeded,
             .init(attemptKey: stale, trainEpoch: 0, generation: 0))
-        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<5 { await Task.yield() }
+        await manager.drainManagerOperationsForTesting()
         #expect(manager.lastError[key.ratingKey] == nil)
         #expect(store.lifecycleState(for: key) == before)
         // Exact ownership still delivers the presentation callback.
@@ -172,7 +173,8 @@ struct ManagerLifecycleEventTests {
         #expect(manager.pause(OfflineDownloadRowActionIdentity(ratingKey: key.ratingKey, attemptID: key.attemptID)))
         #expect(store.record(for: key)?.status == .paused)
         #expect(!manager.hasPendingStaticRangeResumes)
-        try await Task.sleep(for: .milliseconds(150))
+        for _ in 0..<5 { await Task.yield() }
+        await manager.drainManagerOperationsForTesting()
         #expect(store.record(for: key)?.status == .paused)
         #expect(!manager.hasPendingStaticRangeResumes)
     }

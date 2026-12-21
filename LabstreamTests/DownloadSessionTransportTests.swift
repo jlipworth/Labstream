@@ -100,6 +100,7 @@ struct P5SessionTransportTests {
     @Test("A timer from before same-attempt Pause and Resume cannot register work (pin 9)")
     func oldTimerAfterResumeIsSuppressed() async throws {
         try await withSession { session, store, requests in
+            session.rangeHTTPRetryDelayOverrideForTesting = { _ in 0.05 }
             let key = try seed(in: store, expected: total)
             try session.start(ratingKey: key.ratingKey, with: request(), expectedBytes: total,
                               byteRangeCheckpoint: true)
@@ -112,7 +113,7 @@ struct P5SessionTransportTests {
             _ = await requests.waitForCount(2)
             let passedCurrency = P5Values<Bool>()
             session.delayedRetryDidPassCurrencyForTesting = { passedCurrency.append(true) }
-            try await Task.sleep(for: .milliseconds(1250))
+            try await Task.sleep(for: .milliseconds(150))
             #expect(passedCurrency.values.isEmpty)
             #expect(requests.count == 2)
             #expect(session.diagnosticSnapshot(includePendingTempCleanupBytes: false)

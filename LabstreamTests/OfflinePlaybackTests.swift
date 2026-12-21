@@ -88,13 +88,8 @@ struct P7OfflineAvailabilityTests {
 
     @Test func blockedReadableAdmissionRetainsPlaybackButOpaqueIndexDoesNot() async throws {
         let f = try await P7PlaybackFixture(status: .complete)
-        // The real block pauses the queue durably. Restore its shared preference synchronously,
-        // before another MainActor test can construct a manager; this fixture keeps its own gate.
-        let defaults = UserDefaults.standard
-        let savedPause = defaults.object(forKey: "downloads.queuePaused")
         f.manager.blockAfterIndeterminateSeasonPersistence()
-        if let savedPause { defaults.set(savedPause, forKey: "downloads.queuePaused") }
-        else { defaults.removeObject(forKey: "downloads.queuePaused") }
+        #expect(f.manager.preferencesDefaults.bool(forKey: "downloads.queuePaused"))
         guard case .blocked = f.manager.startupRecoveryState else {
             Issue.record("Expected the production admission block")
             await f.finish()
@@ -143,6 +138,7 @@ final class P7PlaybackFixture {
     let requests = TestLockedBox(0)
     let networkStub: TestURLProtocolStub
     let transport: URLSession
+    let preferences = TestUserDefaults()
     var key: DownloadAttemptKey { .init(ratingKey: record.ratingKey, attemptID: record.attemptID!) }
 
     init(status: DownloadStatus = .unverified, position: Int = 30_000,
@@ -187,8 +183,10 @@ final class P7PlaybackFixture {
     }
 
     func libraryController() async throws -> PlaybackController {
-        OfflineLibraryView.makeOfflinePlayer(launch: try await libraryLaunch(),
-                                             onClose: {}).makeControllerForP7Testing()
+        let controller = OfflineLibraryView.makeOfflinePlayer(launch: try await libraryLaunch(),
+                                                              onClose: {}).makeControllerForP7Testing()
+        controller.trackPreferenceDefaults = preferences.defaults
+        return controller
     }
 
     var identity: OfflineDownloadRowActionIdentity {
@@ -203,7 +201,10 @@ final class P7PlaybackFixture {
     }
 
     func launchController(_ row: DownloadRecord? = nil) async throws -> PlaybackController {
-        CustomPlayerView(offlineLaunch: try await launch(row), onClose: {}).makeControllerForP7Testing()
+        let controller = CustomPlayerView(offlineLaunch: try await launch(row),
+                                          onClose: {}).makeControllerForP7Testing()
+        controller.trackPreferenceDefaults = preferences.defaults
+        return controller
     }
 
     func detailLaunch(rewind: Int = 0) async throws -> OfflinePlaybackLaunch {
@@ -215,8 +216,10 @@ final class P7PlaybackFixture {
     }
 
     func detailController() async throws -> PlaybackController {
-        DetailView.makeLocalPlayer(request: .init(launch: try await detailLaunch()),
-                                   onClose: {}).makeControllerForP7Testing()
+        let controller = DetailView.makeLocalPlayer(request: .init(launch: try await detailLaunch()),
+                                                    onClose: {}).makeControllerForP7Testing()
+        controller.trackPreferenceDefaults = preferences.defaults
+        return controller
     }
 
     func finish() async {
