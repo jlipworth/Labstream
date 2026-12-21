@@ -39,27 +39,62 @@ public enum FeedbackIssueLink {
         let bare = url(base, fields)
         guard let parts else { return Result(url: bare, includedEvents: 0, includesReport: false) }
 
-        let headOnly = url(base, fields + [("report", parts.head + "\n(events omitted: link length)")])
+        let reportPrefix = "\(bare)&report=\(encoded(parts.head))"
+        let headOnly = reportPrefix + encodedOmittedAll
         guard headOnly.count <= maxLength else {
             return Result(url: bare, includedEvents: 0, includesReport: false)
         }
-        // Newest events are the ones nearest the failure; add them until the budget is spent.
-        var included: [String] = []
-        var best = parts.eventLines.isEmpty
-            ? url(base, fields + [("report", parts.head + "\n(none)")])
-            : headOnly
-        if best.count > maxLength { best = headOnly }
-        for line in parts.eventLines.reversed() {
-            let candidate = [line] + included
-            let omitted = parts.eventLines.count - candidate.count
-            let prefix = omitted > 0 ? "\n(\(omitted) older events omitted: link length)\n" : "\n"
-            let text = parts.head + prefix + candidate.joined(separator: "\n")
-            let link = url(base, fields + [("report", text)])
-            guard link.count <= maxLength else { break }
-            included = candidate
-            best = link
+        if parts.eventLines.isEmpty {
+            let noneLink = reportPrefix + encodedNone
+            let best = noneLink.count <= maxLength ? noneLink : headOnly
+            return Result(url: best, includedEvents: 0, includesReport: true)
         }
-        return Result(url: best, includedEvents: included.count, includesReport: true)
+
+        // Newest events are the ones nearest the failure; add them in O(N) until the budget is spent.
+        let reportPrefixCount = reportPrefix.count
+        let encodedNewlineCount = encodedNewline.count
+        let totalEvents = parts.eventLines.count
+        var includedEncodedReversed: [String] = []
+        var includedCharsCount = 0
+        for line in parts.eventLines.reversed() {
+            let encodedLine = encoded(line)
+            let nextCount = includedEncodedReversed.count + 1
+            let nextCharsCount = includedCharsCount
+                + (includedEncodedReversed.isEmpty ? 0 : encodedNewlineCount)
+                + encodedLine.count
+            let omitted = totalEvents - nextCount
+            let separatorCount = omitted > 0
+                ? encodedOmittedPrefix.count + digitCount(omitted) + encodedOmittedSuffix.count
+                : encodedNewlineCount
+            guard reportPrefixCount + separatorCount + nextCharsCount <= maxLength else { break }
+            includedEncodedReversed.append(encodedLine)
+            includedCharsCount = nextCharsCount
+        }
+        guard !includedEncodedReversed.isEmpty else {
+            return Result(url: headOnly, includedEvents: 0, includesReport: true)
+        }
+        let omitted = totalEvents - includedEncodedReversed.count
+        let separator = omitted > 0
+            ? "\(encodedOmittedPrefix)\(omitted)\(encodedOmittedSuffix)"
+            : encodedNewline
+        let best = reportPrefix + separator + includedEncodedReversed.reversed().joined(separator: encodedNewline)
+        return Result(url: best, includedEvents: includedEncodedReversed.count, includesReport: true)
+    }
+
+    private static let encodedNewline = encoded("\n")
+    private static let encodedNone = encoded("\n(none)")
+    private static let encodedOmittedAll = encoded("\n(events omitted: link length)")
+    private static let encodedOmittedPrefix = encoded("\n(")
+    private static let encodedOmittedSuffix = encoded(" older events omitted: link length)\n")
+
+    private static func digitCount(_ value: Int) -> Int {
+        var n = value
+        var count = 1
+        while n >= 10 {
+            n /= 10
+            count += 1
+        }
+        return count
     }
 
     /// The first line of the note, shortened, as the issue title.

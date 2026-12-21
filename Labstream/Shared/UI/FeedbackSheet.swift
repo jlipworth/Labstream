@@ -26,22 +26,23 @@ struct FeedbackSheet: View {
     @State private var note: String = ""
     @State private var copied = false
     @State private var openedIssue = false
-
-    private var reportText: String { AppDiagnostics.report(context: context) }
-    private var environmentLine: String { DiagnosticReportRenderer.environmentLine(context: context) }
+    @State private var cachedContext: DiagnosticReportContext?
+    @State private var environmentLine: String = ""
+    #if os(tvOS)
+    @State private var cachedQRURL: String = ""
+    @State private var cachedQRImage: CGImage?
+    #else
+    @State private var reportText: String = ""
+    @State private var reportParts: DiagnosticReportRenderer.Parts?
+    #endif
 
     /// The note exactly as it will be shared/prefilled: run through the same redactor as the
     /// report so it can never carry a token / host / IP / path / filename / email out. Empty
     /// when the note is blank.
-    private var redactedNote: String {
-        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "" : DiagnosticRedactor.redact(trimmed)
-    }
-
-    /// True when redaction actually changed the user's note (so we can tell them).
-    private var noteWasScrubbed: Bool {
-        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !trimmed.isEmpty && redactedNote != trimmed
+    private static func redactedNote(for rawNote: String) -> (trimmed: String, redacted: String) {
+        let trimmed = rawNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ("", "") }
+        return (trimmed, DiagnosticRedactor.redact(trimmed))
     }
 
     /// `…/issues/new` with no query — the base the prefill parameters are attached to.
@@ -51,11 +52,20 @@ struct FeedbackSheet: View {
         return components?.string ?? LabstreamLinks.bugReport.absoluteString
     }
 
-    private var githubIssueURL: URL {
-        let link = FeedbackIssueLink.make(base: issuesNewBase, note: redactedNote,
-                                          environment: environmentLine,
-                                          parts: AppDiagnostics.reportParts(context: context))
-        return URL(string: link.url) ?? LabstreamLinks.bugReport
+    private func refreshCachedReport(for newContext: DiagnosticReportContext) {
+        guard cachedContext != newContext else { return }
+        cachedContext = newContext
+        let nextEnvironmentLine = DiagnosticReportRenderer.environmentLine(context: newContext)
+        environmentLine = nextEnvironmentLine
+        #if os(tvOS)
+        let scrubbed = Self.redactedNote(for: note).redacted
+        updateCachedQR(for: tvIssueURL(redactedNote: scrubbed, environment: nextEnvironmentLine))
+        #else
+        let parts = AppDiagnostics.reportParts(context: newContext)
+        reportParts = parts
+        reportText = ([parts.head] + (parts.eventLines.isEmpty ? ["(none)"] : parts.eventLines))
+            .joined(separator: "\n")
+        #endif
     }
 
     #if os(tvOS)
@@ -63,15 +73,22 @@ struct FeedbackSheet: View {
     /// holds the description (trimmed) and the one-line environment only.
     private static let maxQRNoteLength = 280
 
-    private var tvIssueURL: String {
+    private func tvIssueURL(redactedNote: String, environment: String) -> String {
         FeedbackIssueLink.make(base: issuesNewBase,
                                note: String(redactedNote.prefix(Self.maxQRNoteLength)),
-                               environment: environmentLine, parts: nil).url
+                               environment: environment, parts: nil).url
+    }
+
+    private func updateCachedQR(for url: String) {
+        guard url != cachedQRURL || cachedQRImage == nil else { return }
+        cachedQRURL = url
+        cachedQRImage = QRCodeRenderer.image(for: url)
     }
 
     /// Apple TV has no browser, clipboard or share sheet: the screen is a note field beside a QR
     /// code that opens the prefilled bug form on a phone.
     var body: some View {
+        let scrubbed = Self.redactedNote(for: note).redacted
         HStack(alignment: .center, spacing: 100) {
             VStack(alignment: .leading, spacing: 28) {
                 Text("Report a problem")
@@ -82,9 +99,9 @@ struct FeedbackSheet: View {
                         .foregroundStyle(.secondary)
                     TextField("Describe the problem", text: $note)
                         .accessibilityIdentifier("feedback.note")
-                    Text(redactedNote.isEmpty
+                    Text(scrubbed.isEmpty
                          ? "Server names, addresses and file names are removed."
-                         : "Will be sent as: \(redactedNote)")
+                         : "Will be sent as: \(scrubbed)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -105,7 +122,7 @@ struct FeedbackSheet: View {
             .frame(maxWidth: 820, alignment: .leading)
 
             VStack(spacing: 24) {
-                if let image = QRCodeRenderer.image(for: tvIssueURL) {
+                if let image = cachedQRImage {
                     Image(decorative: image, scale: 1)
                         .interpolation(.none)
                         .resizable()
@@ -127,17 +144,36 @@ struct FeedbackSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // Opaque: the cover is otherwise translucent and Settings shows through the text.
         .background(Color.black.ignoresSafeArea())
+        .onAppear { refreshCachedReport(for: context) }
+        .onChange(of: context) { _, newContext in
+            refreshCachedReport(for: newContext)
+        }
+        .onChange(of: note) { _, newNote in
+            let nextScrubbed = Self.redactedNote(for: newNote).redacted
+            updateCachedQR(for: tvIssueURL(redactedNote: nextScrubbed, environment: environmentLine))
+        }
     }
     #else
+    private func githubIssueURL(redactedNote: String) -> URL {
+        let parts = reportParts ?? AppDiagnostics.reportParts(context: context)
+        let link = FeedbackIssueLink.make(base: issuesNewBase, note: redactedNote,
+                                          environment: environmentLine,
+                                          parts: parts)
+        return URL(string: link.url) ?? LabstreamLinks.bugReport
+    }
+
     var body: some View {
+        let noteState = Self.redactedNote(for: note)
+        let scrubbed = noteState.redacted
+        let wasScrubbed = !noteState.trimmed.isEmpty && scrubbed != noteState.trimmed
         NavigationStack {
             Form {
                 SwiftUI.Section {
                     TextField("What happened?", text: $note, axis: .vertical)
                         .lineLimit(3...8)
                         .accessibilityIdentifier("feedback.note")
-                    if noteWasScrubbed {
-                        Label("Scrubbed for privacy — will be sent as: \(redactedNote)",
+                    if wasScrubbed {
+                        Label("Scrubbed for privacy — will be sent as: \(scrubbed)",
                               systemImage: "checkmark.shield")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -152,7 +188,7 @@ struct FeedbackSheet: View {
                     Button {
                         PlatformPasteboard.copy(reportText)
                         openedIssue = true
-                        openURL(githubIssueURL)
+                        openURL(githubIssueURL(redactedNote: scrubbed))
                     } label: {
                         Label("Open a GitHub issue", systemImage: "ant")
                     }
@@ -199,6 +235,10 @@ struct FeedbackSheet: View {
                     Button("Cancel") { dismiss() }
                 }
             }
+        }
+        .onAppear { refreshCachedReport(for: context) }
+        .onChange(of: context) { _, newContext in
+            refreshCachedReport(for: newContext)
         }
     }
 

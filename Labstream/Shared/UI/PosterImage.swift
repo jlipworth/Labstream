@@ -106,9 +106,6 @@ struct PosterImage: View {
         #if DEBUG || PERFORMANCE_AUDIT
         let claimedMeasurementTarget = measurementRole == .coldFirstPoster
             && ArtworkMeasurementTargetGate.processLifetime.claim()
-        #else
-        let claimedMeasurementTarget = false
-        #endif
         var attempts = 0
         var completed = false
         let span = PerformanceInstrumentation.begin(.artworkLoad,
@@ -130,9 +127,12 @@ struct PosterImage: View {
                          fields: fields)
             }
         }
+        #endif
 
         for attempt in 0..<3 {
+            #if DEBUG || PERFORMANCE_AUDIT
             attempts = attempt + 1
+            #endif
             if attempt > 0 {
                 try? await Task.sleep(for: .milliseconds(300 << attempt))
             }
@@ -149,8 +149,8 @@ struct PosterImage: View {
                     expectedPipeline: artworkPipeline,
                     currentPipeline: self.artworkPipeline,
                   isCancelled: Task.isCancelled) else { return }
-                completed = true
                 #if DEBUG || PERFORMANCE_AUDIT
+                completed = true
                 var fields: [String: Any] = [
                     "attempts": attempts,
                     "bytes": response.byteCount,
@@ -171,15 +171,6 @@ struct PosterImage: View {
                     loadedMeasurementMilestone = claimedMeasurementTarget
                 }
                 #else
-                span.end(fields: [
-                    "attempts": attempts,
-                    "bytes": response.byteCount,
-                    "status": response.statusCode,
-                    "width": Int(width),
-                    "height": Int(height),
-                    "pixel_width": pixelDimensions.width,
-                    "pixel_height": pixelDimensions.height,
-                ])
                 withAnimation(.easeOut(duration: 0.35)) {
                     loaded = Image(decodedImage: response.image)
                 }
@@ -202,9 +193,11 @@ struct PosterImage: View {
         failed = true
     }
 
+    #if DEBUG || PERFORMANCE_AUDIT
     private var artworkBackendLabel: String {
         MediaArtwork.backendLabel(for: path)
     }
+    #endif
 
     /// Neutral fallback when there's no artwork or it fails to load.
     private var placeholder: some View {

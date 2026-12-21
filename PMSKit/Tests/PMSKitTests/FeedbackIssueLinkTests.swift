@@ -79,4 +79,89 @@ final class FeedbackIssueLinkTests: XCTestCase {
         XCTAssertEqual(FeedbackIssueLink.encoded("a&b=c+d #e"), "a%26b%3Dc%2Bd%20%23e")
         XCTAssertEqual(FeedbackIssueLink.title(from: String(repeating: "word ", count: 30)).count, 72)
     }
+
+    func testLinearMakeMatchesReferenceAcrossEventCountsAndBudgets() {
+        func referenceMake(base: String,
+                           note: String,
+                           environment: String,
+                           parts: DiagnosticReportRenderer.Parts?,
+                           maxLength: Int) -> FeedbackIssueLink.Result {
+            func buildURL(_ fields: [(String, String)]) -> String {
+                let query = fields.map { "\(FeedbackIssueLink.encoded($0.0))=\(FeedbackIssueLink.encoded($0.1))" }
+                    .joined(separator: "&")
+                return "\(base)?\(query)"
+            }
+            var fields: [(String, String)] = [("template", FeedbackIssueLink.template)]
+            let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedNote.isEmpty {
+                fields.append(("title", FeedbackIssueLink.title(from: trimmedNote)))
+                fields.append(("what-happened", trimmedNote))
+            }
+            if !environment.isEmpty { fields.append(("environment", environment)) }
+            let bare = buildURL(fields)
+            guard let parts else { return .init(url: bare, includedEvents: 0, includesReport: false) }
+
+            let headOnly = buildURL(fields + [("report", parts.head + "\n(events omitted: link length)")])
+            guard headOnly.count <= maxLength else {
+                return .init(url: bare, includedEvents: 0, includesReport: false)
+            }
+            var included: [String] = []
+            var best = parts.eventLines.isEmpty
+                ? buildURL(fields + [("report", parts.head + "\n(none)")])
+                : headOnly
+            if best.count > maxLength { best = headOnly }
+            for line in parts.eventLines.reversed() {
+                let candidate = [line] + included
+                let omitted = parts.eventLines.count - candidate.count
+                let prefix = omitted > 0 ? "\n(\(omitted) older events omitted: link length)\n" : "\n"
+                let text = parts.head + prefix + candidate.joined(separator: "\n")
+                let link = buildURL(fields + [("report", text)])
+                guard link.count <= maxLength else { break }
+                included = candidate
+                best = link
+            }
+            return .init(url: best, includedEvents: included.count, includesReport: true)
+        }
+
+        let head = "Labstream Diagnostic Report\nApp: 1.8.0+beta & notes=1 #tag"
+        let environment = "Labstream 1.8.0 (1669) · macOS 26.5 · Mac15,6 · Plex 1.40"
+        let note = "Playback stalled & froze + audio dropped\nline two — résumé"
+
+        XCTAssertEqual(
+            FeedbackIssueLink.make(base: base, note: note, environment: environment, parts: nil, maxLength: 6000),
+            referenceMake(base: base, note: note, environment: environment, parts: nil, maxLength: 6000)
+        )
+
+        for count in [0, 1, 10, 90] {
+            let events = (1...max(count, 1)).prefix(count).map { idx in
+                #"{"idx":\#(idx),"msg":"a&b=c+d #\#(idx) — café","pad":"xxxxxxxxxxxxxxxxxxxxxxxx"}"#
+            }
+            let parts = DiagnosticReportRenderer.Parts(head: head, eventLines: events)
+
+            // Sweep both coarse budgets and exact boundary lengths around headOnly, 1-event,
+            // 9->10 omitted-digit transitions, and full-fit thresholds.
+            var budgets: [Int] = [100, 300, 450, 600, 900, 1500, 3000, 6000, 25_000]
+            let full = referenceMake(base: base, note: note, environment: environment, parts: parts, maxLength: 100_000)
+            for delta in [-5, -1, 0, 1, 5] {
+                budgets.append(max(1, full.url.count + delta))
+            }
+            if count == 10 {
+                // Probe around fitting 1..10 events so omitted counts 9 -> 1 -> 0 are all hit.
+                let baseLen = referenceMake(base: base, note: note, environment: environment,
+                                            parts: .init(head: head, eventLines: []), maxLength: 100_000).url.count
+                for step in stride(from: 0, through: 1400, by: 25) {
+                    budgets.append(baseLen + step)
+                }
+            }
+
+            for maxLength in budgets {
+                let actual = FeedbackIssueLink.make(base: base, note: note, environment: environment,
+                                                    parts: parts, maxLength: maxLength)
+                let expected = referenceMake(base: base, note: note, environment: environment,
+                                             parts: parts, maxLength: maxLength)
+                XCTAssertEqual(actual, expected,
+                               "Mismatch for count=\(count), maxLength=\(maxLength)")
+            }
+        }
+    }
 }

@@ -15,12 +15,24 @@ enum AppDiagnostics {
     /// Per-process correlation token. `.identifier` hashes it before persistence, so exported
     /// diagnostics can join lifecycle/download events across one launch without exposing a UUID.
     private static let processRunID = UUID().uuidString
-    private static let processIdentifier = Int(ProcessInfo.processInfo.processIdentifier)
+    private static let processRunIDField = DiagnosticFieldValue.identifier(processRunID)
+    private static let processIdentifierField = DiagnosticFieldValue.int(Int(ProcessInfo.processInfo.processIdentifier))
     private static let store = DiagnosticLogStore(
         capacity: 300,
         enabled: TypedPreferenceStore().value(for: .bool(enabledDefaultsKey, default: false))
     )
     private static let fileSink = DiagnosticFileLogSink()
+
+    private static let playbackLogger = Logger(subsystem: subsystem, category: DiagnosticCategory.playback.logCategory)
+    private static let transcodeLogger = Logger(subsystem: subsystem, category: DiagnosticCategory.transcode.logCategory)
+    private static let downloadsLogger = Logger(subsystem: subsystem, category: DiagnosticCategory.downloads.logCategory)
+    private static let musicLogger = Logger(subsystem: subsystem, category: DiagnosticCategory.music.logCategory)
+    private static let timelineLogger = Logger(subsystem: subsystem, category: DiagnosticCategory.timeline.logCategory)
+    private static let authLogger = Logger(subsystem: subsystem, category: DiagnosticCategory.auth.logCategory)
+    private static let discoveryLogger = Logger(subsystem: subsystem, category: DiagnosticCategory.discovery.logCategory)
+    private static let networkingLogger = Logger(subsystem: subsystem, category: DiagnosticCategory.networking.logCategory)
+    private static let browseLogger = Logger(subsystem: subsystem, category: DiagnosticCategory.browse.logCategory)
+    private static let settingsUILogger = Logger(subsystem: subsystem, category: DiagnosticCategory.settingsUI.logCategory)
 
     /// Pure read of the in-memory store. `setEnabled` is the single writer that keeps the store
     /// and the persisted flag in sync, so there is no need to re-read UserDefaults here.
@@ -59,10 +71,11 @@ enum AppDiagnostics {
     @discardableResult
     static func record(_ category: DiagnosticCategory,
                        _ name: String,
-                       fields: [String: DiagnosticFieldValue] = [:]) -> DiagnosticEvent? {
-        var contextualFields = fields
-        contextualFields["process_run_id"] = .identifier(processRunID)
-        contextualFields["process_id"] = .int(processIdentifier)
+                       fields: @autoclosure () -> [String: DiagnosticFieldValue] = [:]) -> DiagnosticEvent? {
+        guard store.isEnabled else { return nil }
+        var contextualFields = fields()
+        contextualFields["process_run_id"] = processRunIDField
+        contextualFields["process_id"] = processIdentifierField
         guard let event = store.record(category: category, name: name, fields: contextualFields) else {
             return nil
         }
@@ -97,6 +110,17 @@ enum AppDiagnostics {
     }
 
     private static func logger(for category: DiagnosticCategory) -> Logger {
-        Logger(subsystem: subsystem, category: category.logCategory)
+        switch category {
+        case .playback: playbackLogger
+        case .transcode: transcodeLogger
+        case .downloads: downloadsLogger
+        case .music: musicLogger
+        case .timeline: timelineLogger
+        case .auth: authLogger
+        case .discovery: discoveryLogger
+        case .networking: networkingLogger
+        case .browse: browseLogger
+        case .settingsUI: settingsUILogger
+        }
     }
 }

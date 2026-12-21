@@ -293,10 +293,12 @@ final class EmbyConnectAuthFlow {
                                        expectedSystemID: String,
                                        session: URLSession,
                                        route: String) async -> Bool {
-        let baseFields: [String: DiagnosticFieldValue] = ["route": .string(route)]
+        func baseFields() -> [String: DiagnosticFieldValue] {
+            ["route": .string(route)]
+        }
         guard let request = try? EmbyAuth.serverInfoRequest(server: base) else {
             record("auth.emby_connect.identity_probe_failed",
-                   fields: merging(baseFields, "reason", .string("request_build_failed")))
+                   fields: merging(baseFields(), "reason", .string("request_build_failed")))
             return false
         }
         let data: Data
@@ -304,35 +306,39 @@ final class EmbyConnectAuthFlow {
         do {
             (data, response) = try await session.data(for: request)
         } catch {
-            var fields = baseFields
-            fields.merge(errorFields(error)) { _, new in new }
-            record("auth.emby_connect.identity_probe_transport", fields: fields)
+            if AppDiagnostics.isEnabled {
+                var fields = baseFields()
+                fields.merge(errorFields(error)) { _, new in new }
+                record("auth.emby_connect.identity_probe_transport", fields: fields)
+            }
             return false
         }
         guard let http = response as? HTTPURLResponse else {
             record("auth.emby_connect.identity_probe_failed",
-                   fields: merging(baseFields, "reason", .string("non_http")))
+                   fields: merging(baseFields(), "reason", .string("non_http")))
             return false
         }
         guard (200..<300).contains(http.statusCode) else {
             record("auth.emby_connect.identity_probe_http",
-                   fields: merging(baseFields, "status", .int(http.statusCode)))
+                   fields: merging(baseFields(), "status", .int(http.statusCode)))
             return false
         }
         guard let info = try? JSONDecoder().decode(EmbyServerInfo.self, from: data) else {
-            var fields = baseFields
-            fields["reason"] = .string("identity_decode_failed")
-            fields["status"] = .int(http.statusCode)
-            record("auth.emby_connect.identity_probe_failed", fields: fields)
+            if AppDiagnostics.isEnabled {
+                var fields = baseFields()
+                fields["reason"] = .string("identity_decode_failed")
+                fields["status"] = .int(http.statusCode)
+                record("auth.emby_connect.identity_probe_failed", fields: fields)
+            }
             return false
         }
         guard info.id == expectedSystemID else {
             record("auth.emby_connect.identity_probe_mismatch",
-                   fields: merging(baseFields, "status", .int(http.statusCode)))
+                   fields: merging(baseFields(), "status", .int(http.statusCode)))
             return false
         }
         record("auth.emby_connect.identity_probe_success",
-               fields: merging(baseFields, "status", .int(http.statusCode)))
+               fields: merging(baseFields(), "status", .int(http.statusCode)))
         return true
     }
 
@@ -375,8 +381,9 @@ final class EmbyConnectAuthFlow {
     }
 
     private func record(_ name: String,
-                        fields: [String: DiagnosticFieldValue] = [:]) {
-        AuthSharedTransport.recordDiagnostic(name, fields: fields)
+                        fields: @autoclosure () -> [String: DiagnosticFieldValue] = [:]) {
+        guard AppDiagnostics.isEnabled else { return }
+        AuthSharedTransport.recordDiagnostic(name, fields: fields())
     }
 
     private func errorFields(_ error: Error) -> [String: DiagnosticFieldValue] {

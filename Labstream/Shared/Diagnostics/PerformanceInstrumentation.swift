@@ -10,6 +10,7 @@ import PMSKit
 /// Interest can compare Plex vs. Jellyfin runs without exposing library titles, server
 /// URLs, account names, tokens, client identifiers, or local paths.
 enum PerformanceInstrumentation {
+    #if DEBUG || PERFORMANCE_AUDIT
     enum Phase: String {
         case runtimeComposition = "runtime.composition"
         case runtimeDownloadManager = "runtime.download_manager"
@@ -31,7 +32,6 @@ enum PerformanceInstrumentation {
         case playbackItemLoad = "playback.item_load"
         case artworkLoad = "artwork.load"
 
-        #if DEBUG || PERFORMANCE_AUDIT
         var signpostName: StaticString {
             switch self {
             case .runtimeComposition: return "runtime.composition"
@@ -84,8 +84,30 @@ enum PerformanceInstrumentation {
                                                category: "Playback")
         private static let artworkLog = OSLog(subsystem: PerformanceInstrumentation.subsystem,
                                               category: "Artwork")
-        #endif
     }
+    #else
+    enum Phase {
+        case runtimeComposition
+        case runtimeDownloadManager
+        case runtimeDownloadStore
+        case runtimeDownloadTransportConstruct
+        case runtimeDownloadTransportSubmission
+        case sessionRestore
+        case homeFirstContent
+        case homeLoad
+        case librariesLoad
+        case libraryGridFirstContent
+        case libraryGridComplete
+        case libraryGridInitialPage
+        case libraryGridPage
+        case searchLoad
+        case detailMetadata
+        case playbackResolve
+        case playbackStartup
+        case playbackItemLoad
+        case artworkLoad
+    }
+    #endif
 }
 
 #if DEBUG || PERFORMANCE_AUDIT
@@ -94,25 +116,26 @@ extension PerformanceInstrumentation {
     private static let logger = Logger(subsystem: subsystem, category: "Performance")
 
     static func begin(_ phase: Phase,
-                      backend: String,
+                      backend: @autoclosure () -> String,
                       fields: @autoclosure () -> [String: Any] = [:]) -> PerformanceSpan {
         let log = phase.osLog
         let signpostID = OSSignpostID(log: log)
+        let backendLabel = sanitize(backend())
         let formattedFields = format(fields())
         os_signpost(.begin, log: log, name: phase.signpostName, signpostID: signpostID)
-        logger.debug("perf.begin phase=\(phase.rawValue, privacy: .public) backend=\(sanitize(backend), privacy: .public) \(formattedFields, privacy: .public)")
+        logger.debug("perf.begin phase=\(phase.rawValue, privacy: .public) backend=\(backendLabel, privacy: .public) \(formattedFields, privacy: .public)")
         return PerformanceSpan(phase: phase,
-                               backend: sanitize(backend),
+                               backend: backendLabel,
                                log: log,
                                signpostID: signpostID,
                                startedAt: CFAbsoluteTimeGetCurrent())
     }
 
     static func span(_ phase: Phase,
-                     backend: String,
+                     backend: @autoclosure () -> String,
                      fields: @autoclosure () -> [String: Any] = [:],
                      operation: () async throws -> Void) async rethrows {
-        let span = begin(phase, backend: backend, fields: fields())
+        let span = begin(phase, backend: backend(), fields: fields())
         do {
             try await operation()
             span.end()
@@ -187,23 +210,27 @@ struct PerformanceSpan {
 /// No-op performance instrumentation outside Debug and PerformanceAudit builds so release/user apps do not
 /// emit profiling logs or pay signpost/logging overhead.
 extension PerformanceInstrumentation {
+    @inline(__always)
     static func begin(_ phase: Phase,
-                      backend: String,
+                      backend: @autoclosure () -> String,
                       fields: @autoclosure () -> [String: Any] = [:]) -> PerformanceSpan {
         PerformanceSpan()
     }
 
+    @inline(__always)
     static func span(_ phase: Phase,
-                     backend: String,
+                     backend: @autoclosure () -> String,
                      fields: @autoclosure () -> [String: Any] = [:],
                      operation: () async throws -> Void) async rethrows {
         try await operation()
     }
 
+    @inline(__always)
     static func errorLabel(_ error: Error) -> String { "error" }
 }
 
 struct PerformanceSpan {
+    @inline(__always)
     func end(result: @autoclosure () -> String = "success",
              fields: @autoclosure () -> [String: Any] = [:]) {}
 }

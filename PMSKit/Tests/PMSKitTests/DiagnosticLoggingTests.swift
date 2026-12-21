@@ -501,6 +501,118 @@ final class DiagnosticLoggingTests: XCTestCase {
         XCTAssertEqual(DiagnosticReportArtifactMetadata.feedbackFilename, "Labstream-Feedback.txt")
     }
 
+    func testDiagnosticLogStoreFieldsClosureIsLazyWhenDisabledAndEvaluatedWhenEnabled() {
+        let store = DiagnosticLogStore(capacity: 4, enabled: false, clock: { Date(timeIntervalSince1970: 1_000) })
+        var evaluations = 0
+
+        func makeFields() -> [String: DiagnosticFieldValue] {
+            evaluations += 1
+            return ["evaluated": .int(evaluations)]
+        }
+
+        XCTAssertNil(store.record(category: .playback, name: "off_one", fields: makeFields()))
+        XCTAssertEqual(evaluations, 0, "fields autoclosure must not evaluate while disabled")
+
+        store.setEnabled(true)
+        let recorded = store.record(category: .playback, name: "on_one", fields: makeFields())
+        XCTAssertEqual(evaluations, 1)
+        XCTAssertEqual(recorded?.fields["evaluated"], .int(1))
+
+        store.setEnabled(false)
+        XCTAssertNil(store.record(category: .playback, name: "off_two", fields: makeFields()))
+        XCTAssertEqual(evaluations, 1, "fields autoclosure must stop evaluating after disabling")
+    }
+
+    func testDiagnosticLogStoreRingBufferPreservesFIFOWraparoundAndClear() {
+        let store = DiagnosticLogStore(capacity: 3, enabled: true, clock: { Date(timeIntervalSince1970: 1_000) })
+        for index in 1...10 {
+            store.record(category: .playback, name: "event_\(index)")
+        }
+
+        XCTAssertEqual(store.snapshot().map(\.name), ["event_8", "event_9", "event_10"])
+        XCTAssertEqual(store.snapshot(limit: 2).map(\.name), ["event_9", "event_10"])
+        XCTAssertEqual(store.snapshot(limit: 0).map(\.name), [])
+        XCTAssertEqual(store.snapshot(limit: 10).map(\.name), ["event_8", "event_9", "event_10"])
+
+        store.clear()
+        XCTAssertTrue(store.snapshot().isEmpty)
+
+        store.record(category: .downloads, name: "after_clear_1")
+        store.record(category: .downloads, name: "after_clear_2")
+        XCTAssertEqual(store.snapshot().map(\.name), ["after_clear_1", "after_clear_2"])
+
+        let single = DiagnosticLogStore(capacity: 1, enabled: true, clock: { Date(timeIntervalSince1970: 1_000) })
+        single.record(category: .auth, name: "first")
+        single.record(category: .auth, name: "second")
+        XCTAssertEqual(single.snapshot().map(\.name), ["second"])
+    }
+
+    func testURLShapePathFamilyASCIIScansMatchRegexParity() {
+        XCTAssertEqual(DiagnosticRedactor.urlShape(nil), "scheme=none path=none")
+        XCTAssertEqual(DiagnosticRedactor.urlShape(URL(string: "file:///Users/alice/video.mkv")),
+                       "scheme=file path=local-file")
+        XCTAssertEqual(DiagnosticRedactor.urlShape(URL(string: "https://example.com/")),
+                       "scheme=https path=/")
+        XCTAssertEqual(DiagnosticRedactor.urlShape(URL(string: "https://example.com/library/metadata/123456")),
+                       "scheme=https path=library/metadata/:id")
+        XCTAssertEqual(DiagnosticRedactor.urlShape(URL(string: "https://example.com/items/abcdef012345/stream")),
+                       "scheme=https path=items/:id/stream")
+        XCTAssertEqual(DiagnosticRedactor.urlShape(URL(string: "https://example.com/items/ABCDEF0123456789/play")),
+                       "scheme=https path=items/:id/play")
+        XCTAssertEqual(DiagnosticRedactor.urlShape(URL(string: "https://example.com/sessions/12345678-1234-1234-1234-1234567890ab")),
+                       "scheme=https path=sessions/:id")
+        XCTAssertEqual(DiagnosticRedactor.urlShape(URL(string: "https://example.com/a/------------/b")),
+                       "scheme=https path=a/:id/b")
+        // 11 hex chars (< 12) must NOT be collapsed to :id.
+        XCTAssertEqual(DiagnosticRedactor.urlShape(URL(string: "https://example.com/items/abcdef01234/stream")),
+                       "scheme=https path=items/abcdef01234/stream")
+        // 12+ chars containing non-hex must NOT be collapsed to :id.
+        XCTAssertEqual(DiagnosticRedactor.urlShape(URL(string: "https://example.com/items/abcdef01234g/stream")),
+                       "scheme=https path=items/abcdef01234g/stream")
+        XCTAssertEqual(DiagnosticRedactor.urlShape(URL(string: "https://example.com/video/:/transcode/universal/start.m3u8")),
+                       "scheme=https path=video/:/transcode/universal")
+        XCTAssertEqual(DiagnosticRedactor.urlShape(URL(string: "https://example.com/a/b/video.mkv")),
+                       "scheme=https path=a/b/[file]")
+    }
+
+    func testISO8601FormattingMatchesISO8601DateFormatterParity() {
+        let formatter = ISO8601DateFormatter()
+        let context = DiagnosticReportContext(product: "Labstream",
+                                              appVersion: "1.0",
+                                              appBuild: "1",
+                                              operatingSystem: "macOS 26.5",
+                                              deviceName: "Mac",
+                                              backend: "Plex",
+                                              selectedQuality: "Original",
+                                              loggingEnabled: false)
+        for timestamp in [0.0, 1_700_000_000.0, 1_797_835_622.0] {
+            let date = Date(timeIntervalSince1970: timestamp)
+            let expected = formatter.string(from: date)
+            let report = DiagnosticReportRenderer.render(context: context, events: [], generatedAt: date)
+            XCTAssertTrue(report.contains("Generated: \(expected)"), report)
+
+            let summary = MetricKitDiagnosticSummary(kind: .crash, timestamp: date, headline: "EXC", topFrames: [])
+            let lines = MetricKitDiagnosticSummarizer.reportLines(for: summary)
+            XCTAssertEqual(lines.first, "- Crash at \(expected): EXC")
+        }
+    }
+
+    func testJSONLineWithSharedEncoderMatchesDefaultJSONLine() {
+        let event = DiagnosticEvent(timestamp: Date(timeIntervalSince1970: 1_700_000_000),
+                                    category: .playback,
+                                    name: "playback.tick",
+                                    fields: [
+                                        "bitrate": .int(8000),
+                                        "ratio": .double(1.25),
+                                        "ok": .bool(true),
+                                        "url_shape": .urlShape(URL(string: "https://example.com/library/123")),
+                                    ])
+        let encoder = DiagnosticEvent.makeJSONEncoder()
+        let expected = event.jsonLine()
+        XCTAssertEqual(event.jsonLine(using: encoder), expected)
+        XCTAssertEqual(event.jsonLineData(using: encoder), Data((expected + "\n").utf8))
+    }
+
 }
 
 // MARK: - DiagnosticRedactorTokenRuleTests

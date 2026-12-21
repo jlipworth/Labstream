@@ -161,7 +161,7 @@ public enum DiagnosticReportRenderer {
         let shownEvents = Array(events.suffix(max(0, maxEvents)))
         var lines: [String] = []
         lines.append("Labstream Diagnostic Report")
-        lines.append("Generated: \(ISO8601DateFormatter().string(from: generatedAt))")
+        lines.append("Generated: \(Date.ISO8601FormatStyle().format(generatedAt))")
         lines.append("Sensitive values are omitted: tokens, client identifiers, hostnames/IPs, full URLs, usernames, library paths, filenames, and media titles should not appear in this report.")
         lines.append("")
         lines.append("App")
@@ -233,7 +233,8 @@ public enum DiagnosticReportRenderer {
         }
         lines.append("")
         lines.append("Recent redacted events (JSONL, oldest to newest)")
-        return Parts(head: lines.joined(separator: "\n"), eventLines: shownEvents.map { $0.jsonLine() })
+        let encoder = DiagnosticEvent.makeJSONEncoder()
+        return Parts(head: lines.joined(separator: "\n"), eventLines: shownEvents.map { $0.jsonLine(using: encoder) })
     }
 
     /// "Jellyfin 10.9.11": the redacted server product followed by its version.
@@ -248,20 +249,21 @@ public enum DiagnosticReportRenderer {
         }
     }
 
+    private static let safeVersionAllowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
+    private static let safeModelAllowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789, ()")
+
     /// The leading run of digits, dots, hyphens and letters of a software version, capped in
     /// length, so it bypasses the redactor without being able to carry a
     /// host, path or address-with-port.
     static func safeVersion(_ value: String) -> String {
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
         // Stop at the first other character, so text after the version cannot ride along.
-        return String(String.UnicodeScalarView(value.unicodeScalars.prefix(while: allowed.contains)).prefix(24))
+        return String(String.UnicodeScalarView(value.unicodeScalars.prefix(while: safeVersionAllowed.contains)).prefix(24))
     }
 
     /// A hardware model identifier ("iPhone17,1", "Mac15,6", "iPhone17,1 (simulator)") reduced to
     /// letters, digits, commas, spaces and parentheses.
     static func safeModel(_ value: String) -> String {
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789, ()")
-        return String(String.UnicodeScalarView(value.unicodeScalars.filter(allowed.contains)).prefix(32))
+        return String(String.UnicodeScalarView(value.unicodeScalars.filter(safeModelAllowed.contains)).prefix(32))
     }
 
     private static func byteBucket(_ bytes: Int?) -> String {

@@ -330,14 +330,6 @@ struct HomeView: View {
                     "item_count": terminalItemCount,
                     "publication_count": publicationCount,
                 ])
-                #else
-                span.end(fields: [
-                    "view_count": content.libraries.count,
-                    "rail_count": mediaBrowserRails.count,
-                    "item_count": mediaBrowserRails.reduce(0) { $0 + $1.items.count },
-                    "degraded": content.isDegraded ? 1 : 0,
-                    "pending_rail_count": content.pendingRailKeys.count,
-                ])
                 #endif
             } catch {
                 guard generation == loadGeneration,
@@ -389,11 +381,6 @@ struct HomeView: View {
                 "hub_count": hubs.count,
                 "item_count": hubs.reduce(0) { $0 + $1.metadata.count },
                 "publication_count": publicationCount,
-            ])
-            #else
-            span.end(fields: [
-                "hub_count": hubs.count,
-                "item_count": hubs.reduce(0) { $0 + $1.metadata.count },
             ])
             #endif
             // System integration (#24): make the just-browsed items findable in

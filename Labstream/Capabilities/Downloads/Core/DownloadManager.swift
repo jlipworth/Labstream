@@ -1663,21 +1663,23 @@ extension DownloadManager {
             let decision = try await appModel.client.send(transcode.directPlayProbeRequest(),
                                                           as: DecisionResponse.self)
             let eligibility = OfflineDownloadDecision.originalEligibility(decision: decision, part: part)
-            var fields: [String: DiagnosticFieldValue] = [
-                "download_id": .identifier(item.ratingKey),
-                "direct": .bool(decision.playsWholeFileDirectly),
-                "container": .label(eligibility.container),
-                "local_playable": .bool(eligibility.localPlayableContainer),
-                "saves_video_encode": .bool(decision.savesVideoEncode),
-                "route": .label(eligibility.route),
-            ]
-            if let reason = eligibility.optimizeReason { fields["reason"] = .label(reason) }
-            if let code = decision.mdeDecisionCode { fields["mde_code"] = .int(code) }
-            if let code = decision.generalDecisionCode { fields["general_code"] = .int(code) }
-            if let d = decision.partDecision { fields["part_decision"] = .label(d) }
-            if let d = decision.videoDecision { fields["video_decision"] = .label(d) }
-            if let d = decision.audioDecision { fields["audio_decision"] = .label(d) }
-            recordDownloadDiagnostic("downloads.original_probe", fields: fields)
+            if AppDiagnostics.isEnabled {
+                var fields: [String: DiagnosticFieldValue] = [
+                    "download_id": .identifier(item.ratingKey),
+                    "direct": .bool(decision.playsWholeFileDirectly),
+                    "container": .label(eligibility.container),
+                    "local_playable": .bool(eligibility.localPlayableContainer),
+                    "saves_video_encode": .bool(decision.savesVideoEncode),
+                    "route": .label(eligibility.route),
+                ]
+                if let reason = eligibility.optimizeReason { fields["reason"] = .label(reason) }
+                if let code = decision.mdeDecisionCode { fields["mde_code"] = .int(code) }
+                if let code = decision.generalDecisionCode { fields["general_code"] = .int(code) }
+                if let d = decision.partDecision { fields["part_decision"] = .label(d) }
+                if let d = decision.videoDecision { fields["video_decision"] = .label(d) }
+                if let d = decision.audioDecision { fields["audio_decision"] = .label(d) }
+                recordDownloadDiagnostic("downloads.original_probe", fields: fields)
+            }
             return (eligibility.playsWholeFileDirectly, part)
         } catch {
             downloadLog.error("download-probe-failed ratingKey=\(item.ratingKey, privacy: .public) error=\(DiagnosticRedactor.safeErrorSummary(error), privacy: .public)")
@@ -3510,12 +3512,14 @@ extension DownloadManager {
                   metadata.resolvedBackendKind(ratingKey: record.ratingKey) == .emby,
                   let key = attemptKey(for: record) else { continue }
             guard session.matchesPersistedServer(metadata) else {
-                var fields: [String: DiagnosticFieldValue] = [
-                    "download_id": .identifier(record.ratingKey),
-                    "reason": .label("emby_session_mismatch"),
-                ]
-                if let jobId = metadata.embyConvertJobID { fields["job_id"] = .int(jobId) }
-                recordDownloadDiagnostic("downloads.convert_resume_skip", fields: fields)
+                if AppDiagnostics.isEnabled {
+                    var fields: [String: DiagnosticFieldValue] = [
+                        "download_id": .identifier(record.ratingKey),
+                        "reason": .label("emby_session_mismatch"),
+                    ]
+                    if let jobId = metadata.embyConvertJobID { fields["job_id"] = .int(jobId) }
+                    recordDownloadDiagnostic("downloads.convert_resume_skip", fields: fields)
+                }
                 continue
             }
             let ratingKey = record.ratingKey
@@ -4455,8 +4459,9 @@ extension DownloadManager {
     }
 
     func recordDownloadDiagnostic(_ name: String,
-                                          fields: [String: DiagnosticFieldValue] = [:]) {
-        AppDiagnostics.record(.downloads, name, fields: fields)
+                                  fields: @autoclosure () -> [String: DiagnosticFieldValue] = [:]) {
+        guard AppDiagnostics.isEnabled else { return }
+        AppDiagnostics.record(.downloads, name, fields: fields())
     }
 
     /// Shared terminal step for every download lane: record `downloads.start`, kick off the
@@ -4466,15 +4471,17 @@ extension DownloadManager {
     /// so the two `session.start` overloads stay at their call sites.
     func startBackgroundTransfer(_ plan: DownloadTransferStartPlan,
                                  start: () throws -> Void) throws {
-        var fields: [String: DiagnosticFieldValue] = [
-            "download_id": .identifier(plan.ratingKey),
-            "backend": .label(plan.backendLabel),
-            "choice": .label(plan.choiceLabel),
-            "url_shape": .urlShape(plan.urlShape),
-            "expected_bytes": .bytes(plan.expectedBytes),
-        ]
-        fields.merge(plan.extraDiagnosticFields) { current, _ in current }
-        recordDownloadDiagnostic("downloads.start", fields: fields)
+        if AppDiagnostics.isEnabled {
+            var fields: [String: DiagnosticFieldValue] = [
+                "download_id": .identifier(plan.ratingKey),
+                "backend": .label(plan.backendLabel),
+                "choice": .label(plan.choiceLabel),
+                "url_shape": .urlShape(plan.urlShape),
+                "expected_bytes": .bytes(plan.expectedBytes),
+            ]
+            fields.merge(plan.extraDiagnosticFields) { current, _ in current }
+            recordDownloadDiagnostic("downloads.start", fields: fields)
+        }
         do {
             try start()
             staticRangeRecovery.removePendingResume(plan.ratingKey)
@@ -4826,16 +4833,18 @@ extension DownloadManager {
         } else if serverPrepRefreshPlan.shouldScheduleKick {
             serverPrepRefreshKickScheduled = true
             lastServerPrepRefreshKickAt = now
-            var kickFields: [String: DiagnosticFieldValue] = [
-                "candidate_count": .int(serverPrepRefreshPlan.candidateKeys.count),
-                "plex_count": .int(serverPrepRefreshPlan.kickCounts.plex),
-                "emby_count": .int(serverPrepRefreshPlan.kickCounts.emby),
-                "reason": .label("refresh_detected_unattached_prep"),
-            ]
-            if let first = serverPrepRefreshPlan.candidateKeys.sorted().first {
-                kickFields["first_download_id"] = .identifier(first)
+            if AppDiagnostics.isEnabled {
+                var kickFields: [String: DiagnosticFieldValue] = [
+                    "candidate_count": .int(serverPrepRefreshPlan.candidateKeys.count),
+                    "plex_count": .int(serverPrepRefreshPlan.kickCounts.plex),
+                    "emby_count": .int(serverPrepRefreshPlan.kickCounts.emby),
+                    "reason": .label("refresh_detected_unattached_prep"),
+                ]
+                if let first = serverPrepRefreshPlan.candidateKeys.sorted().first {
+                    kickFields["first_download_id"] = .identifier(first)
+                }
+                recordDownloadDiagnostic("downloads.server_prep_refresh_kick", fields: kickFields)
             }
-            recordDownloadDiagnostic("downloads.server_prep_refresh_kick", fields: kickFields)
             Task { [weak self] in
                 await MainActor.run {
                     guard let self else { return }
@@ -5969,29 +5978,31 @@ extension DownloadManager {
         // progress — never a title/subtitle VALUE. The "types" string is a list of dotted
         // activity types (e.g. "media.optimize,library.update.section"), which are
         // server-vocabulary identifiers, not media titles, and pass through unredacted.
-        let shape = activities.probeShape(ratingKey: ratingKey, title: mediaTitle)
-        var probeFields: [String: DiagnosticFieldValue] = [
-            "download_id": .identifier(ratingKey),
-            "activity_count": .int(Int(shape["activity_count"] ?? "0") ?? 0),
-            "optimize_count": .int(Int(shape["optimize_count"] ?? "0") ?? 0),
-            "matched": .label(shape["matched"]),
-            // Dotted activity-type vocabulary (NOT media titles); aids shape confirmation.
-            "activity_types": .label(shape["types"]),
-        ]
-        // NOTE: the diagnostic redactor auto-omits any field whose KEY contains "title".
-        // The presence flags below carry only "1"/"0"/"nil" (never a title value), so we
-        // map the title/subtitle presence flags to redactor-safe key names to keep the
-        // boolean visible — the VALUE is structural, not a media title.
-        let probeKeyRemap: [String: String] = [
-            "match_has_title": "match_has_name",
-            "match_has_subtitle": "match_has_subname",
-        ]
-        for k in ["match_progress", "match_has_uuid", "match_has_context_ratingkey",
-                  "match_has_metadata_id", "match_correlation_equal",
-                  "match_has_title", "match_has_subtitle", "match_cancellable"] {
-            if let v = shape[k] { probeFields[probeKeyRemap[k] ?? k] = .label(v) }
+        if AppDiagnostics.isEnabled {
+            let shape = activities.probeShape(ratingKey: ratingKey, title: mediaTitle)
+            var probeFields: [String: DiagnosticFieldValue] = [
+                "download_id": .identifier(ratingKey),
+                "activity_count": .int(Int(shape["activity_count"] ?? "0") ?? 0),
+                "optimize_count": .int(Int(shape["optimize_count"] ?? "0") ?? 0),
+                "matched": .label(shape["matched"]),
+                // Dotted activity-type vocabulary (NOT media titles); aids shape confirmation.
+                "activity_types": .label(shape["types"]),
+            ]
+            // NOTE: the diagnostic redactor auto-omits any field whose KEY contains "title".
+            // The presence flags below carry only "1"/"0"/"nil" (never a title value), so we
+            // map the title/subtitle presence flags to redactor-safe key names to keep the
+            // boolean visible — the VALUE is structural, not a media title.
+            let probeKeyRemap: [String: String] = [
+                "match_has_title": "match_has_name",
+                "match_has_subtitle": "match_has_subname",
+            ]
+            for k in ["match_progress", "match_has_uuid", "match_has_context_ratingkey",
+                      "match_has_metadata_id", "match_correlation_equal",
+                      "match_has_title", "match_has_subtitle", "match_cancellable"] {
+                if let v = shape[k] { probeFields[probeKeyRemap[k] ?? k] = .label(v) }
+            }
+            recordDownloadDiagnostic("downloads.optimize_activity_probe", fields: probeFields)
         }
-        recordDownloadDiagnostic("downloads.optimize_activity_probe", fields: probeFields)
 
         guard let activity = activities.optimizeActivity(ratingKey: ratingKey,
                                                          title: mediaTitle) else {
@@ -6102,7 +6113,10 @@ extension DownloadManager {
     /// failure on one omits only its fields and never fails the download.
     private func recordServerQueueProbe(ratingKey: String, mediaTitle: String, server: URL, token: String,
                                         identity: ClientIdentity) async {
-        var fields: [String: DiagnosticFieldValue] = ["download_id": .identifier(ratingKey)]
+        let diagnosticsEnabled = AppDiagnostics.isEnabled
+        var fields: [String: DiagnosticFieldValue] = diagnosticsEnabled
+            ? ["download_id": .identifier(ratingKey)]
+            : [:]
 
         // 1. /playQueues/1 → ordered conversion queue (Conversion). This tells us whether this
         //    row is still in the optimize queue, but it is NOT a complete active-job signal:
@@ -6113,15 +6127,19 @@ extension DownloadManager {
         if let queue = try? await appModel.client.send(
             BackgroundQueueRequest.conversionQueueRequest(server: server, token: token, identity: identity),
             as: ConversionQueue.self) {
-            fields["conversion_count"] = .int(queue.count)
-            fields["active_conversion_present"] = .bool(queue.hasActiveConversion)
             let inQueue = queue.items.contains { $0.ratingKey == ratingKey }
-            fields["conversion_contains_rk"] = .bool(inQueue)
+            if diagnosticsEnabled {
+                fields["conversion_count"] = .int(queue.count)
+                fields["active_conversion_present"] = .bool(queue.hasActiveConversion)
+                fields["conversion_contains_rk"] = .bool(inQueue)
+            }
             if let selected = queue.activeItem?.ratingKey {
                 let selectedMatches = selected == ratingKey
                 // Historical/diagnostic only: this may be ONE selected conversion, not the full
                 // set of active conversions. Do not use it to decide this row is inactive.
-                fields["selected_rk_match"] = .bool(selectedMatches)
+                if diagnosticsEnabled {
+                    fields["selected_rk_match"] = .bool(selectedMatches)
+                }
                 thisIsActiveConversion = selectedMatches
             }
             thisIsQueuedConversion = inQueue
@@ -6131,9 +6149,6 @@ extension DownloadManager {
         if let jobs = try? await appModel.client.send(
             BackgroundQueueRequest.transcodeJobsRequest(server: server, token: token, identity: identity),
             as: BackgroundTranscodeJobs.self) {
-            fields["bg_job_count"] = .int(jobs.jobs.count)
-            let matchingJob = jobs.job(ratingKey: ratingKey)
-            let matchingTitleJob = jobs.uniqueJob(title: mediaTitle)
             // B39: ratingKey, then a unique exact title (kept in memory, never logged), then the
             // single job only when the conversion queue marks THIS item active (a live shape
             // where the background job has progress/speed but no per-job ratingKey). There is
@@ -6143,15 +6158,18 @@ extension DownloadManager {
             let attributedJob = jobs.attributedJob(ratingKey: ratingKey, title: mediaTitle,
                                                    isActiveConversion: thisIsActiveConversion)
             let isActiveConversion = attributedJob != nil
-            if matchingJob != nil { fields["bg_rk_match"] = .bool(true) }
-            if matchingTitleJob != nil { fields["bg_name_match"] = .bool(true) }
-            if let p = attributedJob?.progress { fields["bg_progress"] = .int(p) }
-            // `state` is a queued/running/paused-style vocabulary token, not a media title.
-            if let s = attributedJob?.state { fields["bg_state"] = .label(s) }
-            // Server-reported realtime multiplier (a number, never a title) — preferred ETA source.
-            if let speed = attributedJob?.speed { fields["bg_speed"] = .double(speed) }
-            fields["bg_attributed"] = .label(isActiveConversion ? "active"
-                                             : (thisIsQueuedConversion ? "queued" : "none"))
+            if diagnosticsEnabled {
+                fields["bg_job_count"] = .int(jobs.jobs.count)
+                if jobs.job(ratingKey: ratingKey) != nil { fields["bg_rk_match"] = .bool(true) }
+                if jobs.uniqueJob(title: mediaTitle) != nil { fields["bg_name_match"] = .bool(true) }
+                if let p = attributedJob?.progress { fields["bg_progress"] = .int(p) }
+                // `state` is a queued/running/paused-style vocabulary token, not a media title.
+                if let s = attributedJob?.state { fields["bg_state"] = .label(s) }
+                // Server-reported realtime multiplier (a number, never a title) — preferred ETA source.
+                if let speed = attributedJob?.speed { fields["bg_speed"] = .double(speed) }
+                fields["bg_attributed"] = .label(isActiveConversion ? "active"
+                                                 : (thisIsQueuedConversion ? "queued" : "none"))
+            }
 
             // Lens 6 F6: the queue/jobs fetches above are awaits — gate the progress-map writes
             // on the slot still being held so a delete inside this probe cycle cannot re-plant
@@ -6187,7 +6205,9 @@ extension DownloadManager {
                    let etaSeconds = speedBasedTranscodeETA(ratingKey: ratingKey,
                                                            progressPercent: pct, speed: speed) {
                     optimizeETA[ratingKey] = etaSeconds
-                    fields["bg_speed_eta_sec"] = .int(Int(etaSeconds))
+                    if diagnosticsEnabled {
+                        fields["bg_speed_eta_sec"] = .int(Int(etaSeconds))
+                    }
                     didUpdateProgressState = true
                 }
                 if didUpdateProgressState { refreshRecords() }
@@ -6208,10 +6228,14 @@ extension DownloadManager {
             BackgroundQueueRequest.prefsRequest(server: server, token: token, identity: identity),
             as: ServerPrefs.self),
            let paused = prefs.backgroundQueueIdlePaused {
-            fields["idle_paused"] = .bool(paused)
+            if diagnosticsEnabled {
+                fields["idle_paused"] = .bool(paused)
+            }
         }
 
-        recordDownloadDiagnostic("downloads.optimize_server_probe", fields: fields)
+        if diagnosticsEnabled {
+            recordDownloadDiagnostic("downloads.optimize_server_probe", fields: fields)
+        }
     }
 
 }

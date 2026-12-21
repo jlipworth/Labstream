@@ -203,6 +203,7 @@ final class DownloadKeepaliveCoordinator {
     }
 
     private func diagnostic(_ event: String, _ key: Key, reason: String? = nil) {
+        guard AppDiagnostics.isEnabled else { return }
         var fields: [String: DiagnosticFieldValue] = ["download_id": .identifier(key.attempt.ratingKey)]
         if let reason { fields["reason"] = .label(reason) }
         AppDiagnostics.record(.downloads, "downloads.\(key.backend.rawValue)_keepalive_\(event)", fields: fields)

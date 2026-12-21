@@ -1116,12 +1116,14 @@ final class PlaybackController {
                                                                     "resume": initialResumeMsOverride ?? item.viewOffset ?? 0,
                                                                     "quality_kbps": maxVideoBitrateKbps,
                                                                 ])
-        var fields: [String: DiagnosticFieldValue] = [
-            "path_mode": .label(pathMode),
-            "initial_resume": .millisecondsBucket(initialResumeMsOverride ?? item.viewOffset),
-        ]
-        fields.merge(sourceDiagnosticFields()) { _, new in new }
-        recordPlaybackDiagnostic("playback.session_start", fields: fields)
+        if AppDiagnostics.isEnabled {
+            var fields: [String: DiagnosticFieldValue] = [
+                "path_mode": .label(pathMode),
+                "initial_resume": .millisecondsBucket(initialResumeMsOverride ?? item.viewOffset),
+            ]
+            fields.merge(sourceDiagnosticFields()) { _, new in new }
+            recordPlaybackDiagnostic("playback.session_start", fields: fields)
+        }
         refreshVideoNowPlayingMetadata(
             elapsedMillisecondsOverride: initialResumeMsOverride ?? item.viewOffset,
             playbackRateOverride: 0)
@@ -1590,12 +1592,14 @@ final class PlaybackController {
         adaptiveBitratePolicy.reset()
         guard bitrateKbps != previousActiveKbps || hadConsent else { return }
         let snapshot = playheadSnapshotForRestart(cause: .qualityReload)
-        var fields = positionSnapshotDiagnosticFields(snapshot)
-        fields["from_quality"] = .label(StreamingQuality.label(kbps: previousActiveKbps))
-        fields["to_quality"] = .label(StreamingQuality.label(kbps: bitrateKbps))
-        fields["resume"] = .millisecondsBucket(snapshot.positionMs)
-        fields["automatic_adaptation_reset"] = .bool(true)
-        recordPlaybackDiagnostic("playback.quality_change", fields: fields)
+        if AppDiagnostics.isEnabled {
+            var fields = positionSnapshotDiagnosticFields(snapshot)
+            fields["from_quality"] = .label(StreamingQuality.label(kbps: previousActiveKbps))
+            fields["to_quality"] = .label(StreamingQuality.label(kbps: bitrateKbps))
+            fields["resume"] = .millisecondsBucket(snapshot.positionMs)
+            fields["automatic_adaptation_reset"] = .bool(true)
+            recordPlaybackDiagnostic("playback.quality_change", fields: fields)
+        }
         NSLog("PlaybackController: quality reload snapshot source=%@ resumeMs=%d raw=%@ pending=%@ last=%@ suppressedZero=%@",
               snapshot.selected.cause.diagnosticLabel,
               snapshot.positionMs,
@@ -2106,7 +2110,9 @@ final class PlaybackController {
                     "error_log_comment": .text(event.errorComment),
                 ])
                 NSLog("PlaybackController: item error log %d (%@) %@",
-                      event.errorStatusCode, event.errorDomain, event.errorComment ?? "-")
+                      event.errorStatusCode,
+                      DiagnosticRedactor.redact(event.errorDomain),
+                      event.errorComment.map(DiagnosticRedactor.redact) ?? "-")
                 let now = Date()
                 let recentSignals = (playerItem.errorLog()?.events ?? []).filter {
                     guard let date = $0.date else { return false }
@@ -2578,13 +2584,15 @@ final class PlaybackController {
     }
 
     func recordPlaybackDiagnostic(_ name: String,
-                                          fields: [String: DiagnosticFieldValue] = [:]) {
-        AppDiagnostics.record(.playback, name, fields: diagnosticFields(fields))
+                                  fields: @autoclosure () -> [String: DiagnosticFieldValue] = [:]) {
+        guard AppDiagnostics.isEnabled else { return }
+        AppDiagnostics.record(.playback, name, fields: diagnosticFields(fields()))
     }
 
     func recordTranscodeDiagnostic(_ name: String,
-                                           fields: [String: DiagnosticFieldValue] = [:]) {
-        AppDiagnostics.record(.transcode, name, fields: diagnosticFields(fields))
+                                   fields: @autoclosure () -> [String: DiagnosticFieldValue] = [:]) {
+        guard AppDiagnostics.isEnabled else { return }
+        AppDiagnostics.record(.transcode, name, fields: diagnosticFields(fields()))
     }
 
     var performanceBackendLabel: String {

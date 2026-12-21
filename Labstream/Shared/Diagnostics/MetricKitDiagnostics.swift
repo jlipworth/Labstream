@@ -10,6 +10,8 @@ final class MetricKitDiagnostics: @unchecked Sendable {
 
     func register() {}
     func storedSummaries() -> [MetricKitDiagnosticSummary] { [] }
+    func clear() {}
+    func invalidateCache() {}
 }
 #else
 import MetricKit
@@ -36,6 +38,7 @@ final class MetricKitDiagnostics: NSObject, MXMetricManagerSubscriber, @unchecke
     private let logger = Logger(subsystem: "org.labstream.Labstream", category: "Diagnostics")
     private let lock = NSLock()
     private let defaults: UserDefaults
+    private var cachedSummaries: [MetricKitDiagnosticSummary]?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -56,6 +59,19 @@ final class MetricKitDiagnostics: NSObject, MXMetricManagerSubscriber, @unchecke
         return loadLocked()
     }
 
+    func clear() {
+        lock.lock()
+        defaults.removeObject(forKey: Self.defaultsKey)
+        cachedSummaries = nil
+        lock.unlock()
+    }
+
+    func invalidateCache() {
+        lock.lock()
+        cachedSummaries = nil
+        lock.unlock()
+    }
+
     // MARK: MXMetricManagerSubscriber
 
     func didReceive(_ payloads: [MXMetricPayload]) {
@@ -64,6 +80,11 @@ final class MetricKitDiagnostics: NSObject, MXMetricManagerSubscriber, @unchecke
 
     func didReceive(_ payloads: [MXDiagnosticPayload]) {
         let inputs = payloads.flatMap(Self.inputs(from:))
+        guard !inputs.isEmpty else { return }
+        recordInputs(inputs)
+    }
+
+    func recordInputs(_ inputs: [MetricKitDiagnosticInput]) {
         guard !inputs.isEmpty else { return }
         let newSummaries = inputs.map { MetricKitDiagnosticSummarizer.summarize($0) }
 
@@ -85,16 +106,25 @@ final class MetricKitDiagnostics: NSObject, MXMetricManagerSubscriber, @unchecke
     // MARK: Persistence (caller holds `lock`)
 
     private func loadLocked() -> [MetricKitDiagnosticSummary] {
+        if let cachedSummaries {
+            return cachedSummaries
+        }
         guard let data = defaults.data(forKey: Self.defaultsKey),
               let decoded = try? JSONDecoder.iso8601.decode([MetricKitDiagnosticSummary].self, from: data) else {
+            cachedSummaries = []
             return []
         }
+        cachedSummaries = decoded
         return decoded
     }
 
     private func saveLocked(_ summaries: [MetricKitDiagnosticSummary]) {
-        guard let data = try? JSONEncoder.iso8601.encode(summaries) else { return }
+        guard let data = try? JSONEncoder.iso8601.encode(summaries) else {
+            cachedSummaries = nil
+            return
+        }
         defaults.set(data, forKey: Self.defaultsKey)
+        cachedSummaries = summaries
     }
 
     // MARK: MetricKit → pure input

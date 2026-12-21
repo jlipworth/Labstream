@@ -17,10 +17,13 @@ final class DiagnosticFileLogSink: @unchecked Sendable {
     private let archiveCount: Int
     private let flushInterval: TimeInterval
     private let flushByteThreshold: Int
+    private let encoder = DiagnosticEvent.makeJSONEncoder()
     private var bufferedLines: [Data] = []
     private var bufferedBytes = 0
     private var flushGeneration: UInt64 = 0
     private var isFlushScheduled = false
+    private var directoryCreated = false
+    private var cachedLiveFileSize: UInt64?
 
     init(fileManager: FileManager = .default,
          maxBytes: UInt64 = 1_000_000,
@@ -52,8 +55,8 @@ final class DiagnosticFileLogSink: @unchecked Sendable {
     }
 
     func append(_ event: DiagnosticEvent) {
-        guard let data = (event.jsonLine() + "\n").data(using: .utf8) else { return }
         queue.async { [self] in
+            let data = event.jsonLineData(using: encoder)
             bufferedLines.append(data)
             bufferedBytes += data.count
             if bufferedBytes >= flushByteThreshold {
@@ -94,24 +97,77 @@ final class DiagnosticFileLogSink: @unchecked Sendable {
         bufferedBytes = 0
         isFlushScheduled = false
         do {
-            try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+            var liveBytes = cachedLiveFileSize ?? fileSize(fileURL)
+            var batch = Data()
+            let totalIncoming = lines.reduce(0) { $0 + $1.count }
+            batch.reserveCapacity(min(Int(maxBytes), totalIncoming))
+
             for line in lines {
+                let lineBytes = UInt64(line.count)
                 // One pathological event must not defeat the file bound. Diagnostics are
                 // best-effort, so discard an oversized JSONL record rather than corrupting it.
-                guard UInt64(line.count) <= maxBytes else { continue }
-                rotateIfNeeded(incomingBytes: UInt64(line.count))
-                if !fileManager.fileExists(atPath: fileURL.path) {
-                    fileManager.createFile(atPath: fileURL.path, contents: nil)
+                guard lineBytes <= maxBytes else { continue }
+
+                let projectedBytes = liveBytes + UInt64(batch.count)
+                if projectedBytes >= maxBytes
+                    || lineBytes > maxBytes - min(projectedBytes, maxBytes) {
+                    if !batch.isEmpty {
+                        try writeBatch(batch, liveBytes: &liveBytes)
+                        batch.removeAll(keepingCapacity: true)
+                    }
+                    if liveBytes >= maxBytes
+                        || lineBytes > maxBytes - min(liveBytes, maxBytes) {
+                        rotateFiles()
+                        liveBytes = 0
+                    }
                 }
-                let handle = try FileHandle(forWritingTo: fileURL)
-                defer { try? handle.close() }
-                try handle.seekToEnd()
-                try handle.write(contentsOf: line)
+                batch.append(line)
             }
+
+            if !batch.isEmpty {
+                try writeBatch(batch, liveBytes: &liveBytes)
+            }
+            cachedLiveFileSize = liveBytes
         } catch {
+            directoryCreated = false
+            cachedLiveFileSize = nil
             // Diagnostics must never perturb the app. Keep failure silent; the in-memory report and
             // unified log still receive the event.
         }
+    }
+
+    private func ensureDirectoryIfNeeded() throws {
+        guard !directoryCreated else { return }
+        try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        directoryCreated = true
+    }
+
+    private func writeBatch(_ batch: Data, liveBytes: inout UInt64) throws {
+        try ensureDirectoryIfNeeded()
+        do {
+            try appendDataToLiveFile(batch, liveBytes: liveBytes)
+            liveBytes += UInt64(batch.count)
+        } catch {
+            // Recover once if the directory or live file was removed externally between flushes.
+            directoryCreated = false
+            try ensureDirectoryIfNeeded()
+            liveBytes = fileSize(fileURL)
+            try appendDataToLiveFile(batch, liveBytes: liveBytes)
+            liveBytes += UInt64(batch.count)
+        }
+    }
+
+    private func appendDataToLiveFile(_ data: Data, liveBytes: UInt64) throws {
+        if liveBytes == 0 && !fileManager.fileExists(atPath: fileURL.path) {
+            guard fileManager.createFile(atPath: fileURL.path, contents: data) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            return
+        }
+        let handle = try FileHandle(forWritingTo: fileURL)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: data)
     }
 
     func clear() {
@@ -120,6 +176,7 @@ final class DiagnosticFileLogSink: @unchecked Sendable {
             bufferedLines.removeAll(keepingCapacity: false)
             bufferedBytes = 0
             isFlushScheduled = false
+            cachedLiveFileSize = nil
             try? fileManager.removeItem(at: fileURL)
             for index in 1...max(archiveCount, 1) {
                 try? fileManager.removeItem(at: archiveURL(index))
@@ -137,10 +194,7 @@ final class DiagnosticFileLogSink: @unchecked Sendable {
         }
     }
 
-    private func rotateIfNeeded(incomingBytes: UInt64) {
-        let existingBytes = fileSize(fileURL)
-        guard existingBytes >= maxBytes
-                || incomingBytes > maxBytes - min(existingBytes, maxBytes) else { return }
+    private func rotateFiles() {
         guard archiveCount > 0 else {
             try? fileManager.removeItem(at: fileURL)
             return
