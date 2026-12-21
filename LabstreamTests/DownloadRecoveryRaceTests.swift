@@ -191,8 +191,13 @@ struct DownloadRecoveryRaceTests {
         #expect(await wait { session.claimedRangeBodiesForTesting().isEmpty })
     }
 
-    @Test("A head finished before reconcile establishes the pin on an empty working file")
-    func adoptedHeadPublishesItsBytes() async throws {
+    enum AdoptedSegment: CaseIterable {
+        case first, missing, mismatched, matching, unpinnedTail, aheadOfHead
+    }
+
+    @Test("A finish adopted before reconcile needs a matching validator or a valid first pin",
+          arguments: AdoptedSegment.allCases)
+    func adoptedSegmentChecksValidator(_ segment: AdoptedSegment) async throws {
         let fixture = try P6Fixture()
         let store = fixture.store()
         let key = try fixture.seed(store)
@@ -200,18 +205,30 @@ struct DownloadRecoveryRaceTests {
         defer { session.invalidateInjectedSessionForTesting() }
         try prepare(session, fixture)
         await activate(session)
+
         let working = try #require(store.attemptWorkingFileURL(for: key))
-        // start creates the empty durable partial before scheduling its head.
-        try Data().write(to: working)
-        let stash = fixture.directory.appendingPathComponent("head.body")
+        let empty = segment == .first || segment == .aheadOfHead
+        let prefix = empty ? Data() : Data(repeating: 3, count: body.count)
+        try prefix.write(to: working)
+        let pinned = !empty && segment != .unpinnedTail
+        if pinned { store.submitRangeValidator(for: key, "v1") }
+        let validator = segment == .missing ? nil : (segment == .mismatched ? "v2" : "v1")
+        let offset = segment == .first ? 0 : body.count
+        let stash = fixture.directory.appendingPathComponent("segment.body")
         try body.write(to: stash)
+        let total = body.count * 3
         session.applyFinishedHeldRangeBodyForTesting(
-            attemptKey: key, workingURL: working, expectedBytes: body.count * 2, baseOffset: 0,
-            segmentLength: body.count, stash: stash, contentRangeStart: 0, adopted: true,
-            validator: "v1", contentRangeTotal: body.count * 2)
+            attemptKey: key, workingURL: working, expectedBytes: total, baseOffset: offset,
+            segmentLength: body.count, stash: stash, contentRangeStart: offset, adopted: true,
+            validator: validator, contentRangeTotal: total)
         await session.drainRangeIOForTesting()
-        #expect(store.rangeValidator(for: key) == "v1")
-        #expect((try? Data(contentsOf: working)) == body)
+
+        let accepted = segment == .first || segment == .matching
+        #expect((try? Data(contentsOf: working)) == (accepted ? prefix + body : prefix))
+        #expect(store.rangeValidator(for: key) == (pinned || accepted ? "v1" : nil))
+        #expect(store.metadata(for: key.ratingKey)?.heldRangeSegments?.isEmpty != false)
+        #expect(store.record(for: key)?.status != .failed)
+        #expect(!FileManager.default.fileExists(atPath: stash.path))
     }
 
     // MARK: 3. A lease wait that runs out

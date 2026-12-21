@@ -17,6 +17,7 @@ swift test --package-path PMSKit --no-parallel --filter DownloadsFormalModelRang
 ## Key properties
 
 - **Safety & action:** `AppendsAligned`, `StaleTrainBodyInert`, `QueuedBodyNotSwept` (B03), `HeldBodyNotSweptBeforeManifest` (B22), `ManifestedBodyExists`, `HeldBodyExists`, `FinalizingHasBody`, `CompleteIsWhole`, `CheckpointNeverDiscarded` (B00), `PlannerRespectsDepth`, `PlannerFillsGapsOnly`, `NoStartWhileUserPaused`, `PauseKeepsHeldBodies`, `PauseKeepsFinishedSegment` (R3, fixed), `ReconcileKeepsQueuedBody` / `ReconcileNeverFailsOwnedWork` (R2, fixed).
+- **Relaunch during transfer.** `RejectedFinishIsInert` checks that an invalid response adopted at finish changes neither the checkpoint, held bodies nor attempt. `FirstValidatorApplies` allows an aligned head to set the first pin and advance an empty file. `DownloadRecoveryRaceTests.adoptedSegmentChecksValidator` checks six real file and validator outcomes alongside the PMSKit policy tests.
 - **Liveness:** `AdmittedEventuallyStable` under `SessionFairness`, `NetworkFairness`, and `ForegroundFairness` (`Mutant-NoForegroundRefresh` checks background-only fairness).
 
 ## Configs & open findings
@@ -31,4 +32,5 @@ List all configs with `scripts/check-tla-specs.sh --list --deep specs/downloads/
 
 ## Scope limits
 
+- A body adopted at finish carries that restriction through the IO queue. Each run fixes the evidence at apply time (`match`, `missing`, `different` or `noPin` with a response validator). The wider train runs use `match`. The model assumes well-formed, complete 206 bodies and does not track literal validator values or the write of a pin. `StaticRangeTrainIntegrityPolicyTests` covers the response checks.
 - Retry budgets are abstracted to `NetworkFairness`; whole-file storage cap/ENOSPC accounting belongs to `DownloadsStorage`; foreground refresh requires an active main-actor app.
