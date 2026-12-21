@@ -48,7 +48,54 @@
       "OrphansOnlyReclaimedAtStartup"
     ]
   },
+  "presets": {
+    "starts": {
+      "spec": "DownloadsStorageStarts",
+      "specification": "FairSpec",
+      "check_deadlock": false,
+      "constants": {
+        "Limit": "1",
+        "Sources": "{{}, {1}, {2}, {1, 2}}",
+        "ReserveAtGate": "FALSE",
+        "Mutation": "\"none\""
+      },
+      "invariants": ["TypeOK", "OnlyValidParts", "TransfersFit"],
+      "properties": ["AllDecided"]
+    }
+  },
   "configs": {
+    "Starts-Current-Tight": {
+      "preset": "starts",
+      "expect": "pass"
+    },
+    "Starts-Current-BothFit": {
+      "preset": "starts",
+      "expect": "pass",
+      "constants": { "Limit": "2" },
+      "invariants_add": ["NoUnusedCapacity"]
+    },
+    "Starts-Finding-S2-PendingRefresh": {
+      "preset": "starts",
+      "expect": "violation NoUnusedCapacity",
+      "constants": { "Sources": "{{1}}" },
+      "invariants_add": ["NoUnusedCapacity"]
+    },
+    "Starts-Proposed-S2-ReserveAtCheck": {
+      "preset": "starts",
+      "expect": "pass",
+      "constants": { "ReserveAtGate": "TRUE" },
+      "invariants_add": ["NoUnusedCapacity"]
+    },
+    "Starts-Mutant-ChargeOnlyTransfers": {
+      "preset": "starts",
+      "expect": "violation TransfersFit",
+      "constants": { "ReserveAtGate": "TRUE", "Mutation": "\"skipReservation\"" }
+    },
+    "Starts-Mutant-DropStart": {
+      "preset": "starts",
+      "expect": "violation TEMPORAL",
+      "constants": { "ReserveAtGate": "TRUE", "Mutation": "\"skipStart\"" }
+    },
     "Current-Mixed": {
       "expect": "pass",
       "constants": { "Rows": "{r1, r2}", "ForwardRows": "{r1}", "r2": "r2" }

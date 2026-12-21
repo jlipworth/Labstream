@@ -849,6 +849,11 @@ Storage uses one rule for every gate (`DownloadStorageAdmissionPolicy`, P5):
   "extras-only" number. The download sheet says the size is unknown and that the download is not
   counted toward the limit; the season sheet asks for confirmation. Jellyfin and Emby items now
   carry their source size, so originals are rarely unknown.
+- **Reservations during refresh.** Two plans confirmed separately behind Pause All can
+  each fit. On Resume All both admitted rows reserve their saved Part sizes before their
+  source checks return. If the first is refused and the second then proves unavailable,
+  neither starts even when the first would now fit
+  ([#625](https://github.com/jlipworth/Labstream/issues/625)).
 - **Cap limitation.** Starts that pass checks concurrently before publishing their sizes are not
   protected by a new atomic reservation transaction. Admission caps bound concurrency, but the
   limit can temporarily overshoot; later checks and reactive ENOSPC remain backstops.

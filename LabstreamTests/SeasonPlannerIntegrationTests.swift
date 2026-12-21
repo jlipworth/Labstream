@@ -441,6 +441,61 @@ struct SeasonPlannerIntegrationTests {
         return false
     }
 
+    enum PeerReply: CaseIterable { case missingFirst, missingLast, bothFit }
+
+    /// Storage S2. Queue two plans separately behind Pause All. A later
+    /// admission can charge a Part that its refresh will reject. Reverse
+    /// the responses or let both Parts fit as controls.
+    @Test(arguments: PeerReply.allCases)
+    func capAdmitsTheOnlyUsableEpisode(_ reply: PeerReply) async throws {
+        let h = try await makeHarness("cap-grant")
+        let defaults = UserDefaults.standard
+        let prior = defaults.object(forKey: "downloads.queuePaused")
+        defer {
+            if let prior { defaults.set(prior, forKey: "downloads.queuePaused") }
+            else { defaults.removeObject(forKey: "downloads.queuePaused") }
+        }
+        let valid = "episode-1", peer = "episode-2"
+        h.manager.storageLimitBytesOverrideForTesting = reply == .bothFit ? 200 : 100
+        h.manager.setQueuePausedForTesting(true)
+        for id in [valid, peer] {
+            let seed = try plan(id)
+            try #require(h.manager.estimatedBytes(for: seed.item, choice: .existingVersion, backend: .plex) == 100)
+            let result = await h.manager.commitSeasonPlan(.init(newPlans: [seed], retryAttempts: []))
+            try #require(result.succeeded)
+        }
+        let planned = h.manager.storageCapRows()
+        try #require(planned.count == 2 && planned.allSatisfy { $0.contribution == 0 })
+        h.manager.resumeQueue()
+        try #require(await waitUntil { h.gate.heldIDs.count == 2 })
+        let current = h.manager.storageCapRows()
+        try #require(current.count == 2 && current.allSatisfy { $0.contribution == 100 })
+        for id in reply == .missingFirst ? [peer, valid] : [valid, peer] {
+            let generation = try #require(h.manager.admission.supervised[id]?.generation)
+            let missing = id == peer && reply != .bothFit
+            h.gate.releaseMetadata(id: id, failing: false, partID: missing ? 12 : 11)
+            try #require(await h.completions.wait(for: [generation]))
+            await h.manager.drainManagerOperationsForTesting()
+        }
+        if reply != .bothFit {
+            let attempt = try #require(h.store.record(for: peer)?.attemptID)
+            #expect(h.store.lifecycleState(for: .init(ratingKey: peer, attemptID: attempt))?.history.lastFailure == .sourceMissing)
+        }
+        let refused = isStorageLimit(h.manager.lastError[valid])
+        if refused {
+            #expect(h.manager.storageLimitMessage(adding: 100, replacingRatingKey: valid) == nil)
+            #expect(h.store.record(for: valid)?.status == .failed)
+            #expect(h.gate.transferPaths.isEmpty)
+        } else {
+            let expected = reply == .bothFit ? 2 : 1
+            try #require(await waitUntil { h.gate.transferPaths.count == expected })
+            #expect(h.gate.transferPaths.contains("/library/parts/episode-1/file.mp4"))
+        }
+        withKnownIssue("Storage S2 (#625): a provisional reservation can strand the only valid episode") {
+            #expect(!refused)
+        } when: { reply == .missingLast }
+    }
+
     /// B24 (P5 review 4): the cap counts the larger of the durable checkpoint and `bytes`.
     @Test func capRowsCountTheDurableCheckpointWhenItIsAheadOfBytes() async throws {
         let h = try await makeHarness("cap-checkpoint")

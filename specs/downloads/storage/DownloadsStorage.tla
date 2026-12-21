@@ -39,7 +39,7 @@
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/BackgroundDownloadSession.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadStore.swift
-EXTENDS DownloadsReducer, TLC
+EXTENDS DownloadsReducer, DownloadsCap, TLC
 
 CONSTANTS
     Rows,           \* model values
@@ -114,13 +114,7 @@ Phases == {"idle", "clone", "start"}
 -----------------------------------------------------------------------------
 (* Helpers                                                                 *)
 
-RECURSIVE SumOver(_, _)
-SumOver(S, f) ==
-    IF S = {} THEN 0
-    ELSE LET x == CHOOSE y \in S : TRUE IN f[x] + SumOver(S \ {x}, f)
-
 Max(a, b) == IF a >= b THEN a ELSE b
-Monus(a, b) == IF a >= b THEN a - b ELSE 0
 
 Static(r) == r \notin ForwardRows
 \* The size estimate; 0 is unknown (nil).
@@ -174,26 +168,24 @@ Retained(r) == IF L(r) \in Playable THEN pubB[r] ELSE ckpt[r]
 
 \* CapRow.contribution, with the reservation on or off.
 ContributionWith(r, reserve) ==
-    Retained(r) + side[r]
-        + (IF reserve /\ Reserves(r) /\ Est(r) > 0 THEN Monus(Est(r), Retained(r)) ELSE 0)
+    CapContribution(Retained(r), side[r], Est(r), reserve /\ Reserves(r))
 \* B24 (fix off): active rows' remaining reservations are omitted.
 Contribution(r) == ContributionWith(r, FixB24R)
 
-\* capUsage
-Usage(S) == SumOver(S, [r \in Rows |-> Contribution(r)])
+Charges == [r \in Rows |-> Contribution(r)]
+Usage(S) == SumOver(S, Charges)
 TrueUsage(S) == SumOver(S, [r \in Rows |-> ContributionWith(r, TRUE)])
 OwnSide(r) == IF exists[r] THEN side[r] ELSE 0
 
 \* capProjection(addingBytes: Est(r), replacingRowID: r)
 Projection(r) ==
-    IF Est(r) = 0 THEN Usage(CapRows)
-    ELSE IF FixB24 THEN Usage(CapRows \ {r}) + Est(r) + OwnSide(r)
+    IF FixB24 THEN CapProjection(CapRows, Charges, r, Est(r), OwnSide(r))
     \* B24 (fix off): a retry is added on top of its own row.
     ELSE Usage(CapRows) + Est(r)
 TrueProjection(r) == TrueUsage(CapRows \ {r}) + Est(r) + OwnSide(r)
 
 \* capRejection: unlimited and unknown sizes are never refused.
-CapRejects(r) == Limit > 0 /\ Est(r) > 0 /\ Projection(r) > Limit
+CapRejects(r) == OverLimit(Limit, Est(r), Projection(r))
 CapRefusalIsWrong(r) == CapRejects(r) /\ TrueProjection(r) <= Limit
 
 -----------------------------------------------------------------------------
