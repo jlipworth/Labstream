@@ -4,17 +4,40 @@ import Foundation
 public enum DiagnosticRedactor {
     public static func redact(_ input: String) -> String {
         guard !input.isEmpty else { return input }
-        var output = input
+        var output = redactURLs(input)
         for rule in prePathRules {
-            let range = NSRange(location: 0, length: output.utf16.count)
-            output = rule.regex.stringByReplacingMatches(in: output, options: [], range: range, withTemplate: rule.template)
+            output = apply(rule, to: output)
         }
         output = redactPaths(output)
-        for rule in postPathRules {
-            let range = NSRange(location: 0, length: output.utf16.count)
-            output = rule.regex.stringByReplacingMatches(in: output, options: [], range: range, withTemplate: rule.template)
+        output = redactMediaFilenames(output)
+        if output.utf8.contains(0x40) { // '@'
+            output = apply(ipEmailRule, to: output)
+        }
+        if output.utf8.contains(0x2E) { // '.'
+            output = apply(ipv4Rule, to: output)
+        }
+        if output.utf8.contains(0x5B) { // '['
+            output = apply(ipv6Rule, to: output)
+        }
+        if output.utf8.contains(0x40) { // '@'
+            output = apply(hostEmailRule, to: output)
+        }
+        if output.utf8.contains(0x2E) { // '.'
+            output = apply(bareHostRule, to: output)
+        }
+        if output.utf8.contains(0x2D) { // '-'
+            output = apply(uuidRule, to: output)
+        }
+        if output.utf8.contains(where: { $0 >= 0x30 && $0 <= 0x39 }) {
+            output = apply(bareTokenRule, to: output)
         }
         return output
+    }
+
+    private static func apply(_ rule: (regex: NSRegularExpression, template: String),
+                              to input: String) -> String {
+        let range = NSRange(location: 0, length: input.utf16.count)
+        return rule.regex.stringByReplacingMatches(in: input, options: [], range: range, withTemplate: rule.template)
     }
 
     private static let fieldKeyAllowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.:")
@@ -280,10 +303,94 @@ public enum DiagnosticRedactor {
         }
     }
 
-    /// Strictly linear-time single-line path redactor for known local/library prefixes.
+    /// Strictly linear-time URL redactor with balanced-parenthesis tracking.
     ///
-    /// Handles multi-word and parenthesized media filenames (e.g. `/library/parts/42/My Private Film (2023).mkv`)
-    /// without crossing newlines or backtracking quadratically on repeated `/library` inputs.
+    /// Runs FIRST so embedded tokens/hosts/paths collapse to `[url:scheme]`. Balanced parens inside
+    /// a URL (e.g. `https://example.com/Film%20(2023).mkv?auth=abc123`) are consumed completely,
+    /// while an unmatched closing `)` wrapping `(https://example.com/foo)` is preserved outside.
+    private static func redactURLs(_ input: String) -> String {
+        guard input.utf8.contains(0x3A) else { return input }
+        let bytes = Array(input.utf8)
+        let count = bytes.count
+        guard count >= 5 else { return input }
+        var output: [UInt8]?
+        var copyFrom = 0
+        var i = 1
+
+        while i + 2 < count {
+            if bytes[i] == 0x3A && bytes[i + 1] == 0x2F && bytes[i + 2] == 0x2F { // "://"
+                var schemeStart = i
+                while schemeStart > copyFrom, isSchemeBodyByte(bytes[schemeStart - 1]) {
+                    schemeStart -= 1
+                }
+                if schemeStart < i,
+                   isASCIILetter(bytes[schemeStart]),
+                   schemeStart == 0 || !isASCIIWordByte(bytes[schemeStart - 1]) {
+                    let bodyStart = i + 3
+                    var bodyEnd = bodyStart
+                    var openParens = 0
+                    while bodyEnd < count {
+                        let b = bytes[bodyEnd]
+                        if isURLStopByte(b) { break }
+                        if b == 0x28 { // '('
+                            openParens += 1
+                        } else if b == 0x29 { // ')'
+                            if openParens == 0 { break }
+                            openParens -= 1
+                        }
+                        bodyEnd += 1
+                    }
+                    if bodyEnd > bodyStart {
+                        if output == nil {
+                            output = []
+                            output?.reserveCapacity(count)
+                        }
+                        output?.append(contentsOf: bytes[copyFrom..<schemeStart])
+                        output?.append(contentsOf: urlPrefixBytes)
+                        output?.append(contentsOf: bytes[schemeStart..<i])
+                        output?.append(0x5D) // ']'
+                        copyFrom = bodyEnd
+                        i = bodyEnd
+                        continue
+                    }
+                }
+                i += 3
+            } else {
+                i += 1
+            }
+        }
+
+        guard var out = output else { return input }
+        out.append(contentsOf: bytes[copyFrom..<count])
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    private static let urlPrefixBytes = Array("[url:".utf8)
+
+    private static func isASCIILetter(_ byte: UInt8) -> Bool {
+        (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x61 && byte <= 0x7A)
+    }
+
+    private static func isSchemeBodyByte(_ byte: UInt8) -> Bool {
+        isASCIILetter(byte)
+            || (byte >= 0x30 && byte <= 0x39)
+            || byte == 0x2B || byte == 0x2D || byte == 0x2E // + - .
+    }
+
+    private static func isURLStopByte(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
+            || byte == 0x0B || byte == 0x0C
+            || byte == 0x5D || byte == 0x7D || byte == 0x3E // ] } >
+            || byte == 0x22 || byte == 0x27 // " '
+    }
+
+    /// Strictly linear-time single-line path redactor for known Unix/library prefixes and Windows
+    /// drive paths (`C:\...`).
+    ///
+    /// Handles multi-word, comma-containing, and parenthesized media filenames
+    /// (e.g. `/library/parts/42/My Private Film, Part II (2023).mkv` and
+    /// `C:\Users\alice\My Private Film (2023).mkv`) without crossing newlines or backtracking
+    /// quadratically on repeated path prefixes.
     private static let pathPrefixes: [[UInt8]] = [
         "/users/", "/home/", "/volumes/", "/mnt/", "/media/",
         "/storage/", "/private/", "/var/", "/tmp/", "/library/",
@@ -295,18 +402,18 @@ public enum DiagnosticRedactor {
     ].map { Array($0.utf8) }
 
     private static func redactPaths(_ input: String) -> String {
-        guard input.utf8.contains(0x2F) else { return input }
+        guard input.utf8.contains(0x2F) || input.utf8.contains(0x5C) else { return input }
         let bytes = Array(input.utf8)
         let count = bytes.count
         var output: [UInt8]?
         var copyFrom = 0
         var i = 0
-        // High-water mark of scans that proved no media extension exists before a line/delimiter
-        // boundary, keeping worst-case runtime O(N) even with many prefixes on one line.
+        // High-water mark of scans that proved no media extension exists before a boundary,
+        // updated on EVERY non-match exit so worst-case runtime is strictly O(N).
         var noMediaExtensionBefore = 0
 
         while i < count {
-            if bytes[i] == 0x2F, let afterPrefix = matchPathPrefix(in: bytes, at: i) {
+            if let afterPrefix = matchPathStart(in: bytes, at: i) {
                 var baseEnd = afterPrefix
                 var openParens = 0
                 while baseEnd < count {
@@ -330,12 +437,18 @@ public enum DiagnosticRedactor {
                     var scanParens = openParens
                     while scan < count {
                         let b = bytes[scan]
-                        if b == 0x0A || b == 0x0D || b == 0x2C || b == 0x3B
-                            || b == 0x3D || b == 0x3A || b == 0x22 { // \n \r , ; = : "
+                        if b == 0x0A || b == 0x0D || b == 0x3B
+                            || b == 0x3D || b == 0x3A || b == 0x22 { // \n \r ; = : "
                             noMediaExtensionBefore = max(noMediaExtensionBefore, scan)
                             break
                         }
-                        if b == 0x28 { // '('
+                        if b == 0x2C { // ',' — allowed in filenames, but stop before an adjacent path
+                            if scan + 1 < count,
+                               bytes[scan + 1] == 0x2F || isWindowsDriveStart(in: bytes, at: scan + 1) {
+                                noMediaExtensionBefore = max(noMediaExtensionBefore, scan)
+                                break
+                            }
+                        } else if b == 0x28 { // '('
                             scanParens += 1
                         } else if b == 0x29 { // ')'
                             if scanParens == 0 {
@@ -345,7 +458,8 @@ public enum DiagnosticRedactor {
                             scanParens -= 1
                         } else if (b == 0x20 || b == 0x09),
                                   scan + 1 < count,
-                                  bytes[scan + 1] == 0x2F { // horizontal space before next /path
+                                  (bytes[scan + 1] == 0x2F || isWindowsDriveStart(in: bytes, at: scan + 1)) {
+                            noMediaExtensionBefore = max(noMediaExtensionBefore, scan)
                             break
                         } else if b == 0x2E, // '.'
                                   let extEnd = matchMediaExtension(in: bytes, dotIndex: scan) {
@@ -377,7 +491,58 @@ public enum DiagnosticRedactor {
         return String(decoding: out, as: UTF8.self)
     }
 
+    /// Strictly linear-time bare media filename redactor (replaces `(?i)\b[^\s/]+\.(ext)\b`
+    /// without quadratic backtracking on inputs like `.mkv` repeated thousands of times).
+    private static func redactMediaFilenames(_ input: String) -> String {
+        guard input.utf8.contains(0x2E) else { return input }
+        let bytes = Array(input.utf8)
+        let count = bytes.count
+        var output: [UInt8]?
+        var copyFrom = 0
+        var i = 0
+
+        while i < count {
+            while i < count, isFilenameSeparatorByte(bytes[i]) { i += 1 }
+            guard i < count else { break }
+            let runStart = i
+            while i < count, !isFilenameSeparatorByte(bytes[i]) { i += 1 }
+            let runEnd = i
+
+            var tokenStart = runStart
+            while tokenStart < runEnd, !isWordStartByte(bytes[tokenStart]) {
+                tokenStart += 1
+            }
+            guard tokenStart + 2 < runEnd else { continue }
+
+            var matchedEnd: Int?
+            var pos = runEnd - 1
+            while pos > tokenStart {
+                if bytes[pos] == 0x2E,
+                   let extEnd = matchMediaExtension(in: bytes, dotIndex: pos),
+                   extEnd <= runEnd {
+                    matchedEnd = extEnd
+                    break
+                }
+                pos -= 1
+            }
+            guard let extEnd = matchedEnd else { continue }
+
+            if output == nil {
+                output = []
+                output?.reserveCapacity(count)
+            }
+            output?.append(contentsOf: bytes[copyFrom..<tokenStart])
+            output?.append(contentsOf: filePlaceholderBytes)
+            copyFrom = extEnd
+        }
+
+        guard var out = output else { return input }
+        out.append(contentsOf: bytes[copyFrom..<count])
+        return String(decoding: out, as: UTF8.self)
+    }
+
     private static let pathPlaceholderBytes = Array("[path]".utf8)
+    private static let filePlaceholderBytes = Array("[file]".utf8)
 
     private static func toLowerASCII(_ byte: UInt8) -> UInt8 {
         (byte >= 0x41 && byte <= 0x5A) ? (byte | 0x20) : byte
@@ -390,24 +555,54 @@ public enum DiagnosticRedactor {
             || byte == 0x5F
     }
 
+    private static func isWordStartByte(_ byte: UInt8) -> Bool {
+        isASCIIWordByte(byte) || byte >= 0x80
+    }
+
+    private static func isFilenameSeparatorByte(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
+            || byte == 0x0B || byte == 0x0C || byte == 0x2F
+    }
+
     private static func isPathBaseStopByte(_ byte: UInt8) -> Bool {
         byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
             || byte == 0x0B || byte == 0x0C
             || byte == 0x2C || byte == 0x3B || byte == 0x29 || byte == 0x22
     }
 
-    private static func matchPathPrefix(in bytes: [UInt8], at index: Int) -> Int? {
-        let remaining = bytes.count - index
-        for prefix in pathPrefixes {
-            guard remaining >= prefix.count else { continue }
-            var matched = true
-            for offset in 1..<prefix.count {
-                if toLowerASCII(bytes[index + offset]) != prefix[offset] {
-                    matched = false
-                    break
+    private static func isWindowsDriveStart(in bytes: [UInt8], at index: Int) -> Bool {
+        guard index + 2 < bytes.count,
+              isASCIILetter(bytes[index]),
+              bytes[index + 1] == 0x3A, // ':'
+              index == 0 || !isASCIIWordByte(bytes[index - 1]) else {
+            return false
+        }
+        let sep = bytes[index + 2]
+        if sep == 0x5C { return true } // '\'
+        if sep == 0x2F { // '/' (not "://")
+            return index + 3 >= bytes.count || bytes[index + 3] != 0x2F
+        }
+        return false
+    }
+
+    private static func matchPathStart(in bytes: [UInt8], at index: Int) -> Int? {
+        if bytes[index] == 0x2F {
+            let remaining = bytes.count - index
+            for prefix in pathPrefixes {
+                guard remaining >= prefix.count else { continue }
+                var matched = true
+                for offset in 1..<prefix.count {
+                    if toLowerASCII(bytes[index + offset]) != prefix[offset] {
+                        matched = false
+                        break
+                    }
                 }
+                if matched { return index + prefix.count }
             }
-            if matched { return index + prefix.count }
+            return nil
+        }
+        if isWindowsDriveStart(in: bytes, at: index) {
+            return index + 3
         }
         return nil
     }
@@ -439,7 +634,7 @@ public enum DiagnosticRedactor {
         var pos = range.upperBound - 1
         while pos >= lower {
             let b = bytes[pos]
-            if b == 0x2F { return false }
+            if b == 0x2F || b == 0x5C { return false }
             if b == 0x2E {
                 return matchMediaExtension(in: bytes, dotIndex: pos) == range.upperBound
             }
@@ -448,66 +643,110 @@ public enum DiagnosticRedactor {
         return false
     }
 
-    private static func compileRules(
-        _ definitions: [(pattern: String, options: NSRegularExpression.Options, template: String)]
-    ) -> [(regex: NSRegularExpression, template: String)] {
-        definitions.compactMap { definition in
-            guard let regex = try? NSRegularExpression(pattern: definition.pattern,
-                                                       options: definition.options) else {
-                return nil
-            }
-            return (regex, definition.template)
-        }
+    private static func compileRule(_ pattern: String,
+                                    options: NSRegularExpression.Options = [],
+                                    template: String) -> (regex: NSRegularExpression, template: String) {
+        // Every pattern here is a compile-time static literal covered by unit tests.
+        let regex = try! NSRegularExpression(pattern: pattern, options: options)
+        return (regex, template)
     }
 
     /// Precompiled redaction rules in strict evaluation order. `NSRegularExpression` is immutable
     /// and thread-safe once compiled, avoiding per-call `NSCache` key construction and lookups.
-    /// Possessive quantifiers prevent quadratic backtracking on pathological inputs.
-    private static let prePathRules: [(regex: NSRegularExpression, template: String)] = compileRules([
-        // Full URLs FIRST: collapse the whole URL (scheme://…) to [url:scheme] so any
-        // embedded token/host/path goes with it. Running the secret rules first would
-        // rewrite an inline ?X-Plex-Token=… to [redacted]; the URL terminator below then
-        // stops on the ']' of [redacted] and leaves a malformed "[url:https]]".
-        (#"\b([A-Za-z][A-Za-z0-9+.-]*+)://[^\s)\]}>\"']++"#, [], "[url:$1]"),
+    /// Possessive quantifiers and negative-lookbehind anchors prevent quadratic backtracking.
+    private static let prePathRules: [(regex: NSRegularExpression, template: String)] = [
         // Header/query-style secrets and client identifiers, for bare (non-URL) occurrences.
         // Accept `key=value` and the `key: value` header form, and tolerate the key being
         // wrapped/suffixed by quotes or brackets (e.g. "(X-Plex-Token)=", token"=). The
         // separator (incl. any wrapper) is preserved via $2.
-        (#"(?i)\b(X-Plex-Token|tokens?|access[_-]?token|api[_-]?key|apikey|password|passwd|pwd|secret|client[_-]?identifier|X-Plex-Client-Identifier)([ \t"'\)\]]*+[=:][ \t]*+)([^\s&;,)]++)"#, [], "$1$2[redacted]"),
-        // Authorization header (quoted double/single values first, then unquoted/unterminated)
-        // with `=`, `:`, or horizontal whitespace. Possessive quantifiers guarantee linear time.
-        (#"(?i)\b(Authorization\b["'\)\]]*+(?:[ \t]*+[=:][ \t]*+|[ \t]++))\"[^\"\r\n]++\""#, [], #"$1"[redacted]""#),
-        (#"(?i)\b(Authorization\b["'\)\]]*+(?:[ \t]*+[=:][ \t]*+|[ \t]++))'[^'\r\n]++'"#, [], "$1'[redacted]'"),
-        (#"(?i)\b(Authorization\b["'\)\]]*+(?:[ \t]*+[=:][ \t]*+|[ \t]++))([\"']?+)(?:Bearer[ \t]++)?+[^\s,;)\"']++"#, [], "$1$2[redacted]"),
-        // Standalone Bearer tokens (including quoted `"Bearer x"` / `'Bearer x'`).
-        (#"(?i)\b(Bearer[ \t]++)[^\s,;)\"']++"#, [], "$1[redacted]"),
+        compileRule(
+            #"(?i)\b(X-Plex-Token|tokens?|access[_-]?token|api[_-]?key|apikey|password|passwd|pwd|secret|client[_-]?identifier|X-Plex-Client-Identifier)([ \t"'\)\]]*+[=:][ \t]*+)([^\s&;,)]++)"#,
+            template: "$1$2[redacted]"
+        ),
+        // Authorization header: double-quoted (with `\\.` escapes, optional `Bearer` before quote,
+        // and unterminated-quote fallback), single-quoted, then unquoted/escaped values.
+        // `(?![=:])` prevents the whitespace-separated branch from treating `=`/`:` as a token.
+        compileRule(
+            #"(?i)\b(Authorization\b["'\)\]]*+(?:[ \t]*+[=:][ \t]*+|[ \t]++(?![=:])))(?:Bearer[ \t]++)?+\"(?:\\[^\r\n]|[^\"\\\r\n]++)++(\")?"#,
+            template: #"$1"[redacted]$2"#
+        ),
+        compileRule(
+            #"(?i)\b(Authorization\b["'\)\]]*+(?:[ \t]*+[=:][ \t]*+|[ \t]++(?![=:])))(?:Bearer[ \t]++)?+'(?:\\[^\r\n]|[^'\\\r\n]++)++(')?"#,
+            template: "$1'[redacted]$2"
+        ),
+        compileRule(
+            #"(?i)\b(Authorization\b["'\)\]]*+(?:[ \t]*+[=:][ \t]*+|[ \t]++(?![=:])))(?:Bearer[ \t]++)?+(?:\\[^\r\n]|[^\s,;)\"'\\])++"#,
+            template: "$1[redacted]"
+        ),
+        // Standalone Bearer tokens (double-quoted, single-quoted, and unquoted/escaped values,
+        // including `"Bearer abc123"` where the quote precedes `Bearer`).
+        compileRule(
+            #"(?i)\b(Bearer[ \t]++)\"(?:\\[^\r\n]|[^\"\\\r\n]++)++(\")?"#,
+            template: #"$1"[redacted]$2"#
+        ),
+        compileRule(
+            #"(?i)\b(Bearer[ \t]++)'(?:\\[^\r\n]|[^'\\\r\n]++)++(')?"#,
+            template: "$1'[redacted]$2"
+        ),
+        compileRule(
+            #"(?i)\b(Bearer[ \t]++)(?:\\[^\r\n]|[^\s,;)\"'\\])++"#,
+            template: "$1[redacted]"
+        ),
         // Account/owner identifiers, both `=` and `:` forms (separator preserved via $2).
-        (#"(?i)\b(username|user|account|owner)([ \t]*+[=:][ \t]*+)([^\s&;,)]++)"#, [], "$1$2[redacted]"),
-    ])
+        compileRule(
+            #"(?i)\b(username|user|account|owner)([ \t]*+[=:][ \t]*+)([^\s&;,)]++)"#,
+            template: "$1$2[redacted]"
+        ),
+    ]
 
-    private static let postPathRules: [(regex: NSRegularExpression, template: String)] = compileRules([
-        // Bare media filenames (not already collapsed as part of a `/...` path above).
-        (#"(?i)\b[^\s/]+\.(mkv|mp4|m4v|mov|avi|ts|m3u8|mp3|flac|srt|ass|jpg|jpeg|png|webp)\b"#, [], "[file]"),
-        // Emails whose domain is a raw IP (admin@192.0.2.10) must be redacted before the
-        // IPv4 rule, otherwise the IP is peeled to [ip] and the local-part survives.
-        (#"\b[A-Z0-9._%+-]+@(?:\d{1,3}\.){3}\d{1,3}\b"#, [.caseInsensitive], "[email]"),
-        // IPv4, validating each octet is 0-255 so dotted version strings such as a Plex
-        // build "1.40.2.8395" (4th group > 255) are not corrupted into [ip].
-        (#"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])"#, [], "[ip]"),
-        (#"\[[0-9A-Fa-f:]{3,}\]"#, [], "[ip]"),
-        // Emails (hostname domains) before the hostname rule, otherwise the domain is peeled
-        // into [host] and the local-part survives (alice@example.com -> alice@[host]).
-        (#"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"#, [.caseInsensitive], "[email]"),
-        // Bare hostnames (no scheme). Best-effort TLD allowlist — broad enough to cover
-        // common server domains; the live preview + privacy ack are the backstop for the rest.
-        (#"\b(?:[A-Za-z0-9-]+\.)+(?:local|lan|home|internal|plex\.direct|com|net|org|io|tv|me|dev|app|co|us|uk|ca|de|fr|es|it|nl|au|eu|se|ch|info|biz|xyz|cloud|site|online|live|pro|direct)\b"#, [], "[host]"),
-        (#"\b[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}\b"#, [], "[id]"),
-        // Bare-token rule of last resort. Requires at least one DIGIT: real credentials
-        // (hex ids, base64/JWT segments, Plex/JF/Emby tokens) virtually always carry digits,
-        // while long snake_case diagnostic labels ("validator_mismatch_at_drain",
-        // "plex_session_mismatch_or_unavailable", AVFoundation error summaries) never do — the
-        // digitless form was blanking ~25 downloads labels into useless "[token]" lines. The
-        // URL / key=value / Authorization rules above remain the primary secret scrubbers.
-        (#"\b(?=[A-Za-z0-9_=-]*\d)[A-Za-z0-9_=-]{24,}\b"#, [], "[token]"),
-    ])
+    // Emails whose domain is a raw IP (admin@192.0.2.10) must be redacted before the
+    // IPv4 rule, otherwise the IP is peeled to [ip] and the local-part survives.
+    private static let ipEmailRule = compileRule(
+        #"(?<![A-Z0-9._%+-])[A-Z0-9._%+-]++@(?:\d{1,3}\.){3}\d{1,3}\b"#,
+        options: [.caseInsensitive],
+        template: "[email]"
+    )
+
+    // IPv4, validating each octet is 0-255 so dotted version strings such as a Plex
+    // build "1.40.2.8395" (4th group > 255) are not corrupted into [ip].
+    private static let ipv4Rule = compileRule(
+        #"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])"#,
+        template: "[ip]"
+    )
+
+    private static let ipv6Rule = compileRule(
+        #"\[[0-9A-Fa-f:]{3,}+\]"#,
+        template: "[ip]"
+    )
+
+    // Emails (hostname domains) before the hostname rule, otherwise the domain is peeled
+    // into [host] and the local-part survives (alice@example.com -> alice@[host]).
+    private static let hostEmailRule = compileRule(
+        #"(?<![A-Z0-9._%+-])[A-Z0-9._%+-]++@(?:[A-Z0-9-]++\.)+[A-Z]{2,}\b"#,
+        options: [.caseInsensitive],
+        template: "[email]"
+    )
+
+    // Bare hostnames (no scheme). Best-effort TLD allowlist — broad enough to cover
+    // common server domains; the live preview + privacy ack are the backstop for the rest.
+    private static let bareHostRule = compileRule(
+        #"(?<![A-Za-z0-9.-])(?:[A-Za-z0-9-]++\.)+(?:local|lan|home|internal|plex\.direct|com|net|org|io|tv|me|dev|app|co|us|uk|ca|de|fr|es|it|nl|au|eu|se|ch|info|biz|xyz|cloud|site|online|live|pro|direct)\b"#,
+        template: "[host]"
+    )
+
+    private static let uuidRule = compileRule(
+        #"\b[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}\b"#,
+        template: "[id]"
+    )
+
+    // Bare-token rule of last resort. Requires at least one DIGIT: real credentials
+    // (hex ids, base64/JWT segments, Plex/JF/Emby tokens) virtually always carry digits,
+    // while long snake_case diagnostic labels ("validator_mismatch_at_drain",
+    // "plex_session_mismatch_or_unavailable", AVFoundation error summaries) never do — the
+    // digitless form was blanking ~25 downloads labels into useless "[token]" lines. The
+    // URL / key=value / Authorization rules above remain the primary secret scrubbers.
+    private static let bareTokenRule = compileRule(
+        #"(?<![A-Za-z0-9_=-])(?=[A-Za-z_=-]*+\d)[A-Za-z0-9_=-]{24,}+(?![A-Za-z0-9_=-])"#,
+        template: "[token]"
+    )
 }

@@ -613,6 +613,29 @@ final class DiagnosticLoggingTests: XCTestCase {
         XCTAssertEqual(unterminatedAuth, #"Authorization = "[redacted]"#)
         XCTAssertFalse(unterminatedAuth.contains("abc123"), unterminatedAuth)
 
+        let authBearerQuoted = DiagnosticRedactor.redact(#"Authorization: Bearer "abc123""#)
+        XCTAssertEqual(authBearerQuoted, #"Authorization: "[redacted]""#)
+        XCTAssertFalse(authBearerQuoted.contains("abc123"), authBearerQuoted)
+        XCTAssertEqual(DiagnosticRedactor.redact(authBearerQuoted), authBearerQuoted)
+
+        let authEscapedQuoted = DiagnosticRedactor.redact(#"Authorization: "Bearer \"abc123\"""#)
+        XCTAssertEqual(authEscapedQuoted, #"Authorization: "[redacted]""#)
+        XCTAssertFalse(authEscapedQuoted.contains("abc123"), authEscapedQuoted)
+        XCTAssertEqual(DiagnosticRedactor.redact(authEscapedQuoted), authEscapedQuoted)
+
+        let authEscapedUnterminated = DiagnosticRedactor.redact(#"Authorization: "Bearer \"abc123"#)
+        XCTAssertEqual(authEscapedUnterminated, #"Authorization: "[redacted]"#)
+        XCTAssertFalse(authEscapedUnterminated.contains("abc123"), authEscapedUnterminated)
+
+        let bearerSingleQuoted = DiagnosticRedactor.redact("Bearer 'abc123'")
+        XCTAssertEqual(bearerSingleQuoted, "Bearer '[redacted]'")
+        XCTAssertFalse(bearerSingleQuoted.contains("abc123"), bearerSingleQuoted)
+        XCTAssertEqual(DiagnosticRedactor.redact(bearerSingleQuoted), bearerSingleQuoted)
+
+        let bearerUnterminated = DiagnosticRedactor.redact(#"Bearer "abc123"#)
+        XCTAssertEqual(bearerUnterminated, #"Bearer "[redacted]"#)
+        XCTAssertFalse(bearerUnterminated.contains("abc123"), bearerUnterminated)
+
         let standaloneDoubleQuotedBearer = DiagnosticRedactor.redact(#"header "Bearer abc123" next"#)
         XCTAssertEqual(standaloneDoubleQuotedBearer, #"header "Bearer [redacted]" next"#)
         XCTAssertEqual(DiagnosticRedactor.redact(standaloneDoubleQuotedBearer), standaloneDoubleQuotedBearer)
@@ -633,8 +656,29 @@ final class DiagnosticLoggingTests: XCTestCase {
         XCTAssertEqual(parenthesizedFilm, "[path]")
         XCTAssertEqual(DiagnosticRedactor.redact(parenthesizedFilm), parenthesizedFilm)
 
+        let commaParenthesizedFilm = DiagnosticRedactor.redact("/library/parts/42/My Private Film, Part II (2023).mkv")
+        XCTAssertEqual(commaParenthesizedFilm, "[path]")
+        XCTAssertEqual(DiagnosticRedactor.redact(commaParenthesizedFilm), commaParenthesizedFilm)
+
+        let nonMediaCommaPreservesProse = DiagnosticRedactor.redact("at /Users/alice/doc.txt, normal prose")
+        XCTAssertEqual(nonMediaCommaPreservesProse, "at [path], normal prose")
+
+        let windowsSpacedFilm = DiagnosticRedactor.redact(#"C:\Users\alice\My Private Film (2023).mkv"#)
+        XCTAssertEqual(windowsSpacedFilm, "[path]")
+        XCTAssertEqual(DiagnosticRedactor.redact(windowsSpacedFilm), windowsSpacedFilm)
+
         let wrappedParenthesizedFilm = DiagnosticRedactor.redact("see (/library/parts/42/My Private Film (2023).mkv) ok")
         XCTAssertEqual(wrappedParenthesizedFilm, "see ([path]) ok")
+
+        let urlWithBalancedParens = DiagnosticRedactor.redact("https://example.com/Film%20(2023).mkv?auth=abc123")
+        XCTAssertEqual(urlWithBalancedParens, "[url:https]")
+        XCTAssertFalse(urlWithBalancedParens.contains("abc123"), urlWithBalancedParens)
+
+        let wrappedURL = DiagnosticRedactor.redact("(https://example.com/foo)")
+        XCTAssertEqual(wrappedURL, "([url:https])")
+
+        let wrappedBalancedParensURL = DiagnosticRedactor.redact("(https://example.com/Film%20(2023).mkv?auth=abc123)")
+        XCTAssertEqual(wrappedBalancedParensURL, "([url:https])")
 
         let multilineNote = "/library/parts/42/My Private Film (2023).mkv\nNext line is normal prose about playback."
         XCTAssertEqual(DiagnosticRedactor.redact(multilineNote),
@@ -666,6 +710,31 @@ final class DiagnosticLoggingTests: XCTestCase {
         }
         XCTAssertFalse(spacedResult.contains("/library/"))
         XCTAssertLessThan(spacedElapsed, .milliseconds(250), "spaced /library/ took \(spacedElapsed)")
+
+        let prefixedSpacedLibraries = String(repeating: "x/library/ ", count: 4_000) + "/"
+        var prefixedSpacedResult = ""
+        let prefixedSpacedElapsed = clock.measure {
+            prefixedSpacedResult = DiagnosticRedactor.redact(prefixedSpacedLibraries)
+        }
+        XCTAssertFalse(prefixedSpacedResult.contains("/library/"))
+        XCTAssertLessThan(prefixedSpacedElapsed, .milliseconds(250),
+                          "x/library/ x4000 took \(prefixedSpacedElapsed)")
+
+        let repeatedMkv = String(repeating: ".mkv", count: 4_000)
+        var mkvResult = ""
+        let mkvElapsed = clock.measure {
+            mkvResult = DiagnosticRedactor.redact(repeatedMkv)
+        }
+        XCTAssertEqual(mkvResult, ".[file]")
+        XCTAssertLessThan(mkvElapsed, .milliseconds(250), "repeated .mkv took \(mkvElapsed)")
+
+        let repeatedHyphens = String(repeating: "a-b-", count: 2_048)
+        var hyphenResult = ""
+        let hyphenElapsed = clock.measure {
+            hyphenResult = DiagnosticRedactor.redact(repeatedHyphens)
+        }
+        XCTAssertEqual(hyphenResult, repeatedHyphens)
+        XCTAssertLessThan(hyphenElapsed, .milliseconds(250), "repeated a-b- took \(hyphenElapsed)")
 
         let authSpaces = "Authorization" + String(repeating: " ", count: 16_000)
         var authResult = ""
