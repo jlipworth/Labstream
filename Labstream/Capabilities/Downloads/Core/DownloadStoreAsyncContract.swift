@@ -19,6 +19,243 @@ struct DownloadStoreDeadline: Sendable, Equatable {
     }
 }
 
+/// Reusable pool of overcommit serial queues.
+///
+/// A single `.concurrent` `DispatchQueue` is non-overcommit in libdispatch (capped to CPU core
+/// count), so blocking I/O or lock waits can starve unrelated operations. Serial queues are
+/// overcommit while pooling idle queues eliminates per-call queue allocation and teardown in
+/// steady state (#395).
+private final class OvercommitSerialQueuePool: @unchecked Sendable {
+    private let label: String
+    private let qos: DispatchQoS
+    private let lock = NSLock()
+    private var idle: [DispatchQueue] = []
+    private let maxIdleCount = 16
+
+    init(label: String, qos: DispatchQoS) {
+        self.label = label
+        self.qos = qos
+    }
+
+    func async(_ work: @escaping @Sendable () -> Void) {
+        let queue: DispatchQueue = lock.withLock {
+            idle.popLast() ?? DispatchQueue(label: label, qos: qos)
+        }
+        queue.async {
+            work()
+            self.lock.withLock {
+                if self.idle.count < self.maxIdleCount {
+                    self.idle.append(queue)
+                }
+            }
+        }
+    }
+}
+
+/// Reusable pool of overcommit serial `.utility` worker queues for `DownloadStoreWork`.
+private enum DownloadStoreWorkQueue {
+    private static let pool = OvercommitSerialQueuePool(
+        label: "org.labstream.download-store-work",
+        qos: .utility
+    )
+
+    static func async(_ work: @escaping @Sendable () -> Void) {
+        pool.async(work)
+    }
+}
+
+/// Fixed-width bounded worker pool for deferred waiter-table cleanup and off-lock waiter wakeups.
+/// Keeps owner-lock contention strictly off `DownloadWaitTimerQueue` and off synchronous
+/// `withTaskCancellationHandler` `onCancel` callbacks while capping active cleanup concurrency to
+/// a small fixed worker count (`4`) so a burst of hundreds of cancellations never spawns hundreds
+/// of threads or starves unrelated dispatch timers.
+enum DownloadWaitCleanupQueue {
+    private final class BoundedWorkerPool: @unchecked Sendable {
+        private let lock = NSLock()
+        private var idleWorkers: [DispatchQueue]
+        private var pending: [(@Sendable () -> Void)?] = []
+        private var pendingHead = 0
+
+        init(label: String, qos: DispatchQoS, width: Int) {
+            idleWorkers = (0..<width).map { index in
+                DispatchQueue(label: "\(label).\(index)", qos: qos)
+            }
+        }
+
+        func async(_ work: @escaping @Sendable () -> Void) {
+            let worker: DispatchQueue? = lock.withLock {
+                pending.append(work)
+                return idleWorkers.popLast()
+            }
+            if let worker {
+                worker.async { [self] in
+                    drainLoop(worker: worker)
+                }
+            }
+        }
+
+        private func drainLoop(worker: DispatchQueue) {
+            while true {
+                let next: (@Sendable () -> Void)? = lock.withLock {
+                    guard pendingHead < pending.count else {
+                        pending.removeAll(keepingCapacity: false)
+                        pendingHead = 0
+                        idleWorkers.append(worker)
+                        return nil
+                    }
+                    let item = pending[pendingHead]
+                    pending[pendingHead] = nil
+                    pendingHead += 1
+                    if pendingHead >= 64 && pendingHead * 2 >= pending.count {
+                        pending.removeFirst(pendingHead)
+                        pendingHead = 0
+                    }
+                    return item
+                }
+                guard let next else { return }
+                next()
+            }
+        }
+    }
+
+    private static let pool = BoundedWorkerPool(
+        label: "org.labstream.download-wait-cleanup",
+        qos: .userInitiated,
+        width: 4
+    )
+
+    static func async(_ work: @escaping @Sendable () -> Void) {
+        pool.async(work)
+    }
+}
+
+/// Dedicated serial overcommit timer queue for bounded continuation deadlines.
+/// Runs only microsecond non-blocking leaf-lock waiter resolutions (never acquiring any owner
+/// lock), isolated from worker I/O and cleanup pools so deadlines never stall behind contended
+/// store/writer locks or trigger priority inversions.
+enum DownloadWaitTimerQueue {
+    static let shared = DispatchQueue(
+        label: "org.labstream.download-wait-timer",
+        qos: .userInitiated
+    )
+}
+
+/// Race-free single-resume continuation box with one monotonic deadline timer and cancellation.
+///
+/// Lock discipline: `lock` is always a leaf lock — never acquire an owner's lock while holding
+/// `DownloadBoundedWaiter.lock`, never run owner-lock cleanup synchronously on timer/cancel
+/// threads, and never resume a continuation while holding any lock.
+final class DownloadBoundedWaiter<Value: Sendable>: @unchecked Sendable {
+    private enum PendingValue {
+        case none
+        case value(Value)
+    }
+
+    private enum InstallAction {
+        case parked
+        case resume(Value)
+    }
+
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Never>?
+    private var pendingValue: PendingValue = .none
+    private var isResolved = false
+    private var shouldRunCleanup = false
+    private var timer: DispatchSourceTimer?
+    private var cleanup: (@Sendable () -> Void)?
+
+    var isAlreadyResolved: Bool {
+        lock.withLock { isResolved }
+    }
+
+    func setCleanup(_ cleanup: @escaping @Sendable () -> Void) {
+        let runAsync = lock.withLock { () -> Bool in
+            if isResolved { return shouldRunCleanup }
+            self.cleanup = cleanup
+            return false
+        }
+        if runAsync {
+            DownloadWaitCleanupQueue.async(cleanup)
+        }
+    }
+
+    func armTimer(deadline: DownloadStoreDeadline, timeoutValue: @escaping @Sendable () -> Value) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard deadline.uptimeNanoseconds > now else {
+            if !isAlreadyResolved {
+                resolve(timeoutValue())
+            }
+            return
+        }
+        guard !isAlreadyResolved else { return }
+        let timer = DispatchSource.makeTimerSource(queue: DownloadWaitTimerQueue.shared)
+        timer.schedule(deadline: DispatchTime(uptimeNanoseconds: deadline.uptimeNanoseconds),
+                       leeway: .milliseconds(1))
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.isAlreadyResolved else { return }
+            self.resolve(timeoutValue())
+        }
+        let shouldActivate = lock.withLock { () -> Bool in
+            guard !isResolved else { return false }
+            self.timer = timer
+            return true
+        }
+        if shouldActivate {
+            timer.resume()
+        } else {
+            timer.setEventHandler(handler: nil)
+            timer.cancel()
+            // Balance the initial suspended state before deallocation so libdispatch never traps.
+            timer.resume()
+        }
+    }
+
+    func install(_ continuation: CheckedContinuation<Value, Never>) {
+        let action: InstallAction = lock.withLock {
+            if case .value(let value) = pendingValue {
+                pendingValue = .none
+                return .resume(value)
+            }
+            self.continuation = continuation
+            return .parked
+        }
+        if case .resume(let value) = action {
+            continuation.resume(returning: value)
+        }
+    }
+
+    @discardableResult
+    func resolve(_ value: Value, runCleanup: Bool = true) -> Bool {
+        let (won, continuation, timer, cleanup): (
+            Bool,
+            CheckedContinuation<Value, Never>?,
+            DispatchSourceTimer?,
+            (@Sendable () -> Void)?
+        ) = lock.withLock {
+            guard !isResolved else { return (false, nil, nil, nil) }
+            isResolved = true
+            shouldRunCleanup = runCleanup
+            let cont = self.continuation
+            self.continuation = nil
+            if cont == nil {
+                self.pendingValue = .value(value)
+            }
+            let activeTimer = self.timer
+            self.timer = nil
+            let registeredCleanup = self.cleanup
+            self.cleanup = nil
+            return (true, cont, activeTimer, runCleanup ? registeredCleanup : nil)
+        }
+        guard won else { return false }
+        timer?.cancel()
+        continuation?.resume(returning: value)
+        if let cleanup {
+            DownloadWaitCleanupQueue.async(cleanup)
+        }
+        return true
+    }
+}
+
 /// An exact, process-local submission epoch for worker observations/seed/compare-clear adapters.
 /// Acceptance is NOT a durability or ownership proof. Never serialize this value into the index.
 /// P6.2/P6.3 replace the compatibility worker with cheap lock-linearized submissions.
@@ -27,19 +264,23 @@ final class DownloadStoreWork<Result: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var result: Result?
     private var completionWaiters: [CheckedContinuation<Result, Never>] = []
-    private let workerQueue = DispatchQueue(label: "org.labstream.download-store-work", qos: .utility)
+    private var observeWaiters: [UInt64: DownloadBoundedWaiter<Result?>] = [:]
+    private var nextWaiterID: UInt64 = 0
 
     let timeoutResult: Result?
     init(timeoutResult: Result? = nil, _ operation: @escaping @Sendable () -> Result) {
         self.timeoutResult = timeoutResult
-        workerQueue.async { [self] in
+        DownloadStoreWorkQueue.async { [self] in
             let value = operation()
             lock.lock()
             result = value
             let waiters = completionWaiters
             completionWaiters.removeAll()
+            let bounded = Array(observeWaiters.values)
+            observeWaiters.removeAll()
             lock.unlock()
             for waiter in waiters { waiter.resume(returning: value) }
+            for waiter in bounded { waiter.resolve(value, runCleanup: false) }
         }
     }
 
@@ -47,6 +288,12 @@ final class DownloadStoreWork<Result: Sendable>: @unchecked Sendable {
     private func observedResult() -> Result? {
         lock.lock(); defer { lock.unlock() }
         return result
+    }
+
+    private func removeObserveWaiter(_ id: UInt64) {
+        lock.lock()
+        observeWaiters.removeValue(forKey: id)
+        lock.unlock()
     }
 
     /// Observe physical completion after a bounded waiter expires, without polling or cancelling
@@ -65,11 +312,40 @@ final class DownloadStoreWork<Result: Sendable>: @unchecked Sendable {
     }
 
     func observe(deadline: DownloadStoreDeadline) async -> Result? {
-        while true {
-            if let result = observedResult() { return result }
-            guard deadline.remaining > 0 else { return nil }
-            do { try await Task.sleep(for: .seconds(min(deadline.remaining, 0.01))) }
-            catch { return nil }
+        if let result = observedResult() { return result }
+        guard deadline.remaining > 0, !Task.isCancelled else { return nil }
+        let waiter = DownloadBoundedWaiter<Result?>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !waiter.isAlreadyResolved else {
+                    waiter.install(continuation)
+                    return
+                }
+                lock.lock()
+                if let result {
+                    lock.unlock()
+                    waiter.resolve(result, runCleanup: false)
+                    waiter.install(continuation)
+                    return
+                }
+                guard deadline.remaining > 0 else {
+                    lock.unlock()
+                    waiter.resolve(nil, runCleanup: false)
+                    waiter.install(continuation)
+                    return
+                }
+                nextWaiterID &+= 1
+                let id = nextWaiterID
+                observeWaiters[id] = waiter
+                lock.unlock()
+                waiter.setCleanup { [weak self] in
+                    self?.removeObserveWaiter(id)
+                }
+                waiter.armTimer(deadline: deadline) { nil }
+                waiter.install(continuation)
+            }
+        } onCancel: {
+            waiter.resolve(nil)
         }
     }
 

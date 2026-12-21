@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Serializes full-state persistence snapshots without running encoding or I/O under the
 /// caller's state lock. Higher revisions subsume lower ones, so queued obsolete snapshots can
@@ -40,13 +41,24 @@ final class RevisionedPersistenceWriter<Snapshot: Sendable>: @unchecked Sendable
     private let commit: @Sendable (Data) throws -> Void
     private let failureObserver: @Sendable (Failure) -> Void
 
+    private struct AsyncFlushWaiter {
+        let targetRevision: UInt64
+        let startingOutcome: UInt64
+        let waiter: DownloadBoundedWaiter<FlushResult>
+    }
+
     private var newestSubmittedRevision: UInt64 = 0
     private var committedRevision: UInt64 = 0
+    /// Lock-free mirror of `committedRevision` for timer and cancellation snapshots so timeout
+    /// resolution never acquires `condition` on `DownloadWaitTimerQueue` or `onCancel`.
+    private let atomicCommittedRevision = Atomic<UInt64>(0)
     private var pending: Submission?
     private var dirty: Submission?
     private var workerRunning = false
     private var lastFailure: Failure?
     private var outcomeGeneration: UInt64 = 0
+    private var asyncWaiters: [UInt64: AsyncFlushWaiter] = [:]
+    private var nextAsyncWaiterID: UInt64 = 0
 
     init(
         label: String = "com.visionplay.download-index-writer",
@@ -78,33 +90,138 @@ final class RevisionedPersistenceWriter<Snapshot: Sendable>: @unchecked Sendable
         await flush(through: targetRevision, deadline: .after(timeout))
     }
 
-    func flush(through targetRevision: UInt64, deadline: DownloadStoreDeadline) async -> FlushResult {
-        let startingOutcome = beginAsyncFlush(through: targetRevision)
-        while true {
-            if let result = asyncFlushOutcome(through: targetRevision, after: startingOutcome, deadline: deadline) { return result }
-            do { try await Task.sleep(for: .seconds(min(deadline.remaining, 0.01))) }
-            catch { return .timedOut(targetRevision: targetRevision, committedRevision: state.committedRevision) }
-        }
+    private enum AsyncFlushStart {
+        case immediate(FlushResult)
+        case wait(startingOutcome: UInt64)
     }
 
-    private func beginAsyncFlush(through targetRevision: UInt64) -> UInt64 {
+    private func beginAsyncFlush(
+        through targetRevision: UInt64,
+        deadline: DownloadStoreDeadline,
+        isCancelled: Bool
+    ) -> AsyncFlushStart {
         condition.lock(); defer { condition.unlock() }
-        let generation = outcomeGeneration
+        let startingOutcome = outcomeGeneration
         if committedRevision < targetRevision, !workerRunning, let dirty {
             pending = dirty
             startWorkerIfNeededLocked()
         }
-        return generation
+        if let immediate = evaluateAsyncFlushOutcomeLocked(
+            through: targetRevision,
+            after: startingOutcome
+        ) {
+            return .immediate(immediate)
+        }
+        if deadline.remaining == 0 || isCancelled {
+            return .immediate(
+                .timedOut(targetRevision: targetRevision, committedRevision: committedRevision)
+            )
+        }
+        return .wait(startingOutcome: startingOutcome)
     }
 
-    private func asyncFlushOutcome(through targetRevision: UInt64, after startingOutcome: UInt64,
-                                   deadline: DownloadStoreDeadline) -> FlushResult? {
-        condition.lock(); defer { condition.unlock() }
+    func flush(through targetRevision: UInt64, deadline: DownloadStoreDeadline) async -> FlushResult {
+        let startingOutcome: UInt64
+        switch beginAsyncFlush(
+            through: targetRevision,
+            deadline: deadline,
+            isCancelled: Task.isCancelled
+        ) {
+        case .immediate(let result):
+            return result
+        case .wait(let outcome):
+            startingOutcome = outcome
+        }
+
+        let waiter = DownloadBoundedWaiter<FlushResult>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !waiter.isAlreadyResolved else {
+                    waiter.install(continuation)
+                    return
+                }
+                condition.lock()
+                if let immediate = evaluateAsyncFlushOutcomeLocked(
+                    through: targetRevision,
+                    after: startingOutcome
+                ) {
+                    condition.unlock()
+                    waiter.resolve(immediate, runCleanup: false)
+                    waiter.install(continuation)
+                    return
+                }
+                if deadline.remaining == 0 {
+                    let committed = committedRevision
+                    condition.unlock()
+                    waiter.resolve(
+                        .timedOut(targetRevision: targetRevision, committedRevision: committed),
+                        runCleanup: false
+                    )
+                    waiter.install(continuation)
+                    return
+                }
+                nextAsyncWaiterID &+= 1
+                let id = nextAsyncWaiterID
+                asyncWaiters[id] = AsyncFlushWaiter(
+                    targetRevision: targetRevision,
+                    startingOutcome: startingOutcome,
+                    waiter: waiter
+                )
+                condition.unlock()
+                waiter.setCleanup { [weak self] in
+                    self?.removeAsyncWaiter(id)
+                }
+                waiter.armTimer(deadline: deadline) { [self] in
+                    .timedOut(
+                        targetRevision: targetRevision,
+                        committedRevision: self.atomicCommittedRevision.load(ordering: .acquiring)
+                    )
+                }
+                waiter.install(continuation)
+            }
+        } onCancel: {
+            waiter.resolve(
+                .timedOut(
+                    targetRevision: targetRevision,
+                    committedRevision: self.atomicCommittedRevision.load(ordering: .acquiring)
+                )
+            )
+        }
+    }
+
+    private func evaluateAsyncFlushOutcomeLocked(
+        through targetRevision: UInt64,
+        after startingOutcome: UInt64
+    ) -> FlushResult? {
         if committedRevision >= targetRevision { return .committed(revision: committedRevision) }
         if outcomeGeneration > startingOutcome, let failure = lastFailure,
            failure.revision >= targetRevision, !workerRunning { return .failed(failure) }
-        if deadline.remaining == 0 { return .timedOut(targetRevision: targetRevision, committedRevision: committedRevision) }
         return nil
+    }
+
+    private func removeAsyncWaiter(_ id: UInt64) {
+        condition.lock()
+        asyncWaiters.removeValue(forKey: id)
+        condition.unlock()
+    }
+
+    private func popReadyAsyncWaitersLocked() -> [(DownloadBoundedWaiter<FlushResult>, FlushResult)] {
+        guard !asyncWaiters.isEmpty else { return [] }
+        var ready: [(DownloadBoundedWaiter<FlushResult>, FlushResult)] = []
+        var completedIDs: [UInt64] = []
+        for (id, entry) in asyncWaiters {
+            if let outcome = evaluateAsyncFlushOutcomeLocked(
+                through: entry.targetRevision,
+                after: entry.startingOutcome
+            ) {
+                ready.append((entry.waiter, outcome))
+                completedIDs.append(id)
+            }
+        }
+        for id in completedIDs {
+            asyncWaiters.removeValue(forKey: id)
+        }
+        return ready
     }
 
     /// Worker-only compatibility for artifact execution and the P6.1 transitional adapters.
@@ -194,8 +311,10 @@ final class RevisionedPersistenceWriter<Snapshot: Sendable>: @unchecked Sendable
             condition.lock()
             guard let submission = pending else {
                 workerRunning = false
+                let ready = popReadyAsyncWaitersLocked()
                 condition.broadcast()
                 condition.unlock()
+                for (waiter, outcome) in ready { waiter.resolve(outcome, runCleanup: false) }
                 return
             }
             pending = nil
@@ -220,13 +339,16 @@ final class RevisionedPersistenceWriter<Snapshot: Sendable>: @unchecked Sendable
 
                 condition.lock()
                 committedRevision = max(committedRevision, submission.revision)
+                atomicCommittedRevision.store(committedRevision, ordering: .releasing)
                 // A worker always takes the newest accepted pending snapshot. Any retained dirty
                 // snapshot is therefore this revision or an older full-state snapshot.
                 dirty = nil
                 lastFailure = nil
                 outcomeGeneration &+= 1
+                let ready = popReadyAsyncWaitersLocked()
                 condition.broadcast()
                 condition.unlock()
+                for (waiter, outcome) in ready { waiter.resolve(outcome, runCleanup: false) }
             } catch let staged as StagedFailure {
                 let failure = Failure(
                     revision: submission.revision,
@@ -241,8 +363,10 @@ final class RevisionedPersistenceWriter<Snapshot: Sendable>: @unchecked Sendable
                 outcomeGeneration &+= 1
                 let shouldStop = pending == nil
                 if shouldStop { workerRunning = false }
+                let ready = popReadyAsyncWaitersLocked()
                 condition.broadcast()
                 condition.unlock()
+                for (waiter, outcome) in ready { waiter.resolve(outcome, runCleanup: false) }
                 diagnosticsQueue.async { [failureObserver] in failureObserver(failure) }
                 if shouldStop { return }
             } catch {
