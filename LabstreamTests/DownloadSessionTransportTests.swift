@@ -102,13 +102,16 @@ struct P5SessionTransportTests {
         try await withSession { session, store, requests in
             let timerEntered = P6Acknowledgement<Void>()
             let releaseTimer = DispatchSemaphore(value: 0)
+            let gateTimedOut = TestLockedBox(false)
             let suppressed = P6Acknowledgement<Void>()
             let passedCurrency = P5Values<Bool>()
             defer { releaseTimer.signal() }
             session.rangeHTTPRetryDelayOverrideForTesting = { _ in 0 }
             session.delayedRetryWillCheckCurrencyForTesting = {
                 timerEntered.signal(())
-                _ = releaseTimer.wait(timeout: .now() + 10)
+                if releaseTimer.wait(timeout: .now() + 10) == .timedOut {
+                    gateTimedOut.withValue { $0 = true }
+                }
             }
             session.delayedRetryDidSuppressCurrencyForTesting = { suppressed.signal(()) }
             session.delayedRetryDidPassCurrencyForTesting = { passedCurrency.append(true) }
@@ -124,9 +127,10 @@ struct P5SessionTransportTests {
             session.pause(ratingKey: key.ratingKey)
             try session.start(ratingKey: key.ratingKey, with: request(), expectedBytes: total,
                               byteRangeCheckpoint: true)
-            _ = await requests.waitForCount(2)
+            try #require(await requests.waitForCount(2).count == 2)
             releaseTimer.signal()
             try #require(await suppressed.wait(seconds: 10) != nil)
+            #expect(!gateTimedOut.value)
             #expect(passedCurrency.values.isEmpty)
             #expect(requests.count == 2)
             try #require(await waitUntil {
