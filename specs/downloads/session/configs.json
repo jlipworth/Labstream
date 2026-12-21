@@ -54,6 +54,9 @@
       "constants": {
         "Start": "\"finish\"",
         "FixClaimBeforeCapture": "TRUE",
+        "FixKeepRedelivery": "TRUE",
+        "FailFirstRename": "FALSE",
+        "FixKeepOnError": "TRUE",
         "FixIdempotentPublication": "TRUE",
         "FixParkedRetry": "TRUE",
         "RecheckBeforePark": "TRUE",
@@ -61,7 +64,7 @@
         "MaxRecovery": "1",
         "MaxOther": "2"
       },
-      "invariants": ["TypeOK"]
+      "invariants": ["TypeOK", "BodyKept", "RowNotFailed", "ClaimHasOwner", "OnePublication", "SavedBodyKept", "RenameErrorRecoverable"]
     },
     "DownloadsSessionRowMapCheck": {
       "spec": "DownloadsSessionRowMapCheck",
@@ -141,20 +144,43 @@
     "CapturePublication-Current-Finish": {
       "preset": "DownloadsCapturePublication",
       "expect": "pass",
-      "constants": { "MaxRecovery": "2" },
-      "invariants": ["TypeOK", "BodyKept", "RowNotFailed", "ClaimHasOwner", "OnePublication"]
+      "constants": { "MaxRecovery": "2" }
     },
     "CapturePublication-Current-Redelivery": {
       "preset": "DownloadsCapturePublication",
       "expect": "pass",
-      "constants": { "Start": "\"redelivery\"", "MaxRecovery": "2" },
-      "invariants": ["TypeOK", "BodyKept", "RowNotFailed", "ClaimHasOwner", "OnePublication"]
+      "constants": { "Start": "\"redelivery\"", "MaxRecovery": "2" }
     },
     "CapturePublication-Current-Relaunch": {
       "preset": "DownloadsCapturePublication",
       "expect": "pass",
-      "constants": { "Start": "\"relaunch\"", "MaxRecovery": "3" },
-      "invariants": ["TypeOK", "BodyKept", "RowNotFailed", "ClaimHasOwner", "OnePublication"]
+      "constants": { "Start": "\"relaunch\"", "MaxRecovery": "3" }
+    },
+    "CapturePublication-Liveness-AfterRenameError": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "pass",
+      "specification": "FairReconcileSpec",
+      "constants": { "FailFirstRename": "TRUE", "MaxRecovery": "0" },
+      "properties": ["EventuallyPublished"]
+    },
+    "CapturePublication-Liveness-RedeliveryAfterError": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "pass",
+      "specification": "FairReconcileSpec",
+      "constants": { "Start": "\"redelivery\"", "FailFirstRename": "TRUE" },
+      "properties": ["EventuallyPublished"]
+    },
+    "CapturePublication-Faithful-554-Unlink-off": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "violation SavedBodyKept",
+      "constants": { "Start": "\"redelivery\"", "FixKeepRedelivery": "FALSE" },
+      "invariants": ["SavedBodyKept"]
+    },
+    "CapturePublication-Faithful-554-Rename-off": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "violation RenameErrorRecoverable",
+      "constants": { "FailFirstRename": "TRUE", "FixKeepOnError": "FALSE" },
+      "invariants": ["RenameErrorRecoverable"]
     },
     "CapturePublication-Faithful-ClaimFirst-off": {
       "preset": "DownloadsCapturePublication",

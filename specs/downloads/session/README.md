@@ -17,6 +17,21 @@ swift test --package-path PMSKit --no-parallel --filter DownloadsFormalModelFind
 | `DownloadsCapturePublication.tla` | Models forward-only captured body publication: claim-before-capture (`ForwardOnlyPublicationLedger`), working-path lease, idempotent publication, and parked-retry wakeup/backstop (`CapturePublication-*` configs). |
 | `DownloadsKeepalive.tla` | Tracks one Jellyfin or Emby keepalive across transfer gaps, play session changes and login replacement. |
 
+## Redelivery and failed publication
+
+A second delivery can arrive when the only durable copy is still at the capture path.
+`SavedBodyKept` requires that copy to survive every step, even when a temporary file
+also exists. `RenameErrorRecoverable` checks the first failed rename to the working
+path. The row must survive with a captured body. `FairReconcileSpec` assumes one later
+reconcile while the capture is retryable and no second disk error. Only under that
+assumption does the error case require eventual publication.
+
+The two `Faithful-554` cases restore the unlink window and the deletion on rename failure
+independently ([#554](https://github.com/jlipworth/Labstream/issues/554)).
+`DownloadRecoveryRaceTests` exercises redelivery during recovery and a real failed move
+followed by a successful retry. This model covers nonempty durable captures. Ephemeral
+stashes and errors during the first move out of the URLSession temp directory are outside it.
+
 ## Keepalive ownership
 
 `Keepalive-Current-Ownership` starts with an eligible Jellyfin transcode or compatible remux,

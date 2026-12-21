@@ -58,6 +58,9 @@ EXTENDS Naturals, TLC
 CONSTANTS
     Start,                  \* "finish" | "relaunch" | "redelivery"
     FixClaimBeforeCapture,  \* the delegate claims, then moves the body to the capture path
+    FixKeepRedelivery,      \* #554: keep an exact-attempt capture through redelivery
+    FailFirstRename,        \* force the first capture -> working rename to fail
+    FixKeepOnError,         \* #554: rename failure preserves the capture and row
     FixIdempotentPublication,
                             \* ForwardOnlyFinishedBodyPolicy.publicationStep: no capture and a
                             \* published body is `alreadyPublished`
@@ -70,13 +73,14 @@ CONSTANTS
 
 ASSUME /\ Start \in {"finish", "relaunch", "redelivery"}
        /\ {FixClaimBeforeCapture, FixIdempotentPublication, FixParkedRetry,
-           RecheckBeforePark, Backstop} \subseteq BOOLEAN
+           RecheckBeforePark, Backstop, FixKeepRedelivery, FailFirstRename, FixKeepOnError} \subseteq BOOLEAN
        /\ MaxRecovery \in Nat /\ MaxOther \in Nat
 
 VARIABLES
     \* Files.
     temp,       \* the body is in the URLSession temp file (the delegate's `location`)
     capture,    \* the body is at the attempt's capture path
+    renameError, \* the bounded filesystem fault has occurred
     working,    \* the body is at the working path
     \* In memory.
     claimed,    \* the body's publication is claimed
@@ -94,14 +98,14 @@ VARIABLES
     \* Bounds.
     recoveries, others
 
-fileVars == <<temp, capture, working>>
+fileVars == <<temp, capture, working, renameError>>
 pubVars  == <<queued, waiting, timedOut, parked, retrying>>
 vars == <<fileVars, claimed, dpc, pubVars, lease, wake, failed, fin, recoveries, others>>
 
 Owners == queued + waiting + timedOut + parked + retrying
 
 TypeOK ==
-    /\ {temp, capture, working, claimed, wake, failed, fin} \subseteq BOOLEAN
+    /\ {temp, capture, working, renameError, claimed, wake, failed, fin} \subseteq BOOLEAN
     /\ dpc \in {"none", "pending", "mid", "done"}
     /\ {queued, waiting, timedOut, parked, retrying} \subseteq 0..3
     /\ lease \in {"free", "other"}
@@ -110,7 +114,7 @@ TypeOK ==
 Init ==
     /\ temp = (Start # "relaunch")
     /\ capture = (Start # "finish")
-    /\ working = FALSE
+    /\ working = FALSE /\ renameError = FALSE
     /\ claimed = FALSE
     /\ dpc = IF Start = "relaunch" THEN "none" ELSE "pending"
     /\ queued = 0 /\ waiting = 0 /\ timedOut = 0 /\ parked = 0 /\ retrying = 0
@@ -133,11 +137,13 @@ DelegateFirst ==
            IF claimed
               THEN /\ temp' = FALSE /\ dpc' = "done"
                    /\ UNCHANGED <<capture, claimed>>
-              ELSE /\ claimed' = TRUE /\ dpc' = "mid"
-                   /\ UNCHANGED <<temp, capture>>
+              ELSE /\ claimed' = TRUE /\ dpc' = "mid" /\ UNCHANGED temp
+                   \* #554: savedBytes > 0 reuses the old file. Historically the
+                   \* delegate unlinked it before trying to move the temp file.
+                   /\ capture' = (capture /\ FixKeepRedelivery)
        ELSE /\ temp' = FALSE /\ capture' = TRUE /\ dpc' = "mid"
             /\ UNCHANGED claimed
-    /\ UNCHANGED <<working, pubVars, lease, wake, failed, fin, recoveries, others>>
+    /\ UNCHANGED <<working, renameError, pubVars, lease, wake, failed, fin, recoveries, others>>
 
 \* The second half: the other of the two, and the publication is queued.
 \* Before the fix the claim was written without looking (claimRangeBody).
@@ -147,7 +153,7 @@ DelegateSecond ==
           THEN /\ temp' = FALSE /\ capture' = TRUE /\ UNCHANGED claimed
           ELSE /\ claimed' = TRUE /\ UNCHANGED <<temp, capture>>
     /\ queued' = queued + 1
-    /\ UNCHANGED <<working, waiting, timedOut, parked, retrying, lease, wake, failed, fin,
+    /\ UNCHANGED <<working, renameError, waiting, timedOut, parked, retrying, lease, wake, failed, fin,
                    recoveries, others>>
 
 -----------------------------------------------------------------------------
@@ -158,8 +164,11 @@ DelegateSecond ==
 \* capture path is claimed and its publication queued.  A claimed one is
 \* already owned; the pass reports success.  Fixed: it also asks a parked
 \* publication again.
+\* Count optional passes separately from a pass after the disk error.
+Retryable == renameError /\ capture /\ ~working /\ ~claimed
 RecoveryPass ==
-    /\ recoveries < MaxRecovery /\ recoveries' = recoveries + 1
+    /\ IF Retryable THEN UNCHANGED recoveries
+       ELSE recoveries < MaxRecovery /\ recoveries' = recoveries + 1
     /\ IF ~working /\ capture THEN
            IF ~claimed
               THEN /\ claimed' = TRUE /\ queued' = queued + 1
@@ -182,14 +191,19 @@ RecoveryPass ==
 \*    first, then the move failed and the row was failed.
 \*  - Neither path has it: the move fails and fails the row.
 Publish ==
-    /\ IF capture THEN
+    /\ IF capture /\ FailFirstRename /\ ~renameError THEN
+           \* An atomic rename failure leaves the source intact. Before #554
+           \* the catch block deleted that source and failed the download.
+           /\ renameError' = TRUE /\ capture' = FixKeepOnError
+           /\ failed' = ~FixKeepOnError /\ UNCHANGED <<working, fin>>
+       ELSE IF capture THEN
            /\ working' = TRUE /\ capture' = FALSE /\ fin' = TRUE
-           /\ UNCHANGED failed
+           /\ UNCHANGED <<failed, renameError>>
        ELSE IF FixIdempotentPublication /\ working THEN
-           UNCHANGED <<working, capture, fin, failed>>
+           UNCHANGED <<working, capture, fin, failed, renameError>>
        ELSE
            /\ working' = FALSE /\ failed' = TRUE
-           /\ UNCHANGED <<capture, fin>>
+           /\ UNCHANGED <<capture, fin, renameError>>
     /\ claimed' = FALSE
     /\ UNCHANGED temp
 
@@ -290,11 +304,20 @@ Fairness ==
 
 FairSpec == Spec /\ Fairness
 
+\* Conditional progress only. Reconcile is an external opportunity. A
+\* retryable capture can otherwise remain untouched after the error.
+FairReconcileSpec == FairSpec /\ WF_vars(Retryable /\ RecoveryPass)
+
 -----------------------------------------------------------------------------
 (* Properties                                                              *)
 
 \* The body is always somewhere: no publication deletes the only copy.
 BodyKept == temp \/ capture \/ working
+
+\* On redelivery a temp file is not a substitute for the saved body. A
+\* process death between the unlink and the move would lose the temp file.
+SavedBodyKept == Start = "redelivery" => capture \/ working
+RenameErrorRecoverable == renameError /\ ~fin => capture /\ ~failed
 
 \* Publishing a media body never fails its row.
 RowNotFailed == ~failed
