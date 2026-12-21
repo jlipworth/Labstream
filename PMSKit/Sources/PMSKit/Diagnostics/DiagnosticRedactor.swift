@@ -323,22 +323,32 @@ public enum DiagnosticRedactor {
                 while schemeStart > copyFrom, isSchemeBodyByte(bytes[schemeStart - 1]) {
                     schemeStart -= 1
                 }
+                // Advance past leading non-letter scheme-body bytes (`-`, `+`, `.`, digits) so
+                // leading punctuation such as `-https://...` still detects the `https` scheme.
+                while schemeStart < i, !isASCIILetter(bytes[schemeStart]) {
+                    schemeStart += 1
+                }
                 if schemeStart < i,
-                   isASCIILetter(bytes[schemeStart]),
                    schemeStart == 0 || !isASCIIWordByte(bytes[schemeStart - 1]) {
                     let bodyStart = i + 3
                     var bodyEnd = bodyStart
                     var openParens = 0
                     while bodyEnd < count {
                         let b = bytes[bodyEnd]
-                        if isURLStopByte(b) { break }
-                        if b == 0x28 { // '('
-                            openParens += 1
-                        } else if b == 0x29 { // ')'
-                            if openParens == 0 { break }
-                            openParens -= 1
+                        if b < 0x80 {
+                            if isASCIIURLStopByte(b) { break }
+                            if b == 0x28 { // '('
+                                openParens += 1
+                            } else if b == 0x29 { // ')'
+                                if openParens == 0 { break }
+                                openParens -= 1
+                            }
+                            bodyEnd += 1
+                        } else if case .none = whitespaceKind(in: bytes, at: bodyEnd) {
+                            bodyEnd += utf8ScalarLength(in: bytes, at: bodyEnd)
+                        } else {
+                            break
                         }
-                        bodyEnd += 1
                     }
                     if bodyEnd > bodyStart {
                         if output == nil {
@@ -377,11 +387,86 @@ public enum DiagnosticRedactor {
             || byte == 0x2B || byte == 0x2D || byte == 0x2E // + - .
     }
 
-    private static func isURLStopByte(_ byte: UInt8) -> Bool {
+    private static func isASCIIURLStopByte(_ byte: UInt8) -> Bool {
         byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
             || byte == 0x0B || byte == 0x0C
             || byte == 0x5D || byte == 0x7D || byte == 0x3E // ] } >
             || byte == 0x22 || byte == 0x27 // " '
+    }
+
+    private enum UnicodeWhitespaceKind {
+        case none
+        case horizontal(byteLength: Int)
+        case lineBreak(byteLength: Int)
+    }
+
+    private static func utf8ScalarLength(in bytes: [UInt8], at index: Int) -> Int {
+        let b0 = bytes[index]
+        if b0 < 0x80 { return 1 }
+        if (b0 & 0xE0) == 0xC0, index + 1 < bytes.count { return 2 }
+        if (b0 & 0xF0) == 0xE0, index + 2 < bytes.count { return 3 }
+        if (b0 & 0xF8) == 0xF0, index + 3 < bytes.count { return 4 }
+        return 1
+    }
+
+    private static func decodeUTF8Scalar(in bytes: [UInt8], at index: Int) -> (Unicode.Scalar, Int)? {
+        let b0 = bytes[index]
+        if b0 < 0x80 {
+            return (Unicode.Scalar(b0), 1)
+        }
+        let count = bytes.count
+        if (b0 & 0xE0) == 0xC0, index + 1 < count {
+            let b1 = bytes[index + 1]
+            guard (b1 & 0xC0) == 0x80 else { return nil }
+            let codePoint = (UInt32(b0 & 0x1F) << 6) | UInt32(b1 & 0x3F)
+            guard codePoint >= 0x80, let scalar = Unicode.Scalar(codePoint) else { return nil }
+            return (scalar, 2)
+        }
+        if (b0 & 0xF0) == 0xE0, index + 2 < count {
+            let b1 = bytes[index + 1], b2 = bytes[index + 2]
+            guard (b1 & 0xC0) == 0x80, (b2 & 0xC0) == 0x80 else { return nil }
+            let codePoint = (UInt32(b0 & 0x0F) << 12)
+                | (UInt32(b1 & 0x3F) << 6)
+                | UInt32(b2 & 0x3F)
+            guard codePoint >= 0x800, let scalar = Unicode.Scalar(codePoint) else { return nil }
+            return (scalar, 3)
+        }
+        if (b0 & 0xF8) == 0xF0, index + 3 < count {
+            let b1 = bytes[index + 1], b2 = bytes[index + 2], b3 = bytes[index + 3]
+            guard (b1 & 0xC0) == 0x80, (b2 & 0xC0) == 0x80, (b3 & 0xC0) == 0x80 else { return nil }
+            let codePoint = (UInt32(b0 & 0x07) << 18)
+                | (UInt32(b1 & 0x3F) << 12)
+                | (UInt32(b2 & 0x3F) << 6)
+                | UInt32(b3 & 0x3F)
+            guard codePoint >= 0x10000, let scalar = Unicode.Scalar(codePoint) else { return nil }
+            return (scalar, 4)
+        }
+        return nil
+    }
+
+    /// Fast-paths ASCII `< 0x80` bytes in O(1) and decodes non-ASCII UTF-8 scalars only when
+    /// encountered, classifying U+0085 (NEL), U+2028 (Line Separator), and U+2029 (Paragraph
+    /// Separator) as hard line breaks and other `scalar.properties.isWhitespace` as horizontal.
+    private static func whitespaceKind(in bytes: [UInt8], at index: Int) -> UnicodeWhitespaceKind {
+        let b0 = bytes[index]
+        if b0 < 0x80 {
+            if b0 == 0x0A || b0 == 0x0D || b0 == 0x0B || b0 == 0x0C {
+                return .lineBreak(byteLength: 1)
+            }
+            if b0 == 0x20 || b0 == 0x09 {
+                return .horizontal(byteLength: 1)
+            }
+            return .none
+        }
+        guard let (scalar, length) = decodeUTF8Scalar(in: bytes, at: index) else {
+            return .none
+        }
+        switch scalar.value {
+        case 0x0085, 0x2028, 0x2029:
+            return .lineBreak(byteLength: length)
+        default:
+            return scalar.properties.isWhitespace ? .horizontal(byteLength: length) : .none
+        }
     }
 
     /// Strictly linear-time single-line path redactor for known Unix/library prefixes and Windows
@@ -418,16 +503,22 @@ public enum DiagnosticRedactor {
                 var openParens = 0
                 while baseEnd < count {
                     let b = bytes[baseEnd]
-                    if isPathBaseStopByte(b) {
-                        if b == 0x29, openParens > 0 { // balanced ')' inside path component
-                            openParens -= 1
-                            baseEnd += 1
-                            continue
+                    if b < 0x80 {
+                        if isPathBaseStopByte(b) {
+                            if b == 0x29, openParens > 0 { // balanced ')' inside path component
+                                openParens -= 1
+                                baseEnd += 1
+                                continue
+                            }
+                            break
                         }
+                        if b == 0x28 { openParens += 1 }
+                        baseEnd += 1
+                    } else if case .none = whitespaceKind(in: bytes, at: baseEnd) {
+                        baseEnd += utf8ScalarLength(in: bytes, at: baseEnd)
+                    } else {
                         break
                     }
-                    if b == 0x28 { openParens += 1 }
-                    baseEnd += 1
                 }
 
                 var matchEnd = baseEnd
@@ -435,38 +526,57 @@ public enum DiagnosticRedactor {
                    baseEnd >= noMediaExtensionBefore {
                     var scan = baseEnd
                     var scanParens = openParens
-                    while scan < count {
+                    scanLoop: while scan < count {
                         let b = bytes[scan]
-                        if b == 0x0A || b == 0x0D || b == 0x3B
-                            || b == 0x3D || b == 0x3A || b == 0x22 { // \n \r ; = : "
-                            noMediaExtensionBefore = max(noMediaExtensionBefore, scan)
-                            break
-                        }
-                        if b == 0x2C { // ',' — allowed in filenames, but stop before an adjacent path
-                            if scan + 1 < count,
-                               bytes[scan + 1] == 0x2F || isWindowsDriveStart(in: bytes, at: scan + 1) {
+                        if b < 0x80 {
+                            if b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C || b == 0x3B
+                                || b == 0x3D || b == 0x3A || b == 0x22 { // \n \r \v \f ; = : "
                                 noMediaExtensionBefore = max(noMediaExtensionBefore, scan)
-                                break
+                                break scanLoop
                             }
-                        } else if b == 0x28 { // '('
-                            scanParens += 1
-                        } else if b == 0x29 { // ')'
-                            if scanParens == 0 {
+                            if b == 0x2C { // ',' — bridge only when trailing segment has no .ext and no adjacent path follows
+                                if endsWithFileExtension(in: bytes, range: i..<scan)
+                                    || (scan + 1 < count
+                                        && (bytes[scan + 1] == 0x2F || isWindowsDriveStart(in: bytes, at: scan + 1))) {
+                                    noMediaExtensionBefore = max(noMediaExtensionBefore, scan)
+                                    break scanLoop
+                                }
+                            } else if b == 0x28 { // '('
+                                scanParens += 1
+                            } else if b == 0x29 { // ')'
+                                if scanParens == 0 {
+                                    noMediaExtensionBefore = max(noMediaExtensionBefore, scan)
+                                    break scanLoop
+                                }
+                                scanParens -= 1
+                            } else if (b == 0x20 || b == 0x09),
+                                      scan + 1 < count,
+                                      (bytes[scan + 1] == 0x2F || isWindowsDriveStart(in: bytes, at: scan + 1)) {
                                 noMediaExtensionBefore = max(noMediaExtensionBefore, scan)
-                                break
+                                break scanLoop
+                            } else if b == 0x2E, // '.'
+                                      let extEnd = matchMediaExtension(in: bytes, dotIndex: scan) {
+                                matchEnd = extEnd
+                                break scanLoop
                             }
-                            scanParens -= 1
-                        } else if (b == 0x20 || b == 0x09),
-                                  scan + 1 < count,
-                                  (bytes[scan + 1] == 0x2F || isWindowsDriveStart(in: bytes, at: scan + 1)) {
-                            noMediaExtensionBefore = max(noMediaExtensionBefore, scan)
-                            break
-                        } else if b == 0x2E, // '.'
-                                  let extEnd = matchMediaExtension(in: bytes, dotIndex: scan) {
-                            matchEnd = extEnd
-                            break
+                            scan += 1
+                        } else {
+                            switch whitespaceKind(in: bytes, at: scan) {
+                            case .lineBreak:
+                                noMediaExtensionBefore = max(noMediaExtensionBefore, scan)
+                                break scanLoop
+                            case .horizontal(let wsLen):
+                                let next = scan + wsLen
+                                if next < count,
+                                   (bytes[next] == 0x2F || isWindowsDriveStart(in: bytes, at: next)) {
+                                    noMediaExtensionBefore = max(noMediaExtensionBefore, scan)
+                                    break scanLoop
+                                }
+                                scan = next
+                            case .none:
+                                scan += utf8ScalarLength(in: bytes, at: scan)
+                            }
                         }
-                        scan += 1
                     }
                     if scan == count {
                         noMediaExtensionBefore = count
@@ -502,15 +612,40 @@ public enum DiagnosticRedactor {
         var i = 0
 
         while i < count {
-            while i < count, isFilenameSeparatorByte(bytes[i]) { i += 1 }
+            while i < count {
+                let sepLen = filenameSeparatorLength(in: bytes, at: i)
+                if sepLen == 0 { break }
+                i += sepLen
+            }
             guard i < count else { break }
             let runStart = i
-            while i < count, !isFilenameSeparatorByte(bytes[i]) { i += 1 }
+            while i < count {
+                let b = bytes[i]
+                if b < 0x80 {
+                    if isASCIIFilenameSeparatorByte(b) { break }
+                    i += 1
+                } else if filenameSeparatorLength(in: bytes, at: i) > 0 {
+                    break
+                } else {
+                    i += utf8ScalarLength(in: bytes, at: i)
+                }
+            }
             let runEnd = i
 
             var tokenStart = runStart
-            while tokenStart < runEnd, !isWordStartByte(bytes[tokenStart]) {
-                tokenStart += 1
+            while tokenStart < runEnd {
+                let b = bytes[tokenStart]
+                if b < 0x80 {
+                    if isASCIIWordByte(b) { break }
+                    tokenStart += 1
+                } else if let (scalar, len) = decodeUTF8Scalar(in: bytes, at: tokenStart) {
+                    if scalar.properties.isAlphabetic || scalar.properties.numericType != nil {
+                        break
+                    }
+                    tokenStart += len
+                } else {
+                    tokenStart += 1
+                }
             }
             guard tokenStart + 2 < runEnd else { continue }
 
@@ -555,13 +690,22 @@ public enum DiagnosticRedactor {
             || byte == 0x5F
     }
 
-    private static func isWordStartByte(_ byte: UInt8) -> Bool {
-        isASCIIWordByte(byte) || byte >= 0x80
-    }
-
-    private static func isFilenameSeparatorByte(_ byte: UInt8) -> Bool {
+    private static func isASCIIFilenameSeparatorByte(_ byte: UInt8) -> Bool {
         byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
             || byte == 0x0B || byte == 0x0C || byte == 0x2F
+    }
+
+    private static func filenameSeparatorLength(in bytes: [UInt8], at index: Int) -> Int {
+        let b = bytes[index]
+        if b < 0x80 {
+            return isASCIIFilenameSeparatorByte(b) ? 1 : 0
+        }
+        switch whitespaceKind(in: bytes, at: index) {
+        case .horizontal(let len), .lineBreak(let len):
+            return len
+        case .none:
+            return 0
+        }
     }
 
     private static func isPathBaseStopByte(_ byte: UInt8) -> Bool {
@@ -643,6 +787,38 @@ public enum DiagnosticRedactor {
         return false
     }
 
+    /// True when the trailing filename segment in `range` already ends with a file extension
+    /// (1–6 ASCII alphanumerics containing at least one letter, e.g. `.txt`, `.json`, `.log`,
+    /// `.sqlite`), so a following `,` terminates the path rather than bridging into prose.
+    private static func endsWithFileExtension(in bytes: [UInt8], range: Range<Int>) -> Bool {
+        let upper = range.upperBound
+        let lower = max(range.lowerBound, upper - 7)
+        var pos = upper - 1
+        var extLen = 0
+        var hasLetter = false
+        while pos >= lower {
+            let b = bytes[pos]
+            if b == 0x2E { // '.'
+                guard extLen >= 1 && extLen <= 6 && hasLetter,
+                      pos > range.lowerBound,
+                      isASCIIWordByte(bytes[pos - 1]) || bytes[pos - 1] == 0x2D else {
+                    return false
+                }
+                return true
+            }
+            if isASCIILetter(b) {
+                hasLetter = true
+                extLen += 1
+            } else if b >= 0x30 && b <= 0x39 {
+                extLen += 1
+            } else {
+                return false
+            }
+            pos -= 1
+        }
+        return false
+    }
+
     private static func compileRule(_ pattern: String,
                                     options: NSRegularExpression.Options = [],
                                     template: String) -> (regex: NSRegularExpression, template: String) {
@@ -663,33 +839,59 @@ public enum DiagnosticRedactor {
             #"(?i)\b(X-Plex-Token|tokens?|access[_-]?token|api[_-]?key|apikey|password|passwd|pwd|secret|client[_-]?identifier|X-Plex-Client-Identifier)([ \t"'\)\]]*+[=:][ \t]*+)([^\s&;,)]++)"#,
             template: "$1$2[redacted]"
         ),
-        // Authorization header: double-quoted (with `\\.` escapes, optional `Bearer` before quote,
-        // and unterminated-quote fallback), single-quoted, then unquoted/escaped values.
-        // `(?![=:])` prevents the whitespace-separated branch from treating `=`/`:` as a token.
+        // Authorization header: double-quoted, single-quoted, escaped outer-quoted (`\"...\"` /
+        // `\'...\'`), and unquoted/escaped values (with optional `Bearer` before quotes and
+        // unterminated-quote fallback). `(?![=:])` prevents the whitespace-separated branch from
+        // treating `=`/`:` as an unquoted token, and `\\[^"'\r\n...]` keeps unquoted rules from
+        // clobbering already-redacted escaped-quote delimiters.
         compileRule(
-            #"(?i)\b(Authorization\b["'\)\]]*+(?:[ \t]*+[=:][ \t]*+|[ \t]++(?![=:])))(?:Bearer[ \t]++)?+\"(?:\\[^\r\n]|[^\"\\\r\n]++)++(\")?"#,
+            #"(?i)\b(Authorization\b(?:\\["']|["'\)\]])*+(?:[ \t]*+[=:][ \t]*+|[ \t]++(?![=:])))(?:Bearer[ \t]++)?+\"(?:\\[^\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^\"\\\r\n\u0085\u2028\u2029]++)++(\")?"#,
             template: #"$1"[redacted]$2"#
         ),
         compileRule(
-            #"(?i)\b(Authorization\b["'\)\]]*+(?:[ \t]*+[=:][ \t]*+|[ \t]++(?![=:])))(?:Bearer[ \t]++)?+'(?:\\[^\r\n]|[^'\\\r\n]++)++(')?"#,
+            #"(?i)\b(Authorization\b(?:\\["']|["'\)\]])*+(?:[ \t]*+[=:][ \t]*+|[ \t]++(?![=:])))(?:Bearer[ \t]++)?+'(?:\\[^\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^'\\\r\n\u0085\u2028\u2029]++)++(')?"#,
             template: "$1'[redacted]$2"
         ),
         compileRule(
-            #"(?i)\b(Authorization\b["'\)\]]*+(?:[ \t]*+[=:][ \t]*+|[ \t]++(?![=:])))(?:Bearer[ \t]++)?+(?:\\[^\r\n]|[^\s,;)\"'\\])++"#,
+            #"(?i)\b(Authorization\b(?:\\["']|["'\)\]])*+(?:[ \t]*+[=:][ \t]*+|[ \t]++(?![=:])))(?:Bearer[ \t]++)?+\\"(?:\\\\\\"|\\\\|\\[^\"\\\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^\\\"\r\n\u0085\u2028\u2029]++)++(\\")?"#,
+            template: #"$1\\"[redacted]$2"#
+        ),
+        compileRule(
+            #"(?i)\b(Authorization\b(?:\\["']|["'\)\]])*+(?:[ \t]*+[=:][ \t]*+|[ \t]++(?![=:])))(?:Bearer[ \t]++)?+\\'(?:\\\\\\'|\\\\|\\[^'\\\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^\\'\r\n\u0085\u2028\u2029]++)++(\\')?"#,
+            template: #"$1\\'[redacted]$2"#
+        ),
+        compileRule(
+            #"(?i)\b(Authorization\b(?:\\["']|["'\)\]])*+(?:[ \t]*+[=:][ \t]*+|[ \t]++(?![=:])))(?:Bearer[ \t]++)?+(?:\\[^"'\r\n\u0085\u2028\u2029]|[^\s,;)\"'\\])++"#,
             template: "$1[redacted]"
         ),
-        // Standalone Bearer tokens (double-quoted, single-quoted, and unquoted/escaped values,
-        // including `"Bearer abc123"` where the quote precedes `Bearer`).
+        // Standalone Bearer tokens: escaped outer quotes (`\"Bearer ...\"` / `\'Bearer ...\'`),
+        // quoted/escaped-quoted values after `Bearer`, and unquoted/escaped values.
         compileRule(
-            #"(?i)\b(Bearer[ \t]++)\"(?:\\[^\r\n]|[^\"\\\r\n]++)++(\")?"#,
+            #"(?i)(\\"Bearer[ \t]++)(?:\\\\\\"|\\\\|\\[^\"\\\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^\\\"\r\n\u0085\u2028\u2029]++)++(\\")?"#,
+            template: "$1[redacted]$2"
+        ),
+        compileRule(
+            #"(?i)(\\'Bearer[ \t]++)(?:\\\\\\'|\\\\|\\[^'\\\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^\\'\r\n\u0085\u2028\u2029]++)++(\\')?"#,
+            template: "$1[redacted]$2"
+        ),
+        compileRule(
+            #"(?i)\b(Bearer[ \t]++)\"(?:\\[^\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^\"\\\r\n\u0085\u2028\u2029]++)++(\")?"#,
             template: #"$1"[redacted]$2"#
         ),
         compileRule(
-            #"(?i)\b(Bearer[ \t]++)'(?:\\[^\r\n]|[^'\\\r\n]++)++(')?"#,
+            #"(?i)\b(Bearer[ \t]++)'(?:\\[^\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^'\\\r\n\u0085\u2028\u2029]++)++(')?"#,
             template: "$1'[redacted]$2"
         ),
         compileRule(
-            #"(?i)\b(Bearer[ \t]++)(?:\\[^\r\n]|[^\s,;)\"'\\])++"#,
+            #"(?i)\b(Bearer[ \t]++)\\"(?:\\\\\\"|\\\\|\\[^\"\\\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^\\\"\r\n\u0085\u2028\u2029]++)++(\\")?"#,
+            template: #"$1\\"[redacted]$2"#
+        ),
+        compileRule(
+            #"(?i)\b(Bearer[ \t]++)\\'(?:\\\\\\'|\\\\|\\[^'\\\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^\\'\r\n\u0085\u2028\u2029]++)++(\\')?"#,
+            template: #"$1\\'[redacted]$2"#
+        ),
+        compileRule(
+            #"(?i)\b(Bearer[ \t]++)(?:\\[^"'\r\n\u0085\u2028\u2029]|[^\s,;)\"'\\])++"#,
             template: "$1[redacted]"
         ),
         // Account/owner identifiers, both `=` and `:` forms (separator preserved via $2).
