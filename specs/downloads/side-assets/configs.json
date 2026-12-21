@@ -63,6 +63,124 @@
     ]
   },
   "configs": {
+    "Current-LaunchLegacyPart": {
+      "expect": "pass",
+      "specification": "LaunchSpec",
+      "constants": {
+        "Kinds": "{\"subs\", \"bif\", \"chapters\"}",
+        "ServerHas": "{\"subs\", \"bif\", \"chapters\"}",
+        "FixBifChosenPart": "TRUE",
+        "EnvBudget": "0",
+        "Drift": "\"legacyPart\""
+      },
+      "properties": ["DiscoveryDispatch", "NeverForgotten"]
+    },
+    "Mutant-IndexFallbackLegacy": {
+      "expect": "violation DiscoveryDispatch",
+      "specification": "LaunchSpec",
+      "constants": {
+        "Kinds": "{\"subs\", \"bif\", \"chapters\"}",
+        "ServerHas": "{\"subs\", \"bif\", \"chapters\"}",
+        "FixBifChosenPart": "TRUE",
+        "EnvBudget": "0",
+        "Drift": "\"legacyPart\"",
+        "FixRepairByPartID": "FALSE"
+      },
+      "properties": ["DiscoveryDispatch"],
+      "invariants": ["TypeOK"]
+    },
+    "Current-LaunchRemovedPart": {
+      "expect": "pass",
+      "specification": "LaunchSpec",
+      "constants": {
+        "Kinds": "{\"subs\", \"bif\", \"chapters\"}",
+        "ServerHas": "{\"subs\", \"bif\", \"chapters\"}",
+        "FixBifChosenPart": "TRUE",
+        "EnvBudget": "0",
+        "Drift": "\"removedPart\""
+      },
+      "properties": ["DiscoveryDispatch", "NeverForgotten"]
+    },
+    "Mutant-IndexFallbackRemoved": {
+      "expect": "violation DiscoveryDispatch",
+      "specification": "LaunchSpec",
+      "constants": {
+        "Kinds": "{\"subs\", \"bif\", \"chapters\"}",
+        "ServerHas": "{\"subs\", \"bif\", \"chapters\"}",
+        "FixBifChosenPart": "TRUE",
+        "EnvBudget": "0",
+        "Drift": "\"removedPart\"",
+        "FixRepairByPartID": "FALSE"
+      },
+      "properties": ["DiscoveryDispatch"],
+      "invariants": ["TypeOK"]
+    },
+    "Current-LaunchReorderedPart": {
+      "expect": "pass",
+      "specification": "LaunchSpec",
+      "constants": {
+        "Kinds": "{\"subs\", \"bif\", \"chapters\"}",
+        "ServerHas": "{\"subs\", \"bif\", \"chapters\"}",
+        "FixBifChosenPart": "TRUE",
+        "EnvBudget": "0",
+        "Drift": "\"reordered\""
+      },
+      "properties": ["DiscoveryDispatch", "NeverForgotten"]
+    },
+    "Mutant-NoDiscoveryEntry": {
+      "expect": "violation DiscoveryDispatch",
+      "specification": "LaunchSpec",
+      "constants": {
+        "Kinds": "{\"subs\", \"bif\", \"chapters\"}",
+        "ServerHas": "{\"subs\", \"bif\", \"chapters\"}",
+        "FixBifChosenPart": "TRUE",
+        "EnvBudget": "0",
+        "Mutation": "\"noDiscovery\""
+      },
+      "properties": ["DiscoveryDispatch"],
+      "invariants": ["TypeOK"]
+    },
+    "Current-LaunchHealthyBackend": {
+      "expect": "pass",
+      "specification": "LaunchSpec",
+      "constants": {
+        "Rows": "{r1, r2}",
+        "OtherBackendRows": "{r2}",
+        "Kinds": "{\"chapters\"}",
+        "ServerHas": "{\"chapters\"}",
+        "EnvBudget": "0"
+      },
+      "properties": ["NeverForgotten"]
+    },
+    "Mutant-LaunchNeedsEveryLogin": {
+      "expect": "violation TEMPORAL",
+      "specification": "LaunchSpec",
+      "constants": {
+        "Rows": "{r1, r2}",
+        "OtherBackendRows": "{r2}",
+        "Kinds": "{\"chapters\"}",
+        "ServerHas": "{\"chapters\"}",
+        "EnvBudget": "0",
+        "Mutation": "\"allCredentials\""
+      },
+      "properties": ["NeverForgotten"],
+      "invariants": ["TypeOK"],
+      "note": "NeverForgotten must detect missing repair during this one launch."
+    },
+    "Finding-S5-LaunchTimeoutIdles": {
+      "expect": "violation TEMPORAL",
+      "specification": "LaunchSpec",
+      "constants": { "Kinds": "{\"chapters\"}", "ServerHas": "{\"chapters\"}", "EnvBudget": "1" },
+      "properties": ["NeverForgotten"],
+      "invariants": ["TypeOK"],
+      "note": "NeverForgotten must detect missing repair during this one launch."
+    },
+    "Proposed-S5-RerunWithinLaunch": {
+      "expect": "pass",
+      "specification": "LaunchSpec",
+      "constants": { "Kinds": "{\"chapters\"}", "ServerHas": "{\"chapters\"}", "EnvBudget": "1", "FixPassReruns": "TRUE" },
+      "properties": ["NeverForgotten"]
+    },
     "Current-494-PausedLaunchNoHydration": {
       "expect": "pass",
       "specification": "DurableFairSpec",

@@ -13,9 +13,26 @@ swift test --package-path PMSKit --no-parallel --filter DownloadsFormalModelSide
 - **Lifecycle & triggers:** initial transfer pass, early poster, same-attempt resume, completed-row inventory scans (launch, foreground, backend ready/switch, Resume All), multi-backend hydration (including Pause All gating, #494), source drift & part identity (#503, #504), 3-step promotion (`FinePromotion`), and delete fencing (`ZombieConfirm`).
 - **Bounds:** 1–2 rows, selectable asset kinds and environment fault switches per config (`MaxDispatch` 1–3, `MaxConcurrent` 1–3, 1–2 attempts).
 
+## Repair at launch
+
+A missing asset can be durably discoverable (`MissingIsDurablyOwed`) even if no worker ever starts.
+`DiscoveryDispatch` observes the new worker and its fetch entry when a source refresh succeeds.
+For Plex, `Current-LaunchReorderedPart` follows the saved Part ID through a media reorder.
+`Current-LaunchLegacyPart` has no saved ID and `Current-LaunchRemovedPart` has no matching Part.
+Both still allow chapter repair, but neither may start subtitle or BIF work by index.
+`SideAssetRefreshReviewTests.completedRepairDispatchesOnlyForTheSavedPart` records the HTTP
+requests for all three cases with the real manager.
+
+`NeverForgotten` checks each playable row with saved credentials separately. `LaunchSpec` gives
+completed rows one launch scan with no later foreground event or process restart. Losing another
+backend's credentials cannot excuse skipping a healthy row. One 30-second inventory timeout
+can still leave the app idle ([#493](https://github.com/jlipworth/Labstream/issues/493)).
+`Proposed-S5-RerunWithinLaunch` checks a bounded retry. `DurableFairSpec` separately assumes
+repeated launches, which replenish the per-resource dispatch budget.
+
 ## Key properties
 
-- **Liveness:** `NeverForgotten` (under `DurableFairSpec` while `Quiet`), `CachedThisLaunch` (`FairSpec`).
+- **Liveness:** `NeverForgotten` (`LaunchSpec` and `DurableFairSpec` while `Quiet(r)`), `CachedThisLaunch` (`FairSpec`).
 - **Safety & action:** `MissingIsDurablyOwed`, `NoEdgeLost` / `NoEdgeOutsidePass` (S5), `CachedBifIsForChosenPart` (S7), `CachedAssetIsForDownloadedPart` (#503), `ServedAssetInInventory` (#504), `PromotionNotLostToRace` (S8), `RepairWithinRateLimit` (B25), `ControlsApplyInRequestOrder` (B32), `PausedRowNotFetching`, `NoOrphanAfterDelete`, `PayloadsBounded` (#394), `PausedLaunchHydratesNoSideAssetBackend` (#494).
 
 ## Configs & open findings

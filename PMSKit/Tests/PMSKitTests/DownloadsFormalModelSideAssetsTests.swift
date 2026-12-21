@@ -193,22 +193,13 @@ struct DownloadsFormalModelSideAssetsTests {
             Media(id: 1, part: [part(10, "sd"), part(11, nil)]),
         ])
 
-        // What the model relies on: both call sites pass the chosen media and part index, the
-        // same indexes the transfer and the subtitle repair use.
+        // Check which Part the initial transfer selects. The native manager test
+        // completedRepairDispatchesOnlyForTheSavedPart observes the actual repair URLs.
         let initial = try #require(Self.appSource(
             from: "        cachePlexBIF(for: attemptKey, item: item, mediaIndex: mediaIndex,",
             to: "\n        let initialRoute", in: Self.plexPath))
         #expect(initial.contains("partIndex: partIndex, sourcePartID: chosenMedia?.part[safe: partIndex]?.id"))
         #expect(initial.contains("let staticPart = chosenMedia?.part[safe: partIndex]"))
-        let repair = try #require(Self.appSource(
-            from: "                    self.cachePlexBIF(for: attemptKey, item: currentItem, mediaIndex: mediaIndex,",
-            to: "\n                }", in: Self.sideCachePath))
-        #expect(repair.contains("partIndex: partIndex, sourcePartID: sourcePartID,"))
-        let cache = try #require(Self.appSource(
-            from: "    func cachePlexBIF(for attemptKey:", to: "\n        guard let sourceIdentity",
-            in: Self.sideCachePath))
-        #expect(cache.contains("from: item, mediaIndex: mediaIndex, partIndex: partIndex,"))
-        #expect(cache.contains("sourcePartID: sourcePartID)"))
 
         #expect(DownloadSideAssetPolicy.selectedPlexBIFPart(from: onlyChosenHasBIF, mediaIndex: 0, partIndex: 1)?.id == 11,
                 "the downloaded part's BIF is requested")
@@ -226,7 +217,7 @@ struct DownloadsFormalModelSideAssetsTests {
     /// the refreshed item no longer has selects nothing
     /// (`side-assets/Current-503-RepairByPartID`; `Faithful-503-off-*` keep the old behaviour).
     @Test("#503: the Plex repair resolves the downloaded part by its persisted ID")
-    func plexRepairResolvesThePartByItsPersistedID() throws {
+    func plexRepairResolvesThePartByItsPersistedID() {
         func part(_ id: Int, _ indexes: String?) -> Part {
             Part(id: id, key: "/library/parts/\(id)", indexes: indexes)
         }
@@ -250,15 +241,11 @@ struct DownloadsFormalModelSideAssetsTests {
         #expect(DownloadSideAssetPolicy.selectedPlexBIFPart(
             from: gone, mediaIndex: 0, partIndex: 0, sourcePartID: 10) == nil)
 
-        // What the model relies on: the repair passes the persisted ID to both lookups and no
-        // longer indexes the refreshed item itself.
-        let repair = try #require(Self.appSource(
-            from: "            let sourcePartID = metadata.sourcePartID",
-            to: "\n        case .jellyfin:", in: Self.sideCachePath))
-        #expect(repair.contains("partIndex: partIndex, sourcePartID: sourcePartID,"))
-        #expect(repair.contains("DownloadSideAssetPolicy.plexRepairPart("))
-        #expect(!repair.contains("currentItem.media?[safe: mediaIndex]"),
-                "the subtitle repair looks the part up by index")
+        // Legacy metadata still has valid indices. They cannot prove identity.
+        #expect(DownloadSideAssetPolicy.plexRepairPart(
+            from: reordered, mediaIndex: 0, partIndex: 0, sourcePartID: nil) == nil)
+        #expect(DownloadSideAssetPolicy.selectedPlexBIFPart(
+            from: reordered, mediaIndex: 0, partIndex: 0, sourcePartID: nil) == nil)
     }
 
     /// #504 case 1 (fixed). The completed-row inventory is derived from the saved chapters, so a
