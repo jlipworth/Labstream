@@ -96,8 +96,9 @@ checks the current attempt's pause cause before retrying a key from the earlier 
 (A10, [#626](https://github.com/jlipworth/Labstream/issues/626)). `Redrive-Current-A10-RespectPause`
 checks that a user pause prevents both admission and transfer. Under weak fairness,
 interrupted transfers must resume and the pass must finish. A live task must not be
-duplicated. A metadata request may still have a supervisor (#517), so the model
-does not require a retry for that case.
+duplicated. The two `NoRetry` cases suppress the retry for each checkpoint condition
+separately. Each must violate `InterruptedWorkResumes`. A metadata request may still
+have a supervisor (#517), so the model does not require a retry for that case.
 
 `Redrive-Faithful-A10-off` removes the cause check and catches the unwanted retry.
 `Redrive-Faithful-A10-off-PauseDuringListing` lets that retry proceed to the media request.

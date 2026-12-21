@@ -113,10 +113,15 @@
       "constants": { "Starts": "{\"refresh\"}", "Mutation": "\"ignorePause\"" },
       "invariants_remove": ["PauseStopsRetry"]
     },
-    "Redrive-Mutant-NoRetry": {
+    "Redrive-Mutant-NoRetryFromCheckpoint": {
       "preset": "DownloadsRedrive",
       "expect": "violation TEMPORAL InterruptedWorkResumes",
-      "constants": { "Mutation": "\"skipRetry\"" }
+      "constants": { "Starts": "{\"partial\"}", "Mutation": "\"skipRetry\"" }
+    },
+    "Redrive-Mutant-NoRetryFromZero": {
+      "preset": "DownloadsRedrive",
+      "expect": "violation TEMPORAL InterruptedWorkResumes",
+      "constants": { "Starts": "{\"noCheckpoint\"}", "Mutation": "\"skipRetry\"" }
     },
     "Redrive-Mutant-NoDispatch": {
       "preset": "DownloadsRedrive",
