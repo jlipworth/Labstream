@@ -1,7 +1,7 @@
 # Downloads admission and recovery
 
 The manager makes two decisions before a transfer starts. Is a request safe to grant, and is
-there room for it? Check the folder to run all three models, including the expected counterexamples.
+there room for it? Check the folder to run all four models, including the expected counterexamples.
 
 ```sh
 TLC_WORKERS=2 TLC_HEAP=2g scripts/check-tla-specs.sh specs/downloads/admission
@@ -70,6 +70,18 @@ uses two to six rows. It abstracts the byte comparisons and rollback worker into
 outcome, assumes all request timestamps are eligible and measures grants between wakes,
 without making claims about actual server request times.
 
+## Metadata after Pause and Resume
+
+`DownloadsSeasonRefresh.tla` follows one granted Plex episode up to backend dispatch or
+rejection. The first response contains the saved Part. A second lookup can return the same
+Part or report it missing. The model distinguishes replacing an attempt from resuming that
+same attempt under a new supervisor. The checks cover both reply orders.
+
+`OnlyCurrentRefreshDecides` requires the response that decides the start to belong to the
+current supervisor. `RetryResolves` requires a valid retry to start and a missing Part to
+fail the row when replies are delivered. Separate mutations remove the attempt or status
+check, or suppress a valid retry. There is one free slot and no crash during the lookup.
+
 ## Reproducible findings
 
 Each `Finding` uses the current behavior. The paired `Proposed` case changes only the modeled
@@ -85,6 +97,7 @@ inside `withKnownIssue` so a change in behavior requires review.
 | A6 [#615](https://github.com/jlipworth/Labstream/issues/615) | Confirm a retry, then a later plan. Only new rows get user order, so the retry can be overtaken. Save confirmed retries with user priority too. | `SeasonPlannerIntegrationTests.seasonRetryKeepsItsPlaceAheadOfALaterPlan` |
 | A7 [#616](https://github.com/jlipworth/Labstream/issues/616) | Grant two prep starts. An occupancy refresh grants a third before the timer. Retain the per-server budget across passes. | `SeasonPlannerIntegrationTests.prepSpacingSurvivesAnOccupancyRefresh` |
 | A8 [#621](https://github.com/jlipworth/Labstream/issues/621) | A refresh grants the same episode while its deferral write is pending. Keep the row ineligible through the backoff update. | `SeasonPlannerIntegrationTests.deferralWriteKeepsTheNextGrantBehindBackoff` |
+| A9 [#622](https://github.com/jlipworth/Labstream/issues/622) | Pause a first start while metadata is in flight, then resume the same attempt. The older reply can start a transfer before the newer one reports the Part missing. Recheck the supervisor across the lookup. | `SeasonPlannerIntegrationTests.supersededSeasonRefreshCannotStartAfterResume` |
 
 ## Limits
 

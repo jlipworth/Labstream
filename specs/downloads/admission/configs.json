@@ -50,6 +50,14 @@
     ]
   },
   "presets": {
+    "DownloadsSeasonRefresh": {
+      "spec": "DownloadsSeasonRefresh",
+      "specification": "FairSpec",
+      "check_deadlock": false,
+      "constants": { "AllowResume": "FALSE", "FixRefreshFence": "FALSE", "Mutation": "\"none\"" },
+      "invariants": ["TypeOK"],
+      "properties": ["OnlyCurrentRefreshDecides"]
+    },
     "DownloadsSeasonQueue": {
       "spec": "DownloadsSeasonQueue",
       "specification": "FairSpec",
@@ -74,6 +82,37 @@
     }
   },
   "configs": {
+    "SeasonRefresh-Current-PauseOrReplace": {
+      "preset": "DownloadsSeasonRefresh",
+      "expect": "pass"
+    },
+    "SeasonRefresh-Mutant-IgnoreID": {
+      "preset": "DownloadsSeasonRefresh",
+      "expect": "violation OnlyCurrentRefreshDecides",
+      "constants": { "Mutation": "\"ignoreID\"" }
+    },
+    "SeasonRefresh-Mutant-IgnoreStatus": {
+      "preset": "DownloadsSeasonRefresh",
+      "expect": "violation OnlyCurrentRefreshDecides",
+      "constants": { "Mutation": "\"ignoreStatus\"" }
+    },
+    "SeasonRefresh-Finding-A9-Readmitted": {
+      "preset": "DownloadsSeasonRefresh",
+      "expect": "violation OnlyCurrentRefreshDecides",
+      "constants": { "AllowResume": "TRUE" }
+    },
+    "SeasonRefresh-Proposed-A9-CheckGeneration": {
+      "preset": "DownloadsSeasonRefresh",
+      "expect": "pass",
+      "constants": { "AllowResume": "TRUE", "FixRefreshFence": "TRUE" },
+      "properties": ["OnlyCurrentRefreshDecides", "RetryResolves"]
+    },
+    "SeasonRefresh-Mutant-DropRetry": {
+      "preset": "DownloadsSeasonRefresh",
+      "expect": "violation TEMPORAL RetryResolves",
+      "constants": { "AllowResume": "TRUE", "FixRefreshFence": "TRUE", "Mutation": "\"dropRetry\"" },
+      "properties": ["OnlyCurrentRefreshDecides", "RetryResolves"]
+    },
     "SeasonQueue-Liveness-Static": {
       "preset": "DownloadsSeasonQueue",
       "expect": "pass",

@@ -232,16 +232,35 @@ struct SeasonPlannerIntegrationTests {
         let completions: AdmissionCompletions
 
         @MainActor func teardown() async {
-            for row in store.records { manager.delete(ratingKey: row.ratingKey) }
-            while gate.heldID != nil { gate.releaseMetadata(failing: true) }
+            manager.admission.recoveryComplete = false
+            manager.setQueuePausedForTesting(true)
+            manager.appModel.serverToken = nil
             let pump = manager.admissionPumpTask
             pump?.cancel()
-            session.invalidateInjectedSessionForTesting()
-            transport.invalidateAndCancel()
+            manager.admissionWakeTask?.cancel()
+            // Stop prep work without issuing a remote deletion for every fixture job.
+            // Its cancellation tail can still need the transport.
+            var pollers: [Task<Void, Never>] = []
+            for row in store.records {
+                if let id = row.attemptID,
+                   let poller = manager.serverPrepPollerTaskForTesting(
+                    for: .init(ratingKey: row.ratingKey, attemptID: id)) {
+                    poller.cancel()
+                    pollers.append(poller)
+                    manager.releaseInFlight(for: .init(ratingKey: row.ratingKey, attemptID: id))
+                } else {
+                    manager.delete(ratingKey: row.ratingKey)
+                }
+            }
+            while gate.heldID != nil { gate.releaseMetadata(failing: true) }
             await pump?.value
+            for poller in pollers { await poller.value }
             await manager.drainManagerOperationsForTesting()
+            await manager.cleanupRunner?.waitUntilIdle()
+            session.invalidateInjectedSessionForTesting()
             await store.drainArtifactWorkerForP6Testing()
             _ = await store.flushPersistence(timeout: 5)
+            transport.invalidateAndCancel()
             stub.invalidate()
         }
     }
@@ -335,7 +354,6 @@ struct SeasonPlannerIntegrationTests {
         #expect(h.gate.metadataIDs.count == 2, "occupancy equal to the lowered cap still blocks admission")
         h.manager.delete(ratingKey: running[1])
         try #require(await waitUntil { h.gate.metadataIDs.count == 3 })
-        await h.teardown()
     }
 
     @Test func raisingConcurrencyWakesAdmissionWithoutAnotherQueueAction() async throws {
@@ -355,7 +373,6 @@ struct SeasonPlannerIntegrationTests {
         try #require(await waitUntil { h.gate.heldIDs.count == 4 })
         #expect(h.manager.admission.supervised.count == 4)
         #expect(h.store.records.filter { $0.lifecycle == .planned }.count == 1)
-        await h.teardown()
     }
 
     @Test(arguments: [1, 3, 5])
@@ -374,7 +391,6 @@ struct SeasonPlannerIntegrationTests {
         let flush = await h.store.flushPersistence(through: h.store.currentPersistenceTicket(), timeout: 10)
         guard case .committed = flush else {
             Issue.record("Waiting downloads did not persist")
-            await h.teardown()
             return
         }
         let reopenedDefaults = try #require(UserDefaults(suiteName: suiteName))
@@ -397,7 +413,6 @@ struct SeasonPlannerIntegrationTests {
         relaunched.admissionPumpTask?.cancel()
         relaunched.admissionWakeTask?.cancel()
         reopenedSession.invalidateInjectedSessionForTesting()
-        await h.teardown()
     }
 
     // MARK: - P5 storage pins
@@ -436,7 +451,6 @@ struct SeasonPlannerIntegrationTests {
         try Data(count: 600).write(to: working)
         let row = try #require(h.manager.storageCapRows().first { $0.id == "episode-1" })
         #expect(row.retainedBytes == 600)
-        await h.teardown()
     }
 
     /// P5 pin 6: a season commit charges its retried rows' remaining bytes.
@@ -452,7 +466,6 @@ struct SeasonPlannerIntegrationTests {
         // 100 held + 900 remaining fits exactly in 1 000.
         h.manager.storageLimitBytesOverrideForTesting = 1_000
         #expect(h.manager.seasonStorageLimitMessage(newKnownBytes: 0, retryAttempts: [key]) == nil)
-        await h.teardown()
     }
 
     /// P5 review 3: a persisted-blob Resume passes the cap first and keeps its blob on refusal.
@@ -468,7 +481,6 @@ struct SeasonPlannerIntegrationTests {
         #expect(isStorageLimit(h.manager.lastError["episode-1"]))
         #expect(h.store.resumeData(for: key) != nil, "the blob survives the refusal")
         #expect(h.store.record(for: "episode-1")?.status == .paused)
-        await h.teardown()
     }
 
     /// B41 (P5 pin 4): the validation fallback checks the cap before creating an optimize job.
@@ -481,7 +493,6 @@ struct SeasonPlannerIntegrationTests {
         await h.manager.fallbackOriginalValidationFailureIfPossible(ratingKey: "episode-1")
         #expect(isStorageLimit(h.manager.lastError["episode-1"]))
         #expect(!h.manager.activeJobs.contains("episode-1"), "no optimize job was started")
-        await h.teardown()
     }
 
     /// B63 + B72: Resume All queues every parked row and admits only the static cap; the rest
@@ -510,7 +521,6 @@ struct SeasonPlannerIntegrationTests {
         #expect(h.gate.metadataIDs.count == 2)
         h.manager.delete(ratingKey: first)
         try #require(await waitUntil { h.gate.metadataIDs.count == 3 })
-        await h.teardown()
     }
 
     @Test func bulkToolbarTracksAdmissionAndPausesTheWholeMixedQueue() async throws {
@@ -545,7 +555,69 @@ struct SeasonPlannerIntegrationTests {
         #expect(h.gate.transferPaths.isEmpty)
         for _ in 0..<3 { h.manager.pumpAdmission() }
         #expect(h.gate.metadataIDs.count == 2)
-        await h.teardown()
+    }
+
+    enum RefreshOrder: CaseIterable { case freshMissing, freshMatch, staleFirst }
+
+    /// A9. A paused first start still awaits metadata. Resume can restore queued
+    /// status for the same attempt under a different supervision generation.
+    @Test(arguments: RefreshOrder.allCases)
+    func supersededSeasonRefreshCannotStartAfterResume(_ order: RefreshOrder) async throws {
+        let h = try await makeHarness("resume-refresh")
+        let id = "episode-1"
+        let result = await h.manager.commitSeasonPlan(.init(newPlans: [try plan(id)], retryAttempts: []))
+        try #require(result.succeeded)
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        let first = try #require(h.manager.admission.supervised[id]?.generation)
+        let attempt = try #require(h.store.record(for: id)?.attemptID)
+        let identity = OfflineDownloadRowActionIdentity(ratingKey: id, attemptID: attempt)
+        // The session also publishes the no-task pause after its async task listing.
+        // Let that settle before Resume so only the two metadata responses race.
+        let paused = P6Acknowledgement<Bool>()
+        let previous = h.session.onChange
+        h.session.onChange = {
+            previous?()
+            paused.signal(true)
+        }
+        try #require(h.manager.pause(identity))
+        try #require(await paused.wait(seconds: 10) == true)
+        h.session.onChange = previous
+        try #require(h.store.record(for: id)?.status == .paused)
+        try #require(h.manager.retry(identity))
+        try #require(await waitUntil { h.gate.heldIDs == [id, id] && h.store.record(for: id)?.status == .queued })
+        let second = try #require(h.manager.admission.supervised[id]?.generation)
+        try #require(second != first && h.store.record(for: id)?.attemptID == attempt)
+        try #require(h.store.record(for: id)?.metadata?.sourcePartID == 11)
+
+        // The older metadata lists Part 11. Only the successful control still has it on retry.
+        if order == .staleFirst {
+            h.gate.releaseMetadata(id: id, failing: false)
+            try #require(await h.completions.wait(for: [first]))
+            if h.store.record(for: id)?.attemptID != attempt {
+                try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
+            }
+        }
+        h.gate.releaseMetadata(id: id, failing: false, latest: true, partID: order == .freshMatch ? 11 : 12)
+        try #require(await h.completions.wait(for: [second]))
+        if order == .freshMatch {
+            try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
+        }
+        if order != .staleFirst {
+            h.gate.releaseMetadata(id: id, failing: false)
+            try #require(await h.completions.wait(for: [first]))
+        }
+        let current = try #require(h.store.record(for: id))
+        withKnownIssue("#622: an earlier refresh can use the re-admitted row") {
+            #expect((current.attemptID != attempt) == (order == .freshMatch))
+        } when: { order == .staleFirst }
+        if current.attemptID == attempt {
+            let key = DownloadAttemptKey(ratingKey: id, attemptID: attempt)
+            #expect(current.status == .failed)
+            #expect(h.store.lifecycleState(for: key)?.history.lastFailure == .sourceMissing)
+            #expect(h.gate.transferPaths.isEmpty)
+        } else {
+            #expect(h.gate.transferPaths == ["/library/parts/\(id)/file.mp4"])
+        }
     }
 
     /// A6. Both plans are explicitly confirmed while the only slot is occupied.
@@ -571,7 +643,6 @@ struct SeasonPlannerIntegrationTests {
         withKnownIssue("#615: a failed episode in the earlier plan has automatic priority") {
             #expect(h.gate.metadataIDs[1] == "episode-1")
         }
-        await h.teardown()
     }
 
     /// Prep P2. A new item has no persisted server key when the sheet asks for room.
@@ -607,15 +678,6 @@ struct SeasonPlannerIntegrationTests {
             #expect(count == cap + 1)
             #expect(manager.hasRegisteredServerPrepPoller(ratingKey: "fresh"))
         }
-
-        manager.setQueuePausedForTesting(true)
-        let pollers = h.store.records.compactMap { row in
-            row.attemptID.flatMap { manager.serverPrepPollerTaskForTesting(
-                for: DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: $0)) }
-        }
-        for row in h.store.records { manager.delete(ratingKey: row.ratingKey) }
-        for task in pollers { await task.value }
-        await h.teardown()
     }
 
     /// A7. An occupancy refresh between two admission passes must preserve the
@@ -645,7 +707,6 @@ struct SeasonPlannerIntegrationTests {
         now += DownloadAdmissionLimits.serverPreparationSubmissionSpacing
         h.manager.pumpAdmission()
         #expect(h.manager.admission.supervised.count == plans.count)
-        await h.teardown()
     }
 
     /// A8. A refresh can observe the deferral in memory before its write returns.
@@ -687,7 +748,6 @@ struct SeasonPlannerIntegrationTests {
         }
         try #require(await waitUntil { h.gate.metadataIDs.count == 2 })
         #expect(h.gate.metadataIDs == [id, id])
-        await h.teardown()
     }
 
     /// B67: a season row whose metadata refresh fails (an unreachable server) waits again as
@@ -735,7 +795,6 @@ struct SeasonPlannerIntegrationTests {
         now = backoff.eligibleAt
         h.manager.pumpAdmission()
         try #require(await waitUntil { h.gate.metadataIDs.count == 2 })
-        await h.teardown()
     }
 
     /// P4.3: a tap while the static lane is full waits as a durable planned row (the season seed
@@ -762,7 +821,6 @@ struct SeasonPlannerIntegrationTests {
 
         h.manager.delete(ratingKey: "episode-1")
         try #require(await waitUntil { h.gate.metadataIDs.contains("episode-3") })
-        await h.teardown()
     }
 
     /// B62: the Plex prep scanner never attaches a poller to a planned (waiting) row.
@@ -783,7 +841,6 @@ struct SeasonPlannerIntegrationTests {
         #expect(!h.manager.activeJobs.contains("episode-1"))
         #expect(!h.manager.hasRegisteredServerPrepPoller(ratingKey: "episode-1"))
         #expect(h.gate.metadataIDs.isEmpty)
-        await h.teardown()
     }
 
     /// B64/B65: pausing a waiting row parks it at once and keeps its first-start intent; Resume
@@ -807,7 +864,6 @@ struct SeasonPlannerIntegrationTests {
         #expect(h.manager.retry(identity))
         #expect(h.store.record(for: "episode-1")?.lifecycle == .planned)
         try #require(await waitUntil { h.gate.metadataIDs == ["episode-1"] })
-        await h.teardown()
     }
 
     private func waitUntil(_ condition: () -> Bool) async -> Bool {
@@ -848,12 +904,12 @@ private final class SeasonMetadataGate: @unchecked Sendable {
             }
         }
     }
-    /// Release one held metadata request (the oldest when `id` is nil).
-    func releaseMetadata(id: String? = nil, failing: Bool) {
+    /// Select the oldest matching request unless a resumed refresh must win the race.
+    func releaseMetadata(id: String? = nil, failing: Bool, latest: Bool = false, partID: Int = 11) {
         let request: TestHeldURLRequest? = lock.withLock {
             let index: Int?
             if let id {
-                index = held.firstIndex { $0.id == id }
+                index = latest ? held.lastIndex { $0.id == id } : held.firstIndex { $0.id == id }
             } else {
                 index = held.isEmpty ? nil : 0
             }
@@ -865,14 +921,15 @@ private final class SeasonMetadataGate: @unchecked Sendable {
             request.fail(URLError(.cannotParseResponse))
             return
         }
-        let item = Self.itemData(url.lastPathComponent)
+        let item = Self.itemData(url.lastPathComponent, partID: partID)
         let data = Data("{\"MediaContainer\":{\"Metadata\":[".utf8) + item + Data("]}}".utf8)
         request.finish(status: 200, body: data, headers: ["Content-Type": "application/json"])
     }
-    static func itemData(_ id: String) -> Data {
-        Data("""
+    static func itemData(_ id: String, partID: Int = 11) -> Data {
+        let source = partID == 11 ? id : "replacement"
+        return Data("""
         {"ratingKey":"\(id)","key":"/library/metadata/\(id)","title":"Episode fixture","type":"episode",
-         "Media":[{"id":1,"container":"mp4","Part":[{"id":11,"key":"/library/parts/\(id)/file.mp4","container":"mp4","size":100}]}]}
+         "Media":[{"id":1,"container":"mp4","Part":[{"id":\(partID),"key":"/library/parts/\(source)/file.mp4","container":"mp4","size":100}]}]}
         """.utf8)
     }
 }
