@@ -600,7 +600,10 @@ claims 100%. Delete captures exact attempt identities and explains supported unf
 cancellation while retaining finished server versions.
 
 Availability is a generation-tagged off-MainActor scan, refreshed at publication, foreground and
-recovery boundaries. Body/progress reads do not stat files. Readable blocked recovery permits
+recovery boundaries. If foreground arrives during a scan with unchanged candidates and index
+access, a negative result can still publish after the file becomes readable again
+([#617](https://github.com/jlipworth/Labstream/issues/617)). Play checks the file independently.
+Body/progress reads do not stat files. Readable blocked recovery permits
 terminal playback with mutations disabled; opaque unsupported/unreadable indices cannot open
 Offline. Restricted Offline consumes Cinema returns and acknowledges their identity before
 Reconnect, preventing normal Root from replaying an old return.
@@ -865,6 +868,7 @@ The models in `specs/downloads/` cover different decisions at different scales.
 | Folder | Main questions |
 |---|---|
 | `base/` and `status/` | Does the reducer agree with Swift? Do phase, waiting captions, ordered actions and the bulk control match the published snapshot? Are progress, throughput and stall signals consistent? |
+| `offline/` | Which file scan can change the restricted Offline entry gate? Can a late Play request open a deleted or replaced attempt? |
 | `admission/` | Can a waiting row start, pause, recover and finish supervision? Can a late write leave a request stuck? Do season plans preserve order and prep spacing? |
 | `prep-lane/` and `server-prep/` | Which server owns a job, when can its scanner reattach it, and who gets the next transfer slot? |
 | `session/` and `range-train/` | How do task ownership, retries, checkpoints, finalization and publication survive interruptions? |

@@ -66,6 +66,67 @@ struct P7OfflineAvailabilityTests {
         await f.finish()
     }
 
+    /// DownloadsOffline, L1. Visibility can change while a detached check is
+    /// returning. Foreground is the explicit refresh boundary.
+    @Test func foregroundDuringFileCheckObservesRestoredFile() async throws {
+        try await checkForegroundRefresh(restoring: true)
+    }
+
+    @Test func foregroundDuringFileCheckObservesFileRemoval() async throws {
+        try await checkForegroundRefresh(restoring: false)
+    }
+
+    private func checkForegroundRefresh(restoring: Bool) async throws {
+        let f = try await P7PlaybackFixture(status: .complete)
+        let manager = f.manager
+        await manager.offlineAvailabilityCache.worker?.value
+        let url = f.record.localURL
+        let data = try Data(contentsOf: url)
+        if restoring { try FileManager.default.removeItem(at: url) }
+
+        let hold = P6Hold()
+        defer { hold.release.signal() }
+        hold.arm()
+        manager.offlineFileExists = { url in
+            let exists = FileManager.default.fileExists(atPath: url.path)
+            hold.hit() // Hold just the first result after sampling the file.
+            return exists
+        }
+        manager.refreshOfflineAvailability(force: true)
+        let oldScan = try #require(manager.offlineAvailabilityCache.worker)
+        try #require(await hold.acknowledgement.wait(seconds: 5) == true)
+        if restoring { try data.write(to: url) }
+        else { try FileManager.default.removeItem(at: url) }
+        let recovered = P6Acknowledgement<Bool>()
+        manager.foregroundRecoveryDidResolveForTesting = { recovered.signal($0) }
+        manager.noteAppSceneRecovery(.aggregateSceneBecameActive)
+        hold.release.signal()
+        await oldScan.value
+        try #require(await recovered.wait(seconds: 10) == true)
+        await manager.scheduledRefreshTaskForTesting?.value
+        await manager.offlineAvailabilityCache.worker?.value
+
+        // Play has its own file check, independent of the cached gate.
+        let playable = manager.hasPlayableOfflineContent
+        if restoring {
+            let launch = try await f.libraryLaunch()
+            #expect(launch.attemptKey == f.key)
+            withKnownIssue("#617: foreground drops a forced scan while the old result is pending") {
+                #expect(playable)
+            }
+        } else {
+            // Unlike restoration, removal changes the terminal candidate on reconcile.
+            #expect(f.store.record(for: f.key)?.lifecycle == .failed)
+            #expect(!playable)
+            let result = await manager.makeLaunch(for: f.identity,
+                request: manager.beginPresentationRequest(), resumeRewindSeconds: 0)
+            if case .failure(.nonterminal) = result {} else {
+                Issue.record("The demoted download should no longer admit local Play")
+            }
+        }
+        await f.finish()
+    }
+
     @Test func progressDoesNotRescanButForegroundDoes() async throws {
         let f = try await P7PlaybackFixture(status: .unverified)
         await f.manager.offlineAvailabilityCache.worker?.value
