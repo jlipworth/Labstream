@@ -48,6 +48,26 @@ and overlapping metadata requests across Pause and Resume in `DownloadsSeasonRef
 Status checks the time-dependent display in `DownloadsStatus.tla` and compares the shared
 queue and phase decisions with Swift in `DownloadsPresentationCheck.tla`.
 
+### Investigating a Downloads problem
+
+| Symptom | Start with |
+| --- | --- |
+| A row waits, ignores Pause, or starts twice | [Queue, persistence and season traces A2–A10](downloads/admission/README.md#reproducible-findings) |
+| An Optimize job starts on a full server | [Preparation slots, scanner and Download Options P1–P2](downloads/prep-lane/README.md) |
+| The Offline entry stays unavailable after foregrounding | [File checks and Play L1](downloads/offline/README.md) |
+| A storage-limit error leaves space unused | [Cap reservations and season refresh S2](downloads/storage/README.md#storage-reservations-during-a-start) |
+| A confirmed deletion targets a replacement, loses a shared file or cannot free space | [File ownership, recovery and full-volume deletion](downloads/cleanup/README.md) |
+| A recovered download stays active at zero bytes | [Short first response R7](downloads/range-train/README.md#a-short-first-response-after-relaunch) |
+| The same bytes download repeatedly or progress stays near completion | [Changed resources R5–R6](downloads/range-train/README.md#a-changed-resource) and [published totals](downloads/status/README.md#published-values) |
+
+Each trace links the issue and the corresponding Swift check. Use the `Finding` case to see
+the failing sequence and `Proposed` to try the modeled change. For example, run both sides
+of the season refresh race with
+
+```sh
+scripts/check-tla-specs.sh specs/downloads/admission/SeasonRefresh-{Finding-A9-Readmitted,Proposed-A9-CheckGeneration}.cfg
+```
+
 ## Running
 
 ```sh
@@ -72,8 +92,9 @@ instructions for updating the fixtures. Use the same library paths when running 
 to `auto` and `TLC_HEAP` to `4g`. Each config's log is kept at
 `build/tla/<area>/<module>/<config>/tlc.log`.
 
-Run one `scripts/check-tla-specs.sh` at a time in a worktree. Two runs over the same folder share
-`build/tla/<area>/<module>/<config>/` and report wrong results.
+Each invocation extracts the standard TLA+ modules into its own temporary directory.
+Runs in the same worktree still share logs, generated configs and TLC state under `build/tla/`.
+Run one at a time or give each invocation a different absolute `TLA_CACHE_DIR`.
 
 ## Configs
 
@@ -94,6 +115,7 @@ supported). Each config entry declares `expect` (`pass`, `violation <InvariantOr
 | `Mutant` | A deliberately injected bug, for a subsystem with no historical one, or the mutation that once slipped past a check, kept so the check's strength stays tested. | be violated |
 | `Finding` | An open defect the model found on the current design. Conditional server assumptions are documented in each module's `README.md` (and optional `note` metadata in `configs.json`). | be violated until fixed |
 | `Proposed` | Proposed fixes turned on. | pass |
+| `Witness` | Checks that the scenario is reachable. A negative invariant forbids the target state so the trace must reach it. | be violated |
 | `Projection` | Proves the reducer fields a module leaves out never affect the ones it keeps. Runs `DownloadsReducerConformance` from `base/`. | pass |
 | `Deep` | Larger bounds, `"tier": "deep"` in `configs.json` (or `\* TIER: deep` in a standalone `.cfg`). Skipped unless `--deep`, `--deep-only` or `TLC_TIER` asks, or the config is named. | pass |
 
