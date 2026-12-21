@@ -158,7 +158,10 @@ struct P6OpaqueResumeTests {
         try #require(await requests.waitForCount(1).count == 1)
         let paused = DispatchSemaphore(value: 0)
         session.onChange = { if store.record(for: key)?.status == .paused { paused.signal() } }
+        #expect(session.isTrackingTransfer(ratingKey: key.ratingKey))
         session.pause(ratingKey: key.ratingKey)
+        // Admission can see the opaque lane as free before cancellation finishes.
+        #expect(!session.isTrackingTransfer(ratingKey: key.ratingKey))
         try #require(await p6Signal(paused))
         // CFNetwork blob decoding is outside this pin. The factory returns a REAL suspended
         // download task, which must pass the production persistence/halt/generation admission.

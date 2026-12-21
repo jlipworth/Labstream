@@ -27,6 +27,10 @@ A manually resumed row can still ask for a slot during Pause All. Crashing loses
 Safety cases use one to three rows, one live-forward slot and `max(1, total - 1)` static slots.
 The pump can grant any maximal eligible set. Separate cases cover a lower cap, an Emby
 conversion reused without waiting for a slot, and the lag between cancelling and actual task exit.
+`SeasonPlannerIntegrationTests` changes the live limit and reopens an out-of-key-order queue.
+`ServerPrepRunnerIntegrationTests` checks start-time reuse with every static slot reserved.
+`P6OpaqueResumeTests` checks the immediate loss of opaque task tracking on pause. The model
+counts cancelling rows, collapsing multiple outstanding cancellations of the same row.
 `FairSpec` bounds user actions, faults and crashes and lets continuously enabled internal steps
 run. It checks `WaitingRowIsServed` and `SupervisedStartEnds`. `Liveness-Foreground` also checks
 `RecoveryCompletes` with successful writes. One backoff stands for repeated deferrals.

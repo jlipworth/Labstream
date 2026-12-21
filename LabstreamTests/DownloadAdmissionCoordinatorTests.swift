@@ -65,10 +65,11 @@ struct DownloadAdmissionCoordinatorTests {
         let before = DownloadAdmissionCoordinator()
         before.now = { clock }
         before.attachOrderPersistence(directory: directory)
-        before.noteRequestsInOrder(["ep1", "ep2", "ep3"], origin: .user)
+        before.noteRequestsInOrder(["ep1", "ep2", "ep3", "ep4"], origin: .user)
         clock = 2_000
         before.noteRequest("auto", origin: .automatic)
         before.clearRequest("ep2")
+        before.invalidate("ep4")
 
         let after = DownloadAdmissionCoordinator()
         after.now = { clock + 10 }
@@ -79,6 +80,9 @@ struct DownloadAdmissionCoordinatorTests {
         #expect(ep1.requestedAt < ep3.requestedAt)
         #expect(ep1.eligibleAt <= clock, "hydrated requests are eligible at once")
         #expect(after.requestStates["ep2"] == nil)
+        #expect(after.requestStates["ep4"] == nil)
+        let missing = after.request(for: "ep4", lane: .serverPreparation)
+        #expect(missing.origin == .automatic && missing.requestedAt == 0)
         #expect(after.request(for: "auto", lane: .staticFile).origin == .automatic)
         // A tap made after the relaunch queues behind yesterday's user requests.
         after.noteRequest("today", origin: .user)

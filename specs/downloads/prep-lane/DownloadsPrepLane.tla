@@ -9,6 +9,7 @@
 (* that compete for the prep lane, or two servers.  This module has both,  *)
 (* and abstracts everything else to phases:                                *)
 (*                                                                         *)
+(*   new       an item with no row yet, available in the options sheet    *)
 (*   waiting   the row asks for a lane (`planned`, or parked with          *)
 (*             `retryRequested`); it has a request in the queue            *)
 (*   prep      the row was granted and is being prepared (`admitted` for   *)
@@ -28,7 +29,7 @@
 (*                Handoff                                                  *)
 (*   Server       JobFinishes, SessionLost, SessionReturns                 *)
 (*   Static lane  TransferCompletes, OtherTakes, OtherReleases             *)
-(*   User         UserPause, UserResume                                    *)
+(*   User         UserPause, UserResume, ChoosePrep (requestDownload)     *)
 (*   Crash        Crash, Relaunch, Recover                                 *)
 (*                                                                         *)
 (* The four parts of the original fix are BOOLEAN constants. The          *)
@@ -47,10 +48,9 @@
 (*    behind it until a poller registers a waiter or takes a reservation.  *)
 (*    A server can finish while its poller is asleep or the app is down.   *)
 (*  - A pump pass is one grant.  The code grants up to two rows per server *)
-(*    per pass and runs again after the spacing                            *)
-(*    (serverPrepSubmissionsWithheld); one grant at a time, in the same    *)
-(*    order, reaches the same states.  The pump is always due: the         *)
-(*    schedule, the wake timer and backoff are DownloadsAdmission's.       *)
+(*    per pass. DownloadsSeasonQueue models the spacing wake and earlier *)
+(*    refreshes. Here the pump is always due. DownloadsAdmission covers   *)
+(*    backoff.                                                            *)
 (*  - A grant needs the row's backend session.  In the code the grant is   *)
 (*    issued and the start defers; the row waits either way.               *)
 (*  - The queue is the coordinator's request order.  Every request has the *)
@@ -63,6 +63,9 @@
 (*  - Index and order-file writes are atomic per action.                   *)
 (***************************************************************************)
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadAdmissionPolicy.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadOfflineMetadataBuilder.swift
+\* MODELS: Labstream/Capabilities/Downloads/UI/DownloadOptionsSheet.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+Plex.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/ServerPrepRefreshPolicy.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+Admission.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadAdmissionCoordinator.swift
@@ -84,6 +87,7 @@ CONSTANTS
                         \* a finished render waiting for a transfer slot still occupies the
                         \*   prep lane (FALSE: admissionOccupants leaves it out)
     PersistOrder,       \* request order is saved beside the index and loaded at launch
+    FixSheetServer,     \* PROPOSED (#619): check the session before the first seed
     AsyncServers,       \* servers whose launch scanner can yield before taking ownership
     HandoffMutation,    \* "none" in shipping code
     FairServers,        \* the servers whose jobs finish under FairSpec
@@ -98,7 +102,7 @@ RowsOf(s) == {r \in Rows : ServerOf(r) = s}
 ASSUME /\ RowsOnA \subseteq Rows /\ SA # SB
        /\ PrepCap \in Nat \ {0} /\ StaticCap \in Nat \ {0}
        /\ {CapPerServer, ReattachNeedsRoom, HandoffWaitHoldsPrepSlot, PersistOrder,
-           FairStatic, BoundEnvironment} \subseteq BOOLEAN
+           FixSheetServer, FairStatic, BoundEnvironment} \subseteq BOOLEAN
        /\ HandoffMutation \in {"none", "ignoreReservation", "skipHead", "newTransferFirst"}
        /\ FairServers \subseteq Servers /\ AsyncServers \subseteq Servers
        /\ EnvBudget \in Nat
@@ -129,7 +133,7 @@ VARIABLES
 vars == <<phase, saved, job, session, other, up, recovered, attached, queue, asked,
           waiters, reserved, grandfathered, budget>>
 
-Phases == {"waiting", "prep", "transfer", "done", "paused"}
+Phases == {"new", "waiting", "prep", "transfer", "done", "paused"}
 
 -----------------------------------------------------------------------------
 (* Helpers                                                                 *)
@@ -189,10 +193,11 @@ TypeOK ==
     /\ grandfathered \subseteq {r \in Rows : attached[r]}
     /\ budget \in 0..EnvBudget
 
-\* Every row is a queued request (a season plan), in some order.
-Init ==
-    /\ phase = Const(Rows, "waiting")
-    /\ queue \in Orders
+\* Start with a season queue in any order, or an empty store before
+\* individual choices from DownloadOptionsSheet.
+Initial(sheet) ==
+    /\ phase = Const(Rows, IF sheet THEN "new" ELSE "waiting")
+    /\ queue \in (IF sheet THEN {<<>>} ELSE Orders)
     /\ asked = queue
     /\ saved = IF PersistOrder THEN queue ELSE <<>>
     /\ job = Const(Rows, "none")
@@ -205,8 +210,18 @@ Init ==
     /\ grandfathered = {}
     /\ budget = IF BoundEnvironment THEN EnvBudget ELSE 0
 
+Init == Initial(FALSE)
+
 -----------------------------------------------------------------------------
 (* Coordinator and scanner                                                 *)
+
+StartPrep(r) ==
+    /\ phase' = Upd(phase, r, "prep")
+    /\ job' = Upd(job, r, IF job[r] = "none" THEN "running" ELSE job[r])
+    /\ attached' = Upd(attached, r, TRUE)
+    /\ queue' = Without(queue, r) /\ saved' = Without(saved, r)
+    /\ asked' = Without(asked, r)
+    /\ UNCHANGED <<handoffs, session, other, up, recovered, grandfathered, budget>>
 
 \* One grant of a pump pass: the oldest request of a bucket that has room.  The
 \* granted start creates the server job (a resumed row keeps the job it has)
@@ -216,12 +231,7 @@ PumpGrant(r) ==
     /\ up /\ recovered /\ phase[r] = "waiting" /\ session[ServerOf(r)]
     /\ PrepRoom(r)
     /\ \A x \in Competing(r) : ~Precedes(queue, x, r)
-    /\ phase' = Upd(phase, r, "prep")
-    /\ job' = Upd(job, r, IF job[r] = "none" THEN "running" ELSE job[r])
-    /\ attached' = Upd(attached, r, TRUE)
-    /\ queue' = Without(queue, r) /\ saved' = Without(saved, r)
-    /\ asked' = Without(asked, r)
-    /\ UNCHANGED <<handoffs, session, other, up, recovered, grandfathered, budget>>
+    /\ StartPrep(r)
 
 \* The prep scanner, once admission is open: a row in preparation with no live
 \* work gets a poller.  The row is neither an occupant nor a waiting request,
@@ -327,14 +337,28 @@ UserPause(r) ==
     /\ asked' = Without(asked, r)
     /\ UNCHANGED <<job, session, other, up, recovered>>
 
-\* Resume asks for a lane again, as the newest request.  (admitRowAction starts
-\* the row at once when its lane has room; that is this step and a grant.)
-UserResume(r) ==
-    /\ up /\ phase[r] = "paused" /\ Spend
+QueueRequest(r) ==
     /\ phase' = Upd(phase, r, "waiting")
     /\ queue' = Append(queue, r) /\ asked' = Append(asked, r)
     /\ saved' = IF PersistOrder THEN Append(saved, r) ELSE saved
     /\ UNCHANGED <<handoffs, job, session, other, up, recovered, attached, grandfathered>>
+
+\* Resume asks for a lane again, as the newest request.  (admitRowAction starts
+\* the row at once when its lane has room; that is this step and a grant.)
+UserResume(r) ==
+    /\ up /\ phase[r] = "paused" /\ Spend
+    /\ QueueRequest(r)
+
+\* Before the first seed there is no stored metadata. admissionServerKey(forID:)
+\* uses the backend's unknown bucket. All seeded rows in this run have
+\* concrete server keys, so that bucket contains no occupants. The grant
+\* captures a real session and counts under its key as soon as it is seeded.
+ChoosePrep(r) ==
+    /\ up /\ recovered /\ phase[r] = "new" /\ session[ServerOf(r)]
+    /\ LET checked == IF CapPerServer /\ ~FixSheetServer THEN {} ELSE Bucket(r) IN
+       IF Cardinality(Occupants(checked)) < PrepCap
+       THEN StartPrep(r)
+       ELSE QueueRequest(r) /\ UNCHANGED budget
 
 -----------------------------------------------------------------------------
 (* Process death                                                           *)
@@ -384,6 +408,15 @@ Spec == Init /\ [][Next]_vars
 \* the crash consumes the only external step. Both sessions stay available.
 LaunchSpec == Init /\ [][SteadySessionStep]_vars
 
+\* New individual downloads with known destination sessions. No detached
+\* jobs, relaunch or change of account. When a bucket is full, the sheet
+\* should persist a plan and the ordinary pump should grant it later.
+SheetStep ==
+    \E r \in Rows :
+        \/ ChoosePrep(r) \/ PumpGrant(r) \/ JobFinishes(r)
+        \/ AwaitStaticRoom(r) \/ Handoff(r) \/ TransferCompletes(r)
+SheetSpec == Initial(TRUE) /\ [][SheetStep]_vars
+
 \* Liveness assumptions: the app relaunches and recovers, a pump pass and a
 \* scanner pass run, and a lost session comes back.  A server's jobs finish
 \* only for the servers in FairServers, and the static lane (the hand-off, the
@@ -413,11 +446,11 @@ SubmittedRowCanAttach ==
         (up /\ recovered /\ phase[r] = "prep" /\ ~attached[r] /\ session[ServerOf(r)])
             => ENABLED ScannerAttach(r)
 
-\* A grant respects observed occupancy: after a pump grant the row's bucket is
-\* within the cap, counting every occupant there is, grandfathered or not.
+\* After a sheet or pump grant the destination bucket is within the cap,
+\* counting every occupant, grandfathered or not.
 GrantRespectsPrepCap ==
     [][\A r \in Rows :
-          (phase[r] = "waiting" /\ phase'[r] = "prep")
+          (phase[r] \in {"new", "waiting"} /\ phase'[r] = "prep")
              => Cardinality(Occupants(Bucket(r))') <= PrepCap]_vars
 
 \* What the cap bounds.  A bucket's occupants exceed the cap only by rows that

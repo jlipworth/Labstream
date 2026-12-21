@@ -364,8 +364,10 @@ struct SeasonPlannerIntegrationTests {
         defaults.set(total, forKey: PlaybackPreferences.Keys.simultaneousDownloads)
         let h = try await makeHarness("relaunch-concurrency", defaults: defaults)
         h.manager.admission.recoveryComplete = false
+        // A tie broken by rating key would pick the opposite end of the season.
+        let order = (1...5).reversed().map { "episode-\($0)" }
         let result = await h.manager.commitSeasonPlan(.init(
-            newPlans: try (1...5).map { try plan("episode-\($0)") }, retryAttempts: []))
+            newPlans: try order.map { try plan($0) }, retryAttempts: []))
         #expect(result.succeeded)
         let flush = await h.store.flushPersistence(through: h.store.currentPersistenceTicket(), timeout: 10)
         guard case .committed = flush else {
@@ -384,6 +386,7 @@ struct SeasonPlannerIntegrationTests {
         try #require(await relaunched.awaitStartupRecoveryForTesting())
         try #require(await waitUntil { h.gate.heldIDs.count == max(1, total - 1) })
         #expect(relaunched.admission.limits.maximumTotal == total)
+        #expect(Set(h.gate.heldIDs) == Set(order.prefix(max(1, total - 1))))
         #expect(reopenedStore.records.filter { $0.lifecycle == .planned }.count == 5 - max(1, total - 1))
         // Fence further starts while both test runtimes release their held work.
         relaunched.admission.recoveryComplete = false
@@ -569,6 +572,50 @@ struct SeasonPlannerIntegrationTests {
         await h.teardown()
     }
 
+    /// Prep P2. A new item has no persisted server key when the sheet asks for room.
+    /// Keep all Optimize pollers at the fixture transport, on one Plex server.
+    @Test func newOptimizeTapChecksTheDestinationServer() async throws {
+        let h = try await makeHarness("sheet-server")
+        let manager = h.manager
+        let cap = DownloadAdmissionLimits.maximumServerPreparationsPerServer
+        func tap(_ id: String) async throws {
+            let item = try plan(id).item
+            try #require(h.store.record(for: id) == nil)
+            await manager.requestDownload(item, backend: .plex, choice: .optimize(targetName: "1080p"),
+                                          mediaIndex: 0, partIndex: 0, audioStreamIndex: nil)
+        }
+        for n in 1...cap { try await tap("episode-\(n)") }
+        let occupants = manager.admissionOccupants(h.store.records)
+        let server = try #require(occupants.first?.server)
+        try #require(occupants.count == cap && occupants.allSatisfy {
+            $0.lane == .serverPreparation && $0.server == server
+        })
+
+        try await tap("fresh")
+        let row = try #require(h.store.record(for: "fresh"))
+        #expect(manager.admissionServerKey(for: row) == server)
+        let count = manager.admissionOccupants(h.store.records).filter { $0.server == server }.count
+        withKnownIssue("#619: the sheet checks the unknown bucket before recording the server") {
+            #expect(count == cap)
+        }
+        if count == cap {
+            #expect(row.lifecycle == .planned)
+            #expect(!manager.hasRegisteredServerPrepPoller(ratingKey: "fresh"))
+        } else {
+            #expect(count == cap + 1)
+            #expect(manager.hasRegisteredServerPrepPoller(ratingKey: "fresh"))
+        }
+
+        manager.setQueuePausedForTesting(true)
+        let pollers = h.store.records.compactMap { row in
+            row.attemptID.flatMap { manager.serverPrepPollerTaskForTesting(
+                for: DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: $0)) }
+        }
+        for row in h.store.records { manager.delete(ratingKey: row.ratingKey) }
+        for task in pollers { await task.value }
+        await h.teardown()
+    }
+
     /// A7. An occupancy refresh between two admission passes must preserve the
     /// delay for the rest of a server's batch. Hold requests at the transport.
     @Test func prepSpacingSurvivesAnOccupancyRefresh() async throws {
@@ -585,6 +632,7 @@ struct SeasonPlannerIntegrationTests {
         h.manager.admission.recoveryComplete = true
         h.manager.pumpAdmission()
         try #require(h.manager.admission.supervised.count == limit)
+        #expect(h.manager.admissionWakeTask != nil, "Withheld work needs a timer even without a refresh")
         try #require(h.manager.admission.supervised.values.allSatisfy { $0.lane == .serverPreparation })
         h.manager.refreshRecords()
         let earlyPass = try #require(h.manager.admissionPumpTask)

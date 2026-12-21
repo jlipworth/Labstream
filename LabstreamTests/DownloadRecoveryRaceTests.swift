@@ -319,7 +319,7 @@ struct DownloadRecoveryRaceTests {
         let row = f.files.record("starting", status: .paused, mode: .staticByteRange,
                                  ratingKey: "plex:starting", filename: "starting.mp4")
         let key = DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: try #require(row.attemptID))
-        try #require(f.store.createAttemptOwnedRecord(row, attemptID: key.attemptID) == .committed(key))
+        try #require(await f.store.createAttemptOwnedRecordAsync(row, attemptID: key.attemptID) == .committed(key))
         let generation = f.manager.admission.beginSupervision(key.ratingKey, lane: .staticFile, origin: .user)
         defer { f.manager.admission.endSupervision(key.ratingKey, generation: generation) }
         for event in [DownloadLifecycleEvent.admissionRequested(.seasonPlanned), .admissionGranted] {

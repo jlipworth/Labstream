@@ -748,8 +748,10 @@ Settings ▸ Downloads ▸
 `max(1, total - 1)` and live-forward streams are capped at 1. Server preparation (Plex optimize or
 Emby Convert) uses a separate **per-server** limit of 25 observed prep jobs (#414).
 `DownloadAdmissionServerKey` uses the backend and server ID, falling back to the base URL.
-Jobs on one server leave other servers' slots available. The server controls how many jobs
-actually render at once, including while the app is suspended.
+Jobs on one server leave other servers' slots available. A new Download Options choice can
+check the unknown bucket before the first row records its server. In a local Plex transport
+test the manager registered a 26th poller on a full server ([#619](https://github.com/jlipworth/Labstream/issues/619)).
+The server controls how many jobs actually render at once, including while the app is suspended.
 
 Each pump pass grants up to two new prep jobs per server and schedules a wake two seconds
 later for withheld jobs. An earlier occupancy refresh can grant another batch before the wake

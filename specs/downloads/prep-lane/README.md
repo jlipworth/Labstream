@@ -43,6 +43,22 @@ session throughout.
   separate detached-poller case remains open. `Faithful-Q1-off` captures the older failure
   where gating reattachment could keep an existing job from ever getting its poller back.
 
+## Download Options and P2
+
+`SheetSpec` starts with an empty store. Each `ChoosePrep` is a fresh choice from the sheet.
+The session knows its destination. Before the first seed, `admissionServerKey(forID:)` finds
+no stored metadata and checks the backend's unknown bucket. All prior seeds in these runs
+contain a concrete server key, so the unknown bucket is empty.
+
+- `Current-SheetSeparateServers` gives each destination its own slot.
+- `Finding-P2-SheetUnknownServer` ([#619](https://github.com/jlipworth/Labstream/issues/619))
+  chooses two items on the same server with one slot. Both start, breaking `GrantRespectsPrepCap`.
+  `SeasonPlannerIntegrationTests.newOptimizeTapChecksTheDestinationServer` makes 26 individual
+  Plex Optimize requests with a held local transport. The manager counts 26 occupants on one
+  server with a limit of 25 and registers the extra poller. Server acceptance is outside the test.
+- `Proposed-P2-UseSessionServer` checks the session key before the first seed. A full bucket
+  sends a new choice to the queue. The ordinary pump can grant it when a slot opens.
+
 ## Bounds and limits
 
 There are two servers, up to four rows, one or two prep slots per server and one or two

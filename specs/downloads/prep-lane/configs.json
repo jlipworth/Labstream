@@ -15,6 +15,7 @@
       "ReattachNeedsRoom": "FALSE",
       "HandoffWaitHoldsPrepSlot": "FALSE",
       "PersistOrder": "TRUE",
+      "FixSheetServer": "FALSE",
       "AsyncServers": "{SA}",
       "HandoffMutation": "\"none\"",
       "FairServers": "{SA, SB}",
@@ -79,6 +80,23 @@
       },
       "invariants": ["TypeOK"],
       "properties": ["NoLimbo"]
+    },
+    "Current-SheetSeparateServers": {
+      "expect": "pass",
+      "specification": "SheetSpec",
+      "constants": { "Rows": "{a1, b1}", "RowsOnA": "{a1}" }
+    },
+    "Finding-P2-SheetUnknownServer": {
+      "expect": "violation GrantRespectsPrepCap",
+      "specification": "SheetSpec",
+      "constants": { "Rows": "{a1, a2}", "RowsOnA": "{a1, a2}" },
+      "invariants": ["TypeOK"],
+      "properties": ["GrantRespectsPrepCap"]
+    },
+    "Proposed-P2-UseSessionServer": {
+      "expect": "pass",
+      "specification": "SheetSpec",
+      "constants": { "Rows": "{a1, a2, a3, b1}", "RowsOnA": "{a1, a2, a3}", "FixSheetServer": "TRUE" }
     },
     "Finding-P1-DetachedJobFreesItsSlot": {
       "expect": "violation PreparingJobsWithinCap",

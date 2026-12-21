@@ -5,16 +5,13 @@ import Testing
 /// The TLA+ model of the server-preparation lane
 /// (`specs/downloads/prep-lane/DownloadsPrepLane.tla`, notes in `specs/downloads/prep-lane/README.md`).
 ///
-/// These tests cover the policy and persisted order. ServerPrepHandoffTests runs the
+/// These tests cover pure policy. DownloadAdmissionCoordinatorTests and SeasonPlannerIntegrationTests
+/// check persisted order across relaunch and the pump's wake. ServerPrepHandoffTests runs the
 /// actual waiter, reservation and priority checks. P6ManagerReworkTests exercises the
 /// asynchronous launch scanner with a held commit and a full set of submitted jobs.
 @Suite("Downloads formal-model prep lane")
 struct DownloadsFormalModelPrepLaneTests {
     private typealias Policy = DownloadAdmissionPolicy
-
-    private static let managerPath = "Labstream/Capabilities/Downloads/Core/DownloadManager.swift"
-    private static let admissionPath = "Labstream/Capabilities/Downloads/Core/DownloadManager+Admission.swift"
-    private static let coordinatorPath = "Labstream/Capabilities/Downloads/Core/DownloadAdmissionCoordinator.swift"
 
     private static func prep(_ id: String, server: String, at time: TimeInterval = 0,
                              origin: DownloadAdmissionOrigin = .user) -> DownloadAdmissionRequest {
@@ -48,34 +45,11 @@ struct DownloadsFormalModelPrepLaneTests {
         #expect(!Policy.mayHandOffToStatic(id: "b1", occupants: full + transfer, limits: limits))
     }
 
-    /// `ReattachNeedsRoom = FALSE`, `ScannerAttach`, `SubmittedRowCanAttach`: the scanner's decision
-    /// never refuses, and neither scanner asks for lane room before it reattaches.
-    /// `Faithful-Q1-off.cfg` and `Mutant-ReattachNeedsRoom.cfg` restore the gate.
-    @Test("ReattachNeedsRoom is off: the scanner reattaches a prep row whether or not its lane has room")
-    func scannerNeverWaitsForLaneRoom() throws {
+    /// ServerPrepRunnerIntegrationTests exercises both scanners with no room.
+    @Test("ReattachNeedsRoom is off even when the prep lane is full")
+    func scannerNeverWaitsForLaneRoom() {
         #expect(ServerPrepRefreshPolicy.reattachDecision(laneHasRoom: true) == .attach)
         #expect(ServerPrepRefreshPolicy.reattachDecision(laneHasRoom: false) == .attachOverCap)
-
-        let plex = try #require(Self.appSource(
-            in: Self.managerPath,
-            from: "    public func resumePendingServerPrepDownloads(",
-            through: "serverPrepPollerTasks[key] = task"))
-        #expect(plex.contains("noteServerPrepReattach(record.ratingKey, backend: \"Plex\")"))
-        #expect(!plex.contains("admissionHasRoom("))
-
-        let emby = try #require(Self.appSource(
-            in: Self.managerPath,
-            from: "guard let record = currentEmbyRecoveryCandidate(snapshot, fence: fence) else { continue }",
-            through: "guard session.matchesPersistedServer(metadata) else {"))
-        #expect(emby.contains("noteServerPrepReattach(record.ratingKey, backend: \"Emby\")"))
-        #expect(!emby.contains("admissionHasRoom("))
-
-        // The room check that is left only chooses a diagnostic.
-        let note = try #require(Self.appSource(
-            in: Self.managerPath, from: "    private func noteServerPrepReattach(", through: "\n    }\n"))
-        #expect(note.contains("guard admission.recoveryComplete, admission.supervised[ratingKey] == nil else { return }"))
-        #expect(note.contains("ServerPrepRefreshPolicy.reattachDecision(laneHasRoom: hasRoom) == .attachOverCap"))
-        #expect(note.contains("\"downloads.server_prep_reattach_over_cap\""))
     }
 
     /// `PumpGrant`'s order and `GrantsInPersistedOrder`: within a bucket the oldest request goes
@@ -99,38 +73,10 @@ struct DownloadsFormalModelPrepLaneTests {
         ])) == ["a2", "b1"])
     }
 
-    /// `PersistOrder = TRUE`, `saved`, `Relaunch`: the order is written whenever it changes and
-    /// loaded at manager init, before any request is noted. `Mutant-OrderInMemory.cfg` drops it.
-    @Test("PersistOrder: request order is saved on change and loaded at launch")
-    func requestOrderSurvivesRelaunch() throws {
-        let coordinator = try #require(Self.appSource(
-            in: Self.coordinatorPath, from: "    func noteRequest(", through: "private func persistOrder() {"))
-        // noteRequest, noteRequestsInOrder and pruneRequests each end in a save.
-        #expect(coordinator.components(separatedBy: "persistOrder()").count >= 4)
-        #expect(coordinator.contains("for (id, order) in saved where requestStates[id] == nil"))
-        let forget = try #require(Self.appSource(
-            in: Self.coordinatorPath, from: "    func invalidate(_ id: String) {", through: "    func recordDeferral("))
-        #expect(forget.components(separatedBy: "persistOrder()").count == 3,
-                "Pause, Delete and a finished start forget the saved request too")
-
-        let manager = try #require(Self.appSource(
-            in: Self.managerPath, from: "self.cleanupIntentJournal = injectedCleanupIntentJournal",
-            through: "self.admission.onLimitsChange"))
-        #expect(manager.contains(
-            "self.admission.attachOrderPersistence(directory: store.durableCleanupAuthorityDirectory)"))
-
-        // Rows whose order was lost fall back to automatic, time zero, after all user requests.
-        let request = try #require(Self.appSource(
-            in: Self.coordinatorPath, from: "    func request(for id: String", through: "\n    }\n"))
-        #expect(request.contains("origin: state?.origin ?? .automatic"))
-        #expect(request.contains("requestedAt: state?.requestedAt ?? 0"))
-    }
-
-    /// The model's pump pass is one grant. The code grants a few rows per server per pass and
-    /// runs again after the spacing; repeated passes submit the same rows in the same order, and
-    /// a pass that withheld a row for the spacing alone says so (the pump arms a wake from it).
-    @Test("Model abstraction: per-pass spacing delays a grant and never drops or reorders it")
-    func spacedPassesGrantTheQueueInOrder() throws {
+    /// DownloadsPrepLane takes one grant at a time. Repeated Swift batches must select
+    /// the same prefix. DownloadsSeasonQueue checks the timing between those batches.
+    @Test("Repeated prep passes preserve grant order and signal withheld work")
+    func spacedPassesGrantTheQueueInOrder() {
         let limits = DownloadAdmissionLimits(maximumTotal: 3, serverPreparationsPerServer: 4)
         var waiting = (1...6).map { Self.prep("a\($0)", server: "A", at: Double($0)) }
             + [Self.prep("b1", server: "B", at: 0.5)]
@@ -160,14 +106,5 @@ struct DownloadsFormalModelPrepLaneTests {
         #expect(submitted.filter { $0.hasPrefix("a") } == ["a1", "a2", "a3", "a4"])
         #expect(submitted.contains("b1"))
         #expect(waiting.map(\.id) == ["a5", "a6"], "the cap, not the spacing, holds the rest")
-
-        let pump = try #require(Self.appSource(
-            in: Self.admissionPath, from: "    func pumpAdmission() {", through: "scheduleAdmissionWake(at: next)"))
-        #expect(pump.contains("DownloadAdmissionPolicy.serverPrepSubmissionsWithheld("))
-        #expect(pump.contains("prepSpacingWake]"))
-    }
-
-    private static func appSource(in relativePath: String, from: String, through: String) -> String? {
-        RepositorySourceReader.range(in: relativePath, from: from, through: through)
     }
 }

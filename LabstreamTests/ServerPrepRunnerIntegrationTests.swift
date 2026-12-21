@@ -134,6 +134,18 @@ struct ServerPrepRunnerIntegrationTests {
         #expect(fixture.wire.value.creates == 0)
     }
 
+    @Test func orphanedEmbyPrepRowReattachesEvenWithNoLaneRoom() async throws {
+        let fixture = try await PrepRunnerFixture()
+        let manager = fixture.manager
+        manager.admission.serverPreparationsPerServerOverride = 0
+        let key = try await fixture.seed(.emby, active: false, jobID: 7)
+        #expect(!manager.admissionHasRoom(for: key.ratingKey, lane: .serverPreparation))
+        await manager.resumePendingEmbyConvertDownloadsAsync()
+        try #require(await fixture.wait { fixture.wire.value.jobReads >= 1 })
+        #expect(manager.serverPrepPollerTaskForTesting(for: key) != nil)
+        #expect(fixture.store.metadata(for: key.ratingKey)?.embyConvertJobID == 7)
+    }
+
     // Field report: Emby Convert jobs on one server filled the shared prep lane, so a Plex row on
     // another server waited for a slot it never needed. Prep slots are per server now.
     @Test func anotherServersFullPrepLaneDoesNotBlockPlex() async throws {
@@ -167,8 +179,8 @@ struct ServerPrepRunnerIntegrationTests {
         #expect(fixture.store.metadata(for: key.ratingKey)?.serverPreparedVersion == true)
     }
 
-    // #414: with every static slot busy, a finished render keeps its prep slot and reads ready;
-    // its transfer starts only once a slot frees, and a delete during the wait starts nothing.
+    // #414: a finished render releases its prep slot as soon as it joins the static queue.
+    // Its transfer waits for room, and deleting the row during the wait starts nothing.
     @Test(arguments: [DownloadBackendKind.plex, .emby], [false, true])
     func finishedRenderWaitsForATransferSlot(backend: DownloadBackendKind, deleteWhileWaiting: Bool) async throws {
         let fixture = try await PrepRunnerFixture()
@@ -181,7 +193,8 @@ struct ServerPrepRunnerIntegrationTests {
         backend == .plex ? fixture.startPlex(key) : fixture.startEmby(key)
         try #require(await fixture.wait { fixture.manager.staticHandoffWaiters[key.ratingKey] != nil })
         #expect(fixture.manager.optimizeState[key.ratingKey] == DownloadRowStatusCaptionPolicy.serverPrepReadyState)
-        try? await Task.sleep(for: .milliseconds(300))
+        let occupants = fixture.manager.admissionOccupants(fixture.store.records)
+        #expect(!occupants.contains { $0.id == key.ratingKey })
         #expect(fixture.transfers.value.isEmpty)
         if deleteWhileWaiting {
             let poller = try #require(fixture.manager.serverPrepPollerTaskForTesting(for: key))
@@ -211,6 +224,16 @@ struct ServerPrepRunnerIntegrationTests {
             $0.embyReuseAfterRead = branch == .freshReuse || branch == .resumeReuse ? 1
                 : (branch == .refreshedReuse ? 2 : Int.max)
             $0.completeConversion = branch == .completed
+        }
+        if branch == .freshReuse || branch == .refreshedReuse {
+            // A start-time reuse has no persisted job to recover. DownloadsAdmission
+            // permits that handoff even while all static slots are reserved.
+            let admission = fixture.manager.admission
+            let full = try #require(admission.limits.maximumByLane[.staticFile])
+            for index in 0..<full {
+                _ = admission.beginSupervision("other-\(index)", lane: .staticFile, origin: .user)
+            }
+            try #require(!fixture.manager.admissionHasRoom(for: "other", lane: .staticFile))
         }
         let key = try await fixture.seed(.emby, active: branch != .resumeReuse, jobID: branch == .resumeReuse ? 7 : nil)
         if branch == .resumeReuse {

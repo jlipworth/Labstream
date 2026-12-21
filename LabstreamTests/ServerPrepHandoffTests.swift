@@ -113,7 +113,7 @@ struct ServerPrepHandoffTests {
         if observed {
             let row = f.files.record("p1", status: .preparing, mode: .serverPrepThenStatic,
                                      ratingKey: "p1", filename: "p1.mp4")
-            try #require(f.store.createAttemptOwnedRecord(row, attemptID: key("p1").attemptID) == .committed(key("p1")))
+            try #require(await f.store.createAttemptOwnedRecordAsync(row, attemptID: key("p1").attemptID) == .committed(key("p1")))
             manager.activeJobs.insert("p1")
             let current = try #require(f.store.record(for: "p1"))
             try #require(manager.occupiesAdmissionLane(current))

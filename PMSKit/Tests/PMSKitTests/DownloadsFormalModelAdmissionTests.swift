@@ -102,52 +102,10 @@ struct DownloadsFormalModelAdmissionTests {
         }
     }
 
-    /// The three ways the model lets occupancy or the daemon's task count pass a cap, each tied
-    /// to the app source: `SetCap` (the coordinator only wakes admission when the setting
-    /// changes), `ReuseRows` (a reused Emby source hands off without waiting for a slot) and
-    /// `cancelling` (a pause drops its tracking before the task enumeration that cancels).
-    @Test("Model abstraction: a lowered setting, an Emby reuse and a pending cancel keep their work")
-    func supportedWaysPastACap() throws {
-        let coordinator = try #require(Self.appFile(
-            "Labstream/Capabilities/Downloads/Core/DownloadAdmissionCoordinator.swift"))
-        #expect(coordinator.contains(
-            "// Only wake admission. Running work, generations and requests are untouched."))
-        // `limits` is computed from the preference at every gate, never cached.
-        let limits = try #require(coordinator.range(of: "    var limits: DownloadAdmissionLimits {"))
-        #expect(coordinator[limits.upperBound...].prefix(200).contains(
-            "maximumTotal: PlaybackPreferences.simultaneousDownloads(defaults: defaults)"))
-
-        let emby = try #require(Self.appFile(
-            "Labstream/Capabilities/Downloads/Core/DownloadManager+EmbyConvert.swift"))
-        #expect(emby.components(separatedBy: "waitsForTransferSlot: false)").count == 3)
-        #expect(emby.contains("if waitsForTransferSlot {"))
-
-        let session = try #require(Self.appFile(
-            "Labstream/Capabilities/Downloads/Core/BackgroundDownloadSession.swift"))
-        let pause = try #require(session.range(of: "    func pause(ratingKey: String) {"))
-        let body = session[pause.lowerBound...]
-        let untrack = try #require(body.range(of: "stopHealthResults(for: attemptKey, outcome: \"paused\")"))
-        let enumerate = try #require(body.range(of: "urlSession.getAllTasks { tasks in"))
-        #expect(untrack.lowerBound < enumerate.lowerBound)
-    }
-
-    private static func appFile(_ relativePath: String) -> String? {
-        RepositorySourceReader.text(relativePath)
-    }
-
-    /// `FirstStartGoesThroughWindow` in the model (B65): Resume of a row that still carries the
-    /// first-start intent asks the window again instead of starting it as a generic retry.
-    @Test("Model property: Resume of a paused first start asks the window again")
+    /// SeasonPlannerIntegrationTests.aRowPausedWhileWaitingResumesToPlanned
+    /// checks the same transition through the real manager and transport.
+    @Test("B65: Resume of a paused first start requests a planned admission")
     func resumeOfPausedFirstStartAsksTheWindow() throws {
-        let admission = try #require(Self.appFile(
-            "Labstream/Capabilities/Downloads/Core/DownloadManager+Admission.swift"))
-        let action = try #require(admission.range(of: "    func admitRowAction(_ record: DownloadRecord) {"))
-        let body = admission[action.lowerBound...]
-        let firstStart = try #require(body.range(
-            of: "if record.admissionIntent == .seasonPlanned || record.lifecycle == .planned {"))
-        let direct = try #require(body.range(of: "launchAdmittedStart(record, lane: lane, origin: .user)"))
-        #expect(firstStart.lowerBound < direct.lowerBound)
-
         let facts = DownloadRowFacts(route: .forwardOnly)
         let paused = try #require(R.reduce(Self.waitingFirstStart(), .pause(.user), facts: facts).state)
         let asked = R.reduce(paused, .admissionRequested(.seasonPlanned), facts: facts).state
