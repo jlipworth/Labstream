@@ -642,6 +642,30 @@ def manifest_effective_entries(
     return entries
 
 
+def module_imports(modules: list[Path]) -> set[str]:
+    """Find imports for on-demand fixtures, including through local or base helpers."""
+    imports: set[str] = set()
+    seen: set[Path] = set()
+    pending = list(modules)
+    while pending:
+        path = pending.pop()
+        if path in seen or not path.is_file():
+            continue
+        seen.add(path)
+        # SANY validates syntax. Here ignore comments and strings and allow an
+        # EXTENDS list to span lines. INSTANCE can also be named (M == INSTANCE ...).
+        code = re.sub(r'\\\*[^\n]*|\(\*.*?\*\)|"(?:\\.|[^"\\])*"', " ",
+                      path.read_text(encoding="utf-8"), flags=re.DOTALL)
+        names = re.findall(r"\bINSTANCE\s+(\w+)", code)
+        for clause in re.findall(r"\bEXTENDS\s+(\w+(?:\s*,\s*\w+)*)", code):
+            names.extend(re.findall(r"\w+", clause))
+        imports.update(names)
+        for name in names:
+            local = path.with_name(f"{name}.tla")
+            pending.append(local if local.is_file() else path.parent.parent / "base" / local.name)
+    return imports
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -663,6 +687,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"check-tla-specs: {exc}", file=sys.stderr)
         return 2
 
+    if args.out_dir is not None:
+        for name in sorted(module_imports(modules)):
+            print(f"IMPORT\t{name}")
     for mod in modules:
         print(f"MOD\t{mod}")
     for cfg, actual in pairs:

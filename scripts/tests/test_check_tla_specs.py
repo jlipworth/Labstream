@@ -278,10 +278,29 @@ printf 'fixture' > "$out"
                 self.assertIn("missing digest", result.stderr)
 
     def test_mentioning_a_table_in_a_comment_needs_no_swift(self):
-        module = self.write("alpha/Alpha.tla", "---- MODULE Alpha ----\n(* DownloadsReducerTable *)\n====\n")
+        module = self.write("alpha/Alpha.tla", r"""---- MODULE Alpha ----
+(* EXTENDS DownloadsReducerTable *)
+EXTENDS Shared \* , DownloadsPresentationTable
+Note == "INSTANCE DownloadsReducerTable"
+====
+""")
         _, calls = self.fake_run(str(module))
         self.assertTrue(any("tla2sany.SANY" in line for line in calls))
         self.assertFalse(any("generated" in line for line in calls))
+
+    def test_swift_tables_are_found_through_helpers_and_split_imports(self):
+        module = self.write("alpha/Alpha.tla",
+                            "---- MODULE Alpha ----\nEXTENDS AlphaHelper\n====\n")
+        self.write("alpha/AlphaHelper.tla", "---- MODULE AlphaHelper ----\nEXTENDS Shared\n====\n")
+        for name, clause in [
+            ("DownloadsReducerTable", "EXTENDS Naturals, \\* generated below\n  DownloadsReducerTable"),
+            ("DownloadsPresentationTable", "T == INSTANCE DownloadsPresentationTable"),
+        ]:
+            with self.subTest(name=name):
+                self.write("base/Shared.tla", f"---- MODULE Shared ----\n{clause}\n====\n")
+                result, _ = self.fake_run(str(module))
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"missing digest for {name}.tla", result.stderr)
 
     def test_runs_use_the_folder_and_the_shared_library_path(self):
         _, calls = self.fake_run(str(self.area / "alpha" / "Projection-Alpha.cfg"))

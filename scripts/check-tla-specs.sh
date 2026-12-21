@@ -133,32 +133,27 @@ NEEDS_TABLES=0
 # Build only tables imported by the selected checks. The Swift suite also verifies each digest
 # independently of TLC, including when a matching table is cached here.
 ensure_table() {
-  local relative="$1" test="$2" env_name="$3" mod name expected actual
+  local relative="$1" test="$2" env_name="$3" name expected actual
   local sha="$SPECS_DIR/downloads/$relative.sha256"
   name="${relative##*/}"
   local generated="$GENERATED_DIR/$name.tla"
-  while IFS= read -r mod; do
-    [[ -f "$mod" ]] || continue
-    if grep -E '^[[:space:]]*EXTENDS[[:space:]]' "$mod" | grep -qw "$name"; then
-      [[ -f "$sha" ]] || die "missing digest for $name.tla: $sha"
-      NEEDS_TABLES=1
-      expected="$(tr -d '[:space:]' <"$sha")"
-      if [[ -f "$generated" && "$(sha256_of "$generated")" == "$expected" ]]; then
-        return 0
-      fi
-      mkdir -p "$GENERATED_DIR"
-      printf 'check-tla-specs: generating %s from PMSKit\n' "${generated#"$ROOT"/}" >&2
-      env "$env_name=$generated" swift test --package-path "$ROOT/PMSKit" --no-parallel \
-        --filter "$test" >/dev/null || die "failed to generate $name.tla from PMSKit"
-      [[ -f "$generated" ]] || die "$test did not generate $name.tla"
-      actual="$(sha256_of "$generated")"
-      if [[ "$actual" != "$expected" ]]; then
-        rm -f "$generated"
-        die "generated $name.tla SHA-256 mismatch: expected $expected, got $actual"
-      fi
-      return 0
-    fi
-  done <<<"$MODULE_LIST"
+  grep -Fxq "$name" <<<"$IMPORTED_MODULES" || return 0
+  [[ -f "$sha" ]] || die "missing digest for $name.tla: $sha"
+  NEEDS_TABLES=1
+  expected="$(tr -d '[:space:]' <"$sha")"
+  if [[ -f "$generated" && "$(sha256_of "$generated")" == "$expected" ]]; then
+    return 0
+  fi
+  mkdir -p "$GENERATED_DIR"
+  printf 'check-tla-specs: generating %s from PMSKit\n' "${generated#"$ROOT"/}" >&2
+  env "$env_name=$generated" swift test --package-path "$ROOT/PMSKit" --no-parallel \
+    --filter "$test" >/dev/null || die "failed to generate $name.tla from PMSKit"
+  [[ -f "$generated" ]] || die "$test did not generate $name.tla"
+  actual="$(sha256_of "$generated")"
+  if [[ "$actual" != "$expected" ]]; then
+    rm -f "$generated"
+    die "generated $name.tla SHA-256 mismatch: expected $expected, got $actual"
+  fi
 }
 
 # The shared-module folder for files in directory $1: the `base` folder beside it
@@ -247,10 +242,12 @@ fi
 RESOLVED="$(python3 "$TLA_CONFIGS_PY" resolve "${RESOLVE_ARGS[@]}" "${TARGETS[@]}")" || exit $?
 
 MODULE_LIST=""
+IMPORTED_MODULES=""
 CONFIG_RECORDS=""
 SKIPPED_RECORDS=""
 while IFS=$'\t' read -r kind f1 f2 f3 f4; do
   case "$kind" in
+    IMPORT) IMPORTED_MODULES+="$f1"$'\n' ;;
     MOD) MODULE_LIST+="$f1"$'\n' ;;
     CFG) CONFIG_RECORDS+="${f1}"$'\t'"${f2}"$'\t'"${f3}"$'\t'"${f4}"$'\n' ;;
     SKIP) SKIPPED_RECORDS+="${f1}"$'\t'"${f2}"$'\n' ;;
