@@ -74,6 +74,7 @@
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/BackgroundTempFileCleanupPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/DownloadRetryPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadReconcileLiveWorkPolicy.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager.swift
 EXTENDS DownloadsReducer, TLC
 
 CONSTANTS

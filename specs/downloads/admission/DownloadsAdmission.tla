@@ -73,6 +73,11 @@
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadQueueToolbarPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadPausePolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadReconcileSnapshotPolicy.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+EmbyConvert.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+SeasonPlanner.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/BackgroundDownloadSession.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadStore.swift
 EXTENDS DownloadsReducer, TLC
 
 CONSTANTS

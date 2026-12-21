@@ -89,6 +89,10 @@
 \* MODELS: Labstream/Shared/Player/SideAssetFetchCoordinator.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadSideAssetPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadSideAssetParkPolicy.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadStore.swift
+\* MODELS: Labstream/Shared/App/ContentView.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/BackendSession.swift
 EXTENDS DownloadsReducer, TLC
 
 CONSTANTS

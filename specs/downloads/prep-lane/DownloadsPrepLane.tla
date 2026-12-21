@@ -68,6 +68,7 @@
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/ServerPrepRefreshPolicy.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+Admission.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadAdmissionCoordinator.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager.swift
 EXTENDS DownloadsBase, TLC
 
 CONSTANTS

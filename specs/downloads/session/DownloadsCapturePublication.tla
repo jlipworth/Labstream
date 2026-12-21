@@ -50,6 +50,9 @@
 (*  - This module has no reducer state and never calls Reduce.             *)
 (***************************************************************************)
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/ForwardOnlyPublicationLedger.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/BackgroundDownloadSession.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadStore.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/ForwardOnlyFinishedBodyPolicy.swift
 EXTENDS Naturals, TLC
 
 CONSTANTS

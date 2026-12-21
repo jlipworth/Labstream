@@ -32,6 +32,7 @@
 (* its UpstreamConnection and the handlers that listener accepts are       *)
 (* indexed by o; the generation the proxy hands out for it is genOf[o].    *)
 (***************************************************************************)
+\* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
 CONSTANTS

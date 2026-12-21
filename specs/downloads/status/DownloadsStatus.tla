@@ -84,6 +84,8 @@
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadStore.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/BackgroundDownloadSession.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadAttemptAndIdentityPolicies.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/OfflineLibrarySnapshotBuilder.swift
 EXTENDS DownloadsReducer, DownloadsStatusPhase, TLC
 
 CONSTANTS

@@ -452,18 +452,20 @@ class RepositorySpecHeaderTests(unittest.TestCase):
         for path in owners:
             self.assertTrue((REPO / path).is_file(), f"MODELS names a missing file: {path}")
 
-    def test_every_downloads_module_declares_what_it_models(self):
+    def test_every_model_declares_its_swift_files(self):
         # These hold no model of Swift of their own. One is generated from the Swift reducer and
         # one compares that table with DownloadsReducer.tla. The session's row map is how the
         # session model stores a reducer state (part of that model, which declares its files),
-        # and its check compares the map with the same table.
-        exempt = {"DownloadsReducerTable.tla", "DownloadsReducerConformance.tla",
-                  "DownloadsSessionRowMap.tla", "DownloadsSessionRowMapCheck.tla"}
+        # and its check compares the map with the same table. Playback's base modules are
+        # shared abstractions exercised by the controller and backend specs.
+        exempt = {"DownloadsReducerConformance.tla", "DownloadsSessionRowMap.tla",
+                  "DownloadsSessionRowMapCheck.tla", "PlaybackBase.tla",
+                  "PlaybackBaseSmoke.tla", "PlaybackControllerOps.tla"}
         declaring = {Path(module).name
                      for modules in drift.modelled_files(drift.WorkTree(REPO, "specs")).values()
                      for module in modules}
-        modules = sorted((REPO / "specs" / "downloads").rglob("*.tla"))
-        self.assertGreaterEqual(len(modules), 12)
+        modules = sorted((REPO / "specs").rglob("*.tla"))
+        self.assertLessEqual(exempt, {module.name for module in modules})
         for module in modules:
             if module.name not in exempt:
                 self.assertIn(module.name, declaring, f"{module.name} has no `\\* MODELS:` line")

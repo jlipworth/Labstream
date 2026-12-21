@@ -107,6 +107,7 @@
 (*     specs/downloads/<folder>                                            *)
 (***************************************************************************)
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadLifecycle.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/BackgroundFinalizationResultPolicy.swift
 EXTENDS Naturals, FiniteSets, Sequences
 
 -----------------------------------------------------------------------------

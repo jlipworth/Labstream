@@ -45,6 +45,9 @@
 (* reuse is the subject of the Plex and Jellyfin modules; no property      *)
 (* here depends on it.                                                     *)
 (***************************************************************************)
+\* MODELS: PMSKit/Sources/PMSKit/Playback/PlexSessionExpiryReopenPolicy.swift
+\* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
+\* MODELS: Labstream/Shared/Player/PlaybackController+Recovery.swift
 EXTENDS PlaybackControllerOps, TLC
 
 CONSTANTS

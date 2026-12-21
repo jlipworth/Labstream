@@ -61,6 +61,8 @@
 (* jellyfinWindow is a ghost this module recomputes after every step from  *)
 (* the state the step left (Next): a server step can close it.             *)
 (***************************************************************************)
+\* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
+\* MODELS: Labstream/Shared/Player/PlaybackController+Recovery.swift
 EXTENDS PlaybackControllerOps, TLC
 
 CONSTANTS

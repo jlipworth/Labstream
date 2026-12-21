@@ -19,7 +19,8 @@
 (*  - This module has no download rows and never calls Reduce.             *)
 (***************************************************************************)
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/LaunchDownloadRecoveryGate.swift
-EXTENDS DownloadsReducer, TLC
+\* MODELS: Labstream/Shared/App/ContentView.swift
+EXTENDS DownloadsBase, TLC
 
 CONSTANTS
     MaxFlips,   \* how often browse readiness may change

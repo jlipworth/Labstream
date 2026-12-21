@@ -56,6 +56,8 @@
 (* out: seeks and their budget, pause intent, the loopback proxy.          *)
 (* seekHold, budget, paused, proxy and jellyfinWindow never change here.   *)
 (***************************************************************************)
+\* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
+\* MODELS: Labstream/Shared/Player/PlaybackController+Recovery.swift
 EXTENDS PlaybackControllerOps, TLC
 
 CONSTANTS

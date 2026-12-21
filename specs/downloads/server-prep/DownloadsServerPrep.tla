@@ -95,6 +95,11 @@
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadRetryPreparationPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/DownloadRetryPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Emby/EmbyConvertRequest.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+Admission.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+CleanupRunner.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+Emby.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/PlexOptimizePolicies.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/OfflineDownloadModels.swift
 EXTENDS DownloadsReducer, TLC
 
 CONSTANTS
