@@ -1,13 +1,13 @@
-import Crypto
 import Foundation
 import Testing
+@testable import PMSKit
 
 /// The ordinary Swift suite checks each model's digest. The TLC runner can request the same
 /// deterministic module in its build directory without committing generated TLA+ to the repo.
 enum DownloadsFormalModelTable {
     static func check(_ rendered: String, digestPath: String, writeFlag: String) throws {
         let digestURL = RepositorySourceReader.repoRoot.appendingPathComponent(digestPath)
-        let digest = SHA256.hash(data: Data(rendered.utf8)).map { String(format: "%02x", $0) }.joined()
+        let digest = PortableSHA256.hexDigest(rendered)
         let environment = ProcessInfo.processInfo.environment
         if let path = environment[writeFlag + "_PATH"], !path.isEmpty {
             let url = URL(fileURLWithPath: path)

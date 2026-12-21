@@ -62,17 +62,16 @@ import Foundation
     let request = URLRequest(url: url)
     #expect(request.timeoutInterval == 60)
 
-    let configurations = [
-        PlexSessionConfiguration.recoveryControlPlane(timeout: 0.2),
-        PlexSessionConfiguration.mediaUpstream(timeout: 0.2, resourceTimeout: 5),
-    ]
-    for configuration in configurations {
-        let result = await requestOutcome(
-            request,
-            using: URLSession(configuration: configuration),
-            watchdogNanoseconds: 2_000_000_000)
-        #expect(result == .timedOut)
-    }
+    async let controlPlaneResult = requestOutcome(
+        request,
+        using: URLSession(configuration: PlexSessionConfiguration.recoveryControlPlane(timeout: 0.1)),
+        watchdogNanoseconds: 2_000_000_000)
+    async let mediaUpstreamResult = requestOutcome(
+        request,
+        using: URLSession(configuration: PlexSessionConfiguration.mediaUpstream(timeout: 0.1, resourceTimeout: 5)),
+        watchdogNanoseconds: 2_000_000_000)
+    #expect(await controlPlaneResult == .timedOut)
+    #expect(await mediaUpstreamResult == .timedOut)
 }
 
 private enum RequestOutcome: Equatable, Sendable {

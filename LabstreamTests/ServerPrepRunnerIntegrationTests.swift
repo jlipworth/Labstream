@@ -54,6 +54,7 @@ struct ServerPrepRunnerIntegrationTests {
         #expect(fixture.wire.value.creates == 0)
         #expect(fixture.store.metadata(for: key.ratingKey)?.plexOptimizeCreateDispatchedAtEpochSeconds == dispatched)
         let poller = try #require(fixture.manager.serverPrepPollerTaskForTesting(for: key))
+        poller.cancel()
         await poller.value
         let reopened = DownloadTestFiles.store(baseDirectory: fixture.directory)
         #expect(reopened.metadata(for: key.ratingKey)?.plexOptimizeCreateDispatchedAtEpochSeconds == dispatched)
@@ -243,7 +244,9 @@ struct ServerPrepRunnerIntegrationTests {
             _ = fixture.manager.admission.endSupervision(generations[0].0, generation: generations[0].1)
             try #require(await fixture.wait { !fixture.transfers.value.isEmpty })
             #expect(fixture.manager.staticHandoffWaiters.isEmpty)
-            try #require(await fixture.wait { fixture.manager.staticHandoffReservations.isEmpty })
+            try #require(await eventually(timeout: .seconds(5), interval: .milliseconds(10)) {
+                fixture.manager.staticHandoffReservations.isEmpty
+            })
             #expect(fixture.store.metadata(for: key.ratingKey)?.resolvedResumeMode(ratingKey: key.ratingKey) == .staticByteRange)
         }
         #expect(fixture.manager.optimizeState[key.ratingKey] != DownloadRowStatusCaptionPolicy.serverPrepReadyState)
@@ -320,14 +323,8 @@ struct ServerPrepRunnerIntegrationTests {
         fixture.startEmby(key)
         try #require(await fixture.wait { fixture.wire.value.jobReads >= 1 })
         if pauseAll {
-            // Exercise the production pause, including persistence, then restore the shared
-            // preference in this MainActor turn. Other managers must not inherit this gate.
-            let defaults = UserDefaults.standard
-            let prior = defaults.object(forKey: "downloads.queuePaused")
             fixture.manager.pauseQueue()
-            #expect(defaults.bool(forKey: "downloads.queuePaused"))
-            if let prior { defaults.set(prior, forKey: "downloads.queuePaused") }
-            else { defaults.removeObject(forKey: "downloads.queuePaused") }
+            #expect(fixture.manager.preferencesDefaults.bool(forKey: "downloads.queuePaused"))
             #expect(fixture.manager.isQueuePaused)
             #expect(fixture.store.record(for: key.ratingKey)?.status == .paused)
             #expect(fixture.manager.serverPrepPollerTaskForTesting(for: key) == nil)
@@ -462,6 +459,7 @@ private final class PrepRunnerFixture {
         manager.setQueuePausedForTesting(false)
         manager.optimizePollInterval = 0.01
         manager.embyConvertPollInterval = 0.01
+        manager.staticHandoffCheckInterval = .milliseconds(20)
         manager.embyConvertSession = transport
         item = fixtureItem
         DownloadTestFiles.onCleanup { await self.close() }
@@ -511,6 +509,7 @@ private final class PrepRunnerFixture {
     func wait(_ condition: () -> Bool) async -> Bool {
         await events.wait {
             _ = manager.records // Manager publication also acknowledges post-commit continuations.
+            _ = manager.optimizeState
             return condition()
         }
     }

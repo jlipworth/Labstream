@@ -211,7 +211,7 @@ Start with [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md). In short:
 ## License
 
 Labstream is licensed under the **GNU General Public License v3.0**. See [`LICENSE`](LICENSE) for the full text.
-Third-party package licenses and required notices are bundled under [`Labstream/Shared/Resources/ThirdPartyNotices`](Labstream/Shared/Resources/ThirdPartyNotices/README.md).
+Labstream currently has no third-party Swift package dependencies.
 
 The project also carries a GPLv3 section 7 additional permission for linking and distributing the
 visionOS, iOS/iPadOS, tvOS, and macOS applications through Apple App Store and TestFlight paths.

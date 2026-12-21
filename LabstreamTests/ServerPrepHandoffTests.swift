@@ -17,6 +17,7 @@ struct ServerPrepHandoffTests {
     private func fixture(prep: [String]) async throws -> (P7PlaybackFixture, [String: UUID]) {
         let f = try await P7PlaybackFixture(status: .failed)
         f.manager.setQueuePausedForTesting(false)
+        f.manager.staticHandoffCheckInterval = .milliseconds(20)
         var generations: [String: UUID] = [:]
         let staticCap = try #require(f.manager.admission.limits.maximumByLane[.staticFile])
         for index in 0..<staticCap {
@@ -30,9 +31,9 @@ struct ServerPrepHandoffTests {
     }
 
     private func wait(_ condition: @MainActor () -> Bool) async -> Bool {
-        for _ in 0..<100 {
+        for _ in 0..<500 {
             if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(50))
+            try? await Task.sleep(for: .milliseconds(10))
         }
         return condition()
     }
@@ -56,7 +57,7 @@ struct ServerPrepHandoffTests {
         #expect(manager.staticHandoffReservations["p1"] == firstToken)
         #expect(manager.staticHandoffWaiters["p1"] == nil)
         #expect(manager.optimizeState["p1"] == nil)
-        try? await Task.sleep(for: .milliseconds(1_500))
+        try? await Task.sleep(for: .milliseconds(100))
         #expect(manager.staticHandoffWaiters["p2"] != nil)
         #expect(manager.staticHandoffReservations["p2"] == nil)
 
@@ -68,7 +69,7 @@ struct ServerPrepHandoffTests {
         _ = manager.admission.beginSupervision("p1", lane: .staticFile, origin: .user)
         manager.endStaticHandoff("p1", token: firstToken)
         #expect(manager.staticHandoffReservations["p1"] == nil)
-        try? await Task.sleep(for: .milliseconds(1_500))
+        try? await Task.sleep(for: .milliseconds(100))
         #expect(manager.staticHandoffReservations["p2"] == nil)
 
         let staticCap = try #require(manager.admission.limits.maximumByLane[.staticFile])

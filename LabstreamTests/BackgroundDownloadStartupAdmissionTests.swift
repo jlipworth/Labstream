@@ -1020,7 +1020,8 @@ struct UnverifiedRevalidationLifecycleTests {
         #expect(session.diagnosticSnapshot(includePendingTempCleanupBytes: false).finalizingRatingKeyCount == 0)
         // Let the manager's initial injected-session reattach callback finish before deleting its
         // temporary index directory.
-        try await Task.sleep(for: .milliseconds(100))
+        _ = await manager.awaitStartupRecoveryForTesting()
+        await manager.drainManagerOperationsForTesting()
     }
 
     @Test func coordinatorGateDrainOvertakeReDrivesAfterClaimReleaseExactlyOnce() throws {

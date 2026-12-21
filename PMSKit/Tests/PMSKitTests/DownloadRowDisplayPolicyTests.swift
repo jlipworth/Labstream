@@ -227,6 +227,66 @@ struct DownloadRowDisplayPolicyTests {
                 == nil)
     }
 
+    @Test("Cached file byte-count formatter matches ByteCountFormatter exactly and is thread-safe")
+    func cachedByteCountFormatterParityAndThreadSafety() async {
+        let samples = [
+            0,
+            1,
+            512,
+            999,
+            1_000,
+            1_024,
+            15_360,
+            999_999,
+            1_000_000,
+            1_048_576,
+            512_000_000,
+            1_000_000_000,
+            4_294_967_296,
+            12_345_678_901,
+        ]
+        var expected: [Int: String] = [:]
+        for value in samples {
+            let reference = ByteCountFormatter.string(fromByteCount: Int64(value), countStyle: .file)
+            expected[value] = reference
+            #expect(DownloadRowDisplayPolicy.byteString(value) == reference)
+            #expect(DownloadStorageLimitPolicy.byteString(value) == reference)
+        }
+        let version = EmbyPlayback.EmbyExistingVersion(
+            mediaSourceId: "src-1",
+            name: "1080p",
+            container: "mp4",
+            videoCodec: "hevc",
+            audioCodec: nil,
+            size: 1_600_000_000,
+            width: 1920,
+            height: 1080,
+            bitrate: nil,
+            supportsDirectPlay: true
+        )
+        #expect(DownloadExistingVersionOptionPolicy.embyVersionDetail(version)
+                == "MP4 · \(ByteCountFormatter.string(fromByteCount: 1_600_000_000, countStyle: .file))")
+
+        let expectedSnapshot = expected
+        let allMatched = await withTaskGroup(of: Bool.self, returning: Bool.self) { group in
+            for worker in 0..<8 {
+                group.addTask {
+                    for round in 0..<64 {
+                        let sample = samples[(worker + round) % samples.count]
+                        let target = expectedSnapshot[sample]!
+                        if DownloadRowDisplayPolicy.byteString(sample) != target { return false }
+                        if DownloadStorageLimitPolicy.byteString(sample) != target { return false }
+                    }
+                    return true
+                }
+            }
+            var ok = true
+            for await result in group { ok = ok && result }
+            return ok
+        }
+        #expect(allMatched)
+    }
+
     private func record(bytes: Int,
                         progress: Double,
                         metadata: OfflineMetadata?) -> DownloadRecord {

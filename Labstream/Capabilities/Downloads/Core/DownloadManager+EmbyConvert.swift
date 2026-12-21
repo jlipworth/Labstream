@@ -35,6 +35,7 @@ extension DownloadManager {
     }
 
     func recordStaleEmbyConvertAttempt(ratingKey: String, phase: String, jobId: Int? = nil) {
+        guard AppDiagnostics.isEnabled else { return }
         var fields: [String: DiagnosticFieldValue] = [
             "download_id": .identifier(ratingKey),
             "phase": .label(phase),

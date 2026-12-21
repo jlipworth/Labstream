@@ -65,24 +65,11 @@ final class WatchTogetherCoordinator {
     private(set) var resolvingParticipantCount = 0
     private(set) var sessionStarted = false
     private(set) var isLocalInitiator = false
-    var hasActiveSession: Bool { activeSession != nil }
-    /// A SharePlay activation is single-flight. Repeated taps while the system activation sheet is
-    /// resolving (or while an existing activity is ready/active) would otherwise replace the live
-    /// GroupSession and briefly tear playback coordination down before the replacement arrives.
-    var canRequestWatchTogether: Bool {
-        switch state {
-        case .inactive, .unavailable:
-            true
-        case .resolving, .selectionRequired, .ready, .active:
-            false
-        }
-    }
     /// Advances whenever a newly delivered GroupSession becomes the active coordination target.
     /// A replacement session can be installed synchronously without the attachment-maintenance
     /// loop observing an intermediate inactive state, so player-item identity alone is insufficient
     /// to decide whether `coordinateWithSession` must run again.
     private(set) var playbackSessionGeneration: UInt64 = 0
-    var requiresStartAcknowledgement: Bool { resolvingParticipantCount > 0 }
 
     @ObservationIgnored private var observationTask: Task<Void, Never>?
     @ObservationIgnored private var activeSessionStateTask: Task<Void, Never>?
@@ -116,6 +103,22 @@ final class WatchTogetherCoordinator {
     @ObservationIgnored private(set) var playerLaunchEpoch: UInt64 = 0
     @ObservationIgnored private var playbackCoordinatorDelegate: WatchTogetherPlaybackCoordinatorDelegate?
     @ObservationIgnored private var candidateLookup: (@MainActor (String) async -> [MediaItem])?
+}
+
+extension WatchTogetherCoordinator {
+    var hasActiveSession: Bool { activeSession != nil }
+    /// A SharePlay activation is single-flight. Repeated taps while the system activation sheet is
+    /// resolving (or while an existing activity is ready/active) would otherwise replace the live
+    /// GroupSession and briefly tear playback coordination down before the replacement arrives.
+    var canRequestWatchTogether: Bool {
+        switch state {
+        case .inactive, .unavailable:
+            true
+        case .resolving, .selectionRequired, .ready, .active:
+            false
+        }
+    }
+    var requiresStartAcknowledgement: Bool { resolvingParticipantCount > 0 }
 
     func configure(appModel: AppModel,
                    catalogRepository: LibraryCatalogRepository) {

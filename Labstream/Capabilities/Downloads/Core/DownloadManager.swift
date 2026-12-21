@@ -221,29 +221,6 @@ public final class DownloadManager {
     public private(set) var records: [DownloadRecord] = []
     #if DEBUG
     @ObservationIgnored private var startupCompletionWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
-    /// Observe the actual terminal startup edge. Scheduling delay is not a startup failure;
-    /// store operations retain their own bounded deadlines and failure transitions.
-    func awaitStartupRecoveryForTesting() async -> Bool {
-        if startupRecoveryState == .ready && admission.recoveryComplete { return true }
-        // A late load may have resumed activation while the prior deadline banner is still
-        // visible. Join that in-flight recovery rather than returning its superseded failure.
-        if case .blocked = startupRecoveryState, !startupRecoveryInFlight { return false }
-        let id = UUID()
-        return await withCheckedContinuation { continuation in
-            startupCompletionWaiters[id] = continuation
-            // A missing terminal acknowledgement must fail the fixture, including when a red
-            // control restores an implementation that never publishes startup completion.
-            Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: .seconds(30)) } catch { return }
-                self?.startupCompletionWaiters.removeValue(forKey: id)?.resume(returning: false)
-            }
-        }
-    }
-    private func acknowledgeStartupRecoveryForTesting(_ ready: Bool) {
-        let waiters = startupCompletionWaiters.values
-        startupCompletionWaiters.removeAll()
-        for waiter in waiters { waiter.resume(returning: ready) }
-    }
     #endif
     /// Fail-closed schema/task admission state. The message is fixed application text: no paths,
     /// tokens, persistence error descriptions, or server values are exposed to UI/diagnostics.
@@ -311,10 +288,6 @@ public final class DownloadManager {
     @ObservationIgnored var resumePresenceWorkers: [DownloadStore.ResumePresenceIdentity: Task<Void, Never>] = [:]
     var offlineLibrarySnapshot: OfflineLibrarySnapshot = .empty
 
-    var hasPlayableOfflineContent: Bool { offlineAvailabilityCache.hasPlayableFile }
-    var offlineAvailabilityIsResolving: Bool {
-        startupRecoveryState == .preparing || offlineAvailabilityCache.value.scan == .unresolved
-    }
     let offlineAvailabilityCache = OfflinePlayableAvailabilityCache()
     @ObservationIgnored var offlinePresentationGeneration: UInt64 = 0
     @ObservationIgnored var offlinePlaybackSinks: [DownloadAttemptKey: BoundOfflinePlaybackEventSink] = [:]
@@ -408,14 +381,12 @@ public final class DownloadManager {
 
     private static let queuePausedDefaultsKey = "downloads.queuePaused"
 
-    var storageAudit: OfflineDownloadStorageAudit {
-        let inFlight = Set(activeJobs.compactMap { store.destinationsByRatingKey[$0]?.lastPathComponent })
-        return store.storageAudit(inFlightRelativePaths: inFlight)
-    }
+    /// Preference store backing persisted queue pause and admission preferences (`.standard` in production).
+    @ObservationIgnored let preferencesDefaults: UserDefaults
 
     /// User-controlled queue pause. Persisted so a relaunch does not immediately restart
     /// server-prep polling or paused transfers the user intentionally stopped before refreshing.
-    public private(set) var isQueuePaused: Bool = UserDefaults.standard.bool(forKey: queuePausedDefaultsKey)
+    public private(set) var isQueuePaused: Bool
 
     /// Last error per ratingKey, for UI surfacing.
     public internal(set) var lastError: [String: DownloadError] = [:]
@@ -510,46 +481,17 @@ public final class DownloadManager {
     @ObservationIgnored var admissionPersistenceProofs: [DownloadAttemptKey: UUID] = [:]
     @ObservationIgnored var managerActionGenerations: [String: UInt64] = [:]
     @ObservationIgnored private var managerOperations: [String: (UUID, Task<Void, Never>)] = [:]
-
-    @discardableResult
-    func enqueueManagerOperation(ratingKey: String, operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
-        let previous = managerOperations[ratingKey]?.1
-        let id = UUID()
-        let generation = managerActionGenerations[ratingKey, default: 0]
-        let task = Task { @MainActor [weak self] in
-            await previous?.value
-            guard let self, managerActionGenerations[ratingKey, default: 0] == generation else { return }
-            await operation()
-            if managerOperations[ratingKey]?.0 == id { managerOperations.removeValue(forKey: ratingKey) }
-        }
-        managerOperations[ratingKey] = (id, task)
-        return task
-    }
-
-    func managerContinuationIsCurrent(_ key: DownloadAttemptKey, fence: UInt64) -> Bool {
-        !Task.isCancelled && managerActionGenerations[key.ratingKey, default: 0] == fence
-            && store.attemptAdmitsWork(key) && store.lifecycleState(for: key)?.lifecycle != .paused
-    }
+    @ObservationIgnored private var startupReprobeGeneration = UUID()
+    /// A per-manager storage cap, so cap tests never write the shared defaults.
+    @ObservationIgnored var storageLimitBytesOverrideForTesting: Int?
 
     #if DEBUG
-    var scheduledRefreshTaskForTesting: Task<Void, Never>? { refreshRecordsTask }
     @ObservationIgnored var foregroundSnapshotDidFinishForTesting: (() -> Void)?
     @ObservationIgnored var foregroundRecoveryDidResolveForTesting: ((Bool) -> Void)?
-
-    func drainManagerOperationsForTesting() async {
-        let tasks = managerOperations.values.map { $0.1 }
-        for task in tasks { await task.value }
-        for sink in offlinePlaybackSinks.values { await sink.worker?.value }
-        await offlineAvailabilityCache.worker?.value
-    }
+    var startupActivationDecisionForTesting: (@Sendable () -> Void)?
+    @ObservationIgnored var encoderCleanupDidResolveForTesting:
+        ((DownloadAttemptKey, String, Bool) -> Void)?
     #endif
-
-    /// A Pause/Delete fence invalidates continuations immediately, ahead of older disk waits.
-    private func fenceManagerOperations(ratingKey: String) {
-        managerActionGenerations[ratingKey, default: 0] &+= 1
-        admissionPersistenceProofs = admissionPersistenceProofs.filter { $0.key.ratingKey != ratingKey }
-        managerOperations.removeValue(forKey: ratingKey)
-    }
 
     let appModel: AppModel
     let store: DownloadStore
@@ -564,6 +506,9 @@ public final class DownloadManager {
     /// separate persisted deadline and server-truth grace policies.
     var optimizePollInterval: TimeInterval = 5
     var embyConvertPollInterval: TimeInterval = 5
+    #if DEBUG
+    @ObservationIgnored var staticHandoffCheckInterval: Duration = DownloadManager.staticHandoffCheckInterval
+    #endif
     var embyConvertSession: URLSession = .shared
 
     init(appModel: AppModel,
@@ -581,6 +526,8 @@ public final class DownloadManager {
         Self.debugConstructionCount += 1
         #endif
         self.appModel = appModel
+        self.preferencesDefaults = preferencesDefaults
+        self.isQueuePaused = preferencesDefaults.bool(forKey: Self.queuePausedDefaultsKey)
         self.admission = DownloadAdmissionCoordinator(defaults: preferencesDefaults)
         self.startupIndexDeadline = startupIndexDeadline
         #if PERFORMANCE_AUDIT
@@ -838,6 +785,80 @@ public final class DownloadManager {
             continueStartupRecovery(with: startupAdmission, deferCurrentActivation: true)
         }
     }
+}
+
+extension DownloadManager {
+    var hasPlayableOfflineContent: Bool { offlineAvailabilityCache.hasPlayableFile }
+    var offlineAvailabilityIsResolving: Bool {
+        startupRecoveryState == .preparing || offlineAvailabilityCache.value.scan == .unresolved
+    }
+
+    var storageAudit: OfflineDownloadStorageAudit {
+        let inFlight = Set(activeJobs.compactMap { store.destinationsByRatingKey[$0]?.lastPathComponent })
+        return store.storageAudit(inFlightRelativePaths: inFlight)
+    }
+
+    #if DEBUG
+    /// Observe the actual terminal startup edge. Scheduling delay is not a startup failure;
+    /// store operations retain their own bounded deadlines and failure transitions.
+    func awaitStartupRecoveryForTesting() async -> Bool {
+        if startupRecoveryState == .ready && admission.recoveryComplete { return true }
+        // A late load may have resumed activation while the prior deadline banner is still
+        // visible. Join that in-flight recovery rather than returning its superseded failure.
+        if case .blocked = startupRecoveryState, !startupRecoveryInFlight { return false }
+        let id = UUID()
+        return await withCheckedContinuation { continuation in
+            startupCompletionWaiters[id] = continuation
+            // A missing terminal acknowledgement must fail the fixture, including when a red
+            // control restores an implementation that never publishes startup completion.
+            Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                self?.startupCompletionWaiters.removeValue(forKey: id)?.resume(returning: false)
+            }
+        }
+    }
+    private func acknowledgeStartupRecoveryForTesting(_ ready: Bool) {
+        let waiters = startupCompletionWaiters.values
+        startupCompletionWaiters.removeAll()
+        for waiter in waiters { waiter.resume(returning: ready) }
+    }
+
+    var scheduledRefreshTaskForTesting: Task<Void, Never>? { refreshRecordsTask }
+
+    func drainManagerOperationsForTesting() async {
+        let tasks = managerOperations.values.map { $0.1 }
+        for task in tasks { await task.value }
+        for sink in offlinePlaybackSinks.values { await sink.worker?.value }
+        await offlineAvailabilityCache.worker?.value
+    }
+    #endif
+
+    @discardableResult
+    func enqueueManagerOperation(ratingKey: String, operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = managerOperations[ratingKey]?.1
+        let id = UUID()
+        let generation = managerActionGenerations[ratingKey, default: 0]
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, managerActionGenerations[ratingKey, default: 0] == generation else { return }
+            await operation()
+            if managerOperations[ratingKey]?.0 == id { managerOperations.removeValue(forKey: ratingKey) }
+        }
+        managerOperations[ratingKey] = (id, task)
+        return task
+    }
+
+    func managerContinuationIsCurrent(_ key: DownloadAttemptKey, fence: UInt64) -> Bool {
+        !Task.isCancelled && managerActionGenerations[key.ratingKey, default: 0] == fence
+            && store.attemptAdmitsWork(key) && store.lifecycleState(for: key)?.lifecycle != .paused
+    }
+
+    /// A Pause/Delete fence invalidates continuations immediately, ahead of older disk waits.
+    private func fenceManagerOperations(ratingKey: String) {
+        managerActionGenerations[ratingKey, default: 0] &+= 1
+        admissionPersistenceProofs = admissionPersistenceProofs.filter { $0.key.ratingKey != ratingKey }
+        managerOperations.removeValue(forKey: ratingKey)
+    }
 
     /// A deadline ends the launch wait, not the physical load. Keep observing that exact worker;
     /// Retry owns a newer generation and must never be overwritten by an older completion.
@@ -891,7 +912,6 @@ public final class DownloadManager {
     /// automatic repair loop: persistent disk failure or malformed v3 ownership keeps admission
     /// closed until the user/lifecycle layer explicitly asks again, and malformed rows remain
     /// blocked rather than receiving a guessed owner.
-    @ObservationIgnored private var startupReprobeGeneration = UUID()
     public func retryDownloadStartupRecovery() {
         guard startupRecoveryState != .ready, !startupRecoveryInFlight else { return }
         startupActivationAwaitingAuthorization = false
@@ -1017,9 +1037,6 @@ public final class DownloadManager {
         }
     }
 
-    #if DEBUG
-    var startupActivationDecisionForTesting: (@Sendable () -> Void)?
-    #endif
     private func activateDownloadsForCurrentStore() {
         #if DEBUG
         startupActivationDecisionForTesting?()
@@ -1391,11 +1408,6 @@ public final class DownloadManager {
         }
     }
 
-    #if DEBUG
-    @ObservationIgnored var encoderCleanupDidResolveForTesting:
-        ((DownloadAttemptKey, String, Bool) -> Void)?
-    #endif
-
     /// Capture cleanup authority before sign-out clears credentials. Journal I/O runs on a P6
     /// submission worker; only its durable result permits clearing the row's encoder reference.
     private func releaseEncoderAfterDurableCleanup(
@@ -1651,21 +1663,23 @@ public final class DownloadManager {
             let decision = try await appModel.client.send(transcode.directPlayProbeRequest(),
                                                           as: DecisionResponse.self)
             let eligibility = OfflineDownloadDecision.originalEligibility(decision: decision, part: part)
-            var fields: [String: DiagnosticFieldValue] = [
-                "download_id": .identifier(item.ratingKey),
-                "direct": .bool(decision.playsWholeFileDirectly),
-                "container": .label(eligibility.container),
-                "local_playable": .bool(eligibility.localPlayableContainer),
-                "saves_video_encode": .bool(decision.savesVideoEncode),
-                "route": .label(eligibility.route),
-            ]
-            if let reason = eligibility.optimizeReason { fields["reason"] = .label(reason) }
-            if let code = decision.mdeDecisionCode { fields["mde_code"] = .int(code) }
-            if let code = decision.generalDecisionCode { fields["general_code"] = .int(code) }
-            if let d = decision.partDecision { fields["part_decision"] = .label(d) }
-            if let d = decision.videoDecision { fields["video_decision"] = .label(d) }
-            if let d = decision.audioDecision { fields["audio_decision"] = .label(d) }
-            recordDownloadDiagnostic("downloads.original_probe", fields: fields)
+            if AppDiagnostics.isEnabled {
+                var fields: [String: DiagnosticFieldValue] = [
+                    "download_id": .identifier(item.ratingKey),
+                    "direct": .bool(decision.playsWholeFileDirectly),
+                    "container": .label(eligibility.container),
+                    "local_playable": .bool(eligibility.localPlayableContainer),
+                    "saves_video_encode": .bool(decision.savesVideoEncode),
+                    "route": .label(eligibility.route),
+                ]
+                if let reason = eligibility.optimizeReason { fields["reason"] = .label(reason) }
+                if let code = decision.mdeDecisionCode { fields["mde_code"] = .int(code) }
+                if let code = decision.generalDecisionCode { fields["general_code"] = .int(code) }
+                if let d = decision.partDecision { fields["part_decision"] = .label(d) }
+                if let d = decision.videoDecision { fields["video_decision"] = .label(d) }
+                if let d = decision.audioDecision { fields["audio_decision"] = .label(d) }
+                recordDownloadDiagnostic("downloads.original_probe", fields: fields)
+            }
             return (eligibility.playsWholeFileDirectly, part)
         } catch {
             downloadLog.error("download-probe-failed ratingKey=\(item.ratingKey, privacy: .public) error=\(DiagnosticRedactor.safeErrorSummary(error), privacy: .public)")
@@ -2080,16 +2094,13 @@ public final class DownloadManager {
         isQueuePaused = paused
     }
 
-    /// A per-manager storage cap, so cap tests never write the shared defaults.
-    @ObservationIgnored var storageLimitBytesOverrideForTesting: Int?
-
     /// Pause all non-terminal work and persist the queue gate across relaunch.
     public func pauseQueue() {
         isQueuePaused = true
         // P4.6: another Pause All revokes every row's manual-resume exemption.
         admission.revokeAllExemptions()
         staticRangeRecovery.removeAllManualQueueResumes()
-        UserDefaults.standard.set(true, forKey: Self.queuePausedDefaultsKey)
+        preferencesDefaults.set(true, forKey: Self.queuePausedDefaultsKey)
         // Admission can advance a row before the coalesced UI snapshot is published. Pause
         // the store's current attempts, not an older waiting/paused presentation of those rows.
         for record in store.records where DownloadPausePolicy.shouldPauseDuringQueuePause(record)
@@ -2112,7 +2123,7 @@ public final class DownloadManager {
     public func resumeQueue() {
         isQueuePaused = false
         staticRangeRecovery.removeAllManualQueueResumes()
-        UserDefaults.standard.set(false, forKey: Self.queuePausedDefaultsKey)
+        preferencesDefaults.set(false, forKey: Self.queuePausedDefaultsKey)
         admission.revokeAllExemptions()
         // B63: Resume All queues every parked row for a lane instead of starting them all at once.
         for record in store.records
@@ -3501,12 +3512,14 @@ public final class DownloadManager {
                   metadata.resolvedBackendKind(ratingKey: record.ratingKey) == .emby,
                   let key = attemptKey(for: record) else { continue }
             guard session.matchesPersistedServer(metadata) else {
-                var fields: [String: DiagnosticFieldValue] = [
-                    "download_id": .identifier(record.ratingKey),
-                    "reason": .label("emby_session_mismatch"),
-                ]
-                if let jobId = metadata.embyConvertJobID { fields["job_id"] = .int(jobId) }
-                recordDownloadDiagnostic("downloads.convert_resume_skip", fields: fields)
+                if AppDiagnostics.isEnabled {
+                    var fields: [String: DiagnosticFieldValue] = [
+                        "download_id": .identifier(record.ratingKey),
+                        "reason": .label("emby_session_mismatch"),
+                    ]
+                    if let jobId = metadata.embyConvertJobID { fields["job_id"] = .int(jobId) }
+                    recordDownloadDiagnostic("downloads.convert_resume_skip", fields: fields)
+                }
                 continue
             }
             let ratingKey = record.ratingKey
@@ -4446,8 +4459,9 @@ public final class DownloadManager {
     }
 
     func recordDownloadDiagnostic(_ name: String,
-                                          fields: [String: DiagnosticFieldValue] = [:]) {
-        AppDiagnostics.record(.downloads, name, fields: fields)
+                                  fields: @autoclosure () -> [String: DiagnosticFieldValue] = [:]) {
+        guard AppDiagnostics.isEnabled else { return }
+        AppDiagnostics.record(.downloads, name, fields: fields())
     }
 
     /// Shared terminal step for every download lane: record `downloads.start`, kick off the
@@ -4457,15 +4471,17 @@ public final class DownloadManager {
     /// so the two `session.start` overloads stay at their call sites.
     func startBackgroundTransfer(_ plan: DownloadTransferStartPlan,
                                  start: () throws -> Void) throws {
-        var fields: [String: DiagnosticFieldValue] = [
-            "download_id": .identifier(plan.ratingKey),
-            "backend": .label(plan.backendLabel),
-            "choice": .label(plan.choiceLabel),
-            "url_shape": .urlShape(plan.urlShape),
-            "expected_bytes": .bytes(plan.expectedBytes),
-        ]
-        fields.merge(plan.extraDiagnosticFields) { current, _ in current }
-        recordDownloadDiagnostic("downloads.start", fields: fields)
+        if AppDiagnostics.isEnabled {
+            var fields: [String: DiagnosticFieldValue] = [
+                "download_id": .identifier(plan.ratingKey),
+                "backend": .label(plan.backendLabel),
+                "choice": .label(plan.choiceLabel),
+                "url_shape": .urlShape(plan.urlShape),
+                "expected_bytes": .bytes(plan.expectedBytes),
+            ]
+            fields.merge(plan.extraDiagnosticFields) { current, _ in current }
+            recordDownloadDiagnostic("downloads.start", fields: fields)
+        }
         do {
             try start()
             staticRangeRecovery.removePendingResume(plan.ratingKey)
@@ -4817,16 +4833,18 @@ public final class DownloadManager {
         } else if serverPrepRefreshPlan.shouldScheduleKick {
             serverPrepRefreshKickScheduled = true
             lastServerPrepRefreshKickAt = now
-            var kickFields: [String: DiagnosticFieldValue] = [
-                "candidate_count": .int(serverPrepRefreshPlan.candidateKeys.count),
-                "plex_count": .int(serverPrepRefreshPlan.kickCounts.plex),
-                "emby_count": .int(serverPrepRefreshPlan.kickCounts.emby),
-                "reason": .label("refresh_detected_unattached_prep"),
-            ]
-            if let first = serverPrepRefreshPlan.candidateKeys.sorted().first {
-                kickFields["first_download_id"] = .identifier(first)
+            if AppDiagnostics.isEnabled {
+                var kickFields: [String: DiagnosticFieldValue] = [
+                    "candidate_count": .int(serverPrepRefreshPlan.candidateKeys.count),
+                    "plex_count": .int(serverPrepRefreshPlan.kickCounts.plex),
+                    "emby_count": .int(serverPrepRefreshPlan.kickCounts.emby),
+                    "reason": .label("refresh_detected_unattached_prep"),
+                ]
+                if let first = serverPrepRefreshPlan.candidateKeys.sorted().first {
+                    kickFields["first_download_id"] = .identifier(first)
+                }
+                recordDownloadDiagnostic("downloads.server_prep_refresh_kick", fields: kickFields)
             }
-            recordDownloadDiagnostic("downloads.server_prep_refresh_kick", fields: kickFields)
             Task { [weak self] in
                 await MainActor.run {
                     guard let self else { return }
@@ -5960,29 +5978,31 @@ public final class DownloadManager {
         // progress — never a title/subtitle VALUE. The "types" string is a list of dotted
         // activity types (e.g. "media.optimize,library.update.section"), which are
         // server-vocabulary identifiers, not media titles, and pass through unredacted.
-        let shape = activities.probeShape(ratingKey: ratingKey, title: mediaTitle)
-        var probeFields: [String: DiagnosticFieldValue] = [
-            "download_id": .identifier(ratingKey),
-            "activity_count": .int(Int(shape["activity_count"] ?? "0") ?? 0),
-            "optimize_count": .int(Int(shape["optimize_count"] ?? "0") ?? 0),
-            "matched": .label(shape["matched"]),
-            // Dotted activity-type vocabulary (NOT media titles); aids shape confirmation.
-            "activity_types": .label(shape["types"]),
-        ]
-        // NOTE: the diagnostic redactor auto-omits any field whose KEY contains "title".
-        // The presence flags below carry only "1"/"0"/"nil" (never a title value), so we
-        // map the title/subtitle presence flags to redactor-safe key names to keep the
-        // boolean visible — the VALUE is structural, not a media title.
-        let probeKeyRemap: [String: String] = [
-            "match_has_title": "match_has_name",
-            "match_has_subtitle": "match_has_subname",
-        ]
-        for k in ["match_progress", "match_has_uuid", "match_has_context_ratingkey",
-                  "match_has_metadata_id", "match_correlation_equal",
-                  "match_has_title", "match_has_subtitle", "match_cancellable"] {
-            if let v = shape[k] { probeFields[probeKeyRemap[k] ?? k] = .label(v) }
+        if AppDiagnostics.isEnabled {
+            let shape = activities.probeShape(ratingKey: ratingKey, title: mediaTitle)
+            var probeFields: [String: DiagnosticFieldValue] = [
+                "download_id": .identifier(ratingKey),
+                "activity_count": .int(Int(shape["activity_count"] ?? "0") ?? 0),
+                "optimize_count": .int(Int(shape["optimize_count"] ?? "0") ?? 0),
+                "matched": .label(shape["matched"]),
+                // Dotted activity-type vocabulary (NOT media titles); aids shape confirmation.
+                "activity_types": .label(shape["types"]),
+            ]
+            // NOTE: the diagnostic redactor auto-omits any field whose KEY contains "title".
+            // The presence flags below carry only "1"/"0"/"nil" (never a title value), so we
+            // map the title/subtitle presence flags to redactor-safe key names to keep the
+            // boolean visible — the VALUE is structural, not a media title.
+            let probeKeyRemap: [String: String] = [
+                "match_has_title": "match_has_name",
+                "match_has_subtitle": "match_has_subname",
+            ]
+            for k in ["match_progress", "match_has_uuid", "match_has_context_ratingkey",
+                      "match_has_metadata_id", "match_correlation_equal",
+                      "match_has_title", "match_has_subtitle", "match_cancellable"] {
+                if let v = shape[k] { probeFields[probeKeyRemap[k] ?? k] = .label(v) }
+            }
+            recordDownloadDiagnostic("downloads.optimize_activity_probe", fields: probeFields)
         }
-        recordDownloadDiagnostic("downloads.optimize_activity_probe", fields: probeFields)
 
         guard let activity = activities.optimizeActivity(ratingKey: ratingKey,
                                                          title: mediaTitle) else {
@@ -6093,7 +6113,10 @@ public final class DownloadManager {
     /// failure on one omits only its fields and never fails the download.
     private func recordServerQueueProbe(ratingKey: String, mediaTitle: String, server: URL, token: String,
                                         identity: ClientIdentity) async {
-        var fields: [String: DiagnosticFieldValue] = ["download_id": .identifier(ratingKey)]
+        let diagnosticsEnabled = AppDiagnostics.isEnabled
+        var fields: [String: DiagnosticFieldValue] = diagnosticsEnabled
+            ? ["download_id": .identifier(ratingKey)]
+            : [:]
 
         // 1. /playQueues/1 → ordered conversion queue (Conversion). This tells us whether this
         //    row is still in the optimize queue, but it is NOT a complete active-job signal:
@@ -6104,15 +6127,19 @@ public final class DownloadManager {
         if let queue = try? await appModel.client.send(
             BackgroundQueueRequest.conversionQueueRequest(server: server, token: token, identity: identity),
             as: ConversionQueue.self) {
-            fields["conversion_count"] = .int(queue.count)
-            fields["active_conversion_present"] = .bool(queue.hasActiveConversion)
             let inQueue = queue.items.contains { $0.ratingKey == ratingKey }
-            fields["conversion_contains_rk"] = .bool(inQueue)
+            if diagnosticsEnabled {
+                fields["conversion_count"] = .int(queue.count)
+                fields["active_conversion_present"] = .bool(queue.hasActiveConversion)
+                fields["conversion_contains_rk"] = .bool(inQueue)
+            }
             if let selected = queue.activeItem?.ratingKey {
                 let selectedMatches = selected == ratingKey
                 // Historical/diagnostic only: this may be ONE selected conversion, not the full
                 // set of active conversions. Do not use it to decide this row is inactive.
-                fields["selected_rk_match"] = .bool(selectedMatches)
+                if diagnosticsEnabled {
+                    fields["selected_rk_match"] = .bool(selectedMatches)
+                }
                 thisIsActiveConversion = selectedMatches
             }
             thisIsQueuedConversion = inQueue
@@ -6122,9 +6149,6 @@ public final class DownloadManager {
         if let jobs = try? await appModel.client.send(
             BackgroundQueueRequest.transcodeJobsRequest(server: server, token: token, identity: identity),
             as: BackgroundTranscodeJobs.self) {
-            fields["bg_job_count"] = .int(jobs.jobs.count)
-            let matchingJob = jobs.job(ratingKey: ratingKey)
-            let matchingTitleJob = jobs.uniqueJob(title: mediaTitle)
             // B39: ratingKey, then a unique exact title (kept in memory, never logged), then the
             // single job only when the conversion queue marks THIS item active (a live shape
             // where the background job has progress/speed but no per-job ratingKey). There is
@@ -6134,15 +6158,18 @@ public final class DownloadManager {
             let attributedJob = jobs.attributedJob(ratingKey: ratingKey, title: mediaTitle,
                                                    isActiveConversion: thisIsActiveConversion)
             let isActiveConversion = attributedJob != nil
-            if matchingJob != nil { fields["bg_rk_match"] = .bool(true) }
-            if matchingTitleJob != nil { fields["bg_name_match"] = .bool(true) }
-            if let p = attributedJob?.progress { fields["bg_progress"] = .int(p) }
-            // `state` is a queued/running/paused-style vocabulary token, not a media title.
-            if let s = attributedJob?.state { fields["bg_state"] = .label(s) }
-            // Server-reported realtime multiplier (a number, never a title) — preferred ETA source.
-            if let speed = attributedJob?.speed { fields["bg_speed"] = .double(speed) }
-            fields["bg_attributed"] = .label(isActiveConversion ? "active"
-                                             : (thisIsQueuedConversion ? "queued" : "none"))
+            if diagnosticsEnabled {
+                fields["bg_job_count"] = .int(jobs.jobs.count)
+                if jobs.job(ratingKey: ratingKey) != nil { fields["bg_rk_match"] = .bool(true) }
+                if jobs.uniqueJob(title: mediaTitle) != nil { fields["bg_name_match"] = .bool(true) }
+                if let p = attributedJob?.progress { fields["bg_progress"] = .int(p) }
+                // `state` is a queued/running/paused-style vocabulary token, not a media title.
+                if let s = attributedJob?.state { fields["bg_state"] = .label(s) }
+                // Server-reported realtime multiplier (a number, never a title) — preferred ETA source.
+                if let speed = attributedJob?.speed { fields["bg_speed"] = .double(speed) }
+                fields["bg_attributed"] = .label(isActiveConversion ? "active"
+                                                 : (thisIsQueuedConversion ? "queued" : "none"))
+            }
 
             // Lens 6 F6: the queue/jobs fetches above are awaits — gate the progress-map writes
             // on the slot still being held so a delete inside this probe cycle cannot re-plant
@@ -6178,7 +6205,9 @@ public final class DownloadManager {
                    let etaSeconds = speedBasedTranscodeETA(ratingKey: ratingKey,
                                                            progressPercent: pct, speed: speed) {
                     optimizeETA[ratingKey] = etaSeconds
-                    fields["bg_speed_eta_sec"] = .int(Int(etaSeconds))
+                    if diagnosticsEnabled {
+                        fields["bg_speed_eta_sec"] = .int(Int(etaSeconds))
+                    }
                     didUpdateProgressState = true
                 }
                 if didUpdateProgressState { refreshRecords() }
@@ -6194,15 +6223,18 @@ public final class DownloadManager {
             }
         }
 
-        // 3. /:/prefs → BackgroundQueueIdlePaused (the gate on whether the queue runs at all).
-        if let prefs = try? await appModel.client.send(
+        // 3. /:/prefs → BackgroundQueueIdlePaused (diagnostics-only; skip when logging is OFF).
+        if diagnosticsEnabled, AppDiagnostics.isEnabled,
+           let prefs = try? await appModel.client.send(
             BackgroundQueueRequest.prefsRequest(server: server, token: token, identity: identity),
             as: ServerPrefs.self),
            let paused = prefs.backgroundQueueIdlePaused {
             fields["idle_paused"] = .bool(paused)
         }
 
-        recordDownloadDiagnostic("downloads.optimize_server_probe", fields: fields)
+        if diagnosticsEnabled {
+            recordDownloadDiagnostic("downloads.optimize_server_probe", fields: fields)
+        }
     }
 
 }

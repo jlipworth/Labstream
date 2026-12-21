@@ -513,7 +513,7 @@ extension DownloadManager {
                                         planner: DownloadItemPlanner) async -> DownloadIntentChoice? {
         let generation = admission.supervised[record.ratingKey]?.generation
         let options = await planner.options(
-            for: item, preferredAudioLanguage: UserDefaults.standard.string(
+            for: item, preferredAudioLanguage: preferencesDefaults.string(
                 forKey: PlaybackPreferences.Keys.preferredAudioLanguage),
             existingVersionDiscovery: .fetchOnce, backend: backend)
         // The probe suspended: a pause, delete or newer grant since then wins.
@@ -611,7 +611,11 @@ extension DownloadManager {
                 ])
                 refreshRecords()
             }
+            #if DEBUG
+            do { try await Task.sleep(for: staticHandoffCheckInterval) } catch { return nil }
+            #else
             do { try await Task.sleep(for: Self.staticHandoffCheckInterval) } catch { return nil }
+            #endif
         }
     }
 

@@ -74,8 +74,17 @@ final class DownloadTestFiles: Sendable {
             return Array(result)
         }
         for action in actions { await action() }
-        if FileManager.default.fileExists(atPath: root.path) {
-            try FileManager.default.removeItem(at: root)
+        // Detached filesystem handles (e.g. background availability scans or URLSession teardown)
+        // can briefly race `rmdir` on APFS, which Foundation surfaces as Cocoa error 513.
+        for attempt in 0..<5 {
+            guard FileManager.default.fileExists(atPath: root.path) else { break }
+            do {
+                try FileManager.default.removeItem(at: root)
+                break
+            } catch {
+                if attempt == 4 { throw error }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
         }
     }
 
@@ -127,16 +136,18 @@ final class DownloadTestFiles: Sendable {
         sessionConstruction: (DownloadStore) -> BackgroundDownloadSession = { BackgroundDownloadSession(store: $0) },
         cleanupIntentJournal: DownloadCleanupIntentJournal? = nil,
         sideAssetFetchCoordinator: SideAssetFetchCoordinator? = nil,
-        backgroundCompletionRegistry: BackgroundDownloadCompletionRegistry = .shared,
+        backgroundCompletionRegistry: BackgroundDownloadCompletionRegistry = BackgroundDownloadCompletionRegistry(),
         registerForBackgroundEvents: Bool = true,
-        preferencesDefaults: UserDefaults = .standard,
+        preferencesDefaults: UserDefaults? = nil,
         startupIndexDeadline: @escaping @Sendable () -> DownloadStoreDeadline = { .after(30) }
     ) -> DownloadManager {
+        let ownedDefaults = preferencesDefaults == nil ? TestUserDefaults() : nil
+        let resolvedDefaults = preferencesDefaults ?? ownedDefaults!.defaults
         let manager = DownloadManager(appModel: appModel, store: store,
             storeConstruction: storeConstruction, session: session, sessionConstruction: sessionConstruction,
             cleanupIntentJournal: cleanupIntentJournal, sideAssetFetchCoordinator: sideAssetFetchCoordinator,
             backgroundCompletionRegistry: backgroundCompletionRegistry,
-            registerForBackgroundEvents: registerForBackgroundEvents, preferencesDefaults: preferencesDefaults,
+            registerForBackgroundEvents: registerForBackgroundEvents, preferencesDefaults: resolvedDefaults,
             startupIndexDeadline: startupIndexDeadline)
         let path = manager.store.directory.standardizedFileURL.path
         guard let owner = scopes.withLock({ scopes in
@@ -144,10 +155,19 @@ final class DownloadTestFiles: Sendable {
                 .max { $0.key.count < $1.key.count }?.value
         }) else { preconditionFailure("Test managers must use an owned store") }
         // Do not extend manager lifetime: startup tests explicitly prove its release.
-        // Any surviving manager is stopped before the strongly-owned stores are drained.
-        owner.onCleanup { [weak manager] in
-            guard let manager else { return }
-            await stopManager(manager)
+        // Any surviving manager (or still-running detached runner/session task) is drained
+        // before the strongly-owned stores are flushed and the temporary root is removed.
+        let weakCleanupRunner = manager.cleanupRunner
+        let weakSession = manager.session
+        owner.onCleanup { [weak manager, weak weakCleanupRunner, weak weakSession] in
+            defer { _ = ownedDefaults }
+            if let manager {
+                await stopManager(manager)
+            } else {
+                await weakSession?.drainInjectedSessionForTesting()
+                await weakCleanupRunner?.waitUntilIdle()
+                await weakSession?.drainRangeIOForTesting()
+            }
         }
         return manager
     }
@@ -157,19 +177,22 @@ final class DownloadTestFiles: Sendable {
         manager.setQueuePausedForTesting(true)
         let pump = manager.admissionPumpTask
         let wake = manager.admissionWakeTask
+        let scheduledRefresh = manager.scheduledRefreshTaskForTesting
         pump?.cancel()
         wake?.cancel()
+        scheduledRefresh?.cancel()
         manager.session.onChange = nil
         manager.session.onError = nil
         manager.session.onRangeRequestNeeded = nil
         manager.session.onFinalizerRequest = nil
-        manager.session.invalidateInjectedSessionForTesting()
+        await manager.session.drainInjectedSessionForTesting()
         await pump?.value
         await wake?.value
         await manager.launchSweepJournaling?.value
+        await manager.offlineAvailabilityCache.worker?.value
         await manager.cleanupRunner?.waitUntilIdle()
         await manager.session.drainRangeIOForTesting()
-        await manager.scheduledRefreshTaskForTesting?.value
+        await scheduledRefresh?.value
         await manager.drainManagerOperationsForTesting()
     }
 

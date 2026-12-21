@@ -109,7 +109,7 @@ public enum DownloadStorageLimitPolicy {
     ]
 
     public static func byteString(_ bytes: Int) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        DownloadFileByteCountFormatter.string(fromByteCount: bytes)
     }
 
     public static func label(bytes: Int) -> String {

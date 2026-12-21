@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import PMSKit
 
+#if DEBUG || PERFORMANCE_AUDIT
 enum SessionRestorePerformanceOutcome: Equatable {
     case usable
     case credentialRetainedButUnavailable
@@ -22,6 +23,7 @@ enum SessionRestorePerformanceOutcome: Equatable {
 
     var restoredField: Int { self == .usable ? 1 : 0 }
 }
+#endif
 
 /// Drives the Plex PIN-OAuth login flow and persists the result.
 ///
@@ -77,12 +79,6 @@ final class AuthManager {
     /// it must never receive credentials. `AppRuntime` wires the download manager here.
     @ObservationIgnored var onBackendWillSignOut: ((MediaBackendKind) -> Void)?
 
-    /// Complete saved authenticated profiles, used by Settings/menu presentation. Reading this
-    /// never hydrates a session or changes the selected backend.
-    var savedAuthenticatedBackends: [MediaBackendKind] {
-        keychain.mediaBackendCredentialSnapshot.savedAuthenticatedBackends
-    }
-
     /// Poll cadence and ceiling for the PIN flow.
     private let pollInterval: Duration = .seconds(1)
     private let pollTimeout: Duration = .seconds(300)
@@ -124,6 +120,14 @@ final class AuthManager {
         self.embyConnectFlow = EmbyConnectAuthFlow(appModel: appModel,
                                                    keychain: keychain,
                                                    dataLoader: resolvedAuthDataLoader)
+    }
+}
+
+extension AuthManager {
+    /// Complete saved authenticated profiles, used by Settings/menu presentation. Reading this
+    /// never hydrates a session or changes the selected backend.
+    var savedAuthenticatedBackends: [MediaBackendKind] {
+        keychain.mediaBackendCredentialSnapshot.savedAuthenticatedBackends
     }
 
     @discardableResult
@@ -210,13 +214,15 @@ final class AuthManager {
         finishAuthAttempt(attemptID)
         let hasUsableSession = appModel.backendSession(for: selected) != nil
         let selectedRestored = helperOutcome.retainsSavedCredential
+        sessionRestoreOutcome = helperOutcome.reconciled(hasUsableSession: hasUsableSession)
+        #if DEBUG || PERFORMANCE_AUDIT
         let performanceOutcome = SessionRestorePerformanceOutcome.resolve(
             reportedRestored: selectedRestored,
             hasUsableSession: hasUsableSession
         )
-        sessionRestoreOutcome = helperOutcome.reconciled(hasUsableSession: hasUsableSession)
         restoreSpan.end(result: performanceOutcome.result,
                         fields: ["restored": performanceOutcome.restoredField])
+        #endif
         // Boolean contract for existing callers: the selected session is live or its saved
         // credential was preserved for retry.
         return selectedRestored
@@ -293,15 +299,15 @@ final class AuthManager {
     /// Returns `nil` when the attempt was superseded or cancelled; the caller discards it.
     private func restorePlexSession(updateState: Bool = true,
                                     attemptID: AuthAttemptID) async -> SessionRestoreOutcome? {
-        let restoreFields: [String: DiagnosticFieldValue] = [
-            "update_state": .bool(updateState)
-        ]
+        func restoreFields() -> [String: DiagnosticFieldValue] {
+            ["update_state": .bool(updateState)]
+        }
         guard let saved = keychain.token else {
             // A background URLSession task can outlive the process that performed sign-out.
             // Keychain is the durable authority at restore time: no saved token means any
             // surviving Plex task must be parked before it can keep streaming a retired request.
             onBackendWillSignOut?(.plex)
-            recordAuthDiagnostic("auth.plex.restore.missing_token", fields: restoreFields)
+            recordAuthDiagnostic("auth.plex.restore.missing_token", fields: restoreFields())
             return .missingCredential
         }
         // A saved account token is a valid authenticated milestone even before a PMS connection
@@ -309,7 +315,7 @@ final class AuthManager {
         // Retry UI instead of presenting a fresh-login screen.
         appModel.token = saved
         clearResolvedPlexServerState()
-        recordAuthDiagnostic("auth.plex.restore.start", fields: restoreFields)
+        recordAuthDiagnostic("auth.plex.restore.start", fields: restoreFields())
         do {
             let discovery = try await loadPlexSessionDiscovery(token: saved, attemptID: attemptID)
             guard isCurrentAuthAttempt(attemptID) else { return nil }
@@ -317,20 +323,22 @@ final class AuthManager {
             // server must not invalidate an otherwise healthy restored session.
             if !keychain.saveSelectedPlexServerID(discovery.selectedServer.clientIdentifier) {
                 recordAuthDiagnostic("auth.plex.restore.preferred_server_write_failed",
-                                     fields: restoreFields)
+                                     fields: restoreFields())
             }
             applyPlexSession(discovery, token: saved)
             if updateState { state = .authenticated }
             schedulePlexProfileRefreshIfNeeded(discovery)
-            recordAuthDiagnostic("auth.plex.restore.success", fields: restoreFields)
+            recordAuthDiagnostic("auth.plex.restore.success", fields: restoreFields())
             return .restored
         } catch {
             guard isCurrentAuthAttempt(attemptID) else { return nil }
             let outcome = Self.plexRestoreFailureOutcome(for: error)
             guard outcome == .invalidCredential else {
-                var fields = restoreFields
-                fields.merge(authErrorFields(error)) { _, new in new }
-                recordAuthDiagnostic("auth.plex.restore.discovery_failed", fields: fields)
+                if AppDiagnostics.isEnabled {
+                    var fields = restoreFields()
+                    fields.merge(authErrorFields(error)) { _, new in new }
+                    recordAuthDiagnostic("auth.plex.restore.discovery_failed", fields: fields)
+                }
                 if updateState { state = .failed("Signed in, but server discovery failed.") }
                 return outcome
             }
@@ -340,7 +348,7 @@ final class AuthManager {
             // place and let the lane stay unhydrated until they switch back, where `updateState: true`
             // handles a genuine sign-out with the proper UI teardown. Either way the outcome is
             // `.invalidCredential`: a 401 never classifies as transient.
-            recordAuthDiagnostic("auth.plex.restore.unauthorized", fields: restoreFields)
+            recordAuthDiagnostic("auth.plex.restore.unauthorized", fields: restoreFields())
             guard updateState else { return outcome }
             SpotlightIndexer.deleteAll()
             appModel.isSwitchingBackend = false
@@ -377,21 +385,23 @@ final class AuthManager {
                                             attemptID: AuthAttemptID) async -> SessionRestoreOutcome? {
         let isEmby = backend == .emby
         let backendName = backend.displayName
-        let restoreFields: [String: DiagnosticFieldValue] = [
-            "validate_reachability": .bool(validateReachability),
-            "update_state": .bool(updateState)
-        ]
+        func restoreFields() -> [String: DiagnosticFieldValue] {
+            [
+                "validate_reachability": .bool(validateReachability),
+                "update_state": .bool(updateState)
+            ]
+        }
         guard let snapshot = readMediaBrowserSessionSnapshot(for: backend) else {
             onBackendWillSignOut?(backend)
-            if isEmby { recordAuthDiagnostic("auth.emby.restore.missing_snapshot", fields: restoreFields) }
+            if isEmby { recordAuthDiagnostic("auth.emby.restore.missing_snapshot", fields: restoreFields()) }
             return .missingCredential
         }
         guard validateReachability else {
             applyMediaBrowserSessionSnapshot(snapshot, for: backend)
-            if isEmby { recordAuthDiagnostic("auth.emby.restore.snapshot_loaded", fields: restoreFields) }
+            if isEmby { recordAuthDiagnostic("auth.emby.restore.snapshot_loaded", fields: restoreFields()) }
             return .restored
         }
-        if isEmby { recordAuthDiagnostic("auth.emby.restore.start", fields: restoreFields) }
+        if isEmby { recordAuthDiagnostic("auth.emby.restore.start", fields: restoreFields()) }
         do {
             try await validateMediaBrowserSession(backend: backend,
                                                   server: snapshot.server,
@@ -400,7 +410,7 @@ final class AuthManager {
             guard isCurrentAuthAttempt(attemptID) else { return nil }
             applyMediaBrowserSessionSnapshot(snapshot, for: backend)
             if updateState { state = .authenticated }
-            if isEmby { recordAuthDiagnostic("auth.emby.restore.success", fields: restoreFields) }
+            if isEmby { recordAuthDiagnostic("auth.emby.restore.success", fields: restoreFields()) }
             return .restored
         } catch MediaBrowserAuthError.unauthorized {
             guard isCurrentAuthAttempt(attemptID) else { return nil }
@@ -411,7 +421,7 @@ final class AuthManager {
             onBackendWillSignOut?(backend)
             signOutMediaBrowser(backend)
             if updateState { state = .idle }
-            if isEmby { recordAuthDiagnostic("auth.emby.restore.unauthorized", fields: restoreFields) }
+            if isEmby { recordAuthDiagnostic("auth.emby.restore.unauthorized", fields: restoreFields()) }
             return .invalidCredential
         } catch MediaBrowserAuthError.identityMismatch {
             guard isCurrentAuthAttempt(attemptID) else { return nil }
@@ -424,7 +434,7 @@ final class AuthManager {
             }
             clearRuntimeState(for: backend)
             if updateState { state = .failed("Signed in, but the \(backendName) session could not be confirmed.") }
-            if isEmby { recordAuthDiagnostic("auth.emby.restore.identity_mismatch", fields: restoreFields) }
+            if isEmby { recordAuthDiagnostic("auth.emby.restore.identity_mismatch", fields: restoreFields()) }
             return .unconfirmedCredential
         } catch {
             guard isCurrentAuthAttempt(attemptID) else { return nil }
@@ -433,13 +443,13 @@ final class AuthManager {
             var httpStatus: Int?
             if case MediaBrowserAuthError.http(let status) = error {
                 httpStatus = status
-                if isEmby {
-                    var fields = restoreFields
+                if isEmby, AppDiagnostics.isEnabled {
+                    var fields = restoreFields()
                     fields["status"] = .int(status)
                     recordAuthDiagnostic("auth.emby.restore.http", fields: fields)
                 }
-            } else if isEmby {
-                var fields = restoreFields
+            } else if isEmby, AppDiagnostics.isEnabled {
+                var fields = restoreFields()
                 fields.merge(authErrorFields(error)) { _, new in new }
                 recordAuthDiagnostic("auth.emby.restore.transport", fields: fields)
             }
@@ -1049,11 +1059,13 @@ final class AuthManager {
     private func failEmbyConnect(_ attemptID: AuthAttemptID,
                                  message: String,
                                  reason: String,
-                                 fields: [String: DiagnosticFieldValue] = [:]) {
+                                 fields: @autoclosure () -> [String: DiagnosticFieldValue] = [:]) {
         guard isCurrentAuthAttempt(attemptID) else { return }
-        var diagnosticFields = fields
-        diagnosticFields["reason"] = .string(reason)
-        recordAuthDiagnostic("auth.emby_connect.failed", fields: diagnosticFields)
+        if AppDiagnostics.isEnabled {
+            var diagnosticFields = fields()
+            diagnosticFields["reason"] = .string(reason)
+            recordAuthDiagnostic("auth.emby_connect.failed", fields: diagnosticFields)
+        }
         finishAuthAttempt(attemptID)
         embyConnectFlow.reset()
         authorizationPolling.finish(ownerID: attemptID)
@@ -1061,8 +1073,9 @@ final class AuthManager {
     }
 
     private func recordAuthDiagnostic(_ name: String,
-                                      fields: [String: DiagnosticFieldValue] = [:]) {
-        AuthSharedTransport.recordDiagnostic(name, fields: fields)
+                                      fields: @autoclosure () -> [String: DiagnosticFieldValue] = [:]) {
+        guard AppDiagnostics.isEnabled else { return }
+        AuthSharedTransport.recordDiagnostic(name, fields: fields())
     }
 
     private func authErrorFields(_ error: Error) -> [String: DiagnosticFieldValue] {
@@ -1528,8 +1541,9 @@ enum AuthSharedTransport {
     }
 
     static func recordDiagnostic(_ name: String,
-                                 fields: [String: DiagnosticFieldValue] = [:]) {
-        AppDiagnostics.record(.auth, name, fields: fields)
+                                 fields: @autoclosure () -> [String: DiagnosticFieldValue] = [:]) {
+        guard AppDiagnostics.isEnabled else { return }
+        AppDiagnostics.record(.auth, name, fields: fields())
     }
 
     static func errorFields(_ error: Error) -> [String: DiagnosticFieldValue] {

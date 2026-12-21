@@ -8,7 +8,7 @@ steps:
   - name: repo-hygiene
     image: alpine:3.24
     commands:
-      - apk add --no-cache bash git ripgrep python3 py3-pip
+      - apk add --no-cache bash git python3 py3-pip
       - pip install --break-system-packages uv
       - python3 scripts/validate-macos-pipeline.py .woodpecker/macos.yml --default-branch main
       - python3 scripts/validate-macos-pipeline.py .woodpecker/tla.yml --default-branch main

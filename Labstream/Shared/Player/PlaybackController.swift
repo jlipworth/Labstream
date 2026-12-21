@@ -1,5 +1,5 @@
 import Foundation
-import AVKit
+import AVFoundation
 import AVFAudio
 import os
 import PMSKit
@@ -396,6 +396,8 @@ final class PlaybackController {
     var finalTargetSettleTask: Task<Void, Never>?
     var activeFinalTargetRebuildGeneration: Int?
     static let finalTargetSettleNanos: UInt64 = 500_000_000
+    /// Internal instance override so tests can shorten the settle window while preserving the 500 ms default.
+    @ObservationIgnored var finalTargetSettleNanos: UInt64 = PlaybackController.finalTargetSettleNanos
     static let diagnosticSnapshotIntervalSeconds: TimeInterval = 15
     static let defaultAdaptiveUpshiftBufferSeconds: Double = 45
     static let remoteTranscodeAdaptiveUpshiftBufferSeconds: Double = 10
@@ -1114,12 +1116,14 @@ final class PlaybackController {
                                                                     "resume": initialResumeMsOverride ?? item.viewOffset ?? 0,
                                                                     "quality_kbps": maxVideoBitrateKbps,
                                                                 ])
-        var fields: [String: DiagnosticFieldValue] = [
-            "path_mode": .label(pathMode),
-            "initial_resume": .millisecondsBucket(initialResumeMsOverride ?? item.viewOffset),
-        ]
-        fields.merge(sourceDiagnosticFields()) { _, new in new }
-        recordPlaybackDiagnostic("playback.session_start", fields: fields)
+        if AppDiagnostics.isEnabled {
+            var fields: [String: DiagnosticFieldValue] = [
+                "path_mode": .label(pathMode),
+                "initial_resume": .millisecondsBucket(initialResumeMsOverride ?? item.viewOffset),
+            ]
+            fields.merge(sourceDiagnosticFields()) { _, new in new }
+            recordPlaybackDiagnostic("playback.session_start", fields: fields)
+        }
         refreshVideoNowPlayingMetadata(
             elapsedMillisecondsOverride: initialResumeMsOverride ?? item.viewOffset,
             playbackRateOverride: 0)
@@ -1250,6 +1254,8 @@ final class PlaybackController {
     /// slow server to answer, short enough that Retry is not held for the default 60 s.
     /// Internal so tests can shorten it.
     var failedAttemptStopTimeout: TimeInterval = 30
+    /// Bound on `stopPreviousTranscode` before an in-place restart proceeds; internal so tests can shorten it.
+    @ObservationIgnored var stopPreviousTranscodeTimeout: Duration = .seconds(2)
     /// The bound on the one re-sent stop a Retry tap makes when the failure's stop is still
     /// unconfirmed (#539). Also a judgment call: the user is waiting on the tap.
     var failedAttemptRestopTimeout: TimeInterval = 10
@@ -1586,12 +1592,14 @@ final class PlaybackController {
         adaptiveBitratePolicy.reset()
         guard bitrateKbps != previousActiveKbps || hadConsent else { return }
         let snapshot = playheadSnapshotForRestart(cause: .qualityReload)
-        var fields = positionSnapshotDiagnosticFields(snapshot)
-        fields["from_quality"] = .label(StreamingQuality.label(kbps: previousActiveKbps))
-        fields["to_quality"] = .label(StreamingQuality.label(kbps: bitrateKbps))
-        fields["resume"] = .millisecondsBucket(snapshot.positionMs)
-        fields["automatic_adaptation_reset"] = .bool(true)
-        recordPlaybackDiagnostic("playback.quality_change", fields: fields)
+        if AppDiagnostics.isEnabled {
+            var fields = positionSnapshotDiagnosticFields(snapshot)
+            fields["from_quality"] = .label(StreamingQuality.label(kbps: previousActiveKbps))
+            fields["to_quality"] = .label(StreamingQuality.label(kbps: bitrateKbps))
+            fields["resume"] = .millisecondsBucket(snapshot.positionMs)
+            fields["automatic_adaptation_reset"] = .bool(true)
+            recordPlaybackDiagnostic("playback.quality_change", fields: fields)
+        }
         NSLog("PlaybackController: quality reload snapshot source=%@ resumeMs=%d raw=%@ pending=%@ last=%@ suppressedZero=%@",
               snapshot.selected.cause.diagnosticLabel,
               snapshot.positionMs,
@@ -2101,8 +2109,9 @@ final class PlaybackController {
                     "error_log_domain": .label(event.errorDomain),
                     "error_log_comment": .text(event.errorComment),
                 ])
-                NSLog("PlaybackController: item error log %d (%@) %@",
-                      event.errorStatusCode, event.errorDomain, event.errorComment ?? "-")
+                NSLog("PlaybackController: item error log %d (%@)",
+                      event.errorStatusCode,
+                      DiagnosticRedactor.errorDomainFamily(event.errorDomain))
                 let now = Date()
                 let recentSignals = (playerItem.errorLog()?.events ?? []).filter {
                     guard let date = $0.date else { return false }
@@ -2574,13 +2583,15 @@ final class PlaybackController {
     }
 
     func recordPlaybackDiagnostic(_ name: String,
-                                          fields: [String: DiagnosticFieldValue] = [:]) {
-        AppDiagnostics.record(.playback, name, fields: diagnosticFields(fields))
+                                  fields: @autoclosure () -> [String: DiagnosticFieldValue] = [:]) {
+        guard AppDiagnostics.isEnabled else { return }
+        AppDiagnostics.record(.playback, name, fields: diagnosticFields(fields()))
     }
 
     func recordTranscodeDiagnostic(_ name: String,
-                                           fields: [String: DiagnosticFieldValue] = [:]) {
-        AppDiagnostics.record(.transcode, name, fields: diagnosticFields(fields))
+                                   fields: @autoclosure () -> [String: DiagnosticFieldValue] = [:]) {
+        guard AppDiagnostics.isEnabled else { return }
+        AppDiagnostics.record(.transcode, name, fields: diagnosticFields(fields()))
     }
 
     var performanceBackendLabel: String {

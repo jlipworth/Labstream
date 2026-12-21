@@ -1,4 +1,4 @@
-import AVKit
+import AVFoundation
 import Foundation
 import PMSKit
 
@@ -15,10 +15,12 @@ extension PlaybackController {
         guard supportsQualityReload, playbackError.isFailed, failureRetryTask == nil else { return }
         let snapshot = playheadSnapshotForRestart(cause: .retry)
         let resumeMs = snapshot.positionMs
-        var fields = positionSnapshotDiagnosticFields(snapshot)
-        fields["resume"] = .millisecondsBucket(resumeMs)
-        fields["uses_remote_reopener"] = .bool(sessionSource.kind == .mediaBrowser)
-        recordPlaybackDiagnostic("playback.retry", fields: fields)
+        if AppDiagnostics.isEnabled {
+            var fields = positionSnapshotDiagnosticFields(snapshot)
+            fields["resume"] = .millisecondsBucket(resumeMs)
+            fields["uses_remote_reopener"] = .bool(sessionSource.kind == .mediaBrowser)
+            recordPlaybackDiagnostic("playback.retry", fields: fields)
+        }
         let generation = playbackGeneration
         failureRetryTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -242,12 +244,14 @@ extension PlaybackController {
             return false
         }
         let snapshot = playheadSnapshotForRestart(cause: .retry)
-        var fields = positionSnapshotDiagnosticFields(snapshot)
-        fields["trigger"] = .label(trigger)
-        fields["http_status"] = .int(failure.httpStatus ?? 0)
-        fields["resume"] = .millisecondsBucket(snapshot.positionMs)
-        fields["user_wants_paused"] = .bool(userWantsPaused)
-        recordPlaybackDiagnostic("playback.session_expired_reopen", fields: fields)
+        if AppDiagnostics.isEnabled {
+            var fields = positionSnapshotDiagnosticFields(snapshot)
+            fields["trigger"] = .label(trigger)
+            fields["http_status"] = .int(failure.httpStatus ?? 0)
+            fields["resume"] = .millisecondsBucket(snapshot.positionMs)
+            fields["user_wants_paused"] = .bool(userWantsPaused)
+            recordPlaybackDiagnostic("playback.session_expired_reopen", fields: fields)
+        }
         NSLog("PlaybackController: transcode session gone (HTTP %d via %@); reopening once in place",
               failure.httpStatus ?? 0, trigger)
         restartAtCurrentPosition(offsetMs: snapshot.positionMs,
@@ -492,32 +496,43 @@ extension PlaybackController {
         let snapshot = playbackFailureSnapshot(source: .failedToPlayToEnd,
                                                playerItem: playerItem,
                                                error: error)
-        var fields = playbackFailureDiagnosticFields(snapshot: snapshot,
+        var fields: [String: DiagnosticFieldValue] = [:]
+        if AppDiagnostics.isEnabled {
+            fields = playbackFailureDiagnosticFields(snapshot: snapshot,
                                                      playerItem: playerItem,
                                                      error: error)
-        fields["item_generation"] = .int(itemGeneration)
-        fields["observed_playback_generation"] = .int(observedPlaybackGeneration)
+            fields["item_generation"] = .int(itemGeneration)
+            fields["observed_playback_generation"] = .int(observedPlaybackGeneration)
+        }
         guard isCurrentObservedItem(playerItem,
                                     itemGeneration: itemGeneration,
                                     observedPlaybackGeneration: observedPlaybackGeneration) else {
-            fields["policy_action"] = .label(PlaybackFailureAction.ignoreStaleItem.rawValue)
-            fields["reason"] = .label("stale_item")
-            recordPlaybackDiagnostic("playback.failed_to_end", fields: fields)
-            recordPlaybackDiagnostic("playback.failed_to_end_ignored", fields: fields)
+            if AppDiagnostics.isEnabled {
+                fields["policy_action"] = .label(PlaybackFailureAction.ignoreStaleItem.rawValue)
+                fields["reason"] = .label("stale_item")
+                recordPlaybackDiagnostic("playback.failed_to_end", fields: fields)
+                recordPlaybackDiagnostic("playback.failed_to_end_ignored", fields: fields)
+            }
             return
         }
         let action = PlaybackFailurePolicy.action(for: snapshot)
-        fields["policy_action"] = .label(action.rawValue)
-        recordPlaybackDiagnostic("playback.failed_to_end", fields: fields)
+        if AppDiagnostics.isEnabled {
+            fields["policy_action"] = .label(action.rawValue)
+            recordPlaybackDiagnostic("playback.failed_to_end", fields: fields)
+        }
 
         switch action {
         case .ignoreStaleItem:
-            fields["reason"] = .label("stale_item")
-            recordPlaybackDiagnostic("playback.failed_to_end_ignored", fields: fields)
+            if AppDiagnostics.isEnabled {
+                fields["reason"] = .label("stale_item")
+                recordPlaybackDiagnostic("playback.failed_to_end_ignored", fields: fields)
+            }
         case .ignoreRecoverableBufferedRemoteHLS:
             ignoredRecoverableFailedToEndCount += 1
-            fields["reason"] = .label("buffered_remote_hls_ready_playing")
-            recordPlaybackDiagnostic("playback.failed_to_end_ignored", fields: fields)
+            if AppDiagnostics.isEnabled {
+                fields["reason"] = .label("buffered_remote_hls_ready_playing")
+                recordPlaybackDiagnostic("playback.failed_to_end_ignored", fields: fields)
+            }
         case .surface:
             handlePlaybackFailure(error,
                                   source: .failedToPlayToEnd,
@@ -705,11 +720,13 @@ extension PlaybackController {
             suppressDirectPlayProbe = true
             let snapshot = playheadSnapshotForRestart(cause: .directPlayRuntimeFallback)
             let resumeMs = snapshot.positionMs
-            var fields = positionSnapshotDiagnosticFields(snapshot)
-            fields["error"] = .error(error)
-            fields["resume"] = .millisecondsBucket(resumeMs)
-            fields["fallback"] = .label("request_video_transcode_consent")
-            recordTranscodeDiagnostic("transcode.direct_play_runtime_fallback", fields: fields)
+            if AppDiagnostics.isEnabled {
+                var fields = positionSnapshotDiagnosticFields(snapshot)
+                fields["error"] = .error(error)
+                fields["resume"] = .millisecondsBucket(resumeMs)
+                fields["fallback"] = .label("request_video_transcode_consent")
+                recordTranscodeDiagnostic("transcode.direct_play_runtime_fallback", fields: fields)
+            }
             NSLog("PlaybackController: direct-play stream failed to load (%@); requesting permission for video transcoding",
                   Self.safeErrorSummary(error))
             stampPlaybackTarget(resumeMs, cause: .directPlayRuntimeFallback)
@@ -739,16 +756,18 @@ extension PlaybackController {
            attemptStartupDeadlineRetry(codes: deadlineCodes, trigger: source.rawValue) {
             return
         }
-        var fields = contextFields
-        fields["error"] = .error(error)
-        fields["failure_source"] = .label(source.rawValue)
-        if let itemGeneration {
-            fields["item_generation"] = .int(itemGeneration)
+        if AppDiagnostics.isEnabled {
+            var fields = contextFields
+            fields["error"] = .error(error)
+            fields["failure_source"] = .label(source.rawValue)
+            if let itemGeneration {
+                fields["item_generation"] = .int(itemGeneration)
+            }
+            if let observedPlaybackGeneration {
+                fields["observed_playback_generation"] = .int(observedPlaybackGeneration)
+            }
+            recordPlaybackDiagnostic("playback.player_failure", fields: fields)
         }
-        if let observedPlaybackGeneration {
-            fields["observed_playback_generation"] = .int(observedPlaybackGeneration)
-        }
-        recordPlaybackDiagnostic("playback.player_failure", fields: fields)
         NSLog("PlaybackController: playback failed, surfacing to UI (%@)",
               Self.safeErrorSummary(error))
         surfaceFailure(error)
@@ -920,9 +939,11 @@ extension PlaybackController {
             armDVGuardWatchdog()
             return
         }
-        var fields = runtimeSnapshotFields()
-        fields["dv_guard"] = .bool(true)
-        recordPlaybackDiagnostic("playback.dv_guard_watchdog_fired", fields: fields)
+        if AppDiagnostics.isEnabled {
+            var fields = runtimeSnapshotFields()
+            fields["dv_guard"] = .bool(true)
+            recordPlaybackDiagnostic("playback.dv_guard_watchdog_fired", fields: fields)
+        }
         NSLog("PlaybackController: DV guard first-frame deadline expired, surfacing failure (#196)")
         surfaceFailure(PlaybackFailure(code: .mediaDeliveryTimeout))
     }
@@ -969,21 +990,26 @@ extension PlaybackController {
             armStallWatchdog()
             return
         }
-        var fields = runtimeSnapshotFields()
-        fields["keep_up"] = .bool(current.isPlaybackLikelyToKeepUp)
-        fields["adaptive_bitrate_enabled"] = .bool(adaptiveBitrateEnabled)
+        var fields: [String: DiagnosticFieldValue] = [:]
+        if AppDiagnostics.isEnabled {
+            fields = runtimeSnapshotFields()
+            fields["keep_up"] = .bool(current.isPlaybackLikelyToKeepUp)
+            fields["adaptive_bitrate_enabled"] = .bool(adaptiveBitrateEnabled)
+        }
 
         if mayDefer && stallMadeTransportProgress(since: baseline) {
-            fields["stall_progress_deferred"] = .bool(true)
-            if let baseline {
-                fields["baseline_bytes"] = .int(Int(min(baseline.transferredBytes, Int64(Int.max))))
-                fields["baseline_loaded_end_ms"] = .int(baseline.loadedEndMs)
+            if AppDiagnostics.isEnabled {
+                fields["stall_progress_deferred"] = .bool(true)
+                if let baseline {
+                    fields["baseline_bytes"] = .int(Int(min(baseline.transferredBytes, Int64(Int.max))))
+                    fields["baseline_loaded_end_ms"] = .int(baseline.loadedEndMs)
+                }
+                let currentSignature = currentStallProgressSignature()
+                fields["current_bytes"] = .int(Int(min(currentSignature.transferredBytes,
+                                                       Int64(Int.max))))
+                fields["current_loaded_end_ms"] = .int(currentSignature.loadedEndMs)
+                recordPlaybackDiagnostic("playback.stall_watchdog_deferred", fields: fields)
             }
-            let currentSignature = currentStallProgressSignature()
-            fields["current_bytes"] = .int(Int(min(currentSignature.transferredBytes,
-                                                   Int64(Int.max))))
-            fields["current_loaded_end_ms"] = .int(currentSignature.loadedEndMs)
-            recordPlaybackDiagnostic("playback.stall_watchdog_deferred", fields: fields)
             armStallWatchdog()
             return
         }
@@ -1000,8 +1026,10 @@ extension PlaybackController {
         }
 
         if let underlying = current.error {
-            fields["error"] = .error(underlying)
-            recordPlaybackDiagnostic("playback.stall_watchdog_fired", fields: fields)
+            if AppDiagnostics.isEnabled {
+                fields["error"] = .error(underlying)
+                recordPlaybackDiagnostic("playback.stall_watchdog_fired", fields: fields)
+            }
             NSLog("PlaybackController: stream stalled, surfacing failure (%@)",
                   Self.safeErrorSummary(underlying))
             surfaceFailure(underlying)
@@ -1012,19 +1040,21 @@ extension PlaybackController {
             // (-12889/-16830 → -12880). Surface the real story (and try the one-shot warm
             // retry) instead of the misleading capacity hint.
             let deadlineCodes = Self.startupDeadlineCodes(in: current)
-            if let lastEvent = current.errorLog()?.events.last {
-                fields["error_log_status_code"] = .int(lastEvent.errorStatusCode)
-                fields["error_log_domain"] = .label(lastEvent.errorDomain)
-                fields["error_log_comment"] = .text(lastEvent.errorComment)
-            }
             if !deadlineCodes.isEmpty, attemptStartupDeadlineRetry(codes: deadlineCodes,
                                                                    trigger: "stall_watchdog") {
                 return
             }
-            if maxVideoBitrateKbps <= 0 {
-                fields["failure_hint"] = .label("direct_play_capacity_or_player_limit")
+            if AppDiagnostics.isEnabled {
+                if let lastEvent = current.errorLog()?.events.last {
+                    fields["error_log_status_code"] = .int(lastEvent.errorStatusCode)
+                    fields["error_log_domain"] = .label(lastEvent.errorDomain)
+                    fields["error_log_comment"] = .text(lastEvent.errorComment)
+                }
+                if maxVideoBitrateKbps <= 0 {
+                    fields["failure_hint"] = .label("direct_play_capacity_or_player_limit")
+                }
+                recordPlaybackDiagnostic("playback.stall_watchdog_fired", fields: fields)
             }
-            recordPlaybackDiagnostic("playback.stall_watchdog_fired", fields: fields)
             let message: String
             if !deadlineCodes.isEmpty {
                 message = HLSStartupDeadlinePolicy.failureMessage(errorLogCodes: deadlineCodes)
@@ -1064,12 +1094,14 @@ extension PlaybackController {
             startupDeadlineRetryAttempted = true
             let snapshot = playheadSnapshotForRestart(cause: .startupDeadlineRetry)
             let resumeMs = snapshot.positionMs
-            var fields = positionSnapshotDiagnosticFields(snapshot)
-            fields["trigger"] = .label(trigger)
-            fields["lane"] = .label("remote_reopen")
-            fields["error_log_codes"] = .text(codesLabel)
-            fields["resume"] = .millisecondsBucket(resumeMs)
-            recordPlaybackDiagnostic("playback.startup_deadline_retry", fields: fields)
+            if AppDiagnostics.isEnabled {
+                var fields = positionSnapshotDiagnosticFields(snapshot)
+                fields["trigger"] = .label(trigger)
+                fields["lane"] = .label("remote_reopen")
+                fields["error_log_codes"] = .text(codesLabel)
+                fields["resume"] = .millisecondsBucket(resumeMs)
+                recordPlaybackDiagnostic("playback.startup_deadline_retry", fields: fields)
+            }
             NSLog("PlaybackController: startup deadlines missed (%@); reopening remote stream once (#196)",
                   codesLabel)
             finalTargetRebuildPolicy.reset()
@@ -1080,12 +1112,14 @@ extension PlaybackController {
         startupDeadlineRetryAttempted = true
         let snapshot = playheadSnapshotForRestart(cause: .startupDeadlineRetry)
         let resumeMs = snapshot.positionMs
-        var fields = positionSnapshotDiagnosticFields(snapshot)
-        fields["trigger"] = .label(trigger)
-        fields["lane"] = .label("plex_warm_session")
-        fields["error_log_codes"] = .text(codesLabel)
-        fields["resume"] = .millisecondsBucket(resumeMs)
-        recordPlaybackDiagnostic("playback.startup_deadline_retry", fields: fields)
+        if AppDiagnostics.isEnabled {
+            var fields = positionSnapshotDiagnosticFields(snapshot)
+            fields["trigger"] = .label(trigger)
+            fields["lane"] = .label("plex_warm_session")
+            fields["error_log_codes"] = .text(codesLabel)
+            fields["resume"] = .millisecondsBucket(resumeMs)
+            recordPlaybackDiagnostic("playback.startup_deadline_retry", fields: fields)
+        }
         NSLog("PlaybackController: startup deadlines missed (%@); retrying once against the warm session (#196)",
               codesLabel)
         stampPlaybackTarget(resumeMs, cause: .startupDeadlineRetry)
@@ -1106,9 +1140,11 @@ extension PlaybackController {
         guard !playbackError.isFailed else { return }
         let codes = Self.startupDeadlineCodes(in: playerItem)
         if attemptStartupDeadlineRetry(codes: codes, trigger: "error_log") { return }
-        var fields = runtimeSnapshotFields()
-        fields["error_log_codes"] = .text(codes.map(String.init).joined(separator: ","))
-        recordPlaybackDiagnostic("playback.startup_deadline_failure", fields: fields)
+        if AppDiagnostics.isEnabled {
+            var fields = runtimeSnapshotFields()
+            fields["error_log_codes"] = .text(codes.map(String.init).joined(separator: ","))
+            recordPlaybackDiagnostic("playback.startup_deadline_failure", fields: fields)
+        }
         NSLog("PlaybackController: variant abandoned after startup deadlines and retry exhausted; surfacing failure (#196)")
         surfaceFailure(NSError(
             domain: "Labstream.Playback",
@@ -1145,7 +1181,7 @@ extension PlaybackController {
             || current.loadedEndMs > baseline.loadedEndMs
     }
 
-    func attemptAdaptiveBitrateFallback(fields baseFields: [String: DiagnosticFieldValue]) -> Bool {
+    func attemptAdaptiveBitrateFallback(fields baseFields: @autoclosure () -> [String: DiagnosticFieldValue]) -> Bool {
         guard adaptiveBitrateEnabled else { return false }
         guard supportsQualityReload else { return false }
         // Do not silently convert an explicit Original (Direct Stream) selection into a capped
@@ -1157,7 +1193,7 @@ extension PlaybackController {
             now: ProcessInfo.processInfo.systemUptime,
             currentKbps: maxVideoBitrateKbps,
             userSelectedMaximumKbps: userSelectedMaxVideoBitrateKbps) else { return false }
-        return applyAdaptiveBitrateDecision(decision, baseFields: baseFields)
+        return applyAdaptiveBitrateDecision(decision, baseFields: baseFields())
     }
 
     func maybeAdaptBitrateAfterHealthyPlayback() {
@@ -1185,24 +1221,26 @@ extension PlaybackController {
     }
 
     func applyAdaptiveBitrateDecision(_ decision: AdaptiveBitratePolicy.Decision,
-                                              baseFields: [String: DiagnosticFieldValue]) -> Bool {
+                                      baseFields: @autoclosure () -> [String: DiagnosticFieldValue]) -> Bool {
         guard decision.targetKbps != maxVideoBitrateKbps else { return false }
         let previousActiveKbps = maxVideoBitrateKbps
         let snapshot = playheadSnapshotForRestart(cause: .adaptiveBitrate)
         let resumeMs = snapshot.positionMs
-        var fields = baseFields
-        fields.merge(positionSnapshotDiagnosticFields(snapshot)) { _, new in new }
-        fields["direction"] = .label(decision.direction.rawValue)
-        fields["reason"] = .label(decision.reason)
-        fields["from_quality"] = .label(StreamingQuality.label(kbps: previousActiveKbps))
-        fields["to_quality"] = .label(StreamingQuality.label(kbps: decision.targetKbps))
-        fields["from_kbps"] = .int(previousActiveKbps)
-        fields["to_kbps"] = .int(decision.targetKbps)
-        fields["user_selected_cap_kbps"] = .int(userSelectedMaxVideoBitrateKbps)
-        fields["resume"] = .millisecondsBucket(resumeMs)
-        fields["uses_remote_reopener"] = .bool(sessionSource.kind == .mediaBrowser)
-        recordPlaybackDiagnostic("playback.adaptive_bitrate_change", fields: fields)
-        recordTranscodeDiagnostic("transcode.adaptive_bitrate_change", fields: fields)
+        if AppDiagnostics.isEnabled {
+            var fields = baseFields()
+            fields.merge(positionSnapshotDiagnosticFields(snapshot)) { _, new in new }
+            fields["direction"] = .label(decision.direction.rawValue)
+            fields["reason"] = .label(decision.reason)
+            fields["from_quality"] = .label(StreamingQuality.label(kbps: previousActiveKbps))
+            fields["to_quality"] = .label(StreamingQuality.label(kbps: decision.targetKbps))
+            fields["from_kbps"] = .int(previousActiveKbps)
+            fields["to_kbps"] = .int(decision.targetKbps)
+            fields["user_selected_cap_kbps"] = .int(userSelectedMaxVideoBitrateKbps)
+            fields["resume"] = .millisecondsBucket(resumeMs)
+            fields["uses_remote_reopener"] = .bool(sessionSource.kind == .mediaBrowser)
+            recordPlaybackDiagnostic("playback.adaptive_bitrate_change", fields: fields)
+            recordTranscodeDiagnostic("transcode.adaptive_bitrate_change", fields: fields)
+        }
         NSLog("PlaybackController: adaptive bitrate %@ from %@ to %@",
               decision.direction.rawValue,
               StreamingQuality.label(kbps: previousActiveKbps),
@@ -1280,8 +1318,9 @@ extension PlaybackController {
         finalTargetRebuildPolicy.recordFinalTarget(offsetMs: targetMs)
         finalTargetSettleTask?.cancel()
         let observedPlaybackGeneration = playbackGeneration
+        let settleNanos = finalTargetSettleNanos
         finalTargetSettleTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: Self.finalTargetSettleNanos)
+            try? await Task.sleep(nanoseconds: settleNanos)
             guard let self else { return }
             // Any early-out here means the rebuild won't actually run, so release the hold to
             // avoid freezing the label. Cancellation = superseded by a newer seek (which set its

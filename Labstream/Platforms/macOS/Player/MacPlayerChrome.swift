@@ -206,31 +206,41 @@ extension CustomPlayerChrome {
     }
 
     var macPlayPauseButton: some View {
-        Button {
+        let isPaused = controller.transport.showsPausedControl
+        let actionTitle = isPaused ? "Play" : "Pause"
+        let isDisabled = controller.videoTranscodeConsent.isPending || controller.playbackError.isFailed
+        let statusValue: String
+        if controller.videoTranscodeConsent.isPending {
+            statusValue = "Awaiting consent"
+        } else if controller.playbackError.isFailed {
+            statusValue = "Playback failed"
+        } else if controller.transportStatus.activeStatus != nil {
+            statusValue = "Buffering"
+        } else {
+            statusValue = isPaused ? "Paused" : "Playing"
+        }
+        return Button {
             revealChrome()
             controller.togglePlayback()
             scheduleChromeHideIfNeeded()
         } label: {
-            Image(systemName: controller.transport.showsPausedControl ? "play.fill" : "pause.fill")
+            Image(systemName: isPaused ? "play.fill" : "pause.fill")
                 .font(.system(size: 14, weight: .semibold))
                 .frame(width: 32, height: 32)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.white)
-        .background(.white.opacity(0.14), in: Circle())
+        .foregroundStyle(Color.white)
+        .background(Color.white.opacity(0.14), in: Circle())
         .overlay {
             Circle()
-                .strokeBorder(.white.opacity(0.12), lineWidth: 0.5)
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
         }
-        .help(controller.transport.showsPausedControl ? "Play" : "Pause")
+        .help(actionTitle)
         .accessibilityIdentifier("playback.playPause")
-        .accessibilityLabel(controller.transport.showsPausedControl ? "Play" : "Pause")
-        .accessibilityValue(controller.videoTranscodeConsent.isPending ? "Awaiting consent"
-            : controller.playbackError.isFailed ? "Playback failed"
-            : controller.transportStatus.activeStatus != nil ? "Buffering"
-            : controller.transport.showsPausedControl ? "Paused" : "Playing")
-        .disabled(controller.videoTranscodeConsent.isPending || controller.playbackError.isFailed)
+        .accessibilityLabel(actionTitle)
+        .accessibilityValue(statusValue)
+        .disabled(isDisabled)
     }
 
     func macSkipButton(seconds: Int) -> some View {
@@ -260,31 +270,38 @@ extension CustomPlayerChrome {
     var macMenuStrip: some View {
         HStack(spacing: 7) {
             ForEach(availableMenus) { menu in
-                Button {
-                    openMenu(menu)
-                } label: {
-                    Label(menu.shortTitle, systemImage: menu.systemImage)
-                        .labelStyle(.titleAndIcon)
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 9)
-                        .frame(minWidth: menu.minChromeWidth, minHeight: 30)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.white.opacity(selectedMenu == menu ? 1 : 0.78))
-                .background(.white.opacity(selectedMenu == menu ? 0.18 : 0.075),
-                            in: Capsule())
-                .overlay {
-                    Capsule()
-                        .strokeBorder(.white.opacity(selectedMenu == menu ? 0.18 : 0.09), lineWidth: 0.5)
-                }
-                .help(menu.title)
-                .accessibilityLabel(menu.title)
-                .accessibilityIdentifier("playback.menu.\(menu.rawValue)")
-                .accessibilityValue(selectedMenu == menu ? "Open" : "Closed")
+                macMenuButton(for: menu)
             }
         }
         .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func macMenuButton(for menu: CustomPlayerMenuKind) -> some View {
+        let isSelected = selectedMenu == menu
+        let foregroundOpacity: Double = isSelected ? 1 : 0.78
+        let backgroundOpacity: Double = isSelected ? 0.18 : 0.075
+        let strokeOpacity: Double = isSelected ? 0.18 : 0.09
+        return Button {
+            openMenu(menu)
+        } label: {
+            Label(menu.shortTitle, systemImage: menu.systemImage)
+                .labelStyle(.titleAndIcon)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 9)
+                .frame(minWidth: menu.minChromeWidth, minHeight: 30)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.white.opacity(foregroundOpacity))
+        .background(Color.white.opacity(backgroundOpacity), in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(Color.white.opacity(strokeOpacity), lineWidth: 0.5)
+        }
+        .help(menu.title)
+        .accessibilityLabel(menu.title)
+        .accessibilityIdentifier("playback.menu.\(menu.rawValue)")
+        .accessibilityValue(isSelected ? "Open" : "Closed")
     }
 }
 

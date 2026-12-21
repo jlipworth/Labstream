@@ -78,7 +78,8 @@ struct BackgroundDownloadRangeOwnershipTests {
             // The sibling segment was superseded, so its progress cannot re-promote the row.
             #expect(!session.isTrackingTransfer(ratingKey: key.ratingKey))
             #expect(await requests.waitUntilStopped(started[1]))
-            try await Task.sleep(for: .milliseconds(200))
+            await session.drainRangeIOForTesting()
+            try await Task.sleep(for: .milliseconds(50))
             #expect(store.record(for: key)?.status == .paused)
             #expect(requests.count == 2)
         }

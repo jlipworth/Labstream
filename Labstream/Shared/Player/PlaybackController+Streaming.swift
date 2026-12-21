@@ -1,4 +1,7 @@
+import AVFoundation
+#if !os(macOS)
 import AVKit
+#endif
 import Foundation
 import PMSKit
 #if DEBUG
@@ -58,9 +61,10 @@ extension PlaybackController {
         let req = TranscodeRequest.stop(server: server, token: token,
                                         identity: identity, sessionID: sessionID)
         let client = self.client
+        let timeout = stopPreviousTranscodeTimeout
         await withTaskGroup(of: Void.self) { group in
             group.addTask { _ = try? await client.send(req) }
-            group.addTask { try? await Task.sleep(for: .seconds(2)) }
+            group.addTask { try? await Task.sleep(for: timeout) }
             _ = await group.next()
             group.cancelAll()
         }
@@ -235,23 +239,25 @@ extension PlaybackController {
         // Video encoding is forced only for explicit quality intent, an approved fallback,
         // or the DV safety guard (which itself requires consent under Original).
         let transcode = directPlayTranscode.withForceTranscode(productionMustForceVideoTranscode)
-        var requestFields: [String: DiagnosticFieldValue] = [
-            "requested_cap_kbps": .int(requestedCap),
-            "selected_quality": .label(StreamingQuality.label(kbps: maxVideoBitrateKbps)),
-            "resume": .millisecondsBucket(resumeMs),
-            "start_offset": .secondsBucket(offsetSeconds.map(Double.init)),
-            "part_index": .int(0),
-            "profile": .label("visionos-hls"),
-            "stop_previous": .bool(stoppingPreviousTranscode),
-            "subtitle_auto_select": .label(UserDefaults.standard.string(forKey: PlaybackPreferences.Keys.subtitleAutoSelectMode) ?? SubtitleAutoSelectMode.manual.rawValue),
-            "subtitle_burn_mode": .label(UserDefaults.standard.string(forKey: PlaybackPreferences.Keys.subtitleBurnMode) ?? SubtitleBurnMode.automatic.rawValue),
-            "burning_subtitles": .bool(burnSubtitleStreamID != nil),
-            "dv_guard": .bool(dvGuardReason != nil),
-            "production_force_video_transcode": .bool(productionMustForceVideoTranscode),
-        ]
-        requestFields.merge(sourceDiagnosticFields()) { _, new in new }
-        recordPlaybackDiagnostic("playback.start_streaming", fields: requestFields)
-        recordTranscodeDiagnostic("transcode.request", fields: requestFields)
+        if AppDiagnostics.isEnabled {
+            var requestFields: [String: DiagnosticFieldValue] = [
+                "requested_cap_kbps": .int(requestedCap),
+                "selected_quality": .label(StreamingQuality.label(kbps: maxVideoBitrateKbps)),
+                "resume": .millisecondsBucket(resumeMs),
+                "start_offset": .secondsBucket(offsetSeconds.map(Double.init)),
+                "part_index": .int(0),
+                "profile": .label("visionos-hls"),
+                "stop_previous": .bool(stoppingPreviousTranscode),
+                "subtitle_auto_select": .label(UserDefaults.standard.string(forKey: PlaybackPreferences.Keys.subtitleAutoSelectMode) ?? SubtitleAutoSelectMode.manual.rawValue),
+                "subtitle_burn_mode": .label(UserDefaults.standard.string(forKey: PlaybackPreferences.Keys.subtitleBurnMode) ?? SubtitleBurnMode.automatic.rawValue),
+                "burning_subtitles": .bool(burnSubtitleStreamID != nil),
+                "dv_guard": .bool(dvGuardReason != nil),
+                "production_force_video_transcode": .bool(productionMustForceVideoTranscode),
+            ]
+            requestFields.merge(sourceDiagnosticFields()) { _, new in new }
+            recordPlaybackDiagnostic("playback.start_streaming", fields: requestFields)
+            recordTranscodeDiagnostic("transcode.request", fields: requestFields)
+        }
 
         var decision: DecisionResponse?
         var streamURL = transcode.startM3U8URL()
@@ -324,16 +330,18 @@ extension PlaybackController {
                                 dolbyVisionGuardActive: dvGuardReason != nil,
                                 decisionUnavailableMeansTranscode: true)
         lastPlexDecision = decision
-        var selectedFields: [String: DiagnosticFieldValue] = [
-            "stream_url_shape": .urlShape(streamURL),
-            "direct_play_fallback_armed": .bool(directPlayFallbackArmed),
-            "decision_present": .bool(decision != nil),
-        ]
-        if let decision {
-            selectedFields.merge(decisionDiagnosticFields(decision)) { _, new in new }
+        if AppDiagnostics.isEnabled {
+            var selectedFields: [String: DiagnosticFieldValue] = [
+                "stream_url_shape": .urlShape(streamURL),
+                "direct_play_fallback_armed": .bool(directPlayFallbackArmed),
+                "decision_present": .bool(decision != nil),
+            ]
+            if let decision {
+                selectedFields.merge(decisionDiagnosticFields(decision)) { _, new in new }
+            }
+            selectedFields.merge(playbackExplanationDiagnosticFields()) { _, new in new }
+            recordPlaybackDiagnostic("playback.stream_selected", fields: selectedFields)
         }
-        selectedFields.merge(playbackExplanationDiagnosticFields()) { _, new in new }
-        recordPlaybackDiagnostic("playback.stream_selected", fields: selectedFields)
 
         // GH #196 copy-lane startup hardening: on Original (Direct Stream) the PMS session emits
         // 10s / tens-of-MB fMP4 segments in a single-variant playlist, and on a cold session
@@ -461,12 +469,14 @@ extension PlaybackController {
                                 server: nil,
                                 targetBitrateKbps: 0)
         diagnostics.connectionHost = PlaybackConnectionRoute.downloadedHost
-        var fields: [String: DiagnosticFieldValue] = [
-            "path_mode": .label("local_file"),
-            "stream_url_shape": .urlShape(url),
-        ]
-        fields.merge(sourceDiagnosticFields()) { _, new in new }
-        recordPlaybackDiagnostic("playback.start_path", fields: fields)
+        if AppDiagnostics.isEnabled {
+            var fields: [String: DiagnosticFieldValue] = [
+                "path_mode": .label("local_file"),
+                "stream_url_shape": .urlShape(url),
+            ]
+            fields.merge(sourceDiagnosticFields()) { _, new in new }
+            recordPlaybackDiagnostic("playback.start_path", fields: fields)
+        }
 
         let asset = AVURLAsset(url: url)
         let playerItem = AVPlayerItem(asset: asset)
@@ -505,16 +515,18 @@ extension PlaybackController {
         } else {
             diagnostics.connectionHost = url.host ?? "Remote stream"
         }
-        var fields: [String: DiagnosticFieldValue] = [
-            "path_mode": .label("remote_stream"),
-            "stream_url_shape": .urlShape(url),
-            "play_method": .label(remotePlayMethod?.rawValue),
-            "headers_present": .bool(!headers.isEmpty),
-        ]
-        fields.merge(sourceDiagnosticFields()) { _, new in new }
-        fields.merge(mediaBrowserSourceDiagnosticFields(remoteSourceMetadata)) { _, new in new }
-        fields.merge(playbackExplanationDiagnosticFields()) { _, new in new }
-        recordPlaybackDiagnostic("playback.start_path", fields: fields)
+        if AppDiagnostics.isEnabled {
+            var fields: [String: DiagnosticFieldValue] = [
+                "path_mode": .label("remote_stream"),
+                "stream_url_shape": .urlShape(url),
+                "play_method": .label(remotePlayMethod?.rawValue),
+                "headers_present": .bool(!headers.isEmpty),
+            ]
+            fields.merge(sourceDiagnosticFields()) { _, new in new }
+            fields.merge(mediaBrowserSourceDiagnosticFields(remoteSourceMetadata)) { _, new in new }
+            fields.merge(playbackExplanationDiagnosticFields()) { _, new in new }
+            recordPlaybackDiagnostic("playback.start_path", fields: fields)
+        }
 
         let options: [String: Any]? = headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers]
         let asset = AVURLAsset(url: url, options: options)

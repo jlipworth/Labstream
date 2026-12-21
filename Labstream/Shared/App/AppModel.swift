@@ -138,6 +138,31 @@ final class AppModel {
     @ObservationIgnored private var jellyfinLaneStorage = MediaBrowserLaneStorage()
     @ObservationIgnored private var embyLaneStorage = MediaBrowserLaneStorage()
 
+    /// Per-backend, process-local non-secret auth/session revisions and browse authorities.
+    private var plexAuthSessionRevision = 0
+    private var jellyfinAuthSessionRevision = 0
+    private var embyAuthSessionRevision = 0
+    private var plexBrowseAuthority = BrowseSessionAuthority()
+    private var jellyfinBrowseAuthority = BrowseSessionAuthority()
+    private var embyBrowseAuthority = BrowseSessionAuthority()
+    @ObservationIgnored private var browseAuthorityMutationDepth = 0
+    @ObservationIgnored private var pendingBrowseAuthorityChanges: Set<MediaBackendKind> = []
+
+    /// Shared live executor for all Plex API requests.
+    let client: PlexClient
+
+    init(identity: ClientIdentity,
+         activeBackend: MediaBackendKind = .plex,
+         token: String? = nil,
+         client: PlexClient? = nil) {
+        self.activeBackend = activeBackend
+        self.identity = identity
+        self.token = token
+        self.client = client ?? PlexClient(identity: identity)
+    }
+}
+
+extension AppModel {
     /// Jellyfin session state. Separate from Plex and Emby so backend sessions never clobber
     /// each other.
     var jellyfinServerBaseURL: URL? {
@@ -245,19 +270,6 @@ final class AppModel {
         case .plex: nil
         }
     }
-
-    /// Per-backend, process-local non-secret auth/session revisions and browse authorities.
-    private var plexAuthSessionRevision = 0
-    private var jellyfinAuthSessionRevision = 0
-    private var embyAuthSessionRevision = 0
-    private var plexBrowseAuthority = BrowseSessionAuthority()
-    private var jellyfinBrowseAuthority = BrowseSessionAuthority()
-    private var embyBrowseAuthority = BrowseSessionAuthority()
-    @ObservationIgnored private var browseAuthorityMutationDepth = 0
-    @ObservationIgnored private var pendingBrowseAuthorityChanges: Set<MediaBackendKind> = []
-
-    /// Shared live executor for all Plex API requests.
-    let client: PlexClient
 
     var isAuthenticated: Bool {
         switch activeBackend {
@@ -486,16 +498,6 @@ final class AppModel {
                 embyServerID = nil
             }
         }
-    }
-
-    init(identity: ClientIdentity,
-         activeBackend: MediaBackendKind = .plex,
-         token: String? = nil,
-         client: PlexClient? = nil) {
-        self.activeBackend = activeBackend
-        self.identity = identity
-        self.token = token
-        self.client = client ?? PlexClient(identity: identity)
     }
 
     func stableServerUserKey(for kind: MediaBackendKind) -> String? {

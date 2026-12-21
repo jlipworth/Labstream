@@ -1,5 +1,39 @@
 import Foundation
 
+/// Thread-safe cached `.file` `ByteCountFormatter` shared across download display policies (#608).
+/// Recreates the underlying formatter whenever `Locale.current` changes so runtime locale updates
+/// take effect without constructing/destroying a Foundation formatter on every live UI tick.
+enum DownloadFileByteCountFormatter {
+    private final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cachedLocale: Locale?
+        private var formatter: ByteCountFormatter?
+
+        func string(fromByteCount bytes: Int64) -> String {
+            let currentLocale = Locale.current
+            lock.lock()
+            defer { lock.unlock() }
+            let active: ByteCountFormatter
+            if let existing = formatter, cachedLocale == currentLocale {
+                active = existing
+            } else {
+                let fresh = ByteCountFormatter()
+                fresh.countStyle = .file
+                formatter = fresh
+                cachedLocale = currentLocale
+                active = fresh
+            }
+            return active.string(fromByteCount: bytes)
+        }
+    }
+
+    private static let cache = Cache()
+
+    static func string(fromByteCount bytes: Int) -> String {
+        cache.string(fromByteCount: Int64(bytes))
+    }
+}
+
 /// Pure text/pill policy for rows in the offline downloads list.
 ///
 /// `DownloadManager` still supplies live facts (active slot, ETA dictionaries, backend auth), but
@@ -37,7 +71,7 @@ public enum DownloadRowDisplayPolicy {
     }
 
     public static func byteString(_ bytes: Int) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        DownloadFileByteCountFormatter.string(fromByteCount: bytes)
     }
 
     public static func timeLeftString(_ seconds: TimeInterval) -> String? {

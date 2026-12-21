@@ -40,9 +40,20 @@ final class DownloadArtifactLifecycleCoordinator: @unchecked Sendable {
     init(resolutionWillRead: @escaping @Sendable (Ticket) -> Void = { _ in }) {
         self.resolutionWillRead = resolutionWillRead
     }
+    private struct TicketWaiter {
+        let ticket: Ticket
+        let waiter: DownloadBoundedWaiter<FlushResult>
+    }
+    private struct BoundaryWaiter {
+        let watermark: Watermark
+        let waiter: DownloadBoundedWaiter<FlushResult>
+    }
     private let condition = NSCondition()
     private var registeredWaiters: [UInt64: Int] = [:]
     private var waiterFailures: [UInt64: Failure] = [:]
+    private var ticketWaiters: [UInt64: TicketWaiter] = [:]
+    private var boundaryWaiters: [UInt64: BoundaryWaiter] = [:]
+    private var nextWaiterID: UInt64 = 0
     private var nextSequence: UInt64 = 0
     private struct Entry {
         let intentID: UUID
@@ -133,8 +144,10 @@ final class DownloadArtifactLifecycleCoordinator: @unchecked Sendable {
             entry.outcome = outcome
             entries[ticket.sequence] = entry
         }
+        let ready = popReadyWaitersLocked()
         condition.broadcast()
         condition.unlock()
+        for (waiter, result) in ready { waiter.resolve(result, runCleanup: false) }
     }
 
     /// Retire every attempt for a permanently abandoned intent. Abandonment is the store's durable
@@ -161,8 +174,10 @@ final class DownloadArtifactLifecycleCoordinator: @unchecked Sendable {
             }
             changed = true
         }
+        let ready = changed ? popReadyWaitersLocked() : []
         if changed { condition.broadcast() }
         condition.unlock()
+        for (waiter, result) in ready { waiter.resolve(result, runCleanup: false) }
     }
 
     #if DEBUG
@@ -200,8 +215,10 @@ final class DownloadArtifactLifecycleCoordinator: @unchecked Sendable {
                 break
             }
         }
+        let ready = popReadyWaitersLocked()
         condition.broadcast()
         condition.unlock()
+        for (waiter, result) in ready { waiter.resolve(result, runCleanup: false) }
     }
 
     /// Caller must hold `condition`.
@@ -241,16 +258,53 @@ final class DownloadArtifactLifecycleCoordinator: @unchecked Sendable {
         registerWaiter(ticket)
         defer { unregisterWaiter(ticket) }
         resolutionWillRead(ticket)
-        while true {
-            if let result = exactOutcome(ticket) { return result }
-            guard deadline.remaining > 0 else { return .timedOut(sequence: ticket.sequence) }
-            do { try await Task.sleep(for: .seconds(min(deadline.remaining, 0.01))) }
-            catch { return .timedOut(sequence: ticket.sequence) }
+
+        if let immediate = exactOutcome(ticket) { return immediate }
+        guard deadline.remaining > 0, !Task.isCancelled else {
+            return .timedOut(sequence: ticket.sequence)
+        }
+
+        let waiter = DownloadBoundedWaiter<FlushResult>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !waiter.isAlreadyResolved else {
+                    waiter.install(continuation)
+                    return
+                }
+                condition.lock()
+                if let immediate = exactOutcomeLocked(ticket) {
+                    condition.unlock()
+                    waiter.resolve(immediate, runCleanup: false)
+                    waiter.install(continuation)
+                    return
+                }
+                guard deadline.remaining > 0 else {
+                    condition.unlock()
+                    waiter.resolve(.timedOut(sequence: ticket.sequence), runCleanup: false)
+                    waiter.install(continuation)
+                    return
+                }
+                nextWaiterID &+= 1
+                let id = nextWaiterID
+                ticketWaiters[id] = TicketWaiter(ticket: ticket, waiter: waiter)
+                condition.unlock()
+                waiter.setCleanup { [weak self] in
+                    self?.removeTicketWaiter(id)
+                }
+                waiter.armTimer(deadline: deadline) { .timedOut(sequence: ticket.sequence) }
+                waiter.install(continuation)
+            }
+        } onCancel: {
+            waiter.resolve(.timedOut(sequence: ticket.sequence))
         }
     }
 
     private func exactOutcome(_ ticket: Ticket) -> FlushResult? {
         condition.lock(); defer { condition.unlock() }
+        return exactOutcomeLocked(ticket)
+    }
+
+    private func exactOutcomeLocked(_ ticket: Ticket) -> FlushResult? {
         guard let entry = entries[ticket.sequence], entry.intentID == ticket.intentID else {
             if let failure = waiterFailures[ticket.sequence] ?? retiredFailures[ticket.sequence] { return .failed(failure) }
             return .completed
@@ -271,16 +325,52 @@ final class DownloadArtifactLifecycleCoordinator: @unchecked Sendable {
     }
 
     func flush(through watermark: Watermark, deadline: DownloadStoreDeadline) async -> FlushResult {
-        while true {
-            if let result = boundaryOutcome(watermark) { return result }
-            guard deadline.remaining > 0 else { return .timedOut(sequence: watermark.sequence) }
-            do { try await Task.sleep(for: .seconds(min(deadline.remaining, 0.01))) }
-            catch { return .timedOut(sequence: watermark.sequence) }
+        if let immediate = boundaryOutcome(watermark) { return immediate }
+        guard deadline.remaining > 0, !Task.isCancelled else {
+            return .timedOut(sequence: watermark.sequence)
+        }
+
+        let waiter = DownloadBoundedWaiter<FlushResult>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !waiter.isAlreadyResolved else {
+                    waiter.install(continuation)
+                    return
+                }
+                condition.lock()
+                if let immediate = boundaryOutcomeLocked(watermark) {
+                    condition.unlock()
+                    waiter.resolve(immediate, runCleanup: false)
+                    waiter.install(continuation)
+                    return
+                }
+                guard deadline.remaining > 0 else {
+                    condition.unlock()
+                    waiter.resolve(.timedOut(sequence: watermark.sequence), runCleanup: false)
+                    waiter.install(continuation)
+                    return
+                }
+                nextWaiterID &+= 1
+                let id = nextWaiterID
+                boundaryWaiters[id] = BoundaryWaiter(watermark: watermark, waiter: waiter)
+                condition.unlock()
+                waiter.setCleanup { [weak self] in
+                    self?.removeBoundaryWaiter(id)
+                }
+                waiter.armTimer(deadline: deadline) { .timedOut(sequence: watermark.sequence) }
+                waiter.install(continuation)
+            }
+        } onCancel: {
+            waiter.resolve(.timedOut(sequence: watermark.sequence))
         }
     }
 
     private func boundaryOutcome(_ watermark: Watermark) -> FlushResult? {
         condition.lock(); defer { condition.unlock() }
+        return boundaryOutcomeLocked(watermark)
+    }
+
+    private func boundaryOutcomeLocked(_ watermark: Watermark) -> FlushResult? {
         var pending = false
         for entry in entries.values where entry.firstSequence <= watermark.sequence {
             switch entry.outcome {
@@ -290,6 +380,44 @@ final class DownloadArtifactLifecycleCoordinator: @unchecked Sendable {
             }
         }
         return pending ? nil : .completed
+    }
+
+    private func removeTicketWaiter(_ id: UInt64) {
+        condition.lock()
+        ticketWaiters.removeValue(forKey: id)
+        condition.unlock()
+    }
+
+    private func removeBoundaryWaiter(_ id: UInt64) {
+        condition.lock()
+        boundaryWaiters.removeValue(forKey: id)
+        condition.unlock()
+    }
+
+    private func popReadyWaitersLocked() -> [(DownloadBoundedWaiter<FlushResult>, FlushResult)] {
+        guard !ticketWaiters.isEmpty || !boundaryWaiters.isEmpty else { return [] }
+        var ready: [(DownloadBoundedWaiter<FlushResult>, FlushResult)] = []
+        if !ticketWaiters.isEmpty {
+            var completedIDs: [UInt64] = []
+            for (id, entry) in ticketWaiters {
+                if let outcome = exactOutcomeLocked(entry.ticket) {
+                    ready.append((entry.waiter, outcome))
+                    completedIDs.append(id)
+                }
+            }
+            for id in completedIDs { ticketWaiters.removeValue(forKey: id) }
+        }
+        if !boundaryWaiters.isEmpty {
+            var completedIDs: [UInt64] = []
+            for (id, entry) in boundaryWaiters {
+                if let outcome = boundaryOutcomeLocked(entry.watermark) {
+                    ready.append((entry.waiter, outcome))
+                    completedIDs.append(id)
+                }
+            }
+            for id in completedIDs { boundaryWaiters.removeValue(forKey: id) }
+        }
+        return ready
     }
 
     private func blockingWait(for ticket: Ticket, deadline: DownloadStoreDeadline?) -> FlushResult {

@@ -165,6 +165,7 @@ struct PlaybackFormalModelFindingsTests {
     func aSeekMadeBeforeTheItemLoadsIsNotDropped() async throws {
         let route = PlexFixtureRoute(videoDecision: "transcode")
         let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        controller.finalTargetSettleNanos = 50_000_000
         defer { controller.stop() }
         controller.start()
         controller.performUserSeek(toMs: 600_000)   // before the first item exists
@@ -173,8 +174,8 @@ struct PlaybackFormalModelFindingsTests {
         func rebuiltToTarget() -> Bool {
             route.events.value.contains { $0.kind == .decision && $0.phase == .began && $0.offset == "600" }
         }
-        // Well past the 500 ms settle timer.
-        let survived = await eventually(within: 3) { !controller.isSeeking || rebuiltToTarget() }
+        // Well past the 50 ms settle timer.
+        let survived = await eventually(within: 0.25) { !controller.isSeeking || rebuiltToTarget() }
         withKnownIssue("TLA+ finding Restart-SeekDroppedByAttach (#528): the load supersedes the settle timer, which drops the seek and keeps the scrubber held") {
             #expect(survived, "the seek was neither carried into a rebuild nor released (isSeeking=\(controller.isSeeking))")
         }
@@ -193,6 +194,7 @@ struct PlaybackFormalModelFindingsTests {
     ) async throws {
         let route = PlexFixtureRoute(videoDecision: "transcode")
         let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        controller.stopPreviousTranscodeTimeout = .milliseconds(100)
         defer { route.hold([]); route.releaseHeld(); controller.stop() }
         controller.start()
         try #require(await eventually { controller.player.currentItem != nil }, "the initial stream never attached")
@@ -211,7 +213,7 @@ struct PlaybackFormalModelFindingsTests {
         try #require(await eventually { route.count(.stop, .began) == 1 }, "restart sent no stop-previous")
         #expect(!controller.isSeeking, "a Plex bitrate change started an unrelated seek hold")
         let heldStopSession = try #require(route.events.value.last { $0.kind == .stop }?.session)
-        let replacementSent = await eventually(within: 4) { route.count(.decision, .began) >= 2 }
+        let replacementSent = await eventually(within: 1) { route.count(.decision, .began) >= 2 }
         let stopResolved = route.count(.stop, .answered) > 0
         let replacementSession = route.events.value.last { $0.kind == .decision }?.session
         withKnownIssue("TLA+ finding Plex-LateStopPilesUp (#529): the replacement starts under the same session while its stop of the old job is unresolved") {
@@ -237,7 +239,7 @@ struct PlaybackFormalModelFindingsTests {
         try #require(await eventually { route.count(.stop, .began) == 1 }, "failure sent no stop")
         route.hold([])   // only the failure's stop stays in flight
         controller.reload(bitrateKbps: 2000)
-        let replacementSent = await eventually(within: 1.5) { route.count(.decision, .began) >= 2 }
+        let replacementSent = await eventually(within: 0.2) { route.count(.decision, .began) >= 2 }
         // The failure's stop is still held (nothing releases it in this window).
         #expect(!replacementSent, "the replacement started while the failure's stop was still in flight")
         // Once that stop is answered the restart goes ahead.
@@ -280,7 +282,7 @@ struct PlaybackFormalModelFindingsTests {
         try #require(controller.playbackError.isFailed)
         try #require(await eventually { log.items.contains("stop-0-begin") }, "the failure never stopped its session")
         controller.reload(bitrateKbps: 2000)
-        let negotiatedEarly = await eventually(within: 1.5) { log.items.contains("negotiate-2000") }
+        let negotiatedEarly = await eventually(within: 0.2) { log.items.contains("negotiate-2000") }
         #expect(!negotiatedEarly, "the replacement was negotiated while the failure's stop was in flight: \(log.items)")
         await gate.open()
         #expect(await eventually { log.items.contains("negotiate-2000") },
@@ -304,8 +306,8 @@ struct PlaybackFormalModelFindingsTests {
     func retryDoesNotRestartAPlexTranscodeWhoseFailureStopTimedOut() async throws {
         let route = PlexFixtureRoute(videoDecision: "transcode")
         let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
-        controller.failedAttemptStopTimeout = 0.5
-        controller.failedAttemptRestopTimeout = 0.5
+        controller.failedAttemptStopTimeout = 0.15
+        controller.failedAttemptRestopTimeout = 0.15
         defer { route.hold([]); route.releaseHeld(); controller.stop() }
         controller.start()
         try #require(await eventually { route.count(.decision, .began) == 1 })
@@ -491,7 +493,7 @@ struct PlaybackFormalModelFindingsTests {
         controller.stop()
         await gate.open()
         await controller.waitForPendingStopRequests()
-        let negotiated = await eventually(within: 1) { log.items.contains { $0.hasPrefix("negotiate-") } }
+        let negotiated = await eventually(within: 0.15) { log.items.contains { $0.hasPrefix("negotiate-") } }
         #expect(!negotiated, "Retry negotiated after Close: \(log.items)")
     }
 
@@ -517,7 +519,7 @@ struct PlaybackFormalModelFindingsTests {
 
     /// A Jellyfin session wired as DetailPlaybackLauncher wires it: both stop callbacks send the
     /// same DELETE, and `acknowledged` decides what `onStopAcknowledged` reports.
-    @Test(arguments: [0.4, 0.6], [false, true])
+    @Test(arguments: [0.12, 0.18], [false, true])
     func replacementGetsFullReconnectDeadline(joinSeconds: Double, retry: Bool) async throws {
         let log = EventLog()
         let cleanup = TestGate()
@@ -530,7 +532,7 @@ struct PlaybackFormalModelFindingsTests {
         }) { await cleanup.wait(); return true }
         let controller = makeMediaBrowserController(session: session, maxVideoBitrateKbps: 4000)
         defer { Task { await cleanup.open(); await negotiation.open() }; controller.stop() }
-        controller.reconnectWatchdogSeconds = 0.5
+        controller.reconnectWatchdogSeconds = 0.15
         controller.start()
         try #require(await eventually { controller.player.currentItem != nil })
         controller.surfaceReconnectTimeout()
@@ -538,9 +540,9 @@ struct PlaybackFormalModelFindingsTests {
         try await Task.sleep(for: .seconds(joinSeconds))
         await cleanup.open()
         try #require(await eventually { log.items.contains("negotiating") })
-        try await Task.sleep(for: .seconds(0.2))
+        try await Task.sleep(for: .seconds(0.05))
         #expect(!controller.playbackError.isFailed)
-        #expect(await eventually(within: 1) { controller.playbackError.isFailed })
+        #expect(await eventually(within: 0.5) { controller.playbackError.isFailed })
     }
 
     @Test func overlayNegotiationSurfacesItsOwnError() async throws {
@@ -629,14 +631,14 @@ struct PlaybackFormalModelFindingsTests {
         route.transportFailure.withValue { $0 = .networkConnectionLost }
         let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
         defer { controller.stop() }
-        controller.failedAttemptStopTimeout = 0.5
+        controller.failedAttemptStopTimeout = 0.2
         controller.start()
         try #require(await eventually { route.count(.decision, .began) == 1 })
         controller.surfaceReconnectTimeout()
         try #require(await eventually { route.count(.stop, .failed) == 1 })
         route.fail([])
         controller.reload(bitrateKbps: 2000)
-        try await Task.sleep(for: .seconds(0.2))
+        try await Task.sleep(for: .seconds(0.06))
         #expect(route.count(.stop, .began) == 1)
         #expect(await eventually { route.count(.decision, .began) == 2 })
     }
@@ -685,6 +687,7 @@ struct PlaybackFormalModelFindingsTests {
                 log.append("stop-0-end")
             })
         let controller = makeMediaBrowserController(session: session, maxVideoBitrateKbps: 0)
+        controller.finalTargetSettleNanos = 50_000_000
         controller.start()
         try #require(await eventually { log.items.contains("stop-0-begin") }, "consent never stopped the old session")
         controller.reload(bitrateKbps: 4000)
@@ -694,7 +697,7 @@ struct PlaybackFormalModelFindingsTests {
         try #require(await eventually { log.items.contains("stop-0-end") })
         // The consent continuation resumes on the main actor; today it marks the session
         // stopped. Bounded so a fixed controller (which never writes it) is not held long.
-        _ = await eventually(within: 1) { session.didStop }
+        _ = await eventually(within: 0.5) { session.didStop }
         controller.stop()
         await controller.waitForPendingStopRequests()
         withKnownIssue("TLA+ finding Jellyfin-ConsentClobbersDidStop (#531): the consent request marks the newer session stopped, so Close never stops it") {
@@ -762,6 +765,7 @@ struct PlaybackFormalModelFindingsTests {
             },
             onStopAndWait: { log.append("stop-0") })
         let controller = makeMediaBrowserController(session: session, maxVideoBitrateKbps: 0)
+        controller.finalTargetSettleNanos = 50_000_000
         controller.start()
         try #require(await eventually { controller.videoTranscodeConsent.isPending })
         controller.performUserSeek(toMs: 600_000)

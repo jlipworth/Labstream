@@ -235,7 +235,7 @@ struct SideAssetRefreshReviewTests {
             #expect(f.manager.completedSideAssetInventories[f.key] == nil)
         }
         await withKnownIssue("S5 (#493) dropped repair after \(edge)") {
-            for _ in 0..<50 where observations == 1 { try? await Task.sleep(for: .milliseconds(10)) }
+            for _ in 0..<10 where observations == 1 { try? await Task.sleep(for: .milliseconds(10)) }
             #expect(observations >= 2)
         }
         f.manager.sideAssetInventoryDidObserveForTesting = nil

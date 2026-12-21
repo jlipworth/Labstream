@@ -187,12 +187,12 @@ public enum DownloadLifecycleReducer {
             if cause != .storage { paused.history.storagePark = nil }
             return .applied(paused, fx)
         }
-        let active: Set<DownloadLifecycle> = [.admitted, .serverPrep, .transferring]
+        let isActive = lifecycle == .admitted || lifecycle == .serverPrep || lifecycle == .transferring
         let illegal = DownloadLifecycleTransition.rejected(.illegal)
 
         switch event {
         case .pause(let cause):
-            guard active.contains(lifecycle) || lifecycle == .planned || lifecycle == .paused
+            guard isActive || lifecycle == .planned || lifecycle == .paused
                     || lifecycle == .finalizing else { return illegal }
             // A finalizing body is finished: pausing never discards it; finalization resumes.
             if lifecycle == .finalizing { return .applied(next, []) }
@@ -311,7 +311,7 @@ public enum DownloadLifecycleReducer {
             return pause(.deferredResume)
 
         case .transferInterrupted(let reason):
-            guard active.contains(lifecycle) else { return illegal }
+            guard isActive else { return illegal }
             switch reason {
             case .cancelledBySystem: return pause(.systemInterrupted)
             case .storage:
@@ -327,7 +327,7 @@ public enum DownloadLifecycleReducer {
             return fail(reason)
 
         case .backendUnavailable(let cause):
-            guard active.contains(lifecycle) || lifecycle == .paused || lifecycle == .failed
+            guard isActive || lifecycle == .paused || lifecycle == .failed
                     || lifecycle == .planned else {
                 return illegal
             }

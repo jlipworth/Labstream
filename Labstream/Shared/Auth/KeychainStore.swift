@@ -309,7 +309,7 @@ final class KeychainStore {
             try CredentialArtifactStorage.writeCredentialFallback(data, to: url, fileManager: fileManager)
             return true
         } catch {
-            NSLog("%@", "KeychainStore: file fallback save failed for \(account): \(error)")
+            NSLog("%@", "KeychainStore: file fallback save failed for \(account): \(DiagnosticRedactor.safeErrorSummary(error))")
             return false
         }
     }
