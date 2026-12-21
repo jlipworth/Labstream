@@ -47,9 +47,14 @@ behavior, including [#610](https://github.com/jlipworth/Labstream/issues/610).
 
 `PublishedBytesAgree` checks the effective media count at refresh against the record, active
 live bytes and eligible resume watermark. The aggregate also includes side assets and inactive
-rows. `Current-Mixed` gives one static row a side asset. `PublishedBytesMonotone` compares
-successive publications during a continuous transfer. A pause, relaunch or change of the
-underlying file needs a different comparison. The [range restart checks](../range-train/README.md#a-changed-resource)
+rows. `Current-Mixed` gives one static row a side asset. For paused and queued rows the blob
+cases assume positive evidence for the current attempt, path and artifact generation. A
+downloading row can use the watermark without that lookup. `DownloadRowIOPerformanceTests`
+covers the actual asynchronous lookup, replacement and invalidation.
+
+`PublishedBytesMonotone` compares successive publications during a continuous transfer.
+A pause, relaunch or change of the underlying file needs a different comparison.
+The [range restart checks](../range-train/README.md#a-changed-resource)
 cover discarding a prior file’s optimistic bytes after the server changes its validator.
 
 `RowSampleVisible` requires a speed when the row has a baseline, new bytes and no suppression.

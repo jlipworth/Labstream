@@ -876,10 +876,12 @@ The models in `specs/downloads/` cover different decisions at different scales.
 |---|---|
 | `base/` and `status/` | Does the reducer agree with Swift? Do phase, waiting captions, ordered actions and the bulk control match the published snapshot? Are progress, throughput and stall signals consistent? |
 | `offline/` | Which file scan can change the restricted Offline entry gate? Can a late Play request open a deleted or replaced attempt? |
-| `admission/` | Can a waiting row start, pause, recover and finish supervision? Can a late write leave a request stuck? Do season plans preserve order and prep spacing? |
+| `admission/` | Can a waiting row start, pause, recover and finish supervision? Can a late write leave a request stuck? Do season plans preserve order and prep spacing? Can a superseded metadata reply authorize a transfer? |
 | `prep-lane/` and `server-prep/` | Which server owns a job, when can its scanner reattach it, and who gets the next transfer slot? |
-| `session/` and `range-train/` | Which transfers can send keepalives? How do task ownership, retries, checkpoints, finalization and publication survive interruptions? |
-| `cleanup/`, `wake/`, `side-assets/` and `storage/` | What work survives deletion, an OS wake or a failed write? What counts against the storage limit? |
+| `session/` | Which transfers can send keepalives? Can a redelivery, failed rename or crash lose a body before publication? |
+| `range-train/` | Can a recovered segment join this file? Does a changed validator consume a restart and retire the previous file's displayed bytes? |
+| `side-assets/` | Does a completed row fetch assets for the saved Part? Can one launch recover missing work while another backend is offline? |
+| `cleanup/`, `wake/` and `storage/` | What work survives deletion, an OS wake or a failed write? What counts against the storage limit? |
 
 Each model declares its Swift inputs on `\* MODELS:` lines. Its folder README explains bounds,
 traces and expected violations. `specs/README.md` describes the runner. A `Finding` is a current
