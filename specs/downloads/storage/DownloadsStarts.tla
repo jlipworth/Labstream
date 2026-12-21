@@ -1,4 +1,4 @@
----------------------- MODULE DownloadsStorageStarts ------------------------
+-------------------------- MODULE DownloadsStarts ---------------------------
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+SeasonPlanner.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+Admission.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+Plex.swift

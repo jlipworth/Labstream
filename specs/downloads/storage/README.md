@@ -12,7 +12,7 @@ swift test --package-path PMSKit --no-parallel --filter DownloadsFormalModelStor
 `DownloadsCap.tla` shares the contribution, replacement projection and limit check
 between two models. `DownloadsStorage.tla` treats the cap decision and starting
 reservation as one step. Its `CapHonoured` result assumes that ordering.
-`DownloadsStorageStarts.tla` checks the interval between two admission grants,
+`DownloadsStarts.tla` checks the interval between two admission grants,
 source refreshes, cap checks and transfer starts. It follows two separately
 confirmed Plex plans behind Pause All. Each needs one unit, there are two static
 slots, and both are granted before either source replies. There are no side

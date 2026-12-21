@@ -50,7 +50,7 @@
   },
   "presets": {
     "starts": {
-      "spec": "DownloadsStorageStarts",
+      "spec": "DownloadsStarts",
       "specification": "FairSpec",
       "check_deadlock": false,
       "constants": {
