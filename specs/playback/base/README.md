@@ -23,6 +23,21 @@ models share `AttachCore` for generation and item installation. Each still speci
 to detach, when to stop, and whether an overlap window is open. The restart model tracks
 additional state at attachment, including the seek intent and proxy.
 
+## Stops and teardown
+
+A targeted `SendStopFor` refers to an incarnation that has already started. This is a
+well-formedness check in the model. The client still sends only a session ID. Plex can send
+a stop before the first start lands, so it uses `RecordStop` with a reserved tag for that
+case. Such a stop can reach a later job.
+
+`StopAnswered` matches the controller, session, incarnation and send number. An unsent
+ticket stays pending even if an earlier send got an answer. `TicketSettled` and
+`JoinedWithTimeout` let a backend count a local timeout where the client actually does.
+Emby's barrier stores its own ticket results, including the failure of an unconfirmed stop.
+
+`BaseSmoke-Current-StopGuards` exercises the two boundary conditions. The reuse witness
+requires a later job under the same ID after the first stop is acknowledged.
+
 ## Contract & constants
 
 - **Guard rule:** client guards may read only controller state, sent stops and their outcomes (`SentStopFor`, `StopAckedFor`, `StopFailedFor`, `StopInFlightFor`, `PendingStopsJoined`), never `server` or ownership judgements.

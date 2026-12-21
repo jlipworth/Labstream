@@ -258,15 +258,10 @@ Init ==
 
 \* The awaited request rq of c's has an answer, or passed its timeout.
 \* A request that timed out stays on the wire.
-ReqDone(c, rq) ==
-    \A r \in StopsFor(c, rq.sid, rq.gen) :
-        r.n = rq.n => (r.status # "inFlight" \/ (StopTimesOut /\ r.late))
+ReqDone(c, rq) == StopAnswered(c, rq.sid, rq.gen, rq.n, StopTimesOut)
 
-\* waitForPendingStopRequests would return now.  A stop entry ends when
-\* its request does or times out (the base's TicketDone has no timeout).
 Joined(c) ==
-    /\ \A k \in pendingStops[c] :
-          IF k.kind = "serverStop" THEN ReqDone(c, k) ELSE TicketDone(c, k)
+    /\ JoinedWithTimeout(c, StopTimesOut)
     /\ FixTracksDeferredStop => deferred[c] = {}
 
 \* failedAttemptStopUnconfirmed is set: onStopAcknowledged returned false
@@ -1042,4 +1037,9 @@ NoInitialConsent ==
     \A c \in Controllers :
         ~(task[c] # NoTask /\ task[c].kind = "initial"
           /\ task[c].pc = "consentStop")
+
+\* Negative reachability check. Exercise the permitted two-encoder window.
+NoOwnedOverlap ==
+    \A c \in Controllers : jellyfinWindow[c] => Cardinality(Owned(c)) < 2
+
 =============================================================================

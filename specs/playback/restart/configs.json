@@ -29,6 +29,8 @@
       "StopDetachesFirst": "TRUE",
       "AttachChecksGeneration": "TRUE",
       "SeekClearChecksGeneration": "TRUE",
+      "SeekTickStep": "24",
+      "SeekHoldMutation": "\"none\"",
       "ResumeSeekGuarded": "TRUE",
       "RetryPreservesPause": "TRUE",
       "EscalateOnExhaustedBudget": "TRUE",
@@ -58,6 +60,47 @@
     ]
   },
   "configs": {
+    "Current-SeekDeadline": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "SessionIds": "{s1}", "MaxGeneration": "4", "MaxUserActions": "2",
+        "SeekTickStep": "1", "RestartBudget": "5",
+        "UserPauses": "FALSE", "ResumeSeeks": "FALSE", "UsesProxy": "FALSE"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["SeekHoldReleased", "SeekRearms", "SeekDeadlineHonored"]
+    },
+    "Mutant-SeekReleasesEarly": {
+      "expect": "violation SeekDeadlineHonored",
+      "constants": {
+        "SessionIds": "{s1}", "MaxGeneration": "4", "MaxUserActions": "1",
+        "SeekTickStep": "1", "SeekHoldMutation": "\"early\"", "UsesProxy": "FALSE"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["SeekDeadlineHonored"]
+    },
+    "Mutant-SeekNoCeiling": {
+      "expect": "violation TEMPORAL",
+      "note": "SeekHoldReleased fails without the timeout when the new item never lands.",
+      "specification": "FairSpec",
+      "constants": {
+        "SessionIds": "{s1}", "MaxGeneration": "4", "MaxUserActions": "1",
+        "SeekTickStep": "1", "SeekHoldMutation": "\"noCeiling\"",
+        "UserPauses": "FALSE", "ResumeSeeks": "FALSE", "UsesProxy": "FALSE"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["SeekHoldReleased"]
+    },
+    "Mutant-SeekInheritsDeadline": {
+      "expect": "violation SeekRearms",
+      "constants": {
+        "SessionIds": "{s1}", "MaxGeneration": "4", "SeekTickStep": "1",
+        "SeekHoldMutation": "\"oldTimer\"", "UserPauses": "FALSE", "UsesProxy": "FALSE"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["SeekRearms"]
+    },
     "Current-AutoRecovery": {
       "expect": "pass",
       "constants": {
@@ -147,7 +190,37 @@
       "expect": "pass",
       "constants": { "RejectedResultStopped": "FALSE", "StopLatchPerSession": "FALSE" },
       "invariants_remove": ["NoOrphansOutsideLostAnswer"],
-      "properties": ["BoundedRestarts"]
+      "properties": ["BoundedRestarts", "PlexReloadPreservesHold"]
+    },
+    "Mutant-NoStop-CloseCleansUpOutsideRaceAndLost": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": { "SessionIds": "{s1}", "MaxUserActions": "0", "UsesProxy": "FALSE", "CloseSendsFinalStop": "FALSE" },
+      "invariants": ["TypeOK"],
+      "properties": ["CloseCleansUpOutsideRaceAndLost"]
+    },
+    "Mutant-NoStop-AbandonedSessionStoppedOutsideLost": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": { "SessionIds": "{s1}", "MaxUserActions": "0", "UsesProxy": "FALSE", "CloseSendsFinalStop": "FALSE" },
+      "invariants": ["TypeOK"],
+      "properties": ["AbandonedSessionStoppedOutsideLost"]
+    },
+    "Mutant-NoStop-AbandonedSessionStopped": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": { "SessionIds": "{s1}", "MaxUserActions": "0", "UsesProxy": "FALSE", "CloseSendsFinalStop": "FALSE" },
+      "invariants": ["TypeOK"],
+      "properties": ["AbandonedSessionStopped"]
+    },
+    "Mutant-SeekOnPlexReload": {
+      "expect": "violation PlexReloadPreservesHold",
+      "constants": {
+        "RejectedResultStopped": "FALSE", "StopLatchPerSession": "FALSE",
+        "SeekHoldMutation": "\"armOnReload\""
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["PlexReloadPreservesHold"]
     },
     "Faithful-DetachBeforeStop-off": {
       "expect": "violation DetachBeforeStop",
@@ -186,6 +259,24 @@
         "FixSettleSurvivesAttach": "TRUE"
       },
       "invariants": ["TypeOK", "JoinCoversCleanup"]
+    },
+    "Finding-ProxyEvictsPlayingItem": {
+      "expect": "violation NeverEvicted",
+      "constants": {
+        "MaxGeneration": "9", "UserSeeks": "FALSE", "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE", "EnvFails": "FALSE"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["NeverEvicted"]
+    },
+    "Proposed-ProxyDoesNotEvict": {
+      "expect": "pass",
+      "constants": {
+        "MaxGeneration": "9", "UserSeeks": "FALSE", "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE", "EnvFails": "FALSE", "FixProxyRecheck": "TRUE"
+      },
+      "invariants": ["TypeOK", "ProxyOwnership"],
+      "properties": ["NeverEvicted"]
     },
     "Finding-ProxyAfterCleanup": {
       "expect": "violation ProxyOwnership",
@@ -436,6 +527,19 @@
       },
       "invariants": ["TypeOK"],
       "properties": ["CloseCleansUp", "AbandonedSessionStopped", "RetryRuns", "SeekHoldReleased"]
+    },
+    "Witness-ExpiryRearms": {
+      "expect": "violation NoSecondReopen",
+      "constants": {
+        "MaxUserActions": "0",
+        "MaxGeneration": "10",
+        "ExpiryRearms": "1",
+        "UsesProxy": "FALSE",
+        "SessionExpiry": "TRUE",
+        "RejectedResultStopped": "FALSE",
+        "StopLatchPerSession": "FALSE"
+      },
+      "invariants": ["TypeOK", "NoSecondReopen"]
     }
   }
 }

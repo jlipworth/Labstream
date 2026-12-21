@@ -975,4 +975,11 @@ ReopenSettles ==
 CloseCleansUp ==
     \A c \in Controllers :
         st[c].life = "closed" ~> unwinding[c] = {} /\ Joined(c)
+
+\* Negative reachability check. Attach the successor after an acknowledged stop.
+NoAttachAfterBarrier ==
+    \A c \in Controllers : item[c] = "attached" /\ st[c].sess # NoJ =>
+        ~\E k \in 1..bar[c].n :
+            bar[c].tix[k].res = "ok" /\ bar[c].tix[k].job # st[c].sess
+
 =============================================================================

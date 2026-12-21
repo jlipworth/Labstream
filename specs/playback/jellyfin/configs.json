@@ -45,6 +45,16 @@
     ]
   },
   "configs": {
+    "Mutant-TooFewGenerations": {
+      "expect": "violation GenerationsSuffice",
+      "constants": { "MaxGeneration": "3" },
+      "invariants": ["GenerationsSuffice"]
+    },
+    "Mutant-TooFewIds": {
+      "expect": "violation IdsSuffice",
+      "constants": { "SessionIds": "{s1}", "IdReuse": "\"never\"" },
+      "invariants": ["IdsSuffice"]
+    },
     "Current-Consent": {
       "expect": "pass",
       "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE" },
@@ -445,6 +455,13 @@
         "FixTracksDeferredStop": "TRUE"
       },
       "invariants": ["TypeOK", "StopNeverKillsSuccessor", "GenerationsSuffice", "IdsSuffice"]
+    },
+    "Witness-Overlap": {
+      "expect": "violation NoOwnedOverlap",
+      "constants": {
+        "MaxUserActions": "1"
+      },
+      "invariants": ["TypeOK", "NoOwnedOverlap"]
     }
   }
 }

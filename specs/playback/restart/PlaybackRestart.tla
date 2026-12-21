@@ -2,6 +2,7 @@
 \* MODELS: Labstream/Shared/Player/PlaybackController.swift
 \* MODELS: Labstream/Shared/Player/PlaybackRestartIntent.swift
 \* MODELS: Labstream/Shared/Player/PlaybackPositionModels.swift
+\* MODELS: Labstream/Shared/Player/PlayerChromeInteraction.swift
 \* MODELS: PMSKit/Sources/PMSKit/Transcode/SeekRestartBudget.swift
 \* MODELS: PMSKit/Sources/PMSKit/Transcode/FinalTargetRebuildPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Transcode/AdaptiveBitratePolicy.swift
@@ -21,7 +22,7 @@
 (*   Player    Fail, StallWatchdog, StartupDeadline, AbrSwitch,            *)
 (*             ObservePlaying, SessionExpiredReopen, HealthyHeartbeat,    *)
 (*             ReadyToPlay, ResumeSeekComplete, SeekComplete,              *)
-(*             SeekHoldCeiling                                             *)
+(*             ScrubberTick                                                *)
 (*   Timers    SeekSettle (finalTargetSettleTask), RetryProceeds and       *)
 (*             RetryBails (failureRetryTask after                          *)
 (*             waitForPendingStopRequests)                                 *)
@@ -87,6 +88,8 @@ CONSTANTS
     StopDetachesFirst,
     AttachChecksGeneration,
     SeekClearChecksGeneration,
+    SeekTickStep,          \* 1 for each scrubber poll, 24 to collapse a quiet interval
+    SeekHoldMutation,      \* release early, skip the ceiling or keep an earlier target's timer
     ResumeSeekGuarded,
     RetryPreservesPause,
     EscalateOnExhaustedBudget,
@@ -125,7 +128,9 @@ CONSTANTS
         \* (shipping since #526)
 
 ASSUME /\ MaxUserActions \in Nat
-       /\ RestartBudget \in Gens
+       /\ RestartBudget \in Nat
+       /\ SeekTickStep \in {1, SeekDeadline}
+       /\ SeekHoldMutation \in {"none", "noCeiling", "oldTimer", "early", "armOnReload"}
        /\ AbrRungs \in Nat
        /\ AbrMaxChanges \in Nat
        /\ AutoRestartBound \in Nat
@@ -240,8 +245,15 @@ BreachKinds ==
     \cup ({"racedProxy"} \X ProxyGens)
     \cup ({"lostAnswer"} \X SessionIds)
 
+\* At most one hold generation per user action plus one at a restart
+\* and one when its tail redispatches a pending target. Saturating this
+\* counter could let an older native seek clear a newer hold at the bound.
+SeekGens == 0..(MaxUserActions + 2 * MaxGeneration)
+
 TypeOK ==
     /\ BaseTypeOK
+    /\ \A c \in Controllers : seekHold[c].gen \in SeekGens
+    /\ budget \in [Controllers -> 0..RestartBudget]
     /\ life \in [Controllers -> Lives]
     /\ failed \in [Controllers -> BOOLEAN]
     /\ cur \in [Controllers ->
@@ -249,7 +261,7 @@ TypeOK ==
                     stopped : BOOLEAN]]
     /\ latch \in [Controllers -> BOOLEAN]
     /\ retryGen \in [Controllers -> Gens]
-    /\ seekDone \in [Controllers -> SUBSET Gens]
+    /\ seekDone \in [Controllers -> SUBSET SeekGens]
     /\ resumeGen \in [Controllers -> Gens]
     /\ resumeDone \in [Controllers -> SUBSET Gens]
     /\ playing \in [Controllers -> BOOLEAN]
@@ -309,14 +321,11 @@ Init ==
 \* surfaceFailure and stop() clear it whenever they cancel the task.
 RebuildActive(c) == task[c] # NoTask /\ task[c].rb
 
-\* seekHold.begin: a new generation, held.
-HoldBegin(c) == [gen |-> seekHold[c].gen + 1, held |-> TRUE]
-\* The same at the bound of the model, for a step that cannot be skipped.
-HoldBeginBounded(c) ==
-    [gen |-> IF seekHold[c].gen < MaxGeneration THEN seekHold[c].gen + 1
-             ELSE seekHold[c].gen,
-     held |-> TRUE]
-HoldClear(c) == [seekHold[c] EXCEPT !.held = FALSE]
+\* Every seek, including a new target during a drag, re-arms the ceiling.
+HoldBegin(c) ==
+    [gen |-> seekHold[c].gen + 1, held |-> TRUE,
+     elapsed |-> IF SeekHoldMutation = "oldTimer" THEN seekHold[c].elapsed ELSE 0]
+HoldClear(c) == [seekHold[c] EXCEPT !.held = FALSE, !.elapsed = 0]
 
 InFlightStops(c, s, i) ==
     {r \in StopsFor(c, s, i) : r.status = "inFlight"}
@@ -350,7 +359,7 @@ TailFires(c, t, failedNow) == t.rb /\ pendingTarget[c] /\ ~failedNow
 Tail(c, t, failedNow, g) ==
     IF TailFires(c, t, failedNow)
     THEN /\ settle' = Upd(settle, c, g)
-         /\ seekHold' = Upd(seekHold, c, HoldBeginBounded(c))
+         /\ seekHold' = Upd(seekHold, c, HoldBegin(c))
     ELSE UNCHANGED <<settle, seekHold>>
 
 \* The bounds leave room for one more task: a generation for the restart,
@@ -367,6 +376,8 @@ RoomToRestart(c) ==
 \* session's stop goes out here and the task waits for it.  The caller
 \* sets budget, pendingTarget, seekRun, startupArmed, rung, autoRun,
 \* userLeft, retryGen, latch, failed, paused and breach.
+PlexStreaming == ~RejectedResultStopped /\ ~StopLatchPerSession
+
 RestartCore(c, rb) ==
     /\ RoomToRestart(c)
     /\ starts' = starts + 1
@@ -384,7 +395,11 @@ RestartCore(c, rb) ==
     /\ item' = Upd(item, c, Detached(c))
     /\ playing' = Upd(playing, c, FALSE)
     /\ settle' = Upd(settle, c, 0)
-    /\ seekHold' = Upd(seekHold, c, HoldBeginBounded(c))
+    \* reopenRemoteStream and a final-target rebuild dispatch a hold.
+    \* Plex beginStreaming alone does not start or renew a seek timer.
+    /\ IF rb \/ ~PlexStreaming \/ SeekHoldMutation = "armOnReload"
+       THEN seekHold' = Upd(seekHold, c, HoldBegin(c))
+       ELSE UNCHANGED seekHold
     /\ UNCHANGED <<itemGen, proxy, jellyfinWindow, life, seekDone, resumeGen,
                    resumeDone, wantPause>>
 
@@ -469,7 +484,7 @@ Attach(c, t, proxyNew) ==
        /\ itemGen' = Upd(itemGen, c, g)
        /\ IF TailFires(c, t, FALSE)
           THEN /\ settle' = Upd(settle, c, g)
-               /\ seekHold' = Upd(seekHold, c, HoldBeginBounded(c))
+               /\ seekHold' = Upd(seekHold, c, HoldBegin(c))
           ELSE /\ settle' = Upd(settle, c,
                       IF FixSettleSurvivesAttach /\ settle[c] # 0
                       THEN g ELSE settle[c])
@@ -574,7 +589,6 @@ UserSeek(c) ==
     /\ UserSeeks
     /\ life[c] = "open"
     /\ userLeft[c] > 0
-    /\ seekHold[c].gen < MaxGeneration
     /\ UserSeekNative(c) \/ UserSeekRebuild(c)
     /\ startupArmed' = Upd(startupArmed, c, TRUE)
     /\ autoRun' = Upd(autoRun, c, 0)
@@ -776,7 +790,7 @@ AbrSwitch(c) ==
 \*
 ExpiryItem(c) ==
     /\ SessionExpiry
-    /\ ~RejectedResultStopped /\ ~StopLatchPerSession  \* Plex streaming
+    /\ PlexStreaming
     /\ life[c] = "open" /\ ~failed[c]
     /\ item[c] = "attached" /\ itemGen[c] = gen[c]
 
@@ -872,14 +886,26 @@ SeekComplete(c, g) ==
                    wantPause, settle, pendingTarget, startupArmed, rung, abrLeft,
                    autoRun, seekRun, userLeft, starts>>
 
-\* clearSeekHoldIfLanded: the clock reached the target, or the 12-second
-\* ceiling passed.  The deadline is not a field: it can always fire.
-SeekHoldCeiling(c) ==
-    /\ UNCHANGED expiryVars
+\* A ready/tick observation can see the clock reach the target. A
+\* seek completion has a separate generation check (SeekComplete).
+PollHold(c, next) ==
     /\ seekHold[c].held
-    /\ seekHold' = Upd(seekHold, c, HoldClear(c))
+    /\ seekHold' = Upd(seekHold, c, next)
     /\ UNCHANGED <<serverVars, gen, itemGen, item, task, unwinding, budget,
-                   paused, proxy, pendingStops, jellyfinWindow, ownVars>>
+                   paused, proxy, pendingStops, jellyfinWindow, ownVars, expiryVars>>
+
+SeekLanded(c) == item[c] = "attached" /\ PollHold(c, HoldClear(c))
+
+\* tickCustomScrubberClock checks elapsed uptime even while not playing.
+\* Fairness is on observation. It cannot force a missing release.
+ScrubberTick(c) ==
+    LET age == seekHold[c].elapsed + SeekTickStep
+    IN PollHold(c,
+           IF age < (IF SeekHoldMutation = "early" THEN SeekDeadline - 1 ELSE SeekDeadline)
+           THEN [seekHold[c] EXCEPT !.elapsed = age]
+           ELSE IF SeekHoldMutation = "noCeiling"
+                THEN [seekHold[c] EXCEPT !.elapsed = SeekDeadline]
+                ELSE HoldClear(c))
 
 \* finalTargetSettleTask wakes after its debounce.  The cooldown answer
 \* of the budget (.deferred) only re-arms the same timer and is left out.
@@ -1127,8 +1153,9 @@ Next ==
           \/ Fail(c) \/ NegotiateFails(c)
           \/ StallWatchdog(c) \/ StartupDeadline(c) \/ AbrSwitch(c)
           \/ ObservePlaying(c) \/ SessionExpiredReopen(c) \/ HealthyHeartbeat(c)
-          \/ ReadyToPlay(c) \/ SeekSettle(c) \/ SeekHoldCeiling(c)
-          \/ \E g \in Gens : SeekComplete(c, g) \/ ResumeSeekComplete(c, g)
+          \/ ReadyToPlay(c) \/ SeekSettle(c) \/ SeekLanded(c) \/ ScrubberTick(c)
+          \/ \E g \in seekDone[c] : SeekComplete(c, g)
+          \/ \E g \in resumeDone[c] : ResumeSeekComplete(c, g)
           \/ TaskStep(c)
           \/ \E g \in ProxyGens : ProxyStopRuns(c, g)
 
@@ -1146,9 +1173,9 @@ Fairness ==
           /\ WF_vars(RetryProceeds(c))
           /\ WF_vars(RetryBails(c))
           /\ WF_vars(SeekSettle(c))
-          /\ WF_vars(SeekHoldCeiling(c))
+          /\ WF_vars(ScrubberTick(c))
           /\ WF_vars(CloseDetach(c))
-          /\ WF_vars(\E g \in Gens : SeekComplete(c, g))
+          /\ WF_vars(\E g \in seekDone[c] : SeekComplete(c, g))
           /\ WF_vars(\E g \in ProxyGens : ProxyStopRuns(c, g))
 
 FairSpec == Spec /\ Fairness
@@ -1228,6 +1255,16 @@ DetachBeforeStop ==
     \A c \in Controllers :
         item[c] = "attached" /\ cur[c] # NoCur =>
             ~SentStopFor(c, cur[c].sid, cur[c].inc)
+
+\* #524's two-restart ordering. Attach installs the proxy of generation
+\* g and the item of generation g+1. A late task cannot put an older
+\* proxy in the slot while that same item stays attached.
+NeverEvicted ==
+    [][\A c \in Controllers :
+          (/\ item[c] = "attached" /\ item'[c] = "attached"
+           /\ itemGen'[c] = itemGen[c] /\ proxy[c].slot + 1 = itemGen[c]
+           /\ proxy[c].slot \in proxy[c].live /\ proxy'[c].slot # 0)
+          => proxy'[c].slot >= proxy[c].slot]_vars
 
 \* Every listener is the one in the slot or is being stopped, and the
 \* slot is empty after Close and while a failure is showing.
@@ -1340,9 +1377,26 @@ AbandonedSessionStopped ==
 RetryRuns ==
     \A c \in Controllers : retryGen[c] # 0 ~> retryGen[c] = 0
 
-\* The scrubber is never held for ever.  This holds by construction:
-\* SeekHoldCeiling is enabled whenever the hold is, under weak fairness.
-\* It is kept as a check of the model, not of the code.
+\* No landing, cancellation or completion on this step. Only the
+\* observation at 12 seconds can clear a target held for the whole interval.
+SeekDeadlineHonored ==
+    [][\A c \in Controllers : ScrubberTick(c) =>
+          LET tick == seekHold[c].elapsed + SeekTickStep
+          IN IF tick < 24 THEN seekHold'[c].held /\ seekHold'[c].elapsed = tick
+             ELSE ~seekHold'[c].held]_vars
+
+\* A later seek cannot inherit elapsed time from an earlier target.
+SeekRearms ==
+    [][\A c \in Controllers :
+          (seekHold'[c].gen > seekHold[c].gen /\ seekHold'[c].held)
+          => seekHold'[c].elapsed = 0]_vars
+
+PlexReloadPreservesHold ==
+    [][\A c \in Controllers : PlexStreaming /\ UserQuality(c) =>
+          seekHold'[c] = seekHold[c]]_vars
+
+\* During a missed landing the active UI must still poll the hold.
+\* User and automatic seek initiations are bounded in these runs.
 SeekHoldReleased ==
     \A c \in Controllers : seekHold[c].held ~> ~seekHold[c].held
 
@@ -1354,4 +1408,10 @@ SeekHoldReleased ==
 \* only life = "open" and room for Terminal's bump.
 CloseStaysEnabled ==
     \A c \in Controllers : life[c] = "open" => gen[c] < MaxGeneration
+
+\* Negative reachability check. Spend a rearmed allowance and attach again.
+NoSecondReopen ==
+    \A c \in Controllers :
+        (ExpiryRearms = 1 /\ rearmsLeft[c] = 0 /\ ~expiryArmed[c]) => ~ExpiryItem(c)
+
 =============================================================================

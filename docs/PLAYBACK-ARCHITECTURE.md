@@ -818,6 +818,12 @@ What the models check, across the backends:
 - at most one live proxy listener, none after Close, and no upstream fetch after the proxy stops;
 - stale seek completions and stale replacements never win over newer intent. Pause intent
   survives resume-seeks and Retry. Close detaches the item before server stops go out.
+- The active scrubber releases an unlanded target at the first poll at or after 12 seconds.
+  Dispatching a newer target starts its own timer. The model checks missed completions
+  and the poll at exactly 12 seconds.
+- The Plex checks follow manual quality changes and automatic bitrate decisions through
+  the two-second stop wait. The overlap check observes the replacement request even
+  when the server has yet to start the new job.
 - Restarts without a user action are bounded. The Plex expiry cases distinguish a play request
   from a `.playing` observation on the current item. A silent reopen requires that observation
   and a fresh allowance. Three healthy heartbeat callbacks restore a spent allowance. A load

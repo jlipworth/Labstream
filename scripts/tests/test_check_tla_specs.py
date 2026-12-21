@@ -925,7 +925,7 @@ class RepositorySpecConventionTests(unittest.TestCase):
             self.assertTrue(tla_configs.iter_folder_configs(folder), f"{folder.name}: no config")
 
     def test_a_config_name_starts_with_its_kind_or_a_helper_module(self):
-        kinds = {"Current", "Liveness", "Faithful", "Mutant", "Finding", "Proposed", "Deep", "Projection"}
+        kinds = {"Current", "Liveness", "Faithful", "Mutant", "Finding", "Proposed", "Witness", "Deep", "Projection"}
         for config in self.configs():
             first = config.name.split("-")[0]
             if first in kinds or config.name == "Reducer-Conformance":
@@ -939,7 +939,7 @@ class RepositorySpecConventionTests(unittest.TestCase):
     def test_expectation_matches_the_kind_in_the_name(self):
         for config in self.configs():
             kinds = set(config.name.split("-"))
-            if kinds & {"Faithful", "Mutant", "Finding"}:
+            if kinds & {"Faithful", "Mutant", "Finding", "Witness"}:
                 self.assertTrue(config.expect.startswith("violation "), config.name)
             elif kinds & {"Current", "Liveness", "Proposed"}:
                 self.assertEqual(config.expect, "pass", config.name)

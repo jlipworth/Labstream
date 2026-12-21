@@ -107,7 +107,7 @@ SmokeSeek(c) ==
     /\ seekHold[c].gen < MaxGeneration
     /\ budget[c] > 0
     /\ seekHold' = Upd(seekHold, c, [gen |-> seekHold[c].gen + 1,
-                                     held |-> TRUE])
+                                     held |-> TRUE, elapsed |-> 0])
     /\ budget' = Upd(budget, c, budget[c] - 1)
     /\ \E p \in BOOLEAN : paused' = Upd(paused, c, p)
     /\ UNCHANGED <<serverVars, gen, itemGen, item, task, unwinding, proxy,
@@ -186,7 +186,20 @@ Spec == Init /\ [][Next]_vars
 -----------------------------------------------------------------------------
 (* Properties                                                              *)
 
-TypeOK == BaseTypeOK
+TypeOK == BaseTypeOK /\ budget \in [Controllers -> 0..1]
+
+\* The next request number is still unsent, even after an earlier
+\* request for the same job has an answer.
+UnsentTicketWaits ==
+    \A c \in Controllers, s \in SessionIds, g \in Incarnations :
+       ~TicketDone(c, ServerStopTicket(NextStopReq(c, s, g)))
+
+\* A targeted stop needs an actual job. Plex's stop before any start
+\* is explicitly untargeted.
+NoFutureStop ==
+    \A c \in Controllers, s \in SessionIds :
+        NextIncarnation(s) \in Incarnations =>
+            ~ENABLED SendStopFor(c, s, NextIncarnation(s))
 
 \* When the pending stops are joined, no cleanup this controller started is
 \* still running.  It holds only because every cleanup has a ticket.
@@ -196,4 +209,10 @@ JoinCoversCleanup ==
             /\ \A r \in stopReqs : r.c = c => r.status # "inFlight"
             /\ UnslottedListeners(c) = {}
             /\ unwinding[c] = {}
+
+\* Negative reachability check. Reuse a previously stopped session ID.
+NoReuseAfterAck ==
+    \A c \in Controllers, s \in SessionIds :
+        StopAckedFor(c, s, 1) => Latest(s) <= 1
+
 =============================================================================

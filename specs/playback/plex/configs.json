@@ -11,6 +11,7 @@
       "IdsNeverShared": "TRUE",
       "StopEndsAllUnderId": "FALSE",
       "MaxUserActions": "2",
+      "MaxAdaptations": "0",
       "EnvFails": "TRUE",
       "RestartFromFailure": "FALSE",
       "WarmRetries": "TRUE",
@@ -42,6 +43,10 @@
     ]
   },
   "configs": {
+    "Current-Adaptive": {
+      "expect": "pass",
+      "constants": { "MaxUserActions": "1", "MaxAdaptations": "1" }
+    },
     "Current-Consent": {
       "expect": "pass",
       "constants": { "MaxGeneration": "19", "ConsentPossible": "TRUE" },
@@ -203,6 +208,16 @@
       "constants": { "CancelledStopCanLand": "TRUE" },
       "invariants": ["StopNeverKillsSuccessor"]
     },
+    "Finding-AdaptiveStartBeforeStop": {
+      "expect": "violation StartWaitsForLateStop",
+      "note": "A bitrate decision alone can restart after the two-second wait (#529).",
+      "constants": {
+        "MaxUserActions": "0", "MaxAdaptations": "1", "EnvFails": "FALSE", "WarmRetries": "FALSE",
+        "LateStarts": "TRUE", "StopsCanBeLate": "TRUE"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["StartWaitsForLateStop"]
+    },
     "Finding-LateStopPilesUp": {
       "expect": "violation OneEncoder",
       "constants": { "StopsCanBeLate": "TRUE" },
@@ -284,6 +299,22 @@
       "constants": { "WaitsForPreviousStop": "FALSE" },
       "invariants": ["OneEncoderOutsideCancelledStops"]
     },
+    "Liveness-DetachedStopTimeout": {
+      "expect": "pass",
+      "note": "A detached stop can hit its local deadline even when the server never replies.",
+      "specification": "ClockFairSpec",
+      "constants": { "MaxUserActions": "0", "WarmRetries": "FALSE", "StopsCanBeLate": "TRUE" },
+      "invariants": ["TypeOK"],
+      "properties": ["CloseCleansUp"]
+    },
+    "Mutant-NoDetachedStopTimeout": {
+      "expect": "violation TEMPORAL",
+      "note": "No response and no timeout leaves a pending cleanup ticket.",
+      "specification": "ClockFairSpec",
+      "constants": { "MaxUserActions": "0", "WarmRetries": "FALSE", "StopsCanBeLate": "FALSE" },
+      "invariants": ["TypeOK"],
+      "properties": ["CloseCleansUp"]
+    },
     "Mutant-UnboundedStopWait": {
       "expect": "violation TEMPORAL",
       "specification": "ClockFairSpec",
@@ -313,8 +344,28 @@
       "invariants": [],
       "properties": ["RestartSettles", "CloseCleansUp"]
     },
+    "Proposed-AdaptiveWaits": {
+      "expect": "pass",
+      "constants": {
+        "MaxUserActions": "0", "MaxAdaptations": "1", "EnvFails": "FALSE", "WarmRetries": "FALSE",
+        "LateStarts": "TRUE", "StopsCanBeLate": "TRUE", "FixStartAfterOwnStops": "TRUE"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["StartWaitsForLateStop"]
+    },
+    "Witness-AdaptiveAfterLateAck": {
+      "expect": "violation NoReplacementAfterLateAck",
+      "note": "The proposed wait still attaches after a late answer, without a user tap.",
+      "constants": {
+        "MaxUserActions": "0", "MaxAdaptations": "1", "EnvFails": "FALSE", "WarmRetries": "FALSE",
+        "LateStarts": "TRUE", "StopsCanBeLate": "TRUE", "FixStartAfterOwnStops": "TRUE"
+      },
+      "invariants": ["TypeOK", "NoReplacementAfterLateAck"],
+      "properties": ["StartWaitsForLateStop"]
+    },
     "Proposed-StartAfterOwnStops": {
       "expect": "pass",
+      "properties": ["StartWaitsForLateStop"],
       "constants": {
         "StopEndsAllUnderId": "TRUE",
         "RestartFromFailure": "TRUE",

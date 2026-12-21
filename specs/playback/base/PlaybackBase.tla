@@ -326,10 +326,21 @@ NextStopReq(c, s, g) ==
     [c |-> c, sid |-> s, gen |-> g, n |-> Cardinality(StopsFor(c, s, g)),
      status |-> "inFlight", late |-> FALSE]
 
-SendStopFor(c, s, g) ==
+\* The wire request itself carries a session ID. A stop that an owner
+\* targets at an incarnation must refer to one already created. Plex
+\* also sends untargeted stops before any start has landed.
+RecordStop(c, s, g) ==
     /\ g \in Incarnations
     /\ stopReqs' = stopReqs \cup {NextStopReq(c, s, g)}
     /\ server' = Settled(server, stopReqs')
+
+SendStopFor(c, s, g) == g \in Started(s) /\ RecordStop(c, s, g)
+
+\* A ticket that has no request cannot be complete. Match the exact
+\* send number, including when an earlier stop already got a reply.
+StopAnswered(c, s, g, n, allowTimeout) ==
+    \E r \in StopsFor(c, s, g) :
+        r.n = n /\ (r.status # "inFlight" \/ (allowTimeout /\ r.late))
 
 -----------------------------------------------------------------------------
 (* Server actions.  Each is conjoined with UNCHANGED ctlVars and the       *)

@@ -67,8 +67,10 @@ IsTask(t) ==
     /\ t.pc \in STRING
     /\ t.sid \in SessionIds \cup {NoSession}
 
-SeekHolds == [gen : Gens, held : BOOLEAN]
-NoHold == [gen |-> 0, held |-> FALSE]
+\* Half-second units for PlaybackController's 12 s seek ceiling.
+SeekDeadline == 24
+SeekHolds == [gen : Nat, held : BOOLEAN, elapsed : 0..SeekDeadline]
+NoHold == [gen |-> 0, held |-> FALSE, elapsed |-> 0]
 
 ProxyGens == 1..MaxGeneration
 ProxyStates == [slot : Gens, live : SUBSET ProxyGens]
@@ -103,7 +105,7 @@ ControllerTypeOK ==
         /\ \A t \in unwinding[c] : IsTask(t)
         /\ \A t \in pendingStops[c] : IsTicket(t)
     /\ seekHold \in [Controllers -> SeekHolds]
-    /\ budget \in [Controllers -> Gens]
+    /\ budget \in [Controllers -> Nat]
     /\ paused \in [Controllers -> BOOLEAN]
     /\ proxy \in [Controllers -> ProxyStates]
     /\ jellyfinWindow \in [Controllers -> BOOLEAN]
@@ -146,15 +148,18 @@ IsCurrentTask(c, t) == t = task[c]
 \* Listeners that are not the proxy in the slot.
 UnslottedListeners(c) == proxy[c].live \ {proxy[c].slot}
 
-TicketDone(c, t) ==
-    CASE t.kind = "serverStop" ->
-            \A r \in StopsFor(c, t.sid, t.gen) :
-                r.n = t.n => r.status # "inFlight"
+TicketSettled(c, t, allowTimeout) ==
+    CASE t.kind = "serverStop" -> StopAnswered(c, t.sid, t.gen, t.n, allowTimeout)
       [] t.kind = "proxyStop" -> t.gen \notin proxy[c].live
       [] t.kind = "taskJoin" -> ~TaskRuns(c, t.gen)
 
-\* waitForPendingStopRequests would return now.
-PendingStopsJoined(c) == \A t \in pendingStops[c] : TicketDone(c, t)
+TicketDone(c, t) == TicketSettled(c, t, FALSE)
+
+\* waitForPendingStopRequests would return now. A local timeout does
+\* not remove the request from the wire.
+JoinedWithTimeout(c, allowTimeout) ==
+    \A t \in pendingStops[c] : TicketSettled(c, t, allowTimeout)
+PendingStopsJoined(c) == JoinedWithTimeout(c, FALSE)
 
 -----------------------------------------------------------------------------
 (* Shared task updates. Callers choose the guard and all other state.       *)
