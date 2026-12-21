@@ -659,11 +659,13 @@ actor ControlledAsyncCall<Key: Hashable & Sendable, Output: Sendable> {
     }
 
     func waitUntilStarted(count: Int, timeout: Duration) async -> Bool {
-        await waitUntil(timeout: timeout) { started, _ in started.count >= count }
+        _ = await waitUntil(timeout: timeout) { started, _ in started.count >= count }
+        return startedKeys.count == count
     }
 
     func waitUntilCount(of key: Key, equals target: Int, timeout: Duration = .seconds(10)) async -> Bool {
-        await waitUntil(timeout: timeout) { started, _ in started.count { $0 == key } >= target }
+        _ = await waitUntil(timeout: timeout) { started, _ in started.count { $0 == key } >= target }
+        return startedKeys.count { $0 == key } == target
     }
 
     func waitUntilStarted(_ key: Key) async {

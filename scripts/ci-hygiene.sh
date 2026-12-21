@@ -119,6 +119,7 @@ import fnmatch
 import hashlib
 import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -132,6 +133,19 @@ def fail(message: str) -> None:
 tracked_raw = subprocess.check_output(["git", "ls-files", "-z"])
 tracked = [p.decode("utf-8", "surrogateescape") for p in tracked_raw.split(b"\0") if p]
 tracked_set = set(tracked)
+
+diff_attrs: dict[str, str] = {}
+if tracked:
+    attr_raw = subprocess.check_output(
+        ["git", "check-attr", "--stdin", "-z", "diff"],
+        input=tracked_raw,
+    )
+    parts = attr_raw.split(b"\0")
+    # Triples: <path>\0<attr>\0<value>\0
+    for i in range(0, len(parts) - 2, 3):
+        attr_path = parts[i].decode("utf-8", "surrogateescape")
+        attr_value = parts[i + 2].decode("utf-8", "replace")
+        diff_attrs[attr_path] = attr_value
 
 if "Signing.local.xcconfig" in tracked_set:
     fail("Signing.local.xcconfig must not be tracked")
@@ -216,14 +230,23 @@ id_digest_hit = False
 
 for path in tracked:
     file_path = Path(path)
-    if not file_path.is_file() or file_path.is_symlink():
+    try:
+        st = os.lstat(file_path)
+    except FileNotFoundError:
+        continue
+    except OSError as exc:
+        fail(f"failed to stat tracked file {path}: {exc}")
+    if stat.S_ISLNK(st.st_mode) or stat.S_ISDIR(st.st_mode):
+        continue
+    diff_attr = diff_attrs.get(path, "unspecified")
+    if diff_attr == "unset":
         continue
     try:
         raw = file_path.read_bytes()
-    except OSError:
-        continue
-    # Match `git grep -I` binary file heuristic.
-    if b"\x00" in raw[:8192]:
+    except OSError as exc:
+        fail(f"failed to read tracked file {path}: {exc}")
+    # Match `git grep -I` binary heuristic (first 8,000 bytes, unless `.gitattributes` sets `diff`).
+    if diff_attr != "set" and b"\x00" in raw[:8000]:
         continue
     text = raw.decode("utf-8", errors="replace")
 
@@ -297,9 +320,13 @@ if archive_hits:
     fail("public archive docs contain machine-local paths or private-LAN IP examples; scrub to placeholders such as /path/to/labstream or 192.0.2.10")
 PY
 
-if [[ -f pyproject.toml && -d scripts/tests ]]; then
+if [[ -f pyproject.toml ]]; then
+  [[ -d scripts/tests ]] || fail "pyproject.toml is present but scripts/tests directory is missing"
+  if ! command -v uv >/dev/null 2>&1; then
+    fail "uv is required to run Python tooling tests (requires Python >= 3.11); install uv or run outside this hygiene gate"
+  fi
   printf '== Python tooling tests ==\n'
-  python3 - <<'PY'
+  uv run python - <<'PY'
 from __future__ import annotations
 
 import collections
@@ -309,6 +336,7 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -343,6 +371,7 @@ for raw in sys.stdin:
         payload = {
             "ids": test_ids,
             "ran": 0,
+            "skipped": [],
             "ok": False,
             "elapsed": time.monotonic() - t0,
             "output": f"Failed to load {test_ids}: {load_error}\n",
@@ -354,10 +383,12 @@ for raw in sys.stdin:
         payload = {
             "ids": test_ids,
             "ran": res.testsRun,
+            "skipped": [[test.id(), reason] for test, reason in res.skipped],
             "ok": res.wasSuccessful(),
             "elapsed": time.monotonic() - t0,
             "output": buf.getvalue(),
         }
+    sys.stderr.flush()
     result_out.write(json.dumps(payload) + "\n")
     result_out.flush()
 """
@@ -377,6 +408,9 @@ if not cases:
     print("ERROR: no Python tests discovered under scripts/tests", file=sys.stderr)
     raise SystemExit(1)
 
+base_setup_class = getattr(unittest.TestCase.setUpClass, "__func__", unittest.TestCase.setUpClass)
+base_teardown_class = getattr(unittest.TestCase.tearDownClass, "__func__", unittest.TestCase.tearDownClass)
+
 class_groups: dict[type, list[str]] = collections.OrderedDict()
 units: list[tuple[str, list[str]]] = []
 discovery_errors: list[tuple[str, str]] = []
@@ -391,10 +425,9 @@ for case in cases:
             buf_runner_out.append(tb)
         discovery_errors.append((case.id(), "\n".join(buf_runner_out)))
         continue
-    has_class_fixture = (
-        cls.setUpClass is not unittest.TestCase.setUpClass
-        or cls.tearDownClass is not unittest.TestCase.tearDownClass
-    )
+    cls_setup = getattr(cls.setUpClass, "__func__", cls.setUpClass)
+    cls_teardown = getattr(cls.tearDownClass, "__func__", cls.tearDownClass)
+    has_class_fixture = cls_setup is not base_setup_class or cls_teardown is not base_teardown_class
     if has_class_fixture:
         class_groups.setdefault(cls, []).append(case.id())
     else:
@@ -427,13 +460,23 @@ env["PYTHONPATH"] = f"{TESTS_DIR}{os.pathsep}{existing_pp}" if existing_pp else 
 workers = min(len(units), max(1, min(12, os.cpu_count() or 4)))
 
 
+def read_stderr_slice(stderr_file, offset: int) -> str:
+    stderr_file.flush()
+    stderr_file.seek(offset)
+    data = stderr_file.read()
+    stderr_file.seek(0, os.SEEK_END)
+    return data
+
+
 def worker_loop() -> list[tuple[str, dict]]:
     r_fd, w_fd = os.pipe()
+    # Disk-backed temporary file prevents OS pipe-buffer deadlocks when a test writes large stderr.
+    stderr_file = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     proc = subprocess.Popen(
         [sys.executable, "-c", WORKER_CODE, str(TESTS_DIR), str(w_fd)],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
+        stderr=stderr_file,
         text=True,
         pass_fds=(w_fd,),
         env=env,
@@ -448,38 +491,48 @@ def worker_loop() -> list[tuple[str, dict]]:
                     mod, ids = work_queue.get_nowait()
                 except queue.Empty:
                     break
+                stderr_offset = os.fstat(stderr_file.fileno()).st_size
                 proc.stdin.write(json.dumps(ids) + "\n")
                 proc.stdin.flush()
                 line = result_in.readline()
                 if not line:
-                    err = proc.stderr.read() if proc.stderr else ""
+                    rc = proc.wait()
+                    err = read_stderr_slice(stderr_file, stderr_offset)
                     records.append((
                         mod,
                         {
                             "ids": ids,
                             "ran": 0,
+                            "skipped": [],
                             "ok": False,
                             "elapsed": 0.0,
-                            "output": f"Worker exited unexpectedly while running {ids}:\n{err}",
+                            "output": f"Worker exited unexpectedly (code {rc}) while running {ids}:\n{err}",
                         },
                     ))
                     break
-                records.append((mod, json.loads(line)))
+                rec = json.loads(line)
+                if not rec["ok"]:
+                    unit_stderr = read_stderr_slice(stderr_file, stderr_offset)
+                    if unit_stderr:
+                        rec["output"] = rec["output"] + "\n[worker stderr]\n" + unit_stderr
+                records.append((mod, rec))
             proc.stdin.close()
     finally:
-        stderr_tail = proc.stderr.read() if proc.stderr else ""
         rc = proc.wait()
         if rc != 0 and all(r["ok"] for _, r in records):
+            stderr_tail = read_stderr_slice(stderr_file, 0)
             records.append((
                 "<worker>",
                 {
                     "ids": ["<worker>"],
                     "ran": 0,
+                    "skipped": [],
                     "ok": False,
                     "elapsed": 0.0,
                     "output": f"Worker exited with code {rc}:\n{stderr_tail}",
                 },
             ))
+        stderr_file.close()
     return records
 
 
@@ -491,18 +544,34 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
 
 per_mod_count: dict[str, int] = collections.defaultdict(int)
 per_mod_elapsed: dict[str, float] = collections.defaultdict(float)
+per_mod_skipped: dict[str, list[tuple[str, str]]] = collections.defaultdict(list)
+per_mod_failed: set[str] = set()
 failures: list[tuple[str, dict]] = []
 total_tests = 0
+total_skipped = 0
 
 for mod, rec in all_records:
     per_mod_count[mod] += rec["ran"]
     per_mod_elapsed[mod] += rec["elapsed"]
+    skipped = [(item[0], item[1]) for item in rec.get("skipped", [])]
+    if skipped:
+        per_mod_skipped[mod].extend(skipped)
+        total_skipped += len(skipped)
     total_tests += rec["ran"]
     if not rec["ok"]:
+        per_mod_failed.add(mod)
         failures.append((mod, rec))
 
 for mod in sorted(per_mod_count):
-    print(f"ok   {mod} ({per_mod_count[mod]} tests, {per_mod_elapsed[mod]:.2f}s cpu)")
+    status = "FAIL" if mod in per_mod_failed else "ok  "
+    skip_suffix = f", {len(per_mod_skipped[mod])} skipped" if per_mod_skipped[mod] else ""
+    print(f"{status} {mod} ({per_mod_count[mod]} tests{skip_suffix}, {per_mod_elapsed[mod]:.2f}s cpu)")
+
+if total_skipped:
+    print(f"Skipped tests ({total_skipped}):")
+    for mod in sorted(per_mod_skipped):
+        for test_id, reason in sorted(per_mod_skipped[mod]):
+            print(f"  SKIP {test_id}: {reason}")
 
 if failures:
     for mod, rec in failures:
@@ -514,7 +583,7 @@ if total_tests != len(cases):
     print(f"ERROR: expected {len(cases)} tests, ran {total_tests}", file=sys.stderr)
     raise SystemExit(1)
 
-print(f"Python tooling tests: {total_tests} tests across {len(per_mod_count)} modules ok ({workers} workers)")
+print(f"Python tooling tests: {total_tests} tests ({total_skipped} skipped) across {len(per_mod_count)} modules ok ({workers} workers)")
 PY
 fi
 
@@ -534,8 +603,8 @@ if [[ -f mkdocs.yml ]]; then
     grep -qF "<link rel=\"canonical\" href=\"https://labstream.app/$page/\">" "site/$page/index.html" \
       || fail "site/$page/index.html is missing its https://labstream.app/$page/ canonical tag"
   done
-  python3 scripts/check-doc-links.py --site-dir site
-  python3 scripts/check-docs-mermaid.py
+  uv run python scripts/check-doc-links.py --site-dir site
+  uv run python scripts/check-docs-mermaid.py
 fi
 
 echo "ci-hygiene: ok"

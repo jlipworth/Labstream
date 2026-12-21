@@ -199,24 +199,45 @@ private let directOnly = PreferredProbe.EarlyAcceptance(grace: .milliseconds(40)
 
 private actor StartedCountGate {
     private var started: Set<Int> = []
-    private var waiters: [(target: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private var waiters: [UUID: (target: Int, continuation: CheckedContinuation<Bool, Never>)] = [:]
 
     func recordStart(_ index: Int) {
         started.insert(index)
-        let ready = waiters.filter { started.count >= $0.target }
-        waiters.removeAll { started.count >= $0.target }
-        for waiter in ready { waiter.continuation.resume() }
+        let readyIDs = waiters.compactMap { id, entry in
+            started.count >= entry.target ? id : nil
+        }
+        for id in readyIDs {
+            if let entry = waiters.removeValue(forKey: id) {
+                entry.continuation.resume(returning: true)
+            }
+        }
     }
 
-    func waitUntilStarted(count target: Int) async {
-        guard started.count < target else { return }
-        await withCheckedContinuation { continuation in
-            waiters.append((target, continuation))
+    private func expireWaiter(_ id: UUID) {
+        if let entry = waiters.removeValue(forKey: id) {
+            entry.continuation.resume(returning: false)
+        }
+    }
+
+    func waitUntilStarted(count target: Int, timeout: Duration = .seconds(5)) async -> Bool {
+        if started.count >= target { return true }
+        let id = UUID()
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            await self.expireWaiter(id)
+        }
+        defer { timer.cancel() }
+        return await withCheckedContinuation { continuation in
+            if started.count >= target {
+                continuation.resume(returning: true)
+            } else {
+                waiters[id] = (target, continuation)
+            }
         }
     }
 }
 
-@Test func callerCancellationReturnsNilAndCancelsProbes() async {
+@Test func callerCancellationReturnsNilAndCancelsProbes() async throws {
     let log = CancellationLog()
     let started = StartedCountGate()
     let task = Task {
@@ -231,7 +252,8 @@ private actor StartedCountGate {
             return index
         }
     }
-    await started.waitUntilStarted(count: 2)
+    defer { task.cancel() }
+    try #require(await started.waitUntilStarted(count: 2))
     task.cancel()
     let result = await task.value
     #expect(result == nil)

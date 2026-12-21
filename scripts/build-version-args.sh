@@ -20,14 +20,19 @@ if ! git diff --quiet --ignore-submodules -- 2>/dev/null || \
   dirty="dirty"
 fi
 
-# Clean Debug builds use the HEAD commit UTC timestamp so repeated builds do not
-# churn LABSTREAM_BUILD_DATE_UTC every second. Dirty trees and Release/archive
-# builds keep the live UTC clock.
+# Clean builds explicitly targeting Debug (and not archive) use the HEAD commit
+# UTC timestamp so repeated builds do not churn LABSTREAM_BUILD_DATE_UTC every
+# second. Dirty trees, Release/PerformanceAudit/archive builds, and invocations
+# omitting -configuration (project default is Release) keep the live UTC clock.
+is_debug=false
 use_live_date=false
 prev_arg=""
 for arg in "$@"; do
   if [ "$prev_arg" = "-configuration" ] || [ "$prev_arg" = "--configuration" ]; then
-    if [ "$arg" != "Debug" ]; then
+    if [ "$arg" = "Debug" ]; then
+      is_debug=true
+    else
+      is_debug=false
       use_live_date=true
     fi
     prev_arg=""
@@ -39,7 +44,7 @@ for arg in "$@"; do
   prev_arg="$arg"
 done
 
-if [ "$dirty" = "clean" ] && [ "$use_live_date" = false ]; then
+if [ "$dirty" = "clean" ] && [ "$is_debug" = true ] && [ "$use_live_date" = false ]; then
   built_at="$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y%m%dT%H%M%SZ HEAD 2>/dev/null || date -u +%Y%m%dT%H%M%SZ)"
 else
   built_at="$(date -u +%Y%m%dT%H%M%SZ)"

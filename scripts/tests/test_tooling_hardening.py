@@ -98,9 +98,11 @@ class ToolingHardeningTests(unittest.TestCase):
             env_commit["GIT_COMMITTER_DATE"] = "2020-01-02T03:04:05Z"
             subprocess.run(["git", "commit", "-q", "-m", "pinned-date"], cwd=root, env=env_commit, check=True)
 
-            # Clean Debug uses HEAD commit UTC timestamp.
-            clean_args = subprocess.check_output(["scripts/build-version-args.sh"], cwd=root, text=True)
-            self.assertIn("LABSTREAM_BUILD_DATE_UTC=20200102T030405Z", clean_args)
+            # Clean explicit Debug build uses HEAD commit UTC timestamp.
+            clean_debug_args = subprocess.check_output(
+                ["scripts/build-version-args.sh", "-configuration", "Debug"], cwd=root, text=True
+            )
+            self.assertIn("LABSTREAM_BUILD_DATE_UTC=20200102T030405Z", clean_debug_args)
 
             env = os.environ.copy()
             env["PATH"] = f"{fakebin}:{env['PATH']}"
@@ -110,26 +112,41 @@ class ToolingHardeningTests(unittest.TestCase):
             subprocess.run(["scripts/xcodebuild-versioned.sh", "-configuration", "Debug", "build"], cwd=root, env=env, check=True)
             self.assertIn("LABSTREAM_BUILD_DATE_UTC=20200102T030405Z", args_file.read_text())
 
-            # Release and archive use live UTC clock, not the old HEAD commit timestamp.
+            # Omitting -configuration defaults to Release in project.pbxproj and must use live UTC clock.
+            default_args = subprocess.check_output(["scripts/build-version-args.sh"], cwd=root, text=True)
+            self.assertNotIn("LABSTREAM_BUILD_DATE_UTC=20200102T030405Z", default_args)
+            target_only_args = subprocess.check_output(
+                ["scripts/build-version-args.sh", "-target", "LabstreamMac", "build"], cwd=root, text=True
+            )
+            self.assertNotIn("LABSTREAM_BUILD_DATE_UTC=20200102T030405Z", target_only_args)
+            subprocess.run(["scripts/xcodebuild-versioned.sh", "-target", "LabstreamMac", "build"], cwd=root, env=env, check=True)
+            self.assertNotIn("LABSTREAM_BUILD_DATE_UTC=20200102T030405Z", args_file.read_text())
+
+            # Release and archive (even with -configuration Debug) use live UTC clock.
             release_args = subprocess.check_output(["scripts/build-version-args.sh", "-configuration", "Release"], cwd=root, text=True)
             self.assertNotIn("LABSTREAM_BUILD_DATE_UTC=20200102T030405Z", release_args)
             subprocess.run(["scripts/xcodebuild-versioned.sh", "-configuration", "Release", "build"], cwd=root, env=env, check=True)
             self.assertNotIn("LABSTREAM_BUILD_DATE_UTC=20200102T030405Z", args_file.read_text())
-            subprocess.run(["scripts/xcodebuild-versioned.sh", "archive"], cwd=root, env=env, check=True)
+            subprocess.run(["scripts/xcodebuild-versioned.sh", "-configuration", "Debug", "archive"], cwd=root, env=env, check=True)
             self.assertNotIn("LABSTREAM_BUILD_DATE_UTC=20200102T030405Z", args_file.read_text())
 
-            # Dirty tree uses live UTC clock even for Debug.
+            # Dirty tree uses live UTC clock even for explicit Debug.
             (root / "Labstream" / "Existing.swift").write_text("// edited\n")
-            dirty_args = subprocess.check_output(["scripts/build-version-args.sh"], cwd=root, text=True)
+            dirty_args = subprocess.check_output(
+                ["scripts/build-version-args.sh", "-configuration", "Debug"], cwd=root, text=True
+            )
             self.assertNotIn("LABSTREAM_BUILD_DATE_UTC=20200102T030405Z", dirty_args)
+
+    def make_hygiene_repo(self, root: Path):
+        self.copy_script(root, "ci-hygiene.sh")
+        (root / "README.md").write_text("# Test\n")
+        (root / "docs" / "archive").mkdir(parents=True)
+        (root / "docs" / "DEVELOPMENT.md").write_text("Development notes\n")
+        (root / "Signing.xcconfig").write_text("// template\n")
 
     def test_ci_hygiene_fused_scan_catches_redaction_and_archive_leaks(self):
         with self.make_repo() as root:
-            self.copy_script(root, "ci-hygiene.sh")
-            (root / "README.md").write_text("# Test\n")
-            (root / "docs" / "archive").mkdir(parents=True)
-            (root / "docs" / "DEVELOPMENT.md").write_text("Development notes\n")
-            (root / "Signing.xcconfig").write_text("// template\n")
+            self.make_hygiene_repo(root)
             (root / "notes.txt").write_text("safe content\n")
             self.commit_all(root)
 
@@ -158,6 +175,143 @@ class ToolingHardeningTests(unittest.TestCase):
             blocked_archive = subprocess.run(["scripts/ci-hygiene.sh"], cwd=root, text=True, capture_output=True)
             self.assertNotEqual(blocked_archive.returncode, 0)
             self.assertIn("public archive docs", blocked_archive.stderr)
+
+    def test_ci_hygiene_binary_window_gitattributes_and_read_errors(self):
+        marker = ("PLEX_" + "TOKEN=fixture").encode("ascii")
+        # Git's binary heuristic checks the first 8,000 bytes (offsets 0..7999).
+        for offset, should_catch in ((7999, False), (8000, True), (8191, True), (8192, True)):
+            with self.subTest(nul_offset=offset):
+                with self.make_repo() as root:
+                    self.make_hygiene_repo(root)
+                    payload = marker + (b"a" * (offset - len(marker))) + b"\x00tail\n"
+                    (root / f"boundary_{offset}.txt").write_bytes(payload)
+                    self.commit_all(root)
+                    res = subprocess.run(["scripts/ci-hygiene.sh"], cwd=root, text=True, capture_output=True)
+                    if should_catch:
+                        self.assertNotEqual(res.returncode, 0, f"expected NUL at {offset} to be scanned")
+                        self.assertIn(f"boundary_{offset}.txt", res.stdout)
+                    else:
+                        self.assertEqual(res.returncode, 0, res.stderr)
+
+        # .gitattributes diff / binary overrides match `git grep -I`.
+        with self.make_repo() as root:
+            self.make_hygiene_repo(root)
+            (root / "forced_binary.txt").write_bytes(marker + b"\n")
+            (root / ".gitattributes").write_text("forced_binary.txt binary\n")
+            self.commit_all(root)
+            skipped = subprocess.run(["scripts/ci-hygiene.sh"], cwd=root, text=True, capture_output=True)
+            self.assertEqual(skipped.returncode, 0, skipped.stderr)
+
+            (root / "forced_text.bin").write_bytes(marker + b"\x00tail\n")
+            (root / ".gitattributes").write_text("forced_binary.txt binary\nforced_text.bin diff\n")
+            self.commit_all(root)
+            caught = subprocess.run(["scripts/ci-hygiene.sh"], cwd=root, text=True, capture_output=True)
+            self.assertNotEqual(caught.returncode, 0)
+            self.assertIn("forced_text.bin", caught.stdout)
+
+        # Unexpected filesystem read errors must fail loudly rather than silently skipping.
+        if os.geteuid() != 0:
+            with self.make_repo() as root:
+                self.make_hygiene_repo(root)
+                unreadable = root / "unreadable.txt"
+                unreadable.write_text("safe\n")
+                self.commit_all(root)
+                # Keep `git diff` from failing earlier on stat/hash so execution reaches the scanner's read path.
+                subprocess.run(["git", "update-index", "--assume-unchanged", "unreadable.txt"], cwd=root, check=True)
+                unreadable.chmod(0o000)
+                try:
+                    res = subprocess.run(["scripts/ci-hygiene.sh"], cwd=root, text=True, capture_output=True)
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("failed to read tracked file unreadable.txt", res.stderr)
+                finally:
+                    unreadable.chmod(0o644)
+
+    @unittest.skipUnless(shutil.which("uv"), "requires uv")
+    def test_ci_hygiene_parallel_runner_large_stderr_skips_failures_and_crash(self):
+        pyproject = textwrap.dedent("""\
+            [project]
+            name = "sandbox-tooling"
+            version = "0.1.0"
+            requires-python = ">=3.11"
+            dependencies = []
+
+            [tool.uv]
+            package = false
+            """)
+
+        # pyproject.toml without scripts/tests must fail instead of silently bypassing tests.
+        with self.make_repo() as root:
+            self.make_hygiene_repo(root)
+            (root / "pyproject.toml").write_text(pyproject)
+            self.commit_all(root)
+            missing = subprocess.run(["scripts/ci-hygiene.sh"], cwd=root, text=True, capture_output=True, timeout=60)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("scripts/tests directory is missing", missing.stderr)
+
+        # 1 MiB stderr output must not deadlock, and skipped tests + reasons must be reported.
+        with self.make_repo() as root:
+            self.make_hygiene_repo(root)
+            (root / "pyproject.toml").write_text(pyproject)
+            (root / "scripts" / "tests").mkdir(parents=True)
+            (root / "scripts" / "tests" / "test_large_stderr_and_skip.py").write_text(textwrap.dedent("""\
+                import sys, unittest
+
+                class LargeStderrAndSkipTests(unittest.TestCase):
+                    def test_writes_one_mib_to_stderr(self):
+                        sys.stderr.write("x" * 1048576)
+                        sys.stderr.flush()
+
+                    @unittest.skip("documented skip reason 42")
+                    def test_skipped_case(self):
+                        pass
+                """))
+            self.commit_all(root)
+            res = subprocess.run(["scripts/ci-hygiene.sh"], cwd=root, text=True, capture_output=True, timeout=60)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("1 skipped", res.stdout)
+            self.assertIn("documented skip reason 42", res.stdout)
+
+        # Failed tests must print FAIL (never ok) and surface captured stderr.
+        with self.make_repo() as root:
+            self.make_hygiene_repo(root)
+            (root / "pyproject.toml").write_text(pyproject)
+            (root / "scripts" / "tests").mkdir(parents=True)
+            (root / "scripts" / "tests" / "test_failing_mod.py").write_text(textwrap.dedent("""\
+                import sys, unittest
+
+                class FailingModTests(unittest.TestCase):
+                    def test_fails_with_stderr(self):
+                        sys.stderr.write("diagnostic-stderr-marker-99\\n")
+                        self.fail("intentional assertion failure")
+                """))
+            self.commit_all(root)
+            failed = subprocess.run(["scripts/ci-hygiene.sh"], cwd=root, text=True, capture_output=True, timeout=60)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("FAIL test_failing_mod", failed.stdout)
+            self.assertNotIn("ok   test_failing_mod", failed.stdout)
+            self.assertIn("diagnostic-stderr-marker-99", failed.stderr)
+
+        # Unexpected worker termination must fail cleanly and report stderr + exit code.
+        with self.make_repo() as root:
+            self.make_hygiene_repo(root)
+            (root / "pyproject.toml").write_text(pyproject)
+            (root / "scripts" / "tests").mkdir(parents=True)
+            (root / "scripts" / "tests" / "test_worker_crash.py").write_text(textwrap.dedent("""\
+                import os, sys, unittest
+
+                class WorkerCrashTests(unittest.TestCase):
+                    def test_exits_abruptly(self):
+                        sys.stderr.write("worker-crash-marker-77\\n")
+                        sys.stderr.flush()
+                        os._exit(42)
+                """))
+            self.commit_all(root)
+            crashed = subprocess.run(["scripts/ci-hygiene.sh"], cwd=root, text=True, capture_output=True, timeout=60)
+            self.assertNotEqual(crashed.returncode, 0)
+            self.assertIn("FAIL test_worker_crash", crashed.stdout)
+            self.assertNotIn("ok   test_worker_crash", crashed.stdout)
+            self.assertIn("Worker exited unexpectedly (code 42)", crashed.stderr)
+            self.assertIn("worker-crash-marker-77", crashed.stderr)
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS host deployment tools")
     def test_macos_deploy_labels_dev_build_and_deletes_all_staged_apps(self):

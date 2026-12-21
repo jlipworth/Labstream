@@ -846,7 +846,12 @@ private final class HomeSnapshotRecorder {
     func waitUntilCount(_ target: Int,
                         description: String,
                         timeout: Duration = .seconds(10)) async {
-        if snapshots.count >= target { return }
+        if snapshots.count >= target {
+            if snapshots.count != target {
+                Issue.record("Expected \(target) snapshots for \(description), got \(snapshots.count)")
+            }
+            return
+        }
         let id = UUID()
         let stream = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         subscribers[id] = stream.continuation
@@ -859,12 +864,13 @@ private final class HomeSnapshotRecorder {
             subscribers.removeValue(forKey: id)
             stream.continuation.finish()
         }
-        if snapshots.count >= target { return }
-        for await _ in stream.stream {
-            if snapshots.count >= target { return }
-        }
         if snapshots.count < target {
-            Issue.record("Timed out waiting for \(description) (got \(snapshots.count), expected \(target))")
+            for await _ in stream.stream {
+                if snapshots.count >= target { break }
+            }
+        }
+        if snapshots.count != target {
+            Issue.record("Expected \(target) snapshots for \(description), got \(snapshots.count)")
         }
     }
 }
@@ -877,7 +883,8 @@ private final class HomeControlledCatalog: Sendable {
     func waitUntilStarted(count: Int, description: String, timeout: Duration = .seconds(10)) async {
         let satisfied = await call.waitUntilStarted(count: count, timeout: timeout)
         if !satisfied {
-            Issue.record("Timed out waiting for \(description)")
+            let actual = await call.startedCount
+            Issue.record("Expected \(count) catalog starts for \(description), got \(actual)")
         }
     }
 
@@ -921,7 +928,8 @@ private final class HomeControlledBrowser: MediaBrowserHomeBrowsing {
     func waitUntilStarted(count: Int, description: String, timeout: Duration = .seconds(10)) async {
         let satisfied = await state.waitUntilStarted(count: count, timeout: timeout)
         if !satisfied {
-            Issue.record("Timed out waiting for \(description)")
+            let actual = await state.startedCount
+            Issue.record("Expected \(count) started requests for \(description), got \(actual)")
         }
     }
 
@@ -931,7 +939,8 @@ private final class HomeControlledBrowser: MediaBrowserHomeBrowsing {
                         timeout: Duration = .seconds(10)) async {
         let satisfied = await state.waitUntilCount(of: request, equals: count, timeout: timeout)
         if !satisfied {
-            Issue.record("Timed out waiting for \(description)")
+            let actual = await state.count(of: request)
+            Issue.record("Expected \(count) starts of \(request) for \(description), got \(actual)")
         }
     }
 
