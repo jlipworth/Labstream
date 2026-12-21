@@ -795,6 +795,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     var durableHeldBodyDidRenameForTesting: ((URL) -> Void)?
     var durableStashSweepDidEnumerateForTesting: (() -> Void)?
     var rangeStashSweepDidEnumerateForTesting: (() -> Void)?
+    var delayedRetryWillCheckCurrencyForTesting: (@Sendable () -> Void)?
+    var delayedRetryDidSuppressCurrencyForTesting: (@Sendable () -> Void)?
     var delayedRetryDidPassCurrencyForTesting: (() -> Void)?
     var delayedRetryWillRegisterForTesting: (() -> Void)?
     var delayedRetryRegistrationRejectedForTesting: (() -> Void)?
@@ -8598,7 +8600,15 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 endPendingStaticRangeWork(ratingKey: key.ratingKey)
                 endPendingBackgroundCompletionOperation(backgroundOperation)
             }
-            guard isDelayedRetryCurrent(currency) else { return }
+            #if DEBUG
+            delayedRetryWillCheckCurrencyForTesting?()
+            #endif
+            guard isDelayedRetryCurrent(currency) else {
+                #if DEBUG
+                delayedRetryDidSuppressCurrencyForTesting?()
+                #endif
+                return
+            }
             #if DEBUG
             delayedRetryDidPassCurrencyForTesting?()
             #endif

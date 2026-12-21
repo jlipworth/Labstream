@@ -100,31 +100,39 @@ struct P5SessionTransportTests {
     @Test("A timer from before same-attempt Pause and Resume cannot register work (pin 9)")
     func oldTimerAfterResumeIsSuppressed() async throws {
         try await withSession { session, store, requests in
+            let timerEntered = P6Acknowledgement<Void>()
+            let releaseTimer = DispatchSemaphore(value: 0)
+            let suppressed = P6Acknowledgement<Void>()
             let passedCurrency = P5Values<Bool>()
+            defer { releaseTimer.signal() }
+            session.rangeHTTPRetryDelayOverrideForTesting = { _ in 0 }
+            session.delayedRetryWillCheckCurrencyForTesting = {
+                timerEntered.signal(())
+                _ = releaseTimer.wait(timeout: .now() + 10)
+            }
+            session.delayedRetryDidSuppressCurrencyForTesting = { suppressed.signal(()) }
             session.delayedRetryDidPassCurrencyForTesting = { passedCurrency.append(true) }
-            session.rangeHTTPRetryDelayOverrideForTesting = { _ in 0.25 }
             let key = try seed(in: store, expected: total)
             try session.start(ratingKey: key.ratingKey, with: request(), expectedBytes: total,
                               byteRangeCheckpoint: true)
             let first = try #require(await requests.waitForCount(1).first)
             first.finish(status: 503, body: Data(), headers: [:])
-            try #require(await waitUntil { session.transportRetryCountForTesting(key) == 1 })
+            // Hold the scheduled pre-Pause retry right before its currency check across Pause +
+            // Resume + replacement request start so suppression is exercised strictly after Resume.
+            try #require(await timerEntered.wait(seconds: 10) != nil)
+            try #require(session.transportRetryCountForTesting(key) == 1)
             session.pause(ratingKey: key.ratingKey)
-            // Prove the old retry timer is still pending at Pause+Resume rather than having fired early.
-            try #require(passedCurrency.values.isEmpty)
-            try #require(requests.count == 1)
-            try #require(session.diagnosticSnapshot(includePendingTempCleanupBytes: false)
-                .pendingBackgroundCompletionOperationCount == 1)
             try session.start(ratingKey: key.ratingKey, with: request(), expectedBytes: total,
                               byteRangeCheckpoint: true)
             _ = await requests.waitForCount(2)
-            // Wait deterministically for the pre-Pause retry timer to fire and complete its defer.
+            releaseTimer.signal()
+            try #require(await suppressed.wait(seconds: 10) != nil)
+            #expect(passedCurrency.values.isEmpty)
+            #expect(requests.count == 2)
             try #require(await waitUntil {
                 session.diagnosticSnapshot(includePendingTempCleanupBytes: false)
                     .pendingBackgroundCompletionOperationCount == 0
             })
-            #expect(passedCurrency.values.isEmpty)
-            #expect(requests.count == 2)
             session.cancel(ratingKey: key.ratingKey)
         }
     }
