@@ -161,7 +161,7 @@ public enum DiagnosticReportRenderer {
         let shownEvents = Array(events.suffix(max(0, maxEvents)))
         var lines: [String] = []
         lines.append("Labstream Diagnostic Report")
-        lines.append("Generated: \(Date.ISO8601FormatStyle().format(generatedAt))")
+        lines.append("Generated: \(SharedISO8601Formatter.shared.string(from: generatedAt))")
         lines.append("Sensitive values are omitted: tokens, client identifiers, hostnames/IPs, full URLs, usernames, library paths, filenames, and media titles should not appear in this report.")
         lines.append("")
         lines.append("App")
@@ -283,5 +283,20 @@ public enum DiagnosticReportRenderer {
 
     private static func safeIdentity(_ value: String?) -> String {
         DiagnosticRedactor.safeLogToken(value)
+    }
+}
+
+/// Lock-guarded shared `ISO8601DateFormatter` so report/MetricKit timestamp rendering avoids
+/// per-call formatter allocations while preserving `ISO8601DateFormatter`'s exact rounding
+/// behavior across fractional-second boundaries.
+final class SharedISO8601Formatter: @unchecked Sendable {
+    static let shared = SharedISO8601Formatter()
+    private let lock = NSLock()
+    private let formatter = ISO8601DateFormatter()
+
+    func string(from date: Date) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return formatter.string(from: date)
     }
 }

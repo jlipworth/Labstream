@@ -547,6 +547,72 @@ final class DiagnosticLoggingTests: XCTestCase {
         XCTAssertEqual(single.snapshot().map(\.name), ["second"])
     }
 
+    func testInFlightRecordCrossingClearIsDiscardedAndCannotDisplacePostClearEvent() {
+        final class RecordedEventBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var storage: DiagnosticEvent?
+            func set(_ value: DiagnosticEvent?) {
+                lock.lock()
+                storage = value
+                lock.unlock()
+            }
+            func get() -> DiagnosticEvent? {
+                lock.lock()
+                defer { lock.unlock() }
+                return storage
+            }
+        }
+
+        let store = DiagnosticLogStore(capacity: 1, enabled: true, clock: { Date(timeIntervalSince1970: 1_000) })
+        let enteredFields = DispatchSemaphore(value: 0)
+        let releaseFields = DispatchSemaphore(value: 0)
+        let completed = DispatchSemaphore(value: 0)
+        let preClearResult = RecordedEventBox()
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let recorded = store.record(category: .playback, name: "pre_clear", fields: {
+                enteredFields.signal()
+                releaseFields.wait()
+                return ["phase": .label("stale")]
+            }())
+            preClearResult.set(recorded)
+            completed.signal()
+        }
+
+        XCTAssertEqual(enteredFields.wait(timeout: .now() + 5), .success)
+        store.clear()
+        let postClear = store.record(category: .playback, name: "post_clear", fields: ["phase": .label("fresh")])
+        releaseFields.signal()
+        XCTAssertEqual(completed.wait(timeout: .now() + 5), .success)
+
+        XCTAssertNotNil(postClear)
+        XCTAssertNil(preClearResult.get(), "pre-clear in-flight record must be discarded after clear()")
+        XCTAssertEqual(store.snapshot().map(\.name), ["post_clear"])
+    }
+
+    func testRedactsAuthorizationEqualsBearerAndLibraryPathsWithSpacedFilenames() {
+        let authHeader = DiagnosticRedactor.redact("Authorization = Bearer abc123")
+        XCTAssertFalse(authHeader.contains("abc123"), authHeader)
+        XCTAssertFalse(authHeader.contains("Bearer abc123"), authHeader)
+        XCTAssertTrue(authHeader.contains("[redacted]"), authHeader)
+        XCTAssertEqual(DiagnosticRedactor.redact(authHeader), authHeader)
+
+        let bareBearer = DiagnosticRedactor.redact("header Bearer secretTok99 next")
+        XCTAssertFalse(bareBearer.contains("secretTok99"), bareBearer)
+        XCTAssertEqual(bareBearer, "header Bearer [redacted] next")
+        XCTAssertEqual(DiagnosticRedactor.redact(bareBearer), bareBearer)
+
+        let mediaPath = DiagnosticRedactor.redact("HTTP 404 /library/parts/42/My Film.mp4")
+        XCTAssertFalse(mediaPath.contains("/library/"), mediaPath)
+        XCTAssertFalse(mediaPath.contains("My Film"), mediaPath)
+        XCTAssertFalse(mediaPath.contains("Film.mp4"), mediaPath)
+        XCTAssertEqual(mediaPath, "HTTP 404 [path]")
+        XCTAssertEqual(DiagnosticRedactor.redact(mediaPath), mediaPath)
+
+        let metadataPath = DiagnosticRedactor.redact("HTTP 404 /library/metadata/12345")
+        XCTAssertEqual(metadataPath, "HTTP 404 [path]")
+    }
+
     func testURLShapePathFamilyASCIIScansMatchRegexParity() {
         XCTAssertEqual(DiagnosticRedactor.urlShape(nil), "scheme=none path=none")
         XCTAssertEqual(DiagnosticRedactor.urlShape(URL(string: "file:///Users/alice/video.mkv")),
@@ -585,7 +651,7 @@ final class DiagnosticLoggingTests: XCTestCase {
                                               backend: "Plex",
                                               selectedQuality: "Original",
                                               loggingEnabled: false)
-        for timestamp in [0.0, 1_700_000_000.0, 1_797_835_622.0] {
+        for timestamp in [0.0, 1.4999, 1.9999, 1_700_000_000.0, 1_797_835_622.9999] {
             let date = Date(timeIntervalSince1970: timestamp)
             let expected = formatter.string(from: date)
             let report = DiagnosticReportRenderer.render(context: context, events: [], generatedAt: date)
@@ -595,6 +661,14 @@ final class DiagnosticLoggingTests: XCTestCase {
             let lines = MetricKitDiagnosticSummarizer.reportLines(for: summary)
             XCTAssertEqual(lines.first, "- Crash at \(expected): EXC")
         }
+
+        // Explicitly pin the fractional-second rounding boundary (ISO8601DateFormatter rounds 1.9999 -> :02Z).
+        let boundary = Date(timeIntervalSince1970: 1.9999)
+        let boundaryReport = DiagnosticReportRenderer.render(context: context, events: [], generatedAt: boundary)
+        XCTAssertTrue(boundaryReport.contains("Generated: 1970-01-01T00:00:02Z"), boundaryReport)
+        let boundarySummary = MetricKitDiagnosticSummary(kind: .crash, timestamp: boundary, headline: "EXC", topFrames: [])
+        XCTAssertEqual(MetricKitDiagnosticSummarizer.reportLines(for: boundarySummary).first,
+                       "- Crash at 1970-01-01T00:00:02Z: EXC")
     }
 
     func testJSONLineWithSharedEncoderMatchesDefaultJSONLine() {

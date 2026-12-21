@@ -11,8 +11,10 @@ public final class DiagnosticLogStore: @unchecked Sendable {
     private var buffer: [DiagnosticEvent] = []
     private var head = 0
     private var enabled: Bool
+    private var clearGeneration: UInt64 = 0
     #if canImport(Synchronization)
     private let enabledAtomic: Atomic<Bool>
+    private let clearGenerationAtomic = Atomic<UInt64>(0)
     #endif
     private let clock: @Sendable () -> Date
 
@@ -46,15 +48,21 @@ public final class DiagnosticLogStore: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Record an event if diagnostics are enabled.
+    ///
+    /// Field evaluation, sanitization, and redaction run outside `lock` so concurrent callers do
+    /// not contend on redaction work. Concurrent records are appended in lock-acquisition order;
+    /// if `clear()` runs while a record is in flight, the pre-clear record is discarded and returns
+    /// `nil` rather than surviving or displacing post-clear events.
     @discardableResult
     public func record(category: DiagnosticCategory,
                        name: String,
                        fields: @autoclosure () -> [String: DiagnosticFieldValue] = [:]) -> DiagnosticEvent? {
         guard isEnabled else { return nil }
-        // Construct, sanitize, and redact outside `lock` so callers do not contend on redaction work.
+        let capturedClearGeneration = currentClearGeneration()
         let event = DiagnosticEvent(timestamp: clock(), category: category, name: name, fields: fields())
         lock.lock()
-        guard enabled else {
+        guard enabled, capturedClearGeneration == clearGeneration else {
             lock.unlock()
             return nil
         }
@@ -88,8 +96,22 @@ public final class DiagnosticLogStore: @unchecked Sendable {
 
     public func clear() {
         lock.lock()
+        clearGeneration &+= 1
+        #if canImport(Synchronization)
+        clearGenerationAtomic.store(clearGeneration, ordering: .releasing)
+        #endif
         buffer.removeAll(keepingCapacity: true)
         head = 0
         lock.unlock()
+    }
+
+    private func currentClearGeneration() -> UInt64 {
+        #if canImport(Synchronization)
+        clearGenerationAtomic.load(ordering: .acquiring)
+        #else
+        lock.lock()
+        defer { lock.unlock() }
+        return clearGeneration
+        #endif
     }
 }

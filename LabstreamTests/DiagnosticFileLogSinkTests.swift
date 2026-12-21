@@ -213,19 +213,146 @@ struct DiagnosticFileLogSinkTests {
         #expect(lines[0].contains("first.normal"))
         #expect(lines[1].contains("second.normal"))
     }
+
+    @Test
+    func externalLiveFileDeletionBetweenFlushesPreservesArchivesWithoutSpuriousRotation() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diagnostic-live-deleted-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let live = directory.appendingPathComponent("app-diagnostics.jsonl")
+        let archive1 = directory.appendingPathComponent("app-diagnostics.jsonl.1")
+        let archive2 = directory.appendingPathComponent("app-diagnostics.jsonl.2")
+        try Data("archive-one\n".utf8).write(to: archive1)
+        try Data("archive-two\n".utf8).write(to: archive2)
+        try Data(repeating: UInt8(ascii: "x"), count: 63_800).write(to: live)
+
+        let sink = DiagnosticFileLogSink(
+            maxBytes: 64_000,
+            archiveCount: 2,
+            flushInterval: 60,
+            flushByteThreshold: 64_000,
+            directoryURL: directory
+        )
+
+        // Flush once so the live file sits just below maxBytes.
+        sink.append(DiagnosticEvent(category: .playback, name: "initial.near.limit"))
+        sink.flush()
+        #expect(try String(contentsOf: archive1, encoding: .utf8) == "archive-one\n")
+        #expect(try String(contentsOf: archive2, encoding: .utf8) == "archive-two\n")
+
+        // Delete ONLY the live file externally; next flush must stat 0 bytes and NOT rotate archives.
+        try FileManager.default.removeItem(at: live)
+        sink.append(DiagnosticEvent(
+            category: .playback,
+            name: "after.external.delete",
+            fields: ["pad": .string(String(repeating: "d", count: 300))]
+        ))
+        sink.flush()
+
+        #expect(try String(contentsOf: archive1, encoding: .utf8) == "archive-one\n")
+        #expect(try String(contentsOf: archive2, encoding: .utf8) == "archive-two\n")
+        let liveContents = try String(contentsOf: live, encoding: .utf8)
+        #expect(liveContents.contains("after.external.delete"))
+    }
+
+    @Test
+    func externalLiveFileTruncationBetweenFlushesPreservesArchivesWithoutSpuriousRotation() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diagnostic-live-truncated-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let live = directory.appendingPathComponent("app-diagnostics.jsonl")
+        let archive1 = directory.appendingPathComponent("app-diagnostics.jsonl.1")
+        let archive2 = directory.appendingPathComponent("app-diagnostics.jsonl.2")
+        try Data("archive-one\n".utf8).write(to: archive1)
+        try Data("archive-two\n".utf8).write(to: archive2)
+        try Data(repeating: UInt8(ascii: "x"), count: 63_800).write(to: live)
+
+        let sink = DiagnosticFileLogSink(
+            maxBytes: 64_000,
+            archiveCount: 2,
+            flushInterval: 60,
+            flushByteThreshold: 64_000,
+            directoryURL: directory
+        )
+
+        sink.append(DiagnosticEvent(category: .playback, name: "before.truncate"))
+        sink.flush()
+
+        // Externally truncate the live file down to 32 bytes; next flush must NOT rotate archives.
+        try Data(repeating: UInt8(ascii: "t"), count: 32).write(to: live)
+        sink.append(DiagnosticEvent(
+            category: .playback,
+            name: "after.external.truncate",
+            fields: ["pad": .string(String(repeating: "p", count: 300))]
+        ))
+        sink.flush()
+
+        #expect(try String(contentsOf: archive1, encoding: .utf8) == "archive-one\n")
+        #expect(try String(contentsOf: archive2, encoding: .utf8) == "archive-two\n")
+        let liveContents = try String(contentsOf: live, encoding: .utf8)
+        #expect(liveContents.hasPrefix(String(repeating: "t", count: 32)))
+        #expect(liveContents.contains("after.external.truncate"))
+    }
+
+    @Test
+    func externalLiveFileGrowthBetweenFlushesRotatesBeforeExceedingMaxBytes() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diagnostic-live-growth-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let live = directory.appendingPathComponent("app-diagnostics.jsonl")
+        let archive1 = directory.appendingPathComponent("app-diagnostics.jsonl.1")
+        let archive2 = directory.appendingPathComponent("app-diagnostics.jsonl.2")
+        try Data("older-archive\n".utf8).write(to: archive1)
+
+        let sink = DiagnosticFileLogSink(
+            maxBytes: 64_000,
+            archiveCount: 2,
+            flushInterval: 60,
+            flushByteThreshold: 64_000,
+            directoryURL: directory
+        )
+
+        // First flush leaves the live file small (~100 bytes).
+        sink.append(DiagnosticEvent(category: .playback, name: "small.initial"))
+        sink.flush()
+
+        // Externally enlarge the live file near maxBytes; next flush must stat and rotate first.
+        let grownPayload = Data(repeating: UInt8(ascii: "g"), count: 63_950)
+        try grownPayload.write(to: live)
+        sink.append(DiagnosticEvent(category: .playback, name: "after.external.growth"))
+        sink.flush()
+
+        let liveSize = try #require(
+            FileManager.default.attributesOfItem(atPath: live.path)[.size] as? NSNumber
+        ).uint64Value
+        #expect(liveSize <= 64_000)
+        #expect(try String(contentsOf: live, encoding: .utf8).contains("after.external.growth"))
+        #expect(try Data(contentsOf: archive1) == grownPayload)
+        #expect(try String(contentsOf: archive2, encoding: .utf8) == "older-archive\n")
+    }
 }
 
 #if !os(tvOS)
 @Suite("MetricKit diagnostics cache")
 struct MetricKitDiagnosticsCacheTests {
     @Test
-    func cachesDecodedSummariesAndInvalidatesOnNewPayload() throws {
+    func cachesDecodedSummariesAndStaysCoherentAcrossMultipleInstances() throws {
         let testDefaults = TestUserDefaults()
-        let diagnostics = MetricKitDiagnostics(defaults: testDefaults.defaults)
+        let first = MetricKitDiagnostics(defaults: testDefaults.defaults)
+        let second = MetricKitDiagnostics(defaults: testDefaults.defaults)
 
-        #expect(diagnostics.storedSummaries().isEmpty)
+        #expect(first.storedSummaries().isEmpty)
+        #expect(second.storedSummaries().isEmpty)
+        #expect(first.decodeCountForTesting == 0)
+        #expect(second.decodeCountForTesting == 0)
 
-        // Mutate UserDefaults out-of-band; the in-memory cache should keep serving the cached empty list.
+        // Seed UserDefaults directly and verify the first read decodes once, then repeats hit cache.
         let seeded = MetricKitDiagnosticSummary(
             kind: .hang,
             timestamp: Date(timeIntervalSince1970: 1_700_000_000),
@@ -235,13 +362,19 @@ struct MetricKitDiagnosticsCacheTests {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         testDefaults.defaults.set(try encoder.encode([seeded]), forKey: "metricKitDiagnosticSummaries")
-        #expect(diagnostics.storedSummaries().isEmpty)
 
-        diagnostics.invalidateCache()
-        #expect(diagnostics.storedSummaries() == [seeded])
+        #expect(first.storedSummaries() == [seeded])
+        #expect(first.decodeCountForTesting == 1)
+        #expect(first.storedSummaries() == [seeded])
+        #expect(first.storedSummaries() == [seeded])
+        #expect(first.decodeCountForTesting == 1, "repeated reads on unchanged data must serve from cache")
 
-        // Delivering a new payload updates both the in-memory cache and persisted storage.
-        diagnostics.recordInputs([
+        // Second instance also observes the persisted summary coherently without manual invalidation.
+        #expect(second.storedSummaries() == [seeded])
+        #expect(second.decodeCountForTesting == 1)
+
+        // Delivering a new payload via `first` immediately updates `first` AND stays coherent for `second`.
+        first.recordInputs([
             MetricKitDiagnosticInput(
                 kind: .crash,
                 date: Date(timeIntervalSince1970: 1_700_000_100),
@@ -249,28 +382,40 @@ struct MetricKitDiagnosticsCacheTests {
                 signal: "SIGSEGV"
             )
         ])
-        let updated = diagnostics.storedSummaries()
+        let updated = first.storedSummaries()
         #expect(updated.count == 2)
         #expect(updated.last?.kind == .crash)
+        #expect(first.decodeCountForTesting == 1, "writer updates its own cache without re-decoding")
 
-        // A fresh instance reading the same defaults sees the persisted update.
-        let reloaded = MetricKitDiagnostics(defaults: testDefaults.defaults)
-        #expect(reloaded.storedSummaries() == updated)
+        #expect(second.storedSummaries() == updated)
+        #expect(second.decodeCountForTesting == 2)
+        #expect(second.storedSummaries() == updated)
+        #expect(second.decodeCountForTesting == 2)
 
-        // Exceeding maxStored trims oldest entries in both cache and persistence.
+        // Exceeding maxStored trims oldest entries coherently across instances.
         let overflowInputs = (0..<MetricKitDiagnostics.maxStored).map { index in
             MetricKitDiagnosticInput(
                 kind: .cpuException,
                 date: Date(timeIntervalSince1970: 1_700_000_200 + Double(index))
             )
         }
-        diagnostics.recordInputs(overflowInputs)
-        #expect(diagnostics.storedSummaries().count == MetricKitDiagnostics.maxStored)
-        #expect(diagnostics.storedSummaries().allSatisfy { $0.kind == .cpuException })
+        first.recordInputs(overflowInputs)
+        #expect(first.storedSummaries().count == MetricKitDiagnostics.maxStored)
+        #expect(first.storedSummaries().allSatisfy { $0.kind == .cpuException })
+        #expect(second.storedSummaries() == first.storedSummaries())
 
-        diagnostics.clear()
-        #expect(diagnostics.storedSummaries().isEmpty)
-        #expect(MetricKitDiagnostics(defaults: testDefaults.defaults).storedSummaries().isEmpty)
+        // Clearing via `first` immediately clears `second` too.
+        first.clear()
+        #expect(first.storedSummaries().isEmpty)
+        #expect(second.storedSummaries().isEmpty)
+
+        // Explicit invalidateCache forces re-decode when persisted data exists.
+        testDefaults.defaults.set(try encoder.encode([seeded]), forKey: "metricKitDiagnosticSummaries")
+        #expect(first.storedSummaries() == [seeded])
+        let countBeforeInvalidate = first.decodeCountForTesting
+        first.invalidateCache()
+        #expect(first.storedSummaries() == [seeded])
+        #expect(first.decodeCountForTesting == countBeforeInvalidate + 1)
     }
 }
 #endif

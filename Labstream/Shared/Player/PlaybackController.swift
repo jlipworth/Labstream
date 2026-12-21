@@ -2109,10 +2109,9 @@ final class PlaybackController {
                     "error_log_domain": .label(event.errorDomain),
                     "error_log_comment": .text(event.errorComment),
                 ])
-                NSLog("PlaybackController: item error log %d (%@) %@",
+                NSLog("PlaybackController: item error log %d (%@)",
                       event.errorStatusCode,
-                      DiagnosticRedactor.redact(event.errorDomain),
-                      event.errorComment.map(DiagnosticRedactor.redact) ?? "-")
+                      DiagnosticRedactor.errorDomainFamily(event.errorDomain))
                 let now = Date()
                 let recentSignals = (playerItem.errorLog()?.events ?? []).filter {
                     guard let date = $0.date else { return false }

@@ -289,13 +289,18 @@ public enum DiagnosticRedactor {
             // wrapped/suffixed by quotes or brackets (e.g. "(X-Plex-Token)=", token"=). The
             // separator (incl. any wrapper) is preserved via $2.
             (#"(?i)\b(X-Plex-Token|tokens?|access[_-]?token|api[_-]?key|apikey|password|passwd|pwd|secret|client[_-]?identifier|X-Plex-Client-Identifier)([\s"'\)\]]*[=:]\s*)([^\s&;,)]+)"#, [], "$1$2[redacted]"),
-            // Authorization header, with or without a colon ("Authorization: Bearer x",
-            // "Authorization Bearer x", "authorization = x").
-            (#"(?i)\b(Authorization\b[\s"'\)\]]*:?\s*)(Bearer\s+)?[^\s,;)]+"#, [], "$1[redacted]"),
+            // Authorization header, with `=`, `:`, or whitespace ("Authorization: Bearer x",
+            // "Authorization = Bearer x", "Authorization Bearer x", "authorization = x").
+            (#"(?i)\b(Authorization\b[\s"'\)\]]*[=:]?\s*)(Bearer\s+)?[^\s,;)]+"#, [], "$1[redacted]"),
+            // Standalone Bearer tokens when the header name is omitted or separated.
+            (#"(?i)\b(Bearer\s+)[^\s,;)]+"#, [], "$1[redacted]"),
             // Account/owner identifiers, both `=` and `:` forms (separator preserved via $2).
             (#"(?i)\b(username|user|account|owner)(\s*[=:]\s*)([^\s&;,)]+)"#, [], "$1$2[redacted]"),
+            // Common local/library paths ending in a media filename (including spaces in the filename)
+            // before generic path/filename rules so multi-word titles after `/library/...` cannot survive.
+            (#"(?i)(?:/Users/|/home/|/Volumes/|/mnt/|/media/|/storage/|/private/|/var/|/tmp/|/library/)(?:[^\s,;)]*/)?(?:[^\s/,;)=:]+\s+){0,8}[^\s/,;)=:]+\.(?:mkv|mp4|m4v|mov|avi|ts|m3u8|mp3|flac|srt|ass|jpg|jpeg|png|webp)\b"#, [], "[path]"),
             // Common local/library paths and anything that looks like a media filename.
-            (#"(?i)(?:/Users/|/home/|/Volumes/|/mnt/|/media/|/storage/|/private/|/var/|/tmp/)[^\s,;)]*"#, [], "[path]"),
+            (#"(?i)(?:/Users/|/home/|/Volumes/|/mnt/|/media/|/storage/|/private/|/var/|/tmp/|/library/)[^\s,;)]*"#, [], "[path]"),
             (#"(?i)\b[^\s/]+\.(mkv|mp4|m4v|mov|avi|ts|m3u8|mp3|flac|srt|ass|jpg|jpeg|png|webp)\b"#, [], "[file]"),
             // Emails whose domain is a raw IP (admin@192.0.2.10) must be redacted before the
             // IPv4 rule, otherwise the IP is peeled to [ip] and the local-part survives.

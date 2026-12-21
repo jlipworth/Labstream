@@ -55,12 +55,8 @@ struct FeedbackSheet: View {
     private func refreshCachedReport(for newContext: DiagnosticReportContext) {
         guard cachedContext != newContext else { return }
         cachedContext = newContext
-        let nextEnvironmentLine = DiagnosticReportRenderer.environmentLine(context: newContext)
-        environmentLine = nextEnvironmentLine
-        #if os(tvOS)
-        let scrubbed = Self.redactedNote(for: note).redacted
-        updateCachedQR(for: tvIssueURL(redactedNote: scrubbed, environment: nextEnvironmentLine))
-        #else
+        environmentLine = DiagnosticReportRenderer.environmentLine(context: newContext)
+        #if !os(tvOS)
         let parts = AppDiagnostics.reportParts(context: newContext)
         reportParts = parts
         reportText = ([parts.head] + (parts.eventLines.isEmpty ? ["(none)"] : parts.eventLines))
@@ -89,6 +85,9 @@ struct FeedbackSheet: View {
     /// code that opens the prefilled bug form on a phone.
     var body: some View {
         let scrubbed = Self.redactedNote(for: note).redacted
+        let currentIssueURL = cachedContext == nil
+            ? nil
+            : tvIssueURL(redactedNote: scrubbed, environment: environmentLine)
         HStack(alignment: .center, spacing: 100) {
             VStack(alignment: .leading, spacing: 28) {
                 Text("Report a problem")
@@ -148,9 +147,9 @@ struct FeedbackSheet: View {
         .onChange(of: context) { _, newContext in
             refreshCachedReport(for: newContext)
         }
-        .onChange(of: note) { _, newNote in
-            let nextScrubbed = Self.redactedNote(for: newNote).redacted
-            updateCachedQR(for: tvIssueURL(redactedNote: nextScrubbed, environment: environmentLine))
+        .onChange(of: currentIssueURL, initial: true) { _, newURL in
+            guard let newURL else { return }
+            updateCachedQR(for: newURL)
         }
     }
     #else

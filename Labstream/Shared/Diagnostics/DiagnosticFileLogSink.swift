@@ -23,7 +23,6 @@ final class DiagnosticFileLogSink: @unchecked Sendable {
     private var flushGeneration: UInt64 = 0
     private var isFlushScheduled = false
     private var directoryCreated = false
-    private var cachedLiveFileSize: UInt64?
 
     init(fileManager: FileManager = .default,
          maxBytes: UInt64 = 1_000_000,
@@ -97,7 +96,9 @@ final class DiagnosticFileLogSink: @unchecked Sendable {
         bufferedBytes = 0
         isFlushScheduled = false
         do {
-            var liveBytes = cachedLiveFileSize ?? fileSize(fileURL)
+            // Stat the live file once per flush so external deletion, truncation, or growth
+            // between flushes cannot cause stale rotation decisions or exceed `maxBytes`.
+            var liveBytes = fileSize(fileURL)
             var batch = Data()
             let totalIncoming = lines.reduce(0) { $0 + $1.count }
             batch.reserveCapacity(min(Int(maxBytes), totalIncoming))
@@ -127,10 +128,8 @@ final class DiagnosticFileLogSink: @unchecked Sendable {
             if !batch.isEmpty {
                 try writeBatch(batch, liveBytes: &liveBytes)
             }
-            cachedLiveFileSize = liveBytes
         } catch {
             directoryCreated = false
-            cachedLiveFileSize = nil
             // Diagnostics must never perturb the app. Keep failure silent; the in-memory report and
             // unified log still receive the event.
         }
@@ -176,7 +175,6 @@ final class DiagnosticFileLogSink: @unchecked Sendable {
             bufferedLines.removeAll(keepingCapacity: false)
             bufferedBytes = 0
             isFlushScheduled = false
-            cachedLiveFileSize = nil
             try? fileManager.removeItem(at: fileURL)
             for index in 1...max(archiveCount, 1) {
                 try? fileManager.removeItem(at: archiveURL(index))

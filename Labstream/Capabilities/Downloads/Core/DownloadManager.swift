@@ -6223,14 +6223,13 @@ extension DownloadManager {
             }
         }
 
-        // 3. /:/prefs → BackgroundQueueIdlePaused (the gate on whether the queue runs at all).
-        if let prefs = try? await appModel.client.send(
+        // 3. /:/prefs → BackgroundQueueIdlePaused (diagnostics-only; skip when logging is OFF).
+        if diagnosticsEnabled, AppDiagnostics.isEnabled,
+           let prefs = try? await appModel.client.send(
             BackgroundQueueRequest.prefsRequest(server: server, token: token, identity: identity),
             as: ServerPrefs.self),
            let paused = prefs.backgroundQueueIdlePaused {
-            if diagnosticsEnabled {
-                fields["idle_paused"] = .bool(paused)
-            }
+            fields["idle_paused"] = .bool(paused)
         }
 
         if diagnosticsEnabled {

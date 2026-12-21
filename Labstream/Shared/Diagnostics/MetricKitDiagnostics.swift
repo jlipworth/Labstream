@@ -38,7 +38,10 @@ final class MetricKitDiagnostics: NSObject, MXMetricManagerSubscriber, @unchecke
     private let logger = Logger(subsystem: "org.labstream.Labstream", category: "Diagnostics")
     private let lock = NSLock()
     private let defaults: UserDefaults
-    private var cachedSummaries: [MetricKitDiagnosticSummary]?
+    private var cachedRawData: Data?
+    private var hasCachedValue = false
+    private var cachedSummaries: [MetricKitDiagnosticSummary] = []
+    private(set) var decodeCountForTesting = 0
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -62,13 +65,17 @@ final class MetricKitDiagnostics: NSObject, MXMetricManagerSubscriber, @unchecke
     func clear() {
         lock.lock()
         defaults.removeObject(forKey: Self.defaultsKey)
-        cachedSummaries = nil
+        cachedRawData = nil
+        cachedSummaries = []
+        hasCachedValue = false
         lock.unlock()
     }
 
     func invalidateCache() {
         lock.lock()
-        cachedSummaries = nil
+        cachedRawData = nil
+        cachedSummaries = []
+        hasCachedValue = false
         lock.unlock()
     }
 
@@ -106,25 +113,40 @@ final class MetricKitDiagnostics: NSObject, MXMetricManagerSubscriber, @unchecke
     // MARK: Persistence (caller holds `lock`)
 
     private func loadLocked() -> [MetricKitDiagnosticSummary] {
-        if let cachedSummaries {
+        let rawData = defaults.data(forKey: Self.defaultsKey)
+        if hasCachedValue, rawData == cachedRawData {
             return cachedSummaries
         }
-        guard let data = defaults.data(forKey: Self.defaultsKey),
-              let decoded = try? JSONDecoder.iso8601.decode([MetricKitDiagnosticSummary].self, from: data) else {
+        guard let rawData else {
+            cachedRawData = nil
             cachedSummaries = []
+            hasCachedValue = true
             return []
         }
+        decodeCountForTesting += 1
+        guard let decoded = try? JSONDecoder.iso8601.decode([MetricKitDiagnosticSummary].self, from: rawData) else {
+            cachedRawData = rawData
+            cachedSummaries = []
+            hasCachedValue = true
+            return []
+        }
+        cachedRawData = rawData
         cachedSummaries = decoded
+        hasCachedValue = true
         return decoded
     }
 
     private func saveLocked(_ summaries: [MetricKitDiagnosticSummary]) {
         guard let data = try? JSONEncoder.iso8601.encode(summaries) else {
-            cachedSummaries = nil
+            cachedRawData = nil
+            cachedSummaries = []
+            hasCachedValue = false
             return
         }
         defaults.set(data, forKey: Self.defaultsKey)
+        cachedRawData = data
         cachedSummaries = summaries
+        hasCachedValue = true
     }
 
     // MARK: MetricKit → pure input

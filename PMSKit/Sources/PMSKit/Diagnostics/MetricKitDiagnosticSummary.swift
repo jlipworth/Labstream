@@ -112,7 +112,7 @@ public enum MetricKitDiagnosticSummarizer {
 
     /// Render the single line + indented frames a summary contributes to the diagnostic report.
     public static func reportLines(for summary: MetricKitDiagnosticSummary) -> [String] {
-        var lines = ["- \(summary.kind.rawValue) at \(Date.ISO8601FormatStyle().format(summary.timestamp)): \(summary.headline)"]
+        var lines = ["- \(summary.kind.rawValue) at \(SharedISO8601Formatter.shared.string(from: summary.timestamp)): \(summary.headline)"]
         if let uuid = summary.appBinaryUUID {
             lines.append("    app binary UUID: \(uuid)")
         }
