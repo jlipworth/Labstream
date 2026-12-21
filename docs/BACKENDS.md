@@ -7,16 +7,14 @@ small policy seams where behavior is genuinely identical, while keeping wire beh
 ```mermaid
 flowchart TD
   accTitle: Plex and MediaBrowser backend boundaries
-  accDescr: Shared app screens select the Plex request family or Jellyfin and Emby facades. MediaBrowser models, browse core and download negotiation are shared, while authentication, download profiles, routes and cleanup wire behavior remain backend-specific.
+  accDescr: Shared app screens select the Plex request family or the unified MediaBrowser browse and playback service, with thin Jellyfin and Emby facades. MediaBrowser DTOs, browse core, library and playback helpers, and download negotiation are shared, while authentication, device profiles, stream URL rules, download routes, and cleanup wire behavior remain backend-specific.
   UI[Shared browse, detail, search, and music UI] --> Select{Active backend session}
   Select --> Plex[Plex services and request family]
-  Select --> JF[Jellyfin facade]
-  Select --> Emby[Emby facade]
-  JF --> Shared[MediaBrowser DTOs, browse core, and shared policies]
-  Emby --> Shared
+  Select --> MBS[MediaBrowserBrowseService with Jellyfin/Emby facades]
+  MBS --> Shared[MediaBrowser DTOs, browse core, library/playback helpers, and policies]
   Shared --> Negotiate[Shared download negotiation boundary]
-  Negotiate --> JFWire[Jellyfin-specific auth, playback, and downloads]
-  Shared --> EmbyWire[Emby-specific auth, playback, and downloads]
+  Negotiate --> JFWire[Jellyfin-specific auth, playback profiles, and downloads]
+  Shared --> EmbyWire[Emby-specific auth, playback profiles, and downloads]
   Negotiate --> EmbyWire
   Plex --> Canonical[Canonical presentation models]
   JFWire --> Canonical
@@ -97,14 +95,16 @@ The MediaBrowser layer currently shares:
 - URL normalization, base-path preservation, and same-origin checks before credentials are
   attached to a backend-provided absolute URL;
 - authorization-header quoting, browse field lists, and the small path/query-name dialect;
-- request execution, poster/chapter reference handling, library visibility/grid policy,
+- request execution, shared library and playback helpers (`MediaBrowserLibrary`,
+  `MediaBrowserPlayback`), poster/chapter reference handling, library visibility/grid policy,
   playback quality math, progress-event mapping, and neutral playback-result carriers.
 
-In the app target, `MediaBrowserBrowseCore` is the browse-only execution/decode/map core
-behind the thin `JellyfinBrowseService` and `EmbyBrowseService` facades. Those MainActor facades
-capture immutable credentials, client identity, and transport configuration; the Sendable core
-then performs request execution, JSON decoding, and DTO mapping off the main actor. It does not
-own PlaybackInfo, device profiles, active-encoding cleanup, authentication, or downloads.
+In the app target, `MediaBrowserBrowseService` is the unified MainActor Jellyfin/Emby browse and
+playback facade, with `JellyfinBrowseService` and `EmbyBrowseService` as thin typed compatibility
+facades over it. It snapshots immutable credentials, client identity, and transport configuration
+into the Sendable browse-only `MediaBrowserBrowseCore`, which performs browse request execution,
+JSON decoding, and DTO mapping off the main actor. The browse core does not own PlaybackInfo,
+device profiles, active-encoding cleanup, authentication, or downloads.
 Per-library MediaBrowser search and video/music alphabet probes use the app's shared ordered
 bounded fan-out with at most four active requests. Search remains all-or-error; individual failed
 alphabet probes remain omitted/zero-degraded rather than sinking the listing.
@@ -132,8 +132,10 @@ playlist, generic item hydration, related media, and Music. They are currently b
 aliases of the established grid/full field contracts; separate routing exists so later measured
 trimming cannot silently change an unrelated surface.
 
-It is not a complete backend service. `JellyfinLibrary`/`EmbyLibrary` and
-`JellyfinPlayback`/`EmbyPlayback` still construct backend-native requests, then publish the shared
+It is not a complete backend service. `JellyfinLibrary` and `EmbyLibrary` are thin typed
+forwarding facades over `MediaBrowserLibrary`, while `JellyfinPlayback` and `EmbyPlayback` retain
+backend-native PlaybackInfo bodies, device profiles, stream URL rules, server capabilities, and
+download specifics atop `MediaBrowserPlayback` before publishing the shared
 `MediaBrowserPlaybackOpenResult` carrier. Their path spelling, query casing, auth headers,
 PlaybackInfo bodies, stream URL rules, server capabilities, and download guarantees remain
 distinct. In particular:

@@ -248,8 +248,11 @@ and App Store Connect state before relying on them for a new submission.
       Connect processing without compliance or binary warnings.
 - [x] Each selected **1.6.1 (build 2)** App Store Connect build reports the intended minimum OS,
       device family, entitlements, and supported architecture.
-- [x] Clean Release archives for the current **1.7.2 (build 2)** source were produced from
+- [x] Clean Release archives for the previous **1.7.2 (build 2)** source were produced from
       `ce97958f`, validated, and uploaded for all four platforms on 2026-10-14.
+- [x] Clean Release archives for **1.8.0 (build 1669)** were produced from `19abf9ea`, validated,
+      uploaded, processed to **VALID**, added to **Labstream Internal**, and selected for all four
+      platform versions (iOS/iPadOS, visionOS, and tvOS on 2026-12-06; macOS on 2026-12-11).
 - [x] App Store Connect processing completes without compliance or binary warnings for every
       **1.7.2 (build 2)** upload, and each build is selected for its platform version.
 - [x] Clean **1.7.2 (build 1490)** archives from `4c8de88c` were built, validated, uploaded, and
@@ -295,8 +298,8 @@ and App Store Connect state before relying on them for a new submission.
 - [x] App Store Connect matches: `scripts/asc-metadata.py diff` was clean on 2026-11-12 after the
       review notes were pushed with the review catalog's new sample titles (`open-films-v4`), and
       the Apple TV privacy-policy text (web-only) ends with `labstream.app/privacy`.
-- [ ] Replace the staged single-image synthetic placeholders with final, reviewed
-      screenshot sets for every required App Store device size;
+- [x] Replace the staged single-image synthetic placeholders with final, reviewed
+      screenshot sets for every required 1.8.0 App Store device size;
       the Vision Pro set includes at least one 3840 × 2160 image. Apple permits up to ten
       screenshots and up to three optional app previews per supported size and localization. See
       Apple's current
@@ -305,10 +308,12 @@ and App Store Connect state before relying on them for a new submission.
       On 2026-11-15 the placeholders were replaced through `scripts/asc-screenshots.py` with
       four live-catalog images each (Home, Movies, details, playback) for iPhone 6.3-inch and
       6.9-inch, iPad 13-inch (landscape), Apple TV, Apple Vision Pro and Mac, captured against
-      review catalog `open-films-v6` and approved by the release owner. iPhone Duo sets are not
-      uploaded (not required until April 2027; only the outer display is captured). The film
-      credits are published at <https://labstream.app/credits/> and linked from each description;
-      the descriptions in App Store Connect still need `asc-metadata.py push`.
+      review catalog `open-films-v6` and approved by the release owner (confirmed complete at full
+      resolution for 1.8.0 build 1669 on 2026-12-12). Still open for future releases: iPhone Duo
+      screenshot sets (deferred until required ahead of April 2027; only the outer display is
+      captured today), and adding the published film-credits link
+      (<https://labstream.app/credits/>; source in `CREDITS.md`) to
+      `appstore/metadata/*/en-US/description.txt` and pushing via `asc-metadata.py push`.
 - [ ] Final screenshots show only licensed demo media and contain no account, server, network, or
       personal information. At minimum, cover Home, library browsing, a title detail surface, and
       playback; add Downloads only on platforms that ship it and platform-specific features only
@@ -320,19 +325,20 @@ and App Store Connect state before relying on them for a new submission.
       tracking off; the earlier **Data Not Collected** answer is superseded. Support email
       (`support@`/`privacy@labstream.app`, kept in the maintainer's mailbox until deletion is
       requested) is disclosed in the privacy policy and falls under the declared Customer Support
-      type. Contact Info ▸ Email Address is not declared. Today email is sent from the user's own
-      mail account outside the app, but if the app gains an in-app Email action
-      ([#426](https://github.com/jlipworth/Labstream/issues/426)), the owner must decide between
-      declaring Email Address and documenting the optional-disclosure conditions. Still open: verify
+      type. Contact Info ▸ Email Address is not declared. The app now ships `mailto:support@labstream.app`
+      handoff links ([#426](https://github.com/jlipworth/Labstream/issues/426)), while composition and
+      sending still happen in the user's own external mail app; the owner should confirm whether to
+      keep Contact Info ▸ Email Address undeclared under optional-disclosure conditions or declare it. Still open: verify
       end-to-end demo database/log/edge/backup retention against the published answers
       ([#325](https://github.com/jlipworth/Labstream/issues/325) is closed, but its closure does
       not resolve these). See the [bounded privacy audit](https://github.com/jlipworth/Labstream/blob/main/docs/evidence/audits/2026-09-16-review-service-privacy-audit.md) for
       the data-type mapping and owner approval gates. No App Store Connect answer is changed
       by documentation edits. Required-reason API declarations are a separate packaging check
       ([#326](https://github.com/jlipworth/Labstream/issues/326)), not a collection exemption.
-- [ ] Verify export-compliance answers against the exact candidate and linked dependencies.
-      `ITSAppUsesNonExemptEncryption` remains false in source; this is not a new binary/account
-      certification.
+- [x] Verify export-compliance answers against the exact 1.8.0 (build 1669) candidate and linked
+      dependencies: confirmed in App Store Connect on 2026-12-12 that all four 1669 builds use no
+      non-exempt encryption, matching `ITSAppUsesNonExemptEncryption = false` in source (re-verify
+      for future releases if dependencies or encryption usage change).
 - [ ] Evaluate any storefront accessibility feature claims on each submitted platform against
       Apple's criteria; source labels and passing tests alone do not establish support.
 

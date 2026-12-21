@@ -15,7 +15,7 @@ scripts/check-tla-specs.sh --deep specs/playback/jellyfin/Deep-BackToBack.cfg
 
 ## Key properties
 
-- **Safety:** `OneEncoder`, `NoWrongKill`, `StopNeverKillsSuccessor`, `NoOrphans`, `JoinCoversCleanup`, `NoRestop`, `NoInitialConsent`.
+- **Safety:** `OneEncoder`, `NoWrongKill`, `StopNeverKillsSuccessor`, `NoOrphans`, `ConsentBoundary`, `JoinCoversCleanup`.
 - **Liveness (`FairSpec`):** `CloseCleansUp`.
 
 ## Configs & open findings

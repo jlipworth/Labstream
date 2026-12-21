@@ -58,8 +58,9 @@ The redaction layer runs when fields are constructed and when reports are render
 A report may include:
 
 - app version/build, install source (App Store, TestFlight, or development build), OS, device
-  class, and device model code (`hw.machine`, for example `iPhone17,1`: shared by every unit of
-  that model, so not a device identifier);
+  class, and device model code (`hw.machine` on iOS, visionOS, and tvOS; `hw.model` on macOS — for
+  example `iPhone17,1` or `Mac15,6`, shared by every unit of that model, so not a device
+  identifier);
 - active backend;
 - server product and version. Plex reports its version at discovery. For Jellyfin and Emby the
   report screen asks the signed-in server's unauthenticated `/System/Info/Public` once when it

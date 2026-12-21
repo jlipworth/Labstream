@@ -26,7 +26,7 @@ They share the SwiftUI app core, custom AVFoundation player, and
 > See [release and App Store status](docs/RELEASES.md) for exact source versions, processed builds,
 > and remaining platform/hardware gates.
 
-> **Development status:** This is an active, pre-release project rather than a compatibility
+> **Development status:** This is an active project rather than a universal compatibility
 > promise. Plex, Jellyfin, and Emby paths are implemented, but backend, server-version, media,
 > and platform combinations do not all have equal live-device validation. Expect incomplete
 > behavior and regressions while platform parity, hardware validation, performance measurement,
@@ -104,11 +104,11 @@ Labstream is unofficial and independent. It is not affiliated with, endorsed by,
 
 | Platform | Target / scheme | Current status |
 | --- | --- | --- |
-| Apple Vision Pro / visionOS 26 | `Labstream` | Spatial release candidate with the app-owned immersive Cinema surface. Physical-headset and release acceptance remain open. |
-| iPhone / iOS 26.1+ | `LabstreamMobile` | Native compact-width release candidate, including the iPhone Duo foldable (outer and inner displays, vertical bars, book and tabletop poses). Local simulator and signed-device builds are supported; physical/TestFlight acceptance remains open. |
-| iPad / iPadOS 26.1+ | `LabstreamMobile` | The same universal release-candidate binary, using the regular-width sidebar layout. Physical/TestFlight acceptance remains open. |
-| Apple TV / tvOS 26+ | `LabstreamTV` | Native streaming-only release candidate with a ten-foot shell and custom Siri Remote player interactions. Downloads and Offline are absent; physical-device, accessibility, system-integration, and release acceptance remain open. |
-| Mac / macOS 26 | `LabstreamMac` | Native release candidate with shared sign-in, playback, media-key, and background-download code. App Store signing, sandbox behavior, and live Mac acceptance remain open release gates. |
+| Apple Vision Pro / visionOS 26 | `Labstream` | Live on the App Store (**1.8.0**, build 1669) with the app-owned immersive Cinema surface. Physical-headset follow-up acceptance remains open (#403). |
+| iPhone / iOS 26.1+ | `LabstreamMobile` | Live on the App Store (**1.8.0**, build 1669), including the iPhone Duo foldable (outer and inner displays, vertical bars, book and tabletop poses). Physical iPhone/Duo follow-up acceptance remains open (#403, #419). |
+| iPad / iPadOS 26.1+ | `LabstreamMobile` | Live on the App Store (**1.8.0**, build 1669) in the same universal binary, using the regular-width sidebar layout. Physical iPad follow-up acceptance remains open (#403). |
+| Apple TV / tvOS 26+ | `LabstreamTV` | Approved (**1.8.0**, build 1669; Pending Developer Release). Streaming-only ten-foot shell with custom Siri Remote player interactions; Downloads and Offline are absent. Physical Apple TV acceptance remains open (#246, #403). |
+| Mac / macOS 26 | `LabstreamMac` | In App Review (**1.8.0**, build 1669; 1669 TestFlight Plex smoke passed). Native single-window Mac app with shared sign-in, playback, media-key, and background-download code; broader sandbox/live-host acceptance remains open. |
 
 ## Tech stack
 

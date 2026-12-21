@@ -106,7 +106,7 @@ backends never show a Skip button.
 ## Jellyfin
 
 `DetailPlaybackLauncher` orchestrates Jellyfin's initial PlaybackInfo negotiation through
-`JellyfinBrowseService` before `PlaybackController` is constructed. The controller receives the
+`MediaBrowserBrowseService` before `PlaybackController` is constructed. The controller receives the
 resolved stream and callbacks as one typed MediaBrowser session for later reopens, progress, and
 cleanup. The app adapts
 the native open result to the neutral MediaBrowser carrier at the app boundary,
@@ -136,7 +136,7 @@ See the [bounded acceptance evidence](https://github.com/jlipworth/Labstream/blo
 ## Emby
 
 Emby playback uses its own MediaBrowser-family lane. Like Jellyfin, `DetailPlaybackLauncher`
-orchestrates its initial PlaybackInfo request through `EmbyBrowseService` before controller
+orchestrates its initial PlaybackInfo request through `MediaBrowserBrowseService` before controller
 construction; the resulting stream and reopen/cleanup callbacks are then supplied to the
 controller. It reports progress through the same neutral app progress seam, but with Emby's
 request dialect. `POST /Sessions/Playing/Stopped` reports
@@ -196,7 +196,7 @@ A reopened result arriving after cancellation must still stop its exact server s
 task; playback-stopped reporting alone does not establish encoder cleanup.
 
 Jellyfin and Emby share DTOs, quality/progress policy, and app-facing carriers, not a single
-wire implementation. See `BACKENDS.md` for the exact boundary.
+wire implementation. See [Backends](BACKENDS.md) for the exact boundary.
 
 ## HLS startup and failure detection
 
@@ -531,8 +531,10 @@ known to handle untagged P5, and blocks Emby rather than accepting a successful-
 incorrectly colored encode. A guard-forced transcode has a transport-progress-aware
 first-frame deadline and a DV-specific failure surface.
 
-P7 HDR10 initialization normalization remains a **default-off, DEBUG macOS-only**
-experiment with explicit source/copy authority and strict playlist/initialization admission.
+P7 HDR10 initialization normalization (`P7HDR10*` and its loopback proxy fallback) is compiled out
+in Release (`#if DEBUG` in PMSKit; `#if DEBUG && os(macOS)` in the app), not merely runtime-disabled;
+it remains a **default-off, DEBUG macOS-only** experiment with explicit source/copy authority and
+strict playlist/initialization admission.
 The older automatic Original-quality P7 rewrite is superseded, not an enabled Release path.
 See the [P7 decoder investigation](https://github.com/jlipworth/Labstream/blob/main/docs/research/dv-p7-decoder-boundary.md) for evidence and
 remaining hardware gates. AVPlayer's observed transfer bitrate on a loopback path measures

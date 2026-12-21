@@ -17,14 +17,17 @@ media details out of commits and public issues.
 - `ci-wait.py --commit SHA --branch BRANCH [--require CONTEXT]` — exact-commit CI
   statuses/checks through the existing `gh` login. Defaults to Woodpecker push hygiene and
   PMSKit contexts; include the docs context when applicable. No restarts or writes.
-- `xcodebuild-lease.py run --lane NAME [--wait-timeout S] [--lock PATH] -- COMMAND...`,
-  `status` and `held` — shared host lock across worktrees. The versioned Xcode wrapper and
+- `xcodebuild-lease.py [--lock PATH] run --lane NAME [--wait-timeout S] -- COMMAND...`,
+  `status` and `held` — shared host lock across worktrees (backed by the internal `xcode_lease.py`
+  library module). The versioned Xcode wrapper and
   platform scenario runners use it. Busy waits are bounded; no live owner is killed to acquire the
   lock. `held` exits 0 when the calling process inherited the lease from a wrapping `run`, so
   nested wrappers do not wait on themselves.
 - `workflow-state.py` — worktree-local validation/docs receipts, resume checkpoints and
   stable review finding IDs. `show` is read-only. Other subcommands explicitly write only
   the local store, defaulting to ignored `build/workflow/state.json`.
+- `workflow_common.py` — internal read-only Git/GitHub helper library shared by the workflow
+  inspection scripts; not a standalone CLI.
 
 Commands and limitations: [workflow status and review evidence](../docs/DEVELOPMENT.md#workflow-status-and-review-evidence).
 
@@ -44,29 +47,35 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
 - `tla_configs.py` — resolves and materializes TLA+ configs from per-folder `configs.json`
   manifests (or standalone `.cfg` files) into `build/tla/generated-cfgs/` for `check-tla-specs.sh`.
 - `check-tla-specs.sh` — parses (SANY) and model-checks (TLC) the TLA+ specs under `specs/`. With
-  no arguments it runs every module and every default-tier `.cfg`, found recursively
-  (`specs/<area>/<module>/`; layout in `specs/README.md`); pass `.cfg`/`.tla` files, a module
-  folder or any directory to run a subset, or `--list` to print the configs that would run. SANY
-  and TLC run inside each folder with `-DTLA-Library` set to the area's `base/` folder, so the
-  shared modules resolve from any module folder. Each config's TLC log is kept at
+  no arguments it runs every module and every default-tier config discovered recursively under
+  `specs/<area>/<module>/` (layout in `specs/README.md`) from per-folder `configs.json` manifests
+  materialized through `tla_configs.py` (standalone `.cfg` files are also supported); pass
+  `configs.json`, logical `.cfg` or `.tla` paths, a module folder, or any directory to run a
+  subset, or `--list` to print the configs that would run. When checking downloads specs that
+  extend `DownloadsReducerTable`, it generates `build/tla/generated/DownloadsReducerTable.tla` on
+  demand and verifies its SHA-256 against the pinned table digest. SANY and TLC run inside each
+  folder with `-DTLA-Library` set to the area's `base/` folder (plus `build/tla/generated` when
+  applicable), so shared modules resolve from any module folder. Each config's TLC log is kept at
   `build/tla/<area>/<module>/<cfg>/tlc.log`. It downloads the
   pinned `tla2tools.jar` (v1.7.4) into the gitignored `build/tla/` and refuses a jar whose SHA-256
   differs. Java comes from Homebrew's keg-only `openjdk` unless `JAVA` is set (`/usr/bin/java` is a
   stub); with no usable JDK it exits 2 with a message and never reports a pass. Each config
-  declares `\* SPEC: <module>` and `\* EXPECT: pass` or `\* EXPECT: violation <Property>` in its
-  header; the script exits 1 on a parse error or when a run ends differently, and prints the
+  declares `spec` and `expect` (`"pass"` or `"violation <Property>"`) in `configs.json` (or
+  `\* SPEC:` / `\* EXPECT:` headers in a standalone `.cfg`); the script exits 1 on a parse error
+  or when a run ends differently, and prints the
   counterexample. It fails a config unless TLC's exit status, banner and clean finish agree with
-  its `EXPECT` header, so a crash or a truncated log after the expected banner is a failure for
+  its expected outcome, so a crash or a truncated log after the expected banner is a failure for
   `violation` configs too. The run's outcome kind (pass, violation, broken) and the violated
-  property are compared separately, so a broken run never matches any `EXPECT`, and the outcome
+  property are compared separately, so a broken run never matches any expectation, and the outcome
   words (`pass`, `BROKEN`, `broken`, `violation`) are rejected as property names (exit 2). A
   violated liveness property is `TEMPORAL` (TLC does not name it); a
   liveness expectation over several properties names the failing one
   (`violation TEMPORAL <Property>`) and is checked in two runs. Run one instance per worktree at
-  a time: two runs share the `build/tla/` log folders and report wrong results. A config with `\* TIER: deep` is skipped unless `--deep` (run everything),
-  `--deep-only`, `TLC_TIER=deep|deep-only`, or the `.cfg` itself is named. `TLC_WORKERS` (default
-  `auto`) and `TLC_HEAP` (default `4g`) tune TLC; when several checks share a machine use
-  `TLC_WORKERS=2 TLC_HEAP=2g`. The downloads model is described in
+  a time: two runs share the `build/tla/` log folders and report wrong results. A config with
+  `"tier": "deep"` (or `\* TIER: deep` in a standalone `.cfg`) is skipped unless `--deep` (run
+  everything), `--deep-only`, `TLC_TIER=deep|deep-only`, or that logical `.cfg` itself is named.
+  `TLC_WORKERS` (default `auto`) and `TLC_HEAP` (default `4g`) tune TLC; when several checks share
+  a machine use `TLC_WORKERS=2 TLC_HEAP=2g`. The downloads model is described in
   `docs/DOWNLOADS-OFFLINE.md#formal-model-tla`.
 - `check-tla-drift.py` — fails when a Swift file that a spec models changed and the spec did not.
   Each module under `specs/` lists the files it models on `\* MODELS: <repo-relative path>` lines.
@@ -127,8 +136,9 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
 - `check-docs-mermaid.py` — verifies that published Mermaid source fences become
   generated Mermaid containers without external script dependencies.
 - `mkdocs_canonical_hook.py` — MkDocs hook that applies a page's `canonical_url:` front matter.
-  `docs/privacy.md` and `docs/support.md` use it to name the https://labstream.app/ copies of
-  `PRIVACY.md` and `SUPPORT.md` canonical (no redirects); `ci-hygiene.sh` checks the built tags.
+  `docs/privacy.md`, `docs/support.md`, and `docs/credits.md` use it to name the
+  https://labstream.app/ copies of `PRIVACY.md`, `SUPPORT.md`, and `CREDITS.md` canonical (no
+  redirects); `ci-hygiene.sh` checks the built tags.
 - `check-doc-links.py` — validates repository-local links and Markdown heading anchors across all
   tracked Markdown, including unpublished research, evidence, and archive lanes.
 - Documentation gate: after `uv run --with-requirements requirements.txt mkdocs build --strict`,
@@ -157,7 +167,11 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   saving a screenshot per checkpoint under the gitignored `artifacts/live-download-queue/`. It
   checks Pause All / Resume All, a download added behind a paused queue, a mixed queue, queued-row
   posters and the simultaneous-downloads setting with real transfers. Private values come from
-  `app-review-live.env` and are redacted from its log.
+  the gitignored `app-review-live.env` (template: `app-review-live.env.example`) and are redacted
+  from its log.
+- `app-review-live.env.example` — template for the gitignored `app-review-live.env` file supplying
+  private review-server credentials to `live-download-queue-check.py` and
+  `app-store-screenshots.py live`.
 - `app-store-screenshots.py` + `app-store-screenshot-specs.json` — App Store screenshot exporter.
   `capture` runs serial credential-free fixture captures of named scenes (home, library, detail,
   playback, downloads; no downloads on tvOS) for visionOS, iPhone 6.3- and 6.9-inch, iPad, iPhone
@@ -391,8 +405,6 @@ them. Each no-ops when its environment is absent. Export the relevant ignored en
 (`set -a; source scripts/plex-live.env; set +a`, and likewise for `jellyfin-live.env` or
 `emby-live.env`), then run from the repository root:
 
-- `swift test --package-path PMSKit --filter LiveBIFIndexProbe` — Plex BIF availability for one
-  item; needs `PLEX_LIVE_SERVER`, `PLEX_LIVE_TOKEN`, and `PLEX_LIVE_BIF_METADATA_KEY`.
 - `swift test --package-path PMSKit --filter LiveClientFirstPlaybackProbe` — Plex video-copy HLS
   negotiation and start with the app's request builders, then a transcode-session stop; needs
   `PLEX_LIVE_METADATA_KEY` (optional `PLEX_LIVE_MEDIA_INDEX`). It does not prove rendering, HDR
@@ -402,6 +414,11 @@ them. Each no-ops when its environment is absent. Export the relevant ignored en
 - `swift test --package-path PMSKit --filter LiveHDRMetadataProbe` — HDR/color/Dolby Vision
   stream-metadata decoding against Plex, Jellyfin, and Emby; each backend runs only when its env
   file is exported. Item IDs/titles appear in local output, so never commit it.
+- `swift test --package-path PMSKit --filter LiveJellyfinDownloadKeepaliveProbe` — Jellyfin
+  forward-only transcode stall A/B probe comparing no keepalive against Ping-only keepalive
+  without mutating watch state; needs `JELLYFIN_KEEPALIVE_AB=1`, `JELLYFIN_SERVER_URL`, and either
+  `JELLYFIN_ACCESS_TOKEN` + `JELLYFIN_USER_ID` or Quick Connect approval (optional
+  `JELLYFIN_LIVE_ITEM_ID`, `JELLYFIN_KEEPALIVE_STALL_SECONDS`, and `JELLYFIN_KEEPALIVE_PRESET`).
 - `swift test --package-path PMSKit --filter LiveEmbyDownloadProbe` — Emby offline-download
   negotiation, static-original range support, and the read-only F3 conversion-job list; needs
   `EMBY_LIVE_SERVER`, `EMBY_LIVE_TOKEN`, `EMBY_LIVE_USER_ID`, and `EMBY_LIVE_ITEM_ID`. The F9 idle

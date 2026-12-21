@@ -1291,6 +1291,16 @@ struct DownloadStorePersistenceTests {
             #expect(metadata.sideAssetBundleOwner == OfflineSideAssetBundleOwner(
                 attemptID: attempt.rawValue, source: metadata.sideAssetSourceIdentity))
             #expect(FileManager.default.fileExists(atPath: poster.path))
+
+            // Verify adoption was durably written to index.json on first load before relaunch.
+            let indexData = try Data(contentsOf: directory.appendingPathComponent("index.json"))
+            let indexObject = try #require(JSONSerialization.jsonObject(with: indexData) as? [String: Any])
+            let rawRows = try #require(indexObject["rows"] as? [[String: Any]])
+            let rawRow = try #require(rawRows.first { ($0["ratingKey"] as? String) == ratingKey })
+            let rawMetadata = try #require(rawRow["metadata"] as? [String: Any])
+            let rawOwner = try #require(rawMetadata["sideAssetBundleOwner"] as? [String: Any])
+            #expect(rawOwner["attemptID"] as? String == attempt.rawValue)
+
             let relaunched = DownloadTestFiles.store(baseDirectory: directory)
             let durable = try #require(relaunched.metadata(for: ratingKey))
             #expect(durable.posterRelativePath == poster.lastPathComponent)

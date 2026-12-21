@@ -117,6 +117,7 @@ transport behavior for that run, so its results are not evidence for the default
 | `--vp-probe-backend`, `--vp-probe-allow-live`, `--vp-probe-allow-video-encode` | `Shared/App/ContentView.swift`, `Shared/Debug/DebugPlaybackScenario.swift` | Backend switch and live/encoding admission. | No |
 | `--vp-probe-query`, `--vp-probe-bitrate-kbps`, `--vp-probe-seek-ms`, `--vp-probe-playable-timeout-seconds`, `--vp-probe-stall-tolerance-seconds`, `--vp-probe-post-seek-hold-seconds` | `Shared/Debug/DebugPlaybackProbeSupport.swift` | Shared title, quality, seek, and timing options. | No |
 | `--vp-probe-scenario`, `--vp-probe-evidence` | `Shared/Debug/DebugPlaybackScenario.swift`, `DebugPlaybackEvidence.swift` | Named scenarios and structured evidence export. | No |
+| `--vp-probe-observe-signals` | `Shared/Debug/DebugPlaybackScenario.swift`, `DebugPlaybackSignalCapture.swift` | Captures bounded audio/video playback signal observations for headless regression analysis. | No |
 | `--vp-probe-media-index`, `--vp-probe-expected-item-id`, `--vp-probe-expected-source-id`, `--vp-probe-discover-source` | `Shared/Debug/DebugMediaBrowserPlaybackProbe.swift` | Jellyfin/Emby version selection, fail-closed identity checks, read-only source discovery. | No |
 | `--vp-probe-rating-key`, `--vp-probe-media-id`, `--vp-probe-part-id`, `--vp-probe-plex-discover`, `--vp-probe-server-url` | `Shared/Debug/DebugPlexPlaybackProbe.swift` | Plex exact binding, discovery, and transport-endpoint override (keeps the restored token). | Endpoint only |
 | `--vp-probe-play-url`, `--vp-probe-rawurl-seek-s` | `Shared/Debug/DebugRawURLPlaybackProbe.swift` | Bare `AVPlayer` on a supplied URL, no backend or `PlaybackController`. | Bypasses controller |
@@ -124,12 +125,12 @@ transport behavior for that run, so its results are not evidence for the default
 | `--vp-probe-capture-frames`, `--vp-probe-capture-hdr-signaling` | `Shared/Debug/DebugPlaybackFrameCapture.swift` | Decoded-frame PNG capture, optionally with HDR signaling. | No |
 | `--vp-probe-hdr-evidence` (needs `--vp-probe-allow-live`) | `Shared/Debug/DebugPlexHDREvidence.swift`, `DebugMediaBrowserHDREvidence.swift` | Bounded HDR packaging evidence (playlist and init segment); no credentials or URLs. | No |
 | `--vp-probe-system-buffering` | `Shared/Player/PlaybackController.swift` | Zero forward buffer and no stall waiting, for comparison. | Yes |
-| `--vp-probe-disable-audio` | `Shared/Player/PlaybackController.swift` | Deselects the audible group for comparison. | Yes |
-| `--vp-probe-emby-loopback-port` | `Shared/Player/PlaybackController.swift` | Routes Emby streams through a caller-owned `127.0.0.1` port-forward. | Yes |
-| `--vp-probe-byte-ranges` | `Shared/Player/PlaybackController.swift` | Emby Direct Play range-request checks before playback. | Adds requests |
-| `--vp-probe-p7-hdr10-candidate` (macOS; needs `--vp-probe-allow-live`) | `Shared/Player/PlaybackController.swift` | Plex DV Profile 7 copy opened as an HDR10 base-layer candidate through the loopback proxy. | Yes |
+| `--vp-probe-disable-audio` | `Shared/Player/PlaybackController+Tracks.swift` | Deselects the audible group for comparison. | Yes |
+| `--vp-probe-emby-loopback-port` | `Shared/Player/PlaybackController+Streaming.swift` | Routes Emby streams through a caller-owned `127.0.0.1` port-forward. | Yes |
+| `--vp-probe-byte-ranges` | `Shared/Player/PlaybackController+Streaming.swift` | Emby Direct Play range-request checks before playback. | Adds requests |
+| `--vp-probe-p7-hdr10-candidate` (macOS; needs `--vp-probe-allow-live`) | `Shared/Player/PlaybackController+Streaming.swift` | Plex DV Profile 7 copy opened as an HDR10 base-layer candidate through the loopback proxy. | Yes |
 | `--vp-probe-plex-download`, `--vp-probe-jellyfin-download`, `--vp-probe-emby-download` and their lifecycle options (`start-download`, `start-optimize`, `download-preset`, `observe-*`, `pause-*`, `resume-observed`, `delete-*`, `keep-record`, `refresh-existing`, `existing-version`, `list-versions`, `range-check`, `dump-search`, `part-index`) | `Capabilities/Downloads/Debug/Debug*DownloadProbe.swift` | Download probes. | No |
-| `--vp-probe-download-fault`, `--vp-probe-range-drop-after-bytes`, `--vp-probe-range-segment-bytes` | `Capabilities/Downloads/Core/BackgroundDownloadSession.swift`, `StaticRangeTransferConfiguration.swift` | Download fault injection and range-segment sizing. | Yes |
+| `--vp-probe-download-fault`, `--vp-probe-range-drop-after-bytes`, `--vp-probe-range-segment-bytes` | `Capabilities/Downloads/Debug/BackgroundDownloadSession+DebugTesting.swift`, `StaticRangeTransferConfiguration.swift` | Download fault injection and range-segment sizing. | Yes |
 | `--vp-probe-background-download-session` (simulator builds, not DEBUG-gated) | `Capabilities/Downloads/Core/BackgroundDownloadSession.swift` | Forces the background `URLSession` in the simulator. | Yes |
 
 ## Playback failure codes

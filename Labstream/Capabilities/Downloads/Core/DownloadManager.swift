@@ -3473,8 +3473,8 @@ public final class DownloadManager {
         let candidates = embyPreparing.sorted { $0.ratingKey < $1.ratingKey }.map {
             ($0, managerActionGenerations[$0.ratingKey, default: 0])
         }
-        // P2: legacy tombstones are migrated into the cleanup journal at launch and executed by
-        // the cleanup runner; this sweep only resumes Convert rows.
+        // Convert cleanup intents live directly in the cleanup journal and are executed by the
+        // cleanup runner; this sweep only resumes Convert rows.
         guard !embyPreparing.isEmpty else {
             refreshRecords()
             return

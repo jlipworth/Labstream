@@ -9,7 +9,7 @@ flowchart TD
   Keychain[Keychain] --> Sessions[Credentials, client identity, backend session selection]
   Defaults[UserDefaults] --> Prefs[Settings and lightweight state]
   Support[Application Support] --> Downloads[Offline files, index, resume blobs, held segments, side assets]
-  Support --> Authority[Independent cleanup journal and upgrade notice]
+  Support --> Authority[Independent cleanup journal and admission order]
   Support --> Diagnostics[Bounded opt-in diagnostic files]
 ```
 
@@ -119,24 +119,17 @@ re-fetch. Do not treat held bodies as disposable temp files.
 
 The download index is a versioned envelope at schema v5.
 
-- **v4 still loads.** It has the same row shape, and keeps being written as v4 until the
-  one-time upgrade described below stamps it.
-- **Schemas 1–3 are not migrated.** Startup probes without mutating the root, drains every old
-  OS task, moves the opaque root to a durable quarantine, installs a protected empty current
-  root, and only then opens admission.
+- **Only schema v5 (and a missing index) loads.**
+- **Schemas 1–4 fail closed and are not migrated in place.** Startup probes without mutating the
+  root, drains every old OS task, moves the opaque root to a durable quarantine, installs a
+  protected empty current v5 root, and only then opens admission.
+- **Preserving v4 cleanup obligations before quarantine.** For a schema v4 root specifically,
+  startup extracts any embedded `deletionPendingCleanupIntents`, validates ownership, and durably
+  persists them into `download-cleanup-intents.json` before quarantining the old root so server
+  cleanup jobs still cancel; if extraction, validation, or durable commit fails, reset aborts
+  fail-closed without quarantining or wiping the root.
 
-**The v4 → v5 upgrade** runs after transport activation and before startup reports ready. User
-actions, queue work, season admission and cleanup runs are therefore still closed while it runs.
-
-- **Kept:** complete, unverified and paused static-range rows.
-- **Removed:** every other row, through the ordinary Delete. Server obligations are journaled
-  first, or a capsule is reserved, and the files go through the artifact queue.
-- **Rescue:** a removal candidate is spared only if a transfer completes it during the pass.
-- **Stamp:** then every later snapshot is stamped v5. A crash before the stamp commits leaves the
-  latest committed v4 state. Some removals may already be barriered or finished, but no row
-  created after the upgrade is present, so the next launch reclassifies what remains.
-- **Notice:** the Offline library shows a dismissible notice counting the removed downloads, and
-  any server jobs whose cleanup identity was unavailable. Unreadable or malformed current data fails closed rather than being guessed or reset.
+Unreadable or malformed current data fails closed rather than being guessed or reset.
 A schema newer than the binary (after a downgrade) is also kept and fails closed. Rows carry an
 authoritative `lifecycle` and attempt `history` fields (added in v4), and the derived
 `status` is still written. An older binary that drops the new fields leaves rows whose lifecycle
@@ -164,9 +157,6 @@ credential-free server identity, and cleanup operation. The journal deliberately
 share the versioned Downloads root: it lives in a protected sibling authority directory, so row
 deletion or destructive schema reset cannot erase the only cleanup authority. Quarantined unsupported
 roots are reclaimed on a utility queue after the new current root is durable and again on relaunch.
-The compatibility `emby-convert-cleanup.json` queue has its own
-`EmbyConvertCleanupJournal` persistence owner and private lock in that same authority directory;
-its read-modify-write file I/O does not run while the broader `DownloadStore` index lock is held.
 
 Persistence consumers name their contract explicitly: download/background-completion barriers,
 recoverable checkpoints, best-effort buffered diagnostics, or ephemeral state. The diagnostic JSONL
@@ -226,15 +216,14 @@ from the converted media/BIF output source. Repair resolves the exact source ID 
 Historically ambiguous originals skip repair and retain cached sidecars and playable media rather
 than substituting a sibling. Metadata merges also preserve newly cached attempt-owned assets.
 
-### Upgrade and failure boundaries
+### Schema reset and failure boundaries
 
-D1 keeps complete, unverified and **every paused static-range row**, including a zero-byte partial.
-The fixed upgrade candidate set can be rescued only by completion. Existing deletion barriers,
-capsules and legacy pending promotion are respected; no ready state is published before the pass
-finishes. The removal notice is keyed by full item/attempt identity and committed in the authority
-directory with file and directory sync before the v5 stamp. Failed notice persistence leaves v4
-current, retaining a fallback notice union for the next pass. Each enqueued snapshot captures its
-schema version, so a delayed v4 write cannot stamp or replace later v5 authority.
+Only schema v5 (and a missing index) is admitted; pre-v5 roots (schemas 1–4) never load into
+runtime state and take the destructive reset path. Reset runs with admission closed: it drains
+every old OS task, extracts, ownership-validates, and durably commits any embedded v4
+`deletionPendingCleanupIntents` into `download-cleanup-intents.json` (aborting fail-closed on any
+error), moves the opaque old root to durable quarantine, and installs a protected empty v5 root
+before admission opens. No pre-v5 rows are kept and no upgrade notice is created.
 
 Unreadable, malformed, duplicate and newer indices remain fail-closed. A readable store whose
 mutation admission is blocked can still expose terminal local playback with its recovery banner;

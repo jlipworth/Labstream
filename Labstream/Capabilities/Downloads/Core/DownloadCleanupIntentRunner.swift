@@ -24,14 +24,14 @@ final class DownloadCleanupIntentRunner {
     }
 
     struct Dependencies {
-        /// Legacy migration barriers, run before every pass; false while unfinished.
+        /// Legacy quarantined-Plex-intent import barrier, run before every pass; false while unfinished.
         var runBarriers: @MainActor (DownloadStoreDeadline) async -> Bool = { _ in true }
         var load: @Sendable () -> DownloadCleanupIntentJournal.LoadResult
         /// Durably replace the entry with the same id (legacy provenance classification).
         var replace: @Sendable (DurableDownloadCleanupIntent) -> Bool
         var rowState: @MainActor (DurableDownloadCleanupIntent)
             -> CleanupIntentEligibilityPolicy.RowState
-        /// Migration receipts: legacy tombstones and quarantine imports not yet retired.
+        /// Quarantined-Plex-intent import receipts not yet retired.
         var isBlocked: @MainActor (DurableDownloadCleanupIntent) async -> Bool
         var hasMatchingSession: @MainActor (DurableDownloadCleanupIntent) -> Bool
         var execute: @MainActor (DurableDownloadCleanupIntent) async -> ExecutionOutcome
@@ -45,7 +45,7 @@ final class DownloadCleanupIntentRunner {
     /// Retry interval after the journal itself could not be read.
     static let loadFailureRetrySeconds: Double = 30
     /// Local-only re-examination of intents that are waiting on row state, ownership, or a
-    /// migration receipt. Nothing is ever left without a wake-up, even if its trigger is lost.
+    /// quarantined-Plex-intent import receipt. Nothing is ever left without a wake-up, even if its trigger is lost.
     static let waitingRecheckSeconds: Double = 120
 
     private let dependencies: Dependencies
@@ -65,7 +65,7 @@ final class DownloadCleanupIntentRunner {
         self.dependencies = dependencies
     }
 
-    /// Opens the runner once launch migration barriers have completed.
+    /// Opens the runner once the launch quarantined-Plex-intent import barrier has completed.
     func enable() {
         guard !isEnabled else { return }
         isEnabled = true

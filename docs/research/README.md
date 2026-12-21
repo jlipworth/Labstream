@@ -19,7 +19,7 @@ When the investigation resolves:
 - move approved implementation work to `docs/plans/`;
 - move durable observations to `docs/evidence/` when they remain useful as comparison data;
 - promote proven behavior into the relevant current published pages; and
-- move a closed investigation to `docs/archive/research/` when its historical reasoning is still worth retaining.
+- retire a closed investigation to Git history (see [`docs/archive/README.md`](../archive/README.md)) after its durable findings are promoted.
 
 ## Active research notes
 
@@ -48,5 +48,4 @@ When the investigation resolves:
   display/device and equivalent Jellyfin/Emby acceptance remain open.
 
 The Emby HEVC 10-bit SDR and overlapping-session reopen records moved to
-[`docs/evidence/audits/`](../evidence/audits/) after their fixes shipped; the tvOS screen audit
-is now an active plan in [`docs/plans/`](../plans/).
+[`docs/evidence/audits/`](../evidence/audits/) after their fixes shipped.

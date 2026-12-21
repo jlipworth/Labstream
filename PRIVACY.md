@@ -1,9 +1,9 @@
 # Labstream — Privacy Policy
 
-_Last updated: 2026-11-05_
+_Last updated: 2026-12-20_
 
-Labstream is a personal media client with pre-release targets for Apple Vision Pro, iPhone/iPad,
-Apple TV, and Mac. It connects to a Plex Media Server, Jellyfin server, or Emby server **that you
+Labstream is a personal media client for Apple Vision Pro, iPhone, iPad, Apple TV, and Mac.
+It connects to a Plex Media Server, Jellyfin server, or Emby server **that you
 administer or are authorized to access**. Labstream is designed to collect as little as possible.
 
 ## What Labstream does not do
@@ -60,9 +60,16 @@ administer or are authorized to access**. Labstream is designed to collect as li
   up to three archives, approximately 1 MB each). The rotating files exist so a
   user-initiated headset evidence collection can survive a suspension or termination;
   the same redacted event summaries may also appear in Apple's local unified log, and the in-app
-  report uses the current process's ring buffer. You can copy, export, or
-  share a bug-report summary after reproducing a problem.
+  report uses the current process's ring buffer. On Apple TV, the rotating JSONL files are stored
+  under `Caches` because tvOS does not permit writes to `Application Support`. You can copy,
+  export, or share a bug-report summary after reproducing a problem.
   This diagnostic report is user-initiated only and is not uploaded automatically.
+- **Apple TV local-network diagnostic log transfer** — on Apple TV, **Settings ▸ Diagnostics ▸
+  Send log to iPhone** is a user-initiated action that starts an ephemeral, unencrypted HTTP server
+  on your local network under a random 16-character token shown on screen (as a QR code and address)
+  only while that screen remains open. While active, it serves only the redacted diagnostic report
+  and the rotating redacted JSONL log stored under `Caches` on Apple TV, and stops automatically
+  when you close the screen.
 - **Passive MetricKit diagnostic summaries** — on non-tvOS builds, crash, hang, CPU exception, or
   disk-write exception summaries may be delivered by an Apple operating system after a problematic
   run and stored locally in a small bounded list. Labstream keeps only redacted summary fields for

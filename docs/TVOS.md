@@ -1,9 +1,10 @@
 # tvOS target
 
-`LabstreamTV` is Labstream's native streaming-only Apple TV target and a pre-release App Store
-candidate. Simulator builds and deterministic TV tests are available; physical-device, complete
-backend parity, accessibility, system-integration, performance, TestFlight, and release acceptance
-remain open.
+`LabstreamTV` is Labstream's native streaming-only Apple TV target (see
+[Release and App Store status](RELEASES.md) for current build and App Store state). Simulator
+builds and deterministic TV tests are available; physical-device, complete backend parity,
+accessibility, system-integration, performance, physical-device TestFlight smoke, and release
+acceptance remain open.
 
 ## Current product boundary
 

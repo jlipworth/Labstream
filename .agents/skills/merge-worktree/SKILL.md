@@ -77,9 +77,11 @@ Inspect all changed docs plus any plan/research file linked from the issue. Do n
 - Approved work with an open implementation or acceptance gate stays in `docs/plans/`.
 - Unresolved investigation stays in `docs/research/`.
 - Immutable audit/profiling observations stay in `docs/evidence/`.
-- A completed or superseded plan moves to `docs/archive/plans/`; a closed investigation worth retaining moves to `docs/archive/research/`; a resolved branch review moves to `docs/archive/reviews/`.
+- Completed or superseded plans, closed investigations, and resolved branch reviews are retired to
+  Git history after their durable facts are promoted into canonical docs (see
+  `docs/archive/README.md` and `docs/plans/README.md`), rather than kept under active trees.
 
-Before archiving, promote durable facts into canonical current docs and move any unfinished item into an explicitly linked successor. Preserve the historical journal instead of rewriting it as if it had always been complete. Update status text, `docs/plans/README.md`, `docs/research/README.md`, `docs/archive/README.md`, and all live links/navigation affected by the move. Keep the issue and document status consistent: a hardware-blocked plan is still active even if its code merged.
+Before retiring a document, promote durable facts into canonical current docs and move any unfinished item into an explicitly linked successor. Preserve the historical journal in Git history instead of rewriting it as if it had always been complete. Update status text, `docs/plans/README.md`, `docs/research/README.md`, `docs/archive/README.md`, and all live links/navigation affected by the change. Keep the issue and document status consistent: a hardware-blocked plan is still active even if its code merged.
 
 For any documentation content or path change, run:
 
@@ -162,14 +164,14 @@ scripts/worktree-sim.sh closeout "$WORKTREE"
 git worktree remove "$WORKTREE"
 git branch -d "$SOURCE_BRANCH"
 scripts/worktree-sim.sh prune
-xcrun simctl list devices | rg 'vpwt|iphonewt|duowt|ipadwt|tvwt|<branch-fragment>' || true
+xcrun simctl list devices | rg 'vpwt|iphonewt|iphone69wt|duowt|ipadwt|tvwt|<branch-fragment>' || true
 ```
 
 Before removal, recheck the lane is clean. The Mac cleanup command is mandatory even when the lane was not primarily a macOS lane: app-code validation may have staged one or more `Labstream Dev — <identity>` builds under that worktree's `build/macos-host/`. It terminates and deletes every Mac app staged by the closing worktree, including any worktree-local production-identity staging, plus its worktree-local Mac build product. Verify that no `Labstream.app` remains below `$WORKTREE/build/macos-host/` and no process is executing from that path.
 
 This cleanup must not delete the canonical `/Applications/Labstream.app`, a Mac app staged from another active worktree, sandbox containers, or Keychain credentials. If `~/Library/Containers/org.labstream.Labstream.dev.*` contains an identity associated with the closing lane, classify it against all active worktrees before removal; delete only a confirmed stale development container, and never reset the production container during ordinary closeout.
 
-`closeout` must remove all of that linked worktree's visionOS/iPhone/iPhone Duo/iPad/tvOS simulators and `.simid*` ownership files without deleting main's golden visionOS simulator. Prefer `git branch -d`; use `-D` only after proving the exact source tip is an ancestor of main and only when Git's worktree/rebase bookkeeping makes `-d` reject an already-integrated branch. For a squash-merged PR, `-d` always refuses; use `git branch -D "$SOURCE_BRANCH"` once the PR's `MERGED` state (or the tree match above) is confirmed.
+`closeout` must remove all of that linked worktree's visionOS/iPhone/iPhone 6.9-inch/iPhone Duo/iPad/tvOS simulators and `.simid*` ownership files without deleting main's golden visionOS simulator. Prefer `git branch -d`; use `-D` only after proving the exact source tip is an ancestor of main and only when Git's worktree/rebase bookkeeping makes `-d` reject an already-integrated branch. For a squash-merged PR, `-d` always refuses; use `git branch -D "$SOURCE_BRANCH"` once the PR's `MERGED` state (or the tree match above) is confirmed.
 
 If the worktree was already removed, run `scripts/worktree-sim.sh prune` and verify no owned simulator remains. Also inspect the removed path's former `build/macos-host` identities and the live process list; if the path is gone, its staged apps are gone, but any matching stale development container still needs the active-worktree classification above.
 

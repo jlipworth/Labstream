@@ -15,7 +15,7 @@ scripts/check-tla-specs.sh --deep specs/playback/plex/Deep-BackToBack.cfg
 
 ## Key properties
 
-- **Safety:** `OneEncoder`, `NoWrongKill`, `StopNeverKillsSuccessor`, `NoZombieItem`, `NoOrphans`, `JoinCoversCleanup`, `NoConsentOverRunningJob`.
+- **Safety:** `OneEncoder`, `NoWrongKill`, `StopNeverKillsSuccessor`, `NoZombieItem`, `NoOrphans`, `CleanAfterAckedClose`, `ConsentBoundary`.
 - **Liveness (`FairSpec`):** `CloseCleansUp`.
 - Note: `DetachBeforeStop` and the second half of `GenerationFencing` from `../restart` intentionally do not hold for Plex in-place restarts (stop is sent before detach); `NoZombieItem` is checked instead.
 

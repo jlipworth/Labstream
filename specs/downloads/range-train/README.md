@@ -4,7 +4,7 @@
 
 ```sh
 TLC_WORKERS=2 TLC_HEAP=2g scripts/check-tla-specs.sh specs/downloads/range-train/DownloadsRangeTrain.tla
-TLC_WORKERS=2 TLC_HEAP=2g scripts/check-tla-specs.sh specs/downloads/range-train/Deep-*.cfg
+TLC_WORKERS=2 TLC_HEAP=2g scripts/check-tla-specs.sh --deep-only specs/downloads/range-train
 swift test --package-path PMSKit --no-parallel --filter DownloadsFormalModelRangeTrainTests
 ```
 

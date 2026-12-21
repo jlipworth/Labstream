@@ -212,15 +212,12 @@ Findings from driving the real Mac shell this way (verified on macOS 27 with Xco
   number, the same number `screencapture -l` takes.
 - `screencapture -o -l <window>` yields exactly the window's pixel size but leaves the rounded
   corners transparent; flatten the image before converting it to a format without alpha.
-- SwiftUI text fields on the sign-in form have no identifiers; their `AXPlaceholderValue` is the
-  stable handle, and setting `AXValue` updates the bound value.
+- SwiftUI text fields on the Jellyfin sign-in form have no identifiers; their `AXPlaceholderValue` is the
+  stable handle, and setting `AXValue` updates the bound value (the Emby credentials form attaches
+  macOS accessibility identifiers).
 
-The script retains its issue-era filename for now. It covers static identity checks, the Mac
-build, extra visionOS and iPhone `xcodebuild` compile steps against this worktree's concrete
-simulator IDs (those lookups may provision sims; this is not a leased simulator test run),
-focused PMSKit `DiagnosticLoggingTests`, and a bounded host launch smoke through
-`scripts/smoke-macos-host.sh`. Shut down any simulator it left booted before another leased
-turn. It does not prove real sign-in, subjective UI
+For a bounded host launch smoke, run `scripts/smoke-macos-host.sh`. It verifies that the staged
+per-worktree Mac app launches and exits cleanly, and does not prove real sign-in, subjective UI
 quality, live media playback, system media keys, background-download durability, or the full
 app-hosted test plan.
 
@@ -230,10 +227,11 @@ See [Testing strategy](TESTING-STRATEGY.md) for the repository-wide validation l
 
 The Mac target participates in the coordinated universal-purchase release and uses the
 production identifier `org.labstream.Labstream`. Licensing, universal-purchase topology, identity,
-and version policy are decided; they are not remaining design questions. The open gates are a clean
-Apple Distribution archive and validation, App Store sandbox/entitlement review, processed
-TestFlight build, fresh-install sign-in, real-backend playback, keyboard/media-key and window
-lifecycle behavior, download recovery, accessibility, screenshots, metadata, and App Review.
+and version policy are decided; they are not remaining design questions. Live submission, review,
+and build state are tracked in [Release and App Store status](RELEASES.md). Remaining open Mac
+gates are broader App Store sandbox/entitlement verification, fresh-install sign-in, real-backend
+playback, keyboard/media-key and window lifecycle behavior, download recovery, accessibility, and
+final App Review approval.
 Direct-download (Developer ID-signed, notarized) distribution outside the App Store is deferred;
 the Mac app ships only through the App Store universal purchase.
 

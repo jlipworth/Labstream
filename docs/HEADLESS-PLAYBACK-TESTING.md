@@ -7,8 +7,8 @@ player window is required for the routine suite.
 
 ## Milestone status
 
-The bounded regression package is complete and integrated locally into
-`downloads/overhaul` at the 2026-10-27 milestone. Further speculative capture work is paused at
+The bounded regression package is complete and integrated into `main` (via PR #425).
+Further speculative capture work is paused at
 this checkpoint. [Issue #422](https://github.com/jlipworth/Labstream/issues/422)
 tracks the remaining work; integration does not close codec or hardware acceptance.
 The routine synthetic suite is the repeatable baseline. Wider codec findings,

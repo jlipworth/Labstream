@@ -718,6 +718,15 @@ struct DownloadLifecycleStoreTests {
                 source: reloadedMetadata.sideAssetSourceIdentity))
             #expect(FileManager.default.fileExists(atPath: posterURL.path))
 
+            // Verify adoption was durably written to index.json on first load before any relaunch.
+            let persistedRows = try indexRows(directory)
+            let persistedRow = try #require(
+                persistedRows.first { ($0["ratingKey"] as? String) == key.ratingKey })
+            let persistedRowMetadata = try #require(persistedRow["metadata"] as? [String: Any])
+            let persistedOwner = try #require(
+                persistedRowMetadata["sideAssetBundleOwner"] as? [String: Any])
+            #expect(persistedOwner["attemptID"] as? String == key.attemptID.rawValue)
+
             // A second reload proves both prepared-static fields and adopted owner persisted cleanly.
             let relaunched = DownloadTestFiles.store(baseDirectory: directory)
             let persisted = try #require(relaunched.metadata(for: key.ratingKey))

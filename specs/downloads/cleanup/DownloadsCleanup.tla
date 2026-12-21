@@ -142,7 +142,7 @@ VARIABLES
     fresh,     \* [Rows -> BOOLEAN]  the head's ticket waits for a snapshot submitted
                \*   after the row last changed (a Delete tapped again)
     saved,     \* [Rows -> row]  the row a worker took out of memory, for restore
-    prep,      \* [Rows -> PrepStates]  deletionPreparationTasks
+    prep,      \* [Rows -> PrepStates]  in-flight prepareForDestructiveDeletionAsync task (fenced by managerActionGenerations)
     recov,     \* [Rows -> RecovStates]  the legacy promotion recovery pass
     \* ---- ghost (never read by a guard) ----
     budget     \* 0..EnvBudget
