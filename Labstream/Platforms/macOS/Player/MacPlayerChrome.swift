@@ -130,7 +130,7 @@ extension CustomPlayerChrome {
         VStack(alignment: .leading, spacing: 12) {
             macControlsHeader
 
-            if scrubState.isDragging, trickPlayProvider != nil {
+            if scrubStore.isDragging, trickPlayProvider != nil {
                 trickPlayPreview
                     .frame(maxWidth: .infinity, alignment: .center)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -139,19 +139,23 @@ extension CustomPlayerChrome {
             HStack(spacing: 14) {
                 macTransportControls
 
-                Text(format(ms: scrubState.displayedPositionMs))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.68))
-                    .frame(width: 62, alignment: .trailing)
+                PlayerScrubObservedView(scrubStore: scrubStore) { state in
+                    HStack(spacing: 14) {
+                        Text(format(ms: state.displayedPositionMs))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.68))
+                            .frame(width: 62, alignment: .trailing)
 
-                timelineSlider
-                .controlSize(.small)
-                .tint(.white)
+                        timelineSlider(for: state)
+                            .controlSize(.small)
+                            .tint(.white)
 
-                Text(format(ms: scrubState.durationMs))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.68))
-                    .frame(width: 62, alignment: .leading)
+                        Text(format(ms: state.durationMs))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.68))
+                            .frame(width: 62, alignment: .leading)
+                    }
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -255,13 +259,13 @@ extension CustomPlayerChrome {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.white.opacity(scrubState.durationMs <= 0 ? 0.34 : 0.82))
+        .foregroundStyle(.white.opacity(scrubStore.hasDuration ? 0.82 : 0.34))
         .background(.white.opacity(0.075), in: Circle())
         .overlay {
             Circle()
                 .strokeBorder(.white.opacity(0.09), lineWidth: 0.5)
         }
-        .disabled(scrubState.durationMs <= 0)
+        .disabled(!scrubStore.hasDuration)
         .accessibilityIdentifier("playback.skip.\(seconds)")
         .help(isForward ? "Skip Forward \(amount) Seconds" : "Skip Back \(amount) Seconds")
         .accessibilityLabel(isForward ? "Skip forward \(amount) seconds" : "Skip back \(amount) seconds")

@@ -62,6 +62,8 @@ struct PlaybackStatsView: View {
             }
         }
         .animation(.smooth(duration: 0.2), value: storedSection)
+        .onAppear { diagnostics.setStatsPanelVisible(true) }
+        .onDisappear { diagnostics.setStatsPanelVisible(false) }
         #if os(iOS)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { panelWidth = $0 }
         #endif

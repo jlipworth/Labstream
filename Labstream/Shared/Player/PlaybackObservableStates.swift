@@ -19,7 +19,107 @@ struct ReconnectTimeoutError: LocalizedError {
 @MainActor
 final class OfflineSubtitleOverlayState {
     var text: String?
-    func set(_ value: String?) { text = value }
+    func set(_ value: String?) {
+        if text != value { text = value }
+    }
+}
+
+/// Isolated `@Observable` owner for `PlaybackScrubState`.
+///
+/// Holding this reference on `CustomPlayerView` / `CustomCinemaScaffoldView` instead of an
+/// inline `@State var scrubState` prevents 2Hz playhead ticks from invalidating the player
+/// root, `PlayerLayerView`, `RealityView`, or hidden chrome. `hasDuration` and `isDragging`
+/// are tracked separately from `state` so skip-button enablement and drag-preview visibility
+/// do not re-evaluate on ordinary playback ticks.
+@Observable
+@MainActor
+final class PlaybackScrubStore {
+    private(set) var state: PlaybackScrubState
+    private(set) var hasDuration: Bool
+    private(set) var isDragging: Bool
+
+    init(durationMs: Int = 0, livePositionMs: Int = 0) {
+        let initial = PlaybackScrubState(durationMs: durationMs, livePositionMs: livePositionMs)
+        self.state = initial
+        self.hasDuration = initial.durationMs > 0
+        self.isDragging = initial.isDragging
+    }
+
+    init(state: PlaybackScrubState) {
+        self.state = state
+        self.hasDuration = state.durationMs > 0
+        self.isDragging = state.isDragging
+    }
+
+    var durationMs: Int { state.durationMs }
+    var livePositionMs: Int { state.livePositionMs }
+    var draftPositionMs: Int? { state.draftPositionMs }
+    var committedTargetMs: Int? { state.committedTargetMs }
+    var displayedPositionMs: Int { state.displayedPositionMs }
+
+    func updateDuration(_ durationMs: Int) {
+        apply { $0.updateDuration(durationMs) }
+    }
+
+    func updateLivePosition(_ positionMs: Int,
+                            commitToleranceMs: Int = 2000,
+                            holdCommittedTarget: Bool = false) {
+        apply {
+            $0.updateLivePosition(positionMs,
+                                  commitToleranceMs: commitToleranceMs,
+                                  holdCommittedTarget: holdCommittedTarget)
+        }
+    }
+
+    /// Atomically sync duration and (when not dragging) live playhead in a single observable
+    /// equality check so a 500ms clock tick triggers at most one update and zero updates on no-op.
+    func syncFromClock(durationMs: Int,
+                       livePositionMs: Int,
+                       commitToleranceMs: Int = 2000,
+                       holdCommittedTarget: Bool = false) {
+        apply { state in
+            state.updateDuration(durationMs)
+            if !state.isDragging {
+                state.updateLivePosition(livePositionMs,
+                                         commitToleranceMs: commitToleranceMs,
+                                         holdCommittedTarget: holdCommittedTarget)
+            }
+        }
+    }
+
+    func beginDrag(livePositionMs: Int) {
+        apply { $0.beginDrag(livePositionMs: livePositionMs) }
+    }
+
+    func updateDrag(fraction: Double) {
+        apply { $0.updateDrag(fraction: fraction) }
+    }
+
+    @discardableResult
+    func commit() -> Int? {
+        apply { $0.commit() }
+    }
+
+    @discardableResult
+    func commit(toMs targetMs: Int) -> Int? {
+        apply { $0.commit(toMs: targetMs) }
+    }
+
+    func cancel() {
+        apply { $0.cancel() }
+    }
+
+    @discardableResult
+    private func apply<T>(_ mutate: (inout PlaybackScrubState) -> T) -> T {
+        var next = state
+        let result = mutate(&next)
+        guard next != state else { return result }
+        state = next
+        let nextHasDuration = next.durationMs > 0
+        if hasDuration != nextHasDuration { hasDuration = nextHasDuration }
+        if isDragging != next.isDragging { isDragging = next.isDragging }
+        return result
+    }
 }
 
 @Observable
@@ -356,7 +456,7 @@ final class TransportState {
     /// Set the paused flag. Idempotent so duplicate KVO callbacks don't churn the observable.
     func set(paused: Bool) {
         if isPaused != paused { isPaused = paused }
-        if paused {
+        if paused, pauseRequested {
             pauseRequested = false
         }
     }

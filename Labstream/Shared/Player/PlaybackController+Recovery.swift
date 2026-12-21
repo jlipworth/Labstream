@@ -612,19 +612,10 @@ extension PlaybackController {
     }
 
     func bufferedAheadSeconds(for playerItem: AVPlayerItem) -> Double {
-        let now = player.currentTime().seconds
-        guard now.isFinite else { return 0 }
-        var bestAhead = 0.0
-        for value in playerItem.loadedTimeRanges {
-            let range = value.timeRangeValue
-            let start = range.start.seconds
-            let end = (range.start + range.duration).seconds
-            guard start.isFinite, end.isFinite, end >= now else { continue }
-            if now >= start - 1 {
-                bestAhead = max(bestAhead, max(0, end - now))
-            }
-        }
-        return bestAhead
+        PlaybackDiagnostics.bufferedAheadSeconds(
+            at: player.currentTime().seconds,
+            loadedTimeRangeValues: playerItem.loadedTimeRanges
+        )
     }
 
     /// A failing native Emby file gets one copy-only HLS attempt before any video encode.

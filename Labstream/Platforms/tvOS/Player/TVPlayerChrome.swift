@@ -63,25 +63,27 @@ extension CustomPlayerChrome {
             // Left/Right press then has no horizontal focus candidate, which is what lets
             // `onMoveCommand` scrub instead of fighting the engine's geometric resolution
             // (see tvTimelineMove).
-            HStack(spacing: 14) {
-                // Never truncate the clocks: size to content (h:mm:ss needs more than the
-                // old fixed 100pt at tvOS type sizes) with a floor so the slider doesn't
-                // jiggle at ordinary digit changes.
-                Text(format(ms: scrubState.displayedPositionMs))
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.76))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(minWidth: 100, alignment: .trailing)
+            PlayerScrubObservedView(scrubStore: scrubStore) { state in
+                HStack(spacing: 14) {
+                    // Never truncate the clocks: size to content (h:mm:ss needs more than the
+                    // old fixed 100pt at tvOS type sizes) with a floor so the slider doesn't
+                    // jiggle at ordinary digit changes.
+                    Text(format(ms: state.displayedPositionMs))
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.76))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minWidth: 100, alignment: .trailing)
 
-                tvTimelineScrubber
+                    tvTimelineScrubber(for: state)
 
-                Text(format(ms: scrubState.durationMs))
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.76))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(minWidth: 100, alignment: .leading)
+                    Text(format(ms: state.durationMs))
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.76))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minWidth: 100, alignment: .leading)
+                }
             }
             .focusSection()
         }
@@ -91,9 +93,9 @@ extension CustomPlayerChrome {
     /// the draft position with press-streak acceleration, Select commits the seek, and moving
     /// focus away (Up) abandons the draft (cleanup in the tvPlayerFocus onChange). While a
     /// draft is open the trick-play preview floats above the thumb.
-    var tvTimelineScrubber: some View {
+    func tvTimelineScrubber(for state: PlaybackScrubState) -> some View {
         GeometryReader { geometry in
-            let fraction = scrubberBinding.wrappedValue
+            let fraction = scrubberBinding(for: state).wrappedValue
             let isFocused = tvPlayerFocus == .timeline
             Button {
                 tvTimelineSelect()
@@ -122,13 +124,13 @@ extension CustomPlayerChrome {
             .buttonStyle(TVHiddenSurfaceButtonStyle())
             .focusEffectDisabled()
             .focused($tvPlayerFocus, equals: .timeline)
-            .disabled(scrubState.durationMs <= 0)
+            .disabled(state.durationMs <= 0)
             .onMoveCommand { tvTimelineMove($0) }
             .accessibilityIdentifier("tv.player.timeline")
             .accessibilityLabel("Timeline")
-            .accessibilityValue(format(ms: scrubState.displayedPositionMs))
+            .accessibilityValue(format(ms: state.displayedPositionMs))
             .overlay(alignment: .topLeading) {
-                if scrubState.isDragging, isFocused {
+                if state.isDragging, isFocused {
                     trickPlayPreview
                         .fixedSize()
                         .position(x: CGFloat(TrickPlayPreviewGeometry.cardCenterX(
@@ -150,12 +152,12 @@ extension CustomPlayerChrome {
     func tvTimelineMove(_ direction: MoveCommandDirection) {
         switch direction {
         case .left, .right:
-            guard scrubState.durationMs > 0 else { return }
-            if !scrubState.isDragging {
+            guard scrubStore.durationMs > 0 else { return }
+            if !scrubStore.isDragging {
                 // Seed from the displayed position, not the raw player clock: while a prior
                 // committed seek is still rebuilding the stream, currentResumeMs can report
                 // the pre-seek offset and a rapid second scrub would restart from there.
-                scrubState.beginDrag(livePositionMs: scrubState.displayedPositionMs)
+                scrubStore.beginDrag(livePositionMs: scrubStore.displayedPositionMs)
             }
             // Press-streak acceleration: hammering the direction, or holding it (repeats come
             // from TVDirectionHoldMonitor, not from onMoveCommand), escalates the
@@ -169,9 +171,9 @@ extension CustomPlayerChrome {
             tvScrubLastStepAt = now
             let strideMs = Self.tvScrubStride(streak: tvScrubStreak)
             let delta = direction == .right ? strideMs : -strideMs
-            let target = min(max(scrubState.displayedPositionMs + delta, 0), scrubState.durationMs)
-            scrubState.updateDrag(fraction: Double(target) / Double(scrubState.durationMs))
-            updateTrickPlayPreview(for: scrubState.draftPositionMs, debounce: false)
+            let target = min(max(scrubStore.displayedPositionMs + delta, 0), scrubStore.durationMs)
+            scrubStore.updateDrag(fraction: Double(target) / Double(scrubStore.durationMs))
+            updateTrickPlayPreview(for: scrubStore.draftPositionMs, debounce: false)
             revealChrome(keepVisible: true)
             tvEvidenceLog("timeline scrub \(direction) -> \(target)ms stride=\(strideMs)")
         default:
@@ -205,8 +207,8 @@ extension CustomPlayerChrome {
     /// Select on the timeline: commit an open scrub draft, else toggle playback (matching the
     /// system player's click-to-pause on the touch surface).
     func tvTimelineSelect() {
-        if scrubState.isDragging {
-            if let target = scrubState.commit() {
+        if scrubStore.isDragging {
+            if let target = scrubStore.commit() {
                 tvEvidenceLog("timeline commit \(target)ms")
                 controller.performUserSeek(toMs: target)
             }
@@ -278,7 +280,7 @@ extension CustomPlayerChrome {
     /// in which case the menu strip.
     var tvDefaultChromeFocus: TVPlayerFocus {
         if let priority = tvPriorityFocusTarget { return priority }
-        if scrubState.durationMs > 0 { return .timeline }
+        if scrubStore.hasDuration { return .timeline }
         return availableMenus.first.map { .menu($0) } ?? .timeline
     }
 
@@ -364,7 +366,7 @@ extension CustomPlayerChrome {
         if old == .statusPrimary, new != .statusPrimary { scheduleChromeHideIfNeeded() }
         guard selectedMenu == nil else { return }
         if let new {
-            guard new == .statusPrimary || !scrubState.isDragging else { return }
+            guard new == .statusPrimary || !scrubStore.isDragging else { return }
             tvEnsureFocus(new)
         } else if tvPlayerFocus == nil || tvPlayerFocus.map(tvFocusTargetIsValid) == false {
             tvEnsureFocus(shouldShowChrome ? tvDefaultChromeFocus : .hiddenSurface)
@@ -434,7 +436,7 @@ extension CustomPlayerChrome {
         guard Date().timeIntervalSince(tvPlayerFocusChangedAt) > 0.15 else { return }
         switch (direction, tvPlayerFocus) {
         case (.left, .menu(let menu)) where menu == availableMenus.first:
-            if scrubState.durationMs > 0 { tvPlayerFocus = .timeline }
+            if scrubStore.hasDuration { tvPlayerFocus = .timeline }
         case (.up, .menu):
             // Up off ANY strip button reaches the on-screen action above the chrome, not only
             // from a button whose vertical projection overlaps it. The full-width focus

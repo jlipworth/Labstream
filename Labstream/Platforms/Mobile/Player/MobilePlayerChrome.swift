@@ -423,14 +423,14 @@ extension CustomPlayerChrome {
                                   visibleSide: visibleSide) {
             performRelativeSkip(seconds: seconds)
         }
-        .disabled(scrubState.durationMs <= 0)
+        .disabled(!scrubStore.hasDuration)
     }
 
     // MARK: Title, scrubber, circles
 
     var mobileBottomGroup: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if scrubState.isDragging, trickPlayProvider != nil {
+            if scrubStore.isDragging, trickPlayProvider != nil {
                 trickPlayPreview
                     .frame(maxWidth: .infinity, alignment: .center)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -562,16 +562,18 @@ extension CustomPlayerChrome {
     }
 
     var mobileScrubberBlock: some View {
-        VStack(spacing: 2) {
-            timelineSlider
-            HStack {
-                Text(format(ms: scrubState.displayedPositionMs))
-                Spacer()
-                Text("−" + format(ms: max(0, scrubState.durationMs - scrubState.displayedPositionMs)))
-                    .accessibilityLabel("Remaining \(format(ms: max(0, scrubState.durationMs - scrubState.displayedPositionMs)))")
+        PlayerScrubObservedView(scrubStore: scrubStore) { state in
+            VStack(spacing: 2) {
+                timelineSlider(for: state)
+                HStack {
+                    Text(format(ms: state.displayedPositionMs))
+                    Spacer()
+                    Text("−" + format(ms: max(0, state.durationMs - state.displayedPositionMs)))
+                        .accessibilityLabel("Remaining \(format(ms: max(0, state.durationMs - state.displayedPositionMs)))")
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
             }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
         }
     }
 
@@ -603,9 +605,9 @@ extension CustomPlayerChrome {
     }
 
     private func cancelMobileScrubForLayoutChange() -> Bool {
-        let wasDragging = scrubState.isDragging
+        let wasDragging = scrubStore.isDragging
         if wasDragging {
-            scrubState.cancel()
+            scrubStore.cancel()
         }
         scrubEditingSessionActive = false
         endHoverPreview()

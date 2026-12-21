@@ -30,7 +30,7 @@ extension PlaybackController {
             backend = .init(rawValue: session.backend.rawValue) ?? .unknown
         }
         let position = player.currentTime().seconds
-        let buffer = diagnostics.bufferedAheadSeconds
+        let buffer = player.currentItem.map(bufferedAheadSeconds) ?? diagnostics.bufferedAheadSeconds
         let phase: DebugPlaybackEvidence.Phase = debugCleanupRequested ? .stopped
             : videoTranscodeConsent.isPending ? .consent
             : playbackError.isFailed ? .failed

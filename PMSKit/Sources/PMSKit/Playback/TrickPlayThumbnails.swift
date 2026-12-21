@@ -25,7 +25,7 @@ public protocol TrickPlayThumbnailProviding: Sendable {
 /// Ordered, non-fatal provider fallback used by shared online/offline player entry points.
 /// A missing or malformed higher-quality asset never prevents a lower-quality preview source.
 public struct HierarchicalTrickPlayThumbnailProvider: TrickPlayThumbnailProviding {
-    private let providers: [any TrickPlayThumbnailProviding]
+    public let providers: [any TrickPlayThumbnailProviding]
 
     public init(_ providers: [any TrickPlayThumbnailProviding]) {
         self.providers = providers

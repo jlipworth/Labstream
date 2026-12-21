@@ -374,7 +374,7 @@ struct CustomCinemaScaffoldView: View {
     @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
     @Environment(\.openWindow) private var openWindow
 
-    @State private var scrubState = PlaybackScrubState(durationMs: 0, livePositionMs: 0)
+    @State private var scrubStore = PlaybackScrubStore(durationMs: 0, livePositionMs: 0)
     /// Watch Together attach maintenance moves here for the Cinema session: the windowed player's
     /// task is cancelled when its window dismisses for the immersive handoff, but playback (and its
     /// item replacements) continues here, so the coordinator must keep re-attaching from Cinema.
@@ -402,20 +402,20 @@ struct CustomCinemaScaffoldView: View {
             guard session.transitionCoordinator.ownsScaffold(generation: generation) else { return }
             if let screen = attachments.entity(for: Self.screenAttachmentID) {
                 entityBox.entity = screen
-                Self.place(screen, geometry: session.geometry)
+                entityBox.placeIfNeeded(screen, geometry: session.geometry)
                 content.add(screen)
             }
         } update: { _, attachments in
             guard session.transitionCoordinator.ownsScaffold(generation: generation) else { return }
             if let screen = attachments.entity(for: Self.screenAttachmentID) {
                 entityBox.entity = screen
-                Self.place(screen, geometry: session.geometry)
+                entityBox.placeIfNeeded(screen, geometry: session.geometry)
             }
         } attachments: {
             Attachment(id: Self.screenAttachmentID) {
                 if session.transitionCoordinator.ownsScaffold(generation: generation) {
                     CustomCinemaScreen(session: session,
-                                       scrubState: $scrubState,
+                                       scrubStore: scrubStore,
                                        onRetry: { session.controller?.retry() },
                                        widthPoints: Self.attachmentWidthPoints)
                 }
@@ -434,6 +434,7 @@ struct CustomCinemaScaffoldView: View {
         }
         .onDisappear {
             callbackBinding.clear()
+            entityBox.reset()
             watchTogetherAttachTask?.cancel()
             watchTogetherAttachTask = nil
             finishCinemaDismissal()
@@ -456,15 +457,17 @@ struct CustomCinemaScaffoldView: View {
         guard let controller = session.controller, let item = session.item else { return }
         watchTogetherAttachTask?.cancel()
         let launchEpoch = session.watchTogetherLaunchEpoch
-        watchTogetherAttachTask = Task { @MainActor in
-            guard session.transitionCoordinator.ownsActiveScaffold(generation: generation) else {
+        watchTogetherAttachTask = Task { @MainActor [weak session, weak controller, weak watchTogetherCoordinator] in
+            guard let session, let controller, let watchTogetherCoordinator,
+                  session.transitionCoordinator.ownsActiveScaffold(generation: generation) else {
                 return
             }
             await maintainWatchTogetherAttachment(coordinator: watchTogetherCoordinator,
                                                   controller: controller,
                                                   item: item,
-                                                  launchEpoch: launchEpoch) {
-                session.controller === controller &&
+                                                  launchEpoch: launchEpoch) { [weak session, weak controller] in
+                guard let session, let controller else { return false }
+                return session.controller === controller &&
                     session.transitionCoordinator.ownsActiveScaffold(generation: generation)
             }
         }
@@ -521,50 +524,67 @@ struct CustomCinemaScaffoldView: View {
         guard session.transitionCoordinator.ownsActiveScaffold(generation: generation) else {
             return
         }
-        // Re-run placement each tick until the attachment has a valid laid-out size; `place` is
-        // idempotent once calibrated (it measures intrinsic size, which is independent of the scale
-        // it sets), so this also self-heals if RealityKit lays the attachment out late.
+        // Recalibrate once RealityKit lays the attachment out; once calibrated for the current
+        // `(entity, geometry)` pair, `placeIfNeeded` is a pure no-op with zero RealityKit writes.
         if let screen = entityBox.entity {
-            Self.place(screen, geometry: session.geometry)
+            entityBox.placeIfNeeded(screen, geometry: session.geometry)
         }
         guard let controller = session.controller else { return }
-        tickCustomScrubberClock(&scrubState, from: controller, fallbackDurationMs: session.item?.duration ?? 0)
+        tickCustomScrubberClock(scrubStore, from: controller, fallbackDurationMs: session.item?.duration ?? 0)
     }
+}
 
-    @MainActor
-    private static func place(_ entity: Entity, geometry: CustomCinemaGeometry) {
-        entity.position = geometry.screenPosition
-        entity.orientation = simd_quatf(angle: geometry.pitchRadians, axis: SIMD3<Float>(1, 0, 0))
+/// Reference holder for the live screen attachment entity and its cached placement state.
+///
+/// `Entity` is a class; storing it in a tiny box lets the SwiftUI view keep a stable handle across
+/// RealityView closures and the scrubber clock without re-triggering `@State` invalidation.
+@MainActor
+private final class EntityBox {
+    var entity: Entity?
+    private var placementTracker = CinemaScreenPlacementTracker()
+
+    func placeIfNeeded(_ entity: Entity, geometry: CustomCinemaGeometry) {
+        let input = CinemaScreenPlacementInput(
+            aspectRatio: geometry.aspectRatio,
+            screenWidthMeters: geometry.screenWidthMeters,
+            screenDistanceMeters: geometry.screenDistanceMeters,
+            verticalOffsetMeters: geometry.verticalOffsetMeters,
+            pitchRadians: geometry.pitchRadians
+        )
+        let action = placementTracker.nextAction(entityID: ObjectIdentifier(entity), input: input)
+        guard action != .noOp else { return }
+
+        if action == .applyPoseAndMeasure {
+            entity.position = geometry.screenPosition
+            entity.orientation = simd_quatf(angle: geometry.pitchRadians, axis: SIMD3<Float>(1, 0, 0))
+        }
 
         // A RealityView attachment is NOT authored at 1 point = 1 meter. RealityKit renders the
         // SwiftUI view into a mesh whose physical size is the view's point size divided by a system
         // pixel density (~1360 pt/m), so a 1920-pt-wide attachment is already ~1.4 m wide at
-        // scale 1.0. The previous code scaled by `widthMeters / widthPoints`, i.e. ~1360× too
-        // small, collapsing the whole cinema screen to a few millimeters — present and hit-testable
-        // but invisible at cinema distance (audio plays, screen reads as "pure black, no controls").
-        //
-        // Measure the attachment's actual intrinsic width instead and scale THAT to the target,
-        // so we never hard-code the density. `relativeTo: entity` yields bounds in the entity's own
-        // space, excluding its current scale, so this is stable to call repeatedly.
+        // scale 1.0. Measure the attachment's actual intrinsic width instead and scale THAT to the
+        // target, so we never hard-code the density. `relativeTo: entity` yields bounds in the
+        // entity's own space, excluding its current scale.
         let intrinsicWidth = entity.visualBounds(relativeTo: entity).extents.x
-        guard intrinsicWidth > 0.0001 else { return }   // not laid out yet — a later tick recalibrates
-        let scale = geometry.screenWidthMeters / intrinsicWidth
+        guard let scale = placementTracker.recordMeasuredIntrinsicWidth(
+            intrinsicWidth,
+            screenWidthMeters: geometry.screenWidthMeters
+        ) else {
+            return   // not laid out yet — a later tick recalibrates
+        }
         entity.scale = SIMD3<Float>(repeating: scale)
     }
-}
 
-/// Reference holder for the live screen attachment entity.
-///
-/// `Entity` is a class; storing it in a tiny box lets the SwiftUI view keep a stable handle across
-/// RealityView closures and the scrubber clock without re-triggering `@State` invalidation.
-private final class EntityBox {
-    var entity: Entity?
+    func reset() {
+        entity = nil
+        placementTracker.reset()
+    }
 }
 
 /// The cinema "screen": the shared video surface with the shared player chrome on top.
 private struct CustomCinemaScreen: View {
     let session: CustomCinemaSessionStore
-    @Binding var scrubState: PlaybackScrubState
+    let scrubStore: PlaybackScrubStore
     let onRetry: () -> Void
     let widthPoints: CGFloat
 
@@ -582,7 +602,7 @@ private struct CustomCinemaScreen: View {
 
                 CustomPlayerChrome(controller: controller,
                                    title: session.title ?? "Cinema",
-                                   scrubState: $scrubState,
+                                   scrubStore: scrubStore,
                                    trickPlayProvider: session.trickPlayProvider,
                                    onRetry: onRetry,
                                    onClose: nil)

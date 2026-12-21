@@ -300,6 +300,55 @@ final class EmbyTrickPlayThumbnailProviderTests: XCTestCase {
         XCTAssertNotNil(cache.image(for: "second"))
     }
 
+    func testEmbyPerPositionDecodedPathDecodesEachImageOnce() async throws {
+        let image = onePixelPNG
+        let decodeCount = TestCounter()
+        let (stub, recorded) = makeStub { request in
+            switch request.url!.path {
+            case "/Items/item/ThumbnailSet":
+                return (200, "application/json", #"{"Thumbnails":[{"PositionTicks":20000000,"ImageTag":"frame"}]}"#.data(using: .utf8)!)
+            case "/Videos/item/index.bif":
+                return (200, "application/octet-stream", Data("not-a-bif".utf8))
+            case "/Items/item/Images/Thumbnail":
+                return (200, "image/png", image)
+            default:
+                return (404, "application/json", Data([0]))
+            }
+        }
+        defer { stub.invalidate() }
+        let session = URLSession(configuration: stub.configuration)
+        let coordinator = SideAssetFetchCoordinator(
+            policy: .init(maximumRequestStartsPerSecond: 10_000, maximumConcurrentRequests: 4))
+        let provider = try XCTUnwrap(EmbyTrickPlayThumbnailProvider(
+            item: MediaItem(ratingKey: "item", title: "", type: "movie"),
+            mediaSourceId: "selected-source",
+            server: URL(string: "https://emby.invalid")!,
+            token: "token",
+            identity: EmbyClientIdentity(client: "Labstream", device: "Test", deviceId: "test", version: "1"),
+            userId: "user",
+            session: session,
+            coordinator: coordinator,
+            imageDecoder: { data in
+                await decodeCount.increment()
+                return await DecodedImage.decodeEagerlyOffMain(data: data)
+            }
+        ))
+
+        let firstResult = await provider.loadDecodedThumbnail(nearMs: 2_000)
+        let first = try XCTUnwrap(firstResult)
+        XCTAssertEqual(first.timeMs, 2_000)
+        XCTAssertEqual(first.image.pixelWidth, 1)
+        let afterFirst = await decodeCount.value
+        XCTAssertEqual(afterFirst, 1, "Per-position thumbnail must decode once, not validate + re-decode")
+
+        let secondResult = await provider.loadDecodedThumbnail(nearMs: 2_000)
+        let second = try XCTUnwrap(secondResult)
+        XCTAssertEqual(second.timeMs, 2_000)
+        let afterSecond = await decodeCount.value
+        XCTAssertEqual(afterSecond, 1, "Cached decoded thumbnail must incur zero extra decodes")
+        XCTAssertEqual(count(recorded, path: "/Items/item/Images/Thumbnail"), 1)
+    }
+
     private func makeStub(
         _ responder: @escaping @Sendable (URLRequest) -> (Int, String, Data)
     ) -> (TestURLProtocolStub, TestLockedBox<[URLRequest]>) {
