@@ -19,7 +19,7 @@
 (*                                                                         *)
 (*   User      UserSeek, UserQuality, UserPause, Retry, Close              *)
 (*   Player    Fail, StallWatchdog, StartupDeadline, AbrSwitch,            *)
-(*             SessionExpiredReopen (Plex only), ExpiryRearm,              *)
+(*             ObservePlaying, SessionExpiredReopen, HealthyHeartbeat,    *)
 (*             ReadyToPlay, ResumeSeekComplete, SeekComplete,              *)
 (*             SeekHoldCeiling                                             *)
 (*   Timers    SeekSettle (finalTargetSettleTask), RetryProceeds and       *)
@@ -101,6 +101,8 @@ CONSTANTS
         \* fails and the task returns without stopping the session.  FALSE
         \* is the proposed fix: the request runs without inheriting
         \* cancellation and the rejected result is stopped.
+    ExpiryRequiresPlayback, \* FALSE lets a never-played item reopen
+    ExpiryRearmTicks,       \* 3 in PlexSessionExpiryReopenPolicy
     ExpiryOneShot,
         \* PlexSessionExpiryReopenPolicy.evaluate consumes the allowance on
         \* .reopen (isArmed = false).  FALSE: every expiry reopens.
@@ -128,10 +130,11 @@ ASSUME /\ MaxUserActions \in Nat
        /\ AbrMaxChanges \in Nat
        /\ AutoRestartBound \in Nat
        /\ ExpiryRearms \in Nat
+       /\ ExpiryRearmTicks \in 1..3
        /\ RestartRoom \in {2, 3}
        /\ MaxGeneration >= 2
        /\ \A b \in {UserSeeks, UserPauses, ResumeSeeks, UsesProxy, EnvFails,
-                    AutoRecovery, SessionExpiry, ExpiryOneShot,
+                    AutoRecovery, SessionExpiry, ExpiryOneShot, ExpiryRequiresPlayback,
                     RejectedResultStopped,
                     StopLatchPerSession, StopDetachesFirst,
                     AttachChecksGeneration, SeekClearChecksGeneration,
@@ -166,15 +169,17 @@ VARIABLES
     userLeft,       \* user actions left
     starts,         \* tasks started, all controllers: one session id each
     breach,         \* ghost: fencing breaks seen so far
+    sawPlayback,   \* hasObservedPlayback for the item installed by load()
+    healthyTicks,  \* healthyTicksSinceAttempt belongs to the controller
     expiryArmed,    \* PlexSessionExpiryReopenPolicy.isArmed
     expiryRun,      \* ghost: session-expiry reopens since sustained playback
                     \* last re-armed the one-shot
     rearmsLeft      \* re-arms the bound ExpiryRearms still allows
 
-\* The session-expiry one-shot.  Only SessionExpiredReopen and ExpiryRearm
-\* change these; every other action leaves them alone (the policy is not
-\* reset by Retry, a user restart or a failure: only by sustained playback).
-expiryVars == <<expiryArmed, expiryRun, rearmsLeft>>
+\* load() clears only sawPlayback. A pause, a Retry or a new item does
+\* not reset accumulated heartbeats or grant another automatic reopen.
+expiryPolicy == <<expiryArmed, expiryRun, rearmsLeft, healthyTicks>>
+expiryVars == <<expiryPolicy, sawPlayback>>
 
 ownVars ==
     <<life, failed, cur, latch, retryGen, seekDone, resumeGen, resumeDone,
@@ -259,6 +264,8 @@ TypeOK ==
     /\ userLeft \in [Controllers -> 0..MaxUserActions]
     /\ starts \in 0..Cardinality(SessionIds)
     /\ breach \in [Controllers -> SUBSET BreachKinds]
+    /\ sawPlayback \in [Controllers -> BOOLEAN]
+    /\ healthyTicks \in [Controllers -> 0..2]
     /\ expiryArmed \in [Controllers -> BOOLEAN]
     /\ expiryRun \in [Controllers -> Nat]
     /\ rearmsLeft \in [Controllers -> 0..ExpiryRearms]
@@ -289,6 +296,8 @@ Init ==
     /\ userLeft = [c \in Controllers |-> MaxUserActions]
     /\ starts = 0
     /\ breach = [c \in Controllers |-> {}]
+    /\ sawPlayback = [c \in Controllers |-> FALSE]
+    /\ healthyTicks = [c \in Controllers |-> 0]
     /\ expiryArmed = [c \in Controllers |-> TRUE]
     /\ expiryRun = [c \in Controllers |-> 0]
     /\ rearmsLeft = [c \in Controllers |-> ExpiryRearms]
@@ -765,19 +774,22 @@ AbrSwitch(c) ==
 \* policy is not reset.  Pause intent is kept.  An allowance already used
 \* surfaces the failure (Retry overlay).
 \*
-\* Plex only (isStreaming): the run must use the Plex cleanup shape.
-\* hasObservedPlayback is not a variable; the guard takes any current
-\* attached item, which only adds behaviours (load() resets the flag, so
-\* the code reopens only after the new item has played).
-PlexShape == ~RejectedResultStopped /\ ~StopLatchPerSession
+ExpiryItem(c) ==
+    /\ SessionExpiry
+    /\ ~RejectedResultStopped /\ ~StopLatchPerSession  \* Plex streaming
+    /\ life[c] = "open" /\ ~failed[c]
+    /\ item[c] = "attached" /\ itemGen[c] = gen[c]
+
+\* Telling the player to play need not produce a .playing observation.
+\* handleTimeControlBuffering records the first one for this load.
+ObservePlaying(c) ==
+    /\ ExpiryItem(c) /\ playing[c] /\ ~sawPlayback[c]
+    /\ sawPlayback' = Upd(sawPlayback, c, TRUE)
+    /\ UNCHANGED <<serverVars, ctlVars, ownVars, expiryPolicy>>
 
 SessionExpiredReopen(c) ==
-    /\ SessionExpiry
-    /\ PlexShape
-    /\ life[c] = "open"
-    /\ ~failed[c]
-    /\ item[c] = "attached" /\ itemGen[c] = gen[c]
-    /\ IF expiryArmed[c]
+    /\ ExpiryItem(c)
+    /\ IF expiryArmed[c] /\ (sawPlayback[c] \/ ~ExpiryRequiresPlayback)
        THEN /\ RestartCore(c, FALSE)
             /\ PlanResetG(c, FALSE)
             /\ startupArmed' = Upd(startupArmed, c, TRUE)
@@ -787,32 +799,27 @@ SessionExpiredReopen(c) ==
                    IF FixRestartResetsStopLatch THEN FALSE ELSE latch[c])
             /\ breach' = Upd(breach, c, CancelBreach(c))
             /\ expiryArmed' = Upd(expiryArmed, c, ~ExpiryOneShot)
+            /\ healthyTicks' = Upd(healthyTicks, c, 0)
+            /\ UNCHANGED sawPlayback
             /\ expiryRun' = Upd(expiryRun, c, expiryRun[c] + 1)
             /\ UNCHANGED <<failed, paused, userLeft, rung, abrLeft, rearmsLeft>>
        ELSE /\ SurfaceFailure(c, FALSE)
             /\ UNCHANGED expiryVars
 
-\* Sustained real playback re-arms the one-shot: the heartbeat observer
-\* (current item only) calls noteHealthyPlaybackTick while timeControlStatus
-\* is .playing, and healthyTicksToRearm (3) ticks set isArmed again.  Time
-\* is left out, so the three ticks are one step that can fire whenever the
-\* current item is playing.  That only adds behaviours: the code re-arms
-\* later, never sooner.  The ghost expiryRun is reset by the same period of
-\* playback.  It is the contract "one silent reopen per period of sustained
-\* playback" (PlexSessionExpiryReopenPolicy.swift), so it resets even where
-\* the code's allowance was never consumed.  Bounded by ExpiryRearms.
-ExpiryRearm(c) ==
-    /\ SessionExpiry
-    /\ PlexShape
-    /\ life[c] = "open"
-    /\ item[c] = "attached" /\ itemGen[c] = gen[c]
-    /\ playing[c]
-    /\ ~expiryArmed[c] \/ expiryRun[c] > 0
-    /\ rearmsLeft[c] > 0
-    /\ expiryArmed' = Upd(expiryArmed, c, TRUE)
-    /\ expiryRun' = Upd(expiryRun, c, 0)
-    /\ rearmsLeft' = Upd(rearmsLeft, c, rearmsLeft[c] - 1)
-    /\ UNCHANGED <<serverVars, ctlVars, ownVars>>
+\* One periodic observer callback while the current item is genuinely
+\* playing. This callback reads timeControlStatus independently of the
+\* .playing observation above. Paused or stalled time adds no ticks.
+HealthyHeartbeat(c) ==
+    /\ ExpiryItem(c) /\ playing[c]
+    /\ ~expiryArmed[c] /\ rearmsLeft[c] > 0
+    /\ IF healthyTicks[c] + 1 >= ExpiryRearmTicks
+       THEN /\ expiryArmed' = Upd(expiryArmed, c, TRUE)
+            /\ expiryRun' = Upd(expiryRun, c, 0)
+            /\ rearmsLeft' = Upd(rearmsLeft, c, rearmsLeft[c] - 1)
+            /\ healthyTicks' = Upd(healthyTicks, c, 0)
+       ELSE /\ healthyTicks' = Upd(healthyTicks, c, healthyTicks[c] + 1)
+            /\ UNCHANGED <<expiryArmed, expiryRun, rearmsLeft>>
+    /\ UNCHANGED <<serverVars, ctlVars, ownVars, sawPlayback>>
 
 \* The .readyToPlay observer issues the client resume seek, once per item.
 ReadyToPlay(c) ==
@@ -1096,7 +1103,7 @@ ServerStep ==
     /\ UNCHANGED <<ctlVars, ownVars, expiryVars>>
 
 TaskStep(c) ==
-    /\ UNCHANGED expiryVars
+    /\ UNCHANGED expiryPolicy
     /\ \/ TaskStopWaitDone(c)
        \/ \E t \in Running(c) :
              \/ NegotiateLands(c, t)
@@ -1107,6 +1114,9 @@ TaskStep(c) ==
              \/ ProxyOwnStopped(c, t)
              \/ TaskRejectDone(c, t)
              \/ NegotiatedLost(c, t)
+    \* All paths to load() go through Attach in a task step.
+    /\ sawPlayback' = IF SessionExpiry /\ itemGen'[c] # itemGen[c]
+                      THEN Upd(sawPlayback, c, FALSE) ELSE sawPlayback
 
 Next ==
     \/ ServerStep
@@ -1116,7 +1126,7 @@ Next ==
           \/ Close(c) \/ CloseDetach(c)
           \/ Fail(c) \/ NegotiateFails(c)
           \/ StallWatchdog(c) \/ StartupDeadline(c) \/ AbrSwitch(c)
-          \/ SessionExpiredReopen(c) \/ ExpiryRearm(c)
+          \/ ObservePlaying(c) \/ SessionExpiredReopen(c) \/ HealthyHeartbeat(c)
           \/ ReadyToPlay(c) \/ SeekSettle(c) \/ SeekHoldCeiling(c)
           \/ \E g \in Gens : SeekComplete(c, g) \/ ResumeSeekComplete(c, g)
           \/ TaskStep(c)
@@ -1193,6 +1203,16 @@ BoundedRestarts ==
 \* in autoRun) this rules out a hidden restart loop.
 ExpiryReopenOneShot ==
     \A c \in Controllers : expiryRun[c] <= 1
+
+ExpiryAfterPlayback ==
+    [][\A c \in Controllers :
+          /\ itemGen'[c] # itemGen[c] => ~sawPlayback'[c]
+          /\ expiryRun'[c] > expiryRun[c] => sawPlayback[c]]_vars
+
+ExpiryRearmAfterThree ==
+    [][\A c \in Controllers :
+          ~expiryArmed[c] /\ expiryArmed'[c] =>
+             healthyTicks[c] = 2 /\ playing[c] /\ healthyTicks'[c] = 0]_vars
 
 \* The player never plays against the user's pause, a resume-seek
 \* completion resumes only its own current item, and nothing but the user

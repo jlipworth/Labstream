@@ -12,9 +12,29 @@ scripts/check-tla-specs.sh specs/playback/restart
 - **Cleanup shapes:** parameterized across Plex (shared session ID, `sentTranscodeStop` latch) and MediaBrowser (per-session `didStop` latch, `stopRejectedRemoteStream`).
 - **Bounds:** 1 controller, bounded `MaxGeneration`, `RestartBudget`, `AutoRestartBound`, `ExpiryRearms`, and `AbrMaxChanges`; `CloseStaysEnabled` confirms no open state exhausts `MaxGeneration`.
 
+## Plex session expiry
+
+`Current-SessionExpiry` combines delivery failures with automatic recovery.
+`Current-SessionExpiryUser` adds user actions such as pause and Retry. Both permit one
+re-arm and check the same three rules.
+
+- `ExpiryAfterPlayback` requires an observed `.playing` for the current load before a Plex
+  HTTP 404 or 410 can trigger a silent reopen. A command to play can precede that observation.
+  `load()` clears `hasObservedPlayback`, even when the previous item played.
+- `ExpiryReopenOneShot` limits silent reopens to one per allowance. The next failure
+  surfaces until enough healthy heartbeats have arrived.
+- `ExpiryRearmAfterThree` checks that the third healthy heartbeat restores the allowance.
+  Each heartbeat reads the player's status separately from the `.playing` observer. A pause
+  adds no credit. Existing credit belongs to the controller and survives a pause or load.
+
+The mutants allow a reopen before playback, reuse a spent allowance, or re-arm at the
+first tick. `PlexSessionKeepaliveTests.swift` checks the same threshold against the Swift
+policy. A tick represents a qualifying callback. The model has no wall clock, and assumes
+a Plex stream with consent resolved when the session-gone failure arrives.
+
 ## Key properties
 
-- **Safety & action:** `GenerationFencing`, `SeekIntentSurvivesAttach`, `SeekHoldFencing`, `BoundedRestarts`, `ExpiryReopenOneShot`, `PauseIntent`, `DetachBeforeStop`, `ProxyOwnership` / `ProxyOwnershipOutsideYieldRace`, `NoOrphans` / `NoOrphansOutsideLostAnswer`, `JoinCoversCleanup`, `CloseStaysEnabled`.
+- **Safety & action:** `GenerationFencing`, `SeekIntentSurvivesAttach`, `SeekHoldFencing`, `BoundedRestarts`, the three expiry rules above, `PauseIntent`, `DetachBeforeStop`, `ProxyOwnership` / `ProxyOwnershipOutsideYieldRace`, `NoOrphans` / `NoOrphansOutsideLostAnswer`, `JoinCoversCleanup`, `CloseStaysEnabled`.
 - **Liveness (`FairSpec`):** `CloseCleansUp`, `CloseCleansUpOutsideRaceAndLost`, `AbandonedSessionStopped` / `AbandonedSessionStoppedOutsideLost`, `RetryRuns`, `SeekHoldReleased`.
 
 ## Configs & open findings

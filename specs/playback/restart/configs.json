@@ -37,6 +37,8 @@
       "CloseSendsFinalStop": "TRUE",
       "RetryJoinsPendingStops": "TRUE",
       "CancelDropsAnswer": "TRUE",
+      "ExpiryRequiresPlayback": "TRUE",
+      "ExpiryRearmTicks": "3",
       "ExpiryOneShot": "TRUE",
       "FixProxyRecheck": "FALSE",
       "FixJoinCancelledTasks": "FALSE",
@@ -122,7 +124,7 @@
       },
       "invariants_remove": ["NoOrphansOutsideLostAnswer"],
       "invariants_add": ["ExpiryReopenOneShot"],
-      "properties": ["BoundedRestarts"]
+      "properties": ["BoundedRestarts", "ExpiryAfterPlayback", "ExpiryRearmAfterThree"]
     },
     "Current-SessionExpiryUser": {
       "expect": "pass",
@@ -139,7 +141,7 @@
       },
       "invariants_remove": ["NoOrphansOutsideLostAnswer"],
       "invariants_add": ["ExpiryReopenOneShot"],
-      "properties": ["BoundedRestarts"]
+      "properties": ["BoundedRestarts", "ExpiryAfterPlayback", "ExpiryRearmAfterThree"]
     },
     "Current-StartStreamingShape": {
       "expect": "pass",
@@ -279,6 +281,29 @@
       "expect": "violation NoOrphansOutsideLostAnswer",
       "constants": { "CloseSendsFinalStop": "FALSE" },
       "invariants": ["TypeOK", "NoOrphansOutsideLostAnswer"]
+    },
+    "Mutant-ExpiryBeforePlayback": {
+      "expect": "violation ExpiryAfterPlayback",
+      "constants": {
+        "SessionExpiry": "TRUE",
+        "RejectedResultStopped": "FALSE",
+        "StopLatchPerSession": "FALSE",
+        "ExpiryRequiresPlayback": "FALSE"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["ExpiryAfterPlayback"]
+    },
+    "Mutant-ExpiryFirstTick": {
+      "expect": "violation ExpiryRearmAfterThree",
+      "constants": {
+        "SessionExpiry": "TRUE",
+        "RejectedResultStopped": "FALSE",
+        "StopLatchPerSession": "FALSE",
+        "ExpiryRearms": "1",
+        "ExpiryRearmTicks": "1"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["ExpiryRearmAfterThree"]
     },
     "Mutant-ExpiryNotOneShot": {
       "expect": "violation ExpiryReopenOneShot",
