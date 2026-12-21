@@ -90,14 +90,17 @@ struct DownloadKeepaliveCoordinatorTests {
     /// B60 / IC-4: a queued row whose exact attempt has no tracked transfer must not get a
     /// keepalive from reconcile, for either backend.
     @Test(arguments: [DownloadBackendKind.jellyfin, .emby]) @MainActor
-    func reconcileStartsKeepaliveOnlyForTrackedTransfer(backend: DownloadBackendKind) throws {
+    func reconcileStartsKeepaliveOnlyForTrackedTransfer(backend: DownloadBackendKind) async throws {
         let fixture = try Fixture("tracking-gate-\(backend.rawValue)")
         fixture.signIn(backend)
         let coordinator = fixture.coordinator
-        let record = Self.keepaliveRecord(backend: backend, attempt: "attempt-A")
+        let record = Self.keepaliveRecord(backend: backend, attempt: "attempt-A", directory: fixture.directory)
         let attempt = try #require(record.attemptID.map {
             DownloadAttemptKey(ratingKey: record.ratingKey, attemptID: $0)
         })
+        let store = fixture.store
+        try #require(await store.createAttemptOwnedRecordAsync(record, attemptID: attempt.attemptID) == .committed(attempt))
+        // No suspension between registration and cancellation, so no control request leaves the fixture.
         defer { coordinator.cancel(attempt) }
 
         coordinator.reconcile(records: [record])
@@ -107,6 +110,20 @@ struct DownloadKeepaliveCoordinatorTests {
         fixture.trackedAttempts.insert(attempt)
         coordinator.reconcile(records: [record])
         #expect(coordinator.activeCount(for: backend) == 1)
+
+        // Losing tracking leaves the current task to its two-tick grace. A new play
+        // session revokes the old task immediately and must itself wait for tracking.
+        fixture.trackedAttempts.remove(attempt)
+        coordinator.reconcile(records: [record])
+        #expect(coordinator.activeCount(for: backend) == 1)
+        store.submitMetadata(for: attempt) { $0.playSessionID = "next-session" }
+        let refreshed = try #require(store.record(for: attempt))
+        try #require(refreshed.metadata?.playSessionID == "next-session")
+        coordinator.reconcile(records: [refreshed])
+        #expect(coordinator.activeCount(for: backend) == 0)
+        fixture.trackedAttempts.insert(attempt)
+        coordinator.reconcile(records: [refreshed])
+        #expect(coordinator.activeCount(for: backend) == 1)
     }
 
     /// The gate is exact-attempt: tracking a replacement attempt does not start one for the old.
@@ -115,7 +132,7 @@ struct DownloadKeepaliveCoordinatorTests {
         let fixture = try Fixture("tracking-gate-exact")
         fixture.signIn(.jellyfin)
         let coordinator = fixture.coordinator
-        let stale = Self.keepaliveRecord(backend: .jellyfin, attempt: "attempt-A")
+        let stale = Self.keepaliveRecord(backend: .jellyfin, attempt: "attempt-A", directory: fixture.directory)
         fixture.trackedAttempts.insert(key("attempt-B"))
         defer { coordinator.cancel(key("attempt-A")); coordinator.cancel(key("attempt-B")) }
 
@@ -124,7 +141,7 @@ struct DownloadKeepaliveCoordinatorTests {
     }
 
     private static func keepaliveRecord(backend: DownloadBackendKind,
-                                        attempt: String) -> DownloadRecord {
+                                        attempt: String, directory: URL) -> DownloadRecord {
         let ratingKey = DownloadRecordIdentity.recordKey(for: "item", backend: backend)
         let lane: DownloadLane = backend == .emby ? .compatibleRemux : .optimize
         let metadata = OfflineMetadata(ratingKey: ratingKey,
@@ -139,7 +156,7 @@ struct DownloadKeepaliveCoordinatorTests {
         return DownloadRecord(ratingKey: ratingKey,
                               attemptID: DownloadAttemptID(rawValue: attempt)!,
                               title: "Title",
-                              localURL: URL(fileURLWithPath: "/tmp/labstream-keepalive-gate.mp4"),
+                              localURL: directory.appendingPathComponent("keepalive.mp4"),
                               status: .queued,
                               metadata: metadata)
     }
@@ -148,6 +165,7 @@ struct DownloadKeepaliveCoordinatorTests {
     private final class Fixture {
         let directory: URL
         let appModel: AppModel
+        let store: DownloadStore
         let coordinator: DownloadKeepaliveCoordinator
         private let tracking = TrackingProbe()
         var trackedAttempts: Set<DownloadAttemptKey> {
@@ -162,7 +180,7 @@ struct DownloadKeepaliveCoordinatorTests {
                                         isDirectory: true)
             try FileManager.default.createDirectory(
                 at: directory, withIntermediateDirectories: true)
-            let store = DownloadTestFiles.store(baseDirectory: directory)
+            store = DownloadTestFiles.store(baseDirectory: directory)
             let appModel = AppModel(identity: PlatformClientIdentity.make(
                 clientIdentifier: "keepalive-coordinator-tests"))
             self.appModel = appModel

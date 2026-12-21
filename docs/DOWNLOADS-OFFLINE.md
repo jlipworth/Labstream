@@ -453,7 +453,7 @@ User-facing expectations worth setting (the "downloads disclaimer"):
 | Component | Owns |
 | --- | --- |
 | `DownloadManager` | Main-actor queue coordination and user-visible state. |
-| `DownloadKeepaliveCoordinator` | Exact-attempt Jellyfin/Emby keepalive task ownership and credential-generation quarantine. A keepalive runs only while the session tracks a live transfer for that attempt. Emby sends Ping only; Jellyfin currently sends Playing/Progress at a fixed position of 0 instead of the transfer's byte fraction. This is an interim containment: it stops downloads from reporting advancing positions, but it is not proven to leave watch state untouched. The live Ping-only A/B decides the final shape, and the watch-state check stays open until it does. |
+| `DownloadKeepaliveCoordinator` | Exact-attempt Jellyfin/Emby keepalive task ownership and credential-generation quarantine. A loop starts only for a tracked transfer. On the first untracked tick it skips sending. On a second consecutive miss it stops. Emby sends Ping only. Jellyfin currently sends Playing/Progress at a fixed position of 0 instead of the transfer's byte fraction. This is an interim containment: it stops downloads from reporting advancing positions, but it is not proven to leave watch state untouched. The live Ping-only A/B decides the final shape, and the watch-state check stays open until it does. |
 | Backend-specific manager extensions | Plex/Jellyfin/Emby route setup and server-prep polling. |
 | `BackgroundDownloadSession` | URLSession tasks, segment-train enqueue/refill, transfer callbacks, finalization, and wake-release effects. |
 | `BackgroundDownloadWakeCoordinator` and wake budget contract | Exact-token completion gate, receipt-based absolute deadline, identified operations, deferred revalidation and rebuild grace generations. |
@@ -875,7 +875,7 @@ The models in `specs/downloads/` cover different decisions at different scales.
 | `offline/` | Which file scan can change the restricted Offline entry gate? Can a late Play request open a deleted or replaced attempt? |
 | `admission/` | Can a waiting row start, pause, recover and finish supervision? Can a late write leave a request stuck? Do season plans preserve order and prep spacing? |
 | `prep-lane/` and `server-prep/` | Which server owns a job, when can its scanner reattach it, and who gets the next transfer slot? |
-| `session/` and `range-train/` | How do task ownership, retries, checkpoints, finalization and publication survive interruptions? |
+| `session/` and `range-train/` | Which transfers can send keepalives? How do task ownership, retries, checkpoints, finalization and publication survive interruptions? |
 | `cleanup/`, `wake/`, `side-assets/` and `storage/` | What work survives deletion, an OS wake or a failed write? What counts against the storage limit? |
 
 Each model declares its Swift inputs on `\* MODELS:` lines. Its folder README explains bounds,

@@ -40,6 +40,13 @@
     ]
   },
   "presets": {
+    "DownloadsKeepalive": {
+      "spec": "DownloadsKeepalive",
+      "specification": "Spec",
+      "check_deadlock": false,
+      "constants": { "Mutation": "\"none\"" },
+      "invariants": ["TypeOK"]
+    },
     "DownloadsCapturePublication": {
       "spec": "DownloadsCapturePublication",
       "specification": "Spec",
@@ -67,6 +74,70 @@
     }
   },
   "configs": {
+    "Keepalive-Current-Ownership": {
+      "preset": "DownloadsKeepalive",
+      "expect": "pass",
+      "specification": "FairSpec",
+      "properties": [
+        "StartIsEligible",
+        "SendRequiresTransfer",
+        "TwoMissesStop",
+        "LateRemovalIsInert",
+        "OnlyCurrentLoginBlocked",
+        "Restarts",
+        "Stops"
+      ]
+    },
+    "Keepalive-Mutant-StartIdle": {
+      "preset": "DownloadsKeepalive",
+      "expect": "violation StartIsEligible",
+      "constants": { "Mutation": "\"startIdle\"" },
+      "properties": ["StartIsEligible"]
+    },
+    "Keepalive-Mutant-SendIdle": {
+      "preset": "DownloadsKeepalive",
+      "expect": "violation SendRequiresTransfer",
+      "constants": { "Mutation": "\"sendIdle\"" },
+      "properties": ["SendRequiresTransfer"]
+    },
+    "Keepalive-Mutant-NoGrace": {
+      "preset": "DownloadsKeepalive",
+      "expect": "violation TwoMissesStop",
+      "constants": { "Mutation": "\"noGrace\"" },
+      "properties": ["TwoMissesStop"]
+    },
+    "Keepalive-Mutant-NeverStop": {
+      "preset": "DownloadsKeepalive",
+      "expect": "violation TEMPORAL Stops",
+      "specification": "FairSpec",
+      "constants": { "Mutation": "\"neverStop\"" },
+      "properties": ["Stops"]
+    },
+    "Keepalive-Mutant-ForgetGeneration": {
+      "preset": "DownloadsKeepalive",
+      "expect": "violation LateRemovalIsInert",
+      "constants": { "Mutation": "\"forgetGeneration\"" },
+      "properties": ["LateRemovalIsInert"]
+    },
+    "Keepalive-Mutant-TrustOldLogin": {
+      "preset": "DownloadsKeepalive",
+      "expect": "violation OnlyCurrentLoginBlocked",
+      "constants": { "Mutation": "\"trustOldLogin\"" },
+      "properties": ["OnlyCurrentLoginBlocked"]
+    },
+    "Keepalive-Mutant-IgnoreQuarantine": {
+      "preset": "DownloadsKeepalive",
+      "expect": "violation StartIsEligible",
+      "constants": { "Mutation": "\"ignoreQuarantine\"" },
+      "properties": ["StartIsEligible"]
+    },
+    "Keepalive-Mutant-NoReconcile": {
+      "preset": "DownloadsKeepalive",
+      "expect": "violation TEMPORAL Restarts",
+      "specification": "FairSpec",
+      "constants": { "Mutation": "\"noReconcile\"" },
+      "properties": ["Restarts"]
+    },
     "CapturePublication-Current-Finish": {
       "preset": "DownloadsCapturePublication",
       "expect": "pass",

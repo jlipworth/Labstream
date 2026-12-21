@@ -21,6 +21,7 @@ specs/
       DownloadsReducerTable.sha256 digest of generated reducer table (materialized on demand in build/tla/generated/)
       DownloadsReducerConformance.tla, configs.json
     session/                  DownloadsSessionCore.tla: transfer, finalize and sweep;
+                              DownloadsKeepalive.tla (transfer gate and task replacement);
                               DownloadsCapturePublication.tla (forward-only capture/publication);
                               DownloadsSessionRowMap.tla (how the session stores a reducer
                               state) and DownloadsSessionRowMapCheck.tla
