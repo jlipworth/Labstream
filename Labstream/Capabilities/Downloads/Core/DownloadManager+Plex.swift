@@ -111,11 +111,8 @@ extension DownloadManager {
         )
         switch initialRoute {
         case .missingPart(let reason):
-            recordDownloadDiagnostic("downloads.start_failed", fields: [
-                "download_id": .identifier(ratingKey),
-                "backend": .label("Plex"),
-                "reason": .label(reason.rawValue),
-            ])
+            recordDownloadDiagnostic("downloads.start_failed", for: ratingKey,
+                fields: DownloadDiagnostics.backend("Plex", reason: reason.rawValue))
             switch reason {
             case .noMediaPart:
                 lastError[ratingKey] = .transferFailed("No media part to download.")
@@ -155,10 +152,8 @@ extension DownloadManager {
                                             choice: choice, mediaIndex: mediaIndex, partIndex: partIndex,
                                             server: server, token: token)
             case .optimizeFallback(let fallback):
-                recordDownloadDiagnostic("downloads.original_preflight_fallback", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "target": .label(fallback),
-                ])
+                recordDownloadDiagnostic("downloads.original_preflight_fallback", for: ratingKey,
+                    fields: ["target": .label(fallback)])
                 // P4.5: the fallback creates a server job; it needs room in the prep lane.
                 guard admissionMayEnterServerPrep(ratingKey) else {
                     releaseInFlight(for: attemptKey)
@@ -266,12 +261,8 @@ extension DownloadManager {
                   session.rangeRequestRebuildIsCurrent(for: ratingKey) else { return }
             break
         case .committed, .rejectedOwnership:
-            recordDownloadDiagnostic("downloads.start_superseded_after_await", fields: [
-                "download_id": .identifier(ratingKey),
-                "backend": .label("Plex"),
-                "phase": .label("static_publish"),
-                "reason": .label("owner_changed"),
-            ])
+            recordDownloadDiagnostic("downloads.start_superseded_after_await", for: ratingKey,
+                fields: DownloadDiagnostics.backend("Plex", phase: "static_publish", reason: "owner_changed"))
             return
         case .failed:
             lastError[ratingKey] = .transferFailed(
@@ -333,10 +324,8 @@ extension DownloadManager {
             mediaIndex: metadata.mediaIndex ?? 0, partIndex: metadata.partIndex ?? 0) {
             return
         }
-        recordDownloadDiagnostic("downloads.original_validation_fallback", fields: [
-            "download_id": .identifier(ratingKey),
-            "target": .label(target),
-        ])
+        recordDownloadDiagnostic("downloads.original_validation_fallback", for: ratingKey,
+            fields: ["target": .label(target)])
         activeJobs.insert(ratingKey)
         inFlightAttempts.acquire(attemptKey)
         lastError[ratingKey] = nil
@@ -372,8 +361,7 @@ extension DownloadManager {
     private func preflightOriginalPlayback(ratingKey: String, url: URL, token: String,
                                            expectedBytes: Int?, durationMs: Int?) async -> Bool {
         let policy = OfflinePlaybackValidationPolicy.make(durationMs: durationMs, isRemotePreflight: true)
-        recordDownloadDiagnostic("downloads.original_playback_preflight", fields: [
-            "download_id": .identifier(ratingKey),
+        recordDownloadDiagnostic("downloads.original_playback_preflight", for: ratingKey, fields: [
             "phase": .label("start"),
             "url_shape": .urlShape(url),
             "expected_bytes": .bytes(expectedBytes),
@@ -386,11 +374,8 @@ extension DownloadManager {
         ])
         let assetPlayable = (try? await asset.load(.isPlayable)) ?? false
         guard assetPlayable else {
-            recordDownloadDiagnostic("downloads.original_playback_preflight", fields: [
-                "download_id": .identifier(ratingKey),
-                "phase": .label("failed"),
-                "reason": .label("asset_not_playable"),
-            ])
+            recordDownloadDiagnostic("downloads.original_playback_preflight", for: ratingKey,
+                fields: ["phase": .label("failed"), "reason": .label("asset_not_playable")])
             return false
         }
 
@@ -410,8 +395,7 @@ extension DownloadManager {
         while ContinuousClock.now < deadline {
             switch item.status {
             case .failed:
-                recordDownloadDiagnostic("downloads.original_playback_preflight", fields: [
-                    "download_id": .identifier(ratingKey),
+                recordDownloadDiagnostic("downloads.original_playback_preflight", for: ratingKey, fields: [
                     "phase": .label("failed"),
                     "reason": .label("item_failed"),
                     "error": .error(item.error),
@@ -427,18 +411,14 @@ extension DownloadManager {
 
             let seconds = player.currentTime().seconds
             if sawReady, seconds.isFinite, seconds >= policy.requiredPlaybackSeconds {
-                recordDownloadDiagnostic("downloads.original_playback_preflight", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "phase": .label("passed"),
-                    "played": .secondsBucket(seconds),
-                ])
+                recordDownloadDiagnostic("downloads.original_playback_preflight", for: ratingKey,
+                    fields: ["phase": .label("passed"), "played": .secondsBucket(seconds)])
                 return true
             }
             try? await Task.sleep(for: .milliseconds(policy.pollIntervalMilliseconds))
         }
 
-        recordDownloadDiagnostic("downloads.original_playback_preflight", fields: [
-            "download_id": .identifier(ratingKey),
+        recordDownloadDiagnostic("downloads.original_playback_preflight", for: ratingKey, fields: [
             "phase": .label("failed"),
             "reason": .label(sawReady ? "no_playback_progress" : "timeout_not_ready"),
         ])

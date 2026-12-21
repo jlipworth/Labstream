@@ -650,9 +650,7 @@ public final class DownloadManager {
                 if case .transferFailed(let message) = error,
                    DownloadTerminalAuthMessagePolicy.isAuthDeadTransferMessage(message) {
                     surfaced = .notAuthenticated
-                    self.recordDownloadDiagnostic("downloads.transfer_auth_dead", fields: [
-                        "download_id": .identifier(ratingKey),
-                    ])
+                    self.recordDownloadDiagnostic("downloads.transfer_auth_dead", for: ratingKey)
                 }
                 self.lastError[ratingKey] = surfaced
                 if case .invalidDownload = error {
@@ -691,11 +689,8 @@ public final class DownloadManager {
                 switch PostLogoutDownloadFailurePolicy.disposition(httpStatus: httpStatus,
                                                                    hasLiveSession: hasLiveSession) {
                 case .deferAwaitingSession:
-                    self.recordDownloadDiagnostic("downloads.range_auth_deferred_signed_out", fields: [
-                        "download_id": .identifier(ratingKey),
-                        "backend": .label(kind.rawValue),
-                        "status_code": .int(httpStatus),
-                    ])
+                    self.recordDownloadDiagnostic("downloads.range_auth_deferred_signed_out", for: ratingKey,
+                        fields: ["backend": .label(kind.rawValue), "status_code": .int(httpStatus)])
                     // Quiesce the live train BEFORE parking (preserving held segments): the parked
                     // `.paused`/`.queued` row is otherwise auto-promoted back to `.downloading` by a
                     // same-attempt sibling's progress callback, defeating the deferral.
@@ -711,9 +706,7 @@ public final class DownloadManager {
                     // diagnostic as the pre-branch onError flow (A-3): the callback only ever fires for a
                     // deferrable 401/403, so this is exactly the message the remap would have caught. Keep
                     // the sign-in-again affordance instead of a generic "Server returned HTTP 401.".
-                    self.recordDownloadDiagnostic("downloads.transfer_auth_dead", fields: [
-                        "download_id": .identifier(ratingKey),
-                    ])
+                    self.recordDownloadDiagnostic("downloads.transfer_auth_dead", for: ratingKey)
                     self.lastError[ratingKey] = .notAuthenticated
                     self.refreshRecords()
                 }
@@ -743,8 +736,7 @@ public final class DownloadManager {
                     self.rateEstimatorForegroundSettledPending.insert(ratingKey)
                     self.downloadSpeed.removeValue(forKey: ratingKey)
                     self.downloadETA.removeValue(forKey: ratingKey)
-                    self.recordDownloadDiagnostic("downloads.rate_foreground_rebaseline", fields: [
-                        "download_id": .identifier(ratingKey),
+                    self.recordDownloadDiagnostic("downloads.rate_foreground_rebaseline", for: ratingKey, fields: [
                         "foreground_delay_ms": .int(
                             max(0, Int(now.timeIntervalSince(foregroundedAt) * 1_000))),
                         "baseline_bytes": .bytes(baselineBytes),
@@ -1188,8 +1180,7 @@ extension DownloadManager {
             guard let record = store.record(for: ratingKey),
                   let key = attemptKey(for: record),
                   let evidence = store.staticRangeRecoveryEvidence(for: key) else { continue }
-            recordDownloadDiagnostic("downloads.range_launch_checkpoint", fields: [
-                "download_id": .identifier(evidence.ratingKey),
+            recordDownloadDiagnostic("downloads.range_launch_checkpoint", for: evidence.ratingKey, fields: [
                 "status": .label(evidence.status.rawValue),
                 "durable_bytes": .bytes(evidence.durableBytes),
                 "durable_bytes_exact": .int(evidence.durableBytes),
@@ -1392,19 +1383,13 @@ extension DownloadManager {
         case .removed:
             break
         case .staleOrMissing:
-            recordDownloadDiagnostic("downloads.migrate_deletion_owner_stale", fields: [
-                "download_id": .identifier(key.ratingKey),
-            ])
+            recordDownloadDiagnostic("downloads.migrate_deletion_owner_stale", for: key.ratingKey)
         case .persistenceFailed(_, let failure):
-            recordDownloadDiagnostic("downloads.migrate_deletion_persist_failed", fields: [
-                "download_id": .identifier(key.ratingKey),
-                "failure": .label(Self.startupPersistenceFailureLabel(failure)),
-            ])
+            recordDownloadDiagnostic("downloads.migrate_deletion_persist_failed", for: key.ratingKey,
+                fields: ["failure": .label(Self.startupPersistenceFailureLabel(failure))])
         case .cleanupFailed(_, let count):
-            recordDownloadDiagnostic("downloads.migrate_deletion_artifact_failed", fields: [
-                "download_id": .identifier(key.ratingKey),
-                "failure_count": .int(count),
-            ])
+            recordDownloadDiagnostic("downloads.migrate_deletion_artifact_failed", for: key.ratingKey,
+                fields: ["failure_count": .int(count)])
         }
     }
 
@@ -1438,11 +1423,8 @@ extension DownloadManager {
                 .failed(.init(stage: .commit, errorType: "timeout"))
             })
             guard case .committed = result else {
-                recordDownloadDiagnostic("downloads.encoder_teardown_skip", fields: [
-                    "download_id": .identifier(attemptKey.ratingKey),
-                    "backend": .label(backend.rawValue),
-                    "reason": .label("cleanup_intent_not_durable"),
-                ])
+                recordDownloadDiagnostic("downloads.encoder_teardown_skip", for: attemptKey.ratingKey,
+                    fields: DownloadDiagnostics.backend(backend.rawValue, reason: "cleanup_intent_not_durable"))
                 return
             }
             #if DEBUG
@@ -1683,8 +1665,7 @@ extension DownloadManager {
             return (eligibility.playsWholeFileDirectly, part)
         } catch {
             downloadLog.error("download-probe-failed ratingKey=\(item.ratingKey, privacy: .public) error=\(DiagnosticRedactor.safeErrorSummary(error), privacy: .public)")
-            recordDownloadDiagnostic("downloads.original_probe", fields: [
-                "download_id": .identifier(item.ratingKey),
+            recordDownloadDiagnostic("downloads.original_probe", for: item.ratingKey, fields: [
                 "probe": .label("failed"),
                 "container": .label(OfflineDownloadDecision.containerLabel(part: part)),
                 "local_playable": .bool(OfflineDownloadDecision.isLocallyPlayableOriginal(part: part)),
@@ -1725,11 +1706,8 @@ extension DownloadManager {
             // duplicate guard rejects it and the auto-resume scanner keeps burning a slot on a row
             // that never reaches `range_start`. Treat "active row + active slot + no live task" as
             // stale only for explicit recovery replacement.
-            recordDownloadDiagnostic("downloads.inflight_recovered", fields: [
-                "download_id": .identifier(ratingKey),
-                "backend": .label(backend),
-                "reason": .label("replace_active_without_task"),
-            ])
+            recordDownloadDiagnostic("downloads.inflight_recovered", for: ratingKey,
+                fields: DownloadDiagnostics.backend(backend, reason: "replace_active_without_task"))
             recoverStaleInFlightSlot(ratingKey: ratingKey, reason: "replace_active_without_task")
         }
         switch DownloadStartSlotPolicy.decision(existingRecordStatus: existingStatus,
@@ -1738,8 +1716,7 @@ extension DownloadManager {
         case .accept:
             break
         case .rejectExistingActiveRow(let status):
-            recordDownloadDiagnostic("downloads.enqueue_ignored", fields: [
-                "download_id": .identifier(ratingKey),
+            recordDownloadDiagnostic("downloads.enqueue_ignored", for: ratingKey, fields: [
                 "backend": .label(backend),
                 "reason": .label("existing_active_row"),
                 "status": .label(status.rawValue),
@@ -1753,21 +1730,15 @@ extension DownloadManager {
             }
             return false
         case .rejectAlreadyActive:
-            recordDownloadDiagnostic("downloads.enqueue_ignored", fields: [
-                "download_id": .identifier(ratingKey),
-                "backend": .label(backend),
-                "reason": .label("already_active"),
-            ])
+            recordDownloadDiagnostic("downloads.enqueue_ignored", for: ratingKey,
+                fields: DownloadDiagnostics.backend(backend, reason: "already_active"))
             if allowReplacingExistingActiveRow {
                 clearStaticRangePendingResume(ratingKey: ratingKey)
             }
             return false
         case .recoverStaleSlotAndAccept:
-            recordDownloadDiagnostic("downloads.inflight_recovered", fields: [
-                "download_id": .identifier(ratingKey),
-                "backend": .label(backend),
-                "reason": .label("active_without_row"),
-            ])
+            recordDownloadDiagnostic("downloads.inflight_recovered", for: ratingKey,
+                fields: DownloadDiagnostics.backend(backend, reason: "active_without_row"))
             recoverStaleInFlightSlot(ratingKey: ratingKey, reason: "active_without_row")
         }
         activeJobs.insert(ratingKey)
@@ -1794,11 +1765,8 @@ extension DownloadManager {
             lastError[ratingKey] = .transferFailed(
                 "Downloads are paused while recovery is completed. Retry recovery first."
             )
-            recordDownloadDiagnostic("downloads.start_blocked", fields: [
-                "download_id": .identifier(ratingKey),
-                "backend": .label(backend),
-                "reason": .label("startup_admission_closed"),
-            ])
+            recordDownloadDiagnostic("downloads.start_blocked", for: ratingKey,
+                fields: DownloadDiagnostics.backend(backend, reason: "startup_admission_closed"))
             return nil
         }
         let existingRecord = store.record(for: ratingKey)
@@ -1806,11 +1774,8 @@ extension DownloadManager {
         // P3b: a row being deleted (barrier or capsule) never seeds a replacement start.
         if let existingKey = existingRecord.flatMap({ attemptKey(for: $0) }),
            !store.attemptAdmitsWork(existingKey) {
-            recordDownloadDiagnostic("downloads.start_blocked", fields: [
-                "download_id": .identifier(ratingKey),
-                "backend": .label(backend),
-                "reason": .label("row_deleting"),
-            ])
+            recordDownloadDiagnostic("downloads.start_blocked", for: ratingKey,
+                fields: DownloadDiagnostics.backend(backend, reason: "row_deleting"))
             return nil
         }
         guard acquireInFlightSlotForStart(ratingKey: ratingKey,
@@ -1850,22 +1815,14 @@ extension DownloadManager {
             // may be deleting (barrier or capsule).
             guard store.startChainAdmits(ratingKey: handle.ratingKey, attemptID: handle.attemptID,
                                          expectedPreviousOwner: handle.expectedPreviousOwner) else {
-                recordDownloadDiagnostic("downloads.start_superseded_after_await", fields: [
-                    "download_id": .identifier(handle.ratingKey),
-                    "backend": .label(backend),
-                    "phase": .label(phase),
-                    "reason": .label("row_deleting"),
-                ])
+                recordDownloadDiagnostic("downloads.start_superseded_after_await", for: handle.ratingKey,
+                    fields: DownloadDiagnostics.backend(backend, phase: phase, reason: "row_deleting"))
                 return false
             }
             return true
         }
-        recordDownloadDiagnostic("downloads.start_superseded_after_await", fields: [
-            "download_id": .identifier(handle.ratingKey),
-            "backend": .label(backend),
-            "phase": .label(phase),
-            "reason": .label(reason.rawValue),
-        ])
+        recordDownloadDiagnostic("downloads.start_superseded_after_await", for: handle.ratingKey,
+            fields: DownloadDiagnostics.backend(backend, phase: phase, reason: reason.rawValue))
         return false
     }
 
@@ -1907,28 +1864,21 @@ extension DownloadManager {
             lastError[handle.ratingKey] = .transferFailed(
                 "Download ownership changed before the transfer could start."
             )
-            recordDownloadDiagnostic("downloads.attempt_seed_failed", fields: [
-                "download_id": .identifier(handle.ratingKey),
-                "backend": .label(backend),
-                "reason": .label("committed_owner_mismatch"),
-            ])
+            recordDownloadDiagnostic("downloads.attempt_seed_failed", for: handle.ratingKey,
+                fields: DownloadDiagnostics.backend(backend, reason: "committed_owner_mismatch"))
         case .rejectedOwnership(_, _, .storageRefused):
             lastError[handle.ratingKey] = .storageFull
         case .rejectedOwnership(_, _, let reason):
             lastError[handle.ratingKey] = .transferFailed(
                 "Download ownership changed before the transfer could start."
             )
-            recordDownloadDiagnostic("downloads.attempt_seed_failed", fields: [
-                "download_id": .identifier(handle.ratingKey),
-                "backend": .label(backend),
-                "reason": .label(reason.rawValue),
-            ])
+            recordDownloadDiagnostic("downloads.attempt_seed_failed", for: handle.ratingKey,
+                fields: DownloadDiagnostics.backend(backend, reason: reason.rawValue))
         case .failed(_, let persistence):
             lastError[handle.ratingKey] = .transferFailed(
                 "The download could not be saved safely. Check storage and try again."
             )
-            recordDownloadDiagnostic("downloads.attempt_seed_failed", fields: [
-                "download_id": .identifier(handle.ratingKey),
+            recordDownloadDiagnostic("downloads.attempt_seed_failed", for: handle.ratingKey, fields: [
                 "backend": .label(backend),
                 "reason": .label("persistence_failed"),
                 "persistence": .label(String(describing: persistence)),
@@ -1947,10 +1897,8 @@ extension DownloadManager {
                                            backendKind: DownloadBackendKind,
                                            backendSession: BackendSession) async {
         guard let playSessionID, !playSessionID.isEmpty else { return }
-        recordDownloadDiagnostic("downloads.superseded_encoder_teardown", fields: [
-            "download_id": .identifier(ratingKey),
-            "backend": .label(backendKind.rawValue),
-        ])
+        recordDownloadDiagnostic("downloads.superseded_encoder_teardown", for: ratingKey,
+            fields: ["backend": .label(backendKind.rawValue)])
         guard backendKind != .plex else { return }
         // The durable runner owns teardown and rechecks exact resource claims and captured
         // server/account identity. Failed/expired observations leave cleanup for recovery.
@@ -2004,15 +1952,11 @@ extension DownloadManager {
         // reducer keeps the row finalizing, stranding it as "Verifying" until relaunch; let the
         // finalizer publish it instead.
         if store.lifecycleState(for: releaseKey)?.lifecycle == .finalizing {
-            recordDownloadDiagnostic("downloads.pause_ignored_finalizing", fields: [
-                "download_id": .identifier(ratingKey),
-            ])
+            recordDownloadDiagnostic("downloads.pause_ignored_finalizing", for: ratingKey)
             return
         }
 
-        recordDownloadDiagnostic("downloads.pause", fields: [
-            "download_id": .identifier(ratingKey),
-        ])
+        recordDownloadDiagnostic("downloads.pause", for: ratingKey)
         retryState.removeRetrying(ratingKey)
         // A stale-queued/system-recovery pass may have marked this row for automatic backend-ready
         // resume while range IO was still draining. User pause supersedes that intent; otherwise a
@@ -2080,10 +2024,8 @@ extension DownloadManager {
         guard !candidates.isEmpty else { return }
 
         for record in candidates {
-            recordDownloadDiagnostic("downloads.pause_for_sign_out", fields: [
-                "download_id": .identifier(record.ratingKey),
-                "backend": .label(backend.rawValue),
-            ])
+            recordDownloadDiagnostic("downloads.pause_for_sign_out", for: record.ratingKey,
+                fields: ["backend": .label(backend.rawValue)])
             pause(ratingKey: record.ratingKey)
         }
     }
@@ -2336,14 +2278,11 @@ extension DownloadManager {
                 case .notStatic:
                     await completion(nil)
                 case .staleOrMissing:
-                    recordDownloadDiagnostic("downloads.range_checkpoint_owner_stale", fields: [
-                        "download_id": .identifier(record.ratingKey),
-                        "context": .label(context),
-                    ])
+                    recordDownloadDiagnostic("downloads.range_checkpoint_owner_stale", for: record.ratingKey,
+                        fields: ["context": .label(context)])
                     await completion(nil)
                 case .persistenceFailed(_, let failure):
-                    recordDownloadDiagnostic("downloads.range_checkpoint_persist_failed", fields: [
-                        "download_id": .identifier(record.ratingKey),
+                    recordDownloadDiagnostic("downloads.range_checkpoint_persist_failed", for: record.ratingKey, fields: [
                         "context": .label(context),
                         "failure": .label(Self.startupPersistenceFailureLabel(failure)),
                     ])
@@ -2379,15 +2318,12 @@ extension DownloadManager {
     ) async -> Bool {
         switch submission {
         case .staleOrMissing:
-            recordDownloadDiagnostic("downloads.status_owner_stale", fields: [
-                "download_id": .identifier(key.ratingKey),
-                "context": .label(context),
-            ])
+            recordDownloadDiagnostic("downloads.status_owner_stale", for: key.ratingKey,
+                fields: ["context": .label(context)])
             return false
         case .rejected(let rejection):
             let lifecycle = store.lifecycleState(for: key)?.lifecycle
-            recordDownloadDiagnostic("downloads.lifecycle_event_rejected", fields: [
-                "download_id": .identifier(key.ratingKey),
+            recordDownloadDiagnostic("downloads.lifecycle_event_rejected", for: key.ratingKey, fields: [
                 "context": .label(context),
                 "event": .label(Self.lifecycleEventLabel(event)),
                 "lifecycle": .label(lifecycle?.rawValue ?? "missing"),
@@ -2406,14 +2342,11 @@ extension DownloadManager {
                 return store.ownsAttempt(key) && store.lifecycleState(for: key) == acceptedState
                     && managerActionGenerations[key.ratingKey, default: 0] == fence
             case .staleOrMissing:
-                recordDownloadDiagnostic("downloads.status_owner_stale", fields: [
-                    "download_id": .identifier(key.ratingKey),
-                    "context": .label(context),
-                ])
+                recordDownloadDiagnostic("downloads.status_owner_stale", for: key.ratingKey,
+                    fields: ["context": .label(context)])
                 return false
             case .persistenceFailed(let failure):
-                recordDownloadDiagnostic("downloads.status_persist_failed", fields: [
-                    "download_id": .identifier(key.ratingKey),
+                recordDownloadDiagnostic("downloads.status_persist_failed", for: key.ratingKey, fields: [
                     "context": .label(context),
                     "failure": .label(Self.startupPersistenceFailureLabel(failure)),
                 ])
@@ -2488,24 +2421,18 @@ extension DownloadManager {
         case .removed:
             return true
         case .staleOrMissing:
-            recordDownloadDiagnostic("downloads.remove_owner_stale", fields: [
-                "download_id": .identifier(key.ratingKey),
-                "context": .label(context),
-            ])
+            recordDownloadDiagnostic("downloads.remove_owner_stale", for: key.ratingKey,
+                fields: ["context": .label(context)])
             return false
         case .persistenceFailed(_, let failure):
-            recordDownloadDiagnostic("downloads.remove_persist_failed", fields: [
-                "download_id": .identifier(key.ratingKey),
+            recordDownloadDiagnostic("downloads.remove_persist_failed", for: key.ratingKey, fields: [
                 "context": .label(context),
                 "failure": .label(Self.startupPersistenceFailureLabel(failure)),
             ])
             return false
         case .cleanupFailed(_, let count):
-            recordDownloadDiagnostic("downloads.remove_artifact_failed", fields: [
-                "download_id": .identifier(key.ratingKey),
-                "context": .label(context),
-                "failure_count": .int(count),
-            ])
+            recordDownloadDiagnostic("downloads.remove_artifact_failed", for: key.ratingKey,
+                fields: ["context": .label(context), "failure_count": .int(count)])
             return false
         }
     }
@@ -2567,8 +2494,7 @@ extension DownloadManager {
             staticRangeRecovery.addPendingResume(ratingKey)
             clearRetryHandoff(ratingKey: ratingKey)
             retryState.removeRetrying(ratingKey)
-            recordDownloadDiagnostic("downloads.range_resume_deferred", fields: [
-                "download_id": .identifier(ratingKey),
+            recordDownloadDiagnostic("downloads.range_resume_deferred", for: ratingKey, fields: [
                 "backend": .label(backend.rawValue),
                 "reason": .label(reason),
                 "checkpoint_bytes": .bytes(checkpointBytes),
@@ -2602,11 +2528,8 @@ extension DownloadManager {
         }
         staticRangeRecovery.removePendingResume(ratingKey)
         staticRangeRecovery.markFinalizing(ratingKey)
-        recordDownloadDiagnostic("downloads.range_finalize_resume", fields: [
-            "download_id": .identifier(ratingKey),
-            "reason": .label(reason),
-            "checkpoint_bytes": .bytes(checkpointBytes),
-        ])
+        recordDownloadDiagnostic("downloads.range_finalize_resume", for: ratingKey,
+            fields: ["reason": .label(reason), "checkpoint_bytes": .bytes(checkpointBytes)])
         let started = session.finalizeCompletedStaticRangeFile(ratingKey: ratingKey,
                                                                validationLabel: "range_checkpoint_recovered")
         if started {
@@ -2625,11 +2548,8 @@ extension DownloadManager {
         // its own refresh), so bail loudly past that instead of crashing; the pendingResume
         // marker survives the bail and a later sweep re-drives the row.
         guard staticResumeReentryDepth < 3 else {
-            recordDownloadDiagnostic("downloads.range_resume_reentry_bailout", fields: [
-                "download_id": .identifier(ratingKey),
-                "reason": .label(reason),
-                "depth": .int(staticResumeReentryDepth),
-            ])
+            recordDownloadDiagnostic("downloads.range_resume_reentry_bailout", for: ratingKey,
+                fields: ["reason": .label(reason), "depth": .int(staticResumeReentryDepth)])
             return
         }
         staticResumeReentryDepth += 1
@@ -2656,11 +2576,8 @@ extension DownloadManager {
                     lastError[ratingKey] = .interruptedResumable
                 }
                 staticRangeRecovery.removePendingResume(ratingKey)
-                recordDownloadDiagnostic("downloads.range_resume_queue_paused", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "reason": .label(reason),
-                    "checkpoint_bytes": .bytes(checkpointBytes),
-                ])
+                recordDownloadDiagnostic("downloads.range_resume_queue_paused", for: ratingKey,
+                    fields: ["reason": .label(reason), "checkpoint_bytes": .bytes(checkpointBytes)])
                 refreshRecords()
             }
             return
@@ -2709,8 +2626,7 @@ extension DownloadManager {
             let measured = DownloadVolumeFreeSpace.measure(directory: store.directory)
             if let measured, measured.bytes < requiredBytes {
                 staticRangeRecovery.addPendingResume(ratingKey)
-                recordDownloadDiagnostic("downloads.range_auto_resume_parked", fields: [
-                    "download_id": .identifier(ratingKey),
+                recordDownloadDiagnostic("downloads.range_auto_resume_parked", for: ratingKey, fields: [
                     "reason": .label("storage_full"),
                     "resume_reason": .label(reason),
                     "remaining_bytes": .bytes(Int(remainingBytes)),
@@ -2721,8 +2637,7 @@ extension DownloadManager {
             }
         }
         staticRangeRecovery.addPendingResume(ratingKey)
-        recordDownloadDiagnostic("downloads.range_resume_ready", fields: [
-            "download_id": .identifier(ratingKey),
+        recordDownloadDiagnostic("downloads.range_resume_ready", for: ratingKey, fields: [
             "backend": .label(DownloadJobSnapshot(record: record).backend.rawValue),
             "reason": .label(reason),
             "checkpoint_bytes": .bytes(checkpointBytes),
@@ -2756,10 +2671,8 @@ extension DownloadManager {
             for: ratingKey, lane: .staticFile,
             exemptFromQueuePause: admission.isExempt(ratingKey)
                 || staticRangeRecovery.wasManuallyResumedWhileQueuePaused(ratingKey)) else {
-            recordDownloadDiagnostic("downloads.range_resume_waiting_for_lane", fields: [
-                "download_id": .identifier(ratingKey),
-                "reason": .label(reason),
-            ])
+            recordDownloadDiagnostic("downloads.range_resume_waiting_for_lane", for: ratingKey,
+                fields: ["reason": .label(reason)])
             return
         }
         refreshRecords()
@@ -2825,9 +2738,7 @@ extension DownloadManager {
                   record.metadata?.resolvedResumeMode(ratingKey: record.ratingKey) == .liveForwardOnly,
                   store.lifecycleState(for: key)?.lifecycle == .finalizing,
                   !store.isDeletionPending(for: key) else { continue }
-            recordDownloadDiagnostic("downloads.forward_only_refinalize", fields: [
-                "download_id": .identifier(record.ratingKey),
-            ])
+            recordDownloadDiagnostic("downloads.forward_only_refinalize", for: record.ratingKey)
             _ = session.finalizeCompletedStaticRangeFile(
                 ratingKey: record.ratingKey, validationLabel: "forward_only_recovered")
         }
@@ -2838,10 +2749,8 @@ extension DownloadManager {
         let keys = staticRangeRecovery.resumablePendingKeys(isQueuePaused: isQueuePaused)
         guard !keys.isEmpty else { return }
         for key in keys.sorted() {
-            recordDownloadDiagnostic("downloads.range_auto_resume", fields: [
-                "download_id": .identifier(key),
-                "reason": .label("backend_ready"),
-            ])
+            recordDownloadDiagnostic("downloads.range_auto_resume", for: key,
+                fields: ["reason": .label("backend_ready")])
             resumeStaticRangeWhenReady(ratingKey: key, reason: "backend_ready")
         }
     }
@@ -2913,9 +2822,7 @@ extension DownloadManager {
         )
         if isManualStaticResumeWhileQueuePaused {
             staticRangeRecovery.markManualQueueResume(ratingKey)
-            recordDownloadDiagnostic("downloads.range_queue_paused_manual_resume", fields: [
-                "download_id": .identifier(ratingKey),
-            ])
+            recordDownloadDiagnostic("downloads.range_queue_paused_manual_resume", for: ratingKey)
         }
         if finalizeCompletedStaticRangeIfNeeded(record: record, reason: "manual_retry") {
             return nil
@@ -2931,9 +2838,7 @@ extension DownloadManager {
             retryState.removeRetrying(ratingKey)
             return nil
         }
-        recordDownloadDiagnostic("downloads.retry", fields: [
-            "download_id": .identifier(ratingKey),
-        ])
+        recordDownloadDiagnostic("downloads.retry", for: ratingKey)
         lastError[ratingKey] = nil
         // #95: a recoverably-interrupted (`.paused`) row with persisted resume data should
         // CONTINUE from its byte offset rather than discarding the partial and restarting. This
@@ -2972,11 +2877,8 @@ extension DownloadManager {
             // projection first. A refusal keeps the blob and the checkpoint for a later Retry.
             if let message = storageLimitMessage(adding: expectedDownloadBytes(for: record),
                                                  replacingRatingKey: ratingKey) {
-                recordDownloadDiagnostic("downloads.enqueue_failed", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "reason": .label("storage_limit"),
-                    "lane": .label("resume_blob"),
-                ])
+                recordDownloadDiagnostic("downloads.enqueue_failed", for: ratingKey,
+                    fields: ["reason": .label("storage_limit"), "lane": .label("resume_blob")])
                 lastError[ratingKey] = .storageLimitExceeded(message)
                 clearStaticRangePendingResume(ratingKey: ratingKey)
                 retryState.removeRetrying(ratingKey)
@@ -3120,11 +3022,8 @@ extension DownloadManager {
             let server = backendSession.baseURL
             let token = backendSession.token
             if self.activeJobs.contains(ratingKey) {
-                self.recordDownloadDiagnostic("downloads.inflight_recovered", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "backend": .label("Plex"),
-                    "reason": .label("retry_failed_row"),
-                ])
+                self.recordDownloadDiagnostic("downloads.inflight_recovered", for: ratingKey,
+                    fields: DownloadDiagnostics.backend("Plex", reason: "retry_failed_row"))
                 self.releaseInFlight(for: retryAttemptKey)
             }
             let currentItem = await self.fetchCurrentMediaItem(ratingKey: ratingKey,
@@ -3146,11 +3045,8 @@ extension DownloadManager {
                                                             fallbackPartIndex: partIndex,
                                                             in: currentItem)
                 guard let retryChoice = resolved.choice else {
-                    self.recordDownloadDiagnostic("downloads.retry_failed", fields: [
-                        "download_id": .identifier(ratingKey),
-                        "backend": .label("Plex"),
-                        "reason": .label("persisted_source_part_missing"),
-                    ])
+                    self.recordDownloadDiagnostic("downloads.retry_failed", for: ratingKey,
+                        fields: DownloadDiagnostics.backend("Plex", reason: "persisted_source_part_missing"))
                     self.lastError[ratingKey] = .transferFailed(
                         "The saved server version is no longer available. Choose another version and retry.")
                     self.clearStaticRangePendingResume(ratingKey: ratingKey)
@@ -3270,22 +3166,16 @@ extension DownloadManager {
             return
         }
         if let metadata = record.metadata, !backendSession.matchesPersistedServer(metadata) {
-            recordDownloadDiagnostic("downloads.paused_optimize_resume_skip", fields: [
-                "download_id": .identifier(record.ratingKey),
-                "target": .label(targetName),
-                "reason": .label("plex_session_mismatch"),
-            ])
+            recordDownloadDiagnostic("downloads.paused_optimize_resume_skip", for: record.ratingKey,
+                fields: ["target": .label(targetName), "reason": .label("plex_session_mismatch")])
             lastError[record.ratingKey] = .transferFailed("Waiting for the original Plex server session.")
             clearRetryHandoff(ratingKey: record.ratingKey)
             retryState.removeRetrying(record.ratingKey)
             refreshRecords()
             return
         }
-        recordDownloadDiagnostic("downloads.paused_optimize_resume", fields: [
-            "download_id": .identifier(record.ratingKey),
-            "target": .label(targetName),
-            "mode": .label("reattach_server_prep"),
-        ])
+        recordDownloadDiagnostic("downloads.paused_optimize_resume", for: record.ratingKey,
+            fields: ["target": .label(targetName), "mode": .label("reattach_server_prep")])
         // A paused server-prep row can retain a stale in-memory poller token after headset-off or a
         // previous cancelled poller. If left in place, the resume scanner filters this queued row out
         // as "already attached" and the user has to pause/resume again to kick it.
@@ -3338,11 +3228,8 @@ extension DownloadManager {
                                                                   reason: "jellyfin_session_mismatch") {
                     return
                 }
-                self.recordDownloadDiagnostic("downloads.retry_deferred", fields: [
-                    "download_id": .identifier(record.ratingKey),
-                    "backend": .label("Jellyfin"),
-                    "reason": .label("jellyfin_session_mismatch"),
-                ])
+                self.recordDownloadDiagnostic("downloads.retry_deferred", for: record.ratingKey,
+                    fields: DownloadDiagnostics.backend("Jellyfin", reason: "jellyfin_session_mismatch"))
                 self.clearRetryHandoff(ratingKey: record.ratingKey)
                 self.retryState.removeRetrying(record.ratingKey)
                 self.lastError[record.ratingKey] = .transferFailed(
@@ -3355,11 +3242,8 @@ extension DownloadManager {
                 return
             }
             if self.activeJobs.contains(record.ratingKey) {
-                self.recordDownloadDiagnostic("downloads.inflight_recovered", fields: [
-                    "download_id": .identifier(record.ratingKey),
-                    "backend": .label("Jellyfin"),
-                    "reason": .label("retry_failed_row"),
-                ])
+                self.recordDownloadDiagnostic("downloads.inflight_recovered", for: record.ratingKey,
+                    fields: DownloadDiagnostics.backend("Jellyfin", reason: "retry_failed_row"))
                 self.releaseInFlight(for: key)
             }
             guard self.retryAttemptCanContinue(for: key, token: attemptToken) else { return }
@@ -3411,11 +3295,8 @@ extension DownloadManager {
                                                                   reason: "emby_session_mismatch") {
                     return
                 }
-                self.recordDownloadDiagnostic("downloads.retry_deferred", fields: [
-                    "download_id": .identifier(record.ratingKey),
-                    "backend": .label("Emby"),
-                    "reason": .label("emby_session_mismatch"),
-                ])
+                self.recordDownloadDiagnostic("downloads.retry_deferred", for: record.ratingKey,
+                    fields: DownloadDiagnostics.backend("Emby", reason: "emby_session_mismatch"))
                 self.clearRetryHandoff(ratingKey: record.ratingKey)
                 self.retryState.removeRetrying(record.ratingKey)
                 self.lastError[record.ratingKey] = .transferFailed(
@@ -3428,11 +3309,8 @@ extension DownloadManager {
                 return
             }
             if self.activeJobs.contains(record.ratingKey) {
-                self.recordDownloadDiagnostic("downloads.inflight_recovered", fields: [
-                    "download_id": .identifier(record.ratingKey),
-                    "backend": .label("Emby"),
-                    "reason": .label("retry_failed_row"),
-                ])
+                self.recordDownloadDiagnostic("downloads.inflight_recovered", for: record.ratingKey,
+                    fields: DownloadDiagnostics.backend("Emby", reason: "retry_failed_row"))
                 self.releaseInFlight(for: key)
             }
             guard self.retryAttemptCanContinue(for: key, token: attemptToken) else { return }
@@ -3543,10 +3421,7 @@ extension DownloadManager {
                 activeJobs.insert(ratingKey)
                 inFlightAttempts.acquire(key)
                 guard let attemptID = beginEmbyConvertPoller(for: key) else { continue }
-                recordDownloadDiagnostic("downloads.convert_resume", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "job_id": .int(jobId),
-                ])
+                recordDownloadDiagnostic("downloads.convert_resume", for: ratingKey, fields: ["job_id": .int(jobId)])
                 let task = Task { [weak self] in
                     guard let self else { return }
                     defer { self.endEmbyConvertPoller(for: key, id: attemptID) }
@@ -3565,10 +3440,8 @@ extension DownloadManager {
                     currentSessionUserID: userId,
                     persistedBackendUserID: metadata.backendUserID,
                     fingerprintUserID: fingerprint.userId) else {
-                    recordDownloadDiagnostic("downloads.convert_resume_skip", fields: [
-                        "download_id": .identifier(ratingKey),
-                        "reason": .label("emby_user_mismatch"),
-                    ])
+                    recordDownloadDiagnostic("downloads.convert_resume_skip", for: ratingKey,
+                        fields: ["reason": .label("emby_user_mismatch")])
                     continue
                 }
                 // A prior bounded/list attempt may have parked this row failed while preserving
@@ -3579,10 +3452,8 @@ extension DownloadManager {
                 activeJobs.insert(ratingKey)
                 inFlightAttempts.acquire(key)
                 guard let attemptID = beginEmbyConvertPoller(for: key) else { continue }
-                recordDownloadDiagnostic("downloads.convert_recovery", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "baseline_count": .int(baseline.count),
-                ])
+                recordDownloadDiagnostic("downloads.convert_recovery", for: ratingKey,
+                    fields: ["baseline_count": .int(baseline.count)])
                 let task = Task { [weak self] in
                     guard let self else { return }
                     defer { self.endEmbyConvertPoller(for: key, id: attemptID) }
@@ -3597,10 +3468,8 @@ extension DownloadManager {
                 }
                 registerServerPrepPollerTask(task, for: key)
             case .failMissingIdentity:
-                recordDownloadDiagnostic("downloads.convert_failed", fields: [
-                    "download_id": .identifier(record.ratingKey),
-                    "phase": .label("resume_missing_job_id"),
-                ])
+                recordDownloadDiagnostic("downloads.convert_failed", for: record.ratingKey,
+                    fields: ["phase": .label("resume_missing_job_id")])
                 lastError[record.ratingKey] = .transferFailed(
                     "Server conversion did not finish starting; retry to create a new conversion.")
                 if metadata.embyConvertRecoveryPhase == .prepared {
@@ -3622,10 +3491,8 @@ extension DownloadManager {
                 // cleanup queue (cleanupAction can still cancel a uniquely identified long-
                 // retained job, and discards proven-empty evidence), release the row for a fresh
                 // attempt, and fail it with an actionable message.
-                recordDownloadDiagnostic("downloads.convert_failed", fields: [
-                    "download_id": .identifier(record.ratingKey),
-                    "phase": .label("recovery_expired"),
-                ])
+                recordDownloadDiagnostic("downloads.convert_failed", for: record.ratingKey,
+                    fields: ["phase": .label("recovery_expired")])
                 // P2.4: the abandonment intent must be durable before the row gives up its
                 // recovery identity, or a failed write would leave no record of the job at all.
                 // On failure the row keeps its identity and stays put for the next pass.
@@ -3633,10 +3500,8 @@ extension DownloadManager {
                         attemptKey: key, metadata: metadata,
                         provenance: .abandonment(originAttempt: key)),
                       await journalCleanupAbandonments([expired], reason: "convert_recovery_expired") else {
-                    recordDownloadDiagnostic("downloads.convert_cleanup_deferred", fields: [
-                        "download_id": .identifier(record.ratingKey),
-                        "reason": .label("expiry_intent_not_durable"),
-                    ])
+                    recordDownloadDiagnostic("downloads.convert_cleanup_deferred", for: record.ratingKey,
+                        fields: ["reason": .label("expiry_intent_not_durable")])
                     continue
                 }
                 guard mediaBrowserSessionIsCurrent(session),
@@ -3687,10 +3552,8 @@ extension DownloadManager {
                   let key = attemptKey(for: record),
                   !store.isDeletionPending(for: key),
                   record.status == .paused || record.status == .failed else { continue }
-            recordDownloadDiagnostic("downloads.range_auto_resume", fields: [
-                "download_id": .identifier(ratingKey),
-                "reason": .label("launch_interrupted"),
-            ])
+            recordDownloadDiagnostic("downloads.range_auto_resume", for: ratingKey,
+                fields: ["reason": .label("launch_interrupted")])
             resumeStaticRangeWhenReady(ratingKey: ratingKey, reason: "launch_interrupted")
         }
     }
@@ -3744,19 +3607,13 @@ extension DownloadManager {
             let kind = metadata.resolvedBackendKind(ratingKey: record.ratingKey)
             guard kind == .plex else { continue }
             guard let backendSession = appModel.backendSession(for: .plex) else {
-                recordDownloadDiagnostic("downloads.optimize_resume_skip", fields: [
-                    "download_id": .identifier(record.ratingKey),
-                    "target": .label(targetName),
-                    "reason": .label("plex_session_unavailable"),
-                ])
+                recordDownloadDiagnostic("downloads.optimize_resume_skip", for: record.ratingKey,
+                    fields: ["target": .label(targetName), "reason": .label("plex_session_unavailable")])
                 continue
             }
             guard backendSession.matchesPersistedServer(metadata) else {
-                recordDownloadDiagnostic("downloads.optimize_resume_skip", fields: [
-                    "download_id": .identifier(record.ratingKey),
-                    "target": .label(targetName),
-                    "reason": .label("plex_session_mismatch"),
-                ])
+                recordDownloadDiagnostic("downloads.optimize_resume_skip", for: record.ratingKey,
+                    fields: ["target": .label(targetName), "reason": .label("plex_session_mismatch")])
                 continue
             }
             let server = backendSession.baseURL
@@ -3767,18 +3624,15 @@ extension DownloadManager {
                 // lifecycle Task that should publish Plex background progress was lost or never
                 // reattached. Reuse the slot and attach a fresh poller instead of leaving the UI at
                 // the flat "Preparing on server…" phase forever (#181).
-                recordDownloadDiagnostic("downloads.optimize_resume_stale_slot", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "target": .label(targetName),
-                ])
+                recordDownloadDiagnostic("downloads.optimize_resume_stale_slot", for: ratingKey,
+                    fields: ["target": .label(targetName)])
             }
             activeJobs.insert(ratingKey)
             inFlightAttempts.acquire(key)
             if let queueTitle = metadata.optimizeQueueTitle {
                 serverPrepAttempts.protectQueueTitle(queueTitle, for: key)
             }
-            recordDownloadDiagnostic("downloads.optimize_resume", fields: [
-                "download_id": .identifier(ratingKey),
+            recordDownloadDiagnostic("downloads.optimize_resume", for: ratingKey, fields: [
                 "target": .label(targetName),
                 "has_queue_title": .bool(metadata.optimizeQueueTitle != nil),
             ])
@@ -3814,10 +3668,8 @@ extension DownloadManager {
         let hasRoom = admissionHasRoom(for: ratingKey, lane: .serverPreparation,
                                        exemptFromQueuePause: true)
         if ServerPrepRefreshPolicy.reattachDecision(laneHasRoom: hasRoom) == .attachOverCap {
-            recordDownloadDiagnostic("downloads.server_prep_reattach_over_cap", fields: [
-                "download_id": .identifier(ratingKey),
-                "backend": .label(backend),
-            ])
+            recordDownloadDiagnostic("downloads.server_prep_reattach_over_cap", for: ratingKey,
+                fields: ["backend": .label(backend)])
         }
     }
 
@@ -3876,17 +3728,12 @@ extension DownloadManager {
     func beginServerPrepPoller(for key: DownloadAttemptKey, source: String) -> UUID? {
         let ratingKey = key.ratingKey
         guard let id = serverPrepAttempts.beginPlexPoller(for: key) else {
-            recordDownloadDiagnostic("downloads.optimize_poller_skip", fields: [
-                "download_id": .identifier(ratingKey),
-                "source": .label(source),
-                "reason": .label("already_attached"),
-            ])
+            recordDownloadDiagnostic("downloads.optimize_poller_skip", for: ratingKey,
+                fields: ["source": .label(source), "reason": .label("already_attached")])
             return nil
         }
-        recordDownloadDiagnostic("downloads.optimize_poller_attached", fields: [
-            "download_id": .identifier(ratingKey),
-            "source": .label(source),
-        ])
+        recordDownloadDiagnostic("downloads.optimize_poller_attached", for: ratingKey,
+            fields: ["source": .label(source)])
         return id
     }
 
@@ -3906,9 +3753,7 @@ extension DownloadManager {
     func endServerPrepPoller(for key: DownloadAttemptKey, id: UUID) {
         guard serverPrepAttempts.endPlexPoller(for: key, id: id) else { return }
         serverPrepPollerTasks.removeValue(forKey: key)
-        recordDownloadDiagnostic("downloads.optimize_poller_detached", fields: [
-            "download_id": .identifier(key.ratingKey),
-        ])
+        recordDownloadDiagnostic("downloads.optimize_poller_detached", for: key.ratingKey)
     }
 
     private func clearServerPrepPoller(ratingKey: String, reason: String) {
@@ -3918,10 +3763,8 @@ extension DownloadManager {
         let task = serverPrepPollerTasks.removeValue(forKey: key)
         task?.cancel()
         if hadPoller || task != nil {
-            recordDownloadDiagnostic("downloads.optimize_poller_reset", fields: [
-                "download_id": .identifier(ratingKey),
-                "reason": .label(reason),
-            ])
+            recordDownloadDiagnostic("downloads.optimize_poller_reset", for: ratingKey,
+                fields: ["reason": .label(reason)])
         }
     }
 
@@ -3948,11 +3791,8 @@ extension DownloadManager {
             case .committed(let committed) where committed == key:
                 break
             case .committed, .rejectedOwnership:
-                recordDownloadDiagnostic("downloads.optimize_resume_stale", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "target": .label(targetName),
-                    "phase": .label("deadline_publish"),
-                ])
+                recordDownloadDiagnostic("downloads.optimize_resume_stale", for: ratingKey,
+                    fields: ["target": .label(targetName), "phase": .label("deadline_publish")])
                 return
             case .failed:
                 lastError[ratingKey] = .transferFailed(
@@ -4014,10 +3854,8 @@ extension DownloadManager {
                                            server: live.baseURL,
                                            token: live.token)
         } catch DownloadLifecycleCancellation.staleOptimizeAttempt {
-            recordDownloadDiagnostic("downloads.optimize_resume_stale", fields: [
-                "download_id": .identifier(ratingKey),
-                "target": .label(targetName),
-            ])
+            recordDownloadDiagnostic("downloads.optimize_resume_stale", for: ratingKey,
+                fields: ["target": .label(targetName)])
             // If this stale exit still corresponds to the visible queued server-prep row, drop the
             // in-memory active slot so the debounced resume retries can attach a fresh poller. This
             // is safe against newer same-item attempts because Plex queueTitle is the per-attempt
@@ -4044,11 +3882,8 @@ extension DownloadManager {
             guard store.ownsAttempt(key),
                   resumeOptimizePollerIsCurrent(for: key, pollerID: pollerID,
                                                 phase: "resume_error") else { return }
-            recordDownloadDiagnostic("downloads.optimize_resume_failed", fields: [
-                "download_id": .identifier(ratingKey),
-                "target": .label(targetName),
-                "error": .error(error),
-            ])
+            recordDownloadDiagnostic("downloads.optimize_resume_failed", for: ratingKey,
+                fields: ["target": .label(targetName), "error": .error(error)])
             lastError[ratingKey] = error
             let failureFence = managerActionGenerations[key.ratingKey, default: 0]
             _ = await applyServerPrepFailure(
@@ -4072,11 +3907,8 @@ extension DownloadManager {
             guard store.ownsAttempt(key),
                   resumeOptimizePollerIsCurrent(for: key, pollerID: pollerID,
                                                 phase: "resume_error") else { return }
-            recordDownloadDiagnostic("downloads.optimize_resume_failed", fields: [
-                "download_id": .identifier(ratingKey),
-                "target": .label(targetName),
-                "error": .error(error),
-            ])
+            recordDownloadDiagnostic("downloads.optimize_resume_failed", for: ratingKey,
+                fields: ["target": .label(targetName), "error": .error(error)])
             lastError[ratingKey] = .transferFailed(
                 DiagnosticRedactor.safeUserFacingErrorMessage(error, operation: "Transfer"))
             let failureFence = managerActionGenerations[key.ratingKey, default: 0]
@@ -4096,10 +3928,8 @@ extension DownloadManager {
         let ratingKey = key.ratingKey
         guard serverPrepAttempts.isCurrentPlexPoller(for: key, id: pollerID),
               store.attemptAdmitsWork(key) else {
-            recordDownloadDiagnostic("downloads.optimize_release_skipped_stale_poller", fields: [
-                "download_id": .identifier(ratingKey),
-                "phase": .label(phase),
-            ])
+            recordDownloadDiagnostic("downloads.optimize_release_skipped_stale_poller", for: ratingKey,
+                fields: ["phase": .label(phase)])
             return false
         }
         return true
@@ -4186,8 +4016,7 @@ extension DownloadManager {
     func recordStorageRefusal(ratingKey: String, backend: String, expectedBytes: Int?) -> Bool {
         guard let message = storageLimitMessage(adding: expectedBytes,
                                                 replacingRatingKey: ratingKey) else { return false }
-        recordDownloadDiagnostic("downloads.enqueue_failed", fields: [
-            "download_id": .identifier(ratingKey),
+        recordDownloadDiagnostic("downloads.enqueue_failed", for: ratingKey, fields: [
             "backend": .label(backend),
             "reason": .label("storage_limit"),
             "expected_bytes": .bytes(expectedBytes),
@@ -4292,10 +4121,8 @@ extension DownloadManager {
                             "Downloaded file deleted; server cleanup identity was unavailable.")
                     }
                 } else {
-                    recordDownloadDiagnostic("downloads.delete_deferred", fields: [
-                        "download_id": .identifier(ratingKey),
-                        "reason": .label("cleanup_attempt_owner_missing"),
-                    ])
+                    recordDownloadDiagnostic("downloads.delete_deferred", for: ratingKey,
+                        fields: ["reason": .label("cleanup_attempt_owner_missing")])
                 }
             }
             // P2.4/D2: a Plex row still in server prep (paused included) journals its optimize
@@ -4325,10 +4152,8 @@ extension DownloadManager {
                             "Downloaded file deleted; server conversion cleanup identity was unavailable.")
                     }
                 } else {
-                    recordDownloadDiagnostic("downloads.delete_deferred", fields: [
-                        "download_id": .identifier(ratingKey),
-                        "reason": .label("convert_cleanup_attempt_owner_missing"),
-                    ])
+                    recordDownloadDiagnostic("downloads.delete_deferred", for: ratingKey,
+                        fields: ["reason": .label("convert_cleanup_attempt_owner_missing")])
                 }
             }
         }
@@ -4354,8 +4179,7 @@ extension DownloadManager {
                 case .deletionPending(_, let failure):
                     lastError[ratingKey] = .transferFailed(
                         "Deletion is pending until server cleanup can be saved. Tap Delete to retry.")
-                    recordDownloadDiagnostic("downloads.delete_deferred", fields: [
-                        "download_id": .identifier(ratingKey),
+                    recordDownloadDiagnostic("downloads.delete_deferred", for: ratingKey, fields: [
                         "reason": .label(Self.cleanupOrderingFailureLabel(failure)),
                         "authority": .label("index_deletion_pending"),
                     ])
@@ -4387,10 +4211,8 @@ extension DownloadManager {
         // has installed its deletion barrier. A replacement that won since the rendered action
         // was captured makes submission stale and leaves the replacement entirely untouched.
         guard case .accepted = deletionSubmission else {
-            recordDownloadDiagnostic("downloads.delete_deferred", fields: [
-                "download_id": .identifier(ratingKey),
-                "reason": .label("delete_owner_changed"),
-            ])
+            recordDownloadDiagnostic("downloads.delete_deferred", for: ratingKey,
+                fields: ["reason": .label("delete_owner_changed")])
             refreshRecords()
             return
         }
@@ -4407,9 +4229,7 @@ extension DownloadManager {
         _ = serverPrepAttempts.releaseAll(for: deletedAttemptKey)
         serverPrepPollerTasks.removeValue(forKey: deletedAttemptKey)?.cancel()
         keepaliveCoordinator.cancel(deletedAttemptKey)
-        recordDownloadDiagnostic("downloads.cancel_or_delete", fields: [
-            "download_id": .identifier(ratingKey),
-        ])
+        recordDownloadDiagnostic("downloads.cancel_or_delete", for: ratingKey)
         // B.14: clear ALL recovery state, not just the resume markers — a stale `finalizingKeys`
         // entry parks a re-download's byte-complete relaunch as `.alreadyFinalizing` forever, and
         // a stale preservation key leaks the deleted attempt's restart budgets into the next one.
@@ -4464,6 +4284,11 @@ extension DownloadManager {
         AppDiagnostics.record(.downloads, name, fields: fields())
     }
 
+    func recordDownloadDiagnostic(_ name: String, for ratingKey: @autoclosure () -> String?,
+                                  fields: @autoclosure () -> DownloadDiagnostics.Fields = [:]) {
+        DownloadDiagnostics.record(name, for: ratingKey(), fields: fields())
+    }
+
     /// Shared terminal step for every download lane: record `downloads.start`, kick off the
     /// background transfer via `start`, and record `downloads.start_failed` before rethrowing any
     /// immediate URLSession/start-time failure. `start` performs the lane's own `session.start(...)`
@@ -4488,11 +4313,8 @@ extension DownloadManager {
             refreshRecords()
         } catch {
             staticRangeRecovery.removePendingResume(plan.ratingKey)
-            recordDownloadDiagnostic("downloads.start_failed", fields: [
-                "download_id": .identifier(plan.ratingKey),
-                "backend": .label(plan.backendLabel),
-                "error": .error(error),
-            ])
+            recordDownloadDiagnostic("downloads.start_failed", for: plan.ratingKey,
+                fields: ["backend": .label(plan.backendLabel), "error": .error(error)])
             throw error
         }
     }
@@ -4568,8 +4390,7 @@ extension DownloadManager {
                   let durable = store.durableStaticRangeCheckpointSize(for: key) else { continue }
             guard DownloadCompletionValidation.isIncomplete(downloadedBytes: durable,
                                                             expectedExactBytes: expected) else { continue }
-            recordDownloadDiagnostic("downloads.completed_size_audit_demoted", fields: [
-                "download_id": .identifier(record.ratingKey),
+            recordDownloadDiagnostic("downloads.completed_size_audit_demoted", for: record.ratingKey, fields: [
                 "reason": .label(reason),
                 "from_status": .label(record.status.rawValue),
                 "bytes": .bytes(durable),
@@ -4602,10 +4423,8 @@ extension DownloadManager {
                 || reason == "background_gate_drained" || reason == "timeout_retry"
             guard unverifiedRevalidation.begin(
                 key, preservesOvertakenRequest: preservesOvertakenRequest) else { continue }
-            recordDownloadDiagnostic("downloads.unverified_revalidate_start", fields: [
-                "download_id": .identifier(record.ratingKey),
-                "reason": .label(reason),
-            ])
+            recordDownloadDiagnostic("downloads.unverified_revalidate_start", for: record.ratingKey,
+                fields: ["reason": .label(reason)])
             // Bounded label (audit lens 8, B-1): a raw "unverified_\(reason)" can exceed the
             // redactor's 24-char bare-token threshold and get blanked in the jsonl.
             let admission = session.revalidateCompletedDownload(
@@ -4722,8 +4541,7 @@ extension DownloadManager {
                             return
                         }
                         staticRangeRecovery.removePendingResume(record.ratingKey)
-                        recordDownloadDiagnostic("downloads.range_stale_queued_paused", fields: [
-                            "download_id": .identifier(record.ratingKey),
+                        recordDownloadDiagnostic("downloads.range_stale_queued_paused", for: record.ratingKey, fields: [
                             "backend": .label(
                                 DownloadJobSnapshot(record: record).backend.rawValue),
                             "checkpoint_bytes": .bytes(checkpointBytes),
@@ -4736,8 +4554,7 @@ extension DownloadManager {
                           let checkpointBytes = store.durableStaticRangeCheckpointSize(
                             for: key) else { continue }
                     staticRangeRecovery.addPendingResume(record.ratingKey)
-                    recordDownloadDiagnostic("downloads.range_stale_queued_manual_resume", fields: [
-                        "download_id": .identifier(record.ratingKey),
+                    recordDownloadDiagnostic("downloads.range_stale_queued_manual_resume", for: record.ratingKey, fields: [
                         "backend": .label(DownloadJobSnapshot(record: record).backend.rawValue),
                         "checkpoint_bytes": .bytes(checkpointBytes),
                     ])
@@ -4752,8 +4569,7 @@ extension DownloadManager {
                           let checkpointBytes = store.durableStaticRangeCheckpointSize(
                             for: key) else { continue }
                     staticRangeRecovery.addPendingResume(record.ratingKey)
-                    recordDownloadDiagnostic("downloads.range_stale_queued_resume", fields: [
-                        "download_id": .identifier(record.ratingKey),
+                    recordDownloadDiagnostic("downloads.range_stale_queued_resume", for: record.ratingKey, fields: [
                         "backend": .label(DownloadJobSnapshot(record: record).backend.rawValue),
                         "checkpoint_bytes": .bytes(checkpointBytes),
                     ])
@@ -4924,8 +4740,7 @@ extension DownloadManager {
             rateEstimators[record.ratingKey] = estimator
             if let rate, rate > 0,
                rateEstimatorForegroundSettledPending.remove(record.ratingKey) != nil {
-                recordDownloadDiagnostic("downloads.rate_foreground_settled", fields: [
-                    "download_id": .identifier(record.ratingKey),
+                recordDownloadDiagnostic("downloads.rate_foreground_settled", for: record.ratingKey, fields: [
                     "sample_bytes": .bytes(sampleBytes),
                     "rate_bytes_per_second": .int(Int(rate.rounded())),
                 ])
@@ -5028,8 +4843,7 @@ extension DownloadManager {
         }
         let committed = await applyLifecycleSubmission(
             submission, event: .stallDetected, for: key, context: "stream_stall") {
-            recordDownloadDiagnostic("downloads.forward_stream_stall_restart", fields: [
-                "download_id": .identifier(ratingKey),
+            recordDownloadDiagnostic("downloads.forward_stream_stall_restart", for: ratingKey, fields: [
                 "backend": .label(backend.rawValue),
                 "lane": .label(current.metadata?.resolvedDownloadLane().rawValue ?? "unknown"),
                 "bytes": .bytes(current.bytes),
@@ -5062,8 +4876,7 @@ extension DownloadManager {
 
     private func noteStallVerdictSkipped(_ restart: DownloadForwardOnlyStallRestart, current: DownloadRecord) {
         guard DownloadStallRecoveryPolicy.isForwardOnlyMediaBrowserStream(current) else { return }
-        recordDownloadDiagnostic("downloads.forward_stream_stall_verdict_skipped", fields: [
-            "download_id": .identifier(restart.record.ratingKey),
+        recordDownloadDiagnostic("downloads.forward_stream_stall_verdict_skipped", for: restart.record.ratingKey, fields: [
             "observed_bytes": .bytes(restart.record.bytes),
             "bytes": .bytes(current.bytes),
             "lifecycle": .label(current.lifecycle?.rawValue ?? "unknown"),
@@ -5089,8 +4902,7 @@ extension DownloadManager {
         }
         let committed = await applyLifecycleSubmission(
             submission, event: .stallDetected, for: key, context: "stream_stall_capped") {
-            recordDownloadDiagnostic("downloads.forward_stream_stall_failed", fields: [
-                "download_id": .identifier(ratingKey),
+            recordDownloadDiagnostic("downloads.forward_stream_stall_failed", for: ratingKey, fields: [
                 "backend": .label(backend.rawValue),
                 "lane": .label(current.metadata?.resolvedDownloadLane().rawValue ?? "unknown"),
                 "bytes": .bytes(current.bytes),
@@ -5271,10 +5083,8 @@ extension DownloadManager {
             return
         }
         clearCurrentInFlightState(ratingKey: ratingKey)
-        recordDownloadDiagnostic("downloads.inflight_stale_recovered", fields: [
-            "download_id": .identifier(ratingKey),
-            "reason": .label(reason),
-        ])
+        recordDownloadDiagnostic("downloads.inflight_stale_recovered", for: ratingKey,
+            fields: ["reason": .label(reason)])
     }
 
     private func releaseExactEncoderResources(
@@ -5321,10 +5131,8 @@ extension DownloadManager {
             releaseEncoderAfterDurableCleanup(attemptKey: attemptKey, metadata: releaseMetadata,
                 playSessionID: playSessionId, backend: .emby)
         case .skip(let reason):
-            recordDownloadDiagnostic("downloads.emby_encoder_teardown_skip", fields: [
-                "download_id": .identifier(ratingKey),
-                "reason": .label(reason),
-            ])
+            recordDownloadDiagnostic("downloads.emby_encoder_teardown_skip", for: ratingKey,
+                fields: ["reason": .label(reason)])
         }
 
         let jellyfinSession = appModel.backendSession(for: .jellyfin)
@@ -5346,10 +5154,8 @@ extension DownloadManager {
             releaseEncoderAfterDurableCleanup(attemptKey: attemptKey, metadata: releaseMetadata,
                 playSessionID: playSessionId, backend: .jellyfin)
         case .skip(let reason):
-            recordDownloadDiagnostic("downloads.jellyfin_encoder_teardown_skip", fields: [
-                "download_id": .identifier(ratingKey),
-                "reason": .label(reason),
-            ])
+            recordDownloadDiagnostic("downloads.jellyfin_encoder_teardown_skip", for: ratingKey,
+                fields: ["reason": .label(reason)])
         }
     }
 
@@ -5562,10 +5368,8 @@ extension DownloadManager {
                 rowExists: rowExists,
                 slotActive: activeJobs.contains(ratingKey)
             ) else {
-                recordDownloadDiagnostic("downloads.optimize_poll_orphan_exit", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "row_exists": .bool(rowExists),
-                ])
+                recordDownloadDiagnostic("downloads.optimize_poll_orphan_exit", for: ratingKey,
+                    fields: ["row_exists": .bool(rowExists)])
                 throw CancellationError()
             }
             // A-1 (audit lens 8): this loop can outlive the enqueue-time server/token snapshot by
@@ -5574,8 +5378,7 @@ extension DownloadManager {
             guard let liveSession = appModel.backendSession(for: .plex),
                   store.metadata(for: ratingKey)
                       .map(liveSession.matchesPersistedServer) != false else {
-                recordDownloadDiagnostic("downloads.optimize_poll_deferred", fields: [
-                    "download_id": .identifier(ratingKey),
+                recordDownloadDiagnostic("downloads.optimize_poll_deferred", for: ratingKey, fields: [
                     "target": .label(targetName),
                     "reason": .label("plex_session_mismatch_or_unavailable"),
                 ])
@@ -5593,18 +5396,15 @@ extension DownloadManager {
                 break
             case .emitUnreachable(let bucket, let consecutiveFailures):
                 // Distinguishes an unreachable/auth-dead poll loop from a genuinely slow render.
-                recordDownloadDiagnostic("downloads.optimize_poll_unreachable", fields: [
-                    "download_id": .identifier(ratingKey),
+                recordDownloadDiagnostic("downloads.optimize_poll_unreachable", for: ratingKey, fields: [
                     "target": .label(targetName),
                     "consecutive_failures_bucket": .label(bucket),
                     "consecutive_failures": .int(consecutiveFailures),
                     "auth_rejected": .bool(fetch.outcome == .authRejected),
                 ])
             case .failAuthDead:
-                recordDownloadDiagnostic("downloads.optimize_poll_auth_dead", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "target": .label(targetName),
-                ])
+                recordDownloadDiagnostic("downloads.optimize_poll_auth_dead", for: ratingKey,
+                    fields: ["target": .label(targetName)])
                 throw DownloadError.notAuthenticated
             }
             if let item = fetch.item, let metadata = store.record(for: attemptKey)?.metadata {
@@ -5625,9 +5425,8 @@ extension DownloadManager {
                     clearOptimizeProgress(ratingKey: ratingKey)
                     try Task.checkCancellation()
                     try assertCurrentOptimizeAttempt(attemptKey: attemptKey, metadata: metadata, targetName: targetName)
-                    recordDownloadDiagnostic("downloads.optimize_adopt_completed", fields: [
-                        "download_id": .identifier(ratingKey), "target": .label(targetName),
-                    ])
+                    recordDownloadDiagnostic("downloads.optimize_adopt_completed", for: ratingKey,
+                        fields: ["target": .label(targetName)])
                     return OptimizedPartObservation(part: newPart, session: liveSession)
                 }
             }
@@ -5638,11 +5437,8 @@ extension DownloadManager {
                 startedAtEpochSeconds: startedAtEpochSeconds,
                 nowEpochSeconds: Date().timeIntervalSince1970
             ) {
-                recordDownloadDiagnostic("downloads.optimize_poll_timed_out", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "target": .label(targetName),
-                    "deadline_hours": .int(24),
-                ])
+                recordDownloadDiagnostic("downloads.optimize_poll_timed_out", for: ratingKey,
+                    fields: ["target": .label(targetName), "deadline_hours": .int(24)])
                 throw DownloadError.optimizeTimedOut
             }
             // Surface server-side optimize/transcode progress for the "Preparing on
@@ -5720,9 +5516,7 @@ extension DownloadManager {
                             ownJobID: ownJobID) {
                             return OptimizedPartObservation(part: part, session: liveSession)
                         }
-                        recordDownloadDiagnostic("downloads.optimize_duplicate_pending", fields: [
-                            "download_id": .identifier(ratingKey),
-                        ])
+                        recordDownloadDiagnostic("downloads.optimize_duplicate_pending", for: ratingKey)
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch let error as DownloadLifecycleCancellation {
@@ -5740,8 +5534,7 @@ extension DownloadManager {
                 switch status.outcome {
                 case .failed:
                     downloadLog.error("optimizer-failed failed=\(status.itemsFailedCount ?? -1, privacy: .public) successful=\(status.itemsSuccessfulCount ?? -1, privacy: .public)")
-                    recordDownloadDiagnostic("downloads.optimize_status_failed", fields: [
-                        "download_id": .identifier(ratingKey),
+                    recordDownloadDiagnostic("downloads.optimize_status_failed", for: ratingKey, fields: [
                         "failed_count": .int(status.itemsFailedCount ?? -1),
                         "successful_count": .int(status.itemsSuccessfulCount ?? -1),
                     ])
@@ -5752,8 +5545,7 @@ extension DownloadManager {
                         successfulCompletionObservedAt = now
                         markServerPrepFinalizing(ratingKey: ratingKey)
                         refreshRecords()
-                        recordDownloadDiagnostic("downloads.optimize_status_completed", fields: [
-                            "download_id": .identifier(ratingKey),
+                        recordDownloadDiagnostic("downloads.optimize_status_completed", for: ratingKey, fields: [
                             "successful_count": .int(status.itemsSuccessfulCount ?? -1),
                             "metadata_grace_seconds": .int(
                                 Int(PlexOptimizeCompletionPolicy.metadataIndexingGraceSeconds)),
@@ -5763,9 +5555,8 @@ extension DownloadManager {
                        let part = OptimizedVersionMatch.ownJobCandidate(
                         from: item.media ?? [], baselinePartIDs: baselinePartIDs, jobID: ownJobID) {
                         clearOptimizeProgress(ratingKey: ratingKey)
-                        recordDownloadDiagnostic("downloads.optimize_adopt_own_job", fields: [
-                            "download_id": .identifier(ratingKey), "target": .label(targetName),
-                        ])
+                        recordDownloadDiagnostic("downloads.optimize_adopt_own_job", for: ratingKey,
+                            fields: ["target": .label(targetName)])
                         return OptimizedPartObservation(part: part, session: liveSession)
                     }
                     if PlexOptimizeCompletionPolicy.missingPartAction(
@@ -5774,10 +5565,8 @@ extension DownloadManager {
                         now: now,
                         metadataInspected: fetch.item != nil
                     ) == .failMissingOutput {
-                        recordDownloadDiagnostic("downloads.optimize_completed_part_missing", fields: [
-                            "download_id": .identifier(ratingKey),
-                            "target": .label(targetName),
-                        ])
+                        recordDownloadDiagnostic("downloads.optimize_completed_part_missing", for: ratingKey,
+                            fields: ["target": .label(targetName)])
                         throw DownloadError.optimizeFailed(
                             "Plex finished optimizing, but Labstream could not locate the resulting version.")
                     }

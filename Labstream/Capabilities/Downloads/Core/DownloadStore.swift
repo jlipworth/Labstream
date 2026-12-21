@@ -3529,13 +3529,6 @@ final class DownloadStore: @unchecked Sendable {
         }
     }
 
-    /// Compatibility wrapper for callers that only create new rows.
-    func createSeasonPlannedRecordsAtomically(_ records: [DownloadRecord]) -> Bool {
-        guard case .applied = applySeasonPlanAtomically(
-            newRecords: records, retryAttempts: []) else { return false }
-        return true
-    }
-
     /// Create (or retry persistence of) a row owned by one exact attempt. A different existing
     /// owner is never overwritten. `.failed` means the in-memory full snapshot remains dirty, but
     /// the caller must not create/register URLSession work until a later call returns `.committed`.
@@ -3865,20 +3858,6 @@ final class DownloadStore: @unchecked Sendable {
             meta.localPlaybackPositionMs = OfflinePlaybackPositionPolicy.standard
                 .persistedPositionMs(currentMs: positionMs, durationMs: effectiveDuration)
         }
-    }
-    #endif
-
-    /// #84: persist the server-minted `PlaySessionId` for a transcoded JF/Emby (or Plex optimize)
-    /// job so a hard app kill can still tear the encoder down on next launch. Status-change-grade:
-    /// persists immediately (not throttled). No-op if the row/metadata is gone.
-    #if DEBUG
-    @discardableResult
-    func setPlaySessionID(
-        for key: DownloadAttemptKey,
-        _ playSessionID: String
-    ) -> AttemptMutationResult {
-        guard !playSessionID.isEmpty else { return .noChange }
-        return updateMetadataOnWorker(for: key) { $0.playSessionID = playSessionID }
     }
     #endif
 

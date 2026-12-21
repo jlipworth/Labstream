@@ -155,12 +155,8 @@ extension DownloadManager {
                     preferredMediaSourceId: embyMediaSourceHint, audioStreamIndex: audioStreamIndex) })
         } catch {
             guard mediaBrowserSessionIsCurrent(backendSession), store.ownsAttempt(attemptKey) else { return }
-            recordDownloadDiagnostic("downloads.start_failed", fields: [
-                "download_id": .identifier(ratingKey),
-                "backend": .label("Emby"),
-                "phase": .label("playback_info"),
-                "error": .error(error),
-            ])
+            recordDownloadDiagnostic("downloads.start_failed", for: ratingKey,
+                fields: ["backend": .label("Emby"), "phase": .label("playback_info"), "error": .error(error)])
             lastError[ratingKey] = (error as? DownloadError) ?? .transferFailed(
                 DiagnosticRedactor.safeUserFacingErrorMessage(error, operation: "Transfer"))
             let failureFence = managerActionGenerations[attemptKey.ratingKey, default: 0]
@@ -202,11 +198,8 @@ extension DownloadManager {
                                               backendSession: backendSession)
             guard mediaBrowserSessionIsCurrent(backendSession),
                   startAttemptStillCurrent(startAttempt, backend: "Emby", phase: "cleanup_handoff") else { return }
-            recordDownloadDiagnostic("downloads.start_failed", fields: [
-                "download_id": .identifier(ratingKey),
-                "backend": .label("Emby"),
-                "phase": .label("media_source_override_mismatch"),
-            ])
+            recordDownloadDiagnostic("downloads.start_failed", for: ratingKey,
+                fields: ["backend": .label("Emby"), "phase": .label("media_source_override_mismatch")])
             lastError[ratingKey] = .transferFailed(
                 "The requested server version is no longer available. Choose another version and retry.")
             let failureFence = managerActionGenerations[attemptKey.ratingKey, default: 0]
@@ -256,8 +249,7 @@ extension DownloadManager {
                                              videoCodec: decision.videoCodec,
                                              audioCodec: decision.audioCodec,
                                              part: part)
-        recordDownloadDiagnostic("downloads.emby_decision", fields: [
-            "download_id": .identifier(ratingKey),
+        recordDownloadDiagnostic("downloads.emby_decision", for: ratingKey, fields: [
             "negotiated_direct_play": .bool(decision.supportsDirectPlay),
             "negotiated_direct_stream": .bool(decision.supportsDirectStream),
             "container": .label(decision.container ?? "unknown"),
@@ -371,11 +363,8 @@ extension DownloadManager {
             }
         } catch {
             guard mediaBrowserSessionIsCurrent(backendSession), store.ownsAttempt(attemptKey) else { return }
-            recordDownloadDiagnostic("downloads.start_failed", fields: [
-                "download_id": .identifier(ratingKey),
-                "backend": .label("Emby"),
-                "error": .error(error),
-            ])
+            recordDownloadDiagnostic("downloads.start_failed", for: ratingKey,
+                fields: ["backend": .label("Emby"), "error": .error(error)])
             lastError[ratingKey] = (error as? DownloadError) ?? .transferFailed(
                 DiagnosticRedactor.safeUserFacingErrorMessage(error, operation: "Transfer"))
             let failureFence = managerActionGenerations[attemptKey.ratingKey, default: 0]
@@ -452,8 +441,7 @@ extension DownloadManager {
             guard await applyQueuePause(for: attemptKey, context: "emby_queue_paused") else { return }
             lastError[ratingKey] = .interruptedResumable
             releaseInFlight(for: attemptKey)
-            recordDownloadDiagnostic("downloads.start_deferred_queue_paused", fields: [
-                "download_id": .identifier(ratingKey),
+            recordDownloadDiagnostic("downloads.start_deferred_queue_paused", for: ratingKey, fields: [
                 "backend": .label("Emby"),
                 "choice": .label("existing_version"),
                 "reason": .label("convert_handoff"),
@@ -516,14 +504,12 @@ extension DownloadManager {
         case .applied, .noChange:
             return managerContinuationIsCurrent(key, fence: fence)
         case .staleOrMissing:
-            recordDownloadDiagnostic("downloads.emby_metadata_owner_stale", fields: [
-                "download_id": .identifier(key.ratingKey), "context": .label(context),
-            ])
+            recordDownloadDiagnostic("downloads.emby_metadata_owner_stale", for: key.ratingKey,
+                fields: ["context": .label(context)])
             return false
         case .persistenceFailed:
-            recordDownloadDiagnostic("downloads.emby_metadata_persist_failed", fields: [
-                "download_id": .identifier(key.ratingKey), "context": .label(context),
-            ])
+            recordDownloadDiagnostic("downloads.emby_metadata_persist_failed", for: key.ratingKey,
+                fields: ["context": .label(context)])
             return false
         }
     }
@@ -539,14 +525,12 @@ extension DownloadManager {
         case .committed:
             return managerContinuationIsCurrent(key, fence: fence)
         case .rejectedOwnership:
-            recordDownloadDiagnostic("downloads.emby_record_owner_stale", fields: [
-                "download_id": .identifier(key.ratingKey), "context": .label(context),
-            ])
+            recordDownloadDiagnostic("downloads.emby_record_owner_stale", for: key.ratingKey,
+                fields: ["context": .label(context)])
             return false
         case .failed:
-            recordDownloadDiagnostic("downloads.emby_record_persist_failed", fields: [
-                "download_id": .identifier(key.ratingKey), "context": .label(context),
-            ])
+            recordDownloadDiagnostic("downloads.emby_record_persist_failed", for: key.ratingKey,
+                fields: ["context": .label(context)])
             return false
         }
     }

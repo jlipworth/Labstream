@@ -138,11 +138,8 @@ extension DownloadManager {
         // no recovery identity has been written yet).
         guard let snapshotIds = EmbyConvertedSourcePolicy.preConversionSnapshotIDs(
             fetched: fetchedFileSources, primaryMediaSourceID: metadata.mediaSourceID) else {
-            recordDownloadDiagnostic("downloads.convert_failed", fields: [
-                "download_id": .identifier(ratingKey),
-                "phase": .label("snapshot"),
-                "fetch_failed": .bool(fetchedFileSources == nil),
-            ])
+            recordDownloadDiagnostic("downloads.convert_failed", for: ratingKey,
+                fields: ["phase": .label("snapshot"), "fetch_failed": .bool(fetchedFileSources == nil)])
             await failEmbyConvert(for: storeAttemptKey, .transferFailed(
                 "Couldn't read this item's versions from the server. Retry to continue."))
             return
@@ -161,11 +158,8 @@ extension DownloadManager {
                                                                 primaryMediaSourceID: metadata.mediaSourceID,
                                                                 requestedAudioStreamIndex: audioStreamIndex),
            let reuseId = reuse.id {
-            recordDownloadDiagnostic("downloads.convert_reuse", fields: [
-                "download_id": .identifier(ratingKey),
-                "target": .label(targetName),
-                "source_count": .int(fileSources.count),
-            ])
+            recordDownloadDiagnostic("downloads.convert_reuse", for: ratingKey,
+                fields: ["target": .label(targetName), "source_count": .int(fileSources.count)])
             guard embyConvertAttemptIsCurrent(ratingKey: ratingKey, attemptID: attemptID,
                                               targetName: targetName) else {
                 recordStaleEmbyConvertAttempt(ratingKey: ratingKey, phase: "preflight_reuse")
@@ -195,11 +189,8 @@ extension DownloadManager {
             initialSourceCount: fileSources.count,
             phase: "pre_create", attemptID: attemptID),
            let reuseId = refreshedReuse.id {
-            recordDownloadDiagnostic("downloads.convert_reuse", fields: [
-                "download_id": .identifier(ratingKey),
-                "target": .label(targetName),
-                "phase": .label("post_refresh"),
-            ])
+            recordDownloadDiagnostic("downloads.convert_reuse", for: ratingKey,
+                fields: ["target": .label(targetName), "phase": .label("post_refresh")])
             guard embyConvertAttemptIsCurrent(ratingKey: ratingKey, attemptID: attemptID,
                                               targetName: targetName) else {
                 recordStaleEmbyConvertAttempt(ratingKey: ratingKey, phase: "post_refresh_reuse")
@@ -255,11 +246,8 @@ extension DownloadManager {
                 recordStaleEmbyConvertAttempt(ratingKey: ratingKey, phase: "baseline_error")
                 return
             }
-            recordDownloadDiagnostic("downloads.convert_failed", fields: [
-                "download_id": .identifier(ratingKey),
-                "phase": .label("baseline"),
-                "error": .error(error),
-            ])
+            recordDownloadDiagnostic("downloads.convert_failed", for: ratingKey,
+                fields: ["phase": .label("baseline"), "error": .error(error)])
             await failEmbyConvert(for: storeAttemptKey,
                             (error as? DownloadError) ?? .transferFailed(
                                 DiagnosticRedactor.safeUserFacingErrorMessage(error,
@@ -276,8 +264,7 @@ extension DownloadManager {
         convertMetadata.embyConvertRecoveryStartedAtEpochSeconds = Date().timeIntervalSince1970
         convertMetadata.embyConvertRecoveryPhase = .prepared
 
-        recordDownloadDiagnostic("downloads.convert_start", fields: [
-            "download_id": .identifier(ratingKey),
+        recordDownloadDiagnostic("downloads.convert_start", for: ratingKey, fields: [
             "target": .label(targetName),
             "bitrate": .int(quality.bitrate ?? 0),
             "snapshot_count": .int(snapshotIds.count),
@@ -338,11 +325,8 @@ extension DownloadManager {
                 recordStaleEmbyConvertAttempt(ratingKey: ratingKey, phase: "create_error")
                 return
             }
-            recordDownloadDiagnostic("downloads.convert_failed", fields: [
-                "download_id": .identifier(ratingKey),
-                "phase": .label("create"),
-                "error": .error(error),
-            ])
+            recordDownloadDiagnostic("downloads.convert_failed", for: ratingKey,
+                fields: ["phase": .label("create"), "error": .error(error)])
             if EmbyConvertRecoveryPolicy.createFailureDisposition(
                 postWasDispatched: postWasDispatched,
                 httpStatusCode: createHTTPStatus) == .clearRecovery {
@@ -376,10 +360,8 @@ extension DownloadManager {
                 // dispatchAmbiguous identity and recovery can match this exact new job on Resume.
                 if await adoptEmbyConvertJobOntoParkedRow(jobId: job.id, targetName: targetName,
                                                     for: storeAttemptKey) {
-                    recordDownloadDiagnostic("downloads.convert_job_adopted_parked", fields: [
-                        "download_id": .identifier(ratingKey),
-                        "job_id": .int(job.id),
-                    ])
+                    recordDownloadDiagnostic("downloads.convert_job_adopted_parked", for: ratingKey,
+                        fields: ["job_id": .int(job.id)])
                 }
             case .leaveToCurrentOwner:
                 break
@@ -459,11 +441,8 @@ extension DownloadManager {
                 recordStaleEmbyConvertAttempt(ratingKey: ratingKey, phase: "recovery_list_error")
                 return
             }
-            recordDownloadDiagnostic("downloads.convert_failed", fields: [
-                "download_id": .identifier(ratingKey),
-                "phase": .label("recovery_list"),
-                "error": .error(error),
-            ])
+            recordDownloadDiagnostic("downloads.convert_failed", for: ratingKey,
+                fields: ["phase": .label("recovery_list"), "error": .error(error)])
             await failEmbyConvert(for: storeAttemptKey,
                             .transferFailed("Server conversion could not be recovered safely; retry."))
             return
@@ -479,8 +458,7 @@ extension DownloadManager {
             attemptStartedAtEpochSeconds: attemptStartedAtEpochSeconds,
             phase: recoveryPhase)
         guard matchingIDs.count == 1, let jobId = matchingIDs.first else {
-            recordDownloadDiagnostic("downloads.convert_failed", fields: [
-                "download_id": .identifier(ratingKey),
+            recordDownloadDiagnostic("downloads.convert_failed", for: ratingKey, fields: [
                 "phase": .label("recovery_ambiguous"),
                 "candidate_count": .int(matchingIDs.count),
                 "baseline_count": .int(baselineJobIDs.count),
@@ -508,11 +486,8 @@ extension DownloadManager {
         refreshRecords()
         embyConvertJobCoordinator.release(coordinatorKey)
         holdsCoordinator = false
-        recordDownloadDiagnostic("downloads.convert_resume", fields: [
-            "download_id": .identifier(ratingKey),
-            "job_id": .int(jobId),
-            "recovered": .bool(true),
-        ])
+        recordDownloadDiagnostic("downloads.convert_resume", for: ratingKey,
+            fields: ["job_id": .int(jobId), "recovered": .bool(true)])
 
         await pollAndDownloadEmbyConvertJob(
             item: item, ratingKey: ratingKey, jobId: jobId, snapshotIds: snapshotIds,
@@ -564,11 +539,8 @@ extension DownloadManager {
            mediaBrowserSessionIsCurrent(reuseSession),
            embyConvertAttemptIsCurrent(ratingKey: ratingKey, attemptID: attemptID,
                                        targetName: targetName, jobId: jobId) {
-            recordDownloadDiagnostic("downloads.convert_reuse", fields: [
-                "download_id": .identifier(ratingKey),
-                "target": .label(targetName),
-                "phase": .label("resume_pre_poll"),
-            ])
+            recordDownloadDiagnostic("downloads.convert_reuse", for: ratingKey,
+                fields: ["target": .label(targetName), "phase": .label("resume_pre_poll")])
             await handoffEmbyConvertedSource(item: item, sourceID: reuseId, targetName: targetName,
                                               audioStreamIndex: audioStreamIndex,
                                               attemptKey: storeAttemptKey, pollerID: attemptID)
@@ -605,8 +577,7 @@ extension DownloadManager {
                                                           phase: "poll_http_stale", jobId: jobId)
                             return
                         }
-                        recordDownloadDiagnostic("downloads.convert_failed", fields: [
-                            "download_id": .identifier(ratingKey),
+                        recordDownloadDiagnostic("downloads.convert_failed", for: ratingKey, fields: [
                             "job_id": .int(jobId),
                             "phase": .label("poll_http"),
                             "status_code": .int(http.statusCode),
@@ -629,8 +600,7 @@ extension DownloadManager {
                 let healthAction = EmbyConvertPollHealthPolicy.registerFailure(state: &pollHealth)
                 // A transient poll error shouldn't fail the whole job; keep polling while the
                 // consecutive budget remains. The job runs server-side regardless of connectivity.
-                recordDownloadDiagnostic("downloads.convert_poll_error", fields: [
-                    "download_id": .identifier(ratingKey),
+                recordDownloadDiagnostic("downloads.convert_poll_error", for: ratingKey, fields: [
                     "job_id": .int(jobId),
                     "consecutive_failures": .int(pollHealth.consecutiveFailures),
                     "error": .error(error),
@@ -642,8 +612,7 @@ extension DownloadManager {
                                                       phase: "poll_unreachable_stale", jobId: jobId)
                         return
                     }
-                    recordDownloadDiagnostic("downloads.convert_failed", fields: [
-                        "download_id": .identifier(ratingKey),
+                    recordDownloadDiagnostic("downloads.convert_failed", for: ratingKey, fields: [
                         "job_id": .int(jobId),
                         "phase": .label("poll_unreachable"),
                         "consecutive_failures": .int(pollHealth.consecutiveFailures),
@@ -714,8 +683,7 @@ extension DownloadManager {
                 } else {
                     // Server-side Failed/Cancelled/CompletedWithError → fail the row (retry-only; the server job
                     // itself is left alone — deleting it wouldn't delete a partial file anyway).
-                    recordDownloadDiagnostic("downloads.convert_failed", fields: [
-                        "download_id": .identifier(ratingKey),
+                    recordDownloadDiagnostic("downloads.convert_failed", for: ratingKey, fields: [
                         "job_id": .int(jobId),
                         "phase": .label("server"),
                         "status": .label(job.status.rawValue),
@@ -765,10 +733,8 @@ extension DownloadManager {
         guard !Task.isCancelled, managerActionGenerations[key.ratingKey, default: 0] == failureFence, store.ownsAttempt(key) else { return }
         clearOptimizeProgress(ratingKey: key.ratingKey)
         releaseInFlight(for: key)
-        recordDownloadDiagnostic("downloads.convert_persistence_failed", fields: [
-            "download_id": .identifier(key.ratingKey),
-            "context": .label(context),
-        ])
+        recordDownloadDiagnostic("downloads.convert_persistence_failed", for: key.ratingKey,
+            fields: ["context": .label(context)])
         refreshRecords()
     }
 
@@ -857,21 +823,6 @@ extension DownloadManager {
         }
     }
 
-    private func cancelEmbyConvertJob(jobId: Int, ratingKey: String,
-                                      server: URL, token: String,
-                                      identity: EmbyClientIdentity) {
-        recordDownloadDiagnostic("downloads.convert_cancel", fields: [
-            "download_id": .identifier(ratingKey),
-            "job_id": .int(jobId),
-        ])
-        Task {
-            if let req = try? EmbyConvertRequest.deleteJobRequest(
-                server: server, token: token, identity: identity, jobId: jobId) {
-                _ = try? await embyConvertSession.data(for: req)
-            }
-        }
-    }
-
     /// On a Completed convert job: fetch UNFILTERED PlaybackInfo (`mediaSourceId:nil`), pick the
     /// `File` source NOT in the pre-conversion snapshot (fallback: an h264/mp4 non-primary source),
     /// then hand off to the resumable `.original` static lane via `downloadEmby(…override:)`. The
@@ -907,11 +858,8 @@ extension DownloadManager {
         // `primaryMediaSourceId` is the real source id resolved by the poll chain (B45).
         let requestedHeight = EmbyConvertedSourcePolicy.presetOutputHeight(forLabel: targetName)
         markServerPrepFinalizing(ratingKey: ratingKey)
-        recordDownloadDiagnostic("downloads.convert_finalizing", fields: [
-            "download_id": .identifier(ratingKey),
-            "job_id": .int(jobId),
-            "max_attempts": .int(maxAttempts),
-        ])
+        recordDownloadDiagnostic("downloads.convert_finalizing", for: ratingKey,
+            fields: ["job_id": .int(jobId), "max_attempts": .int(maxAttempts)])
         refreshRecords()
         await requestEmbyItemRefresh(server: server, token: token, identity: identity, userId: userId,
                                      itemId: itemId, ratingKey: ratingKey, phase: "post_completed")
@@ -959,8 +907,7 @@ extension DownloadManager {
                                               phase: "no_converted_source_stale", jobId: jobId)
                 return
             }
-            recordDownloadDiagnostic("downloads.convert_failed", fields: [
-                "download_id": .identifier(ratingKey),
+            recordDownloadDiagnostic("downloads.convert_failed", for: ratingKey, fields: [
                 "job_id": .int(jobId),
                 "phase": .label("no_converted_source"),
                 "source_count": .int(fileSources.count),
@@ -979,11 +926,8 @@ extension DownloadManager {
             return
         }
 
-        recordDownloadDiagnostic("downloads.convert_completed", fields: [
-            "download_id": .identifier(ratingKey),
-            "job_id": .int(jobId),
-            "target": .label(targetName),
-        ])
+        recordDownloadDiagnostic("downloads.convert_completed", for: ratingKey,
+            fields: ["job_id": .int(jobId), "target": .label(targetName)])
         await handoffEmbyConvertedSource(item: item, sourceID: newSourceId, targetName: targetName,
                                           audioStreamIndex: audioStreamIndex,
                                           attemptKey: storeAttemptKey, pollerID: attemptID)
@@ -1070,23 +1014,14 @@ extension DownloadManager {
                                                                 itemId: itemId)
             let (_, response) = try await embyConvertSession.data(for: req)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                recordDownloadDiagnostic("downloads.convert_refresh_failed", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "phase": .label(phase),
-                    "status_code": .int(http.statusCode),
-                ])
+                recordDownloadDiagnostic("downloads.convert_refresh_failed", for: ratingKey,
+                    fields: ["phase": .label(phase), "status_code": .int(http.statusCode)])
                 return
             }
-            recordDownloadDiagnostic("downloads.convert_refresh", fields: [
-                "download_id": .identifier(ratingKey),
-                "phase": .label(phase),
-            ])
+            recordDownloadDiagnostic("downloads.convert_refresh", for: ratingKey, fields: ["phase": .label(phase)])
         } catch {
-            recordDownloadDiagnostic("downloads.convert_refresh_failed", fields: [
-                "download_id": .identifier(ratingKey),
-                "phase": .label(phase),
-                "error": .error(error),
-            ])
+            recordDownloadDiagnostic("downloads.convert_refresh_failed", for: ratingKey,
+                fields: ["phase": .label(phase), "error": .error(error)])
         }
     }
 
@@ -1123,8 +1058,7 @@ extension DownloadManager {
             if let reuse = EmbyConvertedSourcePolicy.reusableSource(eligibleSources, requestedHeight: requestedHeight,
                                                                     primaryMediaSourceID: primaryMediaSourceId,
                                                                     requestedAudioStreamIndex: requestedAudioStreamIndex) {
-                recordDownloadDiagnostic("downloads.convert_reuse_refresh", fields: [
-                    "download_id": .identifier(ratingKey),
+                recordDownloadDiagnostic("downloads.convert_reuse_refresh", for: ratingKey, fields: [
                     "phase": .label(phase),
                     "attempt": .int(attempt + 1),
                     "initial_source_count": .int(initialSourceCount),
@@ -1136,8 +1070,7 @@ extension DownloadManager {
                 do { try await Task.sleep(for: .seconds(embyConvertPollInterval)) } catch { return nil }
             }
         }
-        recordDownloadDiagnostic("downloads.convert_reuse_refresh_miss", fields: [
-            "download_id": .identifier(ratingKey),
+        recordDownloadDiagnostic("downloads.convert_reuse_refresh_miss", for: ratingKey, fields: [
             "phase": .label(phase),
             "initial_source_count": .int(initialSourceCount),
             "source_count": .int(lastSourceCount),
