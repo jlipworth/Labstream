@@ -84,6 +84,8 @@
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadStore.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/BackgroundDownloadSession.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadAttemptAndIdentityPolicies.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/OfflineLibrarySnapshotBuilder.swift
 EXTENDS DownloadsReducer, DownloadsStatusPhase, TLC
 
 CONSTANTS
@@ -128,7 +130,7 @@ EnvKinds == {"pause", "resume", "stall", "unstall", "sleep", "crash", "dropTask"
 
 Mutants ==
     {"none", "partialSum", "quietOmitted", "noOverlap", "noWakeReset", "noGapReset",
-     "noSettling", "noGrace", "segmentNoHold"}
+     "noSettling", "noGrace", "segmentNoHold", "blankRow", "zeroBytes", "omitSide", "regress"}
 
 ASSUME /\ ForwardRows \subseteq Rows /\ PlannedRows \subseteq Rows /\ StallRows \subseteq Rows
        /\ SlowRows \subseteq Rows
@@ -146,6 +148,10 @@ ASSUME /\ ForwardRows \subseteq Rows /\ PlannedRows \subseteq Rows /\ StallRows 
 ResumeBlobRows == {}
 Fix502 == TRUE
 Off == FALSE
+
+\* Rows with one unit of persisted side assets for the aggregate (#512).
+SideAssetRows == {}
+ASSUME SideAssetRows \subseteq Rows
 
 \* Review of PR #505, three fixes on top of S2, S5 and S8, switched the same way (a config turns
 \* one off with `<- Off`):
@@ -198,7 +204,8 @@ VARIABLES
     lateCb,         \* a progress callback queued before Pause cancelled its task
     pubAgg,         \* published: the speed at the top of Downloads
     pubSpeed,       \* published: each row's speed
-    pubBytes,       \* published: each downloading row's bytes, as of the last refresh
+    pubBytes,       \* published: effective media bytes for all visible rows
+    pubTotal,       \* aggregate media and side-asset bytes, same refresh
     refreshPending, \* a refreshRecords is scheduled
     watchdog,       \* downloadWatchdogTask is running
     \* Ghosts: written, never read by a guard that models the app.  The one reader is the
@@ -226,7 +233,7 @@ VARIABLES
 durable == <<row, disk, task, flow, unrep, awake, backendOn, budget>>
 memory == <<up, recovering, rec, live, debt, jobs, stalls, stallQ, aggActive, agg, aggAge, aggOvl,
             ovlRipe, rowEst, suppress, grace, fgPending, newBytes, lateCb, pubAgg, pubSpeed,
-            pubBytes, refreshPending, watchdog>>
+            pubBytes, pubTotal, refreshPending, watchdog>>
 ghosts == <<aggTaint, cuRow, baseStale, rowTaint, pubMissing, pubAggTaint, pubThin,
             spuriousReset, resetRows, shownAtCrash, dipRows, killedMoving>>
 vars == <<durable, memory, ghosts, res>>
@@ -253,12 +260,6 @@ NoStallQueued == [queued |-> FALSE, bytes |-> 0, fail |-> FALSE, checked |-> FAL
 NoStalls == [n |-> 0, hwm |-> 0, spent |-> 0]
 Life(r) == row[r].lifecycle
 
-\* DownloadLifecycle.derivedStatus
-StatusOf(L) ==
-    CASE L \in {"planned", "admitted"} -> "queued"
-      [] L = "serverPrep" -> "preparing"
-      [] L \in {"transferring", "finalizing"} -> "downloading"
-      [] OTHER -> L
 Status(r) == StatusOf(Life(r))
 
 \* Bytes the app knows of.  A forward-only row's reported total is its row's bytes; a static
@@ -287,7 +288,9 @@ ProgressDone(r) == ~Endless /\ rec[r] = MaxBytes
 \* DownloadManager.publishedRowPhase: `activeJobs.contains(key) || status == .downloading`.
 IsActive(r) == r \in jobs \/ Status(r) = "downloading"
 Phase(r) ==
-    PhaseOf(Life(r), Shown(r) = 0, ProgressDone(r), IsActive(r), r \in StaticRows, backendOn)
+    PhaseOf(Life(r), Shown(r) = 0, ProgressDone(r), IsActive(r),
+            IF r \in StaticRows THEN "staticByteRange" ELSE "liveForwardOnly",
+            backendOn, "none", "none", FALSE)
 
 \* DownloadJobSnapshot.persistedPhase
 PersistedPhase(r) ==
@@ -297,16 +300,7 @@ PersistedPhase(r) ==
       [] Life(r) \in Playable -> "complete"
       [] OTHER -> Life(r)
 
-\* DownloadJobPhase.isActiveWork, for the phases this model reaches.  `waitingForBackend` and
-\* `inactiveTransfer` are not active work.
-ActiveWorkPhases ==
-    {"transferFinalizing", "activeStaticZeroByteTransfer", "activeServerPrep", "queued",
-     "activeTransfer"}
-
-\* DownloadRowStatusCaptionPolicy.admissionWaitingCaption's `waiting`.
-Waiting(r) ==
-    \/ Life(r) = "planned"
-    \/ Life(r) \in {"paused", "failed"} /\ row[r].admissionIntent = "retryRequested"
+Waiting(r) == WaitingIn(row[r])
 
 \* DownloadManager.statusCaption: the waiting caption overrides the phase caption (pu-33).
 Caption(r) == IF FixPu33 /\ Waiting(r) THEN "waiting" ELSE Phase(r)
@@ -382,7 +376,7 @@ Init ==
     /\ lateCb = Const(Rows, FALSE)
     /\ pubAgg = "hidden"
     /\ pubSpeed = Const(Rows, "none")
-    /\ pubBytes = Const(Rows, 0)
+    /\ pubBytes = Const(Rows, 0) /\ pubTotal = 0
     /\ refreshPending = FALSE
     /\ watchdog = FALSE
     /\ aggTaint = Const(Rows, FALSE)
@@ -403,7 +397,7 @@ NoReset == resetRows' = {}
 KeepRowRate == UNCHANGED <<rowEst, suppress, grace, fgPending, newBytes, cuRow, baseStale,
                            rowTaint, pubSpeed>>
 KeepAgg == UNCHANGED <<aggActive, agg, aggAge, aggOvl, ovlRipe, aggTaint, spuriousReset>>
-KeepPublished == UNCHANGED <<pubAgg, pubMissing, pubAggTaint, pubThin, pubBytes>>
+KeepPublished == UNCHANGED <<pubAgg, pubMissing, pubAggTaint, pubThin, pubBytes, pubTotal>>
 KeepProcess == UNCHANGED <<up, recovering, awake, backendOn, budget, shownAtCrash>>
 KeepManager == UNCHANGED <<jobs, stalls, stallQ, killedMoving, debt>>
 
@@ -552,7 +546,7 @@ Callback(r) ==
     /\ NoReset
     \* A queued stall verdict is not touched: the stall race S8, #501 (StallAct).
     /\ UNCHANGED <<task, flow, lateCb, watchdog, aggActive, jobs, debt, stallQ, killedMoving>>
-    /\ UNCHANGED <<pubAgg, pubMissing, pubAggTaint, pubThin, pubBytes>> /\ KeepProcess
+    /\ KeepPublished /\ KeepProcess
 
 \* A static-range segment finishes.  It leaves the in-flight sum at once; its body is appended
 \* to the durable partial a moment later.
@@ -736,6 +730,23 @@ RowSample(r) ==
        ELSE [est |-> "baseline", speed |-> "none", stale |-> unrep[r] \in CatchUp,
              taint |-> FALSE]
 
+\* displayBytes(for:) supplies a watermark for a resumable status. In the
+\* blob runs, the saved watermark stands for confirmed resume data. The
+\* snapshot takes the greater of the override and the recorded bytes.
+MediaBytes(r) ==
+    IF r \in ResumeBlobRows /\ Status(r) \in {"paused", "queued", "downloading"}
+    THEN Larger(Shown(r), res[r].wm)
+    ELSE Shown(r)
+
+\* Positive side assets contribute one unit per selected row, including
+\* rows outside the active transfer set. The ownership of those assets
+\* is checked separately in DownloadsSideAssets.
+RECURSIVE SumMedia(_, _)
+SumMedia(keys, bytes) ==
+    IF keys = {} THEN 0
+    ELSE LET r == CHOOSE k \in keys : TRUE
+         IN bytes[r] + SumMedia(keys \ {r}, bytes)
+
 \* refreshRecords, makeOfflineLibrarySnapshot and updateDownloadWatchdog.
 Refresh ==
     /\ Observing
@@ -769,6 +780,7 @@ Refresh ==
                     [] OTHER -> /\ shared /\ \A r \in active : contributes(r) \/ zero(r)
                                 /\ \E r \in active : contributes(r)
            sample == [r \in Rows |-> RowSample(r)]
+           media == [r \in Rows |-> MediaBytes(r)]
        IN /\ aggActive' = active
           /\ agg' = a1 /\ aggAge' = g1 /\ aggOvl' = o1 /\ aggTaint' = t1
           /\ ovlRipe' = (~added /\ ovlRipe)
@@ -780,8 +792,11 @@ Refresh ==
           /\ pubAggTaint' = (number /\ \E r \in active : contributes(r) /\ t1[r])
           /\ pubThin' = (number /\ \E r \in active : contributes(r) /\ ~o1[r])
           /\ rowEst' = [r \in Rows |-> sample[r].est]
-          /\ pubSpeed' = [r \in Rows |-> sample[r].speed]
-          /\ pubBytes' = [r \in Rows |-> IF Status(r) = "downloading" THEN Shown(r) ELSE 0]
+          /\ pubSpeed' = [r \in Rows |-> IF Mutant = "blankRow" THEN "none" ELSE sample[r].speed]
+          /\ pubBytes' = [r \in Rows |->
+                IF Mutant = "zeroBytes" \/ (Mutant = "regress" /\ pubBytes[r] > 0)
+                THEN 0 ELSE media[r]]
+          /\ pubTotal' = SumMedia(Rows, media) + (IF Mutant = "omitSide" THEN 0 ELSE Cardinality(SideAssetRows))
           /\ baseStale' = [r \in Rows |-> sample[r].stale]
           /\ rowTaint' = [r \in Rows |-> sample[r].taint]
           /\ newBytes' = Const(Rows, FALSE)
@@ -1126,7 +1141,7 @@ Wake ==
     /\ UNCHANGED <<row, rec, disk, task, flow, unrep, live, lateCb, watchdog, aggActive,
                    spuriousReset, rowEst, suppress, newBytes, cuRow, baseStale, rowTaint,
                    up, recovering, backendOn, budget, shownAtCrash, dipRows>>
-    /\ UNCHANGED <<pubAgg, pubMissing, pubAggTaint, pubThin, pubBytes>> /\ KeepManager
+    /\ KeepPublished /\ KeepManager
     /\ UNCHANGED res
 
 \* The process dies.  Every in-memory variable returns to its Init value; the row's bytes
@@ -1155,7 +1170,7 @@ Crash ==
     /\ lateCb' = Const(Rows, FALSE)
     /\ pubAgg' = "hidden"
     /\ pubSpeed' = Const(Rows, "none")
-    /\ pubBytes' = Const(Rows, 0)
+    /\ pubBytes' = Const(Rows, 0) /\ pubTotal' = 0
     /\ refreshPending' = FALSE
     /\ watchdog' = FALSE
     /\ aggTaint' = Const(Rows, FALSE)
@@ -1184,7 +1199,7 @@ Relaunch ==
     /\ UNCHANGED <<row, rec, disk, task, flow, unrep, live, lateCb, watchdog, aggActive,
                    spuriousReset, rowEst, suppress, newBytes, cuRow, baseStale, rowTaint,
                    backendOn, budget, shownAtCrash, dipRows>>
-    /\ UNCHANGED <<pubAgg, pubMissing, pubAggTaint, pubThin, pubBytes>> /\ KeepManager
+    /\ KeepPublished /\ KeepManager
     /\ UNCHANGED res
 
 \* While the app is dead the system discards a task (a force quit does this to all of them).
@@ -1264,6 +1279,7 @@ TypeOK ==
     /\ pubAgg \in AggDisplays
     /\ pubSpeed \in [Rows -> Speeds]
     /\ pubBytes \in [Rows -> 0..MaxBytes]
+    /\ pubTotal \in 0..(Cardinality(Rows) * (MaxBytes + 1))
     /\ refreshPending \in BOOLEAN /\ watchdog \in BOOLEAN
     /\ aggTaint \in [Rows -> BOOLEAN] /\ cuRow \in [Rows -> BOOLEAN]
     /\ baseStale \in [Rows -> BOOLEAN] /\ rowTaint \in [Rows -> BOOLEAN]
@@ -1344,6 +1360,31 @@ ResumedBytesHonest ==
 \* While the process lives and a row stays downloading, the bytes it shows never go down
 \* unless a reducer effect reset them.  (Leaving `downloading` drops the optimistic overlay:
 \* a paused or failed row shows its resumable bytes.  OfflineDownloadAggregateStats says so.)
+\* Refresh is the only action that consumes a pending update while up.
+\* Compare the delivered values, including the aggregate over inactive
+\* rows. Checking Shown alone accepts a publisher that always writes zero.
+Publishes == up /\ up' /\ refreshPending /\ ~refreshPending'
+
+PublishedBytesAgree ==
+    [][Publishes =>
+        /\ \A r \in Rows :
+              LET samples == {rec[r]}
+                    \cup (IF Status(r) = "downloading" THEN {live[r]} ELSE {})
+                    \cup (IF r \in ResumeBlobRows /\ Status(r) \in {"queued", "paused", "downloading"}
+                          THEN {res[r].wm} ELSE {})
+              IN pubBytes'[r] \in samples /\ \A value \in samples : pubBytes'[r] >= value
+        /\ pubTotal' = SumMedia(Rows, pubBytes') + Cardinality(SideAssetRows)]_vars
+
+\* aggActive is the previous refresh's transfer set. A paused row must
+\* refresh before another Resume, and a crash clears the prior snapshot.
+PublishedBytesMonotone ==
+    [][Publishes => \A r \in aggActive \cap Transferring : pubBytes'[r] >= pubBytes[r]]_vars
+
+RowSampleVisible ==
+    [][Publishes => \A r \in Transferring :
+          (newBytes[r] /\ rowEst[r] # "none" /\ ~grace[r] /\ ~suppress[r])
+          => pubSpeed'[r] = "number"]_vars
+
 BytesMonotone ==
     [][(up /\ up') =>
           \A r \in Rows :
@@ -1376,6 +1417,9 @@ UpdatingResolves ==
     []<>~(Showing /\ pubAgg = "updating" /\ \E r \in Transferring : Flowing(r))
 
 \* After a stall, a transferring row stops showing a speed.
+FlowShowsRowRate ==
+    \A r \in Rows : (<>[](Showing /\ r \in Transferring /\ Flowing(r))) => []<>(pubSpeed[r] = "number")
+
 SpeedSettlesAfterStall ==
     \A r \in Rows :
         <>[]((Showing /\ Life(r) = "transferring" /\ ~Flowing(r)) => pubSpeed[r] # "number")

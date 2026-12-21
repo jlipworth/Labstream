@@ -161,8 +161,11 @@ Rules that follow from this:
     writes the body; it supersedes and cancels only tasks that are still transferring. A
     progress callback under the pause makes the same decision, so the last progress of a
     finished task does not drop it either. Relaunch leaves an exact-attempt, finished segment
-    on a paused row for its pending callback. An aligned head arriving on an empty working
+    on a paused row for its pending callback. An aligned, complete first segment on an empty
     file can establish the first validator. Other adopted segments must match the pinned one.
+    If recovery counts a queued first segment as live and the session then rejects it for
+    being short, the row can stay active at zero bytes without requesting a replacement
+    ([#627](https://github.com/jlipworth/Labstream/issues/627)).
   - The watchdog charges a restart after the verdict commits. Capture reserves the attempt
     before the filesystem move so the watchdog cannot cancel a finished body in that window.
 - **Reconcile asks the session what it owns when it decides.** Its live keys are a snapshot
@@ -453,7 +456,7 @@ User-facing expectations worth setting (the "downloads disclaimer"):
 | Component | Owns |
 | --- | --- |
 | `DownloadManager` | Main-actor queue coordination and user-visible state. |
-| `DownloadKeepaliveCoordinator` | Exact-attempt Jellyfin/Emby keepalive task ownership and credential-generation quarantine. A keepalive runs only while the session tracks a live transfer for that attempt. Emby sends Ping only; Jellyfin currently sends Playing/Progress at a fixed position of 0 instead of the transfer's byte fraction. This is an interim containment: it stops downloads from reporting advancing positions, but it is not proven to leave watch state untouched. The live Ping-only A/B decides the final shape, and the watch-state check stays open until it does. |
+| `DownloadKeepaliveCoordinator` | Exact-attempt Jellyfin/Emby keepalive task ownership and credential-generation quarantine. A loop starts only for a tracked transfer. On the first untracked tick it skips sending. On a second consecutive miss it stops. Emby sends Ping only. Jellyfin currently sends Playing/Progress at a fixed position of 0 instead of the transfer's byte fraction. This is an interim containment: it stops downloads from reporting advancing positions, but it is not proven to leave watch state untouched. The live Ping-only A/B decides the final shape, and the watch-state check stays open until it does. |
 | Backend-specific manager extensions | Plex/Jellyfin/Emby route setup and server-prep polling. |
 | `BackgroundDownloadSession` | URLSession tasks, segment-train enqueue/refill, transfer callbacks, finalization, and wake-release effects. |
 | `BackgroundDownloadWakeCoordinator` and wake budget contract | Exact-token completion gate, receipt-based absolute deadline, identified operations, deferred revalidation and rebuild grace generations. |
@@ -600,7 +603,10 @@ claims 100%. Delete captures exact attempt identities and explains supported unf
 cancellation while retaining finished server versions.
 
 Availability is a generation-tagged off-MainActor scan, refreshed at publication, foreground and
-recovery boundaries. Body/progress reads do not stat files. Readable blocked recovery permits
+recovery boundaries. If foreground arrives during a scan with unchanged candidates and index
+access, a negative result can still publish after the file becomes readable again
+([#617](https://github.com/jlipworth/Labstream/issues/617)). Play checks the file independently.
+Body/progress reads do not stat files. Readable blocked recovery permits
 terminal playback with mutations disabled; opaque unsupported/unreadable indices cannot open
 Offline. Restricted Offline consumes Cinema returns and acknowledges their identity before
 Reconnect, preventing normal Root from replaying an old return.
@@ -689,10 +695,13 @@ Recovery also:
   checkpoint: a granted start that the process lost before its task existed waits for a lane
   again, as it would in process, and a row paused before it ever started stays paused (it used
   to come back as a network failure; Admission-A1, #475). Foreground reconcile skips
-  forward-only rows a granted start may still own, since admission is open then. It also
-  leaves any row that changed between its snapshot and its decision (it compares the row's
-  attempt and mutation generation), so a row the user resumes while the task listing runs is
-  not requeued under its start;
+  forward-only rows a granted start may still own. It compares attempt and mutation
+  generation to leave rows changed during the task listing alone. An unchanged static row
+  between admission and task creation can still be failed under its supervisor
+  ([#517](https://github.com/jlipworth/Labstream/issues/517)). The manager separately
+  keeps the interrupted static keys from before the task listing. A user pause during
+  the listing can survive the store check and then be undone by automatic retry
+  ([#626](https://github.com/jlipworth/Labstream/issues/626)).
 - fails a Jellyfin download or retry with "version no longer available" when the requested
   MediaSource has disappeared, instead of silently fetching another edition;
 - treats sign-out of a backend as a resumable pause of that backend's active rows. Records
@@ -743,22 +752,24 @@ bytes that moved meanwhile leave the stream and its error alone (#501).)
 Settings ▸ Downloads ▸
 **Simultaneous downloads** sets the total cap from 1 to 5 (default 3). The static-file lane is
 `max(1, total - 1)` and live-forward streams are capped at 1. Server preparation (Plex optimize or
-Emby Convert) is not a transfer and does not count toward the total (#414). It is bounded **per
-backend server** (`DownloadAdmissionServerKey`: backend plus server ID, else base URL), up to 25
-jobs per server whatever the setting, so a queued batch (a whole season) is on the server while the
-app is suspended and the server's own transcoder settings decide how many render concurrently.
-One server's jobs never take another server's slots: Emby Convert work cannot block Plex optimize
-work. Submissions reach each server at most 2 per admission pass, with the next pass 2 s later,
-and every prep poller on a server slows down once more than 5 share it
-(`ServerPrepRefreshPolicy.pollInterval`), so a long queue never raises the request rate a
-rate-limited server (CrowdSec) sees above the old 5-jobs-at-5-s worst case. The
-pure policy takes limits supplied by the manager-owned coordinator,
-which reads the persisted preference at every gate, including relaunch recovery. Explicit row
-actions (taps, Resume, Retry, a season plan) are served before automatic ones, first come first
-served; the origin orders requests and never lifts a cap. Request order (origin and time) is saved
-to `admission-order-v1.json` in the cleanup-authority directory and reloaded at launch, so a batch
-queued last night keeps its place ahead of today's taps; entries for deleted rows are pruned and
-entries older than 30 days are dropped.
+Emby Convert) uses a separate **per-server** limit of 25 observed prep jobs (#414).
+`DownloadAdmissionServerKey` uses the backend and server ID, falling back to the base URL.
+Jobs on one server leave other servers' slots available. A new Download Options choice can
+check the unknown bucket before the first row records its server. In a local Plex transport
+test the manager registered a 26th poller on a full server ([#619](https://github.com/jlipworth/Labstream/issues/619)).
+The server controls how many jobs actually render at once, including while the app is suspended.
+
+Each pump pass grants up to two new prep jobs per server and schedules a wake two seconds
+later for withheld jobs. An earlier occupancy refresh can grant another batch before the wake
+([#616](https://github.com/jlipworth/Labstream/issues/616)). Separately, the polling interval
+increases when more than five pollers share a server (`ServerPrepRefreshPolicy.pollInterval`).
+
+The coordinator reads the persisted limits at each gate. Eligible user requests precede automatic
+requests, oldest first within each group. Order never lifts a cap. The manager saves origin and
+time to `admission-order-v1.json` in the cleanup-authority directory. It prunes deleted rows and
+ignores entries older than 30 days on load. A missing entry defaults to automatic priority and
+time zero. A season confirmation currently records user order only for new episodes, so a
+confirmed retry can fall behind a later plan ([#615](https://github.com/jlipworth/Labstream/issues/615)).
 
 Lowering the setting never cancels running transfers: existing work is grandfathered, and no
 new row enters until total and lane occupancy are below their limits. Raising it wakes an
@@ -775,22 +786,28 @@ available on visionOS, iOS/iPadOS and macOS; tvOS has no Downloads settings.
 - **Occupancy is observed.** A row uses its lane while its persisted lifecycle is `admitted`,
   `serverPrep` or `transferring`, it is not being deleted, and live work backs it (a start slot,
   a registered prep poller or a session-owned transfer). Pause, failure, finalizing and delete
-  free the lane without any release call.
+  free the lane without any release call. A detached job can still run on the server. At launch,
+  the manager schedules Emby recovery asynchronously. A pending repair can leave later jobs
+  uncounted when a new grant is made ([#613](https://github.com/jlipworth/Labstream/issues/613)).
 - **Finished renders wait for a transfer slot (#414).** When a Plex render or an Emby Convert job
-  with a persisted job identity finishes, the row gives up its server-prep slot (the server is done
-  with it, so the next queued job can be submitted) and reads **Ready — waiting
-  for a download slot…** (iPhone/iPad: **Queued**) until the static and total caps have room, then starts its byte transfer
-  with the live backend session. Waiting renders go first come, first served, and ahead of new
-  transfer starts (taps, Resume, Retry, automatic static resumes); new server jobs can still be
-  submitted meanwhile. The wait is in memory: after a relaunch the resume poller finds the
+  with a persisted job identity finishes, the poller releases its prep slot when it registers
+  for handoff or reserves a free static slot. A waiter reads **Ready — waiting for a download
+  slot…** (iPhone/iPad shows **Queued**). Registration order determines who goes first, ahead
+  of new transfer starts. A reservation counts against both static and total capacity while the
+  transfer starts. New prep jobs can still be submitted. After a relaunch the poller finds the
   finished render and waits again. An Emby start that reuses an already converted version has no
   job identity yet, so it hands off at once; that handoff and grandfathered relaunch work can
   briefly put static occupancy over its cap, and nothing new enters the static lane meanwhile.
-- **Starts are supervised.** A granted start is fenced by a generation until its async work
-  finishes. A start that ends without work (no session, a refresh outage) waits again with
-  backoff of 1, 5, 15, 30 and then 60 seconds instead of failing; a definitive refusal (signed
-  out, source gone, storage) stays a visible failure. Pause and delete end the supervision, so a
-  granted continuation never starts a paused or deleted row.
+- **Starts are supervised.** A generation identifies each grant and protects its completion
+  bookkeeping. A start that ends without work (no session, a refresh outage) waits again with
+  backoff of 1, 5, 15, 30 and then 60 seconds. The manager releases supervision before the
+  deferral write returns. A records refresh in that interval can start the same episode again
+  before its delay is recorded ([#621](https://github.com/jlipworth/Labstream/issues/621)).
+  A definitive refusal (signed out, source gone, storage) stays a visible failure.
+  Pause and delete invalidate the current supervision generation. The season metadata
+  refresh checks the attempt and status. After Pause and Resume, the same attempt can be
+  queued again, letting an older response start a transfer under a newer grant
+  ([#622](https://github.com/jlipworth/Labstream/issues/622)).
 - **Waiting is durable.** A season episode, or a tap that finds every lane full, waits as a
   `planned` row carrying its exact source binding, route, preset and audio choice, and starts
   through the refreshed, source-validated first-start path. Resume All and a capacity-delayed row
@@ -798,26 +815,26 @@ available on visionOS, iOS/iPadOS and macOS; tvOS has no Downloads settings.
   routes from its own facts (checkpoint, resume blob, Emby job, Plex queue item). Waiting rows read
   **Waiting for a download slot…**, or **Waiting — downloads paused** during Pause All
   (iPhone/iPad rows show the compact **Queued** or **Paused**).
-- **Bulk controls** show **Pause All** whenever any row is active, preparing, retrying or
-  waiting for admission, including paused/failed rows with a pending retry request. Mixed idle,
-  completed or failed rows never hide Pause All. With no running or requested work, paused/failed
-  rows or a paused queue offer **Resume All**. A row waiting behind Pause All (for example a
-  download added while the queue is paused) is held, not running: it does not bring Pause All
-  back, its own action is Resume, and Resume All starts it. The label and icon follow each
-  published snapshot; the control is disabled until startup recovery is ready.
+- **Bulk controls** offer **Pause All** for active work, preparation, a visible retry or
+  an unpaused waiting request. Otherwise, a paused queue or a parked row offers **Resume All**.
+  Rows held by Pause All offer individual Resume. The toolbar currently treats every waiting
+  row as held when the queue is paused, even when a manually resumed row offers Pause during
+  backoff ([#610](https://github.com/jlipworth/Labstream/issues/610)). The control is disabled
+  until startup publishes ready.
 - **Pause All** closes the admission gate, withdraws waiting retry requests and pauses active
   rows, including Emby Convert preparation via the same cancellation path as a row Pause.
   This cancels local preparation pollers; remote conversion jobs retain their existing resumable
   ownership, with supported remote-job cleanup belonging to Delete.
   Finished bodies already being verified are allowed to finish. A row's own Resume or Retry
-  during Pause All is exempt for that row only; its pending or active work offers Pause All
-  again, and the next Pause All revokes every exemption. Side-asset work that enters a fetch
+  during Pause All exempts only that row. The next Pause All revokes every exemption. Side-asset work that enters a fetch
   behind Pause All is parked even for a row the pause did not stop (a completed row's next
   subtitle stream or trickplay tiles), so **Resume All** unparks the side assets of every row
   that is not itself paused before it runs the completed-row repair (#483).
-- **Barriers.** Nothing is granted before startup recovery has reattached tasks and pollers (work
-  the OS still owned counts first, even over a cap), or while a season commit is proving
-  durability.
+- **Barriers.** Admission waits for initial reconciliation to commit and for outstanding
+  season commits to settle. The manager can publish ready before opening admission. A failed
+  launch wait can leave the whole queue closed even after a successful foreground reconciliation
+  ([#612](https://github.com/jlipworth/Labstream/issues/612)). A failed request wait can also
+  strand one row after its revision commits ([#611](https://github.com/jlipworth/Labstream/issues/611)).
 - **Lane changes.** A start that turns into server-prep work (a Plex original that failed its
   preflight, an Emby negotiation rerouted to Convert) needs room in that lane first; otherwise it
   ends without work and waits.
@@ -838,6 +855,11 @@ Storage uses one rule for every gate (`DownloadStorageAdmissionPolicy`, P5):
   "extras-only" number. The download sheet says the size is unknown and that the download is not
   counted toward the limit; the season sheet asks for confirmation. Jellyfin and Emby items now
   carry their source size, so originals are rarely unknown.
+- **Reservations during refresh.** Two plans confirmed separately behind Pause All can
+  each fit. On Resume All both admitted rows reserve their saved Part sizes before their
+  source checks return. If the first is refused and the second then proves unavailable,
+  neither starts even when the first would now fit
+  ([#625](https://github.com/jlipworth/Labstream/issues/625)).
 - **Cap limitation.** Starts that pass checks concurrently before publishing their sizes are not
   protected by a new atomic reservation transaction. Admission caps bound concurrency, but the
   limit can temporarily overshoot; later checks and reactive ENOSPC remain backstops.
@@ -859,29 +881,38 @@ static row can queue two segment tasks.
 
 ## Formal model (TLA+)
 
-`specs/downloads/` holds TLC-checked TLA+ models for the downloads subsystem: shared vocabulary
-and reducer conformance in `base/`, transfer/finalize/sweep in `session/`, and per-subsystem
-modules for `admission/`, `server-prep/`, `prep-lane/`, `cleanup/`, `wake/`, `side-assets/`,
-`storage/`, `range-train/`, and `status/`.
+The models in `specs/downloads/` cover different decisions at different scales.
 
-Each module declares the Swift files it models on `\* MODELS:` lines and owns a local
-`specs/downloads/<module>/README.md` with its model-to-Swift mapping, bounds, properties, and
-traces. See `specs/README.md` for layout, config kinds (`Current-*`, `Liveness-*`,
-`Faithful-*-off`, `Mutant-*`, `Finding-*`, `Deep-*`), and how to run TLC.
+| Folder | Main questions |
+|---|---|
+| `base/` and `status/` | Does the reducer agree with Swift? Do phase, waiting captions, ordered actions and the bulk control match the published snapshot? Are progress, throughput and stall signals consistent? |
+| `offline/` | Which file scan can change the restricted Offline entry gate? Can a late Play request open a deleted or replaced attempt? |
+| `admission/` | Can a waiting row start, pause, recover and finish supervision? Can a late write leave a request stuck? Do season plans preserve order and prep spacing? Can a superseded metadata reply authorize a transfer? |
+| `prep-lane/` and `server-prep/` | Which server owns a job, when can its scanner reattach it, and who gets the next transfer slot? |
+| `session/` | Which transfers can send keepalives? Can a redelivery, failed rename or crash lose a body before publication? |
+| `range-train/` | Can a recovered segment join this file? Does a changed validator consume a restart and retire the previous file's displayed bytes? |
+| `side-assets/` | Does a completed row fetch assets for the saved Part? Can one launch recover missing work while another backend is offline? |
+| `cleanup/` | Can a stale confirmation delete a replacement? Can a queued delete lose a shared file, strand a job or unlink a file before the intent is durable? |
+| `wake/` and `storage/` | What work survives an OS wake or a failed write? What counts against the storage limit? |
+
+Each model declares its Swift inputs on `\* MODELS:` lines. Its folder README explains bounds,
+traces and expected violations. `specs/README.md` describes the runner. A `Finding` is a current
+counterexample. A passing `Proposed` case checks a possible change to the model only.
 
 ### Running and enforcing checks
 
 - Model check locally: `scripts/check-tla-specs.sh specs/downloads` (add `--deep` for larger bounds).
 - Drift guard: `python3 scripts/check-tla-drift.py` (enforced on pull requests by
-  `.woodpecker/tla-drift.yml`); any edit to a `MODELS:` Swift file must update its owning spec
-  folder or carry a `Spec-Unaffected: <reason>` commit trailer.
-- Swift reducer conformance and regression pins: `PMSKit/Tests/PMSKitTests/DownloadsFormalModel*Tests.swift`
-  run in the standard hermetic PMSKit suite (open defects are tracked as GitHub issues and pinned
-  with `withKnownIssue` where reachable from PMSKit).
+  `.woodpecker/tla-drift.yml`). A change to a `MODELS:` Swift file needs an update to each
+  declaring module, one of its imported helpers or a config that runs it. Use a
+  `Spec-Unaffected: <reason>` commit trailer for changes that leave the model unchanged.
+- The hermetic PMSKit suite generates reducer and presentation observations and checks their
+  digests. Manager tests in `LabstreamTests` exercise foreground reconciliation, persistence
+  failures, season grants and preparation handoff. Known failures use `withKnownIssue` so an
+  unexpected pass prompts a review of the corresponding trace.
 
 ### Scope limits
 
-- Outside the generated `DownloadLifecycleReducer` conformance table, each module is a hand-written
-  abstraction checked over small finite bounds, not a proof about the Swift runtime.
-- Subsystems are checked independently rather than composed, and liveness holds only under the
-  stated fairness assumptions.
+- The generated tables compare finite Swift observations with the model. The hand-written
+  transitions cover selected interleavings and cannot prove runtime behavior for all inputs.
+- Subsystems are checked separately. Progress depends on each model's fairness assumptions.

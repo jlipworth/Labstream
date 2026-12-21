@@ -16,15 +16,18 @@ specs/
   downloads/                  one area: the downloads manager
     base/                     modules every other folder imports
       DownloadsBase.tla         shared vocabulary, and the contract for writing a module
+      DownloadsQueue.tla        status, waiting reasons, row controls and queue toolbar
       DownloadsReducer.tla      DownloadLifecycleReducer.reduce as pure operators
       DownloadsReducerTable.sha256 digest of generated reducer table (materialized on demand in build/tla/generated/)
       DownloadsReducerConformance.tla, configs.json
     session/                  DownloadsSessionCore.tla: transfer, finalize and sweep;
+                              DownloadsKeepalive.tla (transfer gate and task replacement);
                               DownloadsCapturePublication.tla (forward-only capture/publication);
                               DownloadsSessionRowMap.tla (how the session stores a reducer
                               state) and DownloadsSessionRowMapCheck.tla
     admission/  server-prep/  prep-lane/  cleanup/  wake/
     side-assets/  storage/  range-train/  status/
+    offline/                  availability scans and attempt-bound local Play
   playback/                   one area: playback restart, reopen, Retry and cleanup
     base/                     PlaybackBase.tla (abstract server: jobs per session id and
                               incarnation, stops, acks, recreated jobs),
@@ -37,13 +40,33 @@ specs/
                               request handlers and upstream session
 ```
 
-A module folder holds `Downloads<Name>.tla` (`Playback<Name>.tla` in `playback/`), any helper
-module (`session/` has `DownloadsCapturePublication.tla`, `wake/` has
-`DownloadsWakeLaunchGate.tla`, `status/` has `DownloadsStatusPhase.tla`, whose table the Swift
-tests read), its `configs.json` manifest, and a compact `README.md` summarizing scope/bounds,
-key properties, config/finding groups, and `--list` commands (detailed historical per-config
-results and finding traces live in Git history). `base/README.md` describes the reducer table
-and its coverage.
+Each subsystem has a main module, any helpers it uses, a `configs.json` manifest and a
+`README.md` with the bounds, properties and findings. For example, admission checks the queue
+and recovery protocol in `DownloadsAdmission.tla`, individual asynchronous write results in
+`DownloadsAdmissionProof.tla`, season batch order and timing in `DownloadsSeasonQueue.tla`,
+and overlapping metadata requests across Pause and Resume in `DownloadsSeasonRefresh.tla`.
+Status checks the time-dependent display in `DownloadsStatus.tla` and compares the shared
+queue and phase decisions with Swift in `DownloadsPresentationCheck.tla`.
+
+### Investigating a Downloads problem
+
+| Symptom | Start with |
+| --- | --- |
+| A row waits, ignores Pause, or starts twice | [Queue, persistence and season traces A2–A10](downloads/admission/README.md#reproducible-findings) |
+| An Optimize job starts on a full server | [Preparation slots, scanner and Download Options P1–P2](downloads/prep-lane/README.md) |
+| The Offline entry stays unavailable after foregrounding | [File checks and Play L1](downloads/offline/README.md) |
+| A storage-limit error leaves space unused | [Cap reservations and season refresh S2](downloads/storage/README.md#storage-reservations-during-a-start) |
+| A confirmed deletion targets a replacement, loses a shared file or cannot free space | [File ownership, recovery and full-volume deletion](downloads/cleanup/README.md) |
+| A recovered download stays active at zero bytes | [Short first response R7](downloads/range-train/README.md#a-short-first-response-after-relaunch) |
+| The same bytes download repeatedly or progress stays near completion | [Changed resources R5–R6](downloads/range-train/README.md#a-changed-resource) and [published totals](downloads/status/README.md#published-values) |
+
+Each trace links the issue and the corresponding Swift check. Use the `Finding` case to see
+the failing sequence and `Proposed` to try the modeled change. For example, run both sides
+of the season refresh race with
+
+```sh
+scripts/check-tla-specs.sh specs/downloads/admission/SeasonRefresh-{Finding-A9-Readmitted,Proposed-A9-CheckGeneration}.cfg
+```
 
 ## Running
 
@@ -58,14 +81,20 @@ TLC_WORKERS=2 TLC_HEAP=2g scripts/check-tla-specs.sh specs/downloads/status
 
 The script needs a JDK (Homebrew `openjdk`, or `JAVA=`) and downloads a pinned `tla2tools.jar`
 into the gitignored `build/tla/`. It runs SANY and TLC inside each folder with
-`-DTLA-Library=<area>/base` (plus `build/tla/generated` for modules that extend
-`DownloadsReducerTable`), so `EXTENDS DownloadsReducer` and the generated reducer table resolve
-from any module folder. To run TLC by hand, pass the same library path(s). `TLC_WORKERS` defaults
+`-DTLA-Library=<area>/base`. Checks importing `DownloadsReducerTable` or
+`DownloadsPresentationTable` also use `build/tla/generated`. The runner invokes the corresponding
+PMSKit test on a cache miss and verifies the generated module against the checked-in digest.
+Run the Swift tests whenever a policy changes. They recompute the digests even on a warm cache.
+See the [reducer](downloads/base/README.md) and [presentation](downloads/status/README.md)
+instructions for updating the fixtures. Use the same library paths when running TLC by hand.
+
+`TLC_WORKERS` defaults
 to `auto` and `TLC_HEAP` to `4g`. Each config's log is kept at
 `build/tla/<area>/<module>/<config>/tlc.log`.
 
-Run one `scripts/check-tla-specs.sh` at a time in a worktree. Two runs over the same folder share
-`build/tla/<area>/<module>/<config>/` and report wrong results.
+Each invocation extracts the standard TLA+ modules into its own temporary directory.
+Runs in the same worktree still share logs, generated configs and TLC state under `build/tla/`.
+Run one at a time or give each invocation a different absolute `TLA_CACHE_DIR`.
 
 ## Configs
 
@@ -86,6 +115,7 @@ supported). Each config entry declares `expect` (`pass`, `violation <InvariantOr
 | `Mutant` | A deliberately injected bug, for a subsystem with no historical one, or the mutation that once slipped past a check, kept so the check's strength stays tested. | be violated |
 | `Finding` | An open defect the model found on the current design. Conditional server assumptions are documented in each module's `README.md` (and optional `note` metadata in `configs.json`). | be violated until fixed |
 | `Proposed` | Proposed fixes turned on. | pass |
+| `Witness` | Checks that the scenario is reachable. A negative invariant forbids the target state so the trace must reach it. | be violated |
 | `Projection` | Proves the reducer fields a module leaves out never affect the ones it keeps. Runs `DownloadsReducerConformance` from `base/`. | pass |
 | `Deep` | Larger bounds, `"tier": "deep"` in `configs.json` (or `\* TIER: deep` in a standalone `.cfg`). Skipped unless `--deep`, `--deep-only` or `TLC_TIER` asks, or the config is named. | pass |
 
@@ -122,10 +152,13 @@ config's `PROPERTY` list is an error (exit 2). The copies and the second log
 
 Each module lists the Swift files it models on `\* MODELS: <path>` lines under its `MODULE`
 line. `scripts/check-tla-drift.py` (default range `origin/main...HEAD`) fails when a listed file
-changed and nothing in that module's folder did. In `base/` only the module itself or one of its
-configs counts. Helper modules that hold no model of Swift of their own carry no `MODELS:` line
-(`DownloadsReducerTable.tla`—generated on demand into `build/tla/generated/`—the two table checks,
-the session row map, and the shared `specs/playback/base/` modules `PlaybackBase.tla`,
+changed without an update for each declaring module. An update can change that module, a helper
+it imports (including transitive `EXTENDS` and `INSTANCE` dependencies) or a config that runs it.
+Editing notes or another model's config in the same folder does not count. For `configs.json` the
+guard compares the effective entries, including inherited defaults. Helper modules that hold
+no model of Swift of their own carry no `MODELS:` line
+(the generated tables and their checks, the session row map, and the shared
+`specs/playback/base/` modules `PlaybackBase.tla`,
 `PlaybackControllerOps.tla`, and `PlaybackBaseSmoke.tla`). A change that leaves the model untouched
 says so in the commit that makes it:
 

@@ -20,6 +20,11 @@
     "invariants": ["TypeOK", "OneEncoder"]
   },
   "configs": {
+    "BaseSmoke-Current-StopGuards": {
+      "expect": "pass",
+      "constants": { "SessionIds": "{s1}", "MaxStopSends": "2", "SmokeReplaces": "FALSE" },
+      "invariants": ["TypeOK", "NoFutureStop", "UnsentTicketWaits"]
+    },
     "BaseSmoke-Current-ReusedId": {
       "expect": "pass",
       "constants": { "StopEndsAllUnderId": "TRUE", "SmokeReusesIds": "TRUE" },
@@ -69,6 +74,14 @@
     "BaseSmoke-Mutant-WindowNotFlagged": {
       "expect": "violation OneEncoder",
       "constants": { "SmokeFlagsWindow": "FALSE" }
+    },
+    "BaseSmoke-Witness-ReuseAfterAck": {
+      "expect": "violation NoReuseAfterAck",
+      "constants": {
+        "StopEndsAllUnderId": "TRUE",
+        "SmokeReusesIds": "TRUE"
+      },
+      "invariants": ["TypeOK", "NoReuseAfterAck"]
     }
   }
 }

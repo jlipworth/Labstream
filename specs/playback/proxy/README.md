@@ -29,6 +29,12 @@ List all configs with `scripts/check-tla-specs.sh --list --deep specs/playback/p
   - `Finding-UpstreamSessionNeverInvalidated`: `stop` does not invalidate `SessionBox`'s `URLSession` (`FixInvalidateOnStop`).
   - `Finding-ConcurrentStandUp*`: API-only (never reached by `PlaybackController`); two overlapping `standUpLoopback` callers on one proxy can cancel/leak each other's listeners.
 
+`Witness-RetryAfterRotation` checks that two requests can share a session, one rotates
+it, and the other retries on the new session when its old attempt fails.
+`Mutant-SilentPeer` drops the assumption that a client sends its request headers or
+closes the socket. The head read has no deadline, so `HandlersFinish` depends on that
+assumption even when the upstream request and teardown steps are fair.
+
 ## Scope limits
 
 - Serial-queue ordering covers proxy-queued `build`/`cancel` blocks; `NWListener` callbacks interleave freely; HTTP framing, playlist rewriting, and post-`.ready` listener failures are unmodelled.

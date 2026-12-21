@@ -191,8 +191,116 @@ struct DownloadRecoveryRaceTests {
         #expect(await wait { session.claimedRangeBodiesForTesting().isEmpty })
     }
 
-    @Test("A head finished before reconcile establishes the pin on an empty working file")
-    func adoptedHeadPublishesItsBytes() async throws {
+    /// A redelivered partial 206 matching a saved pin can advance the
+    /// checkpoint, but it has no authenticated request to extend. The
+    /// same response on a tracked task can continue within the session.
+    @Test(arguments: [true, false])
+    func adoptedBodyRequestsARebuild(afterRelaunch: Bool) async throws {
+        let fixture = try P6Fixture()
+        let store = fixture.store()
+        let size = min(body.count, StaticRangeTransferConfiguration.segmentBytes / 2)
+        let offset = 3
+        let total = offset + 2 * size
+        var row = fixture.record()
+        row.metadata?.sourcePartSize = total
+        let key = DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: try #require(row.attemptID))
+        try #require(await store.createAttemptOwnedRecordAsync(row, attemptID: key.attemptID) == .committed(key))
+        let working = try #require(store.attemptWorkingFileURL(for: key))
+        let prefix = Data([1, 2, 3])
+        try prefix.write(to: working)
+        try #require(await store.resolve(store.submitRangeValidator(for: key, "\"v1\""),
+                                         deadline: .after(30)) == .applied)
+        let requests = TestHeldURLRequests()
+        let stub = TestURLProtocolStub(route: .host(host), holding: requests)
+        defer { stub.invalidate() }
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
+        defer { session.cancel(attemptKey: key); session.invalidateInjectedSessionForTesting() }
+        let rebuilds = TestLockedBox<[Bool]>([])
+        session.onRangeRequestNeeded = { owner, reason, _ in
+            rebuilds.withValue { $0.append(owner == key && reason == .requestRebuildNeeded) }
+        }
+        try prepare(session, fixture)
+        await activate(session)
+        try session.start(ratingKey: key.ratingKey, from: URL(string: "https://\(host)/body")!,
+                          expectedBytes: total, byteRangeCheckpoint: true)
+        let request = try #require(await requests.waitForFirst())
+        let task = try #require(await session.healthTasksForTesting().first as? URLSessionDownloadTask)
+        try #require(request.range == "bytes=\(offset)-\(total - 1)")
+        request.respond(status: 206, body: body.prefix(size), headers: [
+            "Content-Range": "bytes \(offset)-\(offset + size - 1)/\(total)", "Content-Length": "\(size)", "ETag": "\"v1\""])
+        try #require(await wait { task.countOfBytesReceived == Int64(size) })
+        if afterRelaunch { session.forgetRangeTaskForTesting(task.taskIdentifier) }
+        request.complete()
+        try #require(await wait { !rebuilds.value.isEmpty || requests.count > 1 })
+        await session.drainRangeIOForTesting()
+        #expect(rebuilds.value == (afterRelaunch ? [true] : []))
+        #expect(requests.count == (afterRelaunch ? 1 : 2))
+        #expect(try Data(contentsOf: working) == prefix + body.prefix(size))
+    }
+
+    enum RejectedHead: CaseIterable { case fullWithoutTag, shortWithoutTag, shortWithTag }
+
+    /// The delegate adopts an untracked first response just before a
+    /// reconciliation. Its queued work protects the row until the
+    /// validator check. A rejected body must leave a way to continue.
+    @MainActor
+    @Test(arguments: RejectedHead.allCases)
+    func rejectedAdoptedHeadLeavesWork(_ response: RejectedHead) async throws {
+        let total = min(body.count, StaticRangeTransferConfiguration.segmentBytes)
+        let short = response != .fullWithoutTag
+        let returned = short ? total / 2 : total
+        let (manager, store, session, key, requests, _) = try await startManagedRange(total: total)
+        let rebuilt = TestLockedBox(false)
+        session.onRangeRequestNeeded = { owner, reason, _ in
+            rebuilt.withValue { $0 = owner == key && reason == .requestRebuildNeeded }
+        }
+        let dropped = P6Acknowledgement<Bool>()
+        session.rangeTrackingDroppedForTesting = { dropped.signal($0 == key.ratingKey) }
+        let recovered = P6Acknowledgement<Bool>()
+        manager.foregroundRecoveryDidResolveForTesting = { recovered.signal($0) }
+        let request = try #require(await requests.waitForFirst())
+        let task = try #require(await session.healthTasksForTesting().first as? URLSessionDownloadTask)
+        try #require(request.range == "bytes=0-\(total - 1)")
+        var headers = ["Content-Range": "bytes 0-\(returned - 1)/\(total)", "Content-Length": "\(returned)"]
+        if response == .shortWithTag { headers["ETag"] = "\"v1\"" }
+        request.respond(status: 206, body: body.prefix(returned), headers: headers)
+        try #require(await wait { task.countOfBytesReceived == Int64(returned) })
+        session.forgetRangeTaskForTesting(task.taskIdentifier)
+        let reset = P6Acknowledgement<Bool>()
+        session.checkpointDidResolveForTesting = { reset.signal(true) }
+        session.holdRangeIOForTesting()
+        do {
+            defer { session.releaseRangeIOForTesting() }
+            request.complete()
+            try #require(await dropped.wait(seconds: 5) == true)
+            try #require(await eventually { await session.healthTasksForTesting().isEmpty })
+            try #require(session.ownsInProgressStaticRangeWork(ratingKey: key.ratingKey))
+            manager.noteAppSceneRecovery(.aggregateSceneBecameActive)
+            try #require(await recovered.wait(seconds: 10) == true)
+            try #require(store.record(for: key)?.status == .downloading)
+        }
+        try #require(await reset.wait(seconds: 5) == true)
+        await session.drainRangeIOForTesting()
+        await manager.drainManagerOperationsForTesting()
+        manager.refreshRecords()
+        #expect(store.rangeValidator(for: key) == nil)
+        #expect(store.durableStaticRangeCheckpointSize(for: key) == 0)
+        let ownsWork = session.ownsInProgressStaticRangeWork(ratingKey: key.ratingKey)
+        let active = store.record(for: key)?.status.isActiveWork == true
+        let pending = manager.hasPendingStaticRangeResumes || manager.admission.supervised[key.ratingKey] != nil
+        if !short { #expect(rebuilt.value) }
+        withKnownIssue("#627: a short rejected head can leave a download with no work") {
+            #expect(!active || ownsWork || rebuilt.value || pending)
+        } when: { short }
+    }
+
+    enum AdoptedSegment: CaseIterable {
+        case first, missing, mismatched, matching, unpinnedTail, aheadOfHead
+    }
+
+    @Test("A finish adopted before reconcile needs a matching validator or a valid first pin",
+          arguments: AdoptedSegment.allCases)
+    func adoptedSegmentChecksValidator(_ segment: AdoptedSegment) async throws {
         let fixture = try P6Fixture()
         let store = fixture.store()
         let key = try fixture.seed(store)
@@ -200,18 +308,103 @@ struct DownloadRecoveryRaceTests {
         defer { session.invalidateInjectedSessionForTesting() }
         try prepare(session, fixture)
         await activate(session)
+
         let working = try #require(store.attemptWorkingFileURL(for: key))
-        // start creates the empty durable partial before scheduling its head.
-        try Data().write(to: working)
-        let stash = fixture.directory.appendingPathComponent("head.body")
+        let empty = segment == .first || segment == .aheadOfHead
+        let prefix = empty ? Data() : Data(repeating: 3, count: body.count)
+        try prefix.write(to: working)
+        let pinned = !empty && segment != .unpinnedTail
+        if pinned { store.submitRangeValidator(for: key, "v1") }
+        let validator = segment == .missing ? nil : (segment == .mismatched ? "v2" : "v1")
+        let offset = segment == .first ? 0 : body.count
+        let stash = fixture.directory.appendingPathComponent("segment.body")
         try body.write(to: stash)
+        let total = body.count * 3
         session.applyFinishedHeldRangeBodyForTesting(
-            attemptKey: key, workingURL: working, expectedBytes: body.count * 2, baseOffset: 0,
-            segmentLength: body.count, stash: stash, contentRangeStart: 0, adopted: true,
-            validator: "v1", contentRangeTotal: body.count * 2)
+            attemptKey: key, workingURL: working, expectedBytes: total, baseOffset: offset,
+            segmentLength: body.count, stash: stash, contentRangeStart: offset, adopted: true,
+            validator: validator, contentRangeTotal: total)
         await session.drainRangeIOForTesting()
-        #expect(store.rangeValidator(for: key) == "v1")
-        #expect((try? Data(contentsOf: working)) == body)
+
+        let accepted = segment == .first || segment == .matching
+        #expect((try? Data(contentsOf: working)) == (accepted ? prefix + body : prefix))
+        #expect(store.rangeValidator(for: key) == (pinned || accepted ? "v1" : nil))
+        #expect(store.metadata(for: key.ratingKey)?.heldRangeSegments?.isEmpty != false)
+        #expect(store.record(for: key)?.status != .failed)
+        #expect(!FileManager.default.fileExists(atPath: stash.path))
+    }
+
+    /// A different ETag at the same offset must not grant unlimited retries
+    /// or keep the discarded prefix in the Downloads total. The DEBUG segment
+    /// size override also allows the two responses to overlap before pinning.
+    @MainActor
+    @Test("A validator restart discards old progress and bounds repeated prefix replays",
+          arguments: [true, false])
+    func changedResourceRestart(stabilizes: Bool) async throws {
+        let size = body.count
+        let replacement = Data(repeating: 8, count: size)
+        let total = 2 * size
+        let (manager, store, session, key, requests, finalizers) = try await startManagedRange(total: total)
+        // Normal sizing exercises a short head and a server ignoring If-Range.
+        // With --vp-probe-range-segment-bytes 65536 both requests precede the pin.
+        let overlap = StaticRangeTransferConfiguration.segmentBytes == size
+        let limit = StaticRangeRetryBudget().maxValidatorChangeRestarts
+        for cycle in 0...limit {
+            let pair = await requests.waitForCount(2 * cycle + (overlap ? 2 : 1))
+            let head = try #require(pair.dropFirst(2 * cycle).first { $0.range?.hasPrefix("bytes=0-") == true })
+            if overlap {
+                try #require(pair.count == 2 * cycle + 2)
+                try #require(pair.suffix(2).allSatisfy { $0.request.value(forHTTPHeaderField: "If-Range") == nil })
+            }
+            let recovered = stabilizes && cycle > 0
+            head.finish(status: 206, body: recovered ? replacement : body, headers: [
+                "Content-Range": "bytes 0-\(size - 1)/\(total)", "Content-Length": "\(size)",
+                "ETag": recovered ? "\"v2\"" : "\"v1\""])
+            try #require(await wait { store.record(for: key)?.bytes == size })
+            try #require(store.rangeValidator(for: key) != nil)
+            let sent = await requests.waitForCount(2 * cycle + 2)
+            let tail = try #require(sent.suffix(2).first { $0.range == "bytes=\(size)-\(total - 1)" })
+            tail.respond(status: 206, body: replacement, headers: [
+                "Content-Range": "bytes \(size)-\(total - 1)/\(total)", "Content-Length": "\(size)", "ETag": "\"v2\""])
+            if stabilizes && cycle == 0 {
+                // Before validation Swift clamps live bytes just below completion.
+                try #require(await eventually { @MainActor in
+                    manager.makeOfflineLibrarySnapshot(from: store.records).aggregateStats.downloadedBytes == total - 1
+                })
+            }
+            tail.complete()
+            if recovered {
+                try #require(await wait { finalizers.count == 1 })
+                await session.drainRangeIOForTesting()
+                let file = try #require(store.attemptWorkingFileURL(for: key))
+                #expect(try Data(contentsOf: file) == replacement + replacement)
+                #expect(store.lifecycleState(for: key)?.lifecycle == .finalizing)
+                return
+            }
+            try #require(await wait {
+                requests.count > 2 * cycle + 2 || store.record(for: key)?.status == .failed
+            })
+            await session.drainRangeIOForTesting()
+            let current = try #require(store.record(for: key))
+            try #require(current.bytes == 0)
+            try #require(store.durableStaticRangeCheckpointSize(for: key) == 0)
+            try #require(store.rangeValidator(for: key) == nil)
+            if cycle < limit { try #require(current.status == .downloading) }
+            if stabilizes {
+                let snapshot = manager.makeOfflineLibrarySnapshot(from: store.records)
+                let bytes = snapshot.aggregateStats.downloadedBytes
+                let percent = snapshot.activeTransferPercentage
+                #expect((bytes == 0 && percent == 0) || (bytes == total - 1 && percent == 99))
+                withKnownIssue("#624: the previous train's optimistic count survives a full restart") {
+                    #expect(bytes == 0 && percent == 0)
+                }
+            }
+        }
+        let status = try #require(store.record(for: key)?.status)
+        #expect(status == .failed || (status == .downloading && requests.count > 2 * (limit + 1)))
+        withKnownIssue("#623: a replay of the same prefix replenishes the validator budget") {
+            #expect(status == .failed)
+        }
     }
 
     // MARK: 3. A lease wait that runs out
@@ -310,7 +503,80 @@ struct DownloadRecoveryRaceTests {
         await f.finish()
     }
 
+    /// Admission A2 (#517). Hold a first start between its grant and creation of its
+    /// task. The generation check alone cannot protect a row unchanged since the snapshot.
+    @MainActor
+    @Test("Foreground reconcile leaves an unchanged supervised static start alone")
+    func foregroundReconcileKeepsSupervisedStaticStart() async throws {
+        let f = try await P7PlaybackFixture(status: .complete)
+        let row = f.files.record("starting", status: .paused, mode: .staticByteRange,
+                                 ratingKey: "plex:starting", filename: "starting.mp4")
+        let key = DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: try #require(row.attemptID))
+        try #require(await f.store.createAttemptOwnedRecordAsync(row, attemptID: key.attemptID) == .committed(key))
+        let generation = f.manager.admission.beginSupervision(key.ratingKey, lane: .staticFile, origin: .user)
+        defer { f.manager.admission.endSupervision(key.ratingKey, generation: generation) }
+        for event in [DownloadLifecycleEvent.admissionRequested(.seasonPlanned), .admissionGranted] {
+            guard case .accepted = f.store.submitLifecycleEvent(event, for: key) else {
+                Issue.record("Expected first start to apply")
+                return
+            }
+        }
+        try #require(f.store.lifecycleState(for: key)?.lifecycle == .admitted)
+        let recovered = P6Acknowledgement<Bool>()
+        f.manager.foregroundRecoveryDidResolveForTesting = { recovered.signal($0) }
+        f.manager.noteAppSceneRecovery(.aggregateSceneBecameActive)
+        try #require(await recovered.wait(seconds: 10) == true)
+        #expect(f.manager.admission.isCurrent(key.ratingKey, generation: generation))
+        withKnownIssue("#517: foreground reconcile can fail an unchanged supervised static start") {
+            #expect(f.store.lifecycleState(for: key)?.lifecycle == .admitted)
+        }
+        await f.finish()
+    }
+
     // MARK: Fixture
+
+    /// A real static request held at the test transport, with manager,
+    /// store and session ready for recovery or validator responses.
+    @MainActor
+    private func startManagedRange(total: Int) async throws
+        -> (DownloadManager, DownloadStore, BackgroundDownloadSession, DownloadAttemptKey,
+            TestHeldURLRequests, FinalizerRequests) {
+        let fixture = try P6Fixture()
+        let store = fixture.store()
+        let requests = TestHeldURLRequests()
+        let stub = TestURLProtocolStub(route: .host(host), holding: requests)
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
+        try prepare(session, fixture)
+        let manager = DownloadTestFiles.manager(appModel: AppModel(identity: PlatformClientIdentity.make(
+            clientIdentifier: "range-recovery")), store: store, session: session,
+            cleanupIntentJournal: DownloadCleanupIntentJournal(
+                directory: store.durableCleanupAuthorityDirectory, persistence: .live),
+            registerForBackgroundEvents: false)
+        try #require(await manager.awaitStartupRecoveryForTesting())
+        manager.setQueuePausedForTesting(false)
+        let finalizers = FinalizerRequests()
+        session.onFinalizerRequest = { finalizers.append($0) }
+
+        var row = fixture.record()
+        row.metadata?.sourcePartSize = total
+        let key = DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: try #require(row.attemptID))
+        try #require(await store.createAttemptOwnedRecordAsync(row, attemptID: key.attemptID) == .committed(key))
+        // Join cancellations before the directory and URLProtocol route go away.
+        DownloadTestFiles.onCleanup { @MainActor in
+            session.onChange = nil
+            session.onError = nil
+            finalizers.all.forEach { session.abandonFinalizerRequest($0) }
+            session.cancel(attemptKey: key)
+            _ = await eventually { await session.healthTasksForTesting().isEmpty }
+            await session.drainRangeIOForTesting()
+            await manager.scheduledRefreshTaskForTesting?.value
+            await manager.drainManagerOperationsForTesting()
+            stub.invalidate()
+        }
+        try session.start(ratingKey: key.ratingKey, from: URL(string: "https://\(host)/body")!,
+                          expectedBytes: total, byteRangeCheckpoint: true)
+        return (manager, store, session, key, requests, finalizers)
+    }
 
     /// A forward-only row with its own attempt and file name, so one store can hold several.
     private func seedForwardOnly(_ fixture: P6Fixture, _ store: DownloadStore, _ name: String,

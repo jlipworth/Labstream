@@ -27,62 +27,42 @@
       "TypeOK",
       "OneCreatePerIdentity",
       "HandoffAtMostOnce",
+      "MissingCreateRejectedOnPoll",
       "ParkedRowHasNoPoller",
       "DeletedPrepHasCancelIntent",
       "ReplacedPrepHasCancelIntent",
       "HandedOffJobHasCancelIntent"
+    ],
+    "properties": [
+      "CreateDecisionSeesNoRender",
+      "HandoffOnlyWhenActive",
+      "ClaimedJobNotCancelled",
+      "WaitingForSlotFailsOnlyForStorage"
     ]
   },
   "configs": {
     "Current-Emby": {
       "expect": "pass",
-      "constants": { "PlexRows": "{}" },
-      "properties": [
-        "CreateDecisionSeesNoRender",
-        "HandoffOnlyWhenActive",
-        "ClaimedJobNotCancelled",
-        "MissingCreateFailsBeforeDeadline",
-        "WaitingForSlotFailsOnlyForStorage"
-      ]
+      "constants": { "PlexRows": "{}" }
     },
     "Current-EmbyThreePollers": {
       "expect": "pass",
-      "constants": { "PlexRows": "{}", "Pollers": "{p1, p2, p3}" },
-      "properties": [
-        "CreateDecisionSeesNoRender",
-        "HandoffOnlyWhenActive",
-        "ClaimedJobNotCancelled",
-        "MissingCreateFailsBeforeDeadline",
-        "WaitingForSlotFailsOnlyForStorage"
-      ]
+      "constants": { "PlexRows": "{}", "Pollers": "{p1, p2, p3}" }
     },
     "Current-Plex": {
       "expect": "pass",
-      "invariants_remove": ["ReplacedPrepHasCancelIntent", "HandedOffJobHasCancelIntent"],
-      "properties": [
-        "CreateDecisionSeesNoRender",
-        "HandoffOnlyWhenActive",
-        "ClaimedJobNotCancelled",
-        "MissingCreateFailsBeforeDeadline",
-        "WaitingForSlotFailsOnlyForStorage"
-      ]
+      "invariants_remove": ["ReplacedPrepHasCancelIntent", "HandedOffJobHasCancelIntent"]
     },
     "Current-PlexThreePollers": {
       "expect": "pass",
       "constants": { "Pollers": "{p1, p2, p3}" },
-      "invariants_remove": ["ReplacedPrepHasCancelIntent", "HandedOffJobHasCancelIntent"],
-      "properties": [
-        "CreateDecisionSeesNoRender",
-        "HandoffOnlyWhenActive",
-        "ClaimedJobNotCancelled",
-        "MissingCreateFailsBeforeDeadline",
-        "WaitingForSlotFailsOnlyForStorage"
-      ]
+      "invariants_remove": ["ReplacedPrepHasCancelIntent", "HandedOffJobHasCancelIntent"]
     },
     "Faithful-B28-off": {
       "expect": "violation DeletedPrepHasCancelIntent",
       "constants": { "FixB28": "FALSE" },
-      "invariants": ["DeletedPrepHasCancelIntent"]
+      "invariants": ["DeletedPrepHasCancelIntent"],
+      "properties": []
     },
     "Faithful-B35-off": {
       "expect": "violation CreateDecisionSeesNoRender",
@@ -91,11 +71,11 @@
       "properties": ["CreateDecisionSeesNoRender"]
     },
     "Faithful-B37-off": {
-      "expect": "violation MissingCreateFailsBeforeDeadline",
+      "expect": "violation MissingCreateRejectedOnPoll",
       "symmetry": null,
       "constants": { "InitialRender": "{FALSE}", "FixB37": "FALSE" },
-      "invariants": [],
-      "properties": ["MissingCreateFailsBeforeDeadline"]
+      "invariants": ["MissingCreateRejectedOnPoll"],
+      "properties": []
     },
     "Faithful-B47-off": {
       "expect": "violation ClaimedJobNotCancelled",
@@ -106,12 +86,14 @@
     "Finding-S1-HandoffLeavesJob": {
       "expect": "violation HandedOffJobHasCancelIntent",
       "constants": { "InitialRender": "{FALSE}" },
-      "invariants": ["HandedOffJobHasCancelIntent"]
+      "invariants": ["HandedOffJobHasCancelIntent"],
+      "properties": []
     },
     "Finding-S1-RetryOrphansRender": {
       "expect": "violation ReplacedPrepHasCancelIntent",
       "constants": { "InitialRender": "{FALSE}" },
-      "invariants": ["ReplacedPrepHasCancelIntent"]
+      "invariants": ["ReplacedPrepHasCancelIntent"],
+      "properties": []
     },
     "Finding-S2-TimeoutBeforeCreate": {
       "expect": "violation NoTimeoutBeforeCreate",
@@ -163,14 +145,7 @@
     },
     "Proposed-S1-AbandonJournalsCancel": {
       "expect": "pass",
-      "constants": { "AbandonJournalsCancel": "TRUE" },
-      "properties": [
-        "CreateDecisionSeesNoRender",
-        "HandoffOnlyWhenActive",
-        "ClaimedJobNotCancelled",
-        "MissingCreateFailsBeforeDeadline",
-        "WaitingForSlotFailsOnlyForStorage"
-      ]
+      "constants": { "AbandonJournalsCancel": "TRUE" }
     },
     "Proposed-S2-DeadlineAfterCreate": {
       "expect": "pass",
@@ -180,7 +155,6 @@
         "CreateDecisionSeesNoRender",
         "HandoffOnlyWhenActive",
         "ClaimedJobNotCancelled",
-        "MissingCreateFailsBeforeDeadline",
         "WaitingForSlotFailsOnlyForStorage",
         "NoTimeoutBeforeCreate"
       ]

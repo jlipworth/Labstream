@@ -562,16 +562,6 @@ enum RepositorySourceReader {
         try? String(contentsOf: repoRoot.appendingPathComponent(relativePath), encoding: .utf8)
     }
 
-    /// Extract a member from `declaration` to the closing brace at the declaration's indentation.
-    static func member(declaration: String, in relativePath: String) -> String? {
-        guard let source = text(relativePath),
-              let start = source.range(of: declaration) else { return nil }
-        let indentation = declaration.prefix { $0 == " " }
-        let rest = source[start.lowerBound...]
-        guard let end = rest.range(of: "\n\(indentation)}\n") else { return nil }
-        return String(rest[..<end.upperBound])
-    }
-
     /// Extract one function from its declaration to the next sibling declaration (or closing brace).
     static func function(
         named name: String,
@@ -606,18 +596,10 @@ enum RepositorySourceReader {
 
     /// Extract text from `start` up to (excluding) the next `end` marker.
     static func slice(from start: String, to end: String, in relativePath: String) -> String? {
-        guard let source = text(relativePath) else { return nil }
-        return slice(source, from: start, to: end)
-    }
-
-    static func slice(_ text: String, from start: String, to end: String) -> String? {
-        guard let head = text.range(of: start),
-              let tail = text.range(of: end, range: head.upperBound..<text.endIndex) else { return nil }
-        return String(text[head.lowerBound..<tail.lowerBound])
-    }
-
-    static func collapsingWhitespace(_ text: String) -> String {
-        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard let source = text(relativePath),
+              let head = source.range(of: start),
+              let tail = source.range(of: end, range: head.upperBound..<source.endIndex) else { return nil }
+        return String(source[head.lowerBound..<tail.lowerBound])
     }
 }
 

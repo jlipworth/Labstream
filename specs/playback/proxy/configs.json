@@ -98,6 +98,14 @@
       "constants": { "ReopenStopsPrior": "FALSE" },
       "invariants_add": ["SingleReachableListener"]
     },
+    "Mutant-SilentPeer": {
+      "expect": "violation TEMPORAL",
+      "note": "Withdraw only the assumption that the client sends a head or closes.",
+      "specification": "SilentPeerSpec",
+      "constants": { "MaxOpens": "1", "MaxConns": "1" },
+      "invariants": ["TypeOK"],
+      "properties": ["HandlersFinish"]
+    },
     "Mutant-ReopenKeepsListener-Liveness": {
       "expect": "violation TEMPORAL",
       "specification": "FairSpec",
@@ -181,6 +189,14 @@
       "specification": "FairSpec",
       "constants": { "MaxConns": "2", "FixCancelHandlers": "TRUE", "FixInvalidateOnStop": "TRUE" },
       "properties": ["HandlersFinish", "StoppedListenerDies", "TeardownCompletes"]
+    },
+    "Witness-RetryAfterRotation": {
+      "expect": "violation NoStaleRetry",
+      "constants": {
+        "MaxConns": "2",
+        "MaxOpens": "1"
+      },
+      "invariants": ["TypeOK", "NoStaleRetry"]
     }
   }
 }

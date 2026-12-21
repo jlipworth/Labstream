@@ -4,6 +4,7 @@
 \* MODELS: PMSKit/Sources/PMSKit/MediaSession/UpstreamConnection.swift
 \* MODELS: PMSKit/Sources/PMSKit/Transcode/SeekRestartBudget.swift
 \* MODELS: Labstream/Shared/Player/PlaybackController.swift
+\* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
 (***************************************************************************)
 (* The PMSKit side of the loopback HLS proxy: one MediaSessionProxy actor, *)
 (* its LoopbackOrigin (an NWListener on a serial dispatch queue), the      *)
@@ -492,14 +493,19 @@ Spec == Init /\ [][Next]_vars
 \* connecting.  The head read is fair: readHead has no deadline, so this assumes the client
 \* eventually sends its head or closes (AVPlayer releases its sockets).  A fetch is fair
 \* because the upstream URLSession bounds it (20 s idle, 300 s per resource).
-Fairness ==
+Fairness(responsivePeer) ==
     /\ WF_vars(QueueStep)
     /\ \A o \in Attempts : WF_vars(ListenerReady(o))
     /\ \A c \in Controllers : WF_vars(Resume(c))
     /\ \A g \in 1..MaxOpens : WF_vars(DeliverStop(g))
-    /\ \A i \in 1..MaxConns : WF_vars(i <= Len(hs) /\ HandlerProgress(i))
+    /\ \A i \in 1..MaxConns :
+          WF_vars(i <= Len(hs) /\ (responsivePeer \/ hs[i].pc # "head")
+                  /\ HandlerProgress(i))
 
-FairSpec == Spec /\ Fairness
+FairSpec == Spec /\ Fairness(TRUE)
+\* A client can hold its socket open without ever completing the request.
+\* Other handlers, the listener, and the upstream fetches still run.
+SilentPeerSpec == Spec /\ Fairness(FALSE)
 
 -----------------------------------------------------------------------------
 \* Properties.
@@ -581,4 +587,9 @@ StoppedListenerDies == \A o \in Attempts : down[o] ~> ~Live(o)
 TeardownCompletes ==
     \A c \in Controllers :
         cwant[c] ~> (cpc[c] = "done" /\ \A o \in Attempts : (o <= nAtt /\ owner[o] = c) => ~Live(o))
+
+\* Negative reachability check. A second request retries on the new session.
+NoStaleRetry ==
+    ~staleRetry
+
 =============================================================================

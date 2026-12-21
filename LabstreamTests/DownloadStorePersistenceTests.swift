@@ -254,6 +254,59 @@ struct DownloadStorePersistenceTests {
         }
     }
 
+    /// DownloadsCleanup C1 and B30 start from the same failed deletion intent.
+    /// A user retry submits a new snapshot. A lifecycle flush re-registers the
+    /// worker against the pending in-memory intent. Neither has a durable proof.
+    @Test(arguments: [false, true])
+    func fullVolumeDeleteKeepsTheDiskIndexAndBodyConsistent(explicitRecovery: Bool) async throws {
+        try await withTemporaryDirectory { directory in
+            let key = DownloadAttemptKey(ratingKey: "plex:full-delete", attemptID: .init(uuid: UUID()))
+            var record = makeRecord(ratingKey: key.ratingKey, title: "Delete", directory: directory, bytes: 4)
+            record.status = .complete
+            record.progress = 1
+            try Data([1, 2, 3, 4]).write(to: record.localURL)
+            let full = TestLockedBox(false)
+            let store = DownloadTestFiles.store(baseDirectory: directory, indexPersistence: .init { data, url in
+                if full.value { throw CocoaError(.fileWriteOutOfSpace) }
+                try data.write(to: url, options: .atomic)
+            })
+            try #require(await store.createAttemptOwnedRecordAsync(record, attemptID: key.attemptID) == .committed(key))
+            try #require(store.record(for: key)?.status == .complete)
+            let index = directory.appendingPathComponent("index.json")
+            let original = try Data(contentsOf: index)
+            full.withValue { $0 = true }
+            guard case .persistenceFailed = await store.resolveRowDeletion(store.submitRemove(for: key)) else {
+                Issue.record("the first deletion must reach the injected write failure")
+                return
+            }
+            try #require(FileManager.default.fileExists(atPath: record.localURL.path))
+            try #require(try Data(contentsOf: index) == original)
+            if explicitRecovery {
+                let boundary = store.currentArtifactLifecycleWatermark()
+                let result = await store.flushLifecycleAndPersistence(
+                    through: store.currentPersistenceTicket(), artifactWatermark: boundary, timeout: 3)
+                guard case .failed = result else {
+                    Issue.record("recovery must still report the blocked index write")
+                    return
+                }
+                try #require(try Data(contentsOf: index) == original)
+                withKnownIssue("C1 (#479) recovery unlinks a body still referenced by the on-disk index") {
+                    #expect(FileManager.default.fileExists(atPath: record.localURL.path))
+                }
+            } else {
+                let result = await store.resolveRowDeletion(store.submitRemove(for: key))
+                withKnownIssue("B30 (#393) a second Delete cannot reclaim space on a full volume") {
+                    #expect(result == .removed(key) && !FileManager.default.fileExists(atPath: record.localURL.path))
+                }
+            }
+            // The same operation completes as soon as the index can commit.
+            full.withValue { $0 = false }
+            #expect(await store.resolveRowDeletion(store.submitRemove(for: key)) == .removed(key))
+            #expect(store.record(for: key) == nil)
+            #expect(!FileManager.default.fileExists(atPath: record.localURL.path))
+        }
+    }
+
     @Test func rowDeletionPreparedFailurePreservesRowAndFileThenExactRetryRemovesBoth() throws {
         try withTemporaryDirectory { directory in
             let id = DownloadAttemptID(uuid: UUID())
@@ -356,6 +409,45 @@ struct DownloadStorePersistenceTests {
             #expect(await store.resolveRowDeletion(retryAttempt) == .removed(key))
             #expect(await store.resolveRowDeletion(failedAttempt)
                 == .cleanupFailed(key, cleanupFailureCount: 1))
+        }
+    }
+
+    /// A shared stable path is excluded from deletion. Once selected, the
+    /// reservation must also block a different key from adopting it mid-unlink.
+    @Test(arguments: [false, true])
+    func deletionRespectsOtherRowsAtTheSamePath(alreadyShared: Bool) async throws {
+        try await withTemporaryDirectory { directory in
+            let file = directory.appendingPathComponent("shared.mp4")
+            try Data([1, 2]).write(to: file)
+            let blocker = BlockingArtifactDelete(path: file.path)
+            let live = DownloadArtifactFilesystem.live
+            let store = DownloadTestFiles.store(baseDirectory: directory, artifactFilesystem: .init(
+                writeAuthArtifact: live.writeAuthArtifact,
+                removeItem: { url, fm in
+                    if alreadyShared { try live.removeItem(url, fm) }
+                    else { try blocker.remove(url, fm: fm) }
+                }, fileExists: live.fileExists))
+            let a = DownloadAttemptKey(ratingKey: "plex:first", attemptID: .init(uuid: UUID()))
+            let b = DownloadAttemptKey(ratingKey: "plex:second", attemptID: .init(uuid: UUID()))
+            func row(_ key: DownloadAttemptKey) -> DownloadRecord {
+                DownloadRecord(ratingKey: key.ratingKey, title: "Shared", localURL: file,
+                               bytes: 2, progress: 1, status: .complete)
+            }
+            try #require(await store.createAttemptOwnedRecordAsync(row(a), attemptID: a.attemptID) == .committed(a))
+            if alreadyShared {
+                try #require(await store.createAttemptOwnedRecordAsync(row(b), attemptID: b.attemptID) == .committed(b))
+            }
+            let deletion = store.submitRemove(for: a)
+            if !alreadyShared {
+                defer { blocker.release.signal() }
+                try #require(await waitForSignal(blocker.started, timeout: 3))
+                #expect(await store.createAttemptOwnedRecordAsync(row(b), attemptID: b.attemptID)
+                    == .rejectedOwnership(expectedPreviousOwner: nil, actualOwner: nil,
+                                          reason: .artifactLifecyclePending))
+            }
+            #expect(await store.resolveRowDeletion(deletion) == .removed(a))
+            #expect((store.record(for: b) != nil) == alreadyShared)
+            #expect(FileManager.default.fileExists(atPath: file.path) == alreadyShared)
         }
     }
 

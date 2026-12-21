@@ -132,9 +132,10 @@ struct P6ManagerPersistenceTests {
         let initial = fixture.store()
         let key = try fixture.seed(initial, status: .paused)
         let hold = P6Hold()
+        let rejectWrites = Mutex(false)
         let store = fixture.store(index: .init { data, url in
             hold.hit()
-            if fails { throw CocoaError(.fileWriteUnknown) }
+            if rejectWrites.withLock({ $0 }) { throw CocoaError(.fileWriteUnknown) }
             try DownloadIndexFileCommitter().commit(data, to: url)
         })
         let pair = await MainActor.run {
@@ -146,6 +147,7 @@ struct P6ManagerPersistenceTests {
         }
         defer { hold.release.signal(); pair.1.invalidateInjectedSessionForTesting() }
         try #require(await pair.0.awaitStartupRecoveryForTesting())
+        rejectWrites.withLock { $0 = fails }
         hold.arm()
         let record = try #require(store.record(for: key))
         #expect(await MainActor.run { pair.0.requestAdmission(for: record, origin: .user) })
@@ -165,8 +167,86 @@ struct P6ManagerPersistenceTests {
             #expect(pair.0.admission.supervised[key.ratingKey] == nil)
             #expect(!pair.1.isTrackingTransfer(ratingKey: key.ratingKey))
         }
+
+        // Admission A4. A later flush can commit the dirty full snapshot after the
+        // manager has finished handling the failed write. No new Resume is needed.
+        guard fails else { return }
+        let ticket = store.currentPersistenceTicket()
+        rejectWrites.withLock { $0 = false }
+        guard case .committed(let revision) = await store.flushPersistence(through: ticket, timeout: 2) else {
+            Issue.record("Expected the dirty admission request to commit on retry")
+            return
+        }
+        try #require(revision >= ticket.revision)
+        try #require(store.record(for: key)?.admissionIntent == .retryRequested)
+        try #require(fixture.store().record(for: key)?.admissionIntent == .retryRequested)
+        await MainActor.run {
+            pair.0.pumpAdmission()
+            withKnownIssue("#611: the original failed proof still blocks the committed request") {
+                #expect(pair.0.admission.supervised[key.ratingKey] != nil)
+            }
+        }
     }
 
+    /// Admission A5. Activation publishes ready before the initial task reconciliation
+    /// has proved its write. Exercise that second boundary independently of the index load.
+    @MainActor
+    @Test("Admission recovers after the launch reconcile write fails and a foreground pass succeeds")
+    func launchReconcileCanRecover() async throws {
+        let fixture = try P6Fixture()
+        let initial = fixture.store()
+        let row = fixture.record(status: .downloading)
+        let key = DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: try #require(row.attemptID))
+        try #require(await initial.createAttemptOwnedRecordAsync(row, attemptID: key.attemptID) == .committed(key))
+        let rejectWrites = Mutex(false)
+        let failure = P6Acknowledgement<Bool>()
+        let store = fixture.store(index: .init { data, url in
+            if rejectWrites.withLock({ $0 }) {
+                failure.signal(true)
+                throw CocoaError(.fileWriteUnknown)
+            }
+            try DownloadIndexFileCommitter().commit(data, to: url)
+        })
+        rejectWrites.withLock { $0 = true }
+        defer { rejectWrites.withLock { $0 = false } }
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [])
+        defer { session.invalidateInjectedSessionForTesting() }
+        let manager = DownloadTestFiles.manager(
+            appModel: AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "launch-reconcile")),
+            store: store, session: session, registerForBackgroundEvents: false)
+        manager.setQueuePausedForTesting(false)
+        try #require(await failure.wait(seconds: 5) == true)
+        try #require(store.record(for: key)?.status == .failed)
+        try #require(manager.startupRecoveryState == .ready)
+        try #require(!manager.admission.recoveryComplete)
+        // Keep writes failing through a second reconcile. Its acknowledgement gives the
+        // initial worker time to report failure without a wall-clock wait for startup.
+        let failedForeground = P6Acknowledgement<Bool>()
+        manager.foregroundRecoveryDidResolveForTesting = { failedForeground.signal($0) }
+        manager.noteAppSceneRecovery(.aggregateSceneBecameActive)
+        try #require(await failedForeground.wait(seconds: 5) == false)
+
+        rejectWrites.withLock { $0 = false }
+        guard case .committed = await store.flushPersistence(timeout: 2) else {
+            Issue.record("Expected the launch repair to be durable")
+            return
+        }
+        let foreground = P6Acknowledgement<Bool>()
+        manager.foregroundRecoveryDidResolveForTesting = { foreground.signal($0) }
+        manager.noteAppSceneRecovery(.aggregateSceneBecameActive)
+        try #require(await foreground.wait(seconds: 10) == true)
+        manager.retryDownloadStartupRecovery()
+        let record = try #require(store.record(for: key))
+        try #require(manager.requestAdmission(for: record, origin: .user))
+        await manager.drainManagerOperationsForTesting()
+        try #require(manager.admissionPersistenceProofs[key] == nil)
+        manager.pumpAdmission()
+        let recovered = manager.admission.recoveryComplete
+        if !recovered { #expect(manager.admission.supervised[key.ratingKey] == nil) }
+        withKnownIssue("#612: a successful foreground pass leaves the initial admission gate closed") {
+            #expect(recovered)
+        }
+    }
 }
 
 // MARK: - P6ManagerReworkTests
@@ -234,6 +314,111 @@ struct P6ManagerReworkTests {
         }
     }
 
+    private func embyRecoveryRecord(_ fixture: P6Fixture, suffix: String, status: DownloadStatus,
+                                    ambiguous: Bool = true) -> DownloadRecord {
+        var record = fixture.record(suffix, status: status,
+            mode: .serverPrepThenStatic, ratingKey: "emby:review-\(suffix)", filename: "\(suffix).mp4")
+        record.metadata?.backendKind = .emby
+        record.metadata?.backendBaseURLString = "https://emby.invalid"
+        record.metadata?.backendServerID = "fixture-server"
+        record.metadata?.backendUserID = "fixture-user"
+        record.metadata?.downloadLane = .optimize
+        guard ambiguous else { return record }
+        record.metadata?.embyConvertJobBaselineIDs = [1]
+        record.metadata?.embyConvertRecoveryFingerprint = .init(itemId: suffix, quality: "Custom",
+            profile: "fixture", bitrate: 4_000_000, userId: "fixture-user")
+        record.metadata?.embyConvertRecoveryStartedAtEpochSeconds = Date().timeIntervalSince1970
+        record.metadata?.embyConvertRecoveryPhase = .dispatchAmbiguous
+        return record
+    }
+
+    @MainActor
+    private func configureEmby(_ model: AppModel) {
+        model.embyServerBaseURL = URL(string: "https://emby.invalid")!
+        model.embyAccessToken = "fixture-token"
+        model.embyUserID = "fixture-user"
+        model.embyServerID = "fixture-server"
+    }
+
+    /// Prep P1. A detached row is visible to the pump before its scanner runs.
+    /// Supply that snapshot directly, without scheduling a real server poll.
+    @MainActor
+    @Test("A submitted Convert job with no local poller still counts toward the server cap")
+    func detachedPrepRowStillCountsAgainstItsServer() async throws {
+        let f = try await P7PlaybackFixture(status: .complete)
+        var row = embyRecoveryRecord(f.files, suffix: "submitted", status: .preparing, ambiguous: false)
+        row.metadata?.embyConvertJobID = 3
+        row.lifecycle = .serverPrep
+        try #require(!f.manager.hasRegisteredServerPrepPoller(ratingKey: row.ratingKey))
+        let occupants = f.manager.admissionOccupants([row])
+        withKnownIssue("Prep P1: the detached job is invisible while its poller is absent") {
+            #expect(occupants.contains { $0.id == row.ratingKey && $0.lane == .serverPreparation })
+        }
+        await f.finish()
+    }
+
+    /// Prep P1. The launch scan can suspend on the first candidate's repair while
+    /// later rows already have server jobs. Keep the session available throughout.
+    @MainActor
+    @Test("An unfinished Emby launch scan counts submitted jobs before granting new work")
+    func embyLaunchCountsSubmittedJobs() async throws {
+        let fixture = try P6Fixture()
+        let initial = fixture.store()
+        let cap = DownloadAdmissionLimits.maximumServerPreparationsPerServer
+        let first = embyRecoveryRecord(fixture, suffix: "a", status: .failed)
+        var records = [first]
+        for index in 1...cap {
+            var row = embyRecoveryRecord(fixture, suffix: "b\(index)", status: .preparing, ambiguous: false)
+            row.metadata?.embyConvertJobID = index
+            records.append(row)
+        }
+        let next = embyRecoveryRecord(fixture, suffix: "c", status: .paused, ambiguous: false)
+        records.append(next)
+        for record in records {
+            let key = DownloadAttemptKey(ratingKey: record.ratingKey, attemptID: record.attemptID!)
+            try #require(await initial.createAttemptOwnedRecordAsync(record, attemptID: key.attemptID) == .committed(key))
+        }
+
+        let pending = DownloadAttemptKey(ratingKey: next.ratingKey, attemptID: try #require(next.attemptID))
+        guard case .accepted = initial.submitLifecycleEvent(.admissionRequested(.seasonPlanned), for: pending),
+              case .committed = await initial.flushPersistence(timeout: 5) else {
+            Issue.record("Could not persist the next planned episode")
+            return
+        }
+        let hold = P6Hold()
+        // These records need no normalization or launch repair. The first write
+        // after opening the store promotes the failed candidate into recovery.
+        let store = fixture.store(index: .init { data, url in
+            hold.hit()
+            try DownloadIndexFileCommitter().commit(data, to: url)
+        })
+        hold.arm()
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [])
+        defer { hold.release.signal(); session.invalidateInjectedSessionForTesting() }
+        let model = AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "p6-emby-launch"))
+        configureEmby(model)
+        let manager = DownloadTestFiles.manager(appModel: model, store: store, session: session,
+                                                registerForBackgroundEvents: false)
+        manager.setQueuePausedForTesting(false)
+        try #require(await hold.acknowledgement.wait(seconds: 5) == true)
+        try #require(hold.isHeld)
+        try #require(store.record(for: first.ratingKey)?.lifecycle == .serverPrep)
+        try #require(store.records.filter { $0.metadata?.embyConvertJobID != nil }.count == cap)
+        try #require(manager.admissionLane(for: next) == .serverPreparation)
+        try #require(manager.admissionServerKey(for: next) == manager.admissionServerKey(for: records[1]))
+        manager.pumpAdmission()
+        withKnownIssue("#613: the initial Emby scan is still resolving its first candidate") {
+            #expect(manager.admission.supervised[next.ratingKey] == nil)
+        }
+        // Fence every candidate before the held repair returns. No request reaches a server.
+        for record in records {
+            _ = manager.pause(.init(ratingKey: record.ratingKey, attemptID: record.attemptID))
+        }
+        hold.release.signal()
+        await manager.drainManagerOperationsForTesting()
+        _ = await store.flushPersistence(timeout: 5)
+    }
+
     @Test("Pause of later Emby candidate survives an earlier candidate's held recovery commit")
     func pauseLaterRecoveryCandidate() async throws {
         let fixture = try P6Fixture()
@@ -253,28 +438,12 @@ struct P6ManagerReworkTests {
         try #require(await manager.awaitStartupRecoveryForTesting())
         var keys: [DownloadAttemptKey] = []
         for suffix in ["a", "b"] {
-            var record = fixture.record(suffix, status: suffix == "a" ? .failed : .preparing,
-                mode: .serverPrepThenStatic, ratingKey: "emby:review-\(suffix)", filename: "\(suffix).mp4")
-            record.metadata?.backendKind = .emby
-            record.metadata?.backendBaseURLString = "https://emby.invalid"
-            record.metadata?.backendServerID = "fixture-server"
-            record.metadata?.backendUserID = "fixture-user"
-            record.metadata?.downloadLane = .optimize
-            record.metadata?.embyConvertJobBaselineIDs = [1]
-            record.metadata?.embyConvertRecoveryFingerprint = .init(itemId: suffix, quality: "Custom",
-                profile: "fixture", bitrate: 4_000_000, userId: "fixture-user")
-            record.metadata?.embyConvertRecoveryStartedAtEpochSeconds = Date().timeIntervalSince1970
-            record.metadata?.embyConvertRecoveryPhase = .dispatchAmbiguous
+            let record = embyRecoveryRecord(fixture, suffix: suffix, status: suffix == "a" ? .failed : .preparing)
             let key = DownloadAttemptKey(ratingKey: record.ratingKey, attemptID: record.attemptID!)
             try #require(store.createAttemptOwnedRecord(record, attemptID: key.attemptID) == .committed(key))
             keys.append(key)
         }
-        await MainActor.run {
-            manager.appModel.embyServerBaseURL = URL(string: "https://emby.invalid")!
-            manager.appModel.embyAccessToken = "fixture-token"
-            manager.appModel.embyUserID = "fixture-user"
-            manager.appModel.embyServerID = "fixture-server"
-        }
+        await configureEmby(manager.appModel)
         hold.arm()
         let recovery = Task { @MainActor in await manager.resumePendingEmbyConvertDownloadsAsync() }
         try #require(await p6Signal(hold.entered))

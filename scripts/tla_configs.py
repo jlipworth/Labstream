@@ -16,7 +16,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 MANIFEST_NAME = "configs.json"
 
@@ -42,6 +42,13 @@ class ConfigError(Exception):
     """Invalid TLA+ config or manifest."""
 
 
+def module_file(folder: PurePosixPath, name: str, exists: Callable[[str], bool]) -> str:
+    """Resolve modules the same way in a checkout and in a historical Git tree."""
+    local = (folder / f"{name}.tla").as_posix()
+    shared = (folder.parent / "base" / f"{name}.tla").as_posix()
+    return shared if not exists(local) and exists(shared) else local
+
+
 @dataclass(frozen=True)
 class ResolvedConfig:
     name: str
@@ -65,13 +72,7 @@ class ResolvedConfig:
         return self.standalone_path if self.standalone_path is not None else self.folder / f"{self.name}.cfg"
 
     def module_path(self) -> Path:
-        beside = self.folder / f"{self.spec}.tla"
-        if beside.is_file():
-            return beside
-        base = self.folder.parent / "base" / f"{self.spec}.tla"
-        if base.is_file():
-            return base
-        return beside
+        return Path(module_file(self.folder, self.spec, lambda path: Path(path).is_file()))
 
     def render_cfg(self) -> str:
         lines = [
@@ -633,13 +634,77 @@ def manifest_effective_entries(
     resolved = load_manifest_text(Path(folder.as_posix()), manifest_text, manifest_rel)
     entries: dict[str, tuple[str, str]] = {}
     for cfg in resolved:
-        tla_name = f"{cfg.spec}.tla"
-        beside = (folder / tla_name).as_posix()
-        shared = (folder.parent / "base" / tla_name).as_posix()
-        module = shared if not exists_fn(beside) and exists_fn(shared) else beside
+        module = module_file(folder, cfg.spec, exists_fn)
         logical = (folder / f"{cfg.name}.cfg").as_posix()
         entries[logical] = (module, cfg.render_cfg())
     return entries
+
+
+_NON_CODE = re.compile(r'\\\*|\(\*|"(?:\\.|[^"\\])*"')
+_BLOCK_DELIMITER = re.compile(r'\(\*|\*\)')
+
+
+def module_lines(source: str) -> Iterator[tuple[str, str]]:
+    """Yield code for imports and standalone line comments for MODELS declarations.
+
+    TLA+ block comments nest. Only block delimiters matter until the outer
+    comment closes. Keep whitespace between tokens separated by a comment.
+    """
+    depth = 0
+    for line in source.splitlines():
+        code = []
+        comment = ""
+        pos = 0
+        while token := (_BLOCK_DELIMITER if depth else _NON_CODE).search(line, pos):
+            if not depth:
+                code.append(line[pos:token.start()])
+                if token[0] == r"\*":
+                    if not line[:token.start()].strip():
+                        comment = line[token.start():]
+                    break
+            if token[0] == "(*":
+                depth += 1
+            elif token[0] == "*)":
+                depth -= 1
+            pos = token.end()
+        else:
+            if not depth:
+                code.append(line[pos:])
+        yield " ".join(code), comment
+
+
+def module_dependencies(
+    modules: list[str], exists: Callable[[str], bool], read: Callable[[str], str]
+) -> tuple[set[str], set[str]]:
+    """Return reachable source paths (including roots) and all imported names.
+
+    Generated tables and standard modules have names but no tracked source path.
+    """
+    imports: set[str] = set()
+    seen: set[str] = set()
+    pending = list(modules)
+    while pending:
+        path = pending.pop()
+        if path in seen or not exists(path):
+            continue
+        seen.add(path)
+        # EXTENDS lists can span lines. INSTANCE can be named (M == INSTANCE ...).
+        code = "\n".join(line for line, _ in module_lines(read(path)))
+        names = re.findall(r"\bINSTANCE\s+(\w+)", code)
+        for clause in re.findall(r"\bEXTENDS\s+(\w+(?:\s*,\s*\w+)*)", code):
+            names.extend(re.findall(r"\w+", clause))
+        imports.update(names)
+        folder = PurePosixPath(path).parent
+        pending.extend(module_file(folder, name, exists) for name in names)
+    return seen, imports
+
+
+def module_imports(modules: list[Path]) -> set[str]:
+    """Find imports for on-demand fixtures, including through local or base helpers."""
+    _, names = module_dependencies(
+        [p.as_posix() for p in modules], lambda path: Path(path).is_file(),
+        lambda path: Path(path).read_text(encoding="utf-8"))
+    return names
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -663,6 +728,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"check-tla-specs: {exc}", file=sys.stderr)
         return 2
 
+    if args.out_dir is not None:
+        for name in sorted(module_imports(modules)):
+            print(f"IMPORT\t{name}")
     for mod in modules:
         print(f"MOD\t{mod}")
     for cfg, actual in pairs:

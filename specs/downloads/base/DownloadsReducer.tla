@@ -28,6 +28,7 @@
 (*    "partial" (more).                                                    *)
 (***************************************************************************)
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadLifecycleReducer.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadLifecycle.swift
 EXTENDS DownloadsBase
 
 -----------------------------------------------------------------------------

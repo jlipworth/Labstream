@@ -934,11 +934,12 @@ final class DownloadSideAssetRetryBudgetTests: DownloadFileTestCase {
     func testChargesOnlyExplicitDispatchAndStopsAtBound() {
         var budget = DownloadSideAssetRetryBudget()
         let key = identity()
-        XCTAssertTrue(budget.canDispatch(key, maximum: 2)) // inventory is free
-        XCTAssertTrue(budget.chargeDispatch(key, maximum: 2))
-        XCTAssertTrue(budget.chargeDispatch(key, maximum: 2))
-        XCTAssertFalse(budget.chargeDispatch(key, maximum: 2))
-        XCTAssertFalse(budget.canDispatch(key, maximum: 2))
+        for _ in 0..<5 {
+            XCTAssertTrue(budget.canDispatch(key)) // inventory is free
+            XCTAssertTrue(budget.chargeDispatch(key))
+        }
+        XCTAssertFalse(budget.chargeDispatch(key))
+        XCTAssertFalse(budget.canDispatch(key))
     }
 
     func testBudgetIsExactAttemptSourceAndKindScoped() {
@@ -1075,7 +1076,8 @@ final class DownloadSideAssetServiceTests: DownloadFileTestCase {
     func testRepairInventoryIncludesEveryDerivablePlexPayloadClass() {
         let attemptID = DownloadAttemptID(rawValue: "attempt")!
         let metadata = OfflineMetadata(
-            ratingKey: "row", title: "Title", type: "movie", thumb: "/poster",
+            // #504. The repair inventory must use the fallback artwork.
+            ratingKey: "row", title: "Title", type: "movie", thumb: "", art: "/poster",
             chapters: [OfflineChapter(thumb: "/chapter")],
             offlineTextSubtitles: [OfflineTextSubtitleTrack(
                 id: 1, displayName: "English", relativePath: "missing.vtt")],

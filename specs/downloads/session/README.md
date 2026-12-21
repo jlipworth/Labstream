@@ -1,4 +1,4 @@
-# DownloadsSessionCore: transfer session, finalization and capture publication
+# Transfer sessions, keepalives and publication
 
 `DownloadsSessionCore.tla` models a download row from `admitted` to terminal lifecycle through `BackgroundDownloadSession`, finalization, staging sweeps, and relaunch recovery across process death.
 
@@ -15,6 +15,42 @@ swift test --package-path PMSKit --no-parallel --filter DownloadsFormalModelFind
 | `DownloadsSessionRowMap.tla` | Maps between full reducer state and the 5-field session row (`SessionStored`, `SessionRow`). |
 | `DownloadsSessionRowMapCheck.tla` | Verifies the row mapping against the on-demand `DownloadsReducerTable`. |
 | `DownloadsCapturePublication.tla` | Models forward-only captured body publication: claim-before-capture (`ForwardOnlyPublicationLedger`), working-path lease, idempotent publication, and parked-retry wakeup/backstop (`CapturePublication-*` configs). |
+| `DownloadsKeepalive.tla` | Tracks one Jellyfin or Emby keepalive across transfer gaps, play session changes and login replacement. |
+
+## Redelivery and failed publication
+
+A second delivery can arrive when the only durable copy is still at the capture path.
+`SavedBodyKept` requires that copy to survive every step, even when a temporary file
+also exists. `RenameErrorRecoverable` checks the first failed rename to the working
+path. The row must survive with a captured body. `FairReconcileSpec` assumes one later
+reconcile while the capture is retryable and no second disk error. Only under that
+assumption does the error case require eventual publication.
+
+The two `Faithful-554` cases restore the unlink window and the deletion on rename failure
+independently ([#554](https://github.com/jlipworth/Labstream/issues/554)).
+`DownloadRecoveryRaceTests` exercises redelivery during recovery and a real failed move
+followed by a successful retry. This model covers nonempty durable captures. Ephemeral
+stashes and errors during the first move out of the URLSession temp directory are outside it.
+
+## Keepalive ownership
+
+`Keepalive-Current-Ownership` starts with an eligible Jellyfin transcode or compatible remux,
+or an Emby compatible remux. The registry key fixes the backend and attempt. A new play session
+cancels the old loop even when there is no tracked transfer to take its place. A cancelled
+task's deferred removal cannot delete a replacement. `DownloadKeepaliveCoordinatorTests`
+checks both backends, sibling attempts, stale generations and session replacement.
+
+At tick entry, a tracked transfer can send. One missing tick sends nothing, and a second
+consecutive miss stops the loop. A 401 or 403 suppresses restarts for the current login.
+A new login clears that suppression on reconciliation, and a response for the previous login
+cannot reinstate it. The Swift transfer gate and quarantine tests cover those decisions.
+
+The model permits one change each of login and play session, unlimited changes of tracking
+and a cancelled task still unwinding. A batch spans dispatch and response. Individual HTTP
+requests, wire payloads, server idle timeouts and watch history are outside this model.
+`Stops` and `Restarts` assume ticks, responses and refreshes keep arriving when enabled.
+The never-stop mutant makes no state change on the second miss, so `Stops` must catch it
+even when a check of individual transitions cannot.
 
 ## Key properties
 
@@ -26,7 +62,7 @@ swift test --package-path PMSKit --no-parallel --filter DownloadsFormalModelFind
 
 List all configs with `scripts/check-tla-specs.sh --list --deep specs/downloads/session`.
 
-- `Current-*`, `Deep-TwoStatic`, `Liveness-*`, `Faithful-*`, `CapturePublication-*`, `SessionRowMapCheck-*`, `Projection-SessionCore`, `Proposed-*`.
+- `Current-*`, `Deep-TwoStatic`, `Liveness-*`, `Faithful-*`, `CapturePublication-*`, `Keepalive-*`, `SessionRowMapCheck-*`, `Projection-SessionCore`, `Proposed-*`.
 - **Open finding:** `Finding-F4-FinalizingRowWithoutBody` / `Finding-F4-VerdictRenameCrash` (#491, low severity) — a crash between renaming a truncated body to `condemned-*` and committing the truncation verdict drops the strike count and fails the row as `internalError` on relaunch (`Proposed-F4-VerdictBeforeRename` shows committing first).
 
 ## Scope limits

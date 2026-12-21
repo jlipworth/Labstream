@@ -46,6 +46,11 @@
     ]
   },
   "configs": {
+    "Mutant-TooFewGenerations": {
+      "expect": "violation GenerationsSuffice",
+      "constants": { "MaxGeneration": "3" },
+      "invariants": ["GenerationsSuffice"]
+    },
     "Current-CloseAtConsent": {
       "expect": "pass",
       "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE", "IdReuse": "\"never\"" }
@@ -269,6 +274,14 @@
       },
       "invariants": [],
       "properties": ["ReopenSettles", "CloseCleansUp"]
+    },
+    "Witness-AttachAfterBarrier": {
+      "expect": "violation NoAttachAfterBarrier",
+      "constants": {
+        "MaxUserActions": "1",
+        "IdReuse": "\"never\""
+      },
+      "invariants": ["TypeOK", "NoAttachAfterBarrier"]
     }
   }
 }

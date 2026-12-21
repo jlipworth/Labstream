@@ -4,8 +4,8 @@ import PMSKit
 import Testing
 @testable import Labstream
 
-/// #414: submitted server jobs keep their prep slot after rendering and take a static transfer
-/// slot only when one is free, first come, first served, ahead of new transfer starts.
+/// #414: finished renders release their prep slot when they register for handoff.
+/// Waiters take free static slots in arrival order, ahead of new transfer starts.
 @Suite("Server-prep render handoff", .downloadTestFiles, .serialized)
 @MainActor
 struct ServerPrepHandoffTests {
@@ -105,11 +105,21 @@ struct ServerPrepHandoffTests {
         #expect(manager.staticHandoffReservations.isEmpty)
     }
 
-    @Test("A finished render waiting for a transfer slot frees its server-prep slot")
-    func waitingRenderFreesItsPrepSlot() async throws {
+    @Test("A finished render waiting for a transfer slot frees its server-prep slot", arguments: [false, true])
+    func waitingRenderFreesItsPrepSlot(observed: Bool) async throws {
         let cap = DownloadAdmissionLimits.maximumServerPreparationsPerServer
         let (f, _) = try await fixture(prep: (1...cap).map { "p\($0)" })
         let manager = f.manager
+        // admissionOccupants has separate paths for observed and supervised-only work.
+        if observed {
+            let row = f.files.record("p1", status: .preparing, mode: .serverPrepThenStatic,
+                                     ratingKey: "p1", filename: "p1.mp4")
+            try #require(await f.store.createAttemptOwnedRecordAsync(row, attemptID: key("p1").attemptID) == .committed(key("p1")))
+            manager.activeJobs.insert("p1")
+            let current = try #require(f.store.record(for: "p1"))
+            try #require(manager.occupiesAdmissionLane(current))
+        }
+        defer { manager.activeJobs.remove("p1") }
         #expect(!manager.admissionHasRoom(for: "p-next", lane: .serverPreparation))
         let wait = Task { await manager.awaitStaticHandoffRoom(for: key("p1"), backend: "Plex") { true } }
         try #require(await self.wait { manager.staticHandoffWaiters["p1"] != nil })

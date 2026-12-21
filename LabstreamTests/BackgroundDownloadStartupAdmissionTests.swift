@@ -499,6 +499,12 @@ struct BackgroundDownloadStartupAdmissionTests {
                 == [manifest.relativePath])
             #expect(FileManager.default.fileExists(atPath: body.path))
 
+            // The manifest is gone. The pending deletion is the only
+            // reference protecting this body from the storage audit.
+            let audit = store.storageAudit()
+            #expect(audit.referencedRelativePaths.contains(manifest.relativePath))
+            #expect(!audit.orphanCandidates.contains { $0.relativePath == manifest.relativePath })
+
             // `reattach` reports task enumeration, not completion of artifact lifecycle workers
             // that invalid-manifest restoration submitted while enumerating the store.  Wait for
             // that exact process boundary before simulating a hard relaunch; otherwise a slow

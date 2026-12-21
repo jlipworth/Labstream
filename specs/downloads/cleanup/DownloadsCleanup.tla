@@ -73,6 +73,8 @@
 \* MODELS: Labstream/Capabilities/Downloads/Core/DurableJournalCommit.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DurableDownloadCleanupIntent.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/CleanupIntentEligibilityPolicy.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/RevisionedPersistenceWriter.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadRetryPreparationPolicy.swift
 EXTENDS DownloadsReducer, TLC
 
 CONSTANTS

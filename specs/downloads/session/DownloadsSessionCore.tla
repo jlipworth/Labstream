@@ -59,6 +59,7 @@
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/StaticRangeFinishedBodyPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/ForwardOnlyFinishedBodyPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/BackgroundFinalizationResultPolicy.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager.swift
 EXTENDS DownloadsSessionRowMap, TLC
 
 CONSTANTS

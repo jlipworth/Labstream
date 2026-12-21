@@ -1,8 +1,8 @@
 --------------------------- MODULE DownloadsBase ---------------------------
 (***************************************************************************)
 (* Shared vocabulary and conventions for the downloads specs.  Every       *)
-(* downloads module EXTENDS this one (directly, or through                 *)
-(* DownloadsReducer), so the names below stay identical across models.     *)
+(* downloads module imports this one directly or through DownloadsReducer *)
+(* or DownloadsQueue, keeping the names below identical across models.     *)
 (*                                                                         *)
 (* Source of truth: the Swift files named on the MODELS lines.  Change     *)
 (* those first, then this.                                                 *)
@@ -99,14 +99,15 @@
 (*     too.                                                                *)
 (*                                                                         *)
 (*  6. Findings.  Read the Swift before calling a counterexample a         *)
-(*     finding.  A real one gets a Finding config and a withKnownIssue     *)
-(*     test in PMSKit/Tests/PMSKitTests/DownloadsFormalModel<Name>Tests    *)
-(*     .swift.  A modelling artefact is fixed in the model.                *)
+(*     finding. A real one gets a Finding config and a withKnownIssue test *)
+(*     in DownloadsFormalModel<Name>Tests, or in LabstreamTests when the   *)
+(*     production manager or store is required. Fix artefacts in the model.*)
 (*                                                                         *)
 (*  7. Run.  TLC_WORKERS=2 TLC_HEAP=2g scripts/check-tla-specs.sh          *)
 (*     specs/downloads/<folder>                                            *)
 (***************************************************************************)
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadLifecycle.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/BackgroundFinalizationResultPolicy.swift
 EXTENDS Naturals, FiniteSets, Sequences
 
 -----------------------------------------------------------------------------

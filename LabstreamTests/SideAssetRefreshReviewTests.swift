@@ -13,6 +13,68 @@ struct SideAssetRefreshReviewTests {
     nonisolated private static let png = Data(base64Encoded:
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
 
+    enum SavedPart: CaseIterable {
+        case reordered, legacy, removed
+
+        var id: Int? {
+            switch self {
+            case .reordered: 10
+            case .legacy: nil
+            case .removed: 30
+            }
+        }
+    }
+
+    /// The refresh can rediscover two sets of side assets. Only the saved Part's
+    /// endpoints may receive requests, even if Plex has reordered the media.
+    @Test(arguments: SavedPart.allCases)
+    func completedRepairDispatchesOnlyForTheSavedPart(_ part: SavedPart) async throws {
+        let f = try await P7PlaybackFixture(status: .complete)
+        try #require(await p6AwaitTask(f.manager.completedSideAssetInventoryWorker))
+        f.manager.setQueuePausedForTesting(false)
+        f.manager.appModel.serverBaseURL = URL(string: "https://plex.example.invalid:32400")!
+        f.manager.appModel.serverToken = "fixture-token"
+        _ = await f.store.updateMetadataAsync(for: f.key) {
+            $0.backendKind = .plex
+            $0.mediaIndex = 0
+            $0.partIndex = 0
+            $0.sourcePartID = part.id
+        }
+        let row = try #require(f.store.record(for: f.key))
+        let body = Data(#"""
+            {"MediaContainer":{"Metadata":[{"ratingKey":"fixture","title":"Fixture","type":"movie","Media":[
+              {"id":2,"Part":[{"id":20,"key":"/library/parts/20","indexes":"sd","Stream":[
+                {"id":200,"streamType":3,"codec":"srt","key":"/library/streams/200"}]}]},
+              {"id":1,"Part":[{"id":10,"key":"/library/parts/10","indexes":"sd","Stream":[
+                {"id":100,"streamType":3,"codec":"srt","key":"/library/streams/100"}]}]}
+            ]}]}}
+            """#.utf8)
+        let paths = TestLockedBox<[String]>([])
+        let stub = TestURLProtocolStub { request in
+            let url = request.url!
+            paths.withValue { $0.append(url.path) }
+            // The assertion is about transport admission. No cache files are needed.
+            guard url.path.contains("/library/metadata/") else { throw URLError(.notConnectedToInternet) }
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+        }
+        let transport = URLSession(configuration: stub.configuration)
+        defer { transport.invalidateAndCancel() }
+        f.manager.optionalSideAssetSessionForTesting = transport
+
+        try #require(f.manager.rehydrateMissingOptionalSideAssets(
+            record: row, attemptKey: f.key, kinds: [.plexBIF, .textSubtitles], reason: "test"))
+        try #require(await p6AwaitTask(Task {
+            let registry = f.manager.downloadWorkRegistry
+            await registry.waitForWork(for: f.key, kind: .sideCache(.sourceMetadataRefresh))
+            await registry.waitForSideCacheForTesting(for: f.key)
+        }))
+        let observed = paths.value
+        #expect(observed.filter { $0.contains("/library/metadata/") }.count == 1)
+        let assets = observed.filter { !$0.contains("/library/metadata/") }.sorted()
+        #expect(assets == (part == .reordered ? ["/library/parts/10/indexes/sd", "/library/streams/100"] : []))
+        await f.finish()
+    }
+
     /// The saved list is [A@0 (cached), B@10s (missing)]. The saved-list worker's fetch of B
     /// fails and the worker exits; only then does the Plex refresh answer, with a rescanned list
     /// [A@0, X@5s]. Before the fix the refresh started a chapter worker from that raw list, which
@@ -178,6 +240,55 @@ struct SideAssetRefreshReviewTests {
         }
         f.manager.sideAssetInventoryDidObserveForTesting = nil
         await f.finish()
+    }
+
+    enum DuringPromotion: CaseIterable { case noWrite, playbackPosition, newPart }
+
+    /// S8. Hold the rename after the store took its snapshot. A playback
+    /// position update leaves both the attempt and the media source intact.
+    @Test(arguments: DuringPromotion.allCases)
+    func promotionChecksTheSource(_ change: DuringPromotion) async throws {
+        let files = try P6Fixture()
+        let hold = P6Hold()
+        let store = files.store(filesystem: .init(before: { operation, _ in
+            if operation == .rename { hold.hit() }
+        }))
+        let row = files.record(status: .complete)
+        try Data([1, 2, 3]).write(to: row.localURL)
+        let key = DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: try #require(row.attemptID))
+        try #require(await store.createAttemptOwnedRecordAsync(row, attemptID: key.attemptID) == .committed(key))
+        let source = try #require(store.sideAssetSourceIdentity(for: key))
+        let stable = files.directory.appendingPathComponent("fixture.poster.jpg")
+        let stage = try #require(store.attemptStagingURL(for: key, stableURL: stable))
+        try Self.png.write(to: stage)
+        hold.arm()
+        defer { hold.release.signal() }
+        let publish = Task {
+            await DownloadManager.promoteSideAsset(store: store, key: key, expectedSource: source,
+                                                    stagingURL: stage, stableURL: stable)
+        }
+        try #require(await hold.acknowledgement.wait(seconds: 5) == true)
+        if change != .noWrite {
+            let update = store.submitMetadata(for: key) { metadata in
+                if change == .newPart { metadata.sourcePartID = 42 }
+                else { metadata.localPlaybackPositionMs = 12_000 }
+            }
+            try #require(await store.resolve(update, deadline: .after(5)) == .applied)
+        }
+        let sameSource = store.sideAssetSourceIdentity(for: key) == source
+        try #require(sameSource == (change != .newPart) && hold.isHeld)
+        hold.release.signal()
+        let promoted = await publish.value
+        // Rejection can leave the attempt's reusable staging path in place.
+        // Only a successful rename should publish the bytes at the stable path.
+        #expect(FileManager.default.fileExists(atPath: stable.path) == promoted)
+        if promoted {
+            #expect(!FileManager.default.fileExists(atPath: stage.path))
+            #expect(try Data(contentsOf: stable) == Self.png)
+        }
+        withKnownIssue("#496: a position write discards a poster for the same source") {
+            #expect(promoted == sameSource)
+        } when: { change == .playbackPosition }
     }
 
     /// Under Pause All launch asks for no side-asset-only backend (and so restores no inactive

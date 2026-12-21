@@ -1,0 +1,76 @@
+{
+  "defaults": {
+    "spec": "DownloadsOffline",
+    "specification": "Spec",
+    "check_deadlock": false,
+    "constants": {
+      "MaxPlays": "2",
+      "RestoreFile": "FALSE",
+      "FixRefresh": "FALSE",
+      "Mutation": "\"none\""
+    },
+    "invariants": ["TypeOK", "CurrentScan"],
+    "properties": ["ExactLaunch"]
+  },
+  "configs": {
+    "Current-Play": {
+      "expect": "pass",
+      "constants": { "RestoreFile": "TRUE" }
+    },
+    "Liveness-Scan": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "MaxPlays": "0" },
+      "invariants_add": ["RefreshSeesFile"],
+      "properties": ["ScanSettles"]
+    },
+    "Finding-L1-ForegroundScan": {
+      "expect": "violation RefreshSeesFile",
+      "constants": { "MaxPlays": "0", "RestoreFile": "TRUE" },
+      "invariants_add": ["RefreshSeesFile"],
+      "properties": []
+    },
+    "Proposed-L1-Refresh": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "RestoreFile": "TRUE", "FixRefresh": "TRUE" },
+      "invariants_add": ["RefreshSeesFile"],
+      "properties": ["ExactLaunch", "ScanSettles"]
+    },
+    "Mutant-OldScan": {
+      "expect": "violation CurrentScan",
+      "constants": { "Mutation": "\"oldScan\"", "MaxPlays": "0" },
+      "properties": []
+    },
+    "Mutant-OldRequest": {
+      "expect": "violation ExactLaunch",
+      "constants": { "Mutation": "\"oldRequest\"" }
+    },
+    "Mutant-OldAttempt": {
+      "expect": "violation ExactLaunch",
+      "constants": { "Mutation": "\"oldAttempt\"" }
+    },
+    "Mutant-MissingFile": {
+      "expect": "violation ExactLaunch",
+      "constants": { "Mutation": "\"missingFile\"" }
+    },
+    "Mutant-Deleting": {
+      "expect": "violation ExactLaunch",
+      "constants": { "Mutation": "\"deleting\"" }
+    },
+    "Mutant-Nonterminal": {
+      "expect": "violation ExactLaunch",
+      "constants": { "Mutation": "\"demoted\"" }
+    },
+    "Mutant-Opaque": {
+      "expect": "violation ExactLaunch",
+      "constants": { "Mutation": "\"opaque\"" }
+    },
+    "Mutant-NoWorker": {
+      "expect": "violation TEMPORAL ScanSettles",
+      "specification": "FairSpec",
+      "constants": { "Mutation": "\"noWorker\"", "MaxPlays": "0" },
+      "properties": ["ScanSettles"]
+    }
+  }
+}

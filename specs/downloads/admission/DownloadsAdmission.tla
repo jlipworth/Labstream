@@ -15,14 +15,13 @@
 (*   Transfer     TransferCompletes, TransferFails                         *)
 (*   Backend      OutageBegins, OutageEnds                                 *)
 (*   Crash        Crash drops every in-memory variable; Relaunch restarts; *)
-(*                Recover is startup reconcile, after which admission opens*)
+(*                Recover opens the gate after a committed reconcile     *)
 (*   Foreground   ForegroundBegins takes the snapshot foreground reconcile *)
 (*                covers; ForegroundReconciles is the reconcile that runs  *)
-(*                after its task listing, while admission is open          *)
+(*                after its task listing, even during launch recovery     *)
 (*                                                                         *)
-(* Durable state survives Crash; in-memory state does not.  See the        *)
-(* VARIABLES block.  Each fix under test is a BOOLEAN constant: TRUE is    *)
-(* the shipping behaviour.                                                 *)
+(* Durable state survives Crash. The manifest defaults select the         *)
+(* shipping behavior. Proposed fixes are individually marked below.       *)
 (*                                                                         *)
 (* Abstractions (README.md lists what is not covered):                     *)
 (*  - Two lanes, staticFile and liveForward.  The server-preparation lane  *)
@@ -31,21 +30,21 @@
 (*    are not modelled.                                                    *)
 (*  - The simultaneous-downloads setting is the variable `cap`.  It starts *)
 (*    at MaxTotal and the user may switch it to any value in CapChoices    *)
-(*    while work is running.  Lowering it keeps the occupants: the         *)
+(*    while work is running. Lowering it keeps the occupants. The         *)
 (*    coordinator only wakes the pump (onLimitsChange).                    *)
 (*  - ReuseRows are Emby Convert requests whose start finds a converted    *)
 (*    source to reuse.  Until it starts, such a row is in the server-      *)
 (*    preparation lane, which is not capped here (25 per server, outside   *)
 (*    the total).  It then hands off to the static lane without waiting    *)
 (*    for a slot (handoffEmbyConvertedSource, waitsForTransferSlot: false).*)
-(*  - With AsyncCancel, a pause drops the app's tracking at once and the   *)
-(*    daemon's task ends in a later step (getAllTasks, then cancel):       *)
-(*    `cancelling` holds the tasks in between.                             *)
+(*  - With AsyncCancel, pausing releases admission immediately. The      *)
+(*    daemon can still be cancelling a task for each paused row. Opaque   *)
+(*    tracking drops synchronously. A range task can stay registered.     *)
 (*  - A pump pass is one step that grants any maximal set of eligible      *)
 (*    requests that fits the caps.  The real order (user before automatic, *)
 (*    oldest first) picks one of those sets, so request origin and age are *)
-(*    not modelled here.  DownloadsPrepLane models the order, and that it  *)
-(*    survives a relaunch.                                                 *)
+(*    abstracted here. DownloadsSeasonQueue checks origin and age.       *)
+(*    DownloadsPrepLane checks order across a relaunch.                    *)
 (*  - Backoff is a flag per row (the request is not eligible yet) and one  *)
 (*    wake timer.  The deferral count is capped at MaxDeferrals (the code  *)
 (*    allows 6 transient failures).                                        *)
@@ -60,8 +59,9 @@
 (*    inert, and the model does not keep it around.                        *)
 (*  - A transfer is one task that completes or fails; finalization is one  *)
 (*    step.  DownloadsSessionCore models that part.                        *)
-(*  - Index persistence is atomic per action; the admission persistence    *)
-(*    proof and write failures are not modelled.                           *)
+(*  - A request and its commit are one step here. DownloadsAdmissionProof *)
+(*    separates them. Launch can lose its reconcile acknowledgement even  *)
+(*    when the repair later becomes durable (A5).                          *)
 (*                                                                         *)
 (* Lifecycle and history change only through Reduce (DownloadsReducer.tla).*)
 (* The hand-written exceptions are the "fix off" branches, which restore a *)
@@ -73,7 +73,15 @@
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadQueueToolbarPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadPausePolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadReconcileSnapshotPolicy.swift
-EXTENDS DownloadsReducer, TLC
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+EmbyConvert.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+SeasonPlanner.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/BackgroundDownloadSession.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadStore.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadStoreAsyncContract.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/OfflineLibraryView.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadRetryPolicies.swift
+EXTENDS DownloadsReducer, DownloadsQueue, TLC
 
 CONSTANTS
     Rows,               \* download keys
@@ -96,12 +104,17 @@ CONSTANTS
                         \* A1 (#475): relaunch never fails a forward-only row with no task,
                         \* body or checkpoint; a granted one waits again (FALSE: Faithful-A1-off)
     ForegroundReconcile,
-                        \* allow reconcile while the process stays alive and admission is
-                        \* open (recoverStaticRangeTransfersAfterForeground)
+                        \* allow foreground reconcile after .ready, even before the pump
+                        \* opens (recoverStaticRangeTransfersAfterForeground)
     FixReconcileSkipsChanged,
                         \* review of #475: foreground reconcile carries each row's attempt
                         \* and mutation generation from its snapshot and leaves a row that
                         \* changed since (DownloadReconcileSnapshotPolicy)
+    AllowRecoveryFailure, \* the initial reconcile fails or its wait expires
+    FixRecoveryRetry,   \* PROPOSED (#612): re-arm the launch pass after its worker finishes
+    FixStaticSnapshot,  \* PROPOSED (#517): also exclude supervised static starts
+    FixDeferralFence,   \* PROPOSED (#621): retain supervision until backoff is recorded
+    FixExemptToolbar,   \* PROPOSED (#610): the toolbar counts a manually resumed waiter as requested
     BoundEnvironment,   \* TRUE: at most EnvBudget user/crash/fault steps (liveness runs)
     EnvBudget
 
@@ -112,7 +125,8 @@ ASSUME /\ ForwardRows \subseteq Rows
        /\ MaxDeferrals \in Nat
        /\ {FixB63, FixB65, FixB66, FixB67, WakeAfterBackoff,
            FixRelaunchKeepsUnstarted, ForegroundReconcile, FixReconcileSkipsChanged,
-           BoundEnvironment} \subseteq BOOLEAN
+           AllowRecoveryFailure, FixRecoveryRetry, FixStaticSnapshot,
+           FixExemptToolbar, FixDeferralFence, BoundEnvironment} \subseteq BOOLEAN
        /\ EnvBudget \in Nat
 
 StaticRows == Rows \ ForwardRows
@@ -134,9 +148,9 @@ VARIABLES
     outage,      \* BOOLEAN: the backend is unreachable
     \* In memory
     up,          \* BOOLEAN: the app process is alive
-    recovered,   \* BOOLEAN: startup recovery finished; admission is open
+    recovery,    \* initial reattach: checking, complete, missed or retrying
     sup,         \* [Rows -> {"none", "first", "retry"}]: the supervised start and its kind
-    phase,       \* [Rows -> {"none", "granted", "starting", "returned"}]: where that start is
+    phase,       \* start progress, including "saving" in DeferralSpec
     backoff,     \* [Rows -> BOOLEAN]: the row's request is not eligible yet
     deferrals,   \* [Rows -> 0..MaxDeferrals]: RequestState.deferrals, capped
     exempt,      \* SUBSET Rows: rows resumed by hand during Pause All
@@ -153,13 +167,17 @@ VARIABLES
     budget       \* 0..EnvBudget
 
 durableVars == <<st, started, queuePaused, cap, live, cancelling>>
-memVars     == <<recovered, sup, phase, backoff, deferrals, exempt, pumpFlag, lastSig,
+memVars     == <<recovery, sup, phase, backoff, deferrals, exempt, pumpFlag, lastSig,
                  timerArmed>>
 fgVars      == <<fgOn, fgRows, touched>>
 vars        == <<durableVars, outage, up, memVars, fgVars, held, capHigh, budget>>
 
 -----------------------------------------------------------------------------
 (* Helpers                                                                 *)
+
+\* The UI publishes .ready before the initial task listing. Outside the
+\* process-down state user controls are available, even while the pump waits.
+Recovered == recovery = "complete"
 
 LaneNames == {"staticFile", "liveForward"}
 LaneRows(l) == IF l = "liveForward" THEN ForwardRows ELSE StaticRows
@@ -174,10 +192,6 @@ LaneCap(l) == LaneCapOf(l, GateCap)
 \* (applyLifecycleEvent returns false).
 Apply(s, e) == LET t == Reduce(s, e, NoFacts) IN IF IsApplied(t) THEN t.state ELSE s
 
-\* isWaitingForAdmission
-WaitingIn(s) ==
-    \/ s.lifecycle = "planned"
-    \/ s.lifecycle \in {"paused", "failed"} /\ s.admissionIntent = "retryRequested"
 Waiting(r) == WaitingIn(st[r])
 
 \* occupiesAdmissionLane: an active-looking row with live work behind it.
@@ -204,9 +218,8 @@ Fits(occ, G) ==
                 \/ Cardinality((C \cup Gc) \cap LaneRows(l)) <= LaneCap(l)
 
 \* The requests a pump pass considers.
-Eligible ==
-    {r \in Rows : /\ Waiting(r) /\ sup[r] = "none" /\ ~backoff[r]
-                  /\ (~queuePaused \/ r \in exempt)}
+WantsSlot(r) == Waiting(r) /\ (~queuePaused \/ r \in exempt)
+Eligible == {r \in Rows : WantsSlot(r) /\ sup[r] = "none" /\ ~backoff[r]}
 
 \* noteAdmissionOccupancy's signature.
 SigOf(supf, stf) ==
@@ -220,6 +233,15 @@ KindOf(r) == IF st[r].lifecycle = "planned" /\ st[r].admissionIntent # "retryReq
 
 \* Rows Pause acts on: DownloadPausePolicy.shouldPauseDuringQueuePause, or supervised.
 Pausable(r) == Waiting(r) \/ st[r].lifecycle \in Active \/ sup[r] # "none"
+
+\* OfflineLibrarySnapshotBuilder and DownloadRowPresentation. Use a fresh
+\* snapshot at each tap. Collapse retryState.begin through the first active
+\* write into the granted step. Finalization is atomic in this model.
+PresentingRetry(r) == sup[r] = "retry" /\ phase[r] = "granted"
+Controls(r) == RowActions(st[r], queuePaused, r \in exempt, PresentingRetry(r), FALSE)
+Toolbar ==
+    QueueAction({ToolbarStatus(st[r], queuePaused /\ ~(FixExemptToolbar /\ r \in exempt),
+                               PresentingRetry(r)) : r \in Rows}, queuePaused)
 
 \* pause(record:): the row after a user pause.
 PausedSt(r) ==
@@ -257,10 +279,14 @@ TypeOK ==
     /\ cancelling \subseteq Rows
     /\ outage \in BOOLEAN
     /\ up \in BOOLEAN
-    /\ recovered \in BOOLEAN
+    /\ recovery \in {"checking", "complete", "missed", "retrying"}
     /\ sup \in [Rows -> {"none", "first", "retry"}]
-    /\ phase \in [Rows -> {"none", "granted", "starting", "returned"}]
-    /\ \A r \in Rows : (sup[r] = "none") = (phase[r] = "none")
+    /\ phase \in [Rows -> {"none", "granted", "starting", "returned", "saving"}]
+    /\ \A r \in Rows :
+          IF phase[r] = "saving"
+          THEN /\ st[r].lifecycle = "planned"
+               /\ sup[r] = (IF FixDeferralFence THEN "first" ELSE "none")
+          ELSE (sup[r] = "none") = (phase[r] = "none")
     /\ backoff \in [Rows -> BOOLEAN]
     /\ deferrals \in [Rows -> 0..MaxDeferrals]
     /\ exempt \subseteq Rows
@@ -281,7 +307,7 @@ Init ==
     /\ cancelling = {}
     /\ outage = FALSE
     /\ up = TRUE
-    /\ recovered = TRUE
+    /\ recovery = "complete"
     /\ sup = Const(Rows, "none")
     /\ phase = Const(Rows, "none")
     /\ backoff = Const(Rows, FALSE)
@@ -300,31 +326,31 @@ Init ==
 \* pause(record:).  withdrawAdmission ends the supervised start and forgets the
 \* request and the exemption; session.pause cancels the task.
 UserPause(r) ==
-    /\ up /\ Pausable(r) /\ Spend
+    /\ up /\ Head(Controls(r)) = "pause" /\ Spend
     /\ st' = Upd(st, r, PausedSt(r))
     /\ sup' = Upd(sup, r, "none") /\ phase' = Upd(phase, r, "none")
     /\ backoff' = Upd(backoff, r, FALSE) /\ deferrals' = Upd(deferrals, r, 0)
     /\ exempt' = exempt \ {r}
     /\ live' = Upd(live, r, FALSE)
-    \* session.pause drops the tracking now; the daemon's task ends later.
+    \* Pausing releases admission now. The daemon's task can outlive it.
     /\ cancelling' = IF AsyncCancel /\ live[r] THEN cancelling \cup {r} ELSE cancelling
     /\ held' = held \cup {r}
-    /\ UNCHANGED <<started, queuePaused, cap, outage, up, recovered, pumpFlag, lastSig,
+    /\ UNCHANGED <<started, queuePaused, cap, outage, up, recovery, pumpFlag, lastSig,
                    timerArmed, capHigh>>
     /\ FgTrack
 
 \* admissionHasRoom, for a row the user acts on.
 HasRoom(r, isExempt) ==
-    /\ recovered /\ sup[r] = "none"
+    /\ Recovered /\ sup[r] = "none"
     /\ ~queuePaused \/ isExempt
     /\ Fits(Occupants \ {r}, {r})
 
 \* admitRowAction: Resume or Retry on a parked row.
 UserResume(r) ==
-    /\ up /\ st[r].lifecycle \in {"paused", "failed"} /\ sup[r] = "none" /\ Spend
+    /\ up /\ Head(Controls(r)) \in {"resume", "retry"} /\ sup[r] = "none" /\ Spend
     /\ exempt' = IF queuePaused THEN exempt \cup {r} ELSE exempt
     /\ held' = held \ {r}
-    /\ IF st[r].admissionIntent = "seasonPlanned" /\ FixB65 THEN
+    /\ IF st[r].lifecycle = "planned" \/ (st[r].admissionIntent = "seasonPlanned" /\ FixB65) THEN
            \* A paused first start goes back to `planned` and waits for the pump.
            /\ st' = Upd(st, r, Apply(st[r], EvIntent("admissionRequested", "seasonPlanned")))
            /\ pumpFlag' = TRUE
@@ -340,17 +366,13 @@ UserResume(r) ==
            /\ st' = Upd(st, r, Apply(st[r], EvIntent("admissionRequested", "retryRequested")))
            /\ pumpFlag' = TRUE
            /\ UNCHANGED <<sup, phase, backoff, deferrals>>
-    /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, recovered,
+    /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, recovery,
                    lastSig, timerArmed, capHigh>>
     /\ FgTrack
 
-\* DownloadQueueToolbarPolicy.action
-HasActiveWork == \E r \in Rows : st[r].lifecycle \in Active \cup {"planned"}
-HasIdleWork == \E r \in Rows : st[r].lifecycle \in {"paused", "failed"}
-
 \* pauseQueue: the gate, then pause(record:) for every pausable row.
 PauseAll ==
-    /\ up /\ HasActiveWork /\ Spend
+    /\ up /\ Toolbar = "pauseQueue" /\ Spend
     /\ queuePaused' = TRUE
     /\ exempt' = {}
     /\ st' = [r \in Rows |-> IF Pausable(r) THEN PausedSt(r) ELSE st[r]]
@@ -362,14 +384,14 @@ PauseAll ==
                         THEN cancelling \cup {r \in Rows : Pausable(r) /\ live[r]}
                         ELSE cancelling
     /\ held' = held \cup {r \in Rows : Pausable(r)}
-    /\ UNCHANGED <<started, cap, outage, up, recovered, pumpFlag, lastSig, timerArmed,
+    /\ UNCHANGED <<started, cap, outage, up, recovery, pumpFlag, lastSig, timerArmed,
                    capHigh>>
     /\ FgTrack
 
 \* resumeQueue: every parked row asks for a lane (B63), then one admission pass.
 ResumeAll ==
     LET parked == {r \in Rows : st[r].lifecycle \in {"paused", "failed"}} IN
-    /\ up /\ ~HasActiveWork /\ (HasIdleWork \/ queuePaused) /\ Spend
+    /\ up /\ Toolbar = "resumeQueue" /\ Spend
     /\ queuePaused' = FALSE
     /\ exempt' = {}
     /\ held' = held \ parked
@@ -387,7 +409,7 @@ ResumeAll ==
            /\ sup' = [r \in Rows |-> IF r \in parked THEN "retry" ELSE sup[r]]
            /\ phase' = [r \in Rows |-> IF r \in parked THEN "granted" ELSE phase[r]]
            /\ UNCHANGED <<st, pumpFlag>>
-    /\ UNCHANGED <<started, cap, live, cancelling, outage, up, recovered, backoff,
+    /\ UNCHANGED <<started, cap, live, cancelling, outage, up, recovery, backoff,
                    deferrals, lastSig, timerArmed, capHigh>>
     /\ FgTrack
 
@@ -399,7 +421,7 @@ ResumeAll ==
 PumpPass(G) ==
     /\ up /\ PumpDue
     /\ pumpFlag' = FALSE
-    /\ IF ~recovered THEN
+    /\ IF ~Recovered THEN
            /\ G = {}
            /\ lastSig' = SigOf(sup, st)
            /\ UNCHANGED <<sup, phase, timerArmed>>
@@ -411,7 +433,7 @@ PumpPass(G) ==
            /\ phase' = [r \in Rows |-> IF r \in G THEN "granted" ELSE phase[r]]
            /\ lastSig' = SigOf(sup', st)
            /\ timerArmed' = (WakeAfterBackoff /\ \E r \in Rows : backoff[r])
-    /\ UNCHANGED <<durableVars, outage, up, recovered, backoff, deferrals, exempt, held, capHigh,
+    /\ UNCHANGED <<durableVars, outage, up, recovery, backoff, deferrals, exempt, held, capHigh,
                    budget>>
     /\ FgTrack
 
@@ -422,7 +444,7 @@ BackoffElapsed(r) ==
     /\ up /\ timerArmed /\ backoff[r]
     /\ backoff' = Upd(backoff, r, FALSE)
     /\ pumpFlag' = TRUE
-    /\ UNCHANGED <<durableVars, outage, up, recovered, sup, phase, deferrals, exempt,
+    /\ UNCHANGED <<durableVars, outage, up, recovery, sup, phase, deferrals, exempt,
                    lastSig, timerArmed, held, capHigh, budget>>
     /\ FgTrack
 
@@ -445,7 +467,7 @@ StartApply(r) ==
        IN /\ st' = Upd(st, r, IF IsApplied(t) THEN t.state ELSE s)
           /\ phase' = Upd(phase, r, IF IsApplied(t) /\ ~noSession
                                        THEN "starting" ELSE "returned")
-    /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, recovered, sup, backoff,
+    /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, recovery, sup, backoff,
                    deferrals, exempt, pumpFlag, lastSig, timerArmed, held, capHigh, budget>>
     /\ FgTrack
 
@@ -458,30 +480,31 @@ StartSucceeds(r) ==
     /\ live' = Upd(live, r, TRUE)
     /\ started' = Upd(started, r, TRUE)
     /\ phase' = Upd(phase, r, "returned")
-    /\ UNCHANGED <<queuePaused, cap, cancelling, outage, up, recovered, sup, backoff, deferrals, exempt,
+    /\ UNCHANGED <<queuePaused, cap, cancelling, outage, up, recovery, sup, backoff, deferrals, exempt,
                    pumpFlag, lastSig, timerArmed, held, capHigh, budget>>
     /\ FgTrack
 
-\* The backend is unreachable: the start returns before any work exists
-\* (startPlannedRecord's refresh outage).
+\* A refresh outage, or a foreground judgement that made the row
+\* ineligible during negotiation. The start returns to its supervisor even
+\* when transferStarted is now illegal (seasonAdmissionStillCurrent).
 StartNoWork(r) ==
-    /\ up /\ phase[r] = "starting" /\ outage
+    /\ up /\ phase[r] = "starting" /\ (outage \/ st[r].lifecycle # "admitted")
     /\ st' = Upd(st, r,
-                 IF FixB67 \/ sup[r] # "first" THEN st[r]
+                 IF ~outage \/ FixB67 \/ sup[r] # "first" THEN st[r]
                  \* B67 off: the outage fails the first start.
                  ELSE Apply(st[r], EvReason("transferFailed", "server")))
     /\ phase' = Upd(phase, r, "returned")
-    /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, recovered, sup, backoff,
+    /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, recovery, sup, backoff,
                    deferrals, exempt, pumpFlag, lastSig, timerArmed, held, capHigh, budget>>
     /\ FgTrack
 
 \* A reachable backend refuses the start: transiently (network) or for good
 \* (sourceMissing).
 StartFails(r, reason) ==
-    /\ up /\ phase[r] = "starting" /\ ~outage /\ Spend
+    /\ up /\ phase[r] = "starting" /\ st[r].lifecycle = "admitted" /\ ~outage /\ Spend
     /\ st' = Upd(st, r, Apply(st[r], EvReason("transferFailed", reason)))
     /\ phase' = Upd(phase, r, "returned")
-    /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, recovered, sup, backoff,
+    /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, recovery, sup, backoff,
                    deferrals, exempt, pumpFlag, lastSig, timerArmed, held, capHigh>>
     /\ FgTrack
 
@@ -519,20 +542,43 @@ FinishOutcome(r) ==
                 THEN [state |-> asked, kind |-> "defer"]
                 ELSE [state |-> withdrawn, kind |-> "clear"])
 
+\* Most runs collapse the outcome write and the following in-memory update.
+\* DeferralSpec below splits them for a first start that found no work.
+RecordOutcome(r, kind) ==
+    /\ backoff' = Upd(backoff, r, kind = "defer")
+    /\ deferrals' = Upd(deferrals, r,
+                        IF kind = "clear" THEN 0
+                        ELSE IF deferrals[r] < MaxDeferrals THEN deferrals[r] + 1
+                        ELSE deferrals[r])
+    /\ sup' = Upd(sup, r, "none") /\ phase' = Upd(phase, r, "none")
+    /\ pumpFlag' = TRUE
+    /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, recovery, exempt, lastSig,
+                   timerArmed, held, capHigh, budget>>
+    /\ FgTrack
+
 Finish(r) ==
     /\ up /\ phase[r] = "returned"
     /\ LET out == FinishOutcome(r)
-       IN /\ st' = Upd(st, r, out.state)
-          /\ backoff' = Upd(backoff, r, out.kind = "defer")
-          /\ deferrals' = Upd(deferrals, r,
-                              IF out.kind = "clear" THEN 0
-                              ELSE IF deferrals[r] < MaxDeferrals THEN deferrals[r] + 1
-                              ELSE deferrals[r])
-    /\ sup' = Upd(sup, r, "none") /\ phase' = Upd(phase, r, "none")
-    /\ pumpFlag' = TRUE
-    /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, recovered, exempt, lastSig,
-                   timerArmed, held, capHigh, budget>>
+       IN st' = Upd(st, r, out.state) /\ RecordOutcome(r, out.kind)
+
+\* endSupervision releases the row. applyLifecycleEvent publishes the
+\* deferred state synchronously, then awaits a disk commit. During that
+\* await a refresh can schedule a pass before noteAdmissionDeferral.
+SubmitDeferral(r) ==
+    /\ phase[r] = "returned" /\ sup[r] = "first" /\ ~live[r]
+    /\ st[r].lifecycle = "admitted"
+    /\ LET out == FinishOutcome(r) IN out.kind = "defer" /\ st' = Upd(st, r, out.state)
+    /\ phase' = Upd(phase, r, "saving")
+    /\ sup' = IF FixDeferralFence THEN sup ELSE Upd(sup, r, "none")
+    /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, recovery, backoff,
+                   deferrals, exempt, pumpFlag, lastSig, timerArmed, held, capHigh, budget>>
     /\ FgTrack
+
+RecordDeferral(r) ==
+    /\ phase[r] = "saving"
+    /\ UNCHANGED st
+    /\ RecordOutcome(r, "defer")
+
 
 -----------------------------------------------------------------------------
 (* Transfer and backend                                                    *)
@@ -566,7 +612,7 @@ SetCap(n) ==
     /\ cap' = n
     /\ capHigh' = IF n > capHigh THEN n ELSE capHigh
     /\ pumpFlag' = TRUE
-    /\ UNCHANGED <<st, started, queuePaused, live, cancelling, outage, up, recovered, sup,
+    /\ UNCHANGED <<st, started, queuePaused, live, cancelling, outage, up, recovery, sup,
                    phase, backoff, deferrals, exempt, lastSig, timerArmed, held>>
     /\ FgTrack
 
@@ -596,7 +642,7 @@ OutageEnds ==
 Crash ==
     /\ up /\ Spend
     /\ up' = FALSE
-    /\ recovered' = FALSE
+    /\ recovery' = "checking"
     /\ sup' = Const(Rows, "none") /\ phase' = Const(Rows, "none")
     /\ backoff' = Const(Rows, FALSE) /\ deferrals' = Const(Rows, 0)
     /\ exempt' = {}
@@ -631,25 +677,41 @@ RecoveredSt(r) ==
        THEN RRelaunchSet(s, "failed", "none", "network")
     ELSE IF IsApplied(t) THEN t.state ELSE s
 
-\* Startup reconcile (reconcileOnWorker), then admission opens and the pump runs.
-Recover ==
-    /\ up /\ ~recovered
+\* performInitialStartupReattachIfNeeded runs once per manager. Only a
+\* committed result runs the recovery scans and sets admission.recoveryComplete.
+\* A5 compresses a failed/expired wait and later successful flush into one
+\* step. Require a real row repair. At the end storage is healthy, yet there
+\* is no waiter left to open admission. A foreground pass has its own guard
+\* and never sets the initial gate. Retry Recovery sees a UI already .ready.
+RecoverPass(failed) ==
+    /\ up /\ recovery \in {"checking", "retrying"}
+    /\ (~failed \/ (AllowRecoveryFailure /\ recovery = "checking"))
     /\ st' = [r \in Rows |-> RecoveredSt(r)]
-    /\ recovered' = TRUE
-    /\ pumpFlag' = TRUE
-    /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, sup, phase, backoff, deferrals,
-                   exempt, lastSig, timerArmed, held, capHigh, budget>>
+    /\ IF failed THEN
+           /\ st' # st /\ Spend
+           /\ recovery' = IF FixRecoveryRetry THEN "retrying" ELSE "missed"
+           /\ UNCHANGED pumpFlag
+       ELSE
+           /\ recovery' = "complete" /\ pumpFlag' = TRUE
+           /\ UNCHANGED budget
+    /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up,
+                   sup, phase, backoff, deferrals, exempt, lastSig, timerArmed, held, capHigh>>
     /\ FgTrack
 
+Recover == RecoverPass(FALSE)
+LoseReconcileProof == RecoverPass(TRUE)
+
 \* recoverStaticRangeTransfersAfterForeground, up to its task listing: the
-\* rows this reconcile will cover.  Admission is open, so forward-only rows a
+\* rows this reconcile will cover. Admission may be open, so forward-only rows a
 \* granted start may own are left out (forwardOnlyRowsAdmissionMayOwn): a
 \* supervised start, or a waiting row the pump may grant.  Each row's attempt
 \* and mutation generation are read in the same step (`touched` starts empty).
 ForegroundBegins ==
-    /\ ForegroundReconcile /\ up /\ recovered /\ ~fgOn /\ Spend
+    /\ ForegroundReconcile /\ up /\ ~fgOn /\ Spend
     /\ fgOn' = TRUE
-    /\ fgRows' = Rows \ {r \in ForwardRows : sup[r] # "none" \/ Waiting(r)}
+    /\ fgRows' = Rows \ {r \in Rows :
+          \/ r \in ForwardRows /\ (sup[r] # "none" \/ Waiting(r))
+          \/ FixStaticSnapshot /\ sup[r] # "none"}
     /\ touched' = {}
     /\ UNCHANGED <<durableVars, outage, up, memVars, held, capHigh>>
 
@@ -673,7 +735,7 @@ Next ==
     \/ PauseAll \/ ResumeAll \/ Pump
     \/ OutageBegins \/ OutageEnds
     \/ \E n \in CapChoices : SetCap(n)
-    \/ Crash \/ Relaunch \/ Recover
+    \/ Crash \/ Relaunch \/ Recover \/ LoseReconcileProof
     \/ ForegroundBegins \/ ForegroundReconciles
     \/ \E r \in Rows :
           \/ UserPause(r) \/ UserResume(r)
@@ -697,6 +759,29 @@ Fairness ==
           /\ WF_vars(TransferCompletes(r))
 
 FairSpec == Spec /\ Fairness
+
+\* Isolate the regrant window. One outage, no user intervention, successful
+\* disk writes. A violation ends at the first premature grant, before the
+\* superseded continuation returns. The proposed run must still drain.
+DeferralNext ==
+    \/ Pump \/ OutageBegins \/ OutageEnds
+    \/ \E r \in Rows :
+          \/ StartApply(r) \/ StartSucceeds(r) \/ StartNoWork(r)
+          \/ SubmitDeferral(r) \/ RecordDeferral(r) \/ BackoffElapsed(r)
+
+DeferralSpec == Init /\ [][DeferralNext]_vars
+DeferralFairSpec ==
+    /\ DeferralSpec /\ WF_vars(Pump) /\ WF_vars(OutageEnds)
+    /\ \A r \in Rows :
+          /\ WF_vars(StartApply(r)) /\ WF_vars(StartSucceeds(r))
+          /\ WF_vars(StartNoWork(r)) /\ WF_vars(SubmitDeferral(r))
+          /\ WF_vars(RecordDeferral(r)) /\ WF_vars(BackoffElapsed(r))
+
+GrantWaitsForBackoff ==
+    [][\A r \in Rows :
+          (phase[r] = "saving" \/ backoff[r]) => phase'[r] # "granted"]_vars
+
+DeferralsDrain == \A r \in Rows : <>live[r]
 
 -----------------------------------------------------------------------------
 (* Safety                                                                  *)
@@ -760,14 +845,23 @@ LiveTasksWithinCap ==
 \* checks what holds there: the scanner can always reattach such a row
 \* (SubmittedRowCanAttach) and does (NoLimbo).
 ActiveRowHasOwner ==
-    up /\ recovered =>
+    up /\ Recovered =>
         \A r \in Rows : st[r].lifecycle \in Active => (sup[r] # "none" \/ live[r])
 
 \* Nothing is granted before startup recovery finished.
-NothingGrantedBeforeRecovery == ~recovered => \A r \in Rows : sup[r] = "none"
+NothingGrantedBeforeRecovery == ~Recovered => \A r \in Rows : sup[r] = "none"
 
 \* During Pause All only a row the user resumed by hand may start.
 QueuePauseHolds == queuePaused => \A r \in Rows : sup[r] # "none" => r \in exempt
+
+\* A manually resumed row can wait through a real backoff after a refresh
+\* outage. It is not held by Pause All. Its own Pause and the queue action
+\* should agree even after the start has returned and the snapshot refreshed.
+ExemptWaitOffersPauseAll ==
+    up /\ Recovered /\ queuePaused =>
+        \A r \in exempt :
+            Waiting(r) /\ backoff[r] /\ sup[r] = "none" =>
+                Head(Controls(r)) = "pause" /\ Toolbar = "pauseQueue"
 
 \* Exemptions exist only while the queue is paused.
 ExemptOnlyWhilePaused == exempt # {} => queuePaused
@@ -803,7 +897,7 @@ OutageDefersFirstStart ==
 \* evidence.  Faithful-A1-off restores the old failure.
 RelaunchKeepsUnstartedRow ==
     [][\A r \in ForwardRows :
-          /\ ~recovered /\ recovered' /\ ~started[r] /\ ~live[r]
+          /\ ~Recovered /\ Recovered' /\ ~started[r] /\ ~live[r]
           /\ st[r].lifecycle \in {"admitted", "paused"}
           => st'[r].lifecycle # "failed"]_vars
 
@@ -812,17 +906,21 @@ RelaunchKeepsUnstartedRow ==
 \* it would requeue may have a granted start behind it whose task does not
 \* exist yet.  Faithful-A1-off-StaleSnapshot restores the reconcile that
 \* trusted its snapshot's exclusion.
-ForegroundKeepsSupervisedStart ==
-    [][\A r \in ForwardRows :
-          fgOn /\ ~fgOn' /\ up' /\ sup[r] # "none" => st'[r] = st[r]]_vars
+ForegroundKeepsStarts(lane) ==
+    \A r \in lane : fgOn /\ ~fgOn' /\ up' /\ sup[r] # "none" => st'[r] = st[r]
+ForegroundKeepsSupervisedStart == [][ForegroundKeepsStarts(ForwardRows)]_vars
+ForegroundKeepsStaticStart == [][ForegroundKeepsStarts(StaticRows)]_vars
 
 -----------------------------------------------------------------------------
 (* Liveness (FairSpec)                                                     *)
 
-\* No row waits forever: a waiting row outside Pause All is eventually granted
-\* (or the user parks it).
-WaitingRowIsServed ==
-    \A r \in Rows : (Waiting(r) /\ ~queuePaused) ~> ~Waiting(r)
+\* A waiting row may be manually exempt from Pause All. Its request must
+\* eventually leave the queue or be held again (including loss of an
+\* in-memory exemption on crash).
+WaitingRowIsServed == \A r \in Rows : WantsSlot(r) ~> ~WantsSlot(r)
+
+\* Even a launch with no waiting row must finish if the process stays up.
+RecoveryCompletes == (up /\ ~Recovered) ~> (~up \/ Recovered)
 
 \* A supervised start always ends.
 SupervisedStartEnds ==

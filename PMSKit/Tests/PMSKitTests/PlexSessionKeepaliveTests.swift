@@ -96,7 +96,9 @@ private func query(_ req: PlexRequest, _ name: String) -> String? {
 @Test func rearmsOnlyAfterSustainedHealthyPlayback() {
     var policy = PlexSessionExpiryReopenPolicy()
     _ = policy.evaluate(isPlexStreaming: true, httpStatus: 404, hasObservedPlayback: true)
-    for _ in 0..<(PlexSessionExpiryReopenPolicy.healthyTicksToRearm - 1) {
+    // PlaybackRestart.ExpiryRearmAfterThree checks this threshold independently
+    // of the implementation's configured value.
+    for _ in 0..<2 {
         policy.noteHealthyPlaybackTick()
         #expect(!policy.isArmed)
     }

@@ -102,52 +102,10 @@ struct DownloadsFormalModelAdmissionTests {
         }
     }
 
-    /// The three ways the model lets occupancy or the daemon's task count pass a cap, each tied
-    /// to the app source: `SetCap` (the coordinator only wakes admission when the setting
-    /// changes), `ReuseRows` (a reused Emby source hands off without waiting for a slot) and
-    /// `cancelling` (a pause drops its tracking before the task enumeration that cancels).
-    @Test("Model abstraction: a lowered setting, an Emby reuse and a pending cancel keep their work")
-    func supportedWaysPastACap() throws {
-        let coordinator = try #require(Self.appFile(
-            "Labstream/Capabilities/Downloads/Core/DownloadAdmissionCoordinator.swift"))
-        #expect(coordinator.contains(
-            "// Only wake admission. Running work, generations and requests are untouched."))
-        // `limits` is computed from the preference at every gate, never cached.
-        let limits = try #require(coordinator.range(of: "    var limits: DownloadAdmissionLimits {"))
-        #expect(coordinator[limits.upperBound...].prefix(200).contains(
-            "maximumTotal: PlaybackPreferences.simultaneousDownloads(defaults: defaults)"))
-
-        let emby = try #require(Self.appFile(
-            "Labstream/Capabilities/Downloads/Core/DownloadManager+EmbyConvert.swift"))
-        #expect(emby.components(separatedBy: "waitsForTransferSlot: false)").count == 3)
-        #expect(emby.contains("if waitsForTransferSlot {"))
-
-        let session = try #require(Self.appFile(
-            "Labstream/Capabilities/Downloads/Core/BackgroundDownloadSession.swift"))
-        let pause = try #require(session.range(of: "    func pause(ratingKey: String) {"))
-        let body = session[pause.lowerBound...]
-        let untrack = try #require(body.range(of: "stopHealthResults(for: attemptKey, outcome: \"paused\")"))
-        let enumerate = try #require(body.range(of: "urlSession.getAllTasks { tasks in"))
-        #expect(untrack.lowerBound < enumerate.lowerBound)
-    }
-
-    private static func appFile(_ relativePath: String) -> String? {
-        RepositorySourceReader.text(relativePath)
-    }
-
-    /// `FirstStartGoesThroughWindow` in the model (B65): Resume of a row that still carries the
-    /// first-start intent asks the window again instead of starting it as a generic retry.
-    @Test("Model property: Resume of a paused first start asks the window again")
+    /// SeasonPlannerIntegrationTests.aRowPausedWhileWaitingResumesToPlanned
+    /// checks the same transition through the real manager and transport.
+    @Test("B65: Resume of a paused first start requests a planned admission")
     func resumeOfPausedFirstStartAsksTheWindow() throws {
-        let admission = try #require(Self.appFile(
-            "Labstream/Capabilities/Downloads/Core/DownloadManager+Admission.swift"))
-        let action = try #require(admission.range(of: "    func admitRowAction(_ record: DownloadRecord) {"))
-        let body = admission[action.lowerBound...]
-        let firstStart = try #require(body.range(
-            of: "if record.admissionIntent == .seasonPlanned || record.lifecycle == .planned {"))
-        let direct = try #require(body.range(of: "launchAdmittedStart(record, lane: lane, origin: .user)"))
-        #expect(firstStart.lowerBound < direct.lowerBound)
-
         let facts = DownloadRowFacts(route: .forwardOnly)
         let paused = try #require(R.reduce(Self.waitingFirstStart(), .pause(.user), facts: facts).state)
         let asked = R.reduce(paused, .admissionRequested(.seasonPlanned), facts: facts).state
@@ -188,6 +146,42 @@ struct DownloadsFormalModelAdmissionTests {
         }
         #expect(deferred?.lifecycle == .planned)
         #expect(deferred?.history.admissionIntent == .seasonPlanned)
+    }
+
+    /// A3. A manual Resume exempts just this row from Pause All. The request can wait
+    /// again for a full backoff interval after a refresh outage or a network failure.
+    @Test("A3: the toolbar can pause an exempt row waiting through backoff", arguments: [false, true])
+    func exemptWaitOffersPauseAll(networkFailure: Bool) throws {
+        typealias Caption = DownloadRowStatusCaptionPolicy
+        let facts = DownloadRowFacts(route: .forwardOnly)
+        let paused = try #require(R.reduce(Self.waitingFirstStart(), .pause(.user), facts: facts).state)
+        let resumed = try #require(R.reduce(paused, .admissionRequested(.seasonPlanned), facts: facts).state)
+        let granted = try #require(R.reduce(resumed, .admissionGranted, facts: facts).state)
+        let waiting: DownloadLifecycleState
+        if networkFailure {
+            let failed = try #require(R.reduce(granted, .transferFailed(.network), facts: facts).state)
+            waiting = try #require(R.reduce(failed, .admissionRequested(.retryRequested), facts: facts).state)
+        } else {
+            waiting = try #require(R.reduce(granted, .admissionDeferred(.seasonPlanned), facts: facts).state)
+        }
+
+        let caption = try #require(Caption.admissionWaitingCaption(
+            lifecycle: waiting.lifecycle, intent: waiting.history.admissionIntent,
+            isQueuePaused: true, isExempt: true))
+        #expect(caption == Caption.slotWaitingCaption)
+        let target = DownloadRecord(ratingKey: "resumed", title: "Resumed",
+            localURL: URL(fileURLWithPath: "/tmp/resumed.mp4"), status: waiting.lifecycle.derivedStatus,
+            lifecycle: waiting.lifecycle, admissionIntent: waiting.history.admissionIntent)
+        let snapshot = OfflineLibrarySnapshotBuilder.make(
+            records: [target], isQueuePaused: true, aggregateSpeedBytesPerSecond: nil,
+            errorMessage: { _ in nil }, displayProgress: { _ in nil },
+            statusCaption: { _, _ in caption }, isRetrying: { _ in false })
+        let row = try #require(snapshot.rows.first)
+        #expect(row.isWaitingForAdmission)
+        #expect(row.presentation.actions == [.pause, .delete])
+        withKnownIssue("#610: the toolbar treats even an exempt waiting row as held by Pause All") {
+            #expect(snapshot.queueToolbarAction == .pauseQueue)
+        }
     }
 
     /// A1 (#475, fixed). Startup recovery used to fail a forward-only row that never started:

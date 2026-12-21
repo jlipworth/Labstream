@@ -53,7 +53,9 @@
 \* MODELS: Labstream/Capabilities/Downloads/Core/BackgroundDownloadCompletionRegistry.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadWakeBudgetContract.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/BackgroundDownloadCompletionHandlerStore.swift
-EXTENDS DownloadsReducer, TLC
+\* MODELS: Labstream/Capabilities/Downloads/Core/BackgroundDownloadSession.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager.swift
+EXTENDS DownloadsBase, TLC
 
 CONSTANTS
     Handlers,       \* completion-handler tokens the OS may supply
