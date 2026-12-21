@@ -369,20 +369,20 @@ App files below are under `Labstream/Capabilities/Downloads/`; pure policy files
 | `Core/DownloadStoreFilesystem.swift` | Narrow injected stat/read/copy/rename/remove scheduling and fault seam. |
 | `Core/DownloadWakeBudgetContract.swift` | Monotonic receipt deadlines, identified operations and typed wake terminal outcomes. |
 | `Core/StaticRangeTransferConfiguration.swift` | Static-range train sizing: 512 MiB closed segments and per-row depth. |
-| `StaticRangeTaskHealthPolicy.swift` | Process-local #409 foreground range-reissue experiment: settle, active window, rate and discard bounds. |
+| `StaticRangeSupportPolicies.swift` (`StaticRangeTaskHealthPolicy`) | Process-local #409 foreground range-reissue experiment: settle, active window, rate and discard bounds. |
 | `DownloadAggregateRateEstimator.swift` | Header aggregate speed from common-interval delegate observations (#379/#406). `DownloadLiveRangeProgressPolicy.swift` keeps samples across Range segment boundaries (#416). |
 | `Core/OrderedAsyncWorkCoordinator.swift` | Per-key serial async work with exactly-once, in-order completions. |
 | `Core/CompletedSideAssetInventory.swift` and `Core/DownloadManager+ResumePresence.swift` | Observation-only side-asset and resume-presence evidence; neither grants publication authority. |
-| `BackgroundReattachTaskGatePolicy.swift` | Rejects paused, halted or stale task adoption without reviving the row. |
+| `DownloadBackgroundTransferPolicies.swift` (`BackgroundReattachTaskGatePolicy`) | Rejects paused, halted or stale task adoption without reviving the row. |
 | `Core/DownloadVolumeFreeSpace.swift` | Proactive free-space measurement for the downloads volume, including purgeable space. |
 | `Core/DownloadFileStat.swift` | Metadata-only file observations for diagnostics and recovery, separate from body readers. |
 | `DownloadStorageAdmissionPolicy.swift` | Shared physical free-space and self-excluding storage-cap accounting. |
-| `DownloadNetworkAccessPolicy.swift` | One cellular/constrained/expensive network preference for new requests. |
-| `DownloadExistingVersionDiscovery.swift` | Distinguishes interactive existing-version discovery from season planning. |
+| `DownloadAuthAndNetworkPolicies.swift` (`DownloadNetworkAccessPolicy`) | One cellular/constrained/expensive network preference for new requests. |
+| `DownloadPlanningAndSelectionPolicies.swift` (`DownloadExistingVersionDiscovery`) | Distinguishes interactive existing-version discovery from season planning. |
 | `PlexOptimizePrepPolicy.swift` | Proven absence, create visibility grace and existing-render adoption decisions. |
 | `Core/MediaBrowserDownloadNegotiator.swift` | Shared PlaybackInfo transport/decode/verdict boundary with captured-session currency checks. |
-| `MediaBrowserDownloadContainer.swift` | First trimmed, lowercased container token shared by eligibility, requests and destinations. |
-| `DownloadKeepaliveTransferGate.swift` | Ensures keepalive follows a tracked exact-attempt transfer rather than row status alone. |
+| `DownloadRoutersAndSourcePlans.swift` (`MediaBrowserDownloadContainer`) | First trimmed, lowercased container token shared by eligibility, requests and destinations. |
+| `DownloadAuthAndNetworkPolicies.swift` (`DownloadKeepaliveTransferGate`) | Ensures keepalive follows a tracked exact-attempt transfer rather than row status alone. |
 | `Core/DownloadManager+OfflinePlayback.swift` | Manager-owned local launch factory implementation and exact event-sink binding. |
 | `Core/OfflinePlaybackLaunchFactory.swift` | Immutable admitted local launch, presentation generation and typed rejection contract. |
 | `Core/OfflinePlaybackEventSink.swift` | Exact-attempt/session observed-playing and bounded coalesced position persistence. |
