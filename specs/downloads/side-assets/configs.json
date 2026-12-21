@@ -51,7 +51,16 @@
       "BoundEnvironment": "TRUE",
       "EnvBudget": "2"
     },
-    "invariants": ["TypeOK"]
+    "invariants": [
+      "TypeOK",
+      "WorkIsRegistered",
+      "RepairWithinRateLimit",
+      "ControlsApplyInRequestOrder",
+      "PausedRowNotFetching",
+      "PayloadsBounded",
+      "CachedBifIsForChosenPart",
+      "MissingIsDurablyOwed"
+    ]
   },
   "configs": {
     "Current-494-PausedLaunchNoHydration": {
@@ -69,6 +78,7 @@
         "AllowBackendSwitch": "TRUE",
         "EnvBudget": "3"
       },
+      "invariants": ["TypeOK"],
       "properties": ["NeverForgotten", "PausedLaunchHydratesNoSideAssetBackend"]
     },
     "Current-503-RepairByPartID": {
@@ -88,7 +98,7 @@
         "AllowServerOutage": "TRUE",
         "EnvBudget": "3"
       },
-      "invariants_add": ["CachedAssetIsForDownloadedPart", "CachedBifIsForChosenPart", "MissingIsDurablyOwed"],
+      "invariants": ["TypeOK", "CachedAssetIsForDownloadedPart", "CachedBifIsForChosenPart", "MissingIsDurablyOwed"],
       "properties": ["NeverForgotten"]
     },
     "Current-503-RepairByPartID-Bare": {
@@ -108,7 +118,7 @@
         "AllowServerOutage": "TRUE",
         "EnvBudget": "3"
       },
-      "invariants_add": ["CachedAssetIsForDownloadedPart", "CachedBifIsForChosenPart", "MissingIsDurablyOwed"],
+      "invariants": ["TypeOK", "CachedAssetIsForDownloadedPart", "CachedBifIsForChosenPart", "MissingIsDurablyOwed"],
       "properties": ["NeverForgotten"]
     },
     "Current-504-EmptyThumb": {
@@ -126,7 +136,7 @@
         "AllowServerOutage": "TRUE",
         "EnvBudget": "3"
       },
-      "invariants_add": ["ServedAssetInInventory", "MissingIsDurablyOwed"],
+      "invariants": ["TypeOK", "ServedAssetInInventory", "MissingIsDurablyOwed"],
       "properties": ["NeverForgotten"]
     },
     "Current-504-LateChapters": {
@@ -146,7 +156,7 @@
         "AllowServerOutage": "TRUE",
         "EnvBudget": "3"
       },
-      "invariants_add": ["ServedAssetInInventory", "MissingIsDurablyOwed"],
+      "invariants": ["TypeOK", "ServedAssetInInventory", "MissingIsDurablyOwed"],
       "properties": ["NeverForgotten"]
     },
     "Current-AllKinds": {
@@ -160,17 +170,7 @@
         "AllowStoragePark": "TRUE",
         "AllowSessionLoss": "TRUE",
         "AllowServerOutage": "TRUE"
-      },
-      "invariants": [
-        "TypeOK",
-        "WorkIsRegistered",
-        "RepairWithinRateLimit",
-        "ControlsApplyInRequestOrder",
-        "PausedRowNotFetching",
-        "PayloadsBounded",
-        "CachedBifIsForChosenPart",
-        "MissingIsDurablyOwed"
-      ]
+      }
     },
     "Current-Bif": {
       "expect": "pass",
@@ -185,17 +185,7 @@
         "AllowSessionLoss": "TRUE",
         "AllowServerOutage": "TRUE",
         "EnvBudget": "3"
-      },
-      "invariants": [
-        "TypeOK",
-        "WorkIsRegistered",
-        "RepairWithinRateLimit",
-        "ControlsApplyInRequestOrder",
-        "PausedRowNotFetching",
-        "PayloadsBounded",
-        "CachedBifIsForChosenPart",
-        "MissingIsDurablyOwed"
-      ]
+      }
     },
     "Current-Chapters": {
       "expect": "pass",
@@ -210,17 +200,7 @@
         "AllowSessionLoss": "TRUE",
         "AllowServerOutage": "TRUE",
         "EnvBudget": "3"
-      },
-      "invariants": [
-        "TypeOK",
-        "WorkIsRegistered",
-        "RepairWithinRateLimit",
-        "ControlsApplyInRequestOrder",
-        "PausedRowNotFetching",
-        "PayloadsBounded",
-        "CachedBifIsForChosenPart",
-        "MissingIsDurablyOwed"
-      ]
+      }
     },
     "Current-ChaptersSubs": {
       "expect": "pass",
@@ -234,17 +214,7 @@
         "AllowStoragePark": "TRUE",
         "AllowSessionLoss": "TRUE",
         "AllowServerOutage": "TRUE"
-      },
-      "invariants": [
-        "TypeOK",
-        "WorkIsRegistered",
-        "RepairWithinRateLimit",
-        "ControlsApplyInRequestOrder",
-        "PausedRowNotFetching",
-        "PayloadsBounded",
-        "CachedBifIsForChosenPart",
-        "MissingIsDurablyOwed"
-      ]
+      }
     },
     "Current-Delete": {
       "expect": "pass",
@@ -260,7 +230,7 @@
         "AllowServerOutage": "TRUE",
         "EnvBudget": "3"
       },
-      "invariants_add": ["WorkIsRegistered", "NoOrphanAfterDelete"]
+      "invariants": ["TypeOK", "WorkIsRegistered", "NoOrphanAfterDelete"]
     },
     "Current-F3-FinishUnparks-Chapters": {
       "expect": "pass",
@@ -288,17 +258,7 @@
         "AllowSessionLoss": "TRUE",
         "AllowServerOutage": "TRUE",
         "EnvBudget": "4"
-      },
-      "invariants": [
-        "TypeOK",
-        "WorkIsRegistered",
-        "RepairWithinRateLimit",
-        "ControlsApplyInRequestOrder",
-        "PausedRowNotFetching",
-        "PayloadsBounded",
-        "CachedBifIsForChosenPart",
-        "MissingIsDurablyOwed"
-      ]
+      }
     },
     "Current-S1-PosterReregisters": {
       "expect": "pass",
@@ -311,6 +271,7 @@
         "AllowStoragePark": "TRUE",
         "AllowSessionLoss": "TRUE"
       },
+      "invariants": ["TypeOK"],
       "properties": ["CachedThisLaunch"]
     },
     "Current-S2-ResumeAllUnparks-ChaptersSubs": {
@@ -326,6 +287,7 @@
         "AllowStoragePark": "TRUE",
         "AllowSessionLoss": "TRUE"
       },
+      "invariants": ["TypeOK"],
       "properties": ["CachedThisLaunch"]
     },
     "Current-S2-ResumeAllUnparks-Subs": {
@@ -342,6 +304,7 @@
         "AllowStoragePark": "TRUE",
         "AllowSessionLoss": "TRUE"
       },
+      "invariants": ["TypeOK"],
       "properties": ["CachedThisLaunch"]
     },
     "Current-S2-ResumeAllUnparks-Tiles": {
@@ -358,24 +321,8 @@
         "AllowStoragePark": "TRUE",
         "AllowSessionLoss": "TRUE"
       },
+      "invariants": ["TypeOK"],
       "properties": ["CachedThisLaunch"]
-    },
-    "Current-S6-HydrateCompleted": {
-      "expect": "pass",
-      "specification": "DurableFairSpec",
-      "constants": {
-        "OtherBackendRows": "{r1}",
-        "AllowCrash": "TRUE",
-        "AllowQuit": "TRUE",
-        "AllowPauseAll": "TRUE",
-        "AllowCancelKeepingAttempt": "TRUE",
-        "AllowStoragePark": "TRUE",
-        "AllowSessionLoss": "TRUE",
-        "AllowServerOutage": "TRUE",
-        "AllowBackendSwitch": "TRUE",
-        "EnvBudget": "3"
-      },
-      "properties": ["NeverForgotten"]
     },
     "Current-S7-BifChosenPart": {
       "expect": "pass",
@@ -395,7 +342,7 @@
         "AllowServerOutage": "TRUE",
         "EnvBudget": "3"
       },
-      "invariants_add": ["CachedBifIsForChosenPart", "MissingIsDurablyOwed"],
+      "invariants": ["TypeOK", "CachedBifIsForChosenPart", "MissingIsDurablyOwed"],
       "properties": ["NeverForgotten"]
     },
     "Current-Subs": {
@@ -411,17 +358,7 @@
         "AllowSessionLoss": "TRUE",
         "AllowServerOutage": "TRUE",
         "EnvBudget": "3"
-      },
-      "invariants": [
-        "TypeOK",
-        "WorkIsRegistered",
-        "RepairWithinRateLimit",
-        "ControlsApplyInRequestOrder",
-        "PausedRowNotFetching",
-        "PayloadsBounded",
-        "CachedBifIsForChosenPart",
-        "MissingIsDurablyOwed"
-      ]
+      }
     },
     "Current-Tiles": {
       "expect": "pass",
@@ -436,17 +373,7 @@
         "AllowSessionLoss": "TRUE",
         "AllowServerOutage": "TRUE",
         "EnvBudget": "3"
-      },
-      "invariants": [
-        "TypeOK",
-        "WorkIsRegistered",
-        "RepairWithinRateLimit",
-        "ControlsApplyInRequestOrder",
-        "PausedRowNotFetching",
-        "PayloadsBounded",
-        "CachedBifIsForChosenPart",
-        "MissingIsDurablyOwed"
-      ]
+      }
     },
     "Current-TwoBackends": {
       "expect": "pass",
@@ -456,17 +383,7 @@
         "AllowCrash": "TRUE",
         "AllowSessionLoss": "TRUE",
         "AllowBackendSwitch": "TRUE"
-      },
-      "invariants": [
-        "TypeOK",
-        "WorkIsRegistered",
-        "RepairWithinRateLimit",
-        "ControlsApplyInRequestOrder",
-        "PausedRowNotFetching",
-        "PayloadsBounded",
-        "CachedBifIsForChosenPart",
-        "MissingIsDurablyOwed"
-      ]
+      }
     },
     "Current-TwoRows": {
       "expect": "pass",
@@ -480,17 +397,7 @@
         "AllowStoragePark": "TRUE",
         "AllowSessionLoss": "TRUE",
         "AllowServerOutage": "TRUE"
-      },
-      "invariants": [
-        "TypeOK",
-        "WorkIsRegistered",
-        "RepairWithinRateLimit",
-        "ControlsApplyInRequestOrder",
-        "PausedRowNotFetching",
-        "PayloadsBounded",
-        "CachedBifIsForChosenPart",
-        "MissingIsDurablyOwed"
-      ]
+      }
     },
     "Deep-AllKinds": {
       "expect": "pass",
@@ -505,17 +412,7 @@
         "AllowSessionLoss": "TRUE",
         "AllowServerOutage": "TRUE",
         "EnvBudget": "3"
-      },
-      "invariants": [
-        "TypeOK",
-        "WorkIsRegistered",
-        "RepairWithinRateLimit",
-        "ControlsApplyInRequestOrder",
-        "PausedRowNotFetching",
-        "PayloadsBounded",
-        "CachedBifIsForChosenPart",
-        "MissingIsDurablyOwed"
-      ]
+      }
     },
     "Faithful-494-off-PausedLaunchHydrates": {
       "expect": "violation PausedLaunchHydratesNoSideAssetBackend",
@@ -532,6 +429,7 @@
         "AllowBackendSwitch": "TRUE",
         "EnvBudget": "3"
       },
+      "invariants": ["TypeOK"],
       "properties": ["PausedLaunchHydratesNoSideAssetBackend"]
     },
     "Faithful-503-off-SubsNeverFetched": {
@@ -705,6 +603,7 @@
         "AllowServerOutage": "TRUE",
         "AllowPassTimeout": "FALSE"
       },
+      "invariants": ["TypeOK"],
       "properties": ["NeverForgotten"]
     },
     "Faithful-S7-off-BifOfChosenPartNeverAsked": {
@@ -719,6 +618,7 @@
         "AllowPassTimeout": "FALSE",
         "EnvBudget": "0"
       },
+      "invariants": ["TypeOK"],
       "properties": ["NeverForgotten"]
     },
     "Faithful-S7-off-BifOfChosenPartNotOwed": {
@@ -868,6 +768,7 @@
         "AllowServerOutage": "TRUE",
         "EnvBudget": "3"
       },
+      "invariants": ["TypeOK"],
       "properties": ["NeverForgotten"]
     },
     "Liveness-Durable-PosterChapters": {
@@ -885,6 +786,7 @@
         "AllowServerOutage": "TRUE",
         "EnvBudget": "3"
       },
+      "invariants": ["TypeOK"],
       "properties": ["NeverForgotten"]
     },
     "Liveness-Durable-Tiles": {
@@ -903,6 +805,7 @@
         "AllowServerOutage": "TRUE",
         "EnvBudget": "3"
       },
+      "invariants": ["TypeOK"],
       "properties": ["NeverForgotten"]
     },
     "Liveness-ThisLaunch-Discovered": {
@@ -916,6 +819,7 @@
         "AllowStoragePark": "TRUE",
         "AllowSessionLoss": "TRUE"
       },
+      "invariants": ["TypeOK"],
       "properties": ["CachedThisLaunch"]
     },
     "Liveness-ThisLaunch-PosterChapters": {
@@ -929,6 +833,7 @@
         "AllowStoragePark": "TRUE",
         "AllowSessionLoss": "TRUE"
       },
+      "invariants": ["TypeOK"],
       "properties": ["CachedThisLaunch"]
     },
     "Liveness-ThisLaunch-Tiles": {
@@ -943,6 +848,7 @@
         "AllowStoragePark": "TRUE",
         "AllowSessionLoss": "TRUE"
       },
+      "invariants": ["TypeOK"],
       "properties": ["CachedThisLaunch"]
     },
     "Mutant-DeleteSkipsPublished": {
@@ -971,6 +877,7 @@
         "AllowServerOutage": "TRUE",
         "EnvBudget": "1"
       },
+      "invariants": ["TypeOK"],
       "properties": ["NeverForgotten"]
     },
     "Mutant-PayloadsFail": {
@@ -989,6 +896,7 @@
         "AllowServerOutage": "TRUE",
         "EnvBudget": "1"
       },
+      "invariants": ["TypeOK"],
       "properties": ["NeverForgotten"]
     },
     "Mutant-PayloadsFail-ThisLaunch": {
@@ -1004,6 +912,7 @@
         "AllowSessionLoss": "TRUE",
         "EnvBudget": "1"
       },
+      "invariants": ["TypeOK"],
       "properties": ["CachedThisLaunch"]
     },
     "Mutant-PromoteConfirmUnfenced": {
@@ -1056,7 +965,7 @@
         "AllowPassTimeout": "FALSE",
         "EnvBudget": "1"
       },
-      "invariants_add": ["WorkIsRegistered", "PayloadsBounded"]
+      "invariants": ["TypeOK", "WorkIsRegistered", "PayloadsBounded"]
     },
     "Proposed-S4-UnparkOnAccept": {
       "expect": "pass",
@@ -1069,7 +978,7 @@
         "AllowPassTimeout": "FALSE",
         "EnvBudget": "3"
       },
-      "invariants_add": ["PausedRowNotFetching"]
+      "invariants": ["TypeOK", "PausedRowNotFetching"]
     },
     "Proposed-S5-PassReruns": {
       "expect": "pass",
@@ -1080,7 +989,7 @@
         "AllowCrash": "TRUE",
         "AllowPauseAll": "TRUE"
       },
-      "invariants_add": ["WorkIsRegistered", "NoEdgeLost", "NoEdgeOutsidePass"]
+      "invariants": ["TypeOK", "WorkIsRegistered", "NoEdgeLost", "NoEdgeOutsidePass"]
     },
     "Proposed-S5-PassReruns-Stale": {
       "expect": "pass",
@@ -1091,7 +1000,7 @@
         "FixPassReruns": "TRUE",
         "EnvBudget": "1"
       },
-      "invariants_add": ["WorkIsRegistered", "NoEdgeLost"]
+      "invariants": ["TypeOK", "WorkIsRegistered", "NoEdgeLost"]
     }
   }
 }

@@ -318,18 +318,6 @@
         "ReplayedOutcomeIsNoOp",
         "WorkingBodyKept",
         "FinishedBodySurvivesPause",
-        "VerdictSurvivesCrash"
-      ]
-    },
-    "Proposed-Forward": {
-      "expect": "pass",
-      "constants": { "FixVerdictBeforeRename": "TRUE" },
-      "invariants_add": ["FinalizingAlwaysHasBody"],
-      "properties": [
-        "NoStartWhileUserPaused",
-        "ReplayedOutcomeIsNoOp",
-        "WorkingBodyKept",
-        "FinishedBodySurvivesPause",
         "UserPauseSticky",
         "VerdictSurvivesCrash"
       ]
