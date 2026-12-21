@@ -25,6 +25,7 @@
       "FixRecoveryRetry": "FALSE",
       "FixStaticSnapshot": "FALSE",
       "FixExemptToolbar": "FALSE",
+      "FixDeferralFence": "FALSE",
       "BoundEnvironment": "TRUE",
       "EnvBudget": "0"
     },
@@ -326,6 +327,31 @@
       },
       "invariants": ["TypeOK", "NothingGrantedBeforeRecovery"],
       "properties": ["WaitingRowIsServed", "SupervisedStartEnds", "RecoveryCompletes"]
+    },
+    "Finding-A8-BackoffWrite": {
+      "expect": "violation GrantWaitsForBackoff",
+      "specification": "DeferralSpec",
+      "constants": { "Rows": "{r1}", "ForwardRows": "{}", "EnvBudget": "1" },
+      "invariants": ["TypeOK"],
+      "properties": ["GrantWaitsForBackoff"]
+    },
+    "Proposed-A8-KeepSupervision": {
+      "expect": "pass",
+      "specification": "DeferralFairSpec",
+      "constants": { "FixDeferralFence": "TRUE", "EnvBudget": "1" },
+      "properties": ["GrantWaitsForBackoff", "DeferralsDrain"]
+    },
+    "Mutant-A8-NoWake": {
+      "expect": "violation TEMPORAL DeferralsDrain",
+      "specification": "DeferralFairSpec",
+      "constants": {
+        "Rows": "{r1}",
+        "ForwardRows": "{}",
+        "FixDeferralFence": "TRUE",
+        "WakeAfterBackoff": "FALSE",
+        "EnvBudget": "1"
+      },
+      "properties": ["DeferralsDrain"]
     },
     "Liveness-Foreground": {
       "expect": "pass",

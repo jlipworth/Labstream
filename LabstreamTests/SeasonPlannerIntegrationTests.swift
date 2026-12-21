@@ -246,7 +246,8 @@ struct SeasonPlannerIntegrationTests {
         }
     }
 
-    private func makeHarness(_ label: String, defaults: UserDefaults = .standard) async throws -> Harness {
+    private func makeHarness(_ label: String, defaults: UserDefaults = .standard,
+                             indexHold: P6Hold? = nil) async throws -> Harness {
         let directory = DownloadTestFiles.temporaryDirectory
             .appendingPathComponent("admission-\(label)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -261,6 +262,7 @@ struct SeasonPlannerIntegrationTests {
         model.serverBaseURL = URL(string: "https://\(host)")
         let events = self.events
         let store = DownloadTestFiles.store(baseDirectory: directory, indexPersistence: .init { data, url in
+            indexHold?.hit()
             try DownloadIndexFileCommitter().commit(data, to: url)
             events.signal()
         })
@@ -643,6 +645,48 @@ struct SeasonPlannerIntegrationTests {
         now += DownloadAdmissionLimits.serverPreparationSubmissionSpacing
         h.manager.pumpAdmission()
         #expect(h.manager.admission.supervised.count == plans.count)
+        await h.teardown()
+    }
+
+    /// A8. A refresh can observe the deferral in memory before its write returns.
+    /// Use the real occupancy-triggered pump with a stationary admission clock.
+    @Test func deferralWriteKeepsTheNextGrantBehindBackoff() async throws {
+        let hold = P6Hold()
+        let h = try await makeHarness("backoff-write", indexHold: hold)
+        defer { hold.release.signal() }
+        let id = "episode-1"
+        var now: TimeInterval = 100
+        h.manager.admission.now = { now }
+        let result = await h.manager.commitSeasonPlan(.init(newPlans: [try plan(id)], retryAttempts: []))
+        try #require(result.succeeded)
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        let first = try #require(h.manager.admission.supervised[id]?.generation)
+        h.manager.refreshRecords()
+        await h.manager.admissionPumpTask?.value
+        try #require(h.store.record(for: id)?.lifecycle == .admitted)
+
+        hold.arm()
+        h.gate.releaseMetadata(id: id, failing: true)
+        try #require(await hold.acknowledgement.wait(seconds: 5) == true)
+        try #require(h.store.record(for: id)?.lifecycle == .planned)
+        h.manager.refreshRecords()
+        await h.manager.admissionPumpTask?.value
+        try #require(hold.isHeld)
+        let next = h.manager.admission.supervised[id]?.generation
+        hold.release.signal()
+        try #require(await h.completions.wait(for: [first]))
+        let early = next != nil && next != first
+        withKnownIssue("#621: supervision ends before a failed start records its retry delay") {
+            #expect(!early)
+        }
+        if !early {
+            let backoff = try #require(h.manager.admission.requestStates[id])
+            #expect(backoff.eligibleAt > now)
+            now = backoff.eligibleAt
+            h.manager.pumpAdmission()
+        }
+        try #require(await waitUntil { h.gate.metadataIDs.count == 2 })
+        #expect(h.gate.metadataIDs == [id, id])
         await h.teardown()
     }
 

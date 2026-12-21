@@ -794,9 +794,11 @@ available on visionOS, iOS/iPadOS and macOS; tvOS has no Downloads settings.
   briefly put static occupancy over its cap, and nothing new enters the static lane meanwhile.
 - **Starts are supervised.** A granted start is fenced by a generation until its async work
   finishes. A start that ends without work (no session, a refresh outage) waits again with
-  backoff of 1, 5, 15, 30 and then 60 seconds instead of failing; a definitive refusal (signed
-  out, source gone, storage) stays a visible failure. Pause and delete end the supervision, so a
-  granted continuation never starts a paused or deleted row.
+  backoff of 1, 5, 15, 30 and then 60 seconds. The manager releases supervision before the
+  deferral write returns. A records refresh in that interval can start the same episode again
+  before its delay is recorded ([#621](https://github.com/jlipworth/Labstream/issues/621)).
+  A definitive refusal (signed out, source gone, storage) stays a visible failure.
+  Pause and delete invalidate the current supervision generation.
 - **Waiting is durable.** A season episode, or a tap that finds every lane full, waits as a
   `planned` row carrying its exact source binding, route, preset and audio choice, and starts
   through the refreshed, source-validated first-start path. Resume All and a capacity-delayed row

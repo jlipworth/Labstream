@@ -37,14 +37,14 @@
 (*    preparation lane, which is not capped here (25 per server, outside   *)
 (*    the total).  It then hands off to the static lane without waiting    *)
 (*    for a slot (handoffEmbyConvertedSource, waitsForTransferSlot: false).*)
-(*  - With AsyncCancel, a pause drops the app's tracking at once and the   *)
-(*    daemon's task ends in a later step (getAllTasks, then cancel):       *)
-(*    `cancelling` holds the tasks in between.                             *)
+(*  - With AsyncCancel, pausing releases admission immediately. The      *)
+(*    daemon can still be cancelling a task for each paused row. Opaque   *)
+(*    tracking drops synchronously. A range task can stay registered.     *)
 (*  - A pump pass is one step that grants any maximal set of eligible      *)
 (*    requests that fits the caps.  The real order (user before automatic, *)
 (*    oldest first) picks one of those sets, so request origin and age are *)
-(*    not modelled here.  DownloadsPrepLane models the order, and that it  *)
-(*    survives a relaunch.                                                 *)
+(*    abstracted here. DownloadsSeasonQueue checks origin and age.       *)
+(*    DownloadsPrepLane checks order across a relaunch.                    *)
 (*  - Backoff is a flag per row (the request is not eligible yet) and one  *)
 (*    wake timer.  The deferral count is capped at MaxDeferrals (the code  *)
 (*    allows 6 transient failures).                                        *)
@@ -113,6 +113,7 @@ CONSTANTS
     AllowRecoveryFailure, \* the initial reconcile fails or its wait expires
     FixRecoveryRetry,   \* PROPOSED (#612): re-arm the launch pass after its worker finishes
     FixStaticSnapshot,  \* PROPOSED (#517): also exclude supervised static starts
+    FixDeferralFence,   \* PROPOSED (#621): retain supervision until backoff is recorded
     FixExemptToolbar,   \* PROPOSED (#610): the toolbar counts a manually resumed waiter as requested
     BoundEnvironment,   \* TRUE: at most EnvBudget user/crash/fault steps (liveness runs)
     EnvBudget
@@ -125,7 +126,7 @@ ASSUME /\ ForwardRows \subseteq Rows
        /\ {FixB63, FixB65, FixB66, FixB67, WakeAfterBackoff,
            FixRelaunchKeepsUnstarted, ForegroundReconcile, FixReconcileSkipsChanged,
            AllowRecoveryFailure, FixRecoveryRetry, FixStaticSnapshot,
-           FixExemptToolbar, BoundEnvironment} \subseteq BOOLEAN
+           FixExemptToolbar, FixDeferralFence, BoundEnvironment} \subseteq BOOLEAN
        /\ EnvBudget \in Nat
 
 StaticRows == Rows \ ForwardRows
@@ -149,7 +150,7 @@ VARIABLES
     up,          \* BOOLEAN: the app process is alive
     recovery,    \* initial reattach: checking, complete, missed or retrying
     sup,         \* [Rows -> {"none", "first", "retry"}]: the supervised start and its kind
-    phase,       \* [Rows -> {"none", "granted", "starting", "returned"}]: where that start is
+    phase,       \* start progress, including "saving" in DeferralSpec
     backoff,     \* [Rows -> BOOLEAN]: the row's request is not eligible yet
     deferrals,   \* [Rows -> 0..MaxDeferrals]: RequestState.deferrals, capped
     exempt,      \* SUBSET Rows: rows resumed by hand during Pause All
@@ -280,8 +281,12 @@ TypeOK ==
     /\ up \in BOOLEAN
     /\ recovery \in {"checking", "complete", "missed", "retrying"}
     /\ sup \in [Rows -> {"none", "first", "retry"}]
-    /\ phase \in [Rows -> {"none", "granted", "starting", "returned"}]
-    /\ \A r \in Rows : (sup[r] = "none") = (phase[r] = "none")
+    /\ phase \in [Rows -> {"none", "granted", "starting", "returned", "saving"}]
+    /\ \A r \in Rows :
+          IF phase[r] = "saving"
+          THEN /\ st[r].lifecycle = "planned"
+               /\ sup[r] = (IF FixDeferralFence THEN "first" ELSE "none")
+          ELSE (sup[r] = "none") = (phase[r] = "none")
     /\ backoff \in [Rows -> BOOLEAN]
     /\ deferrals \in [Rows -> 0..MaxDeferrals]
     /\ exempt \subseteq Rows
@@ -327,7 +332,7 @@ UserPause(r) ==
     /\ backoff' = Upd(backoff, r, FALSE) /\ deferrals' = Upd(deferrals, r, 0)
     /\ exempt' = exempt \ {r}
     /\ live' = Upd(live, r, FALSE)
-    \* session.pause drops the tracking now; the daemon's task ends later.
+    \* Pausing releases admission now. The daemon's task can outlive it.
     /\ cancelling' = IF AsyncCancel /\ live[r] THEN cancelling \cup {r} ELSE cancelling
     /\ held' = held \cup {r}
     /\ UNCHANGED <<started, queuePaused, cap, outage, up, recovery, pumpFlag, lastSig,
@@ -537,20 +542,43 @@ FinishOutcome(r) ==
                 THEN [state |-> asked, kind |-> "defer"]
                 ELSE [state |-> withdrawn, kind |-> "clear"])
 
-Finish(r) ==
-    /\ up /\ phase[r] = "returned"
-    /\ LET out == FinishOutcome(r)
-       IN /\ st' = Upd(st, r, out.state)
-          /\ backoff' = Upd(backoff, r, out.kind = "defer")
-          /\ deferrals' = Upd(deferrals, r,
-                              IF out.kind = "clear" THEN 0
-                              ELSE IF deferrals[r] < MaxDeferrals THEN deferrals[r] + 1
-                              ELSE deferrals[r])
+\* Most runs collapse the outcome write and the following in-memory update.
+\* DeferralSpec below splits them for a first start that found no work.
+RecordOutcome(r, kind) ==
+    /\ backoff' = Upd(backoff, r, kind = "defer")
+    /\ deferrals' = Upd(deferrals, r,
+                        IF kind = "clear" THEN 0
+                        ELSE IF deferrals[r] < MaxDeferrals THEN deferrals[r] + 1
+                        ELSE deferrals[r])
     /\ sup' = Upd(sup, r, "none") /\ phase' = Upd(phase, r, "none")
     /\ pumpFlag' = TRUE
     /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, recovery, exempt, lastSig,
                    timerArmed, held, capHigh, budget>>
     /\ FgTrack
+
+Finish(r) ==
+    /\ up /\ phase[r] = "returned"
+    /\ LET out == FinishOutcome(r)
+       IN st' = Upd(st, r, out.state) /\ RecordOutcome(r, out.kind)
+
+\* endSupervision releases the row. applyLifecycleEvent publishes the
+\* deferred state synchronously, then awaits a disk commit. During that
+\* await a refresh can schedule a pass before noteAdmissionDeferral.
+SubmitDeferral(r) ==
+    /\ phase[r] = "returned" /\ sup[r] = "first" /\ ~live[r]
+    /\ st[r].lifecycle = "admitted"
+    /\ LET out == FinishOutcome(r) IN out.kind = "defer" /\ st' = Upd(st, r, out.state)
+    /\ phase' = Upd(phase, r, "saving")
+    /\ sup' = IF FixDeferralFence THEN sup ELSE Upd(sup, r, "none")
+    /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, recovery, backoff,
+                   deferrals, exempt, pumpFlag, lastSig, timerArmed, held, capHigh, budget>>
+    /\ FgTrack
+
+RecordDeferral(r) ==
+    /\ phase[r] = "saving"
+    /\ UNCHANGED st
+    /\ RecordOutcome(r, "defer")
+
 
 -----------------------------------------------------------------------------
 (* Transfer and backend                                                    *)
@@ -731,6 +759,29 @@ Fairness ==
           /\ WF_vars(TransferCompletes(r))
 
 FairSpec == Spec /\ Fairness
+
+\* Isolate the regrant window. One outage, no user intervention, successful
+\* disk writes. A violation ends at the first premature grant, before the
+\* superseded continuation returns. The proposed run must still drain.
+DeferralNext ==
+    \/ Pump \/ OutageBegins \/ OutageEnds
+    \/ \E r \in Rows :
+          \/ StartApply(r) \/ StartSucceeds(r) \/ StartNoWork(r)
+          \/ SubmitDeferral(r) \/ RecordDeferral(r) \/ BackoffElapsed(r)
+
+DeferralSpec == Init /\ [][DeferralNext]_vars
+DeferralFairSpec ==
+    /\ DeferralSpec /\ WF_vars(Pump) /\ WF_vars(OutageEnds)
+    /\ \A r \in Rows :
+          /\ WF_vars(StartApply(r)) /\ WF_vars(StartSucceeds(r))
+          /\ WF_vars(StartNoWork(r)) /\ WF_vars(SubmitDeferral(r))
+          /\ WF_vars(RecordDeferral(r)) /\ WF_vars(BackoffElapsed(r))
+
+GrantWaitsForBackoff ==
+    [][\A r \in Rows :
+          (phase[r] = "saving" \/ backoff[r]) => phase'[r] # "granted"]_vars
+
+DeferralsDrain == \A r \in Rows : <>live[r]
 
 -----------------------------------------------------------------------------
 (* Safety                                                                  *)

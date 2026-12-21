@@ -35,6 +35,13 @@ counts cancelling rows, collapsing multiple outstanding cancellations of the sam
 run. It checks `WaitingRowIsServed` and `SupervisedStartEnds`. `Liveness-Foreground` also checks
 `RecoveryCompletes` with successful writes. One backoff stands for repeated deferrals.
 
+`DeferralSpec` separates the release of supervision and publication of `admissionDeferred`
+from the later call to `recordDeferral`. A records refresh can run the pump at either point.
+One outage can interrupt metadata refresh. The counterexample stops at the first early grant.
+The proposed case keeps supervision until the delay is recorded, then requires that both
+a static and a forward-only row reach transfer under fair writes, wakes and backend recovery.
+Disabling the wake must break this progress check.
+
 ## Waiting for a write
 
 `DownloadsAdmissionProof.tla` isolates `requestAdmission` on one parked attempt with a free
@@ -77,6 +84,7 @@ inside `withKnownIssue` so a change in behavior requires review.
 | A5 [#612](https://github.com/jlipworth/Labstream/issues/612) | The launch repair loses its acknowledgement. A later commit and a successful foreground pass leave the whole queue closed. Re-arm launch recovery after the worker settles. | `P6ManagerPersistenceTests.launchReconcileCanRecover` |
 | A6 [#615](https://github.com/jlipworth/Labstream/issues/615) | Confirm a retry, then a later plan. Only new rows get user order, so the retry can be overtaken. Save confirmed retries with user priority too. | `SeasonPlannerIntegrationTests.seasonRetryKeepsItsPlaceAheadOfALaterPlan` |
 | A7 [#616](https://github.com/jlipworth/Labstream/issues/616) | Grant two prep starts. An occupancy refresh grants a third before the timer. Retain the per-server budget across passes. | `SeasonPlannerIntegrationTests.prepSpacingSurvivesAnOccupancyRefresh` |
+| A8 [#621](https://github.com/jlipworth/Labstream/issues/621) | A refresh grants the same episode while its deferral write is pending. Keep the row ineligible through the backoff update. | `SeasonPlannerIntegrationTests.deferralWriteKeepsTheNextGrantBehindBackoff` |
 
 ## Limits
 
