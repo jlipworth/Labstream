@@ -284,9 +284,10 @@ struct SeasonPlannerIntegrationTests {
             audioStreamIndex: nil, mediaSourceIDOverride: nil, estimatedBytes: 100, shouldStart: true)
     }
 
-    /// A paused static Plex row bound to the fixture's exact Part, so its retry refreshes metadata
-    /// and then starts the static transfer.
-    private func seedPausedStaticRow(_ id: String, host: String, in store: DownloadStore) async throws {
+    /// A parked static Plex row bound to the fixture's exact Part.
+    @discardableResult
+    private func seedStaticRow(_ id: String, status: DownloadStatus = .paused, host: String,
+                               in store: DownloadStore) async throws -> DownloadAttemptKey {
         let attemptID = DownloadAttemptID.generated()
         let metadata = OfflineMetadata(
             ratingKey: id, title: "Episode fixture", type: "episode", mediaIndex: 0, partIndex: 0,
@@ -294,10 +295,11 @@ struct SeasonPlannerIntegrationTests {
             downloadLane: .original, resumeMode: .staticByteRange, serverPreparedVersion: true)
         let record = DownloadRecord(
             ratingKey: id, attemptID: attemptID, title: "Episode fixture",
-            localURL: store.destinationURL(ratingKey: id, ext: "mp4"), status: .paused,
+            localURL: store.destinationURL(ratingKey: id, ext: "mp4"), status: status,
             metadata: metadata)
-        #expect(await store.createAttemptOwnedRecordAsync(record, attemptID: attemptID)
-            == .committed(DownloadAttemptKey(ratingKey: id, attemptID: attemptID)))
+        let key = DownloadAttemptKey(ratingKey: id, attemptID: attemptID)
+        try #require(await store.createAttemptOwnedRecordAsync(record, attemptID: attemptID) == .committed(key))
+        return key
     }
 
     @Test func loweringConcurrencyPreservesTransfersAndWaitsForOccupancyToDrop() async throws {
@@ -482,7 +484,7 @@ struct SeasonPlannerIntegrationTests {
     @Test func resumeAllAdmitsParkedRowsWithinTheStaticLane() async throws {
         let h = try await makeHarness("resume-all")
         let ids = (1...5).map { "episode-\($0)" }
-        for id in ids { try await seedPausedStaticRow(id, host: h.host, in: h.store) }
+        for id in ids { try await seedStaticRow(id, host: h.host, in: h.store) }
         h.manager.refreshRecords()
 
         h.manager.resumeQueue()
@@ -515,7 +517,7 @@ struct SeasonPlannerIntegrationTests {
             else { defaults.removeObject(forKey: "downloads.queuePaused") }
         }
         for id in (1...5).map({ "episode-\($0)" }) {
-            try await seedPausedStaticRow(id, host: h.host, in: h.store)
+            try await seedStaticRow(id, host: h.host, in: h.store)
         }
         h.manager.refreshRecords()
         #expect(h.manager.offlineLibrarySnapshot.queueToolbarAction == .resumeQueue)
@@ -541,15 +543,77 @@ struct SeasonPlannerIntegrationTests {
         await h.teardown()
     }
 
+    /// A6. Both plans are explicitly confirmed while the only slot is occupied.
+    @Test func seasonRetryKeepsItsPlaceAheadOfALaterPlan() async throws {
+        let suite = "SeasonOrder-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(1, forKey: PlaybackPreferences.Keys.simultaneousDownloads)
+        let h = try await makeHarness("season-order", defaults: defaults)
+        let busy = await h.manager.commitSeasonPlan(.init(newPlans: [try plan("episode-0")], retryAttempts: []))
+        try #require(busy.succeeded)
+        try #require(await waitUntil { h.gate.heldIDs == ["episode-0"] })
+
+        let key = try await seedStaticRow("episode-1", status: .failed, host: h.host, in: h.store)
+        let retry = await h.manager.commitSeasonPlan(.init(newPlans: [], retryAttempts: [key]))
+        try #require(retry.succeeded && retry.retried == 1)
+        let later = await h.manager.commitSeasonPlan(.init(newPlans: [try plan("episode-2")], retryAttempts: []))
+        try #require(later.succeeded)
+        try #require(h.store.record(for: key)?.admissionIntent == .retryRequested)
+        try #require(h.manager.admission.supervised.count == 1)
+        h.manager.delete(ratingKey: "episode-0")
+        try #require(await waitUntil { h.gate.metadataIDs.count >= 2 })
+        withKnownIssue("#615: a failed episode in the earlier plan has automatic priority") {
+            #expect(h.gate.metadataIDs[1] == "episode-1")
+        }
+        await h.teardown()
+    }
+
+    /// A7. An occupancy refresh between two admission passes must preserve the
+    /// delay for the rest of a server's batch. Hold requests at the transport.
+    @Test func prepSpacingSurvivesAnOccupancyRefresh() async throws {
+        let h = try await makeHarness("prep-spacing")
+        var now: TimeInterval = 100
+        h.manager.admission.now = { now }
+        h.manager.admission.recoveryComplete = false
+        let limit = DownloadAdmissionLimits.serverPreparationSubmissionsPerPass
+        let plans = try (1...(limit + 1)).map { try plan("episode-\($0)", choice: .optimize(targetName: "1080p")) }
+        let result = await h.manager.commitSeasonPlan(.init(newPlans: plans, retryAttempts: []))
+        try #require(result.succeeded)
+        await h.manager.admissionPumpTask?.value
+        now += 0.1 // All episode order timestamps have elapsed.
+        h.manager.admission.recoveryComplete = true
+        h.manager.pumpAdmission()
+        try #require(h.manager.admission.supervised.count == limit)
+        try #require(h.manager.admission.supervised.values.allSatisfy { $0.lane == .serverPreparation })
+        h.manager.refreshRecords()
+        let earlyPass = try #require(h.manager.admissionPumpTask)
+        await earlyPass.value
+        withKnownIssue("#616: an occupancy refresh grants the remainder before the spacing wake") {
+            #expect(h.manager.admission.supervised.count == limit)
+        }
+        now += DownloadAdmissionLimits.serverPreparationSubmissionSpacing
+        h.manager.pumpAdmission()
+        #expect(h.manager.admission.supervised.count == plans.count)
+        await h.teardown()
+    }
+
     /// B67: a season row whose metadata refresh fails (an unreachable server) waits again as
     /// planned and is retried after backoff; it never becomes a failed row.
-    @Test func aRefreshOutageDefersAPlannedRowInsteadOfFailingIt() async throws {
+    @Test(arguments: [false, true])
+    func aRefreshOutageDefersAPlannedRowInsteadOfFailingIt(behindPauseAll: Bool) async throws {
         let h = try await makeHarness("refresh-outage")
+        h.manager.setQueuePausedForTesting(behindPauseAll)
         var now: TimeInterval = 0
         h.manager.admission.now = { now }
         let result = await h.manager.commitSeasonPlan(.init(newPlans: [try plan("episode-1")],
                                                             retryAttempts: []))
-        #expect(result.succeeded)
+        try #require(result.succeeded)
+        if behindPauseAll {
+            try #require(h.manager.offlineLibrarySnapshot.queueToolbarAction == .resumeQueue)
+            let attempt = try #require(h.store.record(for: "episode-1")?.attemptID)
+            try #require(h.manager.retry(.init(ratingKey: "episode-1", attemptID: attempt)))
+        }
         try #require(await waitUntil { h.gate.heldIDs == ["episode-1"] })
         let generation = try #require(h.manager.admission.supervised["episode-1"]?.generation)
         h.gate.releaseMetadata(id: "episode-1", failing: true)
@@ -559,6 +623,16 @@ struct SeasonPlannerIntegrationTests {
         #expect(deferred.lifecycle == .planned)
         #expect(deferred.admissionIntent == .seasonPlanned)
         #expect(deferred.status == .queued)
+        if behindPauseAll {
+            // A3. The manual exemption survives the failed refresh and the next pump.
+            let snapshot = h.manager.offlineLibrarySnapshot
+            let row = try #require(snapshot.rows.first)
+            #expect(row.isWaitingForAdmission)
+            #expect(row.presentation.actions == [.pause, .delete])
+            withKnownIssue("#610: the toolbar still treats the manually resumed row as held") {
+                #expect(snapshot.queueToolbarAction == .pauseQueue)
+            }
+        }
         // Prove the backoff without racing a real timer against the deferred-row assertions.
         let backoff = try #require(h.manager.admission.requestStates["episode-1"])
         #expect(backoff.deferrals == 1)

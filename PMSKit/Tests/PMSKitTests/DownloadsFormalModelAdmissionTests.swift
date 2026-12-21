@@ -190,6 +190,42 @@ struct DownloadsFormalModelAdmissionTests {
         #expect(deferred?.history.admissionIntent == .seasonPlanned)
     }
 
+    /// A3. A manual Resume exempts just this row from Pause All. The request can wait
+    /// again for a full backoff interval after a refresh outage or a network failure.
+    @Test("A3: the toolbar can pause an exempt row waiting through backoff", arguments: [false, true])
+    func exemptWaitOffersPauseAll(networkFailure: Bool) throws {
+        typealias Caption = DownloadRowStatusCaptionPolicy
+        let facts = DownloadRowFacts(route: .forwardOnly)
+        let paused = try #require(R.reduce(Self.waitingFirstStart(), .pause(.user), facts: facts).state)
+        let resumed = try #require(R.reduce(paused, .admissionRequested(.seasonPlanned), facts: facts).state)
+        let granted = try #require(R.reduce(resumed, .admissionGranted, facts: facts).state)
+        let waiting: DownloadLifecycleState
+        if networkFailure {
+            let failed = try #require(R.reduce(granted, .transferFailed(.network), facts: facts).state)
+            waiting = try #require(R.reduce(failed, .admissionRequested(.retryRequested), facts: facts).state)
+        } else {
+            waiting = try #require(R.reduce(granted, .admissionDeferred(.seasonPlanned), facts: facts).state)
+        }
+
+        let caption = try #require(Caption.admissionWaitingCaption(
+            lifecycle: waiting.lifecycle, intent: waiting.history.admissionIntent,
+            isQueuePaused: true, isExempt: true))
+        #expect(caption == Caption.slotWaitingCaption)
+        let target = DownloadRecord(ratingKey: "resumed", title: "Resumed",
+            localURL: URL(fileURLWithPath: "/tmp/resumed.mp4"), status: waiting.lifecycle.derivedStatus,
+            lifecycle: waiting.lifecycle, admissionIntent: waiting.history.admissionIntent)
+        let snapshot = OfflineLibrarySnapshotBuilder.make(
+            records: [target], isQueuePaused: true, aggregateSpeedBytesPerSecond: nil,
+            errorMessage: { _ in nil }, displayProgress: { _ in nil },
+            statusCaption: { _, _ in caption }, isRetrying: { _ in false })
+        let row = try #require(snapshot.rows.first)
+        #expect(row.isWaitingForAdmission)
+        #expect(row.presentation.actions == [.pause, .delete])
+        withKnownIssue("#610: the toolbar treats even an exempt waiting row as held by Pause All") {
+            #expect(snapshot.queueToolbarAction == .pauseQueue)
+        }
+    }
+
     /// A1 (#475, fixed). Startup recovery used to fail a forward-only row that never started:
     ///
     /// 1. The pump grants a waiting first start (`admissionGranted`: planned to admitted, intent

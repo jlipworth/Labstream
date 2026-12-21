@@ -40,8 +40,8 @@ specs/
 
 Each subsystem has a main module, any helpers it uses, a `configs.json` manifest and a
 `README.md` with the bounds, properties and findings. For example, admission checks the queue
-and recovery protocol in `DownloadsAdmission.tla` and individual asynchronous write results in
-`DownloadsAdmissionProof.tla`. Status checks the time-dependent display in `DownloadsStatus.tla`
+and recovery protocol in `DownloadsAdmission.tla`, individual asynchronous write results in
+`DownloadsAdmissionProof.tla` and season batch order and timing in `DownloadsSeasonQueue.tla`. Status checks the time-dependent display in `DownloadsStatus.tla`
 and compares the shared queue and phase decisions with Swift in `DownloadsPresentationCheck.tla`.
 
 ## Running

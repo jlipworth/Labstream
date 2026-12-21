@@ -310,6 +310,36 @@ struct DownloadRecoveryRaceTests {
         await f.finish()
     }
 
+    /// Admission A2 (#517). Hold a first start between its grant and creation of its
+    /// task. The generation check alone cannot protect a row unchanged since the snapshot.
+    @MainActor
+    @Test("Foreground reconcile leaves an unchanged supervised static start alone")
+    func foregroundReconcileKeepsSupervisedStaticStart() async throws {
+        let f = try await P7PlaybackFixture(status: .complete)
+        let row = f.files.record("starting", status: .paused, mode: .staticByteRange,
+                                 ratingKey: "plex:starting", filename: "starting.mp4")
+        let key = DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: try #require(row.attemptID))
+        try #require(f.store.createAttemptOwnedRecord(row, attemptID: key.attemptID) == .committed(key))
+        let generation = f.manager.admission.beginSupervision(key.ratingKey, lane: .staticFile, origin: .user)
+        defer { f.manager.admission.endSupervision(key.ratingKey, generation: generation) }
+        for event in [DownloadLifecycleEvent.admissionRequested(.seasonPlanned), .admissionGranted] {
+            guard case .accepted = f.store.submitLifecycleEvent(event, for: key) else {
+                Issue.record("Expected first start to apply")
+                return
+            }
+        }
+        try #require(f.store.lifecycleState(for: key)?.lifecycle == .admitted)
+        let recovered = P6Acknowledgement<Bool>()
+        f.manager.foregroundRecoveryDidResolveForTesting = { recovered.signal($0) }
+        f.manager.noteAppSceneRecovery(.aggregateSceneBecameActive)
+        try #require(await recovered.wait(seconds: 10) == true)
+        #expect(f.manager.admission.isCurrent(key.ratingKey, generation: generation))
+        withKnownIssue("#517: foreground reconcile can fail an unchanged supervised static start") {
+            #expect(f.store.lifecycleState(for: key)?.lifecycle == .admitted)
+        }
+        await f.finish()
+    }
+
     // MARK: Fixture
 
     /// A forward-only row with its own attempt and file name, so one store can hold several.

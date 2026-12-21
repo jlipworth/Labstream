@@ -132,9 +132,10 @@ struct P6ManagerPersistenceTests {
         let initial = fixture.store()
         let key = try fixture.seed(initial, status: .paused)
         let hold = P6Hold()
+        let rejectWrites = Mutex(false)
         let store = fixture.store(index: .init { data, url in
             hold.hit()
-            if fails { throw CocoaError(.fileWriteUnknown) }
+            if rejectWrites.withLock({ $0 }) { throw CocoaError(.fileWriteUnknown) }
             try DownloadIndexFileCommitter().commit(data, to: url)
         })
         let pair = await MainActor.run {
@@ -146,6 +147,7 @@ struct P6ManagerPersistenceTests {
         }
         defer { hold.release.signal(); pair.1.invalidateInjectedSessionForTesting() }
         try #require(await pair.0.awaitStartupRecoveryForTesting())
+        rejectWrites.withLock { $0 = fails }
         hold.arm()
         let record = try #require(store.record(for: key))
         #expect(await MainActor.run { pair.0.requestAdmission(for: record, origin: .user) })
@@ -165,8 +167,81 @@ struct P6ManagerPersistenceTests {
             #expect(pair.0.admission.supervised[key.ratingKey] == nil)
             #expect(!pair.1.isTrackingTransfer(ratingKey: key.ratingKey))
         }
+
+        // Admission A4. A later flush can commit the dirty full snapshot after the
+        // manager has finished handling the failed write. No new Resume is needed.
+        guard fails else { return }
+        let ticket = store.currentPersistenceTicket()
+        rejectWrites.withLock { $0 = false }
+        guard case .committed(let revision) = await store.flushPersistence(through: ticket, timeout: 2) else {
+            Issue.record("Expected the dirty admission request to commit on retry")
+            return
+        }
+        try #require(revision >= ticket.revision)
+        try #require(store.record(for: key)?.admissionIntent == .retryRequested)
+        try #require(fixture.store().record(for: key)?.admissionIntent == .retryRequested)
+        await MainActor.run {
+            pair.0.pumpAdmission()
+            withKnownIssue("#611: the original failed proof still blocks the committed request") {
+                #expect(pair.0.admission.supervised[key.ratingKey] != nil)
+            }
+        }
     }
 
+    /// Admission A5. Activation publishes ready before the initial task reconciliation
+    /// has proved its write. Exercise that second boundary independently of the index load.
+    @MainActor
+    @Test("Admission recovers after the launch reconcile write fails and a foreground pass succeeds")
+    func launchReconcileCanRecover() async throws {
+        let fixture = try P6Fixture()
+        let key = try fixture.seed(fixture.store(), status: .downloading)
+        let rejectWrites = Mutex(false)
+        let failure = P6Acknowledgement<Bool>()
+        let store = fixture.store(index: .init { data, url in
+            if rejectWrites.withLock({ $0 }) {
+                failure.signal(true)
+                throw CocoaError(.fileWriteUnknown)
+            }
+            try DownloadIndexFileCommitter().commit(data, to: url)
+        })
+        rejectWrites.withLock { $0 = true }
+        defer { rejectWrites.withLock { $0 = false } }
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [])
+        defer { session.invalidateInjectedSessionForTesting() }
+        let manager = DownloadTestFiles.manager(
+            appModel: AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "launch-reconcile")),
+            store: store, session: session, registerForBackgroundEvents: false)
+        manager.setQueuePausedForTesting(false)
+        try #require(await failure.wait(seconds: 5) == true)
+        try #require(store.record(for: key)?.status == .failed)
+        try #require(manager.startupRecoveryState == .ready)
+        try #require(!manager.admission.recoveryComplete)
+        // Keep writes failing through a second reconcile. Its acknowledgement gives the
+        // initial worker time to report failure without a wall-clock wait for startup.
+        let failedForeground = P6Acknowledgement<Bool>()
+        manager.foregroundRecoveryDidResolveForTesting = { failedForeground.signal($0) }
+        manager.noteAppSceneRecovery(.aggregateSceneBecameActive)
+        try #require(await failedForeground.wait(seconds: 5) == false)
+
+        rejectWrites.withLock { $0 = false }
+        guard case .committed = await store.flushPersistence(timeout: 2) else {
+            Issue.record("Expected the launch repair to be durable")
+            return
+        }
+        let foreground = P6Acknowledgement<Bool>()
+        manager.foregroundRecoveryDidResolveForTesting = { foreground.signal($0) }
+        manager.noteAppSceneRecovery(.aggregateSceneBecameActive)
+        try #require(await foreground.wait(seconds: 10) == true)
+        manager.retryDownloadStartupRecovery()
+        let record = try #require(store.record(for: key))
+        try #require(manager.requestAdmission(for: record, origin: .user))
+        await manager.drainManagerOperationsForTesting()
+        try #require(manager.admissionPersistenceProofs[key] == nil)
+        manager.pumpAdmission()
+        withKnownIssue("#612: a successful foreground pass leaves the initial admission gate closed") {
+            #expect(manager.admission.recoveryComplete && manager.admission.supervised[key.ratingKey] != nil)
+        }
+    }
 }
 
 // MARK: - P6ManagerReworkTests

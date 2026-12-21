@@ -1,0 +1,102 @@
+---------------------- MODULE DownloadsAdmissionProof ----------------------
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+Admission.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadStore.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadStoreAsyncContract.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/RevisionedPersistenceWriter.swift
+EXTENDS DownloadsReducer, DownloadsQueue
+
+\* A single parked attempt, recovery open, queue running and a free lane.
+\* Stop at beginSupervision. DownloadsAdmission covers the start itself.
+\* A Pause can fence a waiter already inside store.resolve. A later Resume All
+\* may request the very same state again on the same attempt. Each new request
+\* here writes a distinct revision, so its number also names its fresh proof UUID.
+CONSTANTS MaxRequests, CanFail, Mutation,
+          FixRecheck   \* PROPOSED (#611): recheck a proof after its first wait failed
+ASSUME /\ MaxRequests \in Nat \ {0} /\ {CanFail, FixRecheck} \subseteq BOOLEAN
+       /\ Mutation \in {"none", "ignoreProof", "ignoreID"}
+
+VARIABLES disk, committed,      \* durable full snapshot and its revision
+          row, revision,        \* accepted in the store, possibly still dirty
+          proof,                \* admissionPersistenceProofs[key], 0 means absent
+          resolving,            \* requests whose deadline has not returned
+          granted               \* supervised start
+vars == <<disk, committed, row, revision, proof, resolving, granted>>
+
+Parked == [InitialState("paused") EXCEPT !.pauseCause = "user"]
+Request == EvIntent("admissionRequested", "retryRequested")
+Requested == Reduce(Parked, Request, NoFacts).state
+
+Init ==
+    /\ disk = Parked /\ committed = 0
+    /\ row = disk /\ revision = 0
+    /\ proof = 0 /\ resolving = {} /\ granted = FALSE
+
+\* requestAdmission submits the event synchronously and starts a bounded wait.
+Resume ==
+    /\ ~granted /\ ~WaitingIn(row) /\ revision < 2 * MaxRequests
+    /\ LET t == Reduce(row, Request, NoFacts) IN IsApplied(t) /\ row' = t.state
+    /\ revision' = revision + 1 /\ proof' = revision'
+    /\ resolving' = resolving \cup {proof'}
+    /\ UNCHANGED <<disk, committed, granted>>
+
+\* fenceManagerOperations drops this proof immediately. An earlier result
+\* may still reach its guard after a subsequent request has replaced it.
+Pause ==
+    /\ ~granted /\ WaitingIn(row)
+    /\ LET t == Reduce(row, Ev("admissionWithdrawn"), NoFacts) IN IsApplied(t) /\ row' = t.state
+    /\ revision' = revision + 1 /\ proof' = 0
+    /\ UNCHANGED <<disk, committed, resolving, granted>>
+
+\* The worker can finish late. A flush of the dirty revision or a newer
+\* full snapshot also proves every earlier ticket through this revision.
+Commit ==
+    /\ committed < revision
+    /\ disk' = row /\ committed' = revision
+    /\ UNCHANGED <<row, revision, proof, resolving, granted>>
+
+\* All waiting submissions capture the same lifecycle and history (Requested).
+\* The UUID check still matters when the row goes away and comes back to it.
+Resolve(id) ==
+    /\ id \in resolving /\ committed >= id
+    /\ resolving' = resolving \ {id}
+    /\ proof' = IF row = Requested /\ (proof = id \/ Mutation = "ignoreID")
+                THEN 0 ELSE proof
+    /\ UNCHANGED <<disk, committed, row, revision, granted>>
+
+\* A failed flush or a deadline expires. The continuation returns without
+\* clearing the proof. Neither outcome cancels subsequent disk writes.
+FailedWait ==
+    /\ CanFail /\ proof \in resolving /\ committed < proof
+    /\ resolving' = resolving \ {proof}
+    /\ UNCHANGED <<disk, committed, row, revision, proof, granted>>
+
+\* PROPOSED (#611): re-observe an uncertain ticket, releasing only the still-current
+\* proof once a commit covers it. No grant based just on an expired deadline.
+Recheck ==
+    /\ FixRecheck /\ proof # 0 /\ proof \notin resolving
+    /\ proof = revision /\ committed >= proof /\ row = Requested
+    /\ proof' = 0
+    /\ UNCHANGED <<disk, committed, row, revision, resolving, granted>>
+
+Pump ==
+    /\ ~granted /\ WaitingIn(row) /\ (proof = 0 \/ Mutation = "ignoreProof")
+    /\ granted' = TRUE
+    /\ UNCHANGED <<disk, committed, row, revision, proof, resolving>>
+
+ResolveAny == \E id \in resolving : Resolve(id)
+Next == Resume \/ Pause \/ Commit \/ ResolveAny \/ FailedWait \/ Recheck \/ Pump
+Spec == Init /\ [][Next]_vars
+\* No fairness on the user or the disk. Progress is conditional on an actual
+\* commit. Even scheduling every enabled pass cannot remove a stranded proof.
+FairSpec == Spec /\ WF_vars(ResolveAny) /\ WF_vars(Recheck) /\ WF_vars(Pump)
+
+TypeOK ==
+    /\ {row, disk} \subseteq {Parked, Requested}
+    /\ revision \in 0..(2 * MaxRequests) /\ committed \in 0..revision
+    /\ proof \in {0, revision} /\ resolving \subseteq 1..revision
+    /\ granted \in BOOLEAN
+GrantRequiresCommit == granted => WaitingIn(row) /\ committed = revision /\ disk = row
+PauseFencesProof == ~WaitingIn(row) => proof = 0 /\ ~granted
+DurableRequestServed == (WaitingIn(row) /\ committed = revision) ~> (granted \/ ~WaitingIn(row))
+=============================================================================
