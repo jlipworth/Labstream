@@ -182,11 +182,8 @@ extension DownloadManager {
         let server = backendSession.baseURL
         let token = backendSession.token
         let backend = metadata.resolvedBackendKind(ratingKey: record.ratingKey)
-        recordDownloadDiagnostic("downloads.side_assets_rehydrate", fields: [
-            "download_id": .identifier(record.ratingKey),
-            "backend": .label(backend.rawValue),
-            "reason": .label(reason),
-        ])
+        recordDownloadDiagnostic("downloads.side_assets_rehydrate", for: record.ratingKey,
+            fields: DownloadDiagnostics.backend(backend.rawValue, reason: reason))
         switch backend {
         case .plex:
             // Poster and chapter refs are present in OfflineMetadata, so restart them immediately.
@@ -788,8 +785,7 @@ extension DownloadManager {
             let policy = SideAssetRequestPolicy.conservativeDefault
             if pendingRequests.count > policy.maximumConcurrentRequests {
                 await MainActor.run {
-                    self.recordDownloadDiagnostic("downloads.side_cache_throttled", fields: [
-                        "download_id": .identifier(attemptKey.ratingKey),
+                    self.recordDownloadDiagnostic("downloads.side_cache_throttled", for: attemptKey.ratingKey, fields: [
                         "asset": .label("chapter_images"),
                         "request_count": .int(pendingRequests.count),
                         "maximum_concurrency": .int(policy.maximumConcurrentRequests),
@@ -839,8 +835,7 @@ extension DownloadManager {
                 }
             }
             await MainActor.run {
-                self.recordDownloadDiagnostic("downloads.side_cache_complete", fields: [
-                    "download_id": .identifier(attemptKey.ratingKey),
+                self.recordDownloadDiagnostic("downloads.side_cache_complete", for: attemptKey.ratingKey, fields: [
                     "asset": .label("chapter_images"),
                     "requested_count": .int(pendingRequests.count),
                     "downloaded_count": .int(downloadedCount),

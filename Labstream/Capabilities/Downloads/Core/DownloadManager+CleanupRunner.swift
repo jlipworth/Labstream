@@ -351,10 +351,8 @@ extension DownloadManager {
         }
         let removal = await submission.observe(deadline: .after(30))
         guard case .committed = removal else { return .failed }
-        recordDownloadDiagnostic("downloads.cleanup_intent_retired", fields: [
-            "download_id": .identifier(intent.attemptKey.ratingKey),
-            "operation": .label(Self.cleanupOperationLabel(intent.operation)),
-        ])
+        recordDownloadDiagnostic("downloads.cleanup_intent_retired", for: intent.attemptKey.ratingKey,
+            fields: ["operation": .label(Self.cleanupOperationLabel(intent.operation))])
         return .retired
     }
 
@@ -535,8 +533,7 @@ extension DownloadManager {
               !plexClaimedTitles(for: intent).contains(queueTitle) else { return .waiting }
 
         let outcome = queue.cleanupOutcome(queueTitle: queueTitle)
-        recordDownloadDiagnostic("downloads.optimize_cleanup_outcome", fields: [
-            "download_id": .identifier(intent.attemptKey.ratingKey),
+        recordDownloadDiagnostic("downloads.optimize_cleanup_outcome", for: intent.attemptKey.ratingKey, fields: [
             "outcome": .label(Self.plexOutcomeLabel(outcome)),
             "create": .label(intent.plexCreate?.rawValue ?? "unknown"),
         ])
@@ -561,10 +558,8 @@ extension DownloadManager {
                 nowEpochSeconds: Date().timeIntervalSince1970,
                 mayRetire: mayExpire) {
             case .retire:
-                recordDownloadDiagnostic("downloads.optimize_cleanup_expired", fields: [
-                    "download_id": .identifier(intent.attemptKey.ratingKey),
-                    "outcome": .label(Self.plexOutcomeLabel(outcome)),
-                ])
+                recordDownloadDiagnostic("downloads.optimize_cleanup_expired", for: intent.attemptKey.ratingKey,
+                    fields: ["outcome": .label(Self.plexOutcomeLabel(outcome))])
                 return await retire(intent)
             case .retain(let minimumDelay):
                 return .retained(minimumDelaySeconds: minimumDelay)
