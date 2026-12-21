@@ -698,10 +698,11 @@ Recovery also:
   forward-only rows a granted start may still own. It compares attempt and mutation
   generation to leave rows changed during the task listing alone. An unchanged static row
   between admission and task creation can still be failed under its supervisor
-  ([#517](https://github.com/jlipworth/Labstream/issues/517)). The manager separately
-  keeps the interrupted static keys from before the task listing. A user pause during
-  the listing can survive the store check and then be undone by automatic retry
-  ([#626](https://github.com/jlipworth/Labstream/issues/626)).
+  ([#517](https://github.com/jlipworth/Labstream/issues/517)).
+- retries interrupted static transfers from their durable checkpoint or from byte zero.
+  The manager skips live tasks and checks the current attempt's pause cause before
+  admitting a retry. A user pause during the task listing therefore holds even if the
+  earlier snapshot included that row ([#626](https://github.com/jlipworth/Labstream/issues/626)).
 - fails a Jellyfin download or retry with "version no longer available" when the requested
   MediaSource has disappeared, instead of silently fetching another edition;
 - treats sign-out of a backend as a resumable pause of that backend's active rows. Records

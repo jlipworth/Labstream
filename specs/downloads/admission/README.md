@@ -86,16 +86,25 @@ check, or suppress a valid retry. There is one free slot and no crash during the
 
 `DownloadsRedrive.tla` separates the store's reconciliation from the manager's
 later automatic retry. It follows one static row, with the queue open, the backend
-available and a free lane. A metadata request with no task, a task-less partial
-checkpoint and a live transfer exercise the three paths. The user can pause before
+available and a free lane. It distinguishes an outstanding metadata request,
+interrupted transfers with and without a checkpoint, and a live task. The user can pause before
 the snapshot or during enumeration. There is no Resume, replacement, deletion or
 old metadata response in this run.
 
-The store checks the observed generation. The manager keeps a separate list of keys.
-A10 reaches a media request even when the store correctly ignored a changed row.
-The proposed check consults the current pause cause before retrying. The progress
-checks still require an interrupted download to resume and a foreground pass to settle
-under weak fairness. A live task must not be duplicated.
+The store skips rows whose generation changed during enumeration. The manager also
+checks the current attempt's pause cause before retrying a key from the earlier snapshot
+(A10, [#626](https://github.com/jlipworth/Labstream/issues/626)). `Redrive-Current-A10-RespectPause`
+checks that a user pause prevents both admission and transfer. Under weak fairness,
+interrupted transfers must resume and the pass must finish. A live task must not be
+duplicated. The two `NoRetry` cases suppress the retry for each checkpoint condition
+separately. Each must violate `InterruptedWorkResumes`. A metadata request may still
+have a supervisor (#517), so the model does not require a retry for that case.
+
+`Redrive-Faithful-A10-off` removes the cause check and catches the unwanted retry.
+`Redrive-Faithful-A10-off-PauseDuringListing` lets that retry proceed to the media request.
+`SeasonPlannerIntegrationTests.foregroundRecoveryRespectsPause` covers both pause timings
+in Swift. `foregroundRecoveryResumesInterruptedStaticTransfer` checks the requested byte
+offset with and without a checkpoint, then repeats recovery with the task still live.
 
 ## Reproducible findings
 
@@ -113,7 +122,6 @@ inside `withKnownIssue` so a change in behavior requires review.
 | A7 [#616](https://github.com/jlipworth/Labstream/issues/616) | Grant two prep starts. An occupancy refresh grants a third before the timer. Retain the per-server budget across passes. | `SeasonPlannerIntegrationTests.prepSpacingSurvivesAnOccupancyRefresh` |
 | A8 [#621](https://github.com/jlipworth/Labstream/issues/621) | A refresh grants the same episode while its deferral write is pending. Keep the row ineligible through the backoff update. | `SeasonPlannerIntegrationTests.deferralWriteKeepsTheNextGrantBehindBackoff` |
 | A9 [#622](https://github.com/jlipworth/Labstream/issues/622) | Pause a first start while metadata is in flight, then resume the same attempt. The older reply can start a transfer before the newer one reports the Part missing. Recheck the supervisor across the lookup. | `SeasonPlannerIntegrationTests.supersededSeasonRefreshCannotStartAfterResume` |
-| A10 [#626](https://github.com/jlipworth/Labstream/issues/626) | Pause a static episode while foreground recovery lists tasks. Its saved key can start a fresh retry without Resume. Respect the later user pause. | `SeasonPlannerIntegrationTests.foregroundRecoveryRespectsPause` |
 
 ## Limits
 

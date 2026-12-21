@@ -3535,23 +3535,17 @@ extension DownloadManager {
         return current
     }
 
-    /// #169: auto-resume static byte-range downloads that a hard app kill interrupted mid-transfer.
-    ///
-    /// `nsurlsessiond` keeps a background range task running while the app is merely suspended, but
-    /// once the OS terminates the app under memory pressure (likely on a multi-hour 4K download),
-    /// the next remainder can't auto-start — `reconcile` parks rows with a durable partial `.paused`
-    /// and rows whose first body never committed `.failed`. `candidateKeys` (captured BEFORE
-    /// reconcile) are the rows
-    /// that were ACTIVELY transferring, so resuming them honors a system interruption while leaving a
-    /// user's deliberate pause alone. `retry` rebuilds the request and continues from the durable
-    /// partial (or byte 0). Rows whose background task DID survive are in `liveKeys` (already
-    /// continuing) and skipped.
+    /// #169: reconcile parks interrupted static transfers as paused with a checkpoint or failed
+    /// without one. The candidate list predates task enumeration, so check the current attempt's
+    /// pause cause before scheduling a retry. The user may have paused during the listing (#626).
     private func resumeInterruptedStaticByteRangeDownloads(candidateKeys: [String], liveKeys: Set<String>) {
         for ratingKey in candidateKeys.sorted() where !liveKeys.contains(ratingKey) {
             guard let record = records.first(where: { $0.ratingKey == ratingKey }),
                   let key = attemptKey(for: record),
                   !store.isDeletionPending(for: key),
-                  record.status == .paused || record.status == .failed else { continue }
+                  let state = store.lifecycleState(for: key),
+                  state.lifecycle == .paused || state.lifecycle == .failed,
+                  state.history.pauseCause != .user else { continue }
             recordDownloadDiagnostic("downloads.range_auto_resume", for: ratingKey,
                 fields: ["reason": .label("launch_interrupted")])
             resumeStaticRangeWhenReady(ratingKey: ratingKey, reason: "launch_interrupted")
