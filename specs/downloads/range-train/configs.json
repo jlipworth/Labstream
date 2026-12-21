@@ -53,7 +53,63 @@
       "PauseKeepsFinishedSegment"
     ]
   },
+  "presets": {
+    "restart": {
+      "spec": "DownloadsRangeRestart",
+      "specification": "Spec",
+      "check_deadlock": false,
+      "constants": {
+        "Limit": "3", "Source": "\"once\"", "AllowLateSample": "TRUE",
+        "FixR5": "FALSE", "FixR6": "FALSE", "ClearOnly": "FALSE"
+      },
+      "invariants": ["TypeOK", "ExhaustionOnly"]
+    }
+  },
   "configs": {
+    "Current-RestartStable": {
+      "preset": "restart",
+      "expect": "pass",
+      "constants": { "Source": "\"stable\"" },
+      "invariants": ["TypeOK", "ExhaustionOnly", "PublishedFromCurrentTrain"],
+      "properties": ["AttemptSettles"]
+    },
+    "Current-RestartOnce": {
+      "preset": "restart",
+      "expect": "pass",
+      "properties": ["AttemptSettles"]
+    },
+    "Finding-R5-ReplayedHead": {
+      "preset": "restart",
+      "expect": "violation TEMPORAL",
+      "note": "AttemptSettles fails when every first append clears the validator restart history.",
+      "constants": { "Source": "\"changing\"" },
+      "properties": ["AttemptSettles"]
+    },
+    "Proposed-R5-KeepRestartCharges": {
+      "preset": "restart",
+      "expect": "pass",
+      "constants": { "Source": "\"changing\"", "FixR5": "TRUE" },
+      "properties": ["AttemptSettles"]
+    },
+    "Finding-R6-RestartKeepsOldBytes": {
+      "preset": "restart",
+      "expect": "violation PublishedFromCurrentTrain",
+      "constants": { "AllowLateSample": "FALSE" },
+      "invariants": ["PublishedFromCurrentTrain"]
+    },
+    "Mutant-R6-ClearWithoutEpoch": {
+      "preset": "restart",
+      "expect": "violation PublishedFromCurrentTrain",
+      "constants": { "ClearOnly": "TRUE" },
+      "invariants": ["PublishedFromCurrentTrain"]
+    },
+    "Proposed-R6-EpochOverlay": {
+      "preset": "restart",
+      "expect": "pass",
+      "constants": { "FixR6": "TRUE", "FixR5": "TRUE" },
+      "invariants": ["TypeOK", "ExhaustionOnly", "PublishedFromCurrentTrain"],
+      "properties": ["AttemptSettles"]
+    },
     "Current-MissingValidator": {
       "expect": "pass",
       "constants": { "NSeg": "2", "MaxRestarts": "1", "AdoptedEvidence": "\"missing\"" },

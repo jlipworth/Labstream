@@ -231,6 +231,111 @@ struct DownloadRecoveryRaceTests {
         #expect(!FileManager.default.fileExists(atPath: stash.path))
     }
 
+    /// A different ETag at the same offset must not grant unlimited retries
+    /// or keep the discarded prefix in the Downloads total. The DEBUG segment
+    /// size override also allows the two responses to overlap before pinning.
+    @MainActor
+    @Test("A validator restart discards old progress and bounds repeated prefix replays",
+          arguments: [true, false])
+    func changedResourceRestart(stabilizes: Bool) async throws {
+        let fixture = try P6Fixture()
+        let store = fixture.store()
+        let requests = TestHeldURLRequests()
+        let stub = TestURLProtocolStub(route: .host(host), holding: requests)
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
+        try prepare(session, fixture)
+        let manager = DownloadTestFiles.manager(appModel: AppModel(identity: PlatformClientIdentity.make(
+            clientIdentifier: "range-restart")), store: store, session: session,
+            cleanupIntentJournal: DownloadCleanupIntentJournal(
+                directory: store.durableCleanupAuthorityDirectory, persistence: .live),
+            registerForBackgroundEvents: false)
+        try #require(await manager.awaitStartupRecoveryForTesting())
+        let finalizers = FinalizerRequests()
+        session.onFinalizerRequest = { finalizers.append($0) }
+
+        let size = body.count
+        let replacement = Data(repeating: 8, count: size)
+        let total = 2 * size
+        var row = fixture.record()
+        row.metadata?.sourcePartSize = total
+        let key = DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: try #require(row.attemptID))
+        try #require(await store.createAttemptOwnedRecordAsync(row, attemptID: key.attemptID) == .committed(key))
+        // Join cancellations before the directory and URLProtocol route go away.
+        DownloadTestFiles.onCleanup { @MainActor in
+            session.onChange = nil
+            session.onError = nil
+            finalizers.all.forEach { session.abandonFinalizerRequest($0) }
+            session.cancel(attemptKey: key)
+            _ = await eventually { await session.healthTasksForTesting().isEmpty }
+            await session.drainRangeIOForTesting()
+            await manager.scheduledRefreshTaskForTesting?.value
+            await manager.drainManagerOperationsForTesting()
+            stub.invalidate()
+        }
+        try session.start(ratingKey: key.ratingKey, from: URL(string: "https://\(host)/body")!,
+                          expectedBytes: total, byteRangeCheckpoint: true)
+        // Normal sizing exercises a short head and a server ignoring If-Range.
+        // With --vp-probe-range-segment-bytes 65536 both requests precede the pin.
+        let overlap = StaticRangeTransferConfiguration.segmentBytes == size
+        let limit = StaticRangeRetryBudget().maxValidatorChangeRestarts
+        for cycle in 0...limit {
+            let pair = await requests.waitForCount(2 * cycle + (overlap ? 2 : 1))
+            let head = try #require(pair.dropFirst(2 * cycle).first { $0.range?.hasPrefix("bytes=0-") == true })
+            if overlap {
+                try #require(pair.count == 2 * cycle + 2)
+                try #require(pair.suffix(2).allSatisfy { $0.request.value(forHTTPHeaderField: "If-Range") == nil })
+            }
+            let recovered = stabilizes && cycle > 0
+            head.finish(status: 206, body: recovered ? replacement : body, headers: [
+                "Content-Range": "bytes 0-\(size - 1)/\(total)", "Content-Length": "\(size)",
+                "ETag": recovered ? "\"v2\"" : "\"v1\""])
+            try #require(await wait { store.record(for: key)?.bytes == size })
+            try #require(store.rangeValidator(for: key) != nil)
+            let sent = await requests.waitForCount(2 * cycle + 2)
+            let tail = try #require(sent.suffix(2).first { $0.range == "bytes=\(size)-\(total - 1)" })
+            tail.respond(status: 206, body: replacement, headers: [
+                "Content-Range": "bytes \(size)-\(total - 1)/\(total)", "Content-Length": "\(size)", "ETag": "\"v2\""])
+            if stabilizes && cycle == 0 {
+                // Before validation Swift clamps live bytes just below completion.
+                try #require(await eventually { @MainActor in
+                    manager.makeOfflineLibrarySnapshot(from: store.records).aggregateStats.downloadedBytes == total - 1
+                })
+            }
+            tail.complete()
+            if recovered {
+                try #require(await wait { finalizers.count == 1 })
+                await session.drainRangeIOForTesting()
+                let file = try #require(store.attemptWorkingFileURL(for: key))
+                #expect(try Data(contentsOf: file) == replacement + replacement)
+                #expect(store.lifecycleState(for: key)?.lifecycle == .finalizing)
+                return
+            }
+            try #require(await wait {
+                requests.count > 2 * cycle + 2 || store.record(for: key)?.status == .failed
+            })
+            await session.drainRangeIOForTesting()
+            let current = try #require(store.record(for: key))
+            try #require(current.bytes == 0)
+            try #require(store.durableStaticRangeCheckpointSize(for: key) == 0)
+            try #require(store.rangeValidator(for: key) == nil)
+            if cycle < limit { try #require(current.status == .downloading) }
+            if stabilizes {
+                let snapshot = manager.makeOfflineLibrarySnapshot(from: store.records)
+                let bytes = snapshot.aggregateStats.downloadedBytes
+                let percent = snapshot.activeTransferPercentage
+                #expect((bytes == 0 && percent == 0) || (bytes == total - 1 && percent == 99))
+                withKnownIssue("#624: the previous train's optimistic count survives a full restart") {
+                    #expect(bytes == 0 && percent == 0)
+                }
+            }
+        }
+        let status = try #require(store.record(for: key)?.status)
+        #expect(status == .failed || (status == .downloading && requests.count > 2 * (limit + 1)))
+        withKnownIssue("#623: a replay of the same prefix replenishes the validator budget") {
+            #expect(status == .failed)
+        }
+    }
+
     // MARK: 3. A lease wait that runs out
 
     /// The working path stays leased past the publication's deadline. The publication used to
