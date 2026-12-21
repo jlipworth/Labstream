@@ -51,11 +51,10 @@
 (*    adoption deadline elapse only once no create request is in flight    *)
 (*    (180 s and 24 h against a request timeout), and the cleanup runner   *)
 (*    keeps an intent whose create may still land.  The 24 h Plex render   *)
-(*    deadline (`dayOut`, PlexOptimizeDeadlinePolicy) comes after the      *)
-(*    grace, and does not pass while a poll that would act is pending:     *)
-(*    the poll interval is seconds, so a current poller that has           *)
-(*    something to do does it within the day.  A poll with nothing to do   *)
-(*    lets the day run out, and then fails the row.                        *)
+(*    deadline runs from the original prep start. It can pass while a    *)
+(*    poll is pending or before the grace of a very late create expires. *)
+(*    A poll sees a completed render first, then checks the deadline,    *)
+(*    then considers queue status and the create-visibility grace.        *)
 (*  - The hand-off waits for a static transfer slot                        *)
 (*    (awaitStaticHandoffRoom, #414).  While it waits the row no longer    *)
 (*    counts in the prep lane.  `slotFree` is the environment's:           *)
@@ -364,10 +363,8 @@ PlexCreates(r) == (FixB35 => ~render[r]) /\ JobAbsent(r) /\ ~disp[r]
 ProvenMissing(r) == ~render[r] /\ JobAbsent(r) /\ disp[r] /\ grace[r]
 PlexSeesFailedJob(r) == ~render[r] /\ job[r] = "failed"
 \* A current poll has something to do other than wait.
-PlexPollActs(r) ==
-    PlexAdopts(r) \/ PlexCreates(r) \/ (FixB37 /\ ProvenMissing(r)) \/ PlexSeesFailedJob(r)
-PlexPollDue(r) ==
-    up /\ PlexPollActs(r) /\ \E p \in Pollers : pc[r][p] = "poll" /\ Current(r, p)
+PlexTimeout(r) ==
+    ~render[r] /\ dayOut[r] /\ (~FixDeadlineAfterCreate \/ disp[r])
 
 PlexPoll(r, p) ==
     /\ up /\ IsPlex(r) /\ pc[r][p] = "poll" /\ Current(r, p)
@@ -380,23 +377,21 @@ PlexPoll(r, p) ==
           /\ UNCHANGED <<rowVars, poller>>
        \/ \* PlexOptimizePrepPolicy.action = create: the queue item is proven
           \* absent and no create was ever dispatched.
-          /\ PlexCreates(r)
+          /\ ~PlexTimeout(r) /\ PlexCreates(r)
           /\ SetPc(r, p, "dispatch")
           /\ UNCHANGED <<rowVars, poller>>
        \/ \* failMissingCreate: dispatched, still absent after the grace (B37).
-          /\ FixB37
-          /\ ProvenMissing(r)
+          /\ ~PlexTimeout(r) /\ FixB37 /\ ProvenMissing(r)
           /\ FailRow(r, p, "server")
           /\ UNCHANGED <<exists, mode, disp, ident>>
        \/ \* The queue item reports a failed render.
-          /\ PlexSeesFailedJob(r)
+          /\ ~PlexTimeout(r) /\ PlexSeesFailedJob(r)
           /\ FailRow(r, p, "server")
           /\ UNCHANGED <<exists, mode, disp, ident>>
        \/ \* optimizeTimedOut: nothing is rendered and the 24 h deadline passed.
           \* The poll looks at the deadline before it decides to create, so
-          \* this is enabled beside the create branch (finding S2).
-          /\ ~render[r] /\ dayOut[r]
-          /\ FixDeadlineAfterCreate => disp[r]
+          \* an expired poll cannot decide to create (finding S2).
+          /\ PlexTimeout(r)
           /\ FailRow(r, p, "server")
           /\ UNCHANGED <<exists, mode, disp, ident>>
     /\ UNCHANGED <<journalVars, clockVars, serverVars, envVars, up, ghostVars, env>>
@@ -548,12 +543,15 @@ Respond(r, p) ==
 \* one durable write turns the prep row into a static-range row.  Plex keeps
 \* the attempt and starts its transfer; Emby replaces the attempt, and the
 \* replacement names no job.
-Handoff(r, p) ==
+HandoffReady(r, p) ==
     /\ up /\ pc[r][p] \in HandoffStates
     \* awaitStaticHandoffRoom: a finished render waits until a static transfer
     \* slot is free, outside the prep lane.  The hand-off's own transfer then
     \* holds the slot.
     /\ pc[r][p] = "found" => slotFree
+
+Handoff(r, p) ==
+    /\ HandoffReady(r, p)
     /\ exists[r] /\ mode[r] = "prep"
     /\ MutantHandoffUnchecked \/ Current(r, p)
     /\ mode' = Upd(mode, r, "static")
@@ -578,9 +576,11 @@ Handoff(r, p) ==
                         THEN "pending" ELSE intent[r])
     /\ UNCHANGED <<exists, strayIntent, clockVars, serverVars, envVars, up, posts, env>>
 
-\* The hand-off is refused before it commits (the storage cap).
+\* Both backends check the storage cap at handoff, after the slot wait
+\* for a finished job. Emby reuse can skip the wait. The reducer update
+\* is submitted before awaiting durability; model a successful write.
 HandoffRefused(r, p) ==
-    /\ up /\ pc[r][p] \in HandoffStates /\ Current(r, p)
+    /\ HandoffReady(r, p) /\ Current(r, p)
     /\ EnvOK /\ EnvStep
     /\ FailRow(r, p, "storage")
     /\ UNCHANGED <<exists, mode, disp, ident, journalVars, clockVars, serverVars, envVars, up, ghostVars>>
@@ -660,13 +660,9 @@ GraceElapses(r) ==
     /\ grace' = Upd(grace, r, TRUE)
     /\ UNCHANGED <<rowVars, journalVars, expired, dayOut, serverVars, envVars, up, memVars, ghostVars, env>>
 
-\* The Plex render deadline: a day after the prep began.  It does not pass
-\* while a current poll has something to do.
+\* Wall time advances independently of whether a poll would have acted.
 DayElapses(r) ==
     /\ IsPlex(r) /\ exists[r] /\ mode[r] = "prep" /\ ~dayOut[r]
-    /\ disp[r] => grace[r]
-    /\ post[r] # "sent"
-    /\ ~PlexPollDue(r)
     /\ dayOut' = Upd(dayOut, r, TRUE)
     /\ UNCHANGED <<rowVars, journalVars, grace, expired, serverVars, envVars, up, memVars,
                    ghostVars, env>>
@@ -974,15 +970,15 @@ ClaimedJobNotCancelled ==
     [][\A r \in Rows :
           job'[r] = "cancelled" /\ job[r] # "cancelled" => ~Claims(r)]_vars
 
-\* B37.  A create that is proven missing (dispatched, absent after the grace,
-\* nothing rendered) fails the row then.  The render deadline never runs out
-\* on a current poller that is watching such a row: before the fix it did,
-\* a day later.
-MissingCreateFailsBeforeDeadline ==
-    [][\A r \in Rows :
-          (dayOut'[r] /\ ~dayOut[r])
-             => ~(up /\ ProvenMissing(r) /\ post[r] = "none"
-                  /\ \E p \in Pollers : pc[r][p] = "poll" /\ Current(r, p))]_vars
+\* B37 is a decision on a live poll, not a guarantee about poll timing.
+\* The grace has passed and both metadata and queue are conclusive. Failure
+\* must already be possible without advancing the clock to the deadline.
+MissingCreateRejectedOnPoll ==
+    \A r \in PlexRows, p \in Pollers :
+        (/\ up /\ session /\ pc[r][p] = "poll" /\ Current(r, p)
+         /\ ~dayOut[r] /\ ProvenMissing(r) /\ post[r] = "none")
+        => ENABLED (PlexPoll(r, p) /\ rs'[r].lifecycle = "failed"
+                                  /\ rs'[r].lastFailure = "server")
 
 \* A row that holds a render and waits for a static slot is not failed by
 \* anything but the hand-off's own storage refusal: the render deadline, the
@@ -990,9 +986,10 @@ MissingCreateFailsBeforeDeadline ==
 WaitingForSlotFailsOnlyForStorage ==
     [][\A r \in Rows :
           (/\ up /\ up'
-           /\ \E p \in Pollers : pc[r][p] = "found" /\ Current(r, p)
+           /\ \E p \in Pollers : pc[r][p] \in HandoffStates /\ Current(r, p)
            /\ rs'[r].lifecycle = "failed")
-             => rs'[r].lastFailure = "storage"]_vars
+             => /\ rs'[r].lastFailure = "storage"
+                /\ (slotFree \/ \E p \in Pollers : pc[r][p] = "reuse" /\ Current(r, p))]_vars
 
 \* Finding S2.  The render deadline never fails a row whose create was never
 \* dispatched: with nothing rendered, no job and no dispatch on record, the

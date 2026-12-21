@@ -166,6 +166,41 @@ struct ServerPrepRunnerIntegrationTests {
         for index in 0..<cap { manager.admission.invalidate("emby:fill-\(index)") }
     }
 
+    /// S2. Run the real resumed poll before any create, and with a recent dispatch
+    /// whose visibility grace has not expired. Neither fixture has a render.
+    @Test(arguments: [false, true])
+    func plexExpiredPollChecksThePersistedStart(dispatched: Bool) async throws {
+        let fixture = try await PrepRunnerFixture()
+        let now = Date().timeIntervalSince1970
+        let key = try await fixture.seed(.plex, active: false, dispatchedAt: dispatched ? now - 5 : nil,
+                                         startedAt: now - 48 * 3_600)
+        fixture.manager.resumePendingServerPrepDownloads()
+        try #require(await fixture.wait {
+            fixture.store.record(for: key)?.status == .failed || fixture.wire.value.creates > 0
+        })
+        let timedOut = fixture.manager.lastError[key.ratingKey] == .optimizeTimedOut
+        withKnownIssue("#500: the render clock expires before a create was dispatched") {
+            #expect(timedOut == dispatched)
+        } when: { !dispatched }
+        if timedOut {
+            #expect(fixture.wire.value.creates == 0)
+            #expect(fixture.store.lifecycleState(for: key)?.history.lastFailure == .server)
+            #expect(fixture.transfers.value.isEmpty)
+        }
+    }
+
+    @Test func plexRenderedPartRefusedForStorageKeepsItsReason() async throws {
+        let fixture = try await PrepRunnerFixture()
+        fixture.wire.withValue { $0.plexOutput = true }
+        fixture.manager.storageLimitBytesOverrideForTesting = 1
+        let key = try await fixture.seed(.plex, active: false)
+        fixture.manager.resumePendingServerPrepDownloads()
+        try #require(await fixture.wait { fixture.store.record(for: key)?.status == .failed })
+        await fixture.manager.drainManagerOperationsForTesting()
+        #expect(fixture.store.lifecycleState(for: key)?.history.lastFailure == .storage)
+        #expect(fixture.transfers.value.isEmpty)
+    }
+
     // #414: a finished render past the 24-hour render deadline (it waited for a transfer slot,
     // then the app relaunched) is adopted, not failed as timed out.
     @Test func plexRelaunchAdoptsAFinishedRenderPastTheDeadline() async throws {

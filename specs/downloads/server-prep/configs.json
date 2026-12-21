@@ -27,6 +27,7 @@
       "TypeOK",
       "OneCreatePerIdentity",
       "HandoffAtMostOnce",
+      "MissingCreateRejectedOnPoll",
       "ParkedRowHasNoPoller",
       "DeletedPrepHasCancelIntent",
       "ReplacedPrepHasCancelIntent",
@@ -36,7 +37,6 @@
       "CreateDecisionSeesNoRender",
       "HandoffOnlyWhenActive",
       "ClaimedJobNotCancelled",
-      "MissingCreateFailsBeforeDeadline",
       "WaitingForSlotFailsOnlyForStorage"
     ]
   },
@@ -71,11 +71,11 @@
       "properties": ["CreateDecisionSeesNoRender"]
     },
     "Faithful-B37-off": {
-      "expect": "violation MissingCreateFailsBeforeDeadline",
+      "expect": "violation MissingCreateRejectedOnPoll",
       "symmetry": null,
       "constants": { "InitialRender": "{FALSE}", "FixB37": "FALSE" },
-      "invariants": [],
-      "properties": ["MissingCreateFailsBeforeDeadline"]
+      "invariants": ["MissingCreateRejectedOnPoll"],
+      "properties": []
     },
     "Faithful-B47-off": {
       "expect": "violation ClaimedJobNotCancelled",
@@ -155,7 +155,6 @@
         "CreateDecisionSeesNoRender",
         "HandoffOnlyWhenActive",
         "ClaimedJobNotCancelled",
-        "MissingCreateFailsBeforeDeadline",
         "WaitingForSlotFailsOnlyForStorage",
         "NoTimeoutBeforeCreate"
       ]
