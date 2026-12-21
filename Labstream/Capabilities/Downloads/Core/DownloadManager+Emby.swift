@@ -284,20 +284,22 @@ extension DownloadManager {
                                             audioStreamIndex: audioStreamIndex)
             return
         case .fail(let reason):
-            var fields: [String: DiagnosticFieldValue] = [
-                "download_id": .identifier(ratingKey),
-                "phase": .label(reason.rawValue),
-                "reasons": .label(decision.transcodeReasons.joined(separator: ",")),
-            ]
-            let event: String
-            switch reason {
-            case .convertedNotDirectlyDownloadable:
-                event = "downloads.convert_failed"
-            case .originalNotDirectlyDownloadable:
-                event = "downloads.start_failed"
-                fields["backend"] = .label("Emby")
+            if AppDiagnostics.isEnabled {
+                var fields: [String: DiagnosticFieldValue] = [
+                    "download_id": .identifier(ratingKey),
+                    "phase": .label(reason.rawValue),
+                    "reasons": .label(decision.transcodeReasons.joined(separator: ",")),
+                ]
+                let event: String
+                switch reason {
+                case .convertedNotDirectlyDownloadable:
+                    event = "downloads.convert_failed"
+                case .originalNotDirectlyDownloadable:
+                    event = "downloads.start_failed"
+                    fields["backend"] = .label("Emby")
+                }
+                recordDownloadDiagnostic(event, fields: fields)
             }
-            recordDownloadDiagnostic(event, fields: fields)
             lastError[ratingKey] = .transferFailed(reason.userMessage)
             let failureFence = managerActionGenerations[attemptKey.ratingKey, default: 0]
             _ = await applyLifecycleEvent(

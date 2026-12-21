@@ -121,6 +121,10 @@ private struct LinkQRCodeSheet: View {
 }
 
 enum QRCodeRenderer {
+    /// `CIContext` is immutable and thread-safe once created; sharing one avoids GPU/Metal
+    /// pipeline setup on every render.
+    private static let context = CIContext()
+
     /// A crisp black-on-white QR code for `text`, or nil if Core Image cannot produce one.
     static func image(for text: String) -> CGImage? {
         let filter = CIFilter.qrCodeGenerator()
@@ -128,7 +132,7 @@ enum QRCodeRenderer {
         filter.correctionLevel = "M"
         guard let output = filter.outputImage else { return nil }
         let scaled = output.transformed(by: CGAffineTransform(scaleX: 12, y: 12))
-        return CIContext().createCGImage(scaled, from: scaled.extent)
+        return context.createCGImage(scaled, from: scaled.extent)
     }
 }
 #endif

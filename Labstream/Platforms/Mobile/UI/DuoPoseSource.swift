@@ -61,6 +61,7 @@ private struct DuoPoseSourceModifier: ViewModifier {
     }
 
     private static func record(_ pose: DuoPoseInput) {
+        guard AppDiagnostics.isEnabled else { return }
         var fields: [String: DiagnosticFieldValue] = ["pose": .label(label(pose))]
         if let hinge = pose.hinge {
             fields["hinge_x"] = .int(Int(hinge.minX.rounded()))

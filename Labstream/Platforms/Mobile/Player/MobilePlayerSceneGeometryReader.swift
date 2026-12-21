@@ -117,6 +117,7 @@ final class MobilePlayerSceneGeometryView: UIView {
 
     private func record(sample: Sample, scene: UIWindowScene, isFirst: Bool, changeIndex: Int) {
         let decision = coordinator?.playerSceneGeometryDidChange(scene)
+        guard AppDiagnostics.isEnabled else { return }
         let insets = window?.safeAreaInsets ?? .zero
         var fields: [String: DiagnosticFieldValue] = [
             "reason": .label(isFirst ? "attach" : "change"),
