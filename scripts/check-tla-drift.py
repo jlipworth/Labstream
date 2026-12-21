@@ -100,7 +100,7 @@ def modelled_files(tree: CommitTree) -> dict[str, set[str]]:
     """Modelled file -> the modules (repository-relative .tla paths) that declare it."""
     owners: dict[str, set[str]] = {}
     for module in tree.spec_files(".tla"):
-        for number, line in enumerate(tree.read(module).splitlines(), 1):
+        for number, (_, line) in enumerate(tla_configs.module_lines(tree.read(module)), 1):
             match = MODELS_LINE.match(line)
             if match:
                 owners.setdefault(match.group(1), set()).add(module)

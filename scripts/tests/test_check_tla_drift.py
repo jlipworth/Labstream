@@ -121,6 +121,23 @@ class TlaDriftTests(unittest.TestCase):
         self.assertIn("did not: specs/downloads/core/Other.tla", output)
         self.assertNotIn("core/Core.tla", output)
 
+    def test_block_comment_examples_are_neither_owners_nor_imports(self):
+        core = self.module("Core", SESSION).replace("EXTENDS Naturals", r"""(* A sample (* disabled *)
+    \* MODELS: Sources/Example.swift
+    EXTENDS Shared
+*)
+EXTENDS Naturals""")
+        self.write("specs/downloads/core/Core.tla", core)
+        self.commit("show a disabled mapping")
+        self.git("branch", "-f", "base")
+        self.append(SESSION)
+        self.append("specs/downloads/base/Shared.tla", "\\* changed\n")
+        self.commit("change an example's helper only")
+        status, output = self.run_check()
+        self.assertEqual(status, 1, output)
+        self.assertNotIn("Sources/Example.swift", output)
+        self.assertIn("did not: specs/downloads/core/Core.tla", output)
+
     def test_transitive_imports_use_local_precedence_and_committed_content(self):
         self.append("specs/downloads/core/Core.tla", "Helper == INSTANCE Wrapper\n")
         self.write("specs/downloads/core/Wrapper.tla", "EXTENDS Naturals,\n  Shared\n")

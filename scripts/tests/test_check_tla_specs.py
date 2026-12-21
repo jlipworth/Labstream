@@ -280,8 +280,10 @@ printf 'fixture' > "$out"
     def test_mentioning_a_table_in_a_comment_needs_no_swift(self):
         module = self.write("alpha/Alpha.tla", r"""---- MODULE Alpha ----
 (* EXTENDS DownloadsReducerTable *)
+(* A commented-out instance (* even across lines *)
+   Old == INSTANCE DownloadsPresentationTable *)
 EXTENDS Shared \* , DownloadsPresentationTable
-Note == "INSTANCE DownloadsReducerTable"
+Note == "(* INSTANCE DownloadsReducerTable *)"
 ====
 """)
         _, calls = self.fake_run(str(module))

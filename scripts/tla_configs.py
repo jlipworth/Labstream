@@ -16,7 +16,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 MANIFEST_NAME = "configs.json"
 
@@ -640,6 +640,39 @@ def manifest_effective_entries(
     return entries
 
 
+_NON_CODE = re.compile(r'\\\*|\(\*|"(?:\\.|[^"\\])*"')
+_BLOCK_DELIMITER = re.compile(r'\(\*|\*\)')
+
+
+def module_lines(source: str) -> Iterator[tuple[str, str]]:
+    """Yield code for imports and standalone line comments for MODELS declarations.
+
+    TLA+ block comments nest. Only block delimiters matter until the outer
+    comment closes. Keep whitespace between tokens separated by a comment.
+    """
+    depth = 0
+    for line in source.splitlines():
+        code = []
+        comment = ""
+        pos = 0
+        while token := (_BLOCK_DELIMITER if depth else _NON_CODE).search(line, pos):
+            if not depth:
+                code.append(line[pos:token.start()])
+                if token[0] == r"\*":
+                    if not line[:token.start()].strip():
+                        comment = line[token.start():]
+                    break
+            if token[0] == "(*":
+                depth += 1
+            elif token[0] == "*)":
+                depth -= 1
+            pos = token.end()
+        else:
+            if not depth:
+                code.append(line[pos:])
+        yield " ".join(code), comment
+
+
 def module_dependencies(
     modules: list[str], exists: Callable[[str], bool], read: Callable[[str], str]
 ) -> tuple[set[str], set[str]]:
@@ -655,10 +688,8 @@ def module_dependencies(
         if path in seen or not exists(path):
             continue
         seen.add(path)
-        # SANY validates syntax. Here ignore comments and strings and allow an
-        # EXTENDS list to span lines. INSTANCE can also be named (M == INSTANCE ...).
-        code = re.sub(r'\\\*[^\n]*|\(\*.*?\*\)|"(?:\\.|[^"\\])*"', " ",
-                      read(path), flags=re.DOTALL)
+        # EXTENDS lists can span lines. INSTANCE can be named (M == INSTANCE ...).
+        code = "\n".join(line for line, _ in module_lines(read(path)))
         names = re.findall(r"\bINSTANCE\s+(\w+)", code)
         for clause in re.findall(r"\bEXTENDS\s+(\w+(?:\s*,\s*\w+)*)", code):
             names.extend(re.findall(r"\w+", clause))
