@@ -821,16 +821,15 @@ struct DownloadsPerfAndContinuationsTests {
         }
 
         // Part 2: legacy `updateMetadata` registers its persistence ticket before releasing
-        // `DownloadStore.lock`, so a concurrent `submitMetadata` `.noChange` barrier cannot
-        // observe a clean writer during an unlock gap.
+        // `DownloadStore.lock`, so a concurrent `submitMetadata` `.noChange` barrier parked on
+        // `DownloadStore.lock` immediately after the mutation cannot observe a clean writer during
+        // an unlock gap (and would fail if `updateMetadata` unlocked before calling `persist()`).
         do {
             let fixture = try P6Fixture()
             let blockCommit = Mutex(false)
-            let commitBlocked = DispatchSemaphore(value: 0)
             let releaseCommit = DispatchSemaphore(value: 0)
             let store = fixture.store(index: .init { data, url in
                 if blockCommit.withLock({ $0 }) {
-                    commitBlocked.signal()
                     _ = releaseCommit.wait(timeout: .now() + 5)
                 }
                 try data.write(to: url, options: .atomic)
@@ -839,23 +838,52 @@ struct DownloadsPerfAndContinuationsTests {
             _ = await store.flushPersistence(timeout: 2)
 
             let submittedTicket = Mutex<DownloadStore.PersistenceTicket?>(nil)
+            let submittedSignal = DispatchSemaphore(value: 0)
             store.persistenceDidSubmitForP6Testing = { ticket in
                 submittedTicket.withLock { $0 = ticket }
+                submittedSignal.signal()
             }
             defer { store.persistenceDidSubmitForP6Testing = nil }
 
             blockCommit.withLock { $0 = true }
+            let insideMutate = DispatchSemaphore(value: 0)
+            let allowMutateFinish = DispatchSemaphore(value: 0)
             let updateDone = DispatchSemaphore(value: 0)
+            defer {
+                allowMutateFinish.signal()
+                blockCommit.withLock { $0 = false }
+                releaseCommit.signal()
+            }
             DispatchQueue.global(qos: .userInitiated).async {
-                store.setRangeValidator(ratingKey: key.ratingKey, "etag-under-lock")
+                store.updateMetadataForTesting(ratingKey: key.ratingKey) { meta in
+                    meta.rangeValidator = "etag-under-lock"
+                    insideMutate.signal()
+                    _ = allowMutateFinish.wait(timeout: .now() + 2)
+                }
                 updateDone.signal()
             }
-            #expect(await p6Signal(commitBlocked, seconds: 2))
+            #expect(await p6Signal(insideMutate, seconds: 2))
+
+            // Park a concurrent `submitMetadata` `.noChange` caller on `DownloadStore.lock` while
+            // `updateMetadata` still holds the lock inside `mutate`. When `updateMetadata` unlocks,
+            // this waiter immediately acquires `DownloadStore.lock` and must observe the already-
+            // registered persistence revision (never `ticket: nil`).
+            let barrierResult = Mutex<DownloadStore.AttemptMutationSubmission?>(nil)
+            let barrierDone = DispatchSemaphore(value: 0)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = store.submitMetadata(for: key) { $0.rangeValidator = "etag-under-lock" }
+                barrierResult.withLock { $0 = result }
+                barrierDone.signal()
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+            allowMutateFinish.signal()
+
+            #expect(await p6Signal(barrierDone, seconds: 2))
+            #expect(await p6Signal(submittedSignal, seconds: 2))
 
             let expectedTicket = submittedTicket.withLock { $0 }
             #expect(expectedTicket != nil)
-
-            let noOpBarrier = store.submitMetadata(for: key) { $0.rangeValidator = "etag-under-lock" }
+            let noOpBarrier = try #require(barrierResult.withLock { $0 })
             #expect(noOpBarrier == .accepted(change: .noChange, ticket: expectedTicket))
 
             blockCommit.withLock { $0 = false }
@@ -866,6 +894,76 @@ struct DownloadsPerfAndContinuationsTests {
             let reopened = DownloadTestFiles.store(baseDirectory: fixture.directory)
             #expect(reopened.record(for: key)?.metadata?.rangeValidator == "etag-under-lock")
         }
+    }
+
+    @Test("Cancelling 300 registered lease waiters while DownloadStore.lock is held bounds cleanup concurrency and never starves unrelated timers")
+    func cancelling300LeaseWaitersUnderStoreLockDoesNotStarveTimerQueue() async throws {
+        let fixture = try P6Fixture()
+        let store = fixture.store()
+        let key = try fixture.seed(store)
+        let working = try fixture.working(store, key)
+        let paths: Set<String> = [working.lastPathComponent]
+
+        guard case .acquired(let held) = store.tryAcquirePathLease(
+            for: key, relativePaths: paths, purpose: .reconcile
+        ) else {
+            Issue.record("expected initial lease")
+            return
+        }
+        defer { store.releasePathLease(held) }
+
+        let waiterCount = 300
+        let waiterTasks = (0..<waiterCount).map { _ in
+            Task {
+                await store.acquirePathLease(
+                    for: key, relativePaths: paths, purpose: .append, deadline: .after(30)
+                )
+            }
+        }
+        #expect(await waitUntil(timeout: 5) { store.pathLeaseWaiterCountForTesting == waiterCount })
+        try? await Task.sleep(for: .milliseconds(5))
+
+        let lockHeld = DispatchSemaphore(value: 0)
+        let releaseLock = DispatchSemaphore(value: 0)
+        let lockReleased = Mutex(false)
+        DispatchQueue.global(qos: .userInitiated).async {
+            store.holdLockForTesting {
+                lockHeld.signal()
+                _ = releaseLock.wait(timeout: .now() + 5)
+                lockReleased.withLock { $0 = true }
+            }
+        }
+        #expect(await p6Signal(lockHeld, seconds: 2))
+        defer { releaseLock.signal() }
+
+        // Cancel all 300 waiters while DownloadStore.lock is held. Bounded cleanup concurrency
+        // keeps at most 4 cleanup workers waiting on DownloadStore.lock instead of spawning 300
+        // threads that could starve unrelated dispatch timers.
+        for task in waiterTasks { task.cancel() }
+
+        let workGate = DispatchSemaphore(value: 0)
+        defer { workGate.signal() }
+        let unrelatedWork = DownloadStoreWork<Int> {
+            _ = workGate.wait(timeout: .now() + 5)
+            return 7
+        }
+        let timerStart = DispatchTime.now().uptimeNanoseconds
+        let observed = await unrelatedWork.observe(deadline: .after(0.03))
+        let timerElapsedMs = Double(DispatchTime.now().uptimeNanoseconds - timerStart) / 1_000_000
+
+        var outcomes: [DownloadPathLeaseResult] = []
+        outcomes.reserveCapacity(waiterCount)
+        for task in waiterTasks {
+            outcomes.append(await task.value)
+        }
+
+        #expect(!lockReleased.withLock { $0 })
+        #expect(observed == nil)
+        #expect(timerElapsedMs < 500, "unrelated 30 ms timer stalled under 300-waiter cancel burst: \(timerElapsedMs) ms")
+        #expect(outcomes == Array(repeating: .timedOut, count: waiterCount))
+
+        releaseLock.signal()
+        #expect(await waitUntil(timeout: 5) { store.pathLeaseWaiterCountForTesting == 0 })
     }
 
     private func waitUntil(timeout: TimeInterval = 2, _ condition: @escaping @Sendable () -> Bool) async -> Bool {

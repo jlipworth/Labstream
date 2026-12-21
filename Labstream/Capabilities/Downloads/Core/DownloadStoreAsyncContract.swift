@@ -64,14 +64,64 @@ private enum DownloadStoreWorkQueue {
     }
 }
 
-/// Non-timer overcommit pool for deferred waiter-table cleanup and off-lock waiter wakeups.
+/// Fixed-width bounded worker pool for deferred waiter-table cleanup and off-lock waiter wakeups.
 /// Keeps owner-lock contention strictly off `DownloadWaitTimerQueue` and off synchronous
-/// `withTaskCancellationHandler` `onCancel` callbacks so neither deadlines nor cancellations can
-/// block or deadlock behind owner locks.
+/// `withTaskCancellationHandler` `onCancel` callbacks while capping active cleanup concurrency to
+/// a small fixed worker count (`4`) so a burst of hundreds of cancellations never spawns hundreds
+/// of threads or starves unrelated dispatch timers.
 enum DownloadWaitCleanupQueue {
-    private static let pool = OvercommitSerialQueuePool(
+    private final class BoundedWorkerPool: @unchecked Sendable {
+        private let lock = NSLock()
+        private var idleWorkers: [DispatchQueue]
+        private var pending: [(@Sendable () -> Void)?] = []
+        private var pendingHead = 0
+
+        init(label: String, qos: DispatchQoS, width: Int) {
+            idleWorkers = (0..<width).map { index in
+                DispatchQueue(label: "\(label).\(index)", qos: qos)
+            }
+        }
+
+        func async(_ work: @escaping @Sendable () -> Void) {
+            let worker: DispatchQueue? = lock.withLock {
+                pending.append(work)
+                return idleWorkers.popLast()
+            }
+            if let worker {
+                worker.async { [self] in
+                    drainLoop(worker: worker)
+                }
+            }
+        }
+
+        private func drainLoop(worker: DispatchQueue) {
+            while true {
+                let next: (@Sendable () -> Void)? = lock.withLock {
+                    guard pendingHead < pending.count else {
+                        pending.removeAll(keepingCapacity: false)
+                        pendingHead = 0
+                        idleWorkers.append(worker)
+                        return nil
+                    }
+                    let item = pending[pendingHead]
+                    pending[pendingHead] = nil
+                    pendingHead += 1
+                    if pendingHead >= 64 && pendingHead * 2 >= pending.count {
+                        pending.removeFirst(pendingHead)
+                        pendingHead = 0
+                    }
+                    return item
+                }
+                guard let next else { return }
+                next()
+            }
+        }
+    }
+
+    private static let pool = BoundedWorkerPool(
         label: "org.labstream.download-wait-cleanup",
-        qos: .userInitiated
+        qos: .userInitiated,
+        width: 4
     )
 
     static func async(_ work: @escaping @Sendable () -> Void) {

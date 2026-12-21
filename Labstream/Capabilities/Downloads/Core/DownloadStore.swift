@@ -252,6 +252,12 @@ final class DownloadStore: @unchecked Sendable {
         lock.withLock(body)
     }
 
+    /// Expose legacy `updateMetadata(ratingKey:mutate:)` to verify lock-linearized persistence
+    /// ticket registration in tests without widening production visibility.
+    func updateMetadataForTesting(ratingKey: String, mutate: (inout OfflineMetadata) -> Void) {
+        updateMetadata(ratingKey: ratingKey, mutate: mutate)
+    }
+
     var pathLeaseWaiterCountForTesting: Int {
         lock.withLock { pathLeaseWaiters.count }
     }
@@ -6414,6 +6420,15 @@ final class DownloadStore: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         rows = loaded
         startupSchemaProbe = probe
+        // Never let a best-effort cache repair stamp a pre-v4 snapshot as v4 before the startup
+        // migration has durably closed admission and marked every nonterminal partial for reset.
+        // The repaired values are already in memory and ride along with the migration snapshot.
+        // Register the repair revision BEFORE the first unlock so no concurrent exact-attempt
+        // `.noChange` barrier can observe a clean writer during retired-asset deletion.
+        let repairTicket: PersistenceTicket? = (fencedSideAssetRows > 0 || adoptedSideAssetRows > 0)
+            && startupSchemaProbe == .current
+            ? enqueuePersistenceLocked()
+            : nil
         if !retiredSideAssetPaths.isEmpty {
             var stillReferenced: Set<String> = []
             for row in rows.values {
@@ -6422,20 +6437,17 @@ final class DownloadStore: @unchecked Sendable {
             let paths = retiredSideAssetPaths.subtracting(stillReferenced)
             let reservation = UUID()
             let selected = paths.filter { reservedArtifactDeletionPaths[$0] == nil }
-            for path in selected { reservedArtifactDeletionPaths[path] = reservation }
-            lock.unlock()
-            for path in selected { try? storeFilesystem.removeItem(at: baseDirectory.appendingPathComponent(path), using: fileManager) }
-            lock.lock()
-            for path in selected where reservedArtifactDeletionPaths[path] == reservation { reservedArtifactDeletionPaths.removeValue(forKey: path) }
+            if !selected.isEmpty {
+                for path in selected { reservedArtifactDeletionPaths[path] = reservation }
+                lock.unlock()
+                for path in selected { try? storeFilesystem.removeItem(at: baseDirectory.appendingPathComponent(path), using: fileManager) }
+                releaseArtifactDeletionReservations(selected, token: reservation)
+                lock.lock()
+            }
         }
-        // Never let a best-effort cache repair stamp a pre-v4 snapshot as v4 before the startup
-        // migration has durably closed admission and marked every nonterminal partial for reset.
-        // The repaired values are already in memory and ride along with the migration snapshot.
-        if fencedSideAssetRows > 0 || adoptedSideAssetRows > 0,
-           startupSchemaProbe == .current {
-            let ticket = enqueuePersistenceLocked()
+        if let repairTicket {
             lock.unlock()
-            _ = waitForPersistence(through: ticket)
+            _ = waitForPersistence(through: repairTicket)
             lock.lock()
         }
     }
