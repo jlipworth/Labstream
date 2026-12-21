@@ -726,10 +726,7 @@ public enum DiagnosticRedactor {
                         }
                     }
 
-                    let quotedAllowed = hasExplicitSep
-                        || sawBearerPrefix
-                        || quotedBearerPrefixTokenStart(in: bytes, at: valStart) != nil
-                    if quotedAllowed, let scan = scanQuotedCredential(in: bytes, at: valStart) {
+                    if let scan = scanQuotedCredential(in: bytes, at: valStart) {
                         if scan.contentEnd > scan.bodyStart {
                             ensureOutput()
                             output?.append(contentsOf: bytes[copyFrom..<prefixEnd])
@@ -1063,14 +1060,15 @@ public enum DiagnosticRedactor {
         byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
             || byte == 0x0B || byte == 0x0C
             || byte == 0x2F || byte == 0x5C // / \
-            || byte == 0x22 || byte == 0x27 // " '
-            || byte == 0x2C || byte == 0x3B || byte == 0x3A || byte == 0x3D // , ; : =
+            || byte == 0x22 // "
+            || byte == 0x3B || byte == 0x3A || byte == 0x3D // ; : =
             || byte == 0x7B || byte == 0x7D // { }
     }
 
     private static func isASCIIFilenameLeadingDelimiter(_ byte: UInt8) -> Bool {
         byte == 0x28 || byte == 0x29 || byte == 0x5B || byte == 0x5D // ( ) [ ]
             || byte == 0x3C || byte == 0x3E || byte == 0x2E // < > .
+            || byte == 0x27 || byte == 0x2C // ' ,
     }
 
     private static func isUnicodeFilenameLeadingDelimiter(_ scalar: Unicode.Scalar) -> Bool {

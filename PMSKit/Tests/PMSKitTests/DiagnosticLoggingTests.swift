@@ -689,6 +689,21 @@ final class DiagnosticLoggingTests: XCTestCase {
         let authProsePreserved = DiagnosticRedactor.redact("Authorization failed to refresh")
         XCTAssertEqual(authProsePreserved, "Authorization failed to refresh")
 
+        let authSpaceDoubleQuoted = DiagnosticRedactor.redact(#"Authorization "abc123""#)
+        XCTAssertEqual(authSpaceDoubleQuoted, #"Authorization "[redacted]""#)
+        XCTAssertFalse(authSpaceDoubleQuoted.contains("abc123"), authSpaceDoubleQuoted)
+        XCTAssertEqual(DiagnosticRedactor.redact(authSpaceDoubleQuoted), authSpaceDoubleQuoted)
+
+        let authSpaceEscapedQuoted = DiagnosticRedactor.redact(#"Authorization \"abc123\""#)
+        XCTAssertEqual(authSpaceEscapedQuoted, #"Authorization \"[redacted]\""#)
+        XCTAssertFalse(authSpaceEscapedQuoted.contains("abc123"), authSpaceEscapedQuoted)
+        XCTAssertEqual(DiagnosticRedactor.redact(authSpaceEscapedQuoted), authSpaceEscapedQuoted)
+
+        let authSpaceSingleQuoted = DiagnosticRedactor.redact("Authorization 'abc123'")
+        XCTAssertEqual(authSpaceSingleQuoted, "Authorization '[redacted]'")
+        XCTAssertFalse(authSpaceSingleQuoted.contains("abc123"), authSpaceSingleQuoted)
+        XCTAssertEqual(DiagnosticRedactor.redact(authSpaceSingleQuoted), authSpaceSingleQuoted)
+
         let standaloneEscapedOuterBearer = DiagnosticRedactor.redact(#"\"Bearer abc123\""#)
         XCTAssertEqual(standaloneEscapedOuterBearer, #"\"Bearer [redacted]\""#)
         XCTAssertFalse(standaloneEscapedOuterBearer.contains("abc123"), standaloneEscapedOuterBearer)
@@ -791,6 +806,11 @@ final class DiagnosticLoggingTests: XCTestCase {
 
         let wrappedEmojiFilename = DiagnosticRedactor.redact(#"name="🦊.mkv" and (🎬.mp4)"#)
         XCTAssertEqual(wrappedEmojiFilename, #"name="[file]" and ([file])"#)
+
+        XCTAssertEqual(DiagnosticRedactor.redact("'film.mkv'"), "'[file]'")
+        XCTAssertEqual(DiagnosticRedactor.redact("Alice's.mkv"), "[file]")
+        XCTAssertEqual(DiagnosticRedactor.redact("PrivateFilm,PartII.mkv"), "[file]")
+        XCTAssertEqual(DiagnosticRedactor.redact("key='Alice's.mkv'"), "key='[file]'")
 
         let urlBeforeLineSeparator = DiagnosticRedactor.redact("https://example.com/foo\u{2028}normal prose")
         XCTAssertEqual(urlBeforeLineSeparator, "[url:https]\u{2028}normal prose")
