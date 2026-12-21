@@ -5,8 +5,12 @@ public enum DiagnosticRedactor {
     public static func redact(_ input: String) -> String {
         guard !input.isEmpty else { return input }
         var output = redactURLs(input)
-        for rule in prePathRules {
-            output = apply(rule, to: output)
+        if output.utf8.contains(0x3D) || output.utf8.contains(0x3A) { // '=' or ':'
+            output = apply(secretKeyValueRule, to: output)
+        }
+        output = redactAuthorizationAndBearer(output)
+        if output.utf8.contains(0x3D) || output.utf8.contains(0x3A) { // '=' or ':'
+            output = apply(accountKeyValueRule, to: output)
         }
         output = redactPaths(output)
         output = redactMediaFilenames(output)
@@ -469,6 +473,367 @@ public enum DiagnosticRedactor {
         }
     }
 
+    private static func isLineBreak(in bytes: [UInt8], at index: Int) -> Bool {
+        if case .lineBreak = whitespaceKind(in: bytes, at: index) {
+            return true
+        }
+        return false
+    }
+
+    private static let authorizationWordBytes = Array("authorization".utf8)
+    private static let bearerWordBytes = Array("bearer".utf8)
+    private static let redactedPlaceholderBytes = Array("[redacted]".utf8)
+
+    private struct QuotedCredentialScan {
+        let quoteIndex: Int
+        let bodyStart: Int
+        let contentEnd: Int
+        let matchEnd: Int
+        let hasClosingDelimiter: Bool
+    }
+
+    private static func matchesASCIIWordCI(_ word: [UInt8], in bytes: [UInt8], at index: Int) -> Bool {
+        let end = index + word.count
+        guard end <= bytes.count else { return false }
+        for offset in 0..<word.count {
+            if toLowerASCII(bytes[index + offset]) != word[offset] {
+                return false
+            }
+        }
+        return end == bytes.count || !isASCIIWordByte(bytes[end])
+    }
+
+    private static func skipHorizontalWhitespace(in bytes: [UInt8], from start: Int) -> Int {
+        var p = start
+        let count = bytes.count
+        while p < count {
+            let b = bytes[p]
+            if b == 0x20 || b == 0x09 {
+                p += 1
+            } else if b >= 0x80, case .horizontal(let len) = whitespaceKind(in: bytes, at: p) {
+                p += len
+            } else {
+                break
+            }
+        }
+        return p
+    }
+
+    /// If `bytes[start...]` begins with an opening quote delimiter (`\*["']`) immediately followed
+    /// by case-insensitive `Bearer` and horizontal whitespace, returns the index of the first byte
+    /// after that whitespace. Runs in O(slashCount + whitespace) without scanning the quote body.
+    private static func quotedBearerPrefixTokenStart(in bytes: [UInt8], at start: Int) -> Int? {
+        let count = bytes.count
+        var q = start
+        while q < count, bytes[q] == 0x5C { q += 1 } // '\'
+        guard q < count, bytes[q] == 0x22 || bytes[q] == 0x27 else { return nil }
+        let bearerStart = q + 1
+        guard matchesASCIIWordCI(bearerWordBytes, in: bytes, at: bearerStart) else { return nil }
+        let afterBearer = bearerStart + bearerWordBytes.count
+        let tokenStart = skipHorizontalWhitespace(in: bytes, from: afterBearer)
+        guard tokenStart > afterBearer else { return nil }
+        return tokenStart
+    }
+
+    /// Scans a quoted credential beginning at `start` with arbitrary backslash escape depth `d >= 0`
+    /// (`"..."`, `'...'`, `\"...\"`, `\\\"...\\\"`, etc.), stopping at the matching closing quote
+    /// delimiter, a shallower enclosing outer quote, a line break, or EOF. Strictly O(N).
+    private static func scanQuotedCredential(in bytes: [UInt8], at start: Int) -> QuotedCredentialScan? {
+        let count = bytes.count
+        var q = start
+        while q < count, bytes[q] == 0x5C { q += 1 } // '\'
+        guard q < count, bytes[q] == 0x22 || bytes[q] == 0x27 else { return nil }
+
+        let slashCount = q - start
+        let quote = bytes[q]
+        let bodyStart = q + 1
+        let parityMod = 2 * (slashCount + 1)
+        var p = bodyStart
+
+        while p < count {
+            let b = bytes[p]
+            if b == 0x5C { // '\'
+                let bsStart = p
+                while p < count, bytes[p] == 0x5C { p += 1 }
+                let bs = p - bsStart
+                if p == count || isLineBreak(in: bytes, at: p) {
+                    return QuotedCredentialScan(quoteIndex: q, bodyStart: bodyStart,
+                                                contentEnd: p, matchEnd: p,
+                                                hasClosingDelimiter: false)
+                }
+                if bytes[p] == quote {
+                    if bs < slashCount {
+                        // Shallower enclosing outer quote — stop before it to preserve outer structure.
+                        return QuotedCredentialScan(quoteIndex: q, bodyStart: bodyStart,
+                                                    contentEnd: bsStart, matchEnd: bsStart,
+                                                    hasClosingDelimiter: false)
+                    } else if (bs - slashCount) % parityMod == 0 {
+                        // Exact matching closing delimiter (after zero or more escaped backslashes).
+                        return QuotedCredentialScan(quoteIndex: q, bodyStart: bodyStart,
+                                                    contentEnd: p - slashCount, matchEnd: p + 1,
+                                                    hasClosingDelimiter: true)
+                    } else {
+                        // Deeper escaped inner quote — consume and keep scanning.
+                        p += 1
+                    }
+                } else {
+                    p += (bytes[p] < 0x80) ? 1 : utf8ScalarLength(in: bytes, at: p)
+                }
+            } else if b == quote {
+                if slashCount == 0 {
+                    return QuotedCredentialScan(quoteIndex: q, bodyStart: bodyStart,
+                                                contentEnd: p, matchEnd: p + 1,
+                                                hasClosingDelimiter: true)
+                } else {
+                    // Unescaped enclosing quote around an unterminated escaped-quote value.
+                    return QuotedCredentialScan(quoteIndex: q, bodyStart: bodyStart,
+                                                contentEnd: p, matchEnd: p,
+                                                hasClosingDelimiter: false)
+                }
+            } else if b < 0x80 {
+                if b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C {
+                    return QuotedCredentialScan(quoteIndex: q, bodyStart: bodyStart,
+                                                contentEnd: p, matchEnd: p,
+                                                hasClosingDelimiter: false)
+                }
+                p += 1
+            } else {
+                if isLineBreak(in: bytes, at: p) {
+                    return QuotedCredentialScan(quoteIndex: q, bodyStart: bodyStart,
+                                                contentEnd: p, matchEnd: p,
+                                                hasClosingDelimiter: false)
+                }
+                p += utf8ScalarLength(in: bytes, at: p)
+            }
+        }
+
+        return QuotedCredentialScan(quoteIndex: q, bodyStart: bodyStart,
+                                    contentEnd: count, matchEnd: count,
+                                    hasClosingDelimiter: false)
+    }
+
+    /// Scans an unquoted credential token starting at `start`, stopping at whitespace/linebreaks,
+    /// unescaped delimiters (`, ; ) } " '`, or unmatched `]`), or escaped quote delimiters.
+    /// Tracks balanced `[...]` so `[redacted]` remains idempotent across repeated redaction passes.
+    private static func scanUnquotedCredentialEnd(in bytes: [UInt8], from start: Int) -> Int {
+        let count = bytes.count
+        var p = start
+        var openBrackets = 0
+
+        while p < count {
+            let b = bytes[p]
+            if b == 0x5C { // '\'
+                let bsStart = p
+                while p < count, bytes[p] == 0x5C { p += 1 }
+                let bs = p - bsStart
+                if p == count || isLineBreak(in: bytes, at: p) { break }
+                if bytes[p] == 0x22 || bytes[p] == 0x27 {
+                    p = bsStart
+                    break
+                }
+                if bs % 2 == 1 {
+                    p += (bytes[p] < 0x80) ? 1 : utf8ScalarLength(in: bytes, at: p)
+                }
+            } else if b < 0x80 {
+                if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C
+                    || b == 0x2C || b == 0x3B || b == 0x29 || b == 0x7D
+                    || b == 0x22 || b == 0x27 { // whitespace , ; ) } " '
+                    break
+                }
+                if b == 0x5B { // '['
+                    openBrackets += 1
+                } else if b == 0x5D { // ']'
+                    if openBrackets == 0 { break }
+                    openBrackets -= 1
+                }
+                p += 1
+            } else if case .none = whitespaceKind(in: bytes, at: p) {
+                p += utf8ScalarLength(in: bytes, at: p)
+            } else {
+                break
+            }
+        }
+        return p
+    }
+
+    /// Strictly linear-time scanner for `Authorization` headers and standalone `Bearer` credentials
+    /// at arbitrary backslash-escape depths (`"`, `'`, `\"`, `\\\"`, etc.) and unterminated quotes.
+    private static func redactAuthorizationAndBearer(_ input: String) -> String {
+        let bytes = Array(input.utf8)
+        let count = bytes.count
+        guard count >= 8 else { return input }
+        var output: [UInt8]?
+        var copyFrom = 0
+        var i = 0
+
+        func ensureOutput() {
+            if output == nil {
+                output = []
+                output?.reserveCapacity(count)
+            }
+        }
+
+        while i < count {
+            let b = bytes[i]
+            let lower = b | 0x20
+
+            // 1. `Authorization` header (tolerating optional closing key wrappers like `\"Authorization\":`).
+            if lower == 0x61, // 'a' / 'A'
+               (i == 0 || !isASCIIWordByte(bytes[i - 1])),
+               matchesASCIIWordCI(authorizationWordBytes, in: bytes, at: i) {
+                var p = i + authorizationWordBytes.count
+                while p < count {
+                    let c = bytes[p]
+                    if c == 0x22 || c == 0x27 || c == 0x29 || c == 0x5D { // " ' ) ]
+                        p += 1
+                    } else if c == 0x5C { // '\'
+                        var q = p
+                        while q < count, bytes[q] == 0x5C { q += 1 }
+                        if q < count, bytes[q] == 0x22 || bytes[q] == 0x27 {
+                            p = q + 1
+                        } else {
+                            break
+                        }
+                    } else {
+                        break
+                    }
+                }
+
+                let sep = skipHorizontalWhitespace(in: bytes, from: p)
+                let hasExplicitSep = sep < count && (bytes[sep] == 0x3A || bytes[sep] == 0x3D) // ':' or '='
+                if hasExplicitSep || sep > p {
+                    let prefixEnd = hasExplicitSep
+                        ? skipHorizontalWhitespace(in: bytes, from: sep + 1)
+                        : sep
+                    if prefixEnd == count || isLineBreak(in: bytes, at: prefixEnd) {
+                        i = prefixEnd
+                        continue
+                    }
+
+                    var valStart = prefixEnd
+                    var sawBearerPrefix = false
+                    if matchesASCIIWordCI(bearerWordBytes, in: bytes, at: valStart) {
+                        let afterBearer = valStart + bearerWordBytes.count
+                        let afterBearerWS = skipHorizontalWhitespace(in: bytes, from: afterBearer)
+                        if afterBearerWS > afterBearer {
+                            if afterBearerWS < count, !isLineBreak(in: bytes, at: afterBearerWS) {
+                                valStart = afterBearerWS
+                                sawBearerPrefix = true
+                            } else if !hasExplicitSep {
+                                i = afterBearerWS
+                                continue
+                            }
+                        }
+                    }
+
+                    let quotedAllowed = hasExplicitSep
+                        || sawBearerPrefix
+                        || quotedBearerPrefixTokenStart(in: bytes, at: valStart) != nil
+                    if quotedAllowed, let scan = scanQuotedCredential(in: bytes, at: valStart) {
+                        if scan.contentEnd > scan.bodyStart {
+                            ensureOutput()
+                            output?.append(contentsOf: bytes[copyFrom..<prefixEnd])
+                            output?.append(contentsOf: bytes[valStart...scan.quoteIndex])
+                            output?.append(contentsOf: redactedPlaceholderBytes)
+                            if scan.hasClosingDelimiter {
+                                output?.append(contentsOf: bytes[valStart...scan.quoteIndex])
+                            }
+                            copyFrom = scan.matchEnd
+                        }
+                        i = scan.matchEnd
+                        continue
+                    }
+
+                    if hasExplicitSep || sawBearerPrefix {
+                        let tokenEnd = scanUnquotedCredentialEnd(in: bytes, from: valStart)
+                        if tokenEnd > valStart {
+                            ensureOutput()
+                            output?.append(contentsOf: bytes[copyFrom..<prefixEnd])
+                            output?.append(contentsOf: redactedPlaceholderBytes)
+                            copyFrom = tokenEnd
+                            i = tokenEnd
+                            continue
+                        }
+                    }
+                    i = prefixEnd
+                    continue
+                }
+                i = p
+                continue
+            }
+
+            // 2. Standalone quoted Bearer (`"Bearer abc"`, `'Bearer abc'`, `\"Bearer abc\"`,
+            //    `\\\"Bearer abc\\\"`, including unterminated variants).
+            if b == 0x5C || b == 0x22 || b == 0x27 {
+                var q = i
+                while q < count, bytes[q] == 0x5C { q += 1 }
+                if q < count, bytes[q] == 0x22 || bytes[q] == 0x27,
+                   let tokenStart = quotedBearerPrefixTokenStart(in: bytes, at: i),
+                   let scan = scanQuotedCredential(in: bytes, at: i) {
+                    if scan.contentEnd > tokenStart {
+                        ensureOutput()
+                        output?.append(contentsOf: bytes[copyFrom..<tokenStart])
+                        output?.append(contentsOf: redactedPlaceholderBytes)
+                        if scan.hasClosingDelimiter {
+                            output?.append(contentsOf: bytes[i...scan.quoteIndex])
+                        }
+                        copyFrom = scan.matchEnd
+                    }
+                    i = scan.matchEnd
+                    continue
+                }
+                i = (q > i) ? q : (i + 1)
+                continue
+            }
+
+            // 3. Standalone unquoted-keyword `Bearer <token>` (where `<token>` may itself be
+            //    quoted at any backslash depth or unquoted).
+            if lower == 0x62, // 'b' / 'B'
+               (i == 0 || !isASCIIWordByte(bytes[i - 1])),
+               matchesASCIIWordCI(bearerWordBytes, in: bytes, at: i) {
+                let afterBearer = i + bearerWordBytes.count
+                let valStart = skipHorizontalWhitespace(in: bytes, from: afterBearer)
+                if valStart > afterBearer {
+                    if valStart == count || isLineBreak(in: bytes, at: valStart) {
+                        i = valStart
+                        continue
+                    }
+                    if let scan = scanQuotedCredential(in: bytes, at: valStart) {
+                        if scan.contentEnd > scan.bodyStart {
+                            ensureOutput()
+                            output?.append(contentsOf: bytes[copyFrom..<valStart])
+                            output?.append(contentsOf: bytes[valStart...scan.quoteIndex])
+                            output?.append(contentsOf: redactedPlaceholderBytes)
+                            if scan.hasClosingDelimiter {
+                                output?.append(contentsOf: bytes[valStart...scan.quoteIndex])
+                            }
+                            copyFrom = scan.matchEnd
+                        }
+                        i = scan.matchEnd
+                        continue
+                    }
+                    let tokenEnd = scanUnquotedCredentialEnd(in: bytes, from: valStart)
+                    if tokenEnd > valStart {
+                        ensureOutput()
+                        output?.append(contentsOf: bytes[copyFrom..<valStart])
+                        output?.append(contentsOf: redactedPlaceholderBytes)
+                        copyFrom = tokenEnd
+                        i = tokenEnd
+                        continue
+                    }
+                }
+                i = valStart
+                continue
+            }
+
+            i += 1
+        }
+
+        guard var out = output else { return input }
+        out.append(contentsOf: bytes[copyFrom..<count])
+        return String(decoding: out, as: UTF8.self)
+    }
+
     /// Strictly linear-time single-line path redactor for known Unix/library prefixes and Windows
     /// drive paths (`C:\...`).
     ///
@@ -526,6 +891,7 @@ public enum DiagnosticRedactor {
                    baseEnd >= noMediaExtensionBefore {
                     var scan = baseEnd
                     var scanParens = openParens
+                    var crossedHorizontalWhitespace = false
                     scanLoop: while scan < count {
                         let b = bytes[scan]
                         if b < 0x80 {
@@ -534,8 +900,8 @@ public enum DiagnosticRedactor {
                                 noMediaExtensionBefore = max(noMediaExtensionBefore, scan)
                                 break scanLoop
                             }
-                            if b == 0x2C { // ',' — bridge only when trailing segment has no .ext and no adjacent path follows
-                                if endsWithFileExtension(in: bytes, range: i..<scan)
+                            if b == 0x2C { // ',' — terminate on .ext only before crossing horizontal whitespace, or before an adjacent path
+                                if (!crossedHorizontalWhitespace && endsWithFileExtension(in: bytes, range: i..<scan))
                                     || (scan + 1 < count
                                         && (bytes[scan + 1] == 0x2F || isWindowsDriveStart(in: bytes, at: scan + 1))) {
                                     noMediaExtensionBefore = max(noMediaExtensionBefore, scan)
@@ -549,11 +915,13 @@ public enum DiagnosticRedactor {
                                     break scanLoop
                                 }
                                 scanParens -= 1
-                            } else if (b == 0x20 || b == 0x09),
-                                      scan + 1 < count,
-                                      (bytes[scan + 1] == 0x2F || isWindowsDriveStart(in: bytes, at: scan + 1)) {
-                                noMediaExtensionBefore = max(noMediaExtensionBefore, scan)
-                                break scanLoop
+                            } else if b == 0x20 || b == 0x09 {
+                                if scan + 1 < count,
+                                   (bytes[scan + 1] == 0x2F || isWindowsDriveStart(in: bytes, at: scan + 1)) {
+                                    noMediaExtensionBefore = max(noMediaExtensionBefore, scan)
+                                    break scanLoop
+                                }
+                                crossedHorizontalWhitespace = true
                             } else if b == 0x2E, // '.'
                                       let extEnd = matchMediaExtension(in: bytes, dotIndex: scan) {
                                 matchEnd = extEnd
@@ -572,6 +940,7 @@ public enum DiagnosticRedactor {
                                     noMediaExtensionBefore = max(noMediaExtensionBefore, scan)
                                     break scanLoop
                                 }
+                                crossedHorizontalWhitespace = true
                                 scan = next
                             case .none:
                                 scan += utf8ScalarLength(in: bytes, at: scan)
@@ -636,10 +1005,10 @@ public enum DiagnosticRedactor {
             while tokenStart < runEnd {
                 let b = bytes[tokenStart]
                 if b < 0x80 {
-                    if isASCIIWordByte(b) { break }
+                    if !isASCIIFilenameLeadingDelimiter(b) { break }
                     tokenStart += 1
                 } else if let (scalar, len) = decodeUTF8Scalar(in: bytes, at: tokenStart) {
-                    if scalar.properties.isAlphabetic || scalar.properties.numericType != nil {
+                    if !isUnicodeFilenameLeadingDelimiter(scalar) {
                         break
                     }
                     tokenStart += len
@@ -692,7 +1061,26 @@ public enum DiagnosticRedactor {
 
     private static func isASCIIFilenameSeparatorByte(_ byte: UInt8) -> Bool {
         byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
-            || byte == 0x0B || byte == 0x0C || byte == 0x2F
+            || byte == 0x0B || byte == 0x0C
+            || byte == 0x2F || byte == 0x5C // / \
+            || byte == 0x22 || byte == 0x27 // " '
+            || byte == 0x2C || byte == 0x3B || byte == 0x3A || byte == 0x3D // , ; : =
+            || byte == 0x7B || byte == 0x7D // { }
+    }
+
+    private static func isASCIIFilenameLeadingDelimiter(_ byte: UInt8) -> Bool {
+        byte == 0x28 || byte == 0x29 || byte == 0x5B || byte == 0x5D // ( ) [ ]
+            || byte == 0x3C || byte == 0x3E || byte == 0x2E // < > .
+    }
+
+    private static func isUnicodeFilenameLeadingDelimiter(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.properties.isQuotationMark { return true }
+        switch scalar.properties.generalCategory {
+        case .openPunctuation, .closePunctuation, .initialPunctuation, .finalPunctuation:
+            return true
+        default:
+            return false
+        }
     }
 
     private static func filenameSeparatorLength(in bytes: [UInt8], at index: Int) -> Int {
@@ -830,76 +1218,20 @@ public enum DiagnosticRedactor {
     /// Precompiled redaction rules in strict evaluation order. `NSRegularExpression` is immutable
     /// and thread-safe once compiled, avoiding per-call `NSCache` key construction and lookups.
     /// Possessive quantifiers and negative-lookbehind anchors prevent quadratic backtracking.
-    private static let prePathRules: [(regex: NSRegularExpression, template: String)] = [
-        // Header/query-style secrets and client identifiers, for bare (non-URL) occurrences.
-        // Accept `key=value` and the `key: value` header form, and tolerate the key being
-        // wrapped/suffixed by quotes or brackets (e.g. "(X-Plex-Token)=", token"=). The
-        // separator (incl. any wrapper) is preserved via $2.
-        compileRule(
-            #"(?i)\b(X-Plex-Token|tokens?|access[_-]?token|api[_-]?key|apikey|password|passwd|pwd|secret|client[_-]?identifier|X-Plex-Client-Identifier)([ \t"'\)\]]*+[=:][ \t]*+)([^\s&;,)]++)"#,
-            template: "$1$2[redacted]"
-        ),
-        // Authorization header: double-quoted, single-quoted, escaped outer-quoted (`\"...\"` /
-        // `\'...\'`), and unquoted/escaped values (with optional `Bearer` before quotes and
-        // unterminated-quote fallback). `(?![=:])` prevents the whitespace-separated branch from
-        // treating `=`/`:` as an unquoted token, and `\\[^"'\r\n...]` keeps unquoted rules from
-        // clobbering already-redacted escaped-quote delimiters.
-        compileRule(
-            #"(?i)\b(Authorization\b(?:\\["']|["'\)\]])*+(?:[ \t]*+[=:][ \t]*+|[ \t]++(?![=:])))(?:Bearer[ \t]++)?+\"(?:\\[^\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^\"\\\r\n\u0085\u2028\u2029]++)++(\")?"#,
-            template: #"$1"[redacted]$2"#
-        ),
-        compileRule(
-            #"(?i)\b(Authorization\b(?:\\["']|["'\)\]])*+(?:[ \t]*+[=:][ \t]*+|[ \t]++(?![=:])))(?:Bearer[ \t]++)?+'(?:\\[^\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^'\\\r\n\u0085\u2028\u2029]++)++(')?"#,
-            template: "$1'[redacted]$2"
-        ),
-        compileRule(
-            #"(?i)\b(Authorization\b(?:\\["']|["'\)\]])*+(?:[ \t]*+[=:][ \t]*+|[ \t]++(?![=:])))(?:Bearer[ \t]++)?+\\"(?:\\\\\\"|\\\\|\\[^\"\\\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^\\\"\r\n\u0085\u2028\u2029]++)++(\\")?"#,
-            template: #"$1\\"[redacted]$2"#
-        ),
-        compileRule(
-            #"(?i)\b(Authorization\b(?:\\["']|["'\)\]])*+(?:[ \t]*+[=:][ \t]*+|[ \t]++(?![=:])))(?:Bearer[ \t]++)?+\\'(?:\\\\\\'|\\\\|\\[^'\\\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^\\'\r\n\u0085\u2028\u2029]++)++(\\')?"#,
-            template: #"$1\\'[redacted]$2"#
-        ),
-        compileRule(
-            #"(?i)\b(Authorization\b(?:\\["']|["'\)\]])*+(?:[ \t]*+[=:][ \t]*+|[ \t]++(?![=:])))(?:Bearer[ \t]++)?+(?:\\[^"'\r\n\u0085\u2028\u2029]|[^\s,;)\"'\\])++"#,
-            template: "$1[redacted]"
-        ),
-        // Standalone Bearer tokens: escaped outer quotes (`\"Bearer ...\"` / `\'Bearer ...\'`),
-        // quoted/escaped-quoted values after `Bearer`, and unquoted/escaped values.
-        compileRule(
-            #"(?i)(\\"Bearer[ \t]++)(?:\\\\\\"|\\\\|\\[^\"\\\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^\\\"\r\n\u0085\u2028\u2029]++)++(\\")?"#,
-            template: "$1[redacted]$2"
-        ),
-        compileRule(
-            #"(?i)(\\'Bearer[ \t]++)(?:\\\\\\'|\\\\|\\[^'\\\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^\\'\r\n\u0085\u2028\u2029]++)++(\\')?"#,
-            template: "$1[redacted]$2"
-        ),
-        compileRule(
-            #"(?i)\b(Bearer[ \t]++)\"(?:\\[^\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^\"\\\r\n\u0085\u2028\u2029]++)++(\")?"#,
-            template: #"$1"[redacted]$2"#
-        ),
-        compileRule(
-            #"(?i)\b(Bearer[ \t]++)'(?:\\[^\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^'\\\r\n\u0085\u2028\u2029]++)++(')?"#,
-            template: "$1'[redacted]$2"
-        ),
-        compileRule(
-            #"(?i)\b(Bearer[ \t]++)\\"(?:\\\\\\"|\\\\|\\[^\"\\\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^\\\"\r\n\u0085\u2028\u2029]++)++(\\")?"#,
-            template: #"$1\\"[redacted]$2"#
-        ),
-        compileRule(
-            #"(?i)\b(Bearer[ \t]++)\\'(?:\\\\\\'|\\\\|\\[^'\\\r\n\u0085\u2028\u2029]|\\(?=$|[\r\n\u0085\u2028\u2029])|[^\\'\r\n\u0085\u2028\u2029]++)++(\\')?"#,
-            template: #"$1\\'[redacted]$2"#
-        ),
-        compileRule(
-            #"(?i)\b(Bearer[ \t]++)(?:\\[^"'\r\n\u0085\u2028\u2029]|[^\s,;)\"'\\])++"#,
-            template: "$1[redacted]"
-        ),
-        // Account/owner identifiers, both `=` and `:` forms (separator preserved via $2).
-        compileRule(
-            #"(?i)\b(username|user|account|owner)([ \t]*+[=:][ \t]*+)([^\s&;,)]++)"#,
-            template: "$1$2[redacted]"
-        ),
-    ]
+    // Header/query-style secrets and client identifiers, for bare (non-URL) occurrences.
+    // Accept `key=value` and the `key: value` header form, and tolerate the key being
+    // wrapped/suffixed by quotes or brackets (e.g. "(X-Plex-Token)=", token"=). The
+    // separator (incl. any wrapper) is preserved via $2.
+    private static let secretKeyValueRule = compileRule(
+        #"(?i)\b(X-Plex-Token|tokens?|access[_-]?token|api[_-]?key|apikey|password|passwd|pwd|secret|client[_-]?identifier|X-Plex-Client-Identifier)([ \t"'\)\]]*+[=:][ \t]*+)([^\s&;,)]++)"#,
+        template: "$1$2[redacted]"
+    )
+
+    // Account/owner identifiers, both `=` and `:` forms (separator preserved via $2).
+    private static let accountKeyValueRule = compileRule(
+        #"(?i)\b(username|user|account|owner)([ \t]*+[=:][ \t]*+)([^\s&;,)]++)"#,
+        template: "$1$2[redacted]"
+    )
 
     // Emails whose domain is a raw IP (admin@192.0.2.10) must be redacted before the
     // IPv4 rule, otherwise the IP is peeled to [ip] and the local-part survives.

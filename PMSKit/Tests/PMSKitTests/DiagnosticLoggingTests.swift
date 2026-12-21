@@ -652,6 +652,43 @@ final class DiagnosticLoggingTests: XCTestCase {
         XCTAssertFalse(authDoublyEscaped.contains("abc123"), authDoublyEscaped)
         XCTAssertEqual(DiagnosticRedactor.redact(authDoublyEscaped), authDoublyEscaped)
 
+        let authBearerTripleSlash = DiagnosticRedactor.redact(#"Authorization: Bearer \\\"abc123\\\""#)
+        XCTAssertEqual(authBearerTripleSlash, #"Authorization: \\\"[redacted]\\\""#)
+        XCTAssertFalse(authBearerTripleSlash.contains("abc123"), authBearerTripleSlash)
+        XCTAssertEqual(DiagnosticRedactor.redact(authBearerTripleSlash), authBearerTripleSlash)
+
+        let authBearerTripleSlashUnterminated = DiagnosticRedactor.redact(#"Authorization: Bearer \\\"abc123"#)
+        XCTAssertEqual(authBearerTripleSlashUnterminated, #"Authorization: \\\"[redacted]"#)
+        XCTAssertFalse(authBearerTripleSlashUnterminated.contains("abc123"), authBearerTripleSlashUnterminated)
+        XCTAssertEqual(DiagnosticRedactor.redact(authBearerTripleSlashUnterminated), authBearerTripleSlashUnterminated)
+
+        let authOuterTripleSlash = DiagnosticRedactor.redact(#"Authorization: \\\"Bearer abc123\\\""#)
+        XCTAssertEqual(authOuterTripleSlash, #"Authorization: \\\"[redacted]\\\""#)
+        XCTAssertFalse(authOuterTripleSlash.contains("abc123"), authOuterTripleSlash)
+        XCTAssertEqual(DiagnosticRedactor.redact(authOuterTripleSlash), authOuterTripleSlash)
+
+        let bearerTripleSlash = DiagnosticRedactor.redact(#"Bearer \\\"abc123\\\""#)
+        XCTAssertEqual(bearerTripleSlash, #"Bearer \\\"[redacted]\\\""#)
+        XCTAssertFalse(bearerTripleSlash.contains("abc123"), bearerTripleSlash)
+        XCTAssertEqual(DiagnosticRedactor.redact(bearerTripleSlash), bearerTripleSlash)
+
+        let bearerTripleSlashUnterminated = DiagnosticRedactor.redact(#"Bearer \\\"abc123"#)
+        XCTAssertEqual(bearerTripleSlashUnterminated, #"Bearer \\\"[redacted]"#)
+        XCTAssertFalse(bearerTripleSlashUnterminated.contains("abc123"), bearerTripleSlashUnterminated)
+        XCTAssertEqual(DiagnosticRedactor.redact(bearerTripleSlashUnterminated), bearerTripleSlashUnterminated)
+
+        let wrappedTripleSlashBearer = DiagnosticRedactor.redact(#"\\\"Bearer abc123\\\""#)
+        XCTAssertEqual(wrappedTripleSlashBearer, #"\\\"Bearer [redacted]\\\""#)
+        XCTAssertFalse(wrappedTripleSlashBearer.contains("abc123"), wrappedTripleSlashBearer)
+        XCTAssertEqual(DiagnosticRedactor.redact(wrappedTripleSlashBearer), wrappedTripleSlashBearer)
+
+        let bracketWrappedBearer = DiagnosticRedactor.redact("[Bearer abc123]")
+        XCTAssertEqual(bracketWrappedBearer, "[Bearer [redacted]]")
+        XCTAssertEqual(DiagnosticRedactor.redact(bracketWrappedBearer), bracketWrappedBearer)
+
+        let authProsePreserved = DiagnosticRedactor.redact("Authorization failed to refresh")
+        XCTAssertEqual(authProsePreserved, "Authorization failed to refresh")
+
         let standaloneEscapedOuterBearer = DiagnosticRedactor.redact(#"\"Bearer abc123\""#)
         XCTAssertEqual(standaloneEscapedOuterBearer, #"\"Bearer [redacted]\""#)
         XCTAssertFalse(standaloneEscapedOuterBearer.contains("abc123"), standaloneEscapedOuterBearer)
@@ -712,6 +749,10 @@ final class DiagnosticLoggingTests: XCTestCase {
         let dotTitleCommaFilm = DiagnosticRedactor.redact("/library/parts/42/Dr. Strangelove, Part II (2023).mkv")
         XCTAssertEqual(dotTitleCommaFilm, "[path]")
 
+        let spacedDottedCommaFilm = DiagnosticRedactor.redact("/library/parts/42/My Private Film.Name, Part II (2023).mkv")
+        XCTAssertEqual(spacedDottedCommaFilm, "[path]")
+        XCTAssertEqual(DiagnosticRedactor.redact(spacedDottedCommaFilm), spacedDottedCommaFilm)
+
         let windowsSpacedFilm = DiagnosticRedactor.redact(#"C:\Users\alice\My Private Film (2023).mkv"#)
         XCTAssertEqual(windowsSpacedFilm, "[path]")
         XCTAssertEqual(DiagnosticRedactor.redact(windowsSpacedFilm), windowsSpacedFilm)
@@ -744,6 +785,12 @@ final class DiagnosticLoggingTests: XCTestCase {
 
         let curlyQuotedFilename = DiagnosticRedactor.redact("\u{201C}film.mkv\u{201D}")
         XCTAssertEqual(curlyQuotedFilename, "\u{201C}[file]\u{201D}")
+
+        let emojiFilename = DiagnosticRedactor.redact("🦊.mkv")
+        XCTAssertEqual(emojiFilename, "[file]")
+
+        let wrappedEmojiFilename = DiagnosticRedactor.redact(#"name="🦊.mkv" and (🎬.mp4)"#)
+        XCTAssertEqual(wrappedEmojiFilename, #"name="[file]" and ([file])"#)
 
         let urlBeforeLineSeparator = DiagnosticRedactor.redact("https://example.com/foo\u{2028}normal prose")
         XCTAssertEqual(urlBeforeLineSeparator, "[url:https]\u{2028}normal prose")
@@ -843,6 +890,24 @@ final class DiagnosticLoggingTests: XCTestCase {
         XCTAssertEqual(authBackslashResult, #"Authorization: \"[redacted]"#)
         XCTAssertLessThan(authBackslashElapsed, .milliseconds(250),
                           "Authorization + backslashes took \(authBackslashElapsed)")
+
+        let repeatedEscapedQuotes = String(repeating: #"\"x "#, count: 4_000)
+        var escapedQuotesResult = ""
+        let escapedQuotesElapsed = clock.measure {
+            escapedQuotesResult = DiagnosticRedactor.redact(repeatedEscapedQuotes)
+        }
+        XCTAssertEqual(escapedQuotesResult, repeatedEscapedQuotes)
+        XCTAssertLessThan(escapedQuotesElapsed, .milliseconds(250),
+                          "repeated escaped quotes took \(escapedQuotesElapsed)")
+
+        let bareBackslashes = String(repeating: #"\"#, count: 16_000)
+        var bareBackslashesResult = ""
+        let bareBackslashesElapsed = clock.measure {
+            bareBackslashesResult = DiagnosticRedactor.redact(bareBackslashes)
+        }
+        XCTAssertEqual(bareBackslashesResult, bareBackslashes)
+        XCTAssertLessThan(bareBackslashesElapsed, .milliseconds(250),
+                          "bare backslashes took \(bareBackslashesElapsed)")
     }
 
     func testURLShapePathFamilyASCIIScansMatchRegexParity() {
