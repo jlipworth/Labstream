@@ -612,6 +612,76 @@ struct SeasonPlannerIntegrationTests {
         #expect(h.gate.metadataIDs.count == 2)
     }
 
+    /// One supervised, admitted Plex row with a source lookup in flight and no transfer yet.
+    private func holdFirstRefresh(_ h: Harness, id: String) async throws
+        -> (OfflineDownloadRowActionIdentity, UUID) {
+        let result = await h.manager.commitSeasonPlan(.init(newPlans: [try plan(id)], retryAttempts: []))
+        try #require(result.succeeded)
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        let original = try #require(h.manager.admission.supervised[id]?.generation)
+        let attempt = try #require(h.store.record(for: id)?.attemptID)
+        let identity = OfflineDownloadRowActionIdentity(ratingKey: id, attemptID: attempt)
+        return (identity, original)
+    }
+
+    /// Pause the same admitted static row on either side of the manager's
+    /// foreground snapshot. The original metadata request is still held.
+    @Test(arguments: [false, true])
+    func foregroundRecoveryRespectsPause(afterSnapshot: Bool) async throws {
+        let h = try await makeHarness("pause-foreground")
+        let id = "episode-1"
+        let (identity, original) = try await holdFirstRefresh(h, id: id)
+        let recovered = P6Acknowledgement<Bool>()
+        let paused = P6Acknowledgement<Bool>()
+        let previous = h.session.onChange
+        h.session.onChange = {
+            previous?()
+            paused.signal(true)
+        }
+        var automatic = false
+        h.manager.foregroundRecoveryDidResolveForTesting = { success in
+            automatic = h.manager.admission.supervised[id]?.origin == .automatic
+            recovered.signal(success)
+        }
+        defer {
+            h.manager.foregroundRecoveryDidResolveForTesting = nil
+            h.manager.foregroundSnapshotDidFinishForTesting = nil
+            h.session.onChange = previous
+        }
+        try #require(h.store.interruptedStaticByteRangeKeys() == [id])
+        func pauseNow() {
+            #expect(h.manager.pause(identity))
+            #expect(h.store.record(for: id)?.status == .paused)
+            #expect(h.manager.admission.supervised[id] == nil)
+        }
+        if afterSnapshot {
+            h.manager.foregroundSnapshotDidFinishForTesting = { pauseNow() }
+        } else {
+            pauseNow()
+            try #require(await paused.wait(seconds: 10) == true)
+        }
+        h.manager.noteAppSceneRecovery(.aggregateSceneBecameActive)
+        try #require(await recovered.wait(seconds: 10) == true)
+        if afterSnapshot { try #require(await paused.wait(seconds: 10) == true) }
+        if automatic {
+            try #require(await waitUntil { h.gate.heldIDs.count == 2 })
+            h.gate.releaseMetadata(id: id, failing: false, latest: true)
+            try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
+            #expect(h.gate.metadataIDs == [id, id])
+            #expect(h.gate.transferPaths == ["/library/parts/episode-1/file.mp4"])
+        }
+        h.gate.releaseMetadata(id: id, failing: false)
+        try #require(await h.completions.wait(for: [original]))
+        withKnownIssue("#626: foreground recovery retries a row paused during its task listing") {
+            #expect(!automatic)
+        } when: { afterSnapshot }
+        if !automatic {
+            #expect(h.gate.metadataIDs == [id])
+            #expect(h.gate.transferPaths.isEmpty)
+            #expect(h.store.record(for: id)?.status == .paused)
+        }
+    }
+
     enum RefreshOrder: CaseIterable { case freshMissing, freshMatch, staleFirst }
 
     /// A9. A paused first start still awaits metadata. Resume can restore queued
@@ -620,12 +690,8 @@ struct SeasonPlannerIntegrationTests {
     func supersededSeasonRefreshCannotStartAfterResume(_ order: RefreshOrder) async throws {
         let h = try await makeHarness("resume-refresh")
         let id = "episode-1"
-        let result = await h.manager.commitSeasonPlan(.init(newPlans: [try plan(id)], retryAttempts: []))
-        try #require(result.succeeded)
-        try #require(await waitUntil { h.gate.heldIDs == [id] })
-        let first = try #require(h.manager.admission.supervised[id]?.generation)
-        let attempt = try #require(h.store.record(for: id)?.attemptID)
-        let identity = OfflineDownloadRowActionIdentity(ratingKey: id, attemptID: attempt)
+        let (identity, first) = try await holdFirstRefresh(h, id: id)
+        let attempt = try #require(identity.attemptID)
         // The session also publishes the no-task pause after its async task listing.
         // Let that settle before Resume so only the two metadata responses race.
         let paused = P6Acknowledgement<Bool>()
