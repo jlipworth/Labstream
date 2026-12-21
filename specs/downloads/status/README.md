@@ -7,6 +7,36 @@ TLC_WORKERS=2 TLC_HEAP=2g scripts/check-tla-specs.sh specs/downloads/status
 swift test --package-path PMSKit --no-parallel --filter DownloadsFormalModelStatusTests
 ```
 
+## Checking the Downloads controls against Swift
+
+`DownloadsFormalModelStatusTests.presentationMatchesModel` exercises the Swift policies and
+`OfflineLibrarySnapshotBuilder`. The model checker compares two finite input grids with the
+operators used by the live-status and admission models.
+
+| Grid | Inputs | Checked result |
+|---|---|---|
+| Phase (13,824) | 9 lifecycles, zero bytes, completed progress, active work, 3 resume modes or none, backend availability, 4 prep states, 3 prep progress classes, queue title | Phase and active-work flag |
+| Queue (1,296) | Lifecycle, admission intent, Pause All, row exemption, retry overlay, completed progress, optional paused or active companion | Stored status, waiting flag and reason, ordered row actions and bulk action |
+
+Each observation is one TLC initial state. Missing inputs and conflicting results fail the
+coverage check. The grid deliberately includes contradictory signals to test precedence.
+The Swift test also checks numeric representatives and the action's attempt identity.
+The time-dependent speed checks use the same phase operator without live server-prep signals.
+
+The runner caches `DownloadsPresentationTable.tla` under `build/tla/generated/`. After reviewing
+an intentional change to the inputs or Swift results, update only the digest and rerun TLC.
+
+```sh
+LABSTREAM_WRITE_PRESENTATION_TABLE=1 swift test --package-path PMSKit --no-parallel \
+    --filter DownloadsFormalModelStatusTests.presentationMatchesModel
+scripts/check-tla-specs.sh specs/downloads/status/DownloadsPresentationCheck.tla
+```
+
+The three `PresentationCheck-Mutant-*` cases drop the ready state, pass raw storage status to
+the toolbar, or ignore the pause gate. Each must disagree with Swift. The separate
+[admission checks](../admission/README.md) ask whether reachable controls meet the intended
+behavior, including [#610](https://github.com/jlipworth/Labstream/issues/610).
+
 ## What is modelled
 
 - **Swift coverage:** `DownloadAggregateRateEstimator`, `OfflineDownloadAggregateStats`, `DownloadRateEstimator`, `DownloadWatchdogPolicy`, `DownloadStallRecoveryPolicy`, `DownloadForwardOnlyStallTracker`, `DownloadLiveRangeProgressPolicy`, `DownloadRowStatusCaptionPolicy`, `DownloadProgressDisplay`, `OfflineSidebarStatusPolicy`, `DownloadHealthSnapshotPolicy`, and `DownloadLifecycleReducer`.

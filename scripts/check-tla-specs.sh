@@ -128,41 +128,37 @@ cfg_header() {
 }
 
 GENERATED_DIR="$CACHE_DIR/generated"
-REDUCER_TABLE_SHA="$SPECS_DIR/downloads/base/DownloadsReducerTable.sha256"
-REDUCER_TABLE_GEN="$GENERATED_DIR/DownloadsReducerTable.tla"
-NEEDS_REDUCER_TABLE=0
+NEEDS_TABLES=0
 
-# Materialize build/tla/generated/DownloadsReducerTable.tla on demand from the Swift
-# reducer generator when any selected module depends on DownloadsReducerTable.
-ensure_reducer_table() {
-  [[ -f "$REDUCER_TABLE_SHA" ]] || return 0
-  local mod
+# Build only tables imported by the selected checks. The Swift suite also verifies each digest
+# independently of TLC, including when a matching table is cached here.
+ensure_table() {
+  local relative="$1" test="$2" env_name="$3" mod name expected actual
+  local sha="$SPECS_DIR/downloads/$relative.sha256"
+  name="${relative##*/}"
+  local generated="$GENERATED_DIR/$name.tla"
   while IFS= read -r mod; do
     [[ -f "$mod" ]] || continue
-    if grep -qE '\bDownloadsReducerTable\b' "$mod"; then
-      NEEDS_REDUCER_TABLE=1
-      break
+    if grep -E '^[[:space:]]*EXTENDS[[:space:]]' "$mod" | grep -qw "$name"; then
+      [[ -f "$sha" ]] || die "missing digest for $name.tla: $sha"
+      NEEDS_TABLES=1
+      expected="$(tr -d '[:space:]' <"$sha")"
+      if [[ -f "$generated" && "$(sha256_of "$generated")" == "$expected" ]]; then
+        return 0
+      fi
+      mkdir -p "$GENERATED_DIR"
+      printf 'check-tla-specs: generating %s from PMSKit\n' "${generated#"$ROOT"/}" >&2
+      env "$env_name=$generated" swift test --package-path "$ROOT/PMSKit" --no-parallel \
+        --filter "$test" >/dev/null || die "failed to generate $name.tla from PMSKit"
+      [[ -f "$generated" ]] || die "$test did not generate $name.tla"
+      actual="$(sha256_of "$generated")"
+      if [[ "$actual" != "$expected" ]]; then
+        rm -f "$generated"
+        die "generated $name.tla SHA-256 mismatch: expected $expected, got $actual"
+      fi
+      return 0
     fi
   done <<<"$MODULE_LIST"
-  [[ "$NEEDS_REDUCER_TABLE" -eq 1 ]] || return 0
-
-  local expected
-  expected="$(tr -d '[:space:]' <"$REDUCER_TABLE_SHA")"
-  if [[ -f "$REDUCER_TABLE_GEN" && "$(sha256_of "$REDUCER_TABLE_GEN")" == "$expected" ]]; then
-    return 0
-  fi
-  mkdir -p "$GENERATED_DIR"
-  printf 'check-tla-specs: generating %s from PMSKit reducer\n' "${REDUCER_TABLE_GEN#"$ROOT"/}" >&2
-  LABSTREAM_WRITE_REDUCER_TABLE_PATH="$REDUCER_TABLE_GEN" \
-    swift test --package-path "$ROOT/PMSKit" --no-parallel \
-      --filter DownloadsFormalModelReducerTests.checkedInTableMatchesTheReducer >/dev/null \
-    || die "failed to generate DownloadsReducerTable.tla from PMSKit"
-  local actual
-  actual="$(sha256_of "$REDUCER_TABLE_GEN")"
-  if [[ "$actual" != "$expected" ]]; then
-    rm -f "$REDUCER_TABLE_GEN"
-    die "generated DownloadsReducerTable.tla SHA-256 mismatch: expected $expected, got $actual"
-  fi
 }
 
 # The shared-module folder for files in directory $1: the `base` folder beside it
@@ -174,12 +170,12 @@ library_dir() {
 }
 
 # Colon-separated -DTLA-Library path for SANY/TLC, including build/tla/generated only when
-# this run materialized DownloadsReducerTable.tla.
+# this run needs a Swift conformance table.
 tla_library_path() {
   local base parts=()
   base="$(library_dir "$1")"
   if [[ -n "$base" ]]; then parts+=("$base"); fi
-  if [[ "$NEEDS_REDUCER_TABLE" -eq 1 && -f "$REDUCER_TABLE_GEN" ]]; then parts+=("$GENERATED_DIR"); fi
+  if [[ "$NEEDS_TABLES" -eq 1 ]]; then parts+=("$GENERATED_DIR"); fi
   if [[ ${#parts[@]} -gt 0 ]]; then
     local IFS=":"
     printf '%s\n' "${parts[*]}"
@@ -272,7 +268,10 @@ fi
 
 JAVA_BIN="$(find_java)"
 ensure_jar
-ensure_reducer_table
+ensure_table base/DownloadsReducerTable DownloadsFormalModelReducerTests.checkedInTableMatchesTheReducer \
+  LABSTREAM_WRITE_REDUCER_TABLE_PATH
+ensure_table status/DownloadsPresentationTable DownloadsFormalModelStatusTests.presentationMatchesModel \
+  LABSTREAM_WRITE_PRESENTATION_TABLE_PATH
 
 FAILURES=0
 FAILED_MODULES=""

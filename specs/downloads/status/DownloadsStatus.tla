@@ -255,12 +255,6 @@ NoStallQueued == [queued |-> FALSE, bytes |-> 0, fail |-> FALSE, checked |-> FAL
 NoStalls == [n |-> 0, hwm |-> 0, spent |-> 0]
 Life(r) == row[r].lifecycle
 
-\* DownloadLifecycle.derivedStatus
-StatusOf(L) ==
-    CASE L \in {"planned", "admitted"} -> "queued"
-      [] L = "serverPrep" -> "preparing"
-      [] L \in {"transferring", "finalizing"} -> "downloading"
-      [] OTHER -> L
 Status(r) == StatusOf(Life(r))
 
 \* Bytes the app knows of.  A forward-only row's reported total is its row's bytes; a static
@@ -289,7 +283,9 @@ ProgressDone(r) == ~Endless /\ rec[r] = MaxBytes
 \* DownloadManager.publishedRowPhase: `activeJobs.contains(key) || status == .downloading`.
 IsActive(r) == r \in jobs \/ Status(r) = "downloading"
 Phase(r) ==
-    PhaseOf(Life(r), Shown(r) = 0, ProgressDone(r), IsActive(r), r \in StaticRows, backendOn)
+    PhaseOf(Life(r), Shown(r) = 0, ProgressDone(r), IsActive(r),
+            IF r \in StaticRows THEN "staticByteRange" ELSE "liveForwardOnly",
+            backendOn, "none", "none", FALSE)
 
 \* DownloadJobSnapshot.persistedPhase
 PersistedPhase(r) ==
@@ -299,16 +295,7 @@ PersistedPhase(r) ==
       [] Life(r) \in Playable -> "complete"
       [] OTHER -> Life(r)
 
-\* DownloadJobPhase.isActiveWork, for the phases this model reaches.  `waitingForBackend` and
-\* `inactiveTransfer` are not active work.
-ActiveWorkPhases ==
-    {"transferFinalizing", "activeStaticZeroByteTransfer", "activeServerPrep", "queued",
-     "activeTransfer"}
-
-\* DownloadRowStatusCaptionPolicy.admissionWaitingCaption's `waiting`.
-Waiting(r) ==
-    \/ Life(r) = "planned"
-    \/ Life(r) \in {"paused", "failed"} /\ row[r].admissionIntent = "retryRequested"
+Waiting(r) == WaitingIn(row[r])
 
 \* DownloadManager.statusCaption: the waiting caption overrides the phase caption (pu-33).
 Caption(r) == IF FixPu33 /\ Waiting(r) THEN "waiting" ELSE Phase(r)

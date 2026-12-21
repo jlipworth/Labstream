@@ -453,13 +453,10 @@ class RepositorySpecHeaderTests(unittest.TestCase):
             self.assertTrue((REPO / path).is_file(), f"MODELS names a missing file: {path}")
 
     def test_every_model_declares_its_swift_files(self):
-        # These hold no model of Swift of their own. One is generated from the Swift reducer and
-        # one compares that table with DownloadsReducer.tla. The session's row map is how the
-        # session model stores a reducer state (part of that model, which declares its files),
-        # and its check compares the map with the same table. Playback's base modules are
-        # shared abstractions exercised by the controller and backend specs.
+        # These compare Swift-generated data with operators defined elsewhere, store
+        # the session's reducer projection, or supply abstract playback controller steps.
         exempt = {"DownloadsReducerConformance.tla", "DownloadsSessionRowMap.tla",
-                  "DownloadsSessionRowMapCheck.tla", "PlaybackBase.tla",
+                  "DownloadsSessionRowMapCheck.tla", "DownloadsPresentationCheck.tla", "PlaybackBase.tla",
                   "PlaybackBaseSmoke.tla", "PlaybackControllerOps.tla"}
         declaring = {Path(module).name
                      for modules in drift.modelled_files(drift.WorkTree(REPO, "specs")).values()

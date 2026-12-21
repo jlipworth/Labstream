@@ -51,9 +51,9 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   `specs/<area>/<module>/` (layout in `specs/README.md`) from per-folder `configs.json` manifests
   materialized through `tla_configs.py` (standalone `.cfg` files are also supported); pass
   `configs.json`, logical `.cfg` or `.tla` paths, a module folder, or any directory to run a
-  subset, or `--list` to print the configs that would run. When checking downloads specs that
-  extend `DownloadsReducerTable`, it generates `build/tla/generated/DownloadsReducerTable.tla` on
-  demand and verifies its SHA-256 against the pinned table digest. SANY and TLC run inside each
+  subset, or `--list` to print the configs that would run. The runner uses the PMSKit tests to
+  generate `DownloadsReducerTable` and `DownloadsPresentationTable` on demand, then checks
+  each SHA-256 against its pinned digest. SANY and TLC run inside each
   folder with `-DTLA-Library` set to the area's `base/` folder (plus `build/tla/generated` when
   applicable), so shared modules resolve from any module folder. Each config's TLC log is kept at
   `build/tla/<area>/<module>/<cfg>/tlc.log`. It downloads the

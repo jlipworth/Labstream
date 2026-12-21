@@ -765,25 +765,28 @@ struct DownloadsFormalModelStatusTests {
 
     private static func context(status: DownloadStatus, bytes: Int, isActive: Bool,
                                 resumeMode: DownloadResumeMode?, lifecycle: DownloadLifecycle?,
-                                isBackendConfigured: Bool, speed: Double?) -> DownloadRowStatusCaptionPolicy.Context {
+                                isBackendConfigured: Bool, speed: Double? = nil, progress: Double = 0,
+                                prepState: String? = nil, prepProgress: Double? = nil,
+                                titled: Bool = false) -> DownloadRowStatusCaptionPolicy.Context {
         DownloadRowStatusCaptionPolicy.Context(
-            status: status, progress: 0, bytes: bytes, lane: .original, backend: .jellyfin,
+            status: status, progress: progress, bytes: bytes, lane: .original, backend: .jellyfin,
             resumeMode: resumeMode, isServerPreparedVersion: false, resolutionLabel: nil,
             displayFraction: nil, isActive: isActive, isBackendConfigured: isBackendConfigured,
-            isTranscodeLimited: false, serverPrepState: nil, serverPrepProgress: nil,
+            isTranscodeLimited: false, serverPrepState: prepState, serverPrepProgress: prepProgress,
             serverPrepETA: nil, downloadETA: speed == nil ? nil : 120,
-            downloadSpeedBytesPerSecond: speed, hasServerPrepQueueTitle: false, isRetrying: false,
+            downloadSpeedBytesPerSecond: speed, hasServerPrepQueueTitle: titled, isRetrying: false,
             failureCaption: nil, lifecycle: lifecycle)
     }
 
-    @Test("Phase: every combination of row facts agrees with the model's phase rules")
-    func phaseMatchesModelForEveryCombination() {
+    private static let modes: [DownloadResumeMode?] = [nil, .staticByteRange, .serverPrepThenStatic, .liveForwardOnly]
+
+    @Test("Phase and caption agree on active work, including rows without a lifecycle")
+    func phaseAndCaptionAgree() {
         let statuses: [DownloadStatus] = [.queued, .preparing, .downloading, .complete, .unverified, .failed, .paused]
-        let modes: [DownloadResumeMode?] = [nil, .staticByteRange, .serverPrepThenStatic, .liveForwardOnly]
         for status in statuses {
             for bytes in [0, 1, 4_096] {
                 for isActive in [false, true] {
-                    for mode in modes {
+                    for mode in Self.modes {
                         for configured in [false, true] {
                             for lifecycle in [DownloadLifecycle?.none] + DownloadLifecycle.allCases.map(Optional.some) {
                                 let context = Self.context(
@@ -823,38 +826,6 @@ struct DownloadsFormalModelStatusTests {
         }
     }
 
-    private struct ModelPhaseRow {
-        var lifecycle: DownloadLifecycle
-        var zero: Bool
-        var done: Bool
-        var active: Bool
-        var isStatic: Bool
-        var backend: Bool
-        var phase: String
-    }
-
-    /// The rows of `PhaseTable` in `specs/downloads/status/DownloadsStatusPhase.tla`. TLC checks
-    /// that table against the model's `PhaseOf` every time it loads the status module.
-    private static func modelPhaseTable() throws -> [ModelPhaseRow] {
-        let text = try #require(repositoryText("specs/downloads/status/DownloadsStatusPhase.tla"))
-        var rows: [ModelPhaseRow] = []
-        for line in text.split(separator: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard trimmed.hasPrefix("<<\""), let close = trimmed.range(of: ">>") else { continue }
-            let fields = trimmed[trimmed.index(trimmed.startIndex, offsetBy: 2)..<close.lowerBound]
-                .split(separator: ",")
-                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"")) }
-            guard fields.count == 7 else { continue }
-            let lifecycle = try #require(DownloadLifecycle(rawValue: fields[0]), "unknown lifecycle \(fields[0])")
-            let flags = try fields[1...5].map { field -> Bool in
-                try #require(["TRUE": true, "FALSE": false][field], "not a boolean: \(field)")
-            }
-            rows.append(ModelPhaseRow(lifecycle: lifecycle, zero: flags[0], done: flags[1], active: flags[2],
-                                      isStatic: flags[3], backend: flags[4], phase: fields[6]))
-        }
-        return rows
-    }
-
     /// `DownloadJobPhase` without its associated values, as the model names it.
     private static func modelName(_ phase: DownloadJobPhase) -> String {
         switch phase {
@@ -875,39 +846,126 @@ struct DownloadsFormalModelStatusTests {
         }
     }
 
-    @Test("Phase: DownloadRowStatusCaptionPolicy.phase equals the TLA+ PhaseOf table, row for row")
-    func phaseEqualsModelTable() throws {
-        let rows = try Self.modelPhaseTable()
-        // Every lifecycle with every combination of the five facts, once.
-        #expect(rows.count == DownloadLifecycle.allCases.count * 32)
-        let distinct = Set(rows.map { "\($0.lifecycle) \($0.zero) \($0.done) \($0.active) \($0.isStatic) \($0.backend)" })
-        #expect(distinct.count == rows.count)
+    /// Only bounded enum names and boolean literals are emitted, never app data.
+    private static func flag(_ value: Bool) -> String { value ? "TRUE" : "FALSE" }
+    private static func quote(_ value: String) -> String { "\"\(value)\"" }
+    private static func tuple(_ fields: [String]) -> String { "<<" + fields.joined(separator: ",") + ">>" }
 
-        for row in rows {
-            // The policy reads `progress >= 1` only; the bytes the row shows are its other input.
-            for bytes in row.zero ? [0] : [1, 4_096] {
-                for progress in row.done ? [1.0, 1.2] : [0.0, 0.5, 0.999] {
-                    let context = DownloadRowStatusCaptionPolicy.Context(
-                        status: row.lifecycle.derivedStatus, progress: progress, bytes: bytes,
-                        lane: .original, backend: .jellyfin,
-                        resumeMode: row.isStatic ? .staticByteRange : .liveForwardOnly,
-                        isServerPreparedVersion: false, resolutionLabel: nil, displayFraction: nil,
-                        isActive: row.active, isBackendConfigured: row.backend, isTranscodeLimited: false,
-                        serverPrepState: nil, serverPrepProgress: nil, serverPrepETA: nil,
-                        downloadETA: nil, downloadSpeedBytesPerSecond: nil, hasServerPrepQueueTitle: false,
-                        isRetrying: false, failureCaption: nil, lifecycle: row.lifecycle)
-                    let phase = DownloadRowStatusCaptionPolicy.phase(context)
-                    #expect(Self.modelName(phase) == row.phase, """
-                        \(row.lifecycle) zero=\(row.zero) done=\(row.done) active=\(row.active) \
-                        static=\(row.isStatic) backend=\(row.backend): the policy says \(phase), the model \(row.phase)
-                        """)
-                    // The model's ActiveWorkPhases is DownloadJobPhase.isActiveWork.
-                    let modelActiveWork = ["transferFinalizing", "activeStaticZeroByteTransfer", "activeServerPrep",
-                                           "queued", "activeTransfer"].contains(row.phase)
-                    #expect(phase.isActiveWork == modelActiveWork, "\(row.phase)")
+    private static let flags = [false, true]
+    private static func pairs<A, B>(_ left: [A], _ right: [B]) -> [(A, B)] {
+        left.flatMap { a in right.map { b in (a, b) } }
+    }
+
+    private static let flagPairs = pairs(flags, flags)
+
+    /// Check that the numerical representatives are equivalent before collapsing them
+    /// to the two flags used in the model. Include conflicting prep signals to exercise priority.
+    private static func phaseObservations() -> [String] {
+        typealias Policy = DownloadRowStatusCaptionPolicy
+        let states: [(String, String?)] = [("none", nil), ("queued", Policy.serverPrepQueuedState),
+                                         ("ready", Policy.serverPrepReadyState), ("finalizing", "finalizing")]
+        let progress: [(String, Double?)] = [("none", nil), ("partial", 0.5), ("done", 1)]
+        var observations: [String] = []
+        for lifecycle in DownloadLifecycle.allCases {
+            for ((zero, done), (active, backend)) in pairs(flagPairs, flagPairs) {
+                for (mode, titled) in pairs(modes, flags) {
+                    for ((state, raw), (stage, fraction)) in pairs(states, progress) {
+                        let input = tuple([quote(lifecycle.rawValue), flag(zero), flag(done), flag(active),
+                                           quote(mode?.rawValue ?? "none"), flag(backend), quote(state), quote(stage), flag(titled)])
+                        func phase(_ bytes: Int, _ value: Double) -> DownloadJobPhase {
+                            Policy.phase(context(
+                                status: lifecycle.derivedStatus, bytes: bytes, isActive: active,
+                                resumeMode: mode, lifecycle: lifecycle, isBackendConfigured: backend,
+                                progress: value, prepState: raw, prepProgress: fraction, titled: titled))
+                        }
+                        let actual = phase(zero ? 0 : 1, done ? 1 : 0)
+                        for bytes in zero ? [0] : [1, 4_096] {
+                            for value in done ? [1.0, 1.2] : [0.0, 0.5, 0.999, .infinity, .nan] {
+                                #expect(phase(bytes, value) == actual, "unmodelled phase boundary at \(input)")
+                            }
+                        }
+                        observations.append(tuple([input, quote(modelName(actual)), flag(actual.isActiveWork)]))
+                    }
                 }
             }
         }
+        return observations
+    }
+
+    /// Use the same builder and presentation that publish the Downloads section. A second
+    /// row exercises precedence between active and idle work, including a held request.
+    private static func queueObservations() throws -> [String] {
+        typealias Policy = DownloadRowStatusCaptionPolicy
+        func record(_ key: String, _ lifecycle: DownloadLifecycle,
+                    _ intent: DownloadAdmissionIntent? = nil, done: Bool = false) -> DownloadRecord {
+            DownloadRecord(ratingKey: key, attemptID: DownloadAttemptID(rawValue: key + "-attempt"),
+                           title: key, localURL: URL(fileURLWithPath: "/tmp/row.mp4"),
+                           progress: done ? 1 : 0, status: lifecycle.derivedStatus,
+                           lifecycle: lifecycle, admissionIntent: intent)
+        }
+        let intents: [DownloadAdmissionIntent?] = [nil, .seasonPlanned, .retryRequested]
+        let others: [DownloadRecord?] = [nil, record("other", .paused), record("other", .transferring)]
+        var observations: [String] = []
+        for (lifecycle, intent) in pairs(DownloadLifecycle.allCases, intents) {
+            for (paused, exempt) in flagPairs {
+                let caption = Policy.admissionWaitingCaption(lifecycle: lifecycle, intent: intent,
+                                                             isQueuePaused: paused, isExempt: exempt)
+                let reason: String
+                switch caption {
+                case nil: reason = "none"
+                case Policy.queuePausedWaitingCaption: reason = "held"
+                case Policy.slotWaitingCaption: reason = "slot"
+                default: throw ModelError.unknownWaitingCaption
+                }
+                for ((retrying, done), other) in pairs(flagPairs, others) {
+                    let target = record("row", lifecycle, intent, done: done)
+                    let snapshot = OfflineLibrarySnapshotBuilder.make(
+                        records: [target, other].compactMap { $0 }, isQueuePaused: paused,
+                        aggregateSpeedBytesPerSecond: nil,
+                        phase: { row in
+                            Policy.phase(.init(record: row, displayFraction: nil,
+                                isActive: row.status == .downloading, isBackendConfigured: true,
+                                isTranscodeLimited: false, serverPrepState: nil, serverPrepProgress: nil,
+                                serverPrepETA: nil, downloadETA: nil, downloadSpeedBytesPerSecond: nil,
+                                isRetrying: retrying && row.ratingKey == target.ratingKey, failureCaption: nil))
+                        },
+                        errorMessage: { _ in nil }, displayProgress: { _ in nil },
+                        statusCaption: { row, _ in row.ratingKey == target.ratingKey ? caption ?? "" : "" },
+                        isRetrying: { $0 == target.ratingKey && retrying })
+                    let row = try #require(snapshot.rows.first { $0.id == target.ratingKey })
+                    #expect(row.presentation.actionIdentity.attemptID == target.attemptID)
+                    let input = tuple([quote(lifecycle.rawValue), quote(intent?.rawValue ?? "none"),
+                                       flag(paused), flag(exempt), flag(retrying), flag(done),
+                                       quote(other?.status.rawValue ?? "none")])
+                    let actions = tuple(row.presentation.actions.map { quote($0.rawValue) })
+                    observations.append(tuple([input, quote(row.status.rawValue), flag(row.isWaitingForAdmission),
+                                               quote(reason), actions, quote(snapshot.queueToolbarAction?.rawValue ?? "none")]))
+                }
+            }
+        }
+        return observations
+    }
+
+    private enum ModelError: Error { case unknownWaitingCaption }
+
+    @Test("The TLA+ presentation table matches Swift row phases, controls and queue actions")
+    func presentationMatchesModel() throws {
+        let phases = Self.phaseObservations()
+        let rows = try Self.queueObservations()
+        let rendered = """
+        ---------------------- MODULE DownloadsPresentationTable ----------------------
+        PhaseObservations == {
+        \(phases.joined(separator: ",\n"))
+        }
+        QueueObservations == {
+        \(rows.joined(separator: ",\n"))
+        }
+        ===============================================================================
+
+        """
+        try DownloadsFormalModelTable.check(rendered,
+            digestPath: "specs/downloads/status/DownloadsPresentationTable.sha256",
+            writeFlag: "LABSTREAM_WRITE_PRESENTATION_TABLE")
 
         // The model's `IsActive` and `ProgressDone` are the manager's inputs to the policy.
         let published = try #require(Self.appFunctionSource(

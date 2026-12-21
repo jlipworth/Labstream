@@ -13,6 +13,9 @@ let package = Package(
             name: "PMSKit",
             dependencies: [.product(name: "Crypto", package: "swift-crypto")]
         ),
-        .testTarget(name: "PMSKitTests", dependencies: ["PMSKit"]),
+        .testTarget(
+            name: "PMSKitTests",
+            dependencies: ["PMSKit", .product(name: "Crypto", package: "swift-crypto")]
+        ),
     ]
 )

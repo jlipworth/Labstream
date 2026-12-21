@@ -16,6 +16,7 @@ specs/
   downloads/                  one area: the downloads manager
     base/                     modules every other folder imports
       DownloadsBase.tla         shared vocabulary, and the contract for writing a module
+      DownloadsQueue.tla        status, waiting reasons, row controls and queue toolbar
       DownloadsReducer.tla      DownloadLifecycleReducer.reduce as pure operators
       DownloadsReducerTable.sha256 digest of generated reducer table (materialized on demand in build/tla/generated/)
       DownloadsReducerConformance.tla, configs.json
@@ -37,13 +38,11 @@ specs/
                               request handlers and upstream session
 ```
 
-A module folder holds `Downloads<Name>.tla` (`Playback<Name>.tla` in `playback/`), any helper
-module (`session/` has `DownloadsCapturePublication.tla`, `wake/` has
-`DownloadsWakeLaunchGate.tla`, `status/` has `DownloadsStatusPhase.tla`, whose table the Swift
-tests read), its `configs.json` manifest, and a compact `README.md` summarizing scope/bounds,
-key properties, config/finding groups, and `--list` commands (detailed historical per-config
-results and finding traces live in Git history). `base/README.md` describes the reducer table
-and its coverage.
+Each subsystem has a main module, any helpers it uses, a `configs.json` manifest and a
+`README.md` with the bounds, properties and findings. For example, admission checks the queue
+and recovery protocol in `DownloadsAdmission.tla` and individual asynchronous write results in
+`DownloadsAdmissionProof.tla`. Status checks the time-dependent display in `DownloadsStatus.tla`
+and compares the shared queue and phase decisions with Swift in `DownloadsPresentationCheck.tla`.
 
 ## Running
 
@@ -58,9 +57,14 @@ TLC_WORKERS=2 TLC_HEAP=2g scripts/check-tla-specs.sh specs/downloads/status
 
 The script needs a JDK (Homebrew `openjdk`, or `JAVA=`) and downloads a pinned `tla2tools.jar`
 into the gitignored `build/tla/`. It runs SANY and TLC inside each folder with
-`-DTLA-Library=<area>/base` (plus `build/tla/generated` for modules that extend
-`DownloadsReducerTable`), so `EXTENDS DownloadsReducer` and the generated reducer table resolve
-from any module folder. To run TLC by hand, pass the same library path(s). `TLC_WORKERS` defaults
+`-DTLA-Library=<area>/base`. Checks importing `DownloadsReducerTable` or
+`DownloadsPresentationTable` also use `build/tla/generated`. The runner invokes the corresponding
+PMSKit test on a cache miss and verifies the generated module against the checked-in digest.
+Run the Swift tests whenever a policy changes. They recompute the digests even on a warm cache.
+See the [reducer](downloads/base/README.md) and [presentation](downloads/status/README.md)
+instructions for updating the fixtures. Use the same library paths when running TLC by hand.
+
+`TLC_WORKERS` defaults
 to `auto` and `TLC_HEAP` to `4g`. Each config's log is kept at
 `build/tla/<area>/<module>/<config>/tlc.log`.
 
@@ -124,8 +128,8 @@ Each module lists the Swift files it models on `\* MODELS: <path>` lines under i
 line. `scripts/check-tla-drift.py` (default range `origin/main...HEAD`) fails when a listed file
 changed and nothing in that module's folder did. In `base/` only the module itself or one of its
 configs counts. Helper modules that hold no model of Swift of their own carry no `MODELS:` line
-(`DownloadsReducerTable.tla`—generated on demand into `build/tla/generated/`—the two table checks,
-the session row map, and the shared `specs/playback/base/` modules `PlaybackBase.tla`,
+(the generated tables and their checks, the session row map, and the shared
+`specs/playback/base/` modules `PlaybackBase.tla`,
 `PlaybackControllerOps.tla`, and `PlaybackBaseSmoke.tla`). A change that leaves the model untouched
 says so in the commit that makes it:
 

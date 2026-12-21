@@ -1,3 +1,4 @@
+import hashlib
 import os
 import re
 import shutil
@@ -225,16 +226,62 @@ exit "${status:-13}"
         log = self.root / "java.log"
         log.unlink(missing_ok=True)
         # An empty file's SHA-256 never matches the pin, so stop the download instead.
-        script = self.root / "check.sh"
+        script = self.root / "scripts" / "check.sh"
+        script.parent.mkdir(exist_ok=True)
         script.write_text(SCRIPT.read_text(encoding="utf-8").replace(
             'if [[ -f "$JAR" && "$(sha256_of "$JAR")" == "$TLA_JAR_SHA256" ]]; then',
             'if [[ -f "$JAR" ]]; then'), encoding="utf-8")
         clean = {key: value for key, value in os.environ.items() if not key.startswith("TLC_")}
         result = subprocess.run(["bash", str(script), *args], capture_output=True, text=True,
-                                env={**clean, "JAVA": str(fake), "FAKE_JAVA_LOG": str(log),
+                                env={**clean, "PATH": f"{self.root}{os.pathsep}{clean['PATH']}",
+                                     "JAVA": str(fake), "FAKE_JAVA_LOG": str(log),
                                      "TLA_CACHE_DIR": str(jar.parent),
                                      "TLA_CONFIGS_PY": str(REPO / "scripts" / "tla_configs.py")})
         return result, (log.read_text(encoding="utf-8").splitlines() if log.exists() else [])
+
+    def test_swift_tables_are_selected_verified_and_cached_independently(self):
+        swift = self.root / "swift"
+        swift.write_text("""#!/bin/sh
+set -eu
+out="${LABSTREAM_WRITE_PRESENTATION_TABLE_PATH:-${LABSTREAM_WRITE_REDUCER_TABLE_PATH:-}}"
+echo "$*" >> "$FAKE_JAVA_LOG.swift"
+printf 'fixture' > "$out"
+""", encoding="utf-8")
+        swift.chmod(0o755)
+        calls = self.root / "java.log.swift"
+        generated = self.root / "cache" / "generated"
+        for folder, name in [("status", "DownloadsPresentationTable"), ("base", "DownloadsReducerTable")]:
+            with self.subTest(name=name):
+                module = self.write("alpha/Alpha.tla",
+                                    f"---- MODULE Alpha ----\nEXTENDS Shared, {name}\n====\n")
+                digest = self.root / "specs" / "downloads" / folder / f"{name}.sha256"
+                digest.parent.mkdir(parents=True)
+                digest.write_text(hashlib.sha256(b"fixture").hexdigest() + "\n")
+                self.listed(str(module))
+                self.assertFalse(calls.exists())
+                _, java = self.fake_run(str(module))
+                self.assertTrue(any(f":{generated}" in line for line in java))
+                self.assertEqual((generated / f"{name}.tla").read_bytes(), b"fixture")
+                self.fake_run(str(module))
+                self.assertEqual(len(calls.read_text().splitlines()), 1)
+                calls.unlink()
+
+                digest.write_text("0" * 64)
+                result, _ = self.fake_run(str(module))
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("SHA-256 mismatch", result.stderr)
+                self.assertFalse((generated / f"{name}.tla").exists())
+                calls.unlink()
+                digest.unlink()
+                result, _ = self.fake_run(str(module))
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("missing digest", result.stderr)
+
+    def test_mentioning_a_table_in_a_comment_needs_no_swift(self):
+        module = self.write("alpha/Alpha.tla", "---- MODULE Alpha ----\n(* DownloadsReducerTable *)\n====\n")
+        _, calls = self.fake_run(str(module))
+        self.assertTrue(any("tla2sany.SANY" in line for line in calls))
+        self.assertFalse(any("generated" in line for line in calls))
 
     def test_runs_use_the_folder_and_the_shared_library_path(self):
         _, calls = self.fake_run(str(self.area / "alpha" / "Projection-Alpha.cfg"))
@@ -862,8 +909,27 @@ class RepositorySpecConventionTests(unittest.TestCase):
 
     def test_liveness_configs_do_not_use_symmetry(self):
         for config in self.configs():
-            if "Liveness" in config.name or (config.specification and config.specification.startswith("FairSpec")):
+            if ("Liveness" in config.name or "FairSpec" in (config.specification or "")
+                    or config.expect.startswith("violation TEMPORAL")):
                 self.assertIsNone(config.symmetry, f"{config.name}: SYMMETRY is unsound for liveness")
+
+    def test_no_passing_manifest_run_repeats_a_stronger_check(self):
+        # Compare effective inputs after applying presets and overrides. A smaller set
+        # of assertions over the same graph buys no coverage. Standalone files may
+        # contain other TLC directives that the manifest representation cannot see.
+        graphs = {}
+        for config in self.configs():
+            if config.expect != "pass" or config.standalone_path:
+                continue
+            graph = (config.module_path(), config.tier, config.specification, config.check_deadlock,
+                     config.symmetry, config.constraints, frozenset(config.constants), frozenset(config.overrides))
+            checks = ({("invariant", name) for name in config.invariants}
+                      | {("property", name) for name in config.properties})
+            runs = graphs.setdefault(graph, [])
+            for previous, other in runs:
+                self.assertFalse(checks <= other or other <= checks,
+                                 f"consolidate redundant checks in {previous} and {config.logical_path}")
+            runs.append((config.logical_path, checks))
 
     def test_every_faithful_or_mutant_config_has_a_passing_counterpart_module(self):
         modules = {config.spec for config in self.configs()
