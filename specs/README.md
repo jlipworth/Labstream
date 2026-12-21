@@ -129,8 +129,11 @@ config's `PROPERTY` list is an error (exit 2). The copies and the second log
 
 Each module lists the Swift files it models on `\* MODELS: <path>` lines under its `MODULE`
 line. `scripts/check-tla-drift.py` (default range `origin/main...HEAD`) fails when a listed file
-changed and nothing in that module's folder did. In `base/` only the module itself or one of its
-configs counts. Helper modules that hold no model of Swift of their own carry no `MODELS:` line
+changed without an update for each declaring module. An update can change that module, a helper
+it imports (including transitive `EXTENDS` and `INSTANCE` dependencies) or a config that runs it.
+Editing notes or another model's config in the same folder does not count. For `configs.json` the
+guard compares the effective entries, including inherited defaults. Helper modules that hold
+no model of Swift of their own carry no `MODELS:` line
 (the generated tables and their checks, the session row map, and the shared
 `specs/playback/base/` modules `PlaybackBase.tla`,
 `PlaybackControllerOps.tla`, and `PlaybackBaseSmoke.tla`). A change that leaves the model untouched

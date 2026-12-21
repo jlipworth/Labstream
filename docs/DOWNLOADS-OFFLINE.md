@@ -886,8 +886,9 @@ counterexample. A passing `Proposed` case checks a possible change to the model 
 
 - Model check locally: `scripts/check-tla-specs.sh specs/downloads` (add `--deep` for larger bounds).
 - Drift guard: `python3 scripts/check-tla-drift.py` (enforced on pull requests by
-  `.woodpecker/tla-drift.yml`); any edit to a `MODELS:` Swift file must update its owning spec
-  folder or carry a `Spec-Unaffected: <reason>` commit trailer.
+  `.woodpecker/tla-drift.yml`). A change to a `MODELS:` Swift file needs an update to each
+  declaring module, one of its imported helpers or a config that runs it. Use a
+  `Spec-Unaffected: <reason>` commit trailer for changes that leave the model unchanged.
 - The hermetic PMSKit suite generates reducer and presentation observations and checks their
   digests. Manager tests in `LabstreamTests` exercise foreground reconciliation, persistence
   failures, season grants and preparation handoff. Known failures use `withKnownIssue` so an

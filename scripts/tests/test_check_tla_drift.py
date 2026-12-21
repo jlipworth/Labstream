@@ -96,13 +96,48 @@ class TlaDriftTests(unittest.TestCase):
         status, output = self.run_check()
         self.assertEqual(status, 0, output)
 
-    def test_any_file_in_the_module_folder_counts_as_the_spec(self):
+    def test_notes_and_an_unrelated_helper_do_not_cover_the_owner(self):
         self.append(SESSION)
         self.append("specs/downloads/core/README.md", "more notes\n")
-        self.commit("change the session and the module notes")
+        self.write("specs/downloads/core/Neighbor.tla", self.module("Neighbor"))
+        self.write("specs/downloads/core/Neighbor.cfg", "\\* SPEC: Neighbor\n")
+        self.commit("edit a session, its notes and an unrelated model")
+        status, output = self.run_check()
+        self.assertEqual(status, 1, output)
+        self.assertIn("did not: specs/downloads/core/Core.tla", output)
+
+    def test_manifest_edit_covers_only_the_owner_of_the_changed_entry(self):
+        self.write("specs/downloads/core/Other.tla", self.module("Other", SESSION))
+        manifest = "specs/downloads/core/configs.json"
+        original = ('{"configs":{"Current-Core":{"spec":"Core","expect":"pass"},'
+                    '"Current-Other":{"spec":"Other","expect":"pass"}}}\n')
+        self.write(manifest, original)
+        self.commit("two models of one file in the same folder")
+        self.append(SESSION)
+        self.write(manifest, original.replace('"Core"', '"Core","check_deadlock":false'))
+        self.commit("update only Core's checks")
+        status, output = self.run_check("HEAD~1...HEAD")
+        self.assertEqual(status, 1, output)
+        self.assertIn("did not: specs/downloads/core/Other.tla", output)
+        self.assertNotIn("core/Core.tla", output)
+
+    def test_transitive_imports_use_local_precedence_and_committed_content(self):
+        self.append("specs/downloads/core/Core.tla", "Helper == INSTANCE Wrapper\n")
+        self.write("specs/downloads/core/Wrapper.tla", "EXTENDS Naturals,\n  Shared\n")
+        self.write("specs/downloads/core/Shared.tla", "EXTENDS Common\n")
+        self.write("specs/downloads/base/Common.tla", "EXTENDS Naturals\n")
+        self.commit("local module shadows base Shared and imports base Common")
+        self.git("branch", "-f", "base")
+        self.append(SESSION)
+        self.append("specs/downloads/base/Shared.tla", "\\* changed\n")
+        self.commit("edit shadowed dependency")
+        status, output = self.run_check()
+        self.assertEqual(status, 1, output)
+        self.append("specs/downloads/base/Common.tla", "\\* changed\n")
+        self.commit("edit real dependency")
+        self.write("specs/downloads/core/Wrapper.tla", "EXTENDS Naturals\n")
         status, output = self.run_check()
         self.assertEqual(status, 0, output)
-        self.assertIn("spec updated", output)
 
     def test_another_module_folder_does_not_count(self):
         self.append(SESSION)
@@ -122,6 +157,7 @@ class TlaDriftTests(unittest.TestCase):
 
     def test_a_config_elsewhere_that_runs_a_shared_module_counts(self):
         self.append(REDUCER)
+        self.append("specs/downloads/core/Core.tla", "\\* update the other owner\n")
         self.append("specs/downloads/core/Projection.cfg", "\\* bound changed\n")
         self.commit("change the reducer and the projection config")
         status, output = self.run_check()
@@ -129,6 +165,7 @@ class TlaDriftTests(unittest.TestCase):
 
     def test_a_manifest_that_runs_a_shared_module_counts(self):
         self.append(REDUCER)
+        self.append("specs/downloads/core/Core.tla", "\\* update the other owner\n")
         self.write(
             "specs/downloads/core/configs.json",
             '{"defaults":{"spec":"Core"},"configs":{"Projection-Core":{"spec":"Reducer","expect":"pass"}}}\n',
@@ -169,6 +206,7 @@ class TlaDriftTests(unittest.TestCase):
 
         # 1. Changing an inherited default that affects the shared entry covers Reducer.tla.
         self.append(REDUCER)
+        self.append("specs/downloads/core/Core.tla", "\\* update the other owner\n")
         self.write(
             "specs/downloads/core/configs.json",
             '{"defaults":{"spec":"Reducer","constants":{"Bound":"2"}},"configs":{'
@@ -181,6 +219,7 @@ class TlaDriftTests(unittest.TestCase):
 
         # 2. Deleting a shared entry covers Reducer.tla.
         self.append(REDUCER)
+        self.append("specs/downloads/core/Core.tla", "\\* update the other owner\n")
         self.write(
             "specs/downloads/core/configs.json",
             '{"defaults":{"spec":"Reducer","constants":{"Bound":"2"}},"configs":{'
@@ -192,6 +231,7 @@ class TlaDriftTests(unittest.TestCase):
 
         # 3. Repointing a shared entry away from Reducer covers Reducer.tla.
         self.append(REDUCER)
+        self.append("specs/downloads/core/Core.tla", "\\* update the other owner\n")
         self.write(
             "specs/downloads/core/configs.json",
             '{"defaults":{"spec":"Reducer","constants":{"Bound":"2"}},"configs":{'

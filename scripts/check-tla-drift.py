@@ -8,12 +8,9 @@ it models, one per line, directly in the module text:
 
 For a commit range (default: origin/main...HEAD) every changed modelled file must be covered:
 
-  - the spec changed too: for every module that models the file, something in that module's
-    folder changed in the range (the module, a helper module, a config, its notes). A module in
-    a shared `base/` folder is stricter, because that folder holds unrelated modules: only the
-    module itself or one of its .cfg files counts (a config belongs to the module its
-    `\\* SPEC:` header names, in its own folder or in the area's base/). A config that the range
-    deleted, moved or re-pointed counts for the module it ran at the start of the range; or
+  - for each model that declares the file, the module itself, an imported helper or a config
+    that runs it changed. A deleted, moved or re-pointed config counts for the module it ran
+    at the start of the range. Notes and unrelated configs in the same folder do not count.
   - every commit in the range that touches the file says the model is unaffected, with a trailer:
 
         Spec-Unaffected: comment-only change to the reducer
@@ -112,9 +109,6 @@ def modelled_files(tree: CommitTree) -> dict[str, set[str]]:
     return owners
 
 
-SHARED_FOLDER = "base"
-
-
 def config_module(tree: CommitTree, config: str) -> str:
     """The module a config runs: beside it, else in its area's shared folder."""
     declared = None
@@ -124,10 +118,7 @@ def config_module(tree: CommitTree, config: str) -> str:
             declared = match.group(1)
             break
     path = pathlib.PurePosixPath(config)
-    name = f"{declared or path.stem}.tla"
-    beside = (path.parent / name).as_posix()
-    shared = (path.parent.parent / SHARED_FOLDER / name).as_posix()
-    return shared if not tree.exists(beside) and tree.exists(shared) else beside
+    return tla_configs.module_file(path.parent, declared or path.stem, tree.exists)
 
 
 def _manifest_entries(tree: CommitTree, manifest: str) -> dict[str, tuple[str, str]]:
@@ -141,19 +132,12 @@ def spec_artifacts(head: CommitTree, base: CommitTree | None = None,
                    changed: set[str] = frozenset()) -> dict[str, set[str]]:
     """Module (at the head commit) -> the paths whose change counts as changing it.
 
-    A path ending in `/` is a folder: any file under it counts. That is the module's own folder,
-    unless the module sits in a shared folder; then only it and the configs that run it count.
-    A changed config also counts for the module it ran in the base commit, so deleting, moving
-    or re-pointing a config is a change to the module it used to check. For `configs.json`
-    manifests, effective resolved entries are compared between base and head so unrelated edits
-    to one entry never satisfy drift for another shared module.
+    Follow EXTENDS and INSTANCE from each owner in the head commit. Compare configs
+    by the module they run, including deleted entries and inherited manifest changes.
     """
     artifacts = {}
     for module in head.spec_files(".tla"):
-        paths = {module}
-        folder = pathlib.PurePosixPath(module).parent
-        if folder.name != SHARED_FOLDER:
-            paths.add(folder.as_posix() + "/")
+        paths, _ = tla_configs.module_dependencies([module], head.exists, head.read)
         artifacts[module] = paths
     for config in head.spec_files(".cfg"):
         module = config_module(head, config)
@@ -184,11 +168,6 @@ def spec_artifacts(head: CommitTree, base: CommitTree | None = None,
             if b_val is not None and b_val[0] in artifacts:
                 artifacts[b_val[0]].add(manifest)
     return artifacts
-
-
-def touched(artifacts: set[str], changed: set[str]) -> bool:
-    folders = tuple(path for path in artifacts if path.endswith("/"))
-    return bool(artifacts & changed) or any(path.startswith(folders) for path in changed if folders)
 
 
 def resolve_range(repo: pathlib.Path, spec: str) -> tuple[str, str]:
@@ -280,7 +259,7 @@ def check(repo: pathlib.Path, specs: str, range_spec: str) -> tuple[list[str], l
     notes = []
     for path in sorted(changed & owners.keys()):
         stale = sorted(module for module in owners[path]
-                       if not touched(artifacts.get(module, {module}), changed))
+                       if artifacts[module].isdisjoint(changed))
         if not stale:
             notes.append(f"{path}: spec updated ({', '.join(sorted(owners[path]))})")
             continue

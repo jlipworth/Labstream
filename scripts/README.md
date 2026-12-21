@@ -80,10 +80,10 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
 - `check-tla-drift.py` — fails when a Swift file that a spec models changed and the spec did not.
   Each module under `specs/` lists the files it models on `\* MODELS: <repo-relative path>` lines.
   For a commit range (default `origin/main...HEAD`; also `BASE..HEAD` or a bare base) a changed
-  modelled file passes when, for every module that models it, some file in that module's folder
-  changed in the range (in a shared `base/` folder: the module itself or one of its configs), or
-  when every commit that touches the file carries a `Spec-Unaffected: <reason>`
-  trailer. It reads specs and modelled files from the range's head commit (never the checkout),
+  modelled file needs an update for each owner. The declaring module, an imported helper
+  (`EXTENDS` or `INSTANCE`), or a config that runs the module counts. A README or a config
+  for a neighboring module does not. Alternatively, every commit that touches the file can
+  carry a `Spec-Unaffected: <reason>` trailer. It reads specs and modelled files from the range's head commit (never the checkout),
   requires a trailer or a spec change for a merge commit's own edits (git 2.36 or later), and
   counts a removed or moved config for the module it ran. It also fails on a `MODELS:` line that
   names a missing file. `--list` prints the model map (from `HEAD`). Exit 2 means the range could not be read (for example `origin/main` is not fetched); that

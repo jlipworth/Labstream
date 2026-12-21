@@ -42,6 +42,13 @@ class ConfigError(Exception):
     """Invalid TLA+ config or manifest."""
 
 
+def module_file(folder: PurePosixPath, name: str, exists: Callable[[str], bool]) -> str:
+    """Resolve modules the same way in a checkout and in a historical Git tree."""
+    local = (folder / f"{name}.tla").as_posix()
+    shared = (folder.parent / "base" / f"{name}.tla").as_posix()
+    return shared if not exists(local) and exists(shared) else local
+
+
 @dataclass(frozen=True)
 class ResolvedConfig:
     name: str
@@ -65,13 +72,7 @@ class ResolvedConfig:
         return self.standalone_path if self.standalone_path is not None else self.folder / f"{self.name}.cfg"
 
     def module_path(self) -> Path:
-        beside = self.folder / f"{self.spec}.tla"
-        if beside.is_file():
-            return beside
-        base = self.folder.parent / "base" / f"{self.spec}.tla"
-        if base.is_file():
-            return base
-        return beside
+        return Path(module_file(self.folder, self.spec, lambda path: Path(path).is_file()))
 
     def render_cfg(self) -> str:
         lines = [
@@ -633,37 +634,46 @@ def manifest_effective_entries(
     resolved = load_manifest_text(Path(folder.as_posix()), manifest_text, manifest_rel)
     entries: dict[str, tuple[str, str]] = {}
     for cfg in resolved:
-        tla_name = f"{cfg.spec}.tla"
-        beside = (folder / tla_name).as_posix()
-        shared = (folder.parent / "base" / tla_name).as_posix()
-        module = shared if not exists_fn(beside) and exists_fn(shared) else beside
+        module = module_file(folder, cfg.spec, exists_fn)
         logical = (folder / f"{cfg.name}.cfg").as_posix()
         entries[logical] = (module, cfg.render_cfg())
     return entries
 
 
-def module_imports(modules: list[Path]) -> set[str]:
-    """Find imports for on-demand fixtures, including through local or base helpers."""
+def module_dependencies(
+    modules: list[str], exists: Callable[[str], bool], read: Callable[[str], str]
+) -> tuple[set[str], set[str]]:
+    """Return reachable source paths (including roots) and all imported names.
+
+    Generated tables and standard modules have names but no tracked source path.
+    """
     imports: set[str] = set()
-    seen: set[Path] = set()
+    seen: set[str] = set()
     pending = list(modules)
     while pending:
         path = pending.pop()
-        if path in seen or not path.is_file():
+        if path in seen or not exists(path):
             continue
         seen.add(path)
         # SANY validates syntax. Here ignore comments and strings and allow an
         # EXTENDS list to span lines. INSTANCE can also be named (M == INSTANCE ...).
         code = re.sub(r'\\\*[^\n]*|\(\*.*?\*\)|"(?:\\.|[^"\\])*"', " ",
-                      path.read_text(encoding="utf-8"), flags=re.DOTALL)
+                      read(path), flags=re.DOTALL)
         names = re.findall(r"\bINSTANCE\s+(\w+)", code)
         for clause in re.findall(r"\bEXTENDS\s+(\w+(?:\s*,\s*\w+)*)", code):
             names.extend(re.findall(r"\w+", clause))
         imports.update(names)
-        for name in names:
-            local = path.with_name(f"{name}.tla")
-            pending.append(local if local.is_file() else path.parent.parent / "base" / local.name)
-    return imports
+        folder = PurePosixPath(path).parent
+        pending.extend(module_file(folder, name, exists) for name in names)
+    return seen, imports
+
+
+def module_imports(modules: list[Path]) -> set[str]:
+    """Find imports for on-demand fixtures, including through local or base helpers."""
+    _, names = module_dependencies(
+        [p.as_posix() for p in modules], lambda path: Path(path).is_file(),
+        lambda path: Path(path).read_text(encoding="utf-8"))
+    return names
 
 
 def main(argv: list[str] | None = None) -> int:
