@@ -1,34 +1,58 @@
-# DownloadsCleanup: Delete, the cleanup journal and a full volume
+# Downloads cleanup
 
-`DownloadsCleanup.tla` models deletion from user tap to byte reclamation: the index deletion barrier, the artifact deletion worker, the server-cleanup intent journal and runner, legacy validated-promotion recovery, and full-volume persistence failures.
+Use `DownloadsDeleteSelection.tla` for a stale confirmation or shared file. Use
+`DownloadsCleanup.tla` for a pending deletion, failed persistence or server cleanup.
 
 ```sh
-TLC_WORKERS=2 TLC_HEAP=2g scripts/check-tla-specs.sh specs/downloads/cleanup/DownloadsCleanup.tla
+scripts/check-tla-specs.sh specs/downloads/cleanup
+scripts/check-tla-specs.sh specs/downloads/cleanup/DownloadsDeleteSelection.tla
 swift test --package-path PMSKit --no-parallel --filter DownloadsFormalModelCleanupTests
 ```
 
-## What is modelled
+## Confirmation and file ownership
 
-- **Swift coverage:** `DownloadManager` delete/finish flow, `DownloadStore` deletion barrier & artifact worker (`executeRowDeletion`, `executeValidatedPromotion`, `recoverPendingArtifactIntents`), `RevisionedPersistenceWriter`, `DownloadCleanupIntentJournal`, `DownloadCleanupIntentRunner`, and `CleanupIntentEligibilityPolicy`.
-- **Row kinds:** `complete`, `completeJob`, `prep`, `failedJob`, `finalizing`, and `legacy` (`pendingValidatedPromotionStatus`).
-- **Faults:** process `Crash`, `PowerLoss` (drops unsynced journal entries), full volume (`FillDisk`/`FreeDisk`), and rename/unlink/sync I/O failures.
-- **Bounds:** 1–2 rows, 1 attempt, up to 2 files and 1 server job per row, artifact queue depth ≤ 2, `Proposed` reserved-capacity units (`ReserveUnits`).
+The Offline library and Download Options carry the displayed attempt into
+`DownloadManager.delete`. The model starts at the confirmation dialog. A second attempt
+may replace the first under the same key. Once a matching deletion is queued the store
+blocks replacement, leaves other rows' files alone and reserves paths before releasing
+the lock for the unlink. Another row can already reference the file or try to adopt it
+between selection and unlink.
 
-## Key properties
+`DeleteSelection-Current-Confirm` checks exact ownership, preservation of shared files,
+reclamation after the last reference and eventual completion under weak fairness of
+the worker. Six mutations separately break the attempt check, the replacement barrier,
+the shared reference check, path reservation, reclamation and completion. The model
+uses one stable path, up to two attempts under one key and one other reference. It
+assumes successful commits and omits the other row's subsequent deletion.
 
-- **Safety:** `NoOrphanFile`, `JobAccountable` (B18), `JobKeptWhileNeeded` (B28, B44), `DeletionIntentDurableBeforeUnlink` (C1), `DurablePlayableHasBody` (C1).
-- **Liveness:** `DeleteReclaims` (`DeleteNotWedgedBehindPromotion` / `DeleteReclaimsOnFullVolume`), `DeletedRowJobCancelled`.
+`P7DownloadRowsTests.staleSheetConfirmationCannotDeleteReplacement` exercises the UI
+boundary. `DownloadStorePersistenceTests.deletionRespectsOtherRowsAtTheSamePath` checks
+both an existing reference and adoption during a blocked unlink with a real file.
 
-## Configs & open findings
+## Persistence and server cleanup
 
-List all configs with `scripts/check-tla-specs.sh --list specs/downloads/cleanup`.
+`DownloadsCleanup.tla` follows the index barrier, artifact worker, validated promotion,
+server intent journal and cleanup runner. It checks that files and jobs stay accounted
+for, needed jobs survive and deletion can reclaim storage and cancel server work.
 
-- `Current-*`, `Liveness-*`, `Faithful-B{18,28,44}-off`, `Mutant-*`, and `Proposed-*` (reserved delete capacity + legacy promotion preemption).
-- **Open findings (each has a `Finding-*.cfg`):**
-  - `Finding-C1-UnlinkBeforeDurableIntent` (#479): explicit artifact recovery registers a queued row deletion with `preparedRevision = 0`, allowing unlinks before the deletion intent is durable on disk.
-  - `Finding-B27-LegacyPromotionWedgesDelete` (#392): a stale legacy `pendingValidatedPromotionStatus` with missing bodies causes Delete and Retry to be refused.
-  - `Finding-B30-FullVolumeDelete` (#393): on a completely full volume, Delete cannot commit its deletion intent or reservation and reclaims nothing (needs reserved write capacity + retap snapshot reuse).
+- One or two rows, one attempt per row, up to two files and one server job per row,
+  and an artifact queue of depth two. Rows can be complete, preparing, failed with
+  a job, finalizing or awaiting a legacy promotion.
+- Crash, power loss that drops unsynced journal entries, full volume and failed
+  rename, unlink or sync. Full-volume writes fail for a whole snapshot, independent
+  of row count. The proposed cases vary the reserved write capacity and whether a
+  deletion can preempt a legacy promotion.
+- Separate files per row. Abandonment, legacy tombstone import and quarantine import
+  are outside this model. `DownloadStoreAttemptStagingTests.removalFollowsTheStoredPathOrder`
+  checks which of the two files is removed first across four stable file names.
 
-## Scope limits
+## Reproducible findings
 
-- Single attempt per row (no cross-row shared-path exclusion or retry-by-replacement), no abandonment intents, no legacy tombstone/quarantine import, and full-volume failure models whole-snapshot failure without row-count size scaling.
+| TLC case | Store behavior | Simulator check |
+| --- | --- | --- |
+| [C1](https://github.com/jlipworth/Labstream/issues/479) `Finding-C1-UnlinkBeforeDurableIntent` | Recovery registers the failed deletion with `preparedRevision = 0`. It can unlink the body while the disk index still describes it as playable. | `DownloadStorePersistenceTests.fullVolumeDeleteKeepsTheDiskIndexAndBodyConsistent(explicitRecovery: true)` |
+| [B27](https://github.com/jlipworth/Labstream/issues/392) `Finding-B27-LegacyPromotionWedgesDelete` | When a legacy promotion has lost both bodies, the store refuses local deletion and the reservation for journaled deletion. | `DownloadStoreAttemptStagingTests.missingLegacyBodyDoesNotBlockDelete` |
+| [B30](https://github.com/jlipworth/Labstream/issues/393) `Finding-B30-FullVolumeDelete` | A second Delete cannot write the intent on a full volume, so it frees no space. The same deletion completes once writes succeed. | `DownloadStorePersistenceTests.fullVolumeDeleteKeepsTheDiskIndexAndBodyConsistent(explicitRecovery: false)` |
+
+The C1 and B30 tests inject a file-write-out-of-space error at the index writer and
+inspect actual file and index contents. They leave the simulator volume intact.

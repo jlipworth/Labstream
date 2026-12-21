@@ -881,7 +881,8 @@ The models in `specs/downloads/` cover different decisions at different scales.
 | `session/` | Which transfers can send keepalives? Can a redelivery, failed rename or crash lose a body before publication? |
 | `range-train/` | Can a recovered segment join this file? Does a changed validator consume a restart and retire the previous file's displayed bytes? |
 | `side-assets/` | Does a completed row fetch assets for the saved Part? Can one launch recover missing work while another backend is offline? |
-| `cleanup/`, `wake/` and `storage/` | What work survives deletion, an OS wake or a failed write? What counts against the storage limit? |
+| `cleanup/` | Can a stale confirmation delete a replacement? Can a queued delete lose a shared file, strand a job or unlink a file before the intent is durable? |
+| `wake/` and `storage/` | What work survives an OS wake or a failed write? What counts against the storage limit? |
 
 Each model declares its Swift inputs on `\* MODELS:` lines. Its folder README explains bounds,
 traces and expected violations. `specs/README.md` describes the runner. A `Finding` is a current

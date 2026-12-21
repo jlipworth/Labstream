@@ -33,7 +33,52 @@
       "JobKeptWhileNeeded"
     ]
   },
+  "presets": {
+    "selection": {
+      "spec": "DownloadsDeleteSelection",
+      "specification": "FairSpec",
+      "constants": { "Mutation": "\"none\"" },
+      "check_deadlock": false,
+      "invariants": ["TypeOK", "ExactOwner", "OtherRowKeepsFile", "LastOwnerReclaims"]
+    }
+  },
   "configs": {
+    "DeleteSelection-Current-Confirm": {
+      "preset": "selection",
+      "expect": "pass",
+      "properties": ["DeletionFinishes"]
+    },
+    "DeleteSelection-Mutant-SkipFinish": {
+      "preset": "selection",
+      "expect": "violation TEMPORAL",
+      "constants": { "Mutation": "\"skipFinish\"" },
+      "properties": ["DeletionFinishes"]
+    },
+    "DeleteSelection-Mutant-ByKey": {
+      "preset": "selection",
+      "expect": "violation ExactOwner",
+      "constants": { "Mutation": "\"byKey\"" }
+    },
+    "DeleteSelection-Mutant-ReplacePending": {
+      "preset": "selection",
+      "expect": "violation ExactOwner",
+      "constants": { "Mutation": "\"replacePending\"" }
+    },
+    "DeleteSelection-Mutant-IgnoreOtherRow": {
+      "preset": "selection",
+      "expect": "violation OtherRowKeepsFile",
+      "constants": { "Mutation": "\"ignoreOther\"" }
+    },
+    "DeleteSelection-Mutant-NoReservation": {
+      "preset": "selection",
+      "expect": "violation OtherRowKeepsFile",
+      "constants": { "Mutation": "\"noReservation\"" }
+    },
+    "DeleteSelection-Mutant-KeepAll": {
+      "preset": "selection",
+      "expect": "violation LastOwnerReclaims",
+      "constants": { "Mutation": "\"keepAll\"" }
+    },
     "Current-OneRow": {
       "expect": "pass",
       "constants": { "DiskFrees": "TRUE" }

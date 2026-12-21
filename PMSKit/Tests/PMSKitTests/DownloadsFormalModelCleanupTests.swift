@@ -2,23 +2,12 @@ import Foundation
 import Testing
 @testable import PMSKit
 
-/// What the TLA+ model of Delete and server cleanup rests on, and what it found
-/// (`specs/downloads/cleanup/DownloadsCleanup.tla`, `specs/downloads/cleanup/*.cfg`).
-///
-/// The first tests keep the model's runner guard (`MayRun`) equal to
-/// `CleanupIntentEligibilityPolicy`. The rest are findings: each states the behaviour the design
-/// wants and is wrapped in `withKnownIssue`, so the suite stays green while the finding is open.
-/// When a fix lands the expectations hold, no issue is recorded, and `withKnownIssue` fails the
-/// test: delete the wrapper then, and flip the matching `cleanup/Finding-*.cfg` to
-/// `EXPECT: pass`.
-///
-/// The deletion barrier, the artifact worker and the index writer are app code with no PMSKit
-/// decision to call, so the findings pin the shape of the app source. Each needs a
-/// `LabstreamTests` pin with its fix.
+/// The cleanup model's server-job rules against `CleanupIntentEligibilityPolicy`.
+/// `DownloadStoreAttemptStagingTests` and `DownloadStorePersistenceTests` exercise
+/// the app's deletion, persistence and recovery paths using real rows and files.
 @Suite("Downloads formal-model cleanup")
 struct DownloadsFormalModelCleanupTests {
     private typealias Policy = CleanupIntentEligibilityPolicy
-    private static let storePath = "Labstream/Capabilities/Downloads/Core/DownloadStore.swift"
 
     // MARK: - The model's runner guard
 
@@ -64,160 +53,5 @@ struct DownloadsFormalModelCleanupTests {
             hasEmbyConvertJobID: true, hasEmbyConvertRecoveryIdentity: false))
         #expect(Policy.legacyProvenance(
             for: .present(isTerminal: true, protectsResource: true)) == .terminalRelease)
-    }
-
-    // MARK: - The model's unlink order and retried Delete
-
-    /// `UnlinkOrder` in the model. The deletion recipe is sorted when it is staged and unlinked
-    /// in that order. The working body is always `.attempt-stage-v1-<digest>.stage`, and every
-    /// generated stable name starts with a letter, a digit or `_`, all of which sort after `.`:
-    /// the working body goes first, so a legacy promotion recovery that runs beside the
-    /// deletion finds nothing to rename (`cleanup/Proposed-B27-GeneratedPathsNoFence.cfg`).
-    /// Only a stable name whose first character sorts below `.` (`-` is the one such character
-    /// `safeFilenameComponent` lets through) is unlinked first
-    /// (`cleanup/Mutant-B27-PreemptWithoutFence.cfg`).
-    @Test("Model UnlinkOrder: the recipe is sorted, and the staging name sorts before generated names")
-    func deletionRecipeUnlinksStagingBeforeGeneratedStableNames() throws {
-        let stage = try #require(Self.appFunctionSource(
-            declaration: "    private func stageRowDeletionLocked(", in: Self.storePath))
-        let execute = try #require(Self.appFunctionSource(
-            declaration: "    private func executeRowDeletion(", in: Self.storePath))
-        let staging = try #require(Self.appFunctionSource(
-            declaration: "    private static func attemptStagingRelativePath(", in: Self.storePath))
-        #expect(stage.contains("paths.filter(Self.isSafeOneLevelRelativePath).sorted()"))
-        #expect(execute.contains("let selected = paths.filter { !others.contains($0) }"))
-        #expect(execute.contains("for path in candidates {"))
-        #expect(staging.contains("return \".attempt-stage-v1-\\(digest).stage\""))
-
-        let working = ".attempt-stage-v1-" + String(repeating: "0", count: 64) + ".stage"
-        for stable in ["123.mp4", "0a1b2c.mkv", "Abc.mp4", "_x.mp4"] {
-            #expect([stable, working].sorted() == [working, stable])
-        }
-        #expect(["-123.mp4", working].sorted() == ["-123.mp4", working])
-    }
-
-    /// `fresh` in the model. A Delete tapped again for an intent that has no live ticket
-    /// registers one whose prepared revision is a newly submitted snapshot, so the retry needs
-    /// one more index write even when the disk already holds the intent. With the proposed
-    /// reserve each failed unlink or directory sync would use one more unit
-    /// (`cleanup/Mutant-B30-RetapNeedsFreshWrite.cfg`).
-    @Test("Model fresh: a Delete tapped again waits for a newly submitted snapshot")
-    func retappedDeleteWaitsForFreshSnapshot() throws {
-        let submit = try #require(Self.appFunctionSource(
-            declaration: "    private func submitRemove(\n", in: Self.storePath))
-        let flat = Self.collapsingWhitespace(submit)
-        #expect(flat.contains(
-            "let prepared = enqueueAttemptPersistenceLocked() "
-                + "let ticket = artifactLifecycle.register(key: key, generation: deletion.generation, "
-                + "intentID: deletion.id, preparedRevision: prepared)"))
-    }
-
-    /// `DelUnlinkFailsOne`, `DelCleanupFailed` and `DelSyncFails` in the model: a failed unlink
-    /// does not stop the loop, the directory sync runs only after every unlink went through,
-    /// and either failure ends the attempt with the row and its intent still there.
-    @Test("Model deletion failures: a failed unlink or directory sync keeps the row")
-    func failedUnlinkOrSyncKeepsRow() throws {
-        let execute = Self.collapsingWhitespace(try #require(Self.appFunctionSource(
-            declaration: "    private func executeRowDeletion(", in: Self.storePath)))
-        #expect(execute.contains("catch where artifactFilesystem.fileExists(url, fileManager) { failures += 1 }"))
-        #expect(execute.contains("if failures == 0, !candidates.isEmpty { do { try artifactFilesystem.syncParentDirectory("))
-        let failure = try #require(execute.range(of: "failArtifactLifecycle(ticket, errorType: \"rowDeletionCleanupFailed\"); return"))
-        let removal = try #require(execute.range(of: "rows.removeValue(forKey: ticket.key.ratingKey)"))
-        #expect(failure.lowerBound < removal.lowerBound)
-    }
-
-    // MARK: - Findings
-
-    /// Cleanup-C1. The volume is full. The user deletes a row; the row-deletion intent is queued
-    /// in memory but its index commit fails, so the worker fails the head and drops its ticket.
-    /// Any explicit recovery (every range-request resume and every background-completion flush
-    /// runs one for all rows) then registers a new ticket with `preparedRevision` 0. Waiting for
-    /// revision 0 returns at once, so the worker unlinks the row's files while the index on disk
-    /// still holds a live row with no deletion intent. A kill before the terminal commit leaves a
-    /// row that claims a body that is gone.
-    ///
-    /// The held-body and promotion workers do not have this hole: each waits for a revision it
-    /// submitted itself before it touches a file.
-    @Test("Cleanup-C1: a row deletion unlinks only after its intent is durable")
-    func rowDeletionUnlinksOnlyAfterDurableIntent() throws {
-        let execute = try #require(Self.appFunctionSource(
-            declaration: "    private func executeRowDeletion(", in: Self.storePath))
-        let recover = try #require(Self.appFunctionSource(
-            declaration: "    private func recoverPendingArtifactIntents(", in: Self.storePath))
-        let held = try #require(Self.appFunctionSource(
-            declaration: "    private func executeHeldLifecycle(", in: Self.storePath))
-
-        // The guard the held-body worker already has: a wait on the newest submitted revision.
-        #expect(held.contains("currentPersistenceTicket()"))
-        // The only durability wait the row deletion has, before it unlinks.
-        let unlink = try #require(execute.range(of: "artifactFilesystem.removeItem"))
-        let beforeUnlink = execute[..<unlink.lowerBound]
-        #expect(beforeUnlink.contains("waitForPersistence(through: ticket.preparedRevision)"))
-
-        withKnownIssue("TLA+ finding Cleanup-C1 (#479): a re-registered row deletion skips its durability wait") {
-            let waitsForOwnRevision = beforeUnlink.contains("currentPersistenceTicket()")
-                || beforeUnlink.contains("enqueueAttemptPersistenceLocked()")
-            let recoveryRegistersRevisionZero = recover.contains("preparedRevision: .init(revision: 0)")
-            #expect(waitsForOwnRevision || !recoveryRegistersRevisionZero,
-                    "a recovered row deletion can unlink before its intent is on disk")
-        }
-    }
-
-    /// B27 (#392). An old build left `pendingValidatedPromotionStatus` on a row. Launch recovery
-    /// finishes it only when a body exists; with both bodies gone it returns `.sourceMissing` and
-    /// the flag stays. Both Delete entry points then refuse the row as stale, on every tap, and
-    /// Retry is refused too: the row cannot be removed.
-    @Test("B27: Delete is not refused by a legacy validated promotion")
-    func deleteIsNotRefusedByLegacyPromotion() throws {
-        let submitRemove = try #require(Self.appFunctionSource(
-            declaration: "    private func submitRemove(\n", in: Self.storePath))
-        let submitDeletionPending = try #require(Self.appFunctionSource(
-            declaration: "    func submitDeletionPending(\n", in: Self.storePath))
-        let recovery = try #require(Self.appFunctionSource(
-            declaration: "    func recoverPendingValidatedPromotion(\n", in: Self.storePath))
-
-        // The wedge: the only code that clears the flag gives up without clearing it.
-        #expect(recovery.contains("return .sourceMissing"))
-        #expect(recovery.contains("current.pendingValidatedPromotionStatus = nil"))
-
-        withKnownIssue("TLA+ finding B27 (#392): a legacy validated promotion wedges Delete") {
-            #expect(!submitRemove.contains("existing.pendingValidatedPromotionStatus == nil"),
-                    "submitRemove refuses a row with a legacy promotion flag")
-            #expect(!submitDeletionPending.contains("row.pendingValidatedPromotionStatus == nil"),
-                    "submitDeletionPending refuses a row with a legacy promotion flag")
-        }
-    }
-
-    /// B30 (#393). On a completely full volume no index snapshot can be written. Delete stages
-    /// its intent in memory and the worker waits for that revision; the commit fails, the worker
-    /// fails the head and returns before any unlink. Tapping Delete again repeats the same steps,
-    /// so the space the user is trying to free never comes back.
-    ///
-    /// This pins the bare failure branch. A fix that reserves capacity for Delete's own writes
-    /// may leave the branch as it is: remove this pin by hand with that fix.
-    @Test("B30: Delete on a completely full volume still reclaims space")
-    func deleteOnFullVolumeReclaims() throws {
-        let execute = try #require(Self.appFunctionSource(
-            declaration: "    private func executeRowDeletion(", in: Self.storePath))
-        let unlink = try #require(execute.range(of: "artifactFilesystem.removeItem"))
-        let beforeUnlink = String(execute[..<unlink.lowerBound])
-
-        withKnownIssue("TLA+ finding B30 (#393): a full volume blocks Delete before any unlink") {
-            let givesUpBeforeUnlink = Self.collapsingWhitespace(beforeUnlink).contains(
-                "guard prepared.result.committed(through: ticket.preparedRevision) else { "
-                    + "failArtifactLifecycle(ticket, prepared.result); return }")
-            #expect(!givesUpBeforeUnlink,
-                    "a failed intent commit ends the deletion with every file still on disk")
-        }
-    }
-
-    // MARK: - Source access
-
-    private static func appFunctionSource(declaration: String, in relativePath: String) -> String? {
-        RepositorySourceReader.member(declaration: declaration, in: relativePath)
-    }
-
-    private static func collapsingWhitespace(_ text: String) -> String {
-        RepositorySourceReader.collapsingWhitespace(text)
     }
 }
