@@ -231,6 +231,10 @@ ServerInit ==
 (* What a client has: the stops it sent and what it heard of them.         *)
 (* Guards may read these (contract, 6).                                    *)
 
+\* ServerAck, ServerFail and ServerDelay each replace one request.
+\* Read after that server action, in the same step.
+TouchedReq == CHOOSE r \in stopReqs : r \notin stopReqs'
+
 \* Stops c sent that mean incarnation g of s.
 StopsFor(c, s, g) == {r \in stopReqs : r.c = c /\ r.sid = s /\ r.gen = g}
 

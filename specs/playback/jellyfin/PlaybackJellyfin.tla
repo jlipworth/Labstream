@@ -6,6 +6,8 @@
 \* MODELS: Labstream/Shared/Player/PlaybackSessionSource.swift
 \* MODELS: PMSKit/Sources/PMSKit/MediaBrowser/MediaBrowserPlaybackPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/MediaBrowser/MediaBrowserActiveEncodingStopExecutor.swift
+\* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
+\* MODELS: Labstream/Shared/Player/PlaybackController+Recovery.swift
 (***************************************************************************)
 (* The Jellyfin replacement order.  Every negotiation (a PlaybackInfo      *)
 (* request) returns a play-session id the server minted, and the           *)
@@ -61,8 +63,6 @@
 (* jellyfinWindow is a ghost this module recomputes after every step from  *)
 (* the state the step left (Next): a server step can close it.             *)
 (***************************************************************************)
-\* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
-\* MODELS: Labstream/Shared/Player/PlaybackController+Recovery.swift
 EXTENDS PlaybackControllerOps, TLC
 
 CONSTANTS
@@ -256,31 +256,6 @@ Init ==
 -----------------------------------------------------------------------------
 (* Reading the controller                                                  *)
 
-\* The next four are PlaybackEmby's.  That module cannot be instantiated
-\* here without its own twenty constants and four variables, and the
-\* base has no home for them yet (see the README).
-Detached(c) == IF item[c] = "attached" THEN "detached" ELSE item[c]
-
-Running(c) == (IF task[c] = NoTask THEN {} ELSE {task[c]}) \cup unwinding[c]
-
-EndTask(c, t) ==
-    IF t = task[c]
-    THEN task' = Upd(task, c, NoTask) /\ UNCHANGED unwinding
-    ELSE /\ unwinding' = Upd(unwinding, c, unwinding[c] \ {t})
-         /\ UNCHANGED task
-
-SetTask(c, t, u) ==
-    IF t = task[c]
-    THEN task' = Upd(task, c, u) /\ UNCHANGED unwinding
-    ELSE /\ unwinding' = Upd(unwinding, c, (unwinding[c] \ {t}) \cup {u})
-         /\ UNCHANGED task
-
-\* RemoteStreamLifecyclePolicy.acceptsReopenResult, and the
-\* `guard !Task.isCancelled, generation == playbackGeneration` checks: the
-\* task is not cancelled and its generation is current.  Every action that
-\* bumps the generation moves the task out of the slot.
-Accepts(c, t) == t = task[c]
-
 \* The awaited request rq of c's has an answer, or passed its timeout.
 \* A request that timed out stays on the wire.
 ReqDone(c, rq) ==
@@ -394,7 +369,7 @@ ReopenCore(c, next) ==
     IN
     /\ gen[c] + 2 <= MaxGeneration
     /\ gen' = Upd(gen, c, g)
-    /\ unwinding' = Upd(unwinding, c, UnwindingAfterCancel(c))
+    /\ unwinding' = Upd(unwinding, c, Running(c))
     /\ task' = Upd(task, c, JTask(g, "reopen", prior, psid))
     /\ wire' = Upd(wire, c, {})
     /\ item' = Upd(item, c, Detached(c))
@@ -439,15 +414,6 @@ SurfaceFailure(c, tin, next) ==
                               ELSE NoRq]
     /\ IF stops THEN SendJ(c, st[c].cur) ELSE UNCHANGED serverVars
     /\ UNCHANGED <<itemGen, idleVars, deferred, minted, ghost, harm>>
-
-\* load(): a new generation and the item attached.
-AttachCore(c) ==
-    /\ gen[c] < MaxGeneration
-    /\ gen' = Upd(gen, c, gen[c] + 1)
-    /\ itemGen' = Upd(itemGen, c, gen[c] + 1)
-    /\ item' = Upd(item, c, "attached")
-    /\ task' = Upd(task, c, NoTask)
-    /\ UNCHANGED <<unwinding, pendingStops, idleVars>>
 
 \* stopRejectedRemoteStream for Jellyfin: stopAndWaitIgnoringCancellation,
 \* cancelled or not.  The task awaits the request.
@@ -624,7 +590,7 @@ Close(c) ==
     /\ st[c].life = "open"
     /\ gen[c] < MaxGeneration
     /\ gen' = Upd(gen, c, gen[c] + 1)
-    /\ unwinding' = Upd(unwinding, c, UnwindingAfterCancel(c))
+    /\ unwinding' = Upd(unwinding, c, Running(c))
     /\ task' = Upd(task, c, NoTask)
     /\ wire' = Upd(wire, c, {})
     /\ item' = Upd(item, c, Detached(c))
@@ -695,7 +661,7 @@ DeferredFires(c, j) ==
 \* acceptsReopenResult check, and the PlaybackInfo request.
 TaskBegins(c, t) ==
     /\ t.kind = "reopen" /\ t.pc = "begin"
-    /\ IF ~Accepts(c, t)
+    /\ IF ~IsCurrentTask(c, t)
        THEN EndTask(c, t) /\ UNCHANGED wire
        ELSE /\ SetTask(c, t, [t EXCEPT !.pc = "negotiate"])
             /\ wire' = Upd(wire, c, wire[c] \cup {t.gen})
@@ -713,8 +679,8 @@ TaskAttaches(c, t) ==
         skip == SkipsReusedIdStop /\ same
     IN
     /\ t.kind = "reopen" /\ t.pc = "negotiated"
-    /\ Accepts(c, t)
-    /\ AttachCore(c)
+    /\ IsCurrentTask(c, t)
+    /\ AttachCore(c, idleVars)
     /\ st' = [st EXCEPT ![c].cur = new, ![c].didStop = FALSE,
                         ![c].failed = FALSE]
     /\ deferred' =
@@ -731,9 +697,9 @@ TaskAttaches(c, t) ==
 TaskNeedsConsent(c, t) ==
     /\ ConsentPossible
     /\ t.kind = "reopen" /\ t.pc = "negotiated"
-    /\ Accepts(c, t)
+    /\ IsCurrentTask(c, t)
     /\ IF ~ConsentRejectsNegotiated
-       THEN /\ AttachCore(c)
+       THEN /\ AttachCore(c, idleVars)
             /\ st' = [st EXCEPT ![c].consent = gen[c] + 1,
                                 ![c].cur = <<t.sid, t.inc>>,
                                 ![c].didStop = FALSE]
@@ -753,7 +719,7 @@ TaskNeedsConsent(c, t) ==
 \* The answer reaches a task that is no longer current.
 TaskRejects(c, t) ==
     /\ t.kind = "reopen" /\ t.pc = "negotiated"
-    /\ ~Accepts(c, t)
+    /\ ~IsCurrentTask(c, t)
     /\ RejectHeld(c, t, t)
     /\ UNCHANGED <<gen, itemGen, item, pendingStops, idleVars, st, deferred,
                    wire, minted, harm>>
@@ -794,9 +760,9 @@ NegotiateFails(c) ==
 \* task that was cancelled before it ran returns at its first guard.
 InitialRuns(c, t) ==
     /\ t.kind \in {"initial", "consent"} /\ t.pc = "begin"
-    /\ t.kind = "consent" => ~Accepts(c, t)
-    /\ IF Accepts(c, t)
-       THEN AttachCore(c)
+    /\ t.kind = "consent" => ~IsCurrentTask(c, t)
+    /\ IF IsCurrentTask(c, t)
+       THEN AttachCore(c, idleVars)
        ELSE EndTask(c, t) /\ UNCHANGED <<gen, itemGen, item, pendingStops,
                                          idleVars>>
     /\ UNCHANGED <<serverVars, ownVars>>
@@ -807,7 +773,7 @@ InitialRuns(c, t) ==
 InitialNeedsConsent(c, t) ==
     /\ ConsentPossible
     /\ t.kind \in {"initial", "consent"} /\ t.pc = "begin"
-    /\ Accepts(c, t)
+    /\ IsCurrentTask(c, t)
     /\ item' = Upd(item, c, Detached(c))
     /\ IF StopsNow(c, ConsentStopsSession)
        THEN /\ SetTask(c, t, [t EXCEPT !.pc = "consentStop",
@@ -828,7 +794,7 @@ InitialNeedsConsent(c, t) ==
 \* choice.  A reopen task then rejects the session it negotiated, current
 \* or not (playableRemoteStreamURL returned nil).
 ConsentStopDone(c, t) ==
-    LET shows == Accepts(c, t)
+    LET shows == IsCurrentTask(c, t)
         marked == [st EXCEPT ![c].didStop =
                                 IF FixConsentStopFenced THEN @ ELSE TRUE]
         next == IF shows THEN [marked EXCEPT ![c].consent = gen[c]]
@@ -906,7 +872,6 @@ Awaited(c, r) ==
           t.pc \in {"consentStop", "rejectStop"} /\ t.rq = RqOf(r)
     \/ \E k \in pendingStops[c] :
           k.kind = "serverStop" /\ k.sid = r.sid /\ k.gen = r.gen /\ k.n = r.n
-TouchedReq == CHOOSE r \in stopReqs : r \notin stopReqs'
 ClockTicks ==
     /\ StopsCanBeLate
     /\ ServerDelay

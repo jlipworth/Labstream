@@ -1,11 +1,11 @@
 ----------------------- MODULE PlaybackControllerOps -----------------------
 (***************************************************************************)
 (* The state of one PlaybackController, as every playback module names     *)
-(* it, with the operators that read it and the shared property             *)
+(* it, the shared task operations and the shared property                  *)
 (* OneEncoder.  PlaybackBase holds the contract for writing a module.      *)
 (*                                                                         *)
-(* This module carries no MODELS line: it declares state and helpers and   *)
-(* encodes no step of the controller.  The module that models              *)
+(* These helpers leave the choice of step and its guards to the client.    *)
+(* Ownership of Swift paths stays with each model. The module that models  *)
 (* PlaybackController.swift names it.                                      *)
 (*                                                                         *)
 (* All of this state is in memory.  It belongs to one controller, on the   *)
@@ -132,14 +132,16 @@ Upd(f, k, v) == [f EXCEPT ![k] = v]
 \* isCurrentPlaybackLifecycle: a continuation that captured g may go on.
 IsCurrent(c, g) == gen[c] = g
 
-\* unwinding[c] after playbackTask?.cancel().
-UnwindingAfterCancel(c) ==
-    IF task[c] = NoTask THEN unwinding[c] ELSE unwinding[c] \cup {task[c]}
+Detached(c) == IF item[c] = "attached" THEN "detached" ELSE item[c]
 
-\* A task that captured g still runs, current or cancelled.
-TaskRuns(c, g) ==
-    \/ task[c] # NoTask /\ task[c].gen = g
-    \/ \E t \in unwinding[c] : t.gen = g
+\* Tasks still running, including cancelled continuations. A restart moves
+\* this set into unwinding before replacing the current slot.
+Running(c) == IF task[c] = NoTask THEN unwinding[c] ELSE unwinding[c] \cup {task[c]}
+TaskRuns(c, g) == \E t \in Running(c) : t.gen = g
+
+\* Every generation bump replaces or clears the slot. For a running task
+\* this checks both cancellation and generation, as acceptsReopenResult does.
+IsCurrentTask(c, t) == t = task[c]
 
 \* Listeners that are not the proxy in the slot.
 UnslottedListeners(c) == proxy[c].live \ {proxy[c].slot}
@@ -153,6 +155,29 @@ TicketDone(c, t) ==
 
 \* waitForPendingStopRequests would return now.
 PendingStopsJoined(c) == \A t \in pendingStops[c] : TicketDone(c, t)
+
+-----------------------------------------------------------------------------
+(* Shared task updates. Callers choose the guard and all other state.       *)
+
+\* A late continuation updates or leaves the unwinding set. It cannot replace
+\* the current task. NoTask marks completion and is never inserted into a set.
+SetTask(c, t, next) ==
+    IF IsCurrentTask(c, t)
+    THEN task' = Upd(task, c, next) /\ UNCHANGED unwinding
+    ELSE /\ unwinding' = Upd(unwinding, c, (unwinding[c] \ {t}) \cup ({next} \ {NoTask}))
+         /\ UNCHANGED task
+
+EndTask(c, t) == SetTask(c, t, NoTask)
+
+\* MediaBrowser load() increments the generation and installs the item.
+\* Each backend owns its stop order and any change to jellyfinWindow.
+AttachCore(c, idle) ==
+    /\ gen[c] < MaxGeneration
+    /\ gen' = Upd(gen, c, gen[c] + 1)
+    /\ itemGen' = Upd(itemGen, c, gen[c] + 1)
+    /\ item' = Upd(item, c, "attached")
+    /\ task' = Upd(task, c, NoTask)
+    /\ UNCHANGED <<unwinding, pendingStops, idle>>
 
 -----------------------------------------------------------------------------
 (* The shared property                                                     *)

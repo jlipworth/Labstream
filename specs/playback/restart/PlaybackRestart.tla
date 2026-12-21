@@ -7,6 +7,9 @@
 \* MODELS: PMSKit/Sources/PMSKit/Transcode/AdaptiveBitratePolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/RemoteStreamLifecyclePolicy.swift
 \* MODELS: Labstream/Shared/Player/PlaybackSessionSource.swift
+\* MODELS: PMSKit/Sources/PMSKit/Playback/PlexSessionExpiryReopenPolicy.swift
+\* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
+\* MODELS: Labstream/Shared/Player/PlaybackController+Recovery.swift
 (***************************************************************************)
 (* PlaybackController's restart and cleanup core, with the backend's       *)
 (* replacement order abstracted to "stop the prior session, then           *)
@@ -45,9 +48,6 @@
 (* reuse is the subject of the Plex and Jellyfin modules; no property      *)
 (* here depends on it.                                                     *)
 (***************************************************************************)
-\* MODELS: PMSKit/Sources/PMSKit/Playback/PlexSessionExpiryReopenPolicy.swift
-\* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
-\* MODELS: Labstream/Shared/Player/PlaybackController+Recovery.swift
 EXTENDS PlaybackControllerOps, TLC
 
 CONSTANTS
@@ -296,20 +296,9 @@ Init ==
 -----------------------------------------------------------------------------
 (* Reading the controller                                                  *)
 
-\* Every task of c that has not returned.
-Tasks(c) ==
-    unwinding[c] \cup (IF task[c] = NoTask THEN {} ELSE {task[c]})
-
-\* !Task.isCancelled && generation == playbackGeneration, for task t.
-\* task[c] always holds the newest generation: every step that bumps it
-\* either replaces the task or clears the slot.
-IsCurrentTask(c, t) == t = task[c]
-
 \* FinalTargetRebuildPolicy.activeGeneration is set.  beginStreaming,
 \* surfaceFailure and stop() clear it whenever they cancel the task.
 RebuildActive(c) == task[c] # NoTask /\ task[c].rb
-
-Detached(c) == IF item[c] = "attached" THEN "detached" ELSE item[c]
 
 \* seekHold.begin: a new generation, held.
 HoldBegin(c) == [gen |-> seekHold[c].gen + 1, held |-> TRUE]
@@ -330,22 +319,6 @@ StopWaitOver(c, s, i) ==
 
 -----------------------------------------------------------------------------
 (* Pieces shared by several actions                                        *)
-
-\* task t becomes t2, wherever it is.
-SetTask(c, t, t2) ==
-    IF t = task[c]
-    THEN /\ task' = Upd(task, c, t2)
-         /\ UNCHANGED unwinding
-    ELSE /\ unwinding' = Upd(unwinding, c, (unwinding[c] \ {t}) \cup {t2})
-         /\ UNCHANGED task
-
-\* task t returns.
-DropTask(c, t) ==
-    IF t = task[c]
-    THEN /\ task' = Upd(task, c, NoTask)
-         /\ UNCHANGED unwinding
-    ELSE /\ unwinding' = Upd(unwinding, c, unwinding[c] \ {t})
-         /\ UNCHANGED task
 
 \* The breach set after the current task is cancelled: cancelling it at
 \* the `await oldProxy.stop` yield is the race of suspect 1.
@@ -389,7 +362,7 @@ RestartCore(c, rb) ==
     /\ RoomToRestart(c)
     /\ starts' = starts + 1
     /\ gen' = Upd(gen, c, gen[c] + 1)
-    /\ unwinding' = Upd(unwinding, c, UnwindingAfterCancel(c))
+    /\ unwinding' = Upd(unwinding, c, Running(c))
     /\ task' = Upd(task, c,
            RTask(gen[c] + 1,
                  IF cur[c] = NoCur THEN "negotiate" ELSE "awaitStop",
@@ -444,7 +417,7 @@ Terminal(c, inTask, join, send, user) ==
     /\ gen' = Upd(gen, c, gen[c] + 1)
     /\ unwinding' =
            IF inTask THEN unwinding
-           ELSE Upd(unwinding, c, UnwindingAfterCancel(c))
+           ELSE Upd(unwinding, c, Running(c))
     /\ task' = Upd(task, c, NoTask)
     /\ pendingStops' = Upd(pendingStops, c,
            pendingStops[c]
@@ -497,7 +470,7 @@ Attach(c, t, proxyNew) ==
     /\ failed' = Upd(failed, c, FALSE)
     /\ playing' = Upd(playing, c, ~paused[c])
     /\ proxy' = Upd(proxy, c, proxyNew)
-    /\ DropTask(c, t)
+    /\ EndTask(c, t)
     /\ breach' = Upd(breach, c,
            IF IsCurrentTask(c, t) THEN breach[c]
            ELSE breach[c] \cup {B("staleAttach")})
@@ -515,7 +488,7 @@ Reject(c, t, proxyNew, breachNew) ==
        THEN /\ SendStopFor(c, t.sid, t.inc)
             /\ SetTask(c, t, [t EXCEPT !.pc = "awaitReject"])
             /\ UNCHANGED <<settle, seekHold>>
-       ELSE /\ DropTask(c, t)
+       ELSE /\ EndTask(c, t)
             /\ Tail(c, t, failed[c], gen[c])
             /\ UNCHANGED serverVars
     /\ UNCHANGED <<gen, itemGen, item, budget, paused, pendingStops,
@@ -972,7 +945,7 @@ TaskStopWaitDone(c) ==
 FreshIds == {s \in SessionIds : Latest(s) = 0}
 
 NegotiateLands(c, t) ==
-    /\ t \in Tasks(c)
+    /\ t \in Running(c)
     /\ t.pc = "negotiate"
     /\ FreshIds # {}
     /\ LET s == CHOOSE x \in FreshIds : TRUE IN
@@ -1002,7 +975,7 @@ NegotiateFails(c) ==
 TaskUnwindExit(c, t) ==
     /\ t \in unwinding[c]
     /\ t.pc \in {"awaitStop", "negotiate"}
-    /\ DropTask(c, t)
+    /\ EndTask(c, t)
     /\ Tail(c, t, failed[c], gen[c])
     /\ UNCHANGED <<serverVars, gen, itemGen, item, budget, paused, proxy,
                    pendingStops, jellyfinWindow, ownRest>>
@@ -1010,7 +983,7 @@ TaskUnwindExit(c, t) ==
 \* The answer reaches the task.  Current: attach, or begin standing up a
 \* proxy.  Cancelled: the result is rejected.
 TaskResume(c, t) ==
-    /\ t \in Tasks(c)
+    /\ t \in Running(c)
     /\ t.pc = "negotiated"
     /\ IF IsCurrentTask(c, t)
        THEN \/ Attach(c, t, proxy[c])
@@ -1027,7 +1000,7 @@ TaskResume(c, t) ==
 \* bound.  A cancelled task stops it.  A current one installs it at once
 \* when the slot is empty, and otherwise awaits oldProxy.stop.
 ProxyStandUp(c, t) ==
-    /\ t \in Tasks(c)
+    /\ t \in Running(c)
     /\ t.pc = "standUp"
     /\ LET listening == [proxy[c] EXCEPT !.live = @ \cup {t.gen}] IN
        IF ~IsCurrentTask(c, t)
@@ -1047,7 +1020,7 @@ ProxyStandUp(c, t) ==
 \* `await oldProxy.stop(generation:)` and writes remoteHLSProxy with no
 \* check in between.  The next check is the caller's, after the write.
 ProxyInstall(c, t) ==
-    /\ t \in Tasks(c)
+    /\ t \in Running(c)
     /\ t.pc = "oldProxyStop"
     /\ LET oldGone == [proxy[c] EXCEPT !.live = @ \ {t.old}]
            installed == [oldGone EXCEPT !.slot = t.px]
@@ -1089,7 +1062,7 @@ NegotiatedLost(c, t) ==
     /\ t \in unwinding[c]
     /\ t.gen > 1
     /\ t.pc = "negotiated"
-    /\ DropTask(c, t)
+    /\ EndTask(c, t)
     /\ Tail(c, t, failed[c], gen[c])
     /\ breach' = Upd(breach, c, breach[c] \cup {<<"lostAnswer", t.sid>>})
     /\ UNCHANGED <<serverVars, gen, itemGen, item, budget, paused, proxy,
@@ -1100,7 +1073,7 @@ TaskRejectDone(c, t) ==
     /\ t \in unwinding[c]
     /\ t.pc = "awaitReject"
     /\ StopWaitOver(c, t.sid, t.inc)
-    /\ DropTask(c, t)
+    /\ EndTask(c, t)
     /\ Tail(c, t, failed[c], gen[c])
     /\ UNCHANGED <<serverVars, gen, itemGen, item, budget, paused, proxy,
                    pendingStops, jellyfinWindow, ownRest>>
@@ -1125,7 +1098,7 @@ ServerStep ==
 TaskStep(c) ==
     /\ UNCHANGED expiryVars
     /\ \/ TaskStopWaitDone(c)
-       \/ \E t \in Tasks(c) :
+       \/ \E t \in Running(c) :
              \/ NegotiateLands(c, t)
              \/ TaskUnwindExit(c, t)
              \/ TaskResume(c, t)
@@ -1177,7 +1150,7 @@ FairSpec == Spec /\ Fairness
 JobsOf(c) == {j \in Jobs : server[j[1]][j[2]].owner = c}
 
 HeldByTask(c, j) ==
-    \E t \in Tasks(c) : t.sid = j[1] /\ t.inc = j[2]
+    \E t \in Running(c) : t.sid = j[1] /\ t.inc = j[2]
 
 \* j is the session the item plays from: only while playback is open and
 \* has not failed.
@@ -1243,7 +1216,7 @@ ListenersAccounted(c, X) ==
     \A g \in proxy[c].live \ X :
         \/ g = proxy[c].slot
         \/ ProxyStopTicket(g) \in pendingStops[c]
-        \/ \E t \in Tasks(c) :
+        \/ \E t \in Running(c) :
               \/ t.pc \in {"oldProxyStop", "stopOwnProxy"} /\ t.px = g
               \/ t.pc = "oldProxyStop" /\ t.old = g
 NoProxyAfterCleanup(c, X) ==

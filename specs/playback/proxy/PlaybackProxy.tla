@@ -4,6 +4,7 @@
 \* MODELS: PMSKit/Sources/PMSKit/MediaSession/UpstreamConnection.swift
 \* MODELS: PMSKit/Sources/PMSKit/Transcode/SeekRestartBudget.swift
 \* MODELS: Labstream/Shared/Player/PlaybackController.swift
+\* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
 (***************************************************************************)
 (* The PMSKit side of the loopback HLS proxy: one MediaSessionProxy actor, *)
 (* its LoopbackOrigin (an NWListener on a serial dispatch queue), the      *)
@@ -32,7 +33,6 @@
 (* its UpstreamConnection and the handlers that listener accepts are       *)
 (* indexed by o; the generation the proxy hands out for it is genOf[o].    *)
 (***************************************************************************)
-\* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
 CONSTANTS

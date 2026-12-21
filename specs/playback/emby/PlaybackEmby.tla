@@ -8,6 +8,8 @@
 \* MODELS: Labstream/Shared/Player/PlaybackSessionSource.swift
 \* MODELS: PMSKit/Sources/PMSKit/MediaBrowser/MediaBrowserPlaybackPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/MediaBrowser/MediaBrowserActiveEncodingStopExecutor.swift
+\* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
+\* MODELS: Labstream/Shared/Player/PlaybackController+Recovery.swift
 (***************************************************************************)
 (* The Emby replacement order.  Every negotiation (a PlaybackInfo request) *)
 (* returns a play-session id the server minted, and the controller holds   *)
@@ -56,8 +58,6 @@
 (* out: seeks and their budget, pause intent, the loopback proxy.          *)
 (* seekHold, budget, paused, proxy and jellyfinWindow never change here.   *)
 (***************************************************************************)
-\* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
-\* MODELS: Labstream/Shared/Player/PlaybackController+Recovery.swift
 EXTENDS PlaybackControllerOps, TLC
 
 CONSTANTS
@@ -330,29 +330,6 @@ PendingReq(c) ==
 -----------------------------------------------------------------------------
 (* Reading the controller                                                  *)
 
-Detached(c) == IF item[c] = "attached" THEN "detached" ELSE item[c]
-
-Running(c) == (IF task[c] = NoTask THEN {} ELSE {task[c]}) \cup unwinding[c]
-
-\* RemoteStreamLifecyclePolicy.acceptsReopenResult, and the
-\* `guard !Task.isCancelled, generation == playbackGeneration` of the
-\* consent request: the task is not cancelled and its generation is
-\* current.  Every action that bumps the generation also moves the task
-\* out of the slot, so that is the task in the slot.
-Accepts(c, t) == t = task[c]
-
-EndTask(c, t) ==
-    IF t = task[c]
-    THEN task' = Upd(task, c, NoTask) /\ UNCHANGED unwinding
-    ELSE /\ unwinding' = Upd(unwinding, c, unwinding[c] \ {t})
-         /\ UNCHANGED task
-
-SetTask(c, t, u) ==
-    IF t = task[c]
-    THEN task' = Upd(task, c, u) /\ UNCHANGED unwinding
-    ELSE /\ unwinding' = Upd(unwinding, c, (unwinding[c] \ {t}) \cup {u})
-         /\ UNCHANGED task
-
 \* The requests still on the wire after the current task is cancelled or
 \* its request fails.  Cancelling the task cancels its URLSession request.
 WireAfterCancel(c) == IF AbandonedNegotiateCanLand THEN wire[c] ELSE {}
@@ -388,7 +365,7 @@ ReopenCore(c, next) ==
     IN
     /\ gen[c] + 2 <= MaxGeneration
     /\ gen' = Upd(gen, c, g)
-    /\ unwinding' = Upd(unwinding, c, UnwindingAfterCancel(c))
+    /\ unwinding' = Upd(unwinding, c, Running(c))
     /\ task' = Upd(task, c, ETask(g, "reopen", st[c].tail, r.tk))
     /\ wire' = Upd(wire, c, WireAfterCancel(c))
     /\ item' = Upd(item, c, IF DetachesBeforeStop THEN Detached(c) ELSE item[c])
@@ -424,16 +401,6 @@ SurfaceFailure(c, tin, next) ==
     /\ ApplyBar(c, r)
     /\ ghost' = [ghost EXCEPT ![c].trap = Trapped(@, r)]
     /\ UNCHANGED <<itemGen, idleVars>>
-
-\* load(): a new generation, a clean error surface, and the session's
-\* stop callbacks installed (didStopRemoteSession = false).
-AttachCore(c) ==
-    /\ gen[c] < MaxGeneration
-    /\ gen' = Upd(gen, c, gen[c] + 1)
-    /\ itemGen' = Upd(itemGen, c, gen[c] + 1)
-    /\ item' = Upd(item, c, "attached")
-    /\ task' = Upd(task, c, NoTask)
-    /\ UNCHANGED <<unwinding, pendingStops, idleVars>>
 
 \* The consent choice appears.
 ShowsConsent(c, next) == [next EXCEPT ![c].consent = gen[c]]
@@ -523,7 +490,7 @@ Close(c) ==
     /\ st[c].life = "open"
     /\ gen[c] < MaxGeneration
     /\ gen' = Upd(gen, c, gen[c] + 1)
-    /\ unwinding' = Upd(unwinding, c, UnwindingAfterCancel(c))
+    /\ unwinding' = Upd(unwinding, c, Running(c))
     /\ task' = Upd(task, c, NoTask)
     /\ wire' = Upd(wire, c, WireAfterCancel(c))
     /\ item' = Upd(item, c, Detached(c))
@@ -590,7 +557,7 @@ TaskJoins(c, t) ==
     IN
     /\ t.kind = "reopen" /\ t.pc = "begin"
     /\ JoinsPredecessor => ~TaskRuns(c, t.pred)
-    /\ IF ~Accepts(c, t) THEN EndTask(c, t) /\ UNCHANGED wire
+    /\ IF ~IsCurrentTask(c, t) THEN EndTask(c, t) /\ UNCHANGED wire
        ELSE IF k = 0 THEN SendNegotiate(c, t)
        ELSE /\ SetTask(c, t, [t EXCEPT !.pc = "awaitStop", !.tk = k])
             /\ UNCHANGED wire
@@ -601,7 +568,7 @@ TaskJoins(c, t) ==
 TaskStopAcked(c, t) ==
     /\ t.kind = "reopen" /\ t.pc = "awaitStop"
     /\ WaitsForStopAck => TkDone(c, t.tk)
-    /\ IF ~Accepts(c, t) THEN EndTask(c, t) /\ UNCHANGED wire
+    /\ IF ~IsCurrentTask(c, t) THEN EndTask(c, t) /\ UNCHANGED wire
        ELSE /\ \/ bar[c].tix[t.tk].res = "ok"
                \/ ~WaitsForStopAck
                \/ ~BlocksOnUnconfirmedStop
@@ -613,7 +580,7 @@ TaskStopAcked(c, t) ==
 \* The catch surfaces it, which does nothing when a failure already shows.
 TaskStopUnconfirmed(c, t) ==
     /\ t.kind = "reopen" /\ t.pc = "awaitStop"
-    /\ Accepts(c, t)
+    /\ IsCurrentTask(c, t)
     /\ WaitsForStopAck /\ BlocksOnUnconfirmedStop
     /\ bar[c].tix[t.tk].res = "no"
     /\ IF st[c].failed
@@ -641,13 +608,13 @@ Reject(c, t) == RejectWithContinuation(c, t, "rejectStop")
 \* PlaybackInfo minted an encoder, but local exact-source validation failed.
 InvalidSource(c, t) ==
     /\ EnvFails /\ StopsBeforeNegotiate
-    /\ t.kind = "reopen" /\ t.pc = "negotiated" /\ Accepts(c, t)
+    /\ t.kind = "reopen" /\ t.pc = "negotiated" /\ IsCurrentTask(c, t)
     /\ RejectWithContinuation(c, t, "invalidSource")
     /\ UNCHANGED <<gen, itemGen, item, pendingStops, idleVars, st, wire>>
 
 InvalidSourceDone(c, t) ==
     /\ t.pc = "invalidSource" /\ TkDone(c, t.tk)
-    /\ IF Accepts(c, t)
+    /\ IF IsCurrentTask(c, t)
        THEN SurfaceFailure(c, t, st)
        ELSE /\ EndTask(c, t)
             /\ UNCHANGED <<serverVars, gen, itemGen, item, pendingStops, idleVars, ownVars>>
@@ -667,8 +634,8 @@ TaskAttaches(c, t) ==
         old == st[c].sess
     IN
     /\ t.kind = "reopen" /\ t.pc = "negotiated"
-    /\ Accepts(c, t)
-    /\ AttachCore(c)
+    /\ IsCurrentTask(c, t)
+    /\ AttachCore(c, idleVars)
     /\ st' = [st EXCEPT ![c].sess = new, ![c].failed = FALSE]
     /\ IF old # NoJ /\ old[1] # new[1]
        THEN SendStopFor(c, old[1], old[2])
@@ -685,12 +652,12 @@ TaskAttaches(c, t) ==
 TaskNeedsConsent(c, t) ==
     /\ ConsentPossible /\ StopsBeforeNegotiate
     /\ t.kind = "reopen" /\ t.pc = "negotiated"
-    /\ Accepts(c, t)
+    /\ IsCurrentTask(c, t)
     /\ IF ConsentRejectsNegotiated
        THEN /\ Reject(c, t)
             /\ st' = ShowsConsent(c, st)
             /\ UNCHANGED <<gen, itemGen, item, pendingStops, idleVars, wire>>
-       ELSE /\ AttachCore(c)
+       ELSE /\ AttachCore(c, idleVars)
             /\ st' = [st EXCEPT ![c].consent = gen[c] + 1,
                                 ![c].sess = <<t.sid, t.inc>>]
             /\ UNCHANGED <<serverVars, bar, wire, ghost>>
@@ -698,7 +665,7 @@ TaskNeedsConsent(c, t) ==
 \* The answer reaches a task that is no longer current.
 TaskRejects(c, t) ==
     /\ t.kind = "reopen" /\ t.pc = "negotiated"
-    /\ ~Accepts(c, t)
+    /\ ~IsCurrentTask(c, t)
     /\ Reject(c, t)
     /\ UNCHANGED <<gen, itemGen, item, pendingStops, idleVars, st, wire>>
 
@@ -737,8 +704,8 @@ NegotiateFails(c) ==
 \* the item is loaded.
 InitialAttaches(c, t) ==
     /\ t.kind = "initial" /\ t.pc = "begin"
-    /\ Accepts(c, t)
-    /\ AttachCore(c)
+    /\ IsCurrentTask(c, t)
+    /\ AttachCore(c, idleVars)
     /\ UNCHANGED <<serverVars, ownVars>>
 
 \* requestVideoTranscodeConsent, to its first await: from the first
@@ -756,7 +723,7 @@ ConsentBegins(c, t) ==
                        ![c].sess = IF ConsentStopsSession THEN NoJ ELSE @]
     IN
     /\ t.kind \in {"initial", "consent"} /\ t.pc = "begin"
-    /\ IF ~Accepts(c, t)
+    /\ IF ~IsCurrentTask(c, t)
        THEN /\ EndTask(c, t)
             /\ UNCHANGED <<serverVars, item, st, bar, ghost>>
        ELSE /\ t.kind = "initial" => ConsentPossible
@@ -775,7 +742,7 @@ ConsentBegins(c, t) ==
 ConsentStopAcked(c, t) ==
     /\ t.pc = "consentStop"
     /\ TkDone(c, t.tk)
-    /\ IF ~Accepts(c, t) THEN UNCHANGED st
+    /\ IF ~IsCurrentTask(c, t) THEN UNCHANGED st
        ELSE /\ bar[c].tix[t.tk].res = "ok" \/ ~ConsentRequiresAck
             /\ st' = ShowsConsent(c, st)
     /\ EndTask(c, t)
@@ -784,7 +751,7 @@ ConsentStopAcked(c, t) ==
 
 ConsentStopUnconfirmed(c, t) ==
     /\ t.pc = "consentStop"
-    /\ Accepts(c, t)
+    /\ IsCurrentTask(c, t)
     /\ ConsentRequiresAck
     /\ bar[c].tix[t.tk].res = "no"
     /\ IF st[c].failed
@@ -857,7 +824,6 @@ ServerRecreatesJob(s) ==
 
 \* The request timeout passes for the stop a barrier awaits.  A late stop
 \* nobody awaits is no different from one on time.
-TouchedReq == CHOOSE r \in stopReqs : r \notin stopReqs'
 ClockTicks ==
     /\ StopsCanBeLate
     /\ ServerDelay

@@ -3,6 +3,8 @@
 \* MODELS: Labstream/Shared/Networking/PlexClient.swift
 \* MODELS: PMSKit/Sources/PMSKit/PlexSessionConfiguration.swift
 \* MODELS: PMSKit/Sources/PMSKit/Transcode/TranscodeRequest.swift
+\* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
+\* MODELS: Labstream/Shared/Player/PlaybackController+Recovery.swift
 (***************************************************************************)
 (* The Plex replacement order.  A PlaybackController mints one sessionID   *)
 (* and every transcode it starts runs under it.  An in-place restart       *)
@@ -49,8 +51,6 @@
 (* this module models Plex's (ConsentPossible).  seekHold, budget,         *)
 (* paused, proxy and jellyfinWindow never change here.                     *)
 (***************************************************************************)
-\* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
-\* MODELS: Labstream/Shared/Player/PlaybackController+Recovery.swift
 EXTENDS PlaybackControllerOps, TLC
 
 CONSTANTS
@@ -255,8 +255,6 @@ Init ==
 -----------------------------------------------------------------------------
 (* Reading the controller                                                  *)
 
-Detached(c) == IF item[c] = "attached" THEN "detached" ELSE item[c]
-
 \* The incarnation a stop sent now is recorded as aimed at.  A Plex stop
 \* carries the session id and nothing else (TranscodeRequest.stop), so
 \* this is bookkeeping for the base's judgements and not something the
@@ -331,7 +329,7 @@ RestartCore(c, stopping, warm, ask) ==
     /\ gen[c] + 2 <= MaxGeneration
     /\ ghost[c].issued + 1 < MaxGeneration
     /\ gen' = Upd(gen, c, gen[c] + 1)
-    /\ unwinding' = Upd(unwinding, c, UnwindingAfterCancel(c))
+    /\ unwinding' = Upd(unwinding, c, Running(c))
     /\ task' = Upd(task, c, PTask(gen[c] + 1, stopping, warm, ask))
     /\ wire' = Upd(wire, c, WireAfterCancel(c))
     /\ item' = Upd(item, c, IF warm THEN Detached(c) ELSE item[c])
@@ -349,7 +347,7 @@ Terminal(c, inTask, join, send) ==
     /\ gen' = Upd(gen, c, gen[c] + 1)
     /\ unwinding' =
            IF inTask THEN unwinding
-           ELSE Upd(unwinding, c, UnwindingAfterCancel(c))
+           ELSE Upd(unwinding, c, Running(c))
     /\ task' = Upd(task, c, NoTask)
     /\ wire' = Upd(wire, c, WireAfterCancel(c))
     /\ item' = Upd(item, c, Detached(c))
@@ -736,10 +734,7 @@ StartLands(c, w) ==
        ELSE UNCHANGED task
     /\ UNCHANGED <<gen, itemGen, item, unwinding, pendingStops, idleVars, st>>
 
-\* The stop request a base server action just changed, and the jobs it
-\* ended.  Read after ServerAck, ServerFail or ServerDelay in the same
-\* step.
-TouchedReq == CHOOSE r \in stopReqs : r \notin stopReqs'
+\* Jobs ended by the server action that changed TouchedReq.
 Ended(s) ==
     {g \in Incarnations :
         /\ server[s][g].state \in LiveStates

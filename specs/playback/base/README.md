@@ -11,8 +11,17 @@ scripts/check-tla-specs.sh specs/playback/base
 | Module | Role |
 | --- | --- |
 | `PlaybackBase.tla` | Constants, abstract server (`server[s][g]`), stop requests (`stopReqs`), client/server actions (`StartJob`, `SendStopFor`, `ServerAck`, `ServerFail`, `ServerDelay`, `ServerRecreate`), and ownership judgements. |
-| `PlaybackControllerOps.tla` | Controller in-memory state (`gen`, `itemGen`, `item`, `task`, `unwinding`, `seekHold`, `budget`, `paused`, `proxy`, `pendingStops`, `jellyfinWindow`), read helpers, and `OneEncoder`. |
+| `PlaybackControllerOps.tla` | Controller in-memory state (`gen`, `itemGen`, `item`, `task`, `unwinding`, `seekHold`, `budget`, `paused`, `proxy`, `pendingStops`, `jellyfinWindow`), shared task and attach operations, and `OneEncoder`. |
 | `PlaybackBaseSmoke.tla` | Toy client exercising `PlaybackBase` and `PlaybackControllerOps` (not an app model). |
+
+## Task ownership
+
+`Running(c)` includes both the current task and any cancelled continuations that can still
+return. `SetTask` advances the matching continuation, and `EndTask` removes just that task.
+The caller chooses the guards for accepting or discarding its result. The Emby and Jellyfin
+models share `AttachCore` for generation and item installation. Each still specifies when
+to detach, when to stop, and whether an overlap window is open. The restart model tracks
+additional state at attachment, including the seek intent and proxy.
 
 ## Contract & constants
 

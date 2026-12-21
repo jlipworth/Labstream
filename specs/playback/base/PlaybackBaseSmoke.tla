@@ -85,7 +85,7 @@ SmokeStart(c, s) ==
     /\ started' = Upd(started, c, started[c] \cup {<<s, NextIncarnation(s)>>})
     /\ gen' = Upd(gen, c, gen[c] + 1)
     /\ task' = Upd(task, c, Task(gen[c] + 1, "starting", s))
-    /\ unwinding' = Upd(unwinding, c, UnwindingAfterCancel(c))
+    /\ unwinding' = Upd(unwinding, c, Running(c))
     /\ proxy' = Upd(proxy, c, [slot |-> gen[c] + 1,
                                live |-> proxy[c].live \cup {gen[c] + 1}])
     /\ pendingStops' = Tickets(c, TaskTicket(c) \cup ProxyTicket(c))
@@ -122,7 +122,7 @@ SmokeStop(c, s) ==
     /\ SendStopFor(c, s, NewestStarted(c, s))
     /\ item' = Upd(item, c, IF item[c] = "none" THEN "none" ELSE "detached")
     /\ task' = Upd(task, c, NoTask)
-    /\ unwinding' = Upd(unwinding, c, UnwindingAfterCancel(c))
+    /\ unwinding' = Upd(unwinding, c, Running(c))
     /\ proxy' = Upd(proxy, c, [proxy[c] EXCEPT !.slot = 0])
     /\ pendingStops' =
            Tickets(c, {ServerStopTicket(
@@ -154,9 +154,8 @@ SmokeWindowCloses(c) ==
 
 \* A cancelled task returns.
 SmokeUnwinds(c) ==
-    /\ \E t \in unwinding[c] :
-           unwinding' = Upd(unwinding, c, unwinding[c] \ {t})
-    /\ UNCHANGED <<serverVars, gen, itemGen, item, task, seekHold, budget,
+    /\ \E t \in unwinding[c] : EndTask(c, t)
+    /\ UNCHANGED <<serverVars, gen, itemGen, item, seekHold, budget,
                    paused, proxy, pendingStops, jellyfinWindow,
                    started>>
 
