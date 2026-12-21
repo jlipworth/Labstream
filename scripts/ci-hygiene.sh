@@ -106,193 +106,424 @@ if git grep -n -E '\.lifecycle = ' -- 'Labstream/*.swift' \
   fail "download lifecycle assigned outside the reducer; submit a DownloadLifecycleEvent instead"
 fi
 
-# The shared signing template is intentionally committed. Local overrides and
-# credential/profile material must never be tracked.
-if tracked_file Signing.local.xcconfig; then
-  fail "Signing.local.xcconfig must not be tracked"
-fi
+# Single-pass Python hygiene scanner over `git ls-files -z`:
+# - signing/credential artifact tracking guard
+# - stale bundle IDs across all tracked text files
+# - built-in & runtime-injected extra forbidden strings (secrets never echoed)
+# - one-way SHA-256 fingerprints for scrubbed host/IP and Apple Team/cert IDs
+# - archive-doc machine-local path and private-LAN IP guard
+python3 - <<'PY'
+from __future__ import annotations
 
-while IFS= read -r -d '' path; do
-  case "$path" in
-    Signing.xcconfig)
-      ;;
-    *.local.xcconfig|Signing.*.xcconfig|*.mobileprovision|*.p12|*.cer)
-      fail "tracked signing credential/profile artifact: $path"
-      ;;
-  esac
-done < <(git ls-files -z)
+import fnmatch
+import hashlib
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
 
-stale_paths=()
-while IFS= read -r -d '' path; do
-  stale_paths+=("$path")
-done < <(git ls-files -z)
-stale_bundle_ids=(
-  "$(printf '%s%s' 'com.personal.' 'Labstream')"
-  "$(printf '%s%s%s' 'com.' 'jlip' 'worth.Labstream')"
+
+def fail(message: str) -> None:
+    print(f"ERROR: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+tracked_raw = subprocess.check_output(["git", "ls-files", "-z"])
+tracked = [p.decode("utf-8", "surrogateescape") for p in tracked_raw.split(b"\0") if p]
+tracked_set = set(tracked)
+
+if "Signing.local.xcconfig" in tracked_set:
+    fail("Signing.local.xcconfig must not be tracked")
+
+for path in tracked:
+    if path == "Signing.xcconfig":
+        continue
+    if any(
+        fnmatch.fnmatch(path, pat)
+        for pat in ("*.local.xcconfig", "Signing.*.xcconfig", "*.mobileprovision", "*.p12", "*.cer")
+    ):
+        fail(f"tracked signing credential/profile artifact: {path}")
+
+local_forbidden_file = "scripts/ci-hygiene.local"
+if local_forbidden_file in tracked_set:
+    fail(f"{local_forbidden_file} is tracked by git — it must stay untracked (it may contain sensitive strings)")
+
+# Generic token markers — patterns, not secrets.
+builtin_forbidden = [
+    "X-Plex-Token:",
+    "PLEX_TOKEN=",
+]
+
+extra_forbidden: list[str] = []
+
+
+def append_forbidden_lines(text: str) -> None:
+    for raw in text.splitlines():
+        line = raw.rstrip("\r")
+        if not line or line.startswith("#"):
+            continue
+        extra_forbidden.append(line)
+
+
+if Path(local_forbidden_file).is_file():
+    append_forbidden_lines(Path(local_forbidden_file).read_text(encoding="utf-8", errors="replace"))
+
+extra_file_env = os.environ.get("CI_EXTRA_FORBIDDEN_FILE", "")
+if extra_file_env:
+    extra_path = Path(extra_file_env)
+    if not extra_path.is_file():
+        fail(f"CI_EXTRA_FORBIDDEN_FILE points to a missing file: {extra_file_env}")
+    append_forbidden_lines(extra_path.read_text(encoding="utf-8", errors="replace"))
+
+extra_inline_env = os.environ.get("CI_EXTRA_FORBIDDEN", "")
+if extra_inline_env:
+    append_forbidden_lines(extra_inline_env)
+
+# Construct stale bundle IDs indirectly so this script does not match itself.
+stale_bundle_ids = [
+    "com.personal." + "Labstream",
+    "com." + "jlip" + "worth.Labstream",
+]
+
+# One-way SHA-256 fingerprints of scrubbed server identity (host/IP) and signing IDs.
+forbidden_host_digests = {
+    "ab73d7c622719b37d8ea581bff9feccc782de51f8dcc39552d61de82a55e026d",
+    "0ce6409dfa31d2f8f686f103b17c0174774da6d763e7f83dc26462fd1b6f2574",
+}
+forbidden_id_digests = {
+    "e8ca5e1278c94c76b351af689f194cd28094ecd15bbb8ea4d055a4579bfa2dfe",
+    "047834168b9826ba6e2c297e12de4082820a8126ca50e15bb29f1c1e3543bc86",
+}
+
+host_ip_re = re.compile(r"([a-z0-9-]+\.)+[a-z]{2,}|([0-9]{1,3}\.){3}[0-9]{1,3}", re.IGNORECASE)
+signing_id_re = re.compile(r"[A-Za-z0-9]{10}")
+archive_leak_re = re.compile(
+    r"/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|/private/var/folders"
+    r"|\b10\.([0-9]{1,3}\.){2}[0-9]{1,3}\b"
+    r"|\b192\.168\.[0-9]{1,3}\.[0-9]{1,3}\b"
+    r"|\b172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]{1,3}\.[0-9]{1,3}\b"
 )
-for stale_bundle_id in "${stale_bundle_ids[@]}"; do
-  if ((${#stale_paths[@]} > 0)) && git grep -n -I -F -- "$stale_bundle_id" -- "${stale_paths[@]}"; then
-    fail "stale bundle identifier $stale_bundle_id found"
-  fi
-done
 
-scan_paths=()
-while IFS= read -r -d '' path; do
-  case "$path" in
+stale_hits: dict[str, list[str]] = {s: [] for s in stale_bundle_ids}
+builtin_hits: dict[str, list[str]] = {s: [] for s in builtin_forbidden}
+extra_hits: list[list[str]] = [[] for _ in extra_forbidden]
+archive_hits: list[str] = []
+seen_host_tokens: set[str] = set()
+seen_id_tokens: set[str] = set()
+host_digest_hit = False
+id_digest_hit = False
+
+for path in tracked:
+    file_path = Path(path)
+    if not file_path.is_file() or file_path.is_symlink():
+        continue
+    try:
+        raw = file_path.read_bytes()
+    except OSError:
+        continue
+    # Match `git grep -I` binary file heuristic.
+    if b"\x00" in raw[:8192]:
+        continue
+    text = raw.decode("utf-8", errors="replace")
+
+    for stale in stale_bundle_ids:
+        if stale in text:
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if stale in line:
+                    stale_hits[stale].append(f"{path}:{lineno}:{line}")
+
+    is_archive = path.startswith("docs/archive/")
+    if is_archive:
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if archive_leak_re.search(line) and "/Users/AuthenticateByName" not in line:
+                archive_hits.append(f"{path}:{lineno}:{line}")
+
     # Intentional guardrail/historical mentions are allowed in these files.
-    .gitignore|scripts/ci-hygiene.sh|docs/archive/*)
-      ;;
-    *)
-      scan_paths+=("$path")
-      ;;
-  esac
-done < <(git ls-files -z)
+    if path in (".gitignore", "scripts/ci-hygiene.sh") or is_archive:
+        continue
 
-# Generic token markers — these are patterns, not secrets.
-forbidden_strings=(
-  "X-Plex-Token:"
-  "PLEX_TOKEN="
-)
+    for marker in builtin_forbidden:
+        if marker in text:
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if marker in line:
+                    builtin_hits[marker].append(f"{path}:{lineno}:{line}")
 
-# Extra forbidden strings (the actual sensitive values) are NEVER hardcoded
-# here. They are injected at runtime from sources that are not tracked by git:
-#
-#   1. scripts/ci-hygiene.local — an untracked, gitignored local file.
-#      One string per line; blank lines and lines starting with '#' are ignored.
-#   2. CI_EXTRA_FORBIDDEN_FILE — env var holding a path to a file with the same
-#      format as (1). Intended for CI to materialize from a secret store (the
-#      Woodpecker hygiene pipeline does not set it yet; this is just the hook).
-#   3. CI_EXTRA_FORBIDDEN — env var holding newline-separated strings directly
-#      (same comment/blank-line rules), for CI secrets injected as variables.
-#
-# All extras join the same scan loop as the built-in markers above.
-local_forbidden_file="scripts/ci-hygiene.local"
+    for idx, secret in enumerate(extra_forbidden):
+        if secret in text:
+            extra_hits[idx].append(path)
 
-# Defense in depth: the local extras file must never be committable silently.
-if tracked_file "$local_forbidden_file"; then
-  fail "$local_forbidden_file is tracked by git — it must stay untracked (it may contain sensitive strings)"
-fi
+    if not host_digest_hit:
+        for match in host_ip_re.finditer(text):
+            token = match.group(0).lower()
+            if token not in seen_host_tokens:
+                seen_host_tokens.add(token)
+                if hashlib.sha256(token.encode("utf-8")).hexdigest() in forbidden_host_digests:
+                    host_digest_hit = True
+                    break
 
-append_forbidden_lines() {
-  local line
-  while IFS= read -r line; do
-    line="${line%$'\r'}"
-    [[ -z "$line" || "$line" == \#* ]] && continue
-    forbidden_strings+=("$line")
-  done
-}
+    if not id_digest_hit:
+        for match in signing_id_re.finditer(text):
+            token = match.group(0).lower()
+            if token not in seen_id_tokens:
+                seen_id_tokens.add(token)
+                if hashlib.sha256(token.encode("utf-8")).hexdigest() in forbidden_id_digests:
+                    id_digest_hit = True
+                    break
 
-if [[ -f "$local_forbidden_file" ]]; then
-  append_forbidden_lines < "$local_forbidden_file"
-fi
+for stale, lines in stale_hits.items():
+    if lines:
+        print("\n".join(lines))
+        fail(f"stale bundle identifier {stale} found")
 
-if [[ -n "${CI_EXTRA_FORBIDDEN_FILE:-}" ]]; then
-  [[ -f "$CI_EXTRA_FORBIDDEN_FILE" ]] || fail "CI_EXTRA_FORBIDDEN_FILE points to a missing file: $CI_EXTRA_FORBIDDEN_FILE"
-  append_forbidden_lines < "$CI_EXTRA_FORBIDDEN_FILE"
-fi
+for marker, lines in builtin_hits.items():
+    if lines:
+        print("\n".join(lines))
+        fail(f"forbidden string found: {marker}")
 
-if [[ -n "${CI_EXTRA_FORBIDDEN:-}" ]]; then
-  append_forbidden_lines <<< "$CI_EXTRA_FORBIDDEN"
-fi
+for idx, paths in enumerate(extra_hits, 1):
+    if paths:
+        print("\n".join(paths))
+        fail(f"extra forbidden string #{idx} found (value redacted; offending files listed above)")
 
-# Extras may be sensitive — report matches by file path only, never echo the
-# matched string or line content for them.
-builtin_forbidden_count=2
-idx=0
-for forbidden in "${forbidden_strings[@]}"; do
-  if ((idx < builtin_forbidden_count)); then
-    if ((${#scan_paths[@]} > 0)) && git grep -n -I -F -- "$forbidden" -- "${scan_paths[@]}"; then
-      fail "forbidden string found: $forbidden"
-    fi
-  else
-    if ((${#scan_paths[@]} > 0)) && git grep -l -I -F -- "$forbidden" -- "${scan_paths[@]}"; then
-      fail "extra forbidden string #$((idx - builtin_forbidden_count + 1)) found (value redacted; offending files listed above)"
-    fi
-  fi
-  idx=$((idx + 1))
-done
+if host_digest_hit:
+    fail("reintroduced a scrubbed server hostname/IP (matched a forbidden fingerprint)")
 
-# Scrubbed server identity — fingerprint guard.
-# The owner's real PMS hostname and LAN IP were purged from the working tree AND
-# from git history. They survive here ONLY as one-way SHA-256 fingerprints: the
-# plaintext exists nowhere in this repo, yet any tracked file that reintroduces
-# the exact hostname or IP will hash to a listed digest and fail the build.
-# Hashes every candidate token on stdin (one per line, lowercased) in a single
-# process and exits non-zero if any digest is in the forbidden list. A per-token
-# `printf | tr | shasum` loop here forks ~50k processes over the repo's ~18k
-# unique matches and takes minutes; this pass takes well under a second.
-scan_forbidden_digests() {
-  local digests="$1" message="$2"
-  python3 -c '
-import hashlib, sys
-forbidden = set(sys.argv[1].split())
-for line in sys.stdin:
-    token = line.rstrip("\n")
-    if token and hashlib.sha256(token.lower().encode()).hexdigest() in forbidden:
-        sys.exit(1)
-' "$digests" || fail "$message"
-}
+if id_digest_hit:
+    fail("reintroduced a scrubbed Apple Team ID / signing cert id (matched a forbidden fingerprint)")
 
-forbidden_digests='
-ab73d7c622719b37d8ea581bff9feccc782de51f8dcc39552d61de82a55e026d
-0ce6409dfa31d2f8f686f103b17c0174774da6d763e7f83dc26462fd1b6f2574
-'
+if archive_hits:
+    print("\n".join(archive_hits))
+    fail("public archive docs contain machine-local paths or private-LAN IP examples; scrub to placeholders such as /path/to/labstream or 192.0.2.10")
+PY
 
-host_ip_re='([a-z0-9-]+\.)+[a-z]{2,}|([0-9]{1,3}\.){3}[0-9]{1,3}'
-if ((${#scan_paths[@]} > 0)); then
-  { git grep -I -hE -- "$host_ip_re" -- "${scan_paths[@]}" 2>/dev/null \
-      | grep -oiE "$host_ip_re" | sort -u || true; } \
-    | scan_forbidden_digests "$forbidden_digests" \
-        "reintroduced a scrubbed server hostname/IP (matched a forbidden fingerprint)"
-fi
-
-# Scrubbed signing identity — fingerprint guard (Apple Team ID OU + cert id).
-# Same one-way model as the host/IP guard above: the plaintext 10-char ids exist
-# nowhere in this repo, but any tracked file that reintroduces one hashes to a
-# listed digest and fails the build. The host/IP regex never matches a bare id,
-# so these need their own extraction pass.
-forbidden_id_digests='
-e8ca5e1278c94c76b351af689f194cd28094ecd15bbb8ea4d055a4579bfa2dfe
-047834168b9826ba6e2c297e12de4082820a8126ca50e15bb29f1c1e3543bc86
-'
-signing_id_re='[A-Za-z0-9]{10}'
-if ((${#scan_paths[@]} > 0)); then
-  { git grep -I -hE -- "$signing_id_re" -- "${scan_paths[@]}" 2>/dev/null \
-      | grep -oE "$signing_id_re" | sort -u || true; } \
-    | scan_forbidden_digests "$forbidden_id_digests" \
-        "reintroduced a scrubbed Apple Team ID / signing cert id (matched a forbidden fingerprint)"
-fi
-
-# Archive docs are historical, so they are allowed to mention retired decisions and
-# synthetic examples, but they are still part of the public repo. Keep obviously
-# machine-local paths and private-LAN examples out of committed archives.
-archive_paths=()
-while IFS= read -r -d '' path; do
-  case "$path" in
-    docs/archive/*)
-      archive_paths+=("$path")
-      ;;
-  esac
-done < <(git ls-files -z)
-
-if ((${#archive_paths[@]} > 0)); then
-  if git grep -n -I -E -- '/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|/private/var/folders|\\b10\.([0-9]{1,3}\.){2}[0-9]{1,3}\b|\\b192\.168\.[0-9]{1,3}\.[0-9]{1,3}\b|\\b172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]{1,3}\.[0-9]{1,3}\b' -- "${archive_paths[@]}" | grep -v '/Users/AuthenticateByName'; then
-    fail "public archive docs contain machine-local paths or private-LAN IP examples; scrub to placeholders such as /path/to/labstream or 192.0.2.10"
-  fi
-fi
-
-
-if [[ -f pyproject.toml ]]; then
-  if ! command -v uv >/dev/null 2>&1; then
-    fail "uv is required for repo Python tooling; install uv or run outside this hygiene gate"
-  fi
+if [[ -f pyproject.toml && -d scripts/tests ]]; then
   printf '== Python tooling tests ==\n'
-  uv run python -m unittest discover -s scripts/tests -v
+  python3 - <<'PY'
+from __future__ import annotations
+
+import collections
+import concurrent.futures
+import json
+import os
+import queue
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+TESTS_DIR = Path("scripts/tests").resolve()
+sys.path.insert(0, str(TESTS_DIR))
+
+WORKER_CODE = r"""
+import io, json, os, sys, time, unittest
+
+tests_dir = sys.argv[1]
+result_fd = int(sys.argv[2])
+sys.path.insert(0, tests_dir)
+result_out = os.fdopen(result_fd, "w", encoding="utf-8", buffering=1)
+loader = unittest.TestLoader()
+base_cwd = os.getcwd()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    test_ids = json.loads(raw)
+    t0 = time.monotonic()
+    buf = io.StringIO()
+    suite = unittest.TestSuite()
+    load_error = None
+    try:
+        for test_id in test_ids:
+            suite.addTests(loader.loadTestsFromName(test_id))
+    except Exception as exc:
+        load_error = repr(exc)
+    if load_error is not None:
+        payload = {
+            "ids": test_ids,
+            "ran": 0,
+            "ok": False,
+            "elapsed": time.monotonic() - t0,
+            "output": f"Failed to load {test_ids}: {load_error}\n",
+        }
+    else:
+        runner = unittest.TextTestRunner(stream=buf, verbosity=2)
+        res = runner.run(suite)
+        os.chdir(base_cwd)
+        payload = {
+            "ids": test_ids,
+            "ran": res.testsRun,
+            "ok": res.wasSuccessful(),
+            "elapsed": time.monotonic() - t0,
+            "output": buf.getvalue(),
+        }
+    result_out.write(json.dumps(payload) + "\n")
+    result_out.flush()
+"""
+
+
+def iter_cases(suite: unittest.TestSuite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from iter_cases(item)
+        else:
+            yield item
+
+
+discovered = unittest.TestLoader().discover(str(TESTS_DIR))
+cases = list(iter_cases(discovered))
+if not cases:
+    print("ERROR: no Python tests discovered under scripts/tests", file=sys.stderr)
+    raise SystemExit(1)
+
+class_groups: dict[type, list[str]] = collections.OrderedDict()
+units: list[tuple[str, list[str]]] = []
+discovery_errors: list[tuple[str, str]] = []
+
+for case in cases:
+    cls = case.__class__
+    if cls.__name__ == "_FailedTest":
+        buf_runner_out = []
+        res = unittest.TestResult()
+        case.run(res)
+        for _, tb in res.errors + res.failures:
+            buf_runner_out.append(tb)
+        discovery_errors.append((case.id(), "\n".join(buf_runner_out)))
+        continue
+    has_class_fixture = (
+        cls.setUpClass is not unittest.TestCase.setUpClass
+        or cls.tearDownClass is not unittest.TestCase.tearDownClass
+    )
+    if has_class_fixture:
+        class_groups.setdefault(cls, []).append(case.id())
+    else:
+        units.append((cls.__module__, [case.id()]))
+
+for cls, ids in class_groups.items():
+    units.append((cls.__module__, ids))
+
+if discovery_errors:
+    for test_id, tb in discovery_errors:
+        print(f"ERROR loading {test_id}:\n{tb}", file=sys.stderr)
+    raise SystemExit(1)
+
+# Interleave units round-robin by module so slow tests in any single module start immediately.
+by_module: dict[str, collections.deque[tuple[str, list[str]]]] = collections.OrderedDict()
+for mod, ids in units:
+    by_module.setdefault(mod, collections.deque()).append((mod, ids))
+
+work_queue: queue.Queue[tuple[str, list[str]]] = queue.Queue()
+while by_module:
+    for mod in list(by_module.keys()):
+        work_queue.put(by_module[mod].popleft())
+        if not by_module[mod]:
+            del by_module[mod]
+
+env = os.environ.copy()
+existing_pp = env.get("PYTHONPATH", "")
+env["PYTHONPATH"] = f"{TESTS_DIR}{os.pathsep}{existing_pp}" if existing_pp else str(TESTS_DIR)
+
+workers = min(len(units), max(1, min(12, os.cpu_count() or 4)))
+
+
+def worker_loop() -> list[tuple[str, dict]]:
+    r_fd, w_fd = os.pipe()
+    proc = subprocess.Popen(
+        [sys.executable, "-c", WORKER_CODE, str(TESTS_DIR), str(w_fd)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        pass_fds=(w_fd,),
+        env=env,
+    )
+    os.close(w_fd)
+    records: list[tuple[str, dict]] = []
+    try:
+        with os.fdopen(r_fd, "r", encoding="utf-8") as result_in:
+            assert proc.stdin is not None
+            while True:
+                try:
+                    mod, ids = work_queue.get_nowait()
+                except queue.Empty:
+                    break
+                proc.stdin.write(json.dumps(ids) + "\n")
+                proc.stdin.flush()
+                line = result_in.readline()
+                if not line:
+                    err = proc.stderr.read() if proc.stderr else ""
+                    records.append((
+                        mod,
+                        {
+                            "ids": ids,
+                            "ran": 0,
+                            "ok": False,
+                            "elapsed": 0.0,
+                            "output": f"Worker exited unexpectedly while running {ids}:\n{err}",
+                        },
+                    ))
+                    break
+                records.append((mod, json.loads(line)))
+            proc.stdin.close()
+    finally:
+        stderr_tail = proc.stderr.read() if proc.stderr else ""
+        rc = proc.wait()
+        if rc != 0 and all(r["ok"] for _, r in records):
+            records.append((
+                "<worker>",
+                {
+                    "ids": ["<worker>"],
+                    "ran": 0,
+                    "ok": False,
+                    "elapsed": 0.0,
+                    "output": f"Worker exited with code {rc}:\n{stderr_tail}",
+                },
+            ))
+    return records
+
+
+all_records: list[tuple[str, dict]] = []
+with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+    futures = [pool.submit(worker_loop) for _ in range(workers)]
+    for fut in futures:
+        all_records.extend(fut.result())
+
+per_mod_count: dict[str, int] = collections.defaultdict(int)
+per_mod_elapsed: dict[str, float] = collections.defaultdict(float)
+failures: list[tuple[str, dict]] = []
+total_tests = 0
+
+for mod, rec in all_records:
+    per_mod_count[mod] += rec["ran"]
+    per_mod_elapsed[mod] += rec["elapsed"]
+    total_tests += rec["ran"]
+    if not rec["ok"]:
+        failures.append((mod, rec))
+
+for mod in sorted(per_mod_count):
+    print(f"ok   {mod} ({per_mod_count[mod]} tests, {per_mod_elapsed[mod]:.2f}s cpu)")
+
+if failures:
+    for mod, rec in failures:
+        print(f"\n--- FAIL {mod}: {', '.join(rec['ids'])} ---", file=sys.stderr)
+        print(rec["output"], file=sys.stderr)
+    raise SystemExit(1)
+
+if total_tests != len(cases):
+    print(f"ERROR: expected {len(cases)} tests, ran {total_tests}", file=sys.stderr)
+    raise SystemExit(1)
+
+print(f"Python tooling tests: {total_tests} tests across {len(per_mod_count)} modules ok ({workers} workers)")
+PY
 fi
 
 # Gated on mkdocs.yml so the tooling tests' minimal sandbox repos (which exercise the
 # earlier guards' success paths) don't fail here; the real repo always has it.
 if [[ -f mkdocs.yml ]]; then
+  if ! command -v uv >/dev/null 2>&1; then
+    fail "uv is required to build published docs with mkdocs; install uv or run outside this hygiene gate"
+  fi
   printf '== Published documentation ==\n'
   [[ -f requirements.txt ]] || fail "mkdocs.yml present but requirements.txt missing; docs build cannot run"
   uv run --with-requirements requirements.txt mkdocs build --strict
@@ -303,8 +534,8 @@ if [[ -f mkdocs.yml ]]; then
     grep -qF "<link rel=\"canonical\" href=\"https://labstream.app/$page/\">" "site/$page/index.html" \
       || fail "site/$page/index.html is missing its https://labstream.app/$page/ canonical tag"
   done
-  uv run python scripts/check-doc-links.py --site-dir site
-  uv run python scripts/check-docs-mermaid.py
+  python3 scripts/check-doc-links.py --site-dir site
+  python3 scripts/check-docs-mermaid.py
 fi
 
 echo "ci-hygiene: ok"

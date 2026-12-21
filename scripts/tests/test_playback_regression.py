@@ -80,7 +80,6 @@ class RegressionTests(unittest.TestCase):
             runner.matrix_results(self.root)
 
     def multichannel_fixture(self):
-        import numpy as np
         media = self.root / "fixture.m4s"
         media.write_bytes(b"fixture")
         self.put("manifest.json", dict(schema=1, profiles=[dict(name="aac", status="generated", files={media.name: runner.digest(media)})]))
@@ -89,10 +88,10 @@ class RegressionTests(unittest.TestCase):
             rid = str(uuid.uuid4())
             self.put(f"runs/{rid}/capture.json", dict(schema=1, runID=rid, channels=channels, sampleRate=48000,
                      observedChannelLayoutTags=[1], audio=[dict(pts=i / 10, frames=4800, offset=i * 4800 * channels * 4) for i in range(100)]))
-            np.zeros((480000, channels), dtype="<f4").tofile(self.root / "runs" / rid / "audio.f32le")
+            (self.root / "runs" / rid / "audio.f32le").write_bytes(b"\x00" * (480000 * channels * 4))
             rows.append(dict(profile="aac", requestedChannels=channels, runID=rid, status="routing-pass", failures=[]))
         self.put("results.json", rows)
-        return rows, SimpleNamespace(PROFILES=[("aac",)], measure=lambda _: {"failures": []})
+        return rows, SimpleNamespace(PROFILES=[("aac",)], measure_file=lambda _path, _channels: {"failures": []})
 
     def test_multichannel_requires_complete_cells_and_raw_bytes(self):
         rows, module = self.multichannel_fixture()

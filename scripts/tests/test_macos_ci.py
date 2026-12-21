@@ -18,6 +18,8 @@ class MacOSCIContractTests(unittest.TestCase):
         self.assertIn("MACOS_CI_MIN_FREE_GB:-100", wrapper)
         self.assertIn("-destination 'generic/platform=visionOS Simulator'", wrapper)
         self.assertIn("-destination 'generic/platform=iOS Simulator'", wrapper)
+        self.assertEqual(wrapper.count("ARCHS=arm64"), 2)
+        self.assertEqual(wrapper.count("ONLY_ACTIVE_ARCH=YES"), 2)
         self.assertEqual(wrapper.count("CODE_SIGNING_ALLOWED=NO"), 2)
         self.assertIn("-resultBundlePath", wrapper)
         self.assertIn("--scratch-path", wrapper)

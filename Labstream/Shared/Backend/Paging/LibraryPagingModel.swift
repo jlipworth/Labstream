@@ -39,7 +39,9 @@ final class LibraryPagingModel {
         case success(LibraryPagingPage)
         case failure(Error)
     }
+}
 
+extension LibraryPagingModel {
     func load(source: LibraryPagingSource,
               force: Bool = false,
               isCurrent: @MainActor () -> Bool) async {

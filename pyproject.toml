@@ -8,8 +8,3 @@ dependencies = []
 
 [tool.uv]
 package = false
-
-[dependency-groups]
-dev = [
-    "numpy>=2.4.6",
-]

@@ -1,4 +1,7 @@
+import AVFoundation
+#if !os(macOS)
 import AVKit
+#endif
 import Foundation
 import PMSKit
 #if DEBUG

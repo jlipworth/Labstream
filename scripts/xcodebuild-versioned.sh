@@ -7,7 +7,6 @@ set -euo pipefail
 
 commit="$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
 commit_count="$(git rev-list --count HEAD 2>/dev/null || echo 0)"
-built_at="$(date -u +%Y%m%dT%H%M%SZ)"
 dirty="clean"
 # Treat tracked edits/staged edits and relevant untracked sources/assets as dirty.
 # File-system-synchronized Xcode groups mean a new Swift/resource file can affect
@@ -16,6 +15,31 @@ if ! git diff --quiet --ignore-submodules -- 2>/dev/null || \
    ! git diff --cached --quiet --ignore-submodules -- 2>/dev/null || \
    [ -n "$(git ls-files --others --exclude-standard -- Labstream PMSKit 2>/dev/null | grep -E '\.(swift|metal|json|plist|strings|storyboard|xib|entitlements|xcconfig|png|jpe?g|heic|svg|pdf|mp4|mov|m4v|mp3|wav|srt|vtt|ttf|otf)$|Assets\.xcassets/' | head -1)" ]; then
   dirty="dirty"
+fi
+
+# Clean Debug builds use the HEAD commit UTC timestamp so repeated builds do not
+# rewrite Info.plist every second and invalidate Xcode's incremental build graph.
+# Dirty trees and Release/PerformanceAudit/archive builds keep the live UTC clock.
+use_live_date=false
+prev_arg=""
+for arg in "$@"; do
+  if [ "$prev_arg" = "-configuration" ]; then
+    if [ "$arg" != "Debug" ]; then
+      use_live_date=true
+    fi
+    prev_arg=""
+    continue
+  fi
+  if [ "$arg" = "archive" ]; then
+    use_live_date=true
+  fi
+  prev_arg="$arg"
+done
+
+if [ "$dirty" = "clean" ] && [ "$use_live_date" = false ]; then
+  built_at="$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y%m%dT%H%M%SZ HEAD 2>/dev/null || date -u +%Y%m%dT%H%M%SZ)"
+else
+  built_at="$(date -u +%Y%m%dT%H%M%SZ)"
 fi
 
 slug="${commit_count}-${commit}-${dirty}"

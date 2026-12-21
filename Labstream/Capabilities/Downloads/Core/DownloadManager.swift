@@ -221,29 +221,6 @@ public final class DownloadManager {
     public private(set) var records: [DownloadRecord] = []
     #if DEBUG
     @ObservationIgnored private var startupCompletionWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
-    /// Observe the actual terminal startup edge. Scheduling delay is not a startup failure;
-    /// store operations retain their own bounded deadlines and failure transitions.
-    func awaitStartupRecoveryForTesting() async -> Bool {
-        if startupRecoveryState == .ready && admission.recoveryComplete { return true }
-        // A late load may have resumed activation while the prior deadline banner is still
-        // visible. Join that in-flight recovery rather than returning its superseded failure.
-        if case .blocked = startupRecoveryState, !startupRecoveryInFlight { return false }
-        let id = UUID()
-        return await withCheckedContinuation { continuation in
-            startupCompletionWaiters[id] = continuation
-            // A missing terminal acknowledgement must fail the fixture, including when a red
-            // control restores an implementation that never publishes startup completion.
-            Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: .seconds(30)) } catch { return }
-                self?.startupCompletionWaiters.removeValue(forKey: id)?.resume(returning: false)
-            }
-        }
-    }
-    private func acknowledgeStartupRecoveryForTesting(_ ready: Bool) {
-        let waiters = startupCompletionWaiters.values
-        startupCompletionWaiters.removeAll()
-        for waiter in waiters { waiter.resume(returning: ready) }
-    }
     #endif
     /// Fail-closed schema/task admission state. The message is fixed application text: no paths,
     /// tokens, persistence error descriptions, or server values are exposed to UI/diagnostics.
@@ -311,10 +288,6 @@ public final class DownloadManager {
     @ObservationIgnored var resumePresenceWorkers: [DownloadStore.ResumePresenceIdentity: Task<Void, Never>] = [:]
     var offlineLibrarySnapshot: OfflineLibrarySnapshot = .empty
 
-    var hasPlayableOfflineContent: Bool { offlineAvailabilityCache.hasPlayableFile }
-    var offlineAvailabilityIsResolving: Bool {
-        startupRecoveryState == .preparing || offlineAvailabilityCache.value.scan == .unresolved
-    }
     let offlineAvailabilityCache = OfflinePlayableAvailabilityCache()
     @ObservationIgnored var offlinePresentationGeneration: UInt64 = 0
     @ObservationIgnored var offlinePlaybackSinks: [DownloadAttemptKey: BoundOfflinePlaybackEventSink] = [:]
@@ -407,11 +380,6 @@ public final class DownloadManager {
     @ObservationIgnored var launchSweepJournaling: Task<Void, Never>?
 
     private static let queuePausedDefaultsKey = "downloads.queuePaused"
-
-    var storageAudit: OfflineDownloadStorageAudit {
-        let inFlight = Set(activeJobs.compactMap { store.destinationsByRatingKey[$0]?.lastPathComponent })
-        return store.storageAudit(inFlightRelativePaths: inFlight)
-    }
 
     /// User-controlled queue pause. Persisted so a relaunch does not immediately restart
     /// server-prep polling or paused transfers the user intentionally stopped before refreshing.
@@ -510,46 +478,17 @@ public final class DownloadManager {
     @ObservationIgnored var admissionPersistenceProofs: [DownloadAttemptKey: UUID] = [:]
     @ObservationIgnored var managerActionGenerations: [String: UInt64] = [:]
     @ObservationIgnored private var managerOperations: [String: (UUID, Task<Void, Never>)] = [:]
-
-    @discardableResult
-    func enqueueManagerOperation(ratingKey: String, operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
-        let previous = managerOperations[ratingKey]?.1
-        let id = UUID()
-        let generation = managerActionGenerations[ratingKey, default: 0]
-        let task = Task { @MainActor [weak self] in
-            await previous?.value
-            guard let self, managerActionGenerations[ratingKey, default: 0] == generation else { return }
-            await operation()
-            if managerOperations[ratingKey]?.0 == id { managerOperations.removeValue(forKey: ratingKey) }
-        }
-        managerOperations[ratingKey] = (id, task)
-        return task
-    }
-
-    func managerContinuationIsCurrent(_ key: DownloadAttemptKey, fence: UInt64) -> Bool {
-        !Task.isCancelled && managerActionGenerations[key.ratingKey, default: 0] == fence
-            && store.attemptAdmitsWork(key) && store.lifecycleState(for: key)?.lifecycle != .paused
-    }
+    @ObservationIgnored private var startupReprobeGeneration = UUID()
+    /// A per-manager storage cap, so cap tests never write the shared defaults.
+    @ObservationIgnored var storageLimitBytesOverrideForTesting: Int?
 
     #if DEBUG
-    var scheduledRefreshTaskForTesting: Task<Void, Never>? { refreshRecordsTask }
     @ObservationIgnored var foregroundSnapshotDidFinishForTesting: (() -> Void)?
     @ObservationIgnored var foregroundRecoveryDidResolveForTesting: ((Bool) -> Void)?
-
-    func drainManagerOperationsForTesting() async {
-        let tasks = managerOperations.values.map { $0.1 }
-        for task in tasks { await task.value }
-        for sink in offlinePlaybackSinks.values { await sink.worker?.value }
-        await offlineAvailabilityCache.worker?.value
-    }
+    var startupActivationDecisionForTesting: (@Sendable () -> Void)?
+    @ObservationIgnored var encoderCleanupDidResolveForTesting:
+        ((DownloadAttemptKey, String, Bool) -> Void)?
     #endif
-
-    /// A Pause/Delete fence invalidates continuations immediately, ahead of older disk waits.
-    private func fenceManagerOperations(ratingKey: String) {
-        managerActionGenerations[ratingKey, default: 0] &+= 1
-        admissionPersistenceProofs = admissionPersistenceProofs.filter { $0.key.ratingKey != ratingKey }
-        managerOperations.removeValue(forKey: ratingKey)
-    }
 
     let appModel: AppModel
     let store: DownloadStore
@@ -838,6 +777,80 @@ public final class DownloadManager {
             continueStartupRecovery(with: startupAdmission, deferCurrentActivation: true)
         }
     }
+}
+
+extension DownloadManager {
+    var hasPlayableOfflineContent: Bool { offlineAvailabilityCache.hasPlayableFile }
+    var offlineAvailabilityIsResolving: Bool {
+        startupRecoveryState == .preparing || offlineAvailabilityCache.value.scan == .unresolved
+    }
+
+    var storageAudit: OfflineDownloadStorageAudit {
+        let inFlight = Set(activeJobs.compactMap { store.destinationsByRatingKey[$0]?.lastPathComponent })
+        return store.storageAudit(inFlightRelativePaths: inFlight)
+    }
+
+    #if DEBUG
+    /// Observe the actual terminal startup edge. Scheduling delay is not a startup failure;
+    /// store operations retain their own bounded deadlines and failure transitions.
+    func awaitStartupRecoveryForTesting() async -> Bool {
+        if startupRecoveryState == .ready && admission.recoveryComplete { return true }
+        // A late load may have resumed activation while the prior deadline banner is still
+        // visible. Join that in-flight recovery rather than returning its superseded failure.
+        if case .blocked = startupRecoveryState, !startupRecoveryInFlight { return false }
+        let id = UUID()
+        return await withCheckedContinuation { continuation in
+            startupCompletionWaiters[id] = continuation
+            // A missing terminal acknowledgement must fail the fixture, including when a red
+            // control restores an implementation that never publishes startup completion.
+            Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                self?.startupCompletionWaiters.removeValue(forKey: id)?.resume(returning: false)
+            }
+        }
+    }
+    private func acknowledgeStartupRecoveryForTesting(_ ready: Bool) {
+        let waiters = startupCompletionWaiters.values
+        startupCompletionWaiters.removeAll()
+        for waiter in waiters { waiter.resume(returning: ready) }
+    }
+
+    var scheduledRefreshTaskForTesting: Task<Void, Never>? { refreshRecordsTask }
+
+    func drainManagerOperationsForTesting() async {
+        let tasks = managerOperations.values.map { $0.1 }
+        for task in tasks { await task.value }
+        for sink in offlinePlaybackSinks.values { await sink.worker?.value }
+        await offlineAvailabilityCache.worker?.value
+    }
+    #endif
+
+    @discardableResult
+    func enqueueManagerOperation(ratingKey: String, operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = managerOperations[ratingKey]?.1
+        let id = UUID()
+        let generation = managerActionGenerations[ratingKey, default: 0]
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, managerActionGenerations[ratingKey, default: 0] == generation else { return }
+            await operation()
+            if managerOperations[ratingKey]?.0 == id { managerOperations.removeValue(forKey: ratingKey) }
+        }
+        managerOperations[ratingKey] = (id, task)
+        return task
+    }
+
+    func managerContinuationIsCurrent(_ key: DownloadAttemptKey, fence: UInt64) -> Bool {
+        !Task.isCancelled && managerActionGenerations[key.ratingKey, default: 0] == fence
+            && store.attemptAdmitsWork(key) && store.lifecycleState(for: key)?.lifecycle != .paused
+    }
+
+    /// A Pause/Delete fence invalidates continuations immediately, ahead of older disk waits.
+    private func fenceManagerOperations(ratingKey: String) {
+        managerActionGenerations[ratingKey, default: 0] &+= 1
+        admissionPersistenceProofs = admissionPersistenceProofs.filter { $0.key.ratingKey != ratingKey }
+        managerOperations.removeValue(forKey: ratingKey)
+    }
 
     /// A deadline ends the launch wait, not the physical load. Keep observing that exact worker;
     /// Retry owns a newer generation and must never be overwritten by an older completion.
@@ -891,7 +904,6 @@ public final class DownloadManager {
     /// automatic repair loop: persistent disk failure or malformed v3 ownership keeps admission
     /// closed until the user/lifecycle layer explicitly asks again, and malformed rows remain
     /// blocked rather than receiving a guessed owner.
-    @ObservationIgnored private var startupReprobeGeneration = UUID()
     public func retryDownloadStartupRecovery() {
         guard startupRecoveryState != .ready, !startupRecoveryInFlight else { return }
         startupActivationAwaitingAuthorization = false
@@ -1017,9 +1029,6 @@ public final class DownloadManager {
         }
     }
 
-    #if DEBUG
-    var startupActivationDecisionForTesting: (@Sendable () -> Void)?
-    #endif
     private func activateDownloadsForCurrentStore() {
         #if DEBUG
         startupActivationDecisionForTesting?()
@@ -1390,11 +1399,6 @@ public final class DownloadManager {
             ])
         }
     }
-
-    #if DEBUG
-    @ObservationIgnored var encoderCleanupDidResolveForTesting:
-        ((DownloadAttemptKey, String, Bool) -> Void)?
-    #endif
 
     /// Capture cleanup authority before sign-out clears credentials. Journal I/O runs on a P6
     /// submission worker; only its durable result permits clearing the row's encoder reference.
@@ -2079,9 +2083,6 @@ public final class DownloadManager {
     func setQueuePausedForTesting(_ paused: Bool) {
         isQueuePaused = paused
     }
-
-    /// A per-manager storage cap, so cap tests never write the shared defaults.
-    @ObservationIgnored var storageLimitBytesOverrideForTesting: Int?
 
     /// Pause all non-terminal work and persist the queue gate across relaunch.
     public func pauseQueue() {

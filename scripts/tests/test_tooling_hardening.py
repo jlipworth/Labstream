@@ -75,9 +75,89 @@ class ToolingHardeningTests(unittest.TestCase):
             (asset_dir / "Contents.json").write_text("{}\n")
             env = os.environ.copy()
             env["PATH"] = f"{fakebin}:{env['PATH']}"
+            env["LABSTREAM_XCODE_LEASE_PATH"] = str(root / "xcode.lease")
+            env.pop("LABSTREAM_XCODE_LEASE_FD", None)
+            env.pop("LABSTREAM_XCODE_LEASE_TOKEN", None)
             subprocess.run(["scripts/xcodebuild-versioned.sh", "-project", "Labstream.xcodeproj"], cwd=root, env=env, check=True)
             args = (root / "xcodebuild-args.txt").read_text()
             self.assertRegex(args, r"LABSTREAM_BUILD_SLUG=.*-dirty")
+
+    def test_build_date_is_head_timestamp_for_clean_debug_and_live_for_release_archive_or_dirty(self):
+        with self.make_repo() as root:
+            for helper in ("build-version-args.sh", "xcodebuild-versioned.sh", "xcodebuild-lease.py", "xcode_lease.py", "bounded_process.py"):
+                self.copy_script(root, helper)
+            fakebin = root / "fakebin"
+            fakebin.mkdir()
+            args_file = root / "xcodebuild-args.txt"
+            (fakebin / "xcodebuild").write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > {args_file}\n")
+            (fakebin / "xcodebuild").chmod(0o755)
+            (root / "Labstream" / "Existing.swift").write_text("// baseline\n")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            env_commit = os.environ.copy()
+            env_commit["GIT_AUTHOR_DATE"] = "2020-01-02T03:04:05Z"
+            env_commit["GIT_COMMITTER_DATE"] = "2020-01-02T03:04:05Z"
+            subprocess.run(["git", "commit", "-q", "-m", "pinned-date"], cwd=root, env=env_commit, check=True)
+
+            # Clean Debug uses HEAD commit UTC timestamp.
+            clean_args = subprocess.check_output(["scripts/build-version-args.sh"], cwd=root, text=True)
+            self.assertIn("LABSTREAM_BUILD_DATE_UTC=20200102T030405Z", clean_args)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{fakebin}:{env['PATH']}"
+            env["LABSTREAM_XCODE_LEASE_PATH"] = str(root / "xcode.lease")
+            env.pop("LABSTREAM_XCODE_LEASE_FD", None)
+            env.pop("LABSTREAM_XCODE_LEASE_TOKEN", None)
+            subprocess.run(["scripts/xcodebuild-versioned.sh", "-configuration", "Debug", "build"], cwd=root, env=env, check=True)
+            self.assertIn("LABSTREAM_BUILD_DATE_UTC=20200102T030405Z", args_file.read_text())
+
+            # Release and archive use live UTC clock, not the old HEAD commit timestamp.
+            release_args = subprocess.check_output(["scripts/build-version-args.sh", "-configuration", "Release"], cwd=root, text=True)
+            self.assertNotIn("LABSTREAM_BUILD_DATE_UTC=20200102T030405Z", release_args)
+            subprocess.run(["scripts/xcodebuild-versioned.sh", "-configuration", "Release", "build"], cwd=root, env=env, check=True)
+            self.assertNotIn("LABSTREAM_BUILD_DATE_UTC=20200102T030405Z", args_file.read_text())
+            subprocess.run(["scripts/xcodebuild-versioned.sh", "archive"], cwd=root, env=env, check=True)
+            self.assertNotIn("LABSTREAM_BUILD_DATE_UTC=20200102T030405Z", args_file.read_text())
+
+            # Dirty tree uses live UTC clock even for Debug.
+            (root / "Labstream" / "Existing.swift").write_text("// edited\n")
+            dirty_args = subprocess.check_output(["scripts/build-version-args.sh"], cwd=root, text=True)
+            self.assertNotIn("LABSTREAM_BUILD_DATE_UTC=20200102T030405Z", dirty_args)
+
+    def test_ci_hygiene_fused_scan_catches_redaction_and_archive_leaks(self):
+        with self.make_repo() as root:
+            self.copy_script(root, "ci-hygiene.sh")
+            (root / "README.md").write_text("# Test\n")
+            (root / "docs" / "archive").mkdir(parents=True)
+            (root / "docs" / "DEVELOPMENT.md").write_text("Development notes\n")
+            (root / "Signing.xcconfig").write_text("// template\n")
+            (root / "notes.txt").write_text("safe content\n")
+            self.commit_all(root)
+
+            ok = subprocess.run(["scripts/ci-hygiene.sh"], cwd=root, text=True, capture_output=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+
+            # Extra forbidden string via env: fails and redacts the secret value.
+            secret = "super-secret-fixture-marker-999"
+            (root / "notes.txt").write_text(f"leaked {secret}\n")
+            env = os.environ.copy()
+            env["CI_EXTRA_FORBIDDEN"] = f"# comment\n\n{secret}\n"
+            leaked = subprocess.run(["scripts/ci-hygiene.sh"], cwd=root, env=env, text=True, capture_output=True)
+            self.assertNotEqual(leaked.returncode, 0)
+            self.assertIn("notes.txt", leaked.stdout)
+            self.assertNotIn(secret, leaked.stdout + leaked.stderr)
+            (root / "notes.txt").write_text("safe content\n")
+
+            # Archive local path check (while allowing /Users/AuthenticateByName).
+            (root / "docs" / "archive" / "old.md").write_text("Endpoint /Users/AuthenticateByName\n")
+            self.commit_all(root)
+            allowed_endpoint = subprocess.run(["scripts/ci-hygiene.sh"], cwd=root, text=True, capture_output=True)
+            self.assertEqual(allowed_endpoint.returncode, 0, allowed_endpoint.stderr)
+
+            (root / "docs" / "archive" / "old.md").write_text("Local /Users/someone/dev/repo\n")
+            self.commit_all(root)
+            blocked_archive = subprocess.run(["scripts/ci-hygiene.sh"], cwd=root, text=True, capture_output=True)
+            self.assertNotEqual(blocked_archive.returncode, 0)
+            self.assertIn("public archive docs", blocked_archive.stderr)
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS host deployment tools")
     def test_macos_deploy_labels_dev_build_and_deletes_all_staged_apps(self):

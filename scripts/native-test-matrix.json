@@ -39,7 +39,7 @@
         "-scheme", "Labstream", "-configuration", "Debug",
         "-destination", "generic/platform=visionOS Simulator",
         "-derivedDataPath", "{output_dir}/visionos-build",
-        "build", "CODE_SIGNING_ALLOWED=NO"
+        "build", "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES", "CODE_SIGNING_ALLOWED=NO"
       ]
     },
     "visionos-hosted": {
@@ -67,7 +67,7 @@
         "-scheme", "LabstreamMobile", "-configuration", "Debug",
         "-destination", "generic/platform=iOS Simulator",
         "-derivedDataPath", "{output_dir}/mobile-build",
-        "build", "CODE_SIGNING_ALLOWED=NO"
+        "build", "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES", "CODE_SIGNING_ALLOWED=NO"
       ]
     },
     "mobile-hosted": {
@@ -123,7 +123,7 @@
         "-scheme", "LabstreamTV", "-configuration", "Debug",
         "-destination", "generic/platform=tvOS Simulator",
         "-derivedDataPath", "{output_dir}/tvos-build",
-        "build-for-testing", "CODE_SIGNING_ALLOWED=NO"
+        "build-for-testing", "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES", "CODE_SIGNING_ALLOWED=NO"
       ]
     },
     "tvos-hosted": {
