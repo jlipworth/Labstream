@@ -11,10 +11,9 @@ EXTENDS DownloadsReducer, DownloadsQueue
 \* Follow one static row through the foreground pass *after* startup.
 \* Authentication and capacity are available. The queue stays open.
 \* No replacement, delete, user Resume or old metadata reply during the pass.
-CONSTANTS Starts, PauseDuringListing, RespectPause, Mutation
-ASSUME /\ Starts \subseteq {"refresh", "partial", "live"} /\ Starts # {}
-       /\ {PauseDuringListing, RespectPause} \subseteq BOOLEAN
-       /\ Mutation \in {"none", "includePaused", "skipRetry", "skipDispatch"}
+CONSTANTS Starts, Mutation
+ASSUME /\ Starts \subseteq {"refresh", "noCheckpoint", "partial", "live"} /\ Starts # {}
+       /\ Mutation \in {"none", "includePaused", "ignorePause", "skipRetry", "skipDispatch"}
 
 VARIABLES start, row, phase, candidate, paused
 vars == <<start, row, phase, candidate, paused>>
@@ -29,7 +28,7 @@ Apply(e, f) == LET t == Reduce(row, e, f) IN IsApplied(t) /\ row' = t.state
 \* User pause withdraws supervision and any pending retry. It cannot
 \* change the local interruptedStaticKeys captured by an existing pass.
 Pause ==
-    /\ ~paused /\ (phase = "before" \/ (PauseDuringListing /\ phase = "listing"))
+    /\ ~paused /\ phase \in {"before", "listing"}
     /\ Apply(EvPause("user"), NoFacts) /\ paused' = TRUE
     /\ UNCHANGED <<start, phase, candidate>>
 
@@ -48,13 +47,14 @@ Reconcile ==
                      "none", FALSE, FALSE, start = "live", TRUE))
     /\ UNCHANGED <<start, candidate, paused>>
 
-\* resumeInterruptedStaticByteRangeDownloads separately consults the
-\* original keys, the task list and the *current* published status.
+\* A10 (#626): a candidate can have been paused since the snapshot.
+\* Check the current attempt's lifecycle and cause before admitting a retry.
 Decide ==
     /\ phase = "decide"
     /\ IF /\ candidate /\ start # "live"
-          /\ StatusOf(row.lifecycle) \in {"paused", "failed"}
-          /\ (~RespectPause \/ row.pauseCause # "user") /\ Mutation # "skipRetry"
+          /\ row.lifecycle \in {"paused", "failed"}
+          /\ (row.pauseCause # "user" \/ Mutation = "ignorePause")
+          /\ Mutation # "skipRetry"
        THEN /\ Apply(EvRetry(IF start = "partial" THEN "staticCheckpoint" ELSE "freshAttempt"), NoFacts)
             /\ phase' = "retry"
        ELSE /\ UNCHANGED row /\ phase' = "idle"
@@ -72,8 +72,13 @@ TypeOK ==
     /\ start \in Starts /\ {candidate, paused} \subseteq BOOLEAN
     /\ phase \in {"before", "listing", "decide", "retry", "idle", "sent"}
     /\ row.lifecycle \in {"admitted", "transferring", "paused", "failed"}
+SnapshotSkipsPaused == [][(phase = "before" /\ paused /\ phase' = "listing") => ~candidate']_vars
+PauseStopsRetry == paused => phase # "retry"
 PauseStopsTransfer == paused => phase # "sent"
 LiveTaskNotDuplicated == start = "live" => phase \notin {"retry", "sent"}
-InterruptedWorkResumes == (phase = "decide" /\ ~paused /\ start # "live") ~> phase = "sent"
+\* A metadata refresh may still have a supervisor (#517). Only an interrupted
+\* transfer must restart automatically, even if its first body never committed.
+InterruptedWorkResumes ==
+    (phase = "decide" /\ ~paused /\ start \in {"noCheckpoint", "partial"}) ~> phase = "sent"
 RecoveryFinishes == <>(phase \in {"sent", "idle"})
 =============================================================================

@@ -604,27 +604,33 @@ struct SeasonPlannerIntegrationTests {
         return (identity, original)
     }
 
-    /// Pause the same admitted static row on either side of the manager's
+    /// Observe the grant before the start can finish and release its lane.
+    private func foregroundRecoveryAdmitted(_ id: String, in h: Harness) async throws -> Bool {
+        let recovered = P6Acknowledgement<(success: Bool, admitted: Bool)>()
+        h.manager.foregroundRecoveryDidResolveForTesting = { success in
+            recovered.signal((success, h.manager.admission.supervised[id]?.origin == .automatic))
+        }
+        defer { h.manager.foregroundRecoveryDidResolveForTesting = nil }
+        h.manager.noteAppSceneRecovery(.aggregateSceneBecameActive)
+        let result = try #require(await recovered.wait(seconds: 10))
+        try #require(result.success)
+        return result.admitted
+    }
+
+    /// #626. Pause the same admitted static row on either side of the manager's
     /// foreground snapshot. The original metadata request is still held.
     @Test(arguments: [false, true])
     func foregroundRecoveryRespectsPause(afterSnapshot: Bool) async throws {
         let h = try await makeHarness("pause-foreground")
         let id = "episode-1"
         let (identity, original) = try await holdFirstRefresh(h, id: id)
-        let recovered = P6Acknowledgement<Bool>()
         let paused = P6Acknowledgement<Bool>()
         let previous = h.session.onChange
         h.session.onChange = {
             previous?()
             paused.signal(true)
         }
-        var automatic = false
-        h.manager.foregroundRecoveryDidResolveForTesting = { success in
-            automatic = h.manager.admission.supervised[id]?.origin == .automatic
-            recovered.signal(success)
-        }
         defer {
-            h.manager.foregroundRecoveryDidResolveForTesting = nil
             h.manager.foregroundSnapshotDidFinishForTesting = nil
             h.session.onChange = previous
         }
@@ -640,26 +646,46 @@ struct SeasonPlannerIntegrationTests {
             pauseNow()
             try #require(await paused.wait(seconds: 10) == true)
         }
-        h.manager.noteAppSceneRecovery(.aggregateSceneBecameActive)
-        try #require(await recovered.wait(seconds: 10) == true)
+        let admitted = try await foregroundRecoveryAdmitted(id, in: h)
+        #expect(!admitted)
+        #expect(!h.manager.hasPendingStaticRangeResumes)
         if afterSnapshot { try #require(await paused.wait(seconds: 10) == true) }
-        if automatic {
-            try #require(await waitUntil { h.gate.heldIDs.count == 2 })
-            h.gate.releaseMetadata(id: id, failing: false, latest: true)
-            try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
-            #expect(h.gate.metadataIDs == [id, id])
-            #expect(h.gate.transferPaths == ["/library/parts/episode-1/file.mp4"])
-        }
         h.gate.releaseMetadata(id: id, failing: false)
         try #require(await h.completions.wait(for: [original]))
-        withKnownIssue("#626: foreground recovery retries a row paused during its task listing") {
-            #expect(!automatic)
-        } when: { afterSnapshot }
-        if !automatic {
-            #expect(h.gate.metadataIDs == [id])
-            #expect(h.gate.transferPaths.isEmpty)
-            #expect(h.store.record(for: id)?.status == .paused)
+        let key = DownloadAttemptKey(ratingKey: id, attemptID: try #require(identity.attemptID))
+        let state = try #require(h.store.lifecycleState(for: key))
+        #expect(state.lifecycle == .paused)
+        #expect(state.history.pauseCause == .user)
+        #expect(h.gate.metadataIDs == [id])
+        #expect(h.gate.transferPaths.isEmpty)
+    }
+
+    /// #626. Recover from the durable offset, then enumerate again with the media task live.
+    @Test(arguments: [0, 3])
+    func foregroundRecoveryResumesInterruptedStaticTransfer(checkpointBytes: Int) async throws {
+        let h = try await makeHarness("interrupted-foreground")
+        let id = "episode-1"
+        let key = try await seedSizedRow(id, bytes: checkpointBytes, host: h.host, in: h.store,
+                                         status: .downloading, sourceBytes: 100)
+        if checkpointBytes > 0 {
+            let working = try #require(h.store.attemptWorkingFileURL(for: key))
+            try Data(count: checkpointBytes).write(to: working)
         }
+        try #require(h.store.interruptedStaticByteRangeKeys() == [id])
+        let admitted = try await foregroundRecoveryAdmitted(id, in: h)
+        try #require(admitted)
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        h.gate.releaseMetadata(id: id, failing: false)
+        try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
+        try #require(await eventually { h.manager.admission.supervised[id] == nil })
+        try #require(h.session.isTrackingTransfer(ratingKey: id))
+        let duplicated = try await foregroundRecoveryAdmitted(id, in: h)
+        #expect(!duplicated)
+        #expect(h.session.isTrackingTransfer(ratingKey: id))
+        #expect(h.gate.metadataIDs == [id])
+        #expect(h.gate.transferPaths == ["/library/parts/episode-1/file.mp4"])
+        let range = try #require(h.gate.firstTransferRange)
+        #expect(range.hasPrefix("bytes=\(checkpointBytes)-"))
     }
 
     enum RefreshOrder: CaseIterable { case freshMissing, freshMatch, staleFirst }
@@ -1019,13 +1045,14 @@ private final class SeasonMetadataGate: @unchecked Sendable {
     init(events: TestEvents) { self.events = events }
     private var held: [(id: String, request: TestHeldURLRequest)] = []
     private var metadata: [String] = []
-    private var transfers: [String] = []
+    private var transfers: [(path: String, range: String?)] = []
     private var unexpected: [String] = []
     /// The first still-held metadata request, in arrival order.
     var heldID: String? { lock.withLock { held.first?.id } }
     var heldIDs: [String] { lock.withLock { held.map(\.id) } }
     var metadataIDs: [String] { lock.withLock { metadata } }
-    var transferPaths: [String] { lock.withLock { transfers } }
+    var transferPaths: [String] { lock.withLock { transfers.map(\.path) } }
+    var firstTransferRange: String? { lock.withLock { transfers.first?.range } }
     var unexpectedPaths: [String] { lock.withLock { unexpected } }
 
     func receive(_ request: TestHeldURLRequest) {
@@ -1037,7 +1064,7 @@ private final class SeasonMetadataGate: @unchecked Sendable {
                 metadata.append(id)
                 held.append((id, request))
             } else if path.hasPrefix("/library/parts/") {
-                transfers.append(path)
+                transfers.append((path, request.range))
             } else {
                 unexpected.append(path)
             }

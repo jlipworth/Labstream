@@ -55,13 +55,11 @@
       "specification": "FairSpec",
       "check_deadlock": false,
       "constants": {
-        "Starts": "{\"refresh\", \"partial\", \"live\"}",
-        "PauseDuringListing": "FALSE",
-        "RespectPause": "FALSE",
+        "Starts": "{\"refresh\", \"noCheckpoint\", \"partial\", \"live\"}",
         "Mutation": "\"none\""
       },
-      "invariants": ["TypeOK", "PauseStopsTransfer", "LiveTaskNotDuplicated"],
-      "properties": ["InterruptedWorkResumes", "RecoveryFinishes"]
+      "invariants": ["TypeOK", "PauseStopsRetry", "PauseStopsTransfer", "LiveTaskNotDuplicated"],
+      "properties": ["SnapshotSkipsPaused", "InterruptedWorkResumes", "RecoveryFinishes"]
     },
     "DownloadsSeasonRefresh": {
       "spec": "DownloadsSeasonRefresh",
@@ -95,34 +93,35 @@
     }
   },
   "configs": {
-    "Redrive-Current-PauseBeforeSnapshot": {
+    "Redrive-Current-A10-RespectPause": {
       "preset": "DownloadsRedrive",
       "expect": "pass"
     },
-    "Redrive-Mutant-RetryPaused": {
+    "Redrive-Mutant-IncludePaused": {
       "preset": "DownloadsRedrive",
-      "expect": "violation PauseStopsTransfer",
+      "expect": "violation SnapshotSkipsPaused",
       "constants": { "Mutation": "\"includePaused\"" }
     },
-    "Redrive-Finding-A10-PauseDuringListing": {
+    "Redrive-Faithful-A10-off": {
+      "preset": "DownloadsRedrive",
+      "expect": "violation PauseStopsRetry",
+      "constants": { "Mutation": "\"ignorePause\"" }
+    },
+    "Redrive-Faithful-A10-off-PauseDuringListing": {
       "preset": "DownloadsRedrive",
       "expect": "violation PauseStopsTransfer",
-      "constants": { "Starts": "{\"refresh\"}", "PauseDuringListing": "TRUE" }
-    },
-    "Redrive-Proposed-A10-RespectPause": {
-      "preset": "DownloadsRedrive",
-      "expect": "pass",
-      "constants": { "PauseDuringListing": "TRUE", "RespectPause": "TRUE" }
+      "constants": { "Starts": "{\"refresh\"}", "Mutation": "\"ignorePause\"" },
+      "invariants_remove": ["PauseStopsRetry"]
     },
     "Redrive-Mutant-NoRetry": {
       "preset": "DownloadsRedrive",
       "expect": "violation TEMPORAL InterruptedWorkResumes",
-      "constants": { "PauseDuringListing": "TRUE", "RespectPause": "TRUE", "Mutation": "\"skipRetry\"" }
+      "constants": { "Mutation": "\"skipRetry\"" }
     },
     "Redrive-Mutant-NoDispatch": {
       "preset": "DownloadsRedrive",
       "expect": "violation TEMPORAL",
-      "constants": { "PauseDuringListing": "TRUE", "RespectPause": "TRUE", "Mutation": "\"skipDispatch\"" },
+      "constants": { "Mutation": "\"skipDispatch\"" },
       "properties": ["RecoveryFinishes"]
     },
     "SeasonRefresh-Current-PauseOrReplace": {
