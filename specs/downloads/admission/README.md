@@ -49,7 +49,8 @@ that skip either the proof or the ID comparison must grant too early.
 persistence wait and the next pump passes. A successful plan records user order. Compensation
 withdraws unproven rows. An indeterminate result blocks further grants. The static case holds
 the only slot while two plans are confirmed. The prep case has spare capacity, with two
-grants allowed per pass and a possible occupancy refresh before the spacing wake.
+grants allowed per pass. When grants change the occupancy signature, a refresh can schedule
+another pass before the spacing wake. An unchanged refresh cannot keep waking the pump.
 
 `GrantsNeedProof`, `GrantsRespectBarrier` and `PassBound` check every pass. Under weak
 fairness, confirmed work must progress unless the queue enters blocked recovery. Mutants

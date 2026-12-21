@@ -26,14 +26,14 @@ PerPass == 2  \* DownloadAdmissionLimits.serverPreparationSubmissionsPerPass
 
 VARIABLES durable, ordered,    \* committed index entries and saved user order
           visible, phase,      \* candidate published in memory while committing
-          busy, due, timer,    \* static slot, scheduled pump, spacing wake
+          busy, pump, timer,   \* static slot, scheduling state, spacing wake
           granted, recent      \* grants overall and since this spacing window began
-vars == <<durable, ordered, visible, phase, busy, due, timer, granted, recent>>
+vars == <<durable, ordered, visible, phase, busy, pump, timer, granted, recent>>
 
 Init ==
     /\ visible = IF RetryFirst THEN Retries ELSE Rows
     /\ durable = {} /\ ordered = {} /\ phase = "writing"
-    /\ busy = ~Prep /\ due = TRUE /\ timer = FALSE
+    /\ busy = ~Prep /\ pump = "due" /\ timer = FALSE
     /\ granted = {} /\ recent = {}
 
 \* Publish under the store lock. The earlier user request may still be
@@ -41,7 +41,7 @@ Init ==
 PublishLaterPlan ==
     /\ phase = "ready" /\ visible # Rows
     /\ visible' = Rows /\ phase' = "writing"
-    /\ UNCHANGED <<durable, ordered, busy, due, timer, granted, recent>>
+    /\ UNCHANGED <<durable, ordered, busy, pump, timer, granted, recent>>
 
 \* persistPlannedSeeds schedules a pump after the store returns. On success
 \* commitSeasonPlan calls noteRequestsInOrder with new record IDs. Failed
@@ -53,7 +53,7 @@ Settle(result) ==
            /\ ordered' = IF FixRetryOrder THEN visible ELSE visible \ Retries
        ELSE
            /\ visible' = durable /\ UNCHANGED <<durable, ordered>>
-    /\ due' = TRUE
+    /\ pump' = "due"
     /\ UNCHANGED <<busy, timer, granted, recent>>
 ResolvePlan == \E result \in {"ready", "rejected", "blocked"} : Settle(result)
 
@@ -68,31 +68,33 @@ Batch == {b \in Waiting : Cardinality({a \in Waiting : Ahead(a, b)}) < Limit}
 \* The prep bucket has room for this whole season. Swift recomputes its
 \* per-pass allowance whenever the pump runs, including on an early refresh.
 Pump ==
-    /\ due /\ phase # "blocked" /\ (phase # "writing" \/ Mutation = "early")
+    /\ pump = "due" /\ phase # "blocked" /\ (phase # "writing" \/ Mutation = "early")
     /\ granted' = granted \cup Batch
     /\ recent' = IF Prep THEN recent \cup Batch ELSE recent
     /\ busy' = (busy \/ (~Prep /\ Batch # {}))
-    /\ due' = FALSE
+    /\ pump' = IF Prep /\ Batch # {} /\ Waiting \ Batch # {} THEN "changed" ELSE "idle"
     /\ timer' = (Prep /\ Waiting \ Batch # {} /\ Mutation # "noWake")
     /\ UNCHANGED <<durable, ordered, visible, phase>>
 
-\* noteAdmissionOccupancy can request another pass before the timer fires.
+\* noteAdmissionOccupancy only requests a pass when the occupancy
+\* signature has changed. A pass granting nothing cannot wake itself.
 Refresh ==
-    /\ Prep /\ recent # {} /\ Waiting # {} /\ ~due
-    /\ due' = TRUE
+    /\ pump = "changed"
+    /\ pump' = "due"
     /\ UNCHANGED <<durable, ordered, visible, phase, busy, timer, granted, recent>>
 
 \* A spacing interval elapses after the grants in recent. A wake is needed
-\* even when there is no other queue activity. Allow arbitrarily many earlier
-\* refreshes. No assumptions about HTTP requests or server completion times.
+\* even when there is no other queue activity. This measures start grants,
+\* with no assumptions about HTTP requests or server completion times.
 IntervalEnds ==
     /\ recent # {}
-    /\ recent' = {} /\ due' = (due \/ timer) /\ timer' = FALSE
+    /\ recent' = {} /\ pump' = IF timer THEN "due" ELSE pump
+    /\ timer' = FALSE
     /\ UNCHANGED <<durable, ordered, visible, phase, busy, granted>>
 
 SlotFreed ==
     /\ busy
-    /\ busy' = FALSE /\ due' = TRUE
+    /\ busy' = FALSE /\ pump' = "due"
     /\ UNCHANGED <<durable, ordered, visible, phase, timer, granted, recent>>
 
 Next == PublishLaterPlan \/ ResolvePlan \/ Pump \/ Refresh \/ IntervalEnds \/ SlotFreed
@@ -102,7 +104,7 @@ FairSpec == Spec /\ WF_vars(ResolvePlan) /\ WF_vars(Pump) /\ WF_vars(IntervalEnd
 TypeOK ==
     /\ ordered \subseteq durable /\ durable \subseteq visible /\ visible \subseteq Rows
     /\ phase \in {"writing", "ready", "rejected", "blocked"}
-    /\ {busy, due, timer} \subseteq BOOLEAN
+    /\ {busy, timer} \subseteq BOOLEAN /\ pump \in {"idle", "changed", "due"}
     /\ recent \subseteq granted /\ granted \subseteq Rows
 GrantsNeedProof == granted \subseteq durable
 GrantsRespectBarrier == [][granted' # granted => phase \in {"ready", "rejected"}]_vars
