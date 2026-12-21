@@ -302,6 +302,24 @@ Note == "INSTANCE DownloadsReducerTable"
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(f"missing digest for {name}.tla", result.stderr)
 
+    def test_java_standard_modules_are_extracted_in_a_private_run_directory(self):
+        # SANY and TLC both extract library files (e.g. TLC.tla) and remove them
+        # on exit. Another checkout can otherwise lose a module while parsing.
+        def run_directory():
+            _, calls = self.fake_run(str(self.area / "alpha" / "Current-One.cfg"))
+            paths = []
+            for tool in ("tla2sany.SANY", "tlc2.TLC"):
+                call = next(line for line in calls if tool in line)
+                temp = re.search(r"-Djava\.io\.tmpdir=(.+?) -", call)
+                self.assertIsNotNone(temp, call)
+                paths.append(Path(temp.group(1)))
+            self.assertEqual(paths[0], paths[1])
+            self.assertTrue(paths[0].is_absolute())
+            self.assertFalse(paths[0].exists(), "the runner must remove the directory on exit")
+            return paths[0]
+
+        self.assertNotEqual(run_directory(), run_directory())
+
     def test_runs_use_the_folder_and_the_shared_library_path(self):
         _, calls = self.fake_run(str(self.area / "alpha" / "Projection-Alpha.cfg"))
         base = self.area / "base"

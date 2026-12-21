@@ -276,6 +276,10 @@ SUMMARY=()
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/check-tla-specs.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
+# The tools extract standard modules such as TLC.tla into java.io.tmpdir
+# and delete them on exit. Isolate concurrent runs in separate worktrees.
+JAVA_CMD=("$JAVA_BIN" "-Djava.io.tmpdir=$(cd "$WORK" && pwd -P)")
+
 # --- SANY: every module must parse and pass semantic analysis. ---
 while IFS= read -r module; do
   [[ -n "$module" ]] || continue
@@ -284,7 +288,7 @@ while IFS= read -r module; do
   mkdir -p "$(dirname "$log")"
   lib="$(tla_library_path "$(dirname "$module")")"
   if (cd "$(dirname "$module")" \
-        && "$JAVA_BIN" ${lib:+"-DTLA-Library=$lib"} -cp "$JAR" tla2sany.SANY \
+        && "${JAVA_CMD[@]}" ${lib:+"-DTLA-Library=$lib"} -cp "$JAR" tla2sany.SANY \
             "$(basename "$module")") >"$log" 2>&1 \
       && ! grep -Eq '(\*\*\* Errors|Parsing or semantic analysis failed|Fatal errors|Could not find module)' "$log"; then
     SUMMARY+=("ok    parse  ${module#"$ROOT"/}")
@@ -305,7 +309,7 @@ run_tlc() {
   mkdir -p "$meta"
   set +e
   # TLC finds $spec.tla in this folder, or through TLA-Library when it is a shared module.
-  (cd "$dir" && "$JAVA_BIN" "-Xmx$HEAP" -XX:+UseParallelGC ${lib:+"-DTLA-Library=$lib"} \
+  (cd "$dir" && "${JAVA_CMD[@]}" "-Xmx$HEAP" -XX:+UseParallelGC ${lib:+"-DTLA-Library=$lib"} \
       -cp "$JAR" tlc2.TLC -workers "$WORKERS" -metadir "$meta" -config "$1" \
       "$spec.tla") >"$2" 2>&1
   TLC_STATUS=$?
