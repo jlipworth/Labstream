@@ -80,15 +80,16 @@ not necessarily the backend currently visible in the UI.
 - `PMSKit/Sources/PMSKit/Models/PlexBrowseRequest.swift` contains hubs, search, and metadata
   browse builders. Video-library section pages, filters, and sorts use
   `PMSKit/Sources/PMSKit/PlexLibraryBrowseRequest.swift`.
-  `Labstream/Shared/Backend/PlexBrowseAPI.swift` is the source-compatible app facade over both.
-  `Labstream/Shared/Backend/PlexBrowseService.swift` pins one immutable Plex session and owns
-  execution. Its `PlexBrowseResponseExecutor` moves JSON decoding and normalized-result mapping off
-  the main actor while preserving the existing MainActor transport callback and typed errors.
-- `Labstream/Shared/Backend/Jellyfin/JellyfinBrowseService.swift` and
-  `Labstream/Shared/Backend/Emby/EmbyBrowseService.swift` are the live MediaBrowser browse
-  facades. They snapshot MainActor session state into the Sendable browse-only
-  `Labstream/Shared/Backend/MediaBrowserBrowseCore.swift`, which performs transport, decode, and
-  DTO mapping off the main actor; playback and downloads stay outside it.
+  `Labstream/Shared/Backend/PlexBrowseService.swift` calls both PMSKit request builders directly,
+  pins one immutable Plex session, and owns execution. Its `PlexBrowseResponseExecutor` moves JSON
+  decoding and normalized-result mapping off the main actor while preserving the existing MainActor
+  transport callback and typed errors.
+- `Labstream/Shared/Backend/MediaBrowserBrowseService.swift` is the unified MainActor Jellyfin/Emby
+  browse and playback facade, with `Labstream/Shared/Backend/Jellyfin/JellyfinBrowseService.swift`
+  and `Labstream/Shared/Backend/Emby/EmbyBrowseService.swift` as thin typed compatibility facades
+  over it. It snapshots MainActor session state into the Sendable browse-only
+  `Labstream/Shared/Backend/MediaBrowserBrowseCore.swift`, which performs browse transport, decode,
+  and DTO mapping off the main actor; playback and downloads stay outside the core.
 - `Labstream/Shared/Backend/Paging/` owns backend-neutral paging sources/models and the
   Plex/Jellyfin/Emby grid and rail adapters. Sparse library pages join one model-owned task flight
   per page rather than polling or issuing duplicate fetches. Movie-version grids retain stable
@@ -206,7 +207,10 @@ are backend-scoped and cross-backend.
 
 ## Video playback
 
-- `Labstream/Shared/Player/PlaybackController.swift` owns one active `AVPlayer` session and the
+- `Labstream/Shared/Player/PlaybackController.swift` and its five extension files
+  (`PlaybackController+Streaming.swift`, `PlaybackController+Recovery.swift`,
+  `PlaybackController+Tracks.swift`, `PlaybackController+Diagnostics.swift`, and
+  `PlaybackController+Debug.swift`) own one active `AVPlayer` session and the
   shared item-observation, transport, diagnostics, seek, chapter, and chrome-facing state for
   Plex streams, negotiated Jellyfin/Emby streams, and local files. Source negotiation,
   reopen/progress callbacks, track behavior, retry mechanics, and server cleanup remain
@@ -219,8 +223,8 @@ are backend-scoped and cross-backend.
 - `Labstream/Shared/Player/CustomPlayerChrome.swift` owns the shared transport/menu/scrubber UI
   and contains the largest concentration of platform conditional compilation.
 - Platform-exclusive chrome leaves extend `CustomPlayerChrome` in
-  `Labstream/Platforms/<platform>/Player/*PlayerChrome.swift` (`VisionPlayerChrome`,
-  `MobilePlayerChrome`, `MacPlayerChrome`, `TVPlayerChrome`). `TVPlayerChrome.swift` owns tvOS
+  `Labstream/Platforms/<platform>/Player/*PlayerChrome.swift` (`VisionPlayerChrome.swift`,
+  `MobilePlayerChrome.swift`, `MacPlayerChrome.swift`, `TVPlayerChrome.swift`). `TVPlayerChrome.swift` owns tvOS
   focus and Siri Remote input; on Mac, `MacPlayerInputRouter.swift` resolves Escape priority
   (menu, then full screen, then the player).
 - `Labstream/Shared/UI/DetailPlaybackLauncher.swift` negotiates Jellyfin/Emby playback and
@@ -260,7 +264,7 @@ are backend-scoped and cross-backend.
   used by both system-media approaches.
 - `Labstream/Shared/Player/PlaybackTransportPresentationPolicy.swift` owns transport/resume-button
   presentation decisions for Offline playback based on local preparation status, extracted out of
-  `PlaybackController`/`PlayerChromeComponents`.
+  `PlaybackController.swift`/`PlayerChromeComponents.swift`.
 
 Pure playback policies and request builders live primarily in
 `PMSKit/Sources/PMSKit/Playback/`, `PMSKit/Sources/PMSKit/Transcode/`,
@@ -329,8 +333,6 @@ upstream connection rotation used by `PlaybackController`.
 - `DownloadWorkRegistry.swift` tracks attempt-scoped side-cache and encoder work.
   `DownloadCleanupIntentJournal.swift` persists credential-free Plex/Jellyfin/Emby cleanup
   independently so deleting a row cannot discard required server cleanup.
-  `EmbyConvertCleanupJournal.swift` owns the compatibility Emby Convert tombstone file and
-  serializes that queue independently of the `DownloadStore` index lock.
 - `Labstream/Capabilities/Downloads/Core/OfflineLibraryView.swift` owns the cross-backend offline UI and
   local playback launch. On iPhone/iPad it is one list in every width with no detail page. Its snapshot is lightweight and actions re-resolve exact attempt identity.
 - `Labstream/Shared/UI/OfflineLaunchView.swift` owns the restricted cold-launch surface when a
@@ -365,23 +367,22 @@ App files below are under `Labstream/Capabilities/Downloads/`; pure policy files
 | `Core/DownloadStoreAsyncContract.swift` | Typed submissions and bounded asynchronous resolution; acceptance is separate from durability. |
 | `Core/DownloadPathLease.swift` | Process-local exclusion for all physical source/destination paths until I/O ends. |
 | `Core/DownloadStoreFilesystem.swift` | Narrow injected stat/read/copy/rename/remove scheduling and fault seam. |
-| `Core/DownloadUpgradeNotice.swift` | Durable, full-attempt-key removal/cleanup notice for the v4-to-v5 upgrade. |
 | `Core/DownloadWakeBudgetContract.swift` | Monotonic receipt deadlines, identified operations and typed wake terminal outcomes. |
 | `Core/StaticRangeTransferConfiguration.swift` | Static-range train sizing: 512 MiB closed segments and per-row depth. |
-| `StaticRangeTaskHealthPolicy.swift` | Process-local #409 foreground range-reissue experiment: settle, active window, rate and discard bounds. |
+| `StaticRangeSupportPolicies.swift` (`StaticRangeTaskHealthPolicy`) | Process-local #409 foreground range-reissue experiment: settle, active window, rate and discard bounds. |
 | `DownloadAggregateRateEstimator.swift` | Header aggregate speed from common-interval delegate observations (#379/#406). `DownloadLiveRangeProgressPolicy.swift` keeps samples across Range segment boundaries (#416). |
 | `Core/OrderedAsyncWorkCoordinator.swift` | Per-key serial async work with exactly-once, in-order completions. |
 | `Core/CompletedSideAssetInventory.swift` and `Core/DownloadManager+ResumePresence.swift` | Observation-only side-asset and resume-presence evidence; neither grants publication authority. |
-| `BackgroundReattachTaskGatePolicy.swift` | Rejects paused, halted or stale task adoption without reviving the row. |
+| `DownloadBackgroundTransferPolicies.swift` (`BackgroundReattachTaskGatePolicy`) | Rejects paused, halted or stale task adoption without reviving the row. |
 | `Core/DownloadVolumeFreeSpace.swift` | Proactive free-space measurement for the downloads volume, including purgeable space. |
 | `Core/DownloadFileStat.swift` | Metadata-only file observations for diagnostics and recovery, separate from body readers. |
 | `DownloadStorageAdmissionPolicy.swift` | Shared physical free-space and self-excluding storage-cap accounting. |
-| `DownloadNetworkAccessPolicy.swift` | One cellular/constrained/expensive network preference for new requests. |
-| `DownloadExistingVersionDiscovery.swift` | Distinguishes interactive existing-version discovery from season planning. |
+| `DownloadAuthAndNetworkPolicies.swift` (`DownloadNetworkAccessPolicy`) | One cellular/constrained/expensive network preference for new requests. |
+| `DownloadPlanningAndSelectionPolicies.swift` (`DownloadExistingVersionDiscovery`) | Distinguishes interactive existing-version discovery from season planning. |
 | `PlexOptimizePrepPolicy.swift` | Proven absence, create visibility grace and existing-render adoption decisions. |
 | `Core/MediaBrowserDownloadNegotiator.swift` | Shared PlaybackInfo transport/decode/verdict boundary with captured-session currency checks. |
-| `MediaBrowserDownloadContainer.swift` | First trimmed, lowercased container token shared by eligibility, requests and destinations. |
-| `DownloadKeepaliveTransferGate.swift` | Ensures keepalive follows a tracked exact-attempt transfer rather than row status alone. |
+| `DownloadRoutersAndSourcePlans.swift` (`MediaBrowserDownloadContainer`) | First trimmed, lowercased container token shared by eligibility, requests and destinations. |
+| `DownloadAuthAndNetworkPolicies.swift` (`DownloadKeepaliveTransferGate`) | Ensures keepalive follows a tracked exact-attempt transfer rather than row status alone. |
 | `Core/DownloadManager+OfflinePlayback.swift` | Manager-owned local launch factory implementation and exact event-sink binding. |
 | `Core/OfflinePlaybackLaunchFactory.swift` | Immutable admitted local launch, presentation generation and typed rejection contract. |
 | `Core/OfflinePlaybackEventSink.swift` | Exact-attempt/session observed-playing and bounded coalesced position persistence. |
@@ -389,6 +390,7 @@ App files below are under `Labstream/Capabilities/Downloads/`; pure policy files
 | `LaunchDownloadRecoveryGate.swift` | One serialized recovery replay when an offline launch reconnects. |
 | `DownloadRowPresentation.swift` | Shared lifecycle, progress, caption (including the iPhone/iPad `compactStatusText`), color and accessibility presentation. |
 | `UI/DownloadRowContent.swift` | Shared row cell: the compact one-status-line layout on iPhone/iPad, the full layout on visionOS and Mac. |
+| `Debug/BackgroundDownloadSession+DebugTesting.swift` | `#if DEBUG` fault-injection arguments and test hooks extracted out of `BackgroundDownloadSession.swift`. |
 | `Debug/Debug*DownloadProbe.swift` | DEBUG-only Plex, Jellyfin and Emby download probes and their shared support. |
 
 `BackgroundDownloadWakeCoordinator.swift` consumes the wake contract, while the completion
@@ -411,11 +413,11 @@ the documented foreground substitute.
 - `MusicPlaybackLifecycle.swift` generation-guards per-track observers and queued work;
   music acquires the shared `SystemMediaSessionCoordinator` lease rather than mutating
   global MediaPlayer state independently of video.
-- `MusicLibraryView.swift`, `MediaBrowserMusicView.swift`, `MusicPagedGrid.swift`, and
-  the album/artist/playlist detail views own presentation.
+- `MusicLibraryView.swift` (handling Plex, Jellyfin, and Emby uniformly), `MusicPivotShell.swift`,
+  `MusicPagedGrid.swift`, and the album/artist/playlist detail views own presentation.
 - `MiniPlayerBar.swift` and `NowPlayingView.swift` are the compact/full playback surfaces.
   `RootNavigationCoordinator.nowPlayingPresentation` owns shared presentation state;
-  `VisionRootShell` owns the app-owned visionOS backdrop and `VisionNowPlayingPanel` so a
+  `VisionRootShell.swift` owns the app-owned visionOS backdrop and `VisionNowPlayingPanel` so a
   surround tap and the explicit leading-edge close control use the same dismissal path
   without activating obscured content. `RootView` only forwards artist/album navigation
   requests.
@@ -470,7 +472,7 @@ background.
 - `DiagnosticReportArtifact.swift` owns export/share wrappers.
 - `Labstream/Platforms/tvOS/Diagnostics/` owns Apple TV's **Send log to iPhone**: the listener
   that serves the report and event log on the local network while its screen is open. The
-  request routing and download page are `PMSKit/.../Diagnostics/DiagnosticLogShareHTTP.swift`.
+  request routing and download page are `PMSKit/Sources/PMSKit/Diagnostics/DiagnosticLogShareHTTP.swift`.
 - `BrowseDiagnostics.swift` creates privacy-safe browse facts.
 - `MetricKitDiagnostics.swift` stores a bounded set of redacted crash/hang summaries for
   user-generated feedback; it does not upload them.
@@ -479,13 +481,13 @@ background.
   in Release. Its terminal gate emits at most one end/signpost record per
   span even when cancellation and completion race. Launch evidence includes app-wide runtime
   composition (`downloads_capable=0|1`) and selected-backend session restore (`restored=0|1`),
-  without identities, URLs, or credentials; `scripts/perf_evidence_schema.py` is the closed
-  allowlist for every emitted terminal field and phase/backend pairing.
+  without identities, URLs, or credentials.
 - `PMSKit/Sources/PMSKit/Diagnostics/` owns typed fields, redaction, the bounded event
   store, report rendering, and MetricKit summary models.
 - DEBUG-only probe and fixture harnesses live in `Labstream/Shared/Debug/` (playback, browse, and
   HDR probes, frame capture, UI-test launch configuration and fixtures),
-  `Labstream/Capabilities/Downloads/Debug/` (per-backend download probes), and
+  `Labstream/Capabilities/Downloads/Debug/` (per-backend download probes and
+  `BackgroundDownloadSession+DebugTesting.swift` fault-injection hooks), and
   `Labstream/Platforms/tvOS/Debug/` (TV input evidence and player fixture), and
   `Labstream/Platforms/Mobile/Debug/` (iPhone/iPad player fixture and chrome geometry probe). They back the probe,
   frame-capture, and platform-runner workflows and are not shipped.
@@ -500,8 +502,8 @@ paths, filenames, client identifiers, or media titles to diagnostics.
   `swift test --package-path PMSKit --no-parallel --skip 'Live.*ProbeTests'`.
 - `LabstreamTests/` holds app-hosted unit tests shared by the `LabstreamTests`,
   `LabstreamMacTests`, and `LabstreamTVTests` targets (each with its own `.xctestplan`);
-  `LabstreamMobileUITests/` and `LabstreamTVUITests/` hold the semantic XCUITest runners. See
-  [Testing strategy](TESTING-STRATEGY.md).
+  `LabstreamMobileUITests/`, `LabstreamTVUITests/`, and `LabstreamVisionUITests/` hold the semantic
+  XCUITest runners. See [Testing strategy](TESTING-STRATEGY.md).
 - `Labstream.xcodeproj/project.pbxproj` is the source of truth for the four native app target
   versions, platforms, and deployment settings.
 - `scripts/worktree-sim.sh` provisions the visionOS worktree simulator or explicit

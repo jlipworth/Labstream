@@ -44,6 +44,6 @@ Prefer the bounded harness over ad hoc clicks:
 scripts/agent-sim-run.sh launch-fixture-home-passive --allow-simulator
 ```
 
-The harness resolves the worktree simulator via `scripts/worktree-sim.sh id`, records
+The harness resolves the worktree simulator via `scripts/worktree-sim.sh --platform visionos id`, records
 artifacts under `artifacts/agent-sim-runs/`, and shuts the simulator down unless
 `--keep-booted` is passed. Use scenario artifacts for issue comments and debugging notes.

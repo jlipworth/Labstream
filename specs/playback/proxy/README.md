@@ -15,7 +15,7 @@ scripts/check-tla-specs.sh --deep specs/playback/proxy    # adds Deep-Reopen
 
 ## Key properties
 
-- **Safety:** `TeardownNotLost`, `NoLateFetch`, `NoAcceptAfterStop`, `UpstreamInvalidatedOnStop`, `SingleLiveListener`, `NoStaleStopTeardown`, `RotateUsesCAS`, `RotateWithinBudget`.
+- **Safety:** `TeardownNotLost`, `NoFetchAfterStop`, `NoAcceptAfterStop`, `UpstreamSessionReleased`, `SingleReachableListener`, `StaleStopIgnored`, `CancelHitsOwnListener`, `RotateRetiresFailedGeneration`.
 - **Liveness (`FairSpec`):** `TeardownCompletes`.
 
 ## Configs & open findings

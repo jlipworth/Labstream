@@ -447,8 +447,9 @@ was inside `collectSimulatorDiagnostics` / `simCtlDiagnose` after the test host 
 A diagnostic repeat with `-collect-test-diagnostics never` can separate test execution
 from that ancillary verbose-diagnostics collection; retain the original non-green run
 and state the flag explicitly. It does not waive test failures, replace result bundles
-or prove every runner hang has the same cause. The [P7 review-preparation evidence](https://github.com/jlipworth/Labstream/blob/main/docs/research/dv-p7-decoder-boundary.md#review-preparation-deterministic-replacement-and-persistence-barriers)
-records the bounded observation and its limitations.
+or prove every runner hang has the same cause. The
+[P7 decoder-boundary research note](https://github.com/jlipworth/Labstream/blob/main/docs/research/dv-p7-decoder-boundary.md)
+summarizes the bounded observation and its limitations (the full historical run log lives in Git history).
 
 For a deterministic smoke, affected-platform, or full plan, use the checked
 [`native-test-matrix.py`](TESTING-STRATEGY.md#native-apple-matrix-driver) driver. The commands below

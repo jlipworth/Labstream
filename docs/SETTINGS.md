@@ -1,8 +1,10 @@
 # Settings reference
 
 This page describes every option on Labstream's **Settings** screen, in the order the screen shows
-them. On Apple Vision Pro, iPhone, iPad, and Apple TV, Settings is a tab in the app; on Mac it opens
-in the standard Settings window (**Labstream ▸ Settings…**).
+them. On compact-width iPhone and folded iPhone Duo, Settings opens as a sheet from the
+top-trailing toolbar gear button; on regular-width iPad and unfolded iPhone Duo, Settings is a tab
+with a two-column split layout; on Apple Vision Pro and Apple TV, Settings is a tab in the app;
+and on Mac it opens in the standard Settings window (**Labstream ▸ Settings…**).
 
 Platform column key: **Vision** = Apple Vision Pro, **iOS** = iPhone and iPad, **TV** = Apple TV,
 **Mac** = Mac. "All" means every platform.
@@ -23,10 +25,10 @@ What appears here depends on the active backend.
 
 | Setting | What it does | Backend | Platforms |
 | --- | --- | --- | --- |
-| **Plex Server** | Chooses which of your Plex account's servers to browse and play from. Name, version, and connection details for the selected server are shown below it. | Plex | All |
+| **Plex Server** | Chooses which of your Plex account's servers to browse and play from. Name, version, connection details, and last-checked reachability status for the selected server are shown below it. | Plex | All |
 | **Check server reachability** | Tests each discovered Plex server once and marks it Reachable or Unreachable. Nothing is checked in the background. | Plex | All |
 | **Re-discover servers** | Refreshes the list of servers available to your Plex account. | Plex | All |
-| **Sign in to a different Jellyfin server** / **Sign in to a different Emby server** | Signs out of the current server (after confirmation) so you can connect to another one. | Jellyfin, Emby | All |
+| **Sign in to a different Jellyfin server** / **Sign in to a different Emby server** | Shows the current server connection URL and User ID above the button, and signs out of the current server (after confirmation) so you can connect to another one. | Jellyfin, Emby | All |
 
 ## Libraries
 
@@ -47,13 +49,20 @@ What appears here depends on the active backend.
 | **Skip Credits** | Same choices as Skip Intro, for end credits. Plex only. | Manual | All |
 | **Adaptive Bitrate** | If playback keeps stalling, Labstream may reopen the stream at a lower quality, and step back up after a period of healthy playback. It never goes above your quality setting. | Off | All |
 | **Dolby Vision Signalling (Experimental)** | Tells the server this device can play Dolby Vision, so Dolby Vision titles may be sent without conversion. Experimental; turn it off if Dolby Vision titles look wrong or fail to play. | Off | All |
-| **Show Media in Spotlight & Siri** | Lets titles you browse appear in system search, Siri, and Shortcuts suggestions. Turning it off stops new suggestions and clears Labstream's existing Spotlight entries. | On | All |
+| **Show Media in Spotlight & Siri** | Lets titles you browse appear in system search, Siri, and Shortcuts suggestions (Apple TV has no Spotlight index, so on tvOS this governs Siri and App Intents suggestions). Turning it off stops new suggestions and clears Labstream's existing Spotlight entries. | On | All |
+
+The footer under this section shows which quality cap is currently in effect.
+
+## Audio & Subtitles
+
+| Setting | What it does | Default | Platforms |
+| --- | --- | --- | --- |
 | **Preferred Audio** | Audio language to pick automatically when a title has more than one: System Default or a specific language. | System Default | All |
 | **Preferred Subtitles** | Subtitle language to pick when subtitles are turned on automatically (see the next row). | System Default | All |
 | **Auto-select Subtitles** | **Manually Selected**: subtitles stay off until you choose them in the player. **Shown with Foreign Audio**: subtitles turn on when the audio isn't in your preferred audio language. **Always Enabled**: subtitles turn on whenever your preferred subtitle language is available. | Manually Selected | All |
 | **Burn Subtitles** | Controls whether subtitles are drawn into the video by the server. **Automatic** lets Plex decide; **Only Image Formats** burns image-based subtitles (such as PGS or VobSub); **Always** burns the selected subtitle. Burning applies only when subtitles are auto-selected and requires the server to re-encode the video; at Original quality Labstream asks before re-encoding. Plex only. | Automatic | All |
 
-The footer under this section shows which quality cap is currently in effect.
+The footer under this section explains that subtitle-burn preferences apply only to Plex.
 
 ## Downloads
 
@@ -71,7 +80,7 @@ Apple TV is streaming-only, so this section does not appear there.
 | **Remove all downloads** | Cancels active transfers and deletes every download from this device (after confirmation). | — | Vision, iOS, Mac |
 
 The network preference also applies to new side-asset requests. Active tasks and tasks resumed
-from OS resume data keep their creation policy. D5 treats constrained and expensive networks as
+from OS resume data keep their creation policy. Labstream treats constrained and expensive networks as
 part of the same opt-in. Unknown media sizes remain visibly unknown and cannot be fully charged
 to the storage limit; a retry replaces its own retained bytes while admitted work reserves known
 remaining bytes. No automatic eviction enforces the cap.
@@ -104,8 +113,9 @@ name Labstream reports to your server. Include the version and build when report
 
 It also links to the **Privacy Policy**, the **Support** page, and the support email address,
 `support@labstream.app`. Apple TV cannot open a browser, so selecting Privacy Policy or Support there
-shows a QR code and the address instead. The sign-in screen has the same Privacy Policy and Support
-links. On Mac the **Help** menu also has **Report a Problem…** (once signed in), **Labstream
+shows a QR code and the address instead. The Vision Pro, iOS/iPadOS, and Mac sign-in screens have
+the same Privacy Policy and Support links, while the Apple TV sign-in screen displays the Privacy
+Policy address as plain text. On Mac the **Help** menu also has **Report a Problem…** (once signed in), **Labstream
 Support**, **Email Support…**, and **Privacy Policy**. `Labstream/Shared/UI/LabstreamLinks.swift`
 holds the URLs, and `scripts/tests/test_store_links.py` checks that they match the App Store
 metadata.

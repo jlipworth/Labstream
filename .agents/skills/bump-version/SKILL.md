@@ -12,7 +12,7 @@ Labstream has four independently versioned native app targets sharing one source
 - `LabstreamMac` target/scheme = native macOS app.
 - `LabstreamTV` target/scheme = native tvOS app.
 
-All four targets are part of the coordinated pre-release App Store set. Their independent version
+All four targets are part of the coordinated App Store release set. Their independent version
 settings still support platform-specific replacement builds and milestones; do not describe any
 platform as released until its physical, TestFlight, and App Review gates pass.
 

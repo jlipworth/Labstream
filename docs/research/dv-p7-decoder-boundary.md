@@ -1,10 +1,12 @@
 # Dolby Vision P7 decoder boundary
 
-**Status:** Active investigation for [#316](https://github.com/jlipworth/Labstream/issues/316).
-The DEBUG-only macOS P7 HDR10-base fallback candidate (`--vp-probe-p7-hdr10-candidate`) remains
-default-off and unshipped; general HDR validation lives in [native-hdr-validation.md](native-hdr-validation.md)
-and shipping invariants live in [PLAYBACK-ARCHITECTURE.md](../PLAYBACK-ARCHITECTURE.md). The full
-chronological experiment log lives in Git history.
+**Status:** Active investigation ([issue #316](https://github.com/jlipworth/Labstream/issues/316)
+is closed for the bounded Mac decoder-boundary isolation, while the DEBUG-only P7 HDR10-base
+fallback candidate `--vp-probe-p7-hdr10-candidate` and the physical/cross-backend exit criteria
+below remain open and unshipped). General HDR validation lives in
+[native-hdr-validation.md](native-hdr-validation.md) and shipping invariants live in
+[PLAYBACK-ARCHITECTURE.md](../PLAYBACK-ARCHITECTURE.md). The full chronological experiment log
+lives in Git history.
 
 ## Verified technical findings
 

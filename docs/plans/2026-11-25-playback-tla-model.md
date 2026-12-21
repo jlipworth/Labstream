@@ -187,7 +187,7 @@ pinning tests.
 
 ## Verification gates for this plan
 
-- `scripts/check-tla-specs.sh specs/playback` results match every config's `EXPECT:` header.
+- `scripts/check-tla-specs.sh specs/playback` results match every config's `expect` entry in `configs.json`.
 - `scripts/check-tla-drift.py` passes with `\* MODELS:` headers on the new modules.
 - Hermetic PMSKit tests, and app tests for any pinned finding.
 - Strict MkDocs build, `scripts/check-doc-links.py`, `scripts/check-docs-mermaid.py` and
@@ -198,8 +198,9 @@ pinning tests.
 Phase 1 is done on `specs/playback-tla`: six modules under `specs/playback/` (base, restart,
 plex, emby, jellyfin, proxy), two review rounds, the findings filed and pinned, and the four
 error-recovery defects fixed on the same branch (decided by the user on 2026-11-25, after the
-design's "find and file only" scope). The per-config results, traces and abstractions live in
-each module's README; this section records the program-level outcome.
+design's "find and file only" scope). Each module's README summarizes scope, bounds, properties,
+and config/finding groups (full historical per-config results and finding traces live in Git
+history); this section records the program-level outcome.
 
 ### How it was built and reviewed
 

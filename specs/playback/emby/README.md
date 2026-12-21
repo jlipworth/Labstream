@@ -15,7 +15,7 @@ scripts/check-tla-specs.sh --deep specs/playback/emby/Deep-BackToBack.cfg
 
 ## Key properties
 
-- **Safety:** `OneEncoder`, `NoWrongKill`, `StopNeverKillsSuccessor`, `NoOrphans`, `BarrierPreconditionsHold`, `NoConsentOverRunningJob`, `JoinCoversCleanup`.
+- **Safety:** `OneEncoder`, `NoWrongKill`, `StopNeverKillsSuccessor`, `NoOrphans`, `BarrierPreconditions`, `ConsentBoundary`, `JoinCoversCleanup`.
 - **Liveness (`FairSpec`):** `CloseCleansUp`.
 
 ## Configs & open findings

@@ -287,6 +287,9 @@ multiple-device selection, install, and launch.
   an iOS simulator.
 - Continued iPhone compact-width QA across signed-in Plex/Jellyfin/Emby libraries, music,
   offline rows, and long metadata titles.
-- Complete the iPhone and iPad metadata, screenshot, TestFlight, fresh-install, accessibility, and
-  hardware gates for the coordinated four-platform universal-purchase release. One iOS archive
-  covers both device families, but each family still needs its own acceptance evidence.
+- iOS/iPadOS **1.8.0 (build 1669)** is live on the App Store (see
+  [Release and App Store status](RELEASES.md)). Remaining open gates are the physical iPhone and
+  iPad acceptance sweep ([#403](https://github.com/jlipworth/Labstream/issues/403)), accessibility
+  verification, and iPhone Duo physical/screenshot gates
+  ([#419](https://github.com/jlipworth/Labstream/issues/419)). One iOS archive covers both device
+  families, and each family still tracks its own physical acceptance evidence.

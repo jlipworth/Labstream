@@ -2,9 +2,10 @@
 
 ## Supported versions
 
-Labstream is pre-release software. Security fixes are applied to the latest `main` branch and,
-when practical, the most recent published build. Older commits, local development builds, and
-unofficial distributions are not supported release channels.
+Security fixes are applied to the latest `main` branch and, when practical, the most recent
+published App Store or TestFlight build (see [Release and App Store status](docs/RELEASES.md)).
+Older commits, local development builds, and unofficial distributions are not supported release
+channels.
 
 ## Report a vulnerability privately
 

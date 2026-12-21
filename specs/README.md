@@ -20,27 +20,30 @@ specs/
       DownloadsReducerTable.sha256 digest of generated reducer table (materialized on demand in build/tla/generated/)
       DownloadsReducerConformance.tla, configs.json
     session/                  DownloadsSessionCore.tla: transfer, finalize and sweep;
+                              DownloadsCapturePublication.tla (forward-only capture/publication);
                               DownloadsSessionRowMap.tla (how the session stores a reducer
                               state) and DownloadsSessionRowMapCheck.tla
     admission/  server-prep/  prep-lane/  cleanup/  wake/
     side-assets/  storage/  range-train/  status/
   playback/                   one area: playback restart, reopen, Retry and cleanup
     base/                     PlaybackBase.tla (abstract server: jobs per session id and
-                              incarnation, stops, acks, recreated jobs) and
-                              PlaybackControllerOps.tla (controller state and steps); the
-                              contract for writing a module
+                              incarnation, stops, acks, recreated jobs),
+                              PlaybackControllerOps.tla (controller state and steps), and
+                              PlaybackBaseSmoke.tla (base smoke checks); the contract for
+                              writing a module
     restart/                  PlaybackRestart.tla: the backend-agnostic controller core
     plex/  emby/  jellyfin/   each backend's replacement order over base/
     proxy/                    PlaybackProxy.tla: the PMSKit loopback proxy's listener,
                               request handlers and upstream session
 ```
 
-A module folder holds `Downloads<Name>.tla` (`Playback<Name>.tla` in `playback/`), any helper module (`wake/` has
+A module folder holds `Downloads<Name>.tla` (`Playback<Name>.tla` in `playback/`), any helper
+module (`session/` has `DownloadsCapturePublication.tla`, `wake/` has
 `DownloadsWakeLaunchGate.tla`, `status/` has `DownloadsStatusPhase.tla`, whose table the Swift
-tests read), its configs and a `README.md` with the model-to-Swift table, bounds, properties,
-per-config results and finding traces. `session/README.md` holds the second-round changes,
-results and the F4 trace; the pilot's design and F1 to F3 are in the plan document.
-`base/README.md` describes the reducer table and its coverage.
+tests read), its `configs.json` manifest, and a compact `README.md` summarizing scope/bounds,
+key properties, config/finding groups, and `--list` commands (detailed historical per-config
+results and finding traces live in Git history). `base/README.md` describes the reducer table
+and its coverage.
 
 ## Running
 
@@ -48,16 +51,18 @@ results and the F4 trace; the pilot's design and F1 to F3 are in the plan docume
 scripts/check-tla-specs.sh                                          # everything, default tier
 scripts/check-tla-specs.sh specs/downloads/admission                # one module folder
 scripts/check-tla-specs.sh specs/downloads/session/Current-Static.cfg   # one config
-scripts/check-tla-specs.sh specs/downloads/base/DownloadsReducer.tla    # parse one module, run its configs
+scripts/check-tla-specs.sh specs/downloads/base/DownloadsReducerConformance.tla  # parse one module, run its configs
 scripts/check-tla-specs.sh --deep                                   # also the deep configs
 TLC_WORKERS=2 TLC_HEAP=2g scripts/check-tla-specs.sh specs/downloads/status
 ```
 
 The script needs a JDK (Homebrew `openjdk`, or `JAVA=`) and downloads a pinned `tla2tools.jar`
 into the gitignored `build/tla/`. It runs SANY and TLC inside each folder with
-`-DTLA-Library=<area>/base`, so `EXTENDS DownloadsReducer` resolves from any module folder. To
-run TLC by hand, do the same. `TLC_WORKERS` defaults to `auto` and `TLC_HEAP` to `4g`. Each
-config's log is kept at `build/tla/<area>/<module>/<config>/tlc.log`.
+`-DTLA-Library=<area>/base` (plus `build/tla/generated` for modules that extend
+`DownloadsReducerTable`), so `EXTENDS DownloadsReducer` and the generated reducer table resolve
+from any module folder. To run TLC by hand, pass the same library path(s). `TLC_WORKERS` defaults
+to `auto` and `TLC_HEAP` to `4g`. Each config's log is kept at
+`build/tla/<area>/<module>/<config>/tlc.log`.
 
 Run one `scripts/check-tla-specs.sh` at a time in a worktree. Two runs over the same folder share
 `build/tla/<area>/<module>/<config>/` and report wrong results.
@@ -79,10 +84,10 @@ supported). Each config entry declares `expect` (`pass`, `violation <InvariantOr
 | `Liveness` | A fairness run of the code as it stands. Never uses `SYMMETRY`. | pass |
 | `Faithful` | One shipped fix turned off. Shows the model can see that bug. | be violated |
 | `Mutant` | A deliberately injected bug, for a subsystem with no historical one, or the mutation that once slipped past a check, kept so the check's strength stays tested. | be violated |
-| `Finding` | An open defect the model found on the current design. Conditional server assumptions and traces are documented in each module's `README.md` (and optional `note` metadata in `configs.json`). | be violated until fixed |
+| `Finding` | An open defect the model found on the current design. Conditional server assumptions are documented in each module's `README.md` (and optional `note` metadata in `configs.json`). | be violated until fixed |
 | `Proposed` | Proposed fixes turned on. | pass |
 | `Projection` | Proves the reducer fields a module leaves out never affect the ones it keeps. Runs `DownloadsReducerConformance` from `base/`. | pass |
-| `Deep` | Larger bounds, `TIER: deep`. Skipped unless `--deep`, `--deep-only` or `TLC_TIER` asks, or the file is named. | pass |
+| `Deep` | Larger bounds, `"tier": "deep"` in `configs.json` (or `\* TIER: deep` in a standalone `.cfg`). Skipped unless `--deep`, `--deep-only` or `TLC_TIER` asks, or the config is named. | pass |
 
 A config for a helper module keeps that module's name in front
 (`wake/WakeLaunchGate-Current-Gate.cfg`, `session/SessionRowMapCheck-Current-RowMap.cfg`). A
@@ -97,15 +102,16 @@ status 0 with "No error has been found" for a pass; 12 for an invariant; 13 for 
 property or an action property; 11 for a deadlock. In every case there must be exactly one
 violation banner, no other `Error:` line, and TLC's closing "Finished in" line. A crash, an
 out-of-memory error, a killed JVM, an evaluation or configuration error, or a truncated log
-fails the config whatever was printed first. This holds for `EXPECT: violation` configs too, so
-a `Faithful`, `Mutant` or `Finding` config cannot pass because TLC died after printing the
+fails the config whatever was printed first. This holds for `"expect": "violation ..."` configs
+too, so a `Faithful`, `Mutant` or `Finding` config cannot pass because TLC died after printing the
 expected banner.
 
 ### Liveness expectations
 
 TLC reports a failed liveness property only as "Temporal properties were violated", without its
-name. A config that checks one property writes `EXPECT: violation TEMPORAL`. A config that lists
-several properties must name the one that fails: `EXPECT: violation TEMPORAL WaitingRowIsServed`.
+name. A config that checks one property sets `"expect": "violation TEMPORAL"` in `configs.json`
+(or `\* EXPECT: violation TEMPORAL` in a standalone `.cfg`). A config that lists several properties
+must name the one that fails: `"expect": "violation TEMPORAL WaitingRowIsServed"`.
 The runner then runs TLC twice from copies of the config: once with only the named property,
 which must be violated, and once with the others, which must hold. An unnamed `TEMPORAL`
 expectation over several properties fails without running, and a name that is not in the
@@ -118,8 +124,10 @@ Each module lists the Swift files it models on `\* MODELS: <path>` lines under i
 line. `scripts/check-tla-drift.py` (default range `origin/main...HEAD`) fails when a listed file
 changed and nothing in that module's folder did. In `base/` only the module itself or one of its
 configs counts. Helper modules that hold no model of Swift of their own carry no `MODELS:` line
-(the generated reducer table, the two table checks and the session row map). A change that
-leaves the model untouched says so in the commit that makes it:
+(`DownloadsReducerTable.tla`—generated on demand into `build/tla/generated/`—the two table checks,
+the session row map, and the shared `specs/playback/base/` modules `PlaybackBase.tla`,
+`PlaybackControllerOps.tla`, and `PlaybackBaseSmoke.tla`). A change that leaves the model untouched
+says so in the commit that makes it:
 
 ```text
 Spec-Unaffected: comment-only change to the session

@@ -466,7 +466,6 @@ User-facing expectations worth setting (the "downloads disclaimer"):
 | `DownloadWorkRegistry` | Attempt-scoped side-cache and encoder-task ownership. |
 | `DownloadCleanupIntentJournal` | Independent durable, credential-free server-cleanup authority for all three backends: Jellyfin/Emby encoders, Emby Convert jobs and Plex optimize queue items. |
 | `DownloadCleanupIntentRunner` | The only executor of journaled cleanup: eligibility, ownership recheck, bounded concurrency and per-intent backoff with its own wake-up. |
-| `EmbyConvertCleanupJournal` | Legacy Emby Convert tombstones, read only to migrate them into the cleanup journal at launch. |
 | PMSKit download policies | Pure route, retry, row-display, and recovery decisions, including the segment-train planner and assembler. |
 
 ## Server cleanup
@@ -499,8 +498,8 @@ allowing interrupted release to replay safely.
 
 The runner coalesces producer/recovery/session triggers, executes at most two intents at once and
 schedules its own earliest retry. Per-intent backoff ranges from 30 seconds to 30 minutes, with
-a two-minute local eligibility recheck for waiting work. Legacy import/quarantine barriers run
-before every pass; unreadable authority is never an empty queue.
+a two-minute local eligibility recheck for waiting work. The legacy quarantined-Plex-intent import
+barrier runs before every pass; unreadable authority is never an empty queue.
 
 Plex queue responses are classified explicitly:
 
@@ -622,9 +621,11 @@ availability, even if its background wake has expired. Transport, probes and que
 dormant until foreground or a new background wake authorizes recovery; older load generations
 cannot overwrite a newer recovery attempt.
 
-- **Unsupported schemas** keep their explicit reset path.
+- **Unsupported schemas (1–4)** fail closed and take the explicit destructive reset path (for v4
+  roots, preserving validated embedded `deletionPendingCleanupIntents` into
+  `download-cleanup-intents.json` before quarantining the old root; see
+  [Persistence](PERSISTENCE.md#app-container)).
 - **Unreadable indexes and malformed current ownership** remain fail-closed.
-- **A v4 index** runs the one-time upgrade pass (see PERSISTENCE) before `.ready` is published.
 
 **Delete** stops exactly its attempt: tracked tasks, any OS task carrying that attempt's marker,
 prep pollers and keepalive. It never stops a replacement attempt.
@@ -647,7 +648,7 @@ Recovery also:
   parks the row as a pending resume instead of retrying. A user-initiated Retry can reattempt immediately, but still passes admission and storage preflights;
 - commits an Emby conversion handoff refused by the storage limit as a storage failure on
   the preparing attempt before releasing the handoff;
-- migrates legacy Emby tombstones and pre-upgrade quarantined Plex intents into the cleanup
+- imports any pre-upgrade quarantined Plex intents into the cleanup
   journal, then runs required server cleanup through the cleanup runner (see
   [Server cleanup](#server-cleanup));
 - inventories and repairs missing posters, subtitles, chapters, Plex/Emby BIF, and Jellyfin

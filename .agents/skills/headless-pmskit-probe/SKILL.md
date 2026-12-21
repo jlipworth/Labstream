@@ -87,8 +87,7 @@ To exercise real playback (start,
 playhead advance, seek-restart, stall) without UI tapping, use the launch-arg-driven
 **in-process debug probes** that already exist per backend:
 
-- `Labstream/Shared/Debug/DebugJellyfinPlaybackProbe.swift` → `--vp-probe-jellyfin-playback`
-- `Labstream/Shared/Debug/DebugEmbyPlaybackProbe.swift` → `--vp-probe-emby-playback`
+- `Labstream/Shared/Debug/DebugMediaBrowserPlaybackProbe.swift` → `--vp-probe-jellyfin-playback`, `--vp-probe-emby-playback`
 - `Labstream/Shared/Debug/DebugPlexPlaybackProbe.swift` → `--vp-probe-plex-playback`
 - `Labstream/Capabilities/Downloads/Debug/DebugPlexDownloadProbe.swift` → `--vp-probe-plex-download` (downloads, not playback)
 - `Labstream/Capabilities/Downloads/Debug/DebugJellyfinDownloadProbe.swift` → `--vp-probe-jellyfin-download`
@@ -104,8 +103,8 @@ make the headless probe actually GET the *transcode* URL (use `URLSession.bytes`
 the response headers + one byte, then cancel — never download the multi-GB body).
 
 Each is `#if DEBUG`, inert unless its flag is passed, runs **inside the signed-in app
-process** (so it reuses the app's Keychain session + the *same* `EmbyBrowseService` /
-`JellyfinBrowseService` → `PlaybackController` → AVPlayer path as the UI), and is invoked
+process** (so it reuses the app's Keychain session + the *same* `MediaBrowserBrowseService` /
+`PlexBrowseService` → `PlaybackController` → AVPlayer path as the UI), and is invoked
 from `ContentView`'s startup task. It resolves an item by search query, opens playback,
 waits for `readyToPlay` + `rate > 0`, performs a seek, then asserts the playhead actually
 advanced during a hold — failing loudly if it stalls. All events go to `os.Logger`
@@ -143,8 +142,9 @@ probe requires private exact-source bindings `--vp-probe-rating-key`, `--vp-prob
 `--vp-probe-part-id`, or the read-only `--vp-probe-plex-discover` flow to create them. Keep those
 IDs private and verify fresh metadata before each run; see `docs/MEDIA-CORPUS-TESTING.md`.
 
-To add a probe for a new backend, mirror `DebugEmbyPlaybackProbe.swift` (swap the browse
-service, the `--vp-probe-…` flag, and the `activeBackend ==` guard) and add one
-`runIfRequested` call in `ContentView`. The xcode MCP (`mcp__xcode__BuildProject`, etc.)
+To add a probe for a new backend, mirror `DebugMediaBrowserPlaybackProbe.swift` (or
+`DebugPlexPlaybackProbe.swift`), swap the browse service, `--vp-probe-…` flag, and
+`activeBackend ==` guard, and add one `runIfRequested` call in `ContentView`. The xcode MCP
+(`mcp__xcode__BuildProject`, etc.)
 can drive the build instead of `xcodebuild` if preferred, but the install/launch/log loop
 above is `simctl`.

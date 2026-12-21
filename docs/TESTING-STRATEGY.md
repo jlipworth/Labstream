@@ -52,12 +52,12 @@ macOS; tvOS excludes the Downloads capability. There is still no visionOS-hosted
 | --- | --- |
 | P1 | `BackgroundDownloadRangeOwnershipTests`, startup admission/registry tests and backend route/source policy regressions. |
 | P2 | `DurableJournalCommitTests`, `DownloadCleanupIntentRunnerTests`, `CleanupRunnerManagerTests`, `CleanupAuthorityContractTests` and cleanup ordering/journal tests. |
-| P3a | `DownloadLifecycleReducerTests`, `DownloadLifecycleStoreTests`: finalization/relaunch, condemnation, exact ownership and recovery. |
-| P3b | `DownloadSchemaUpgradeTests`: D1 paused partials, deletion barriers/capsules, durable notice and v4/v5 boundaries. |
+| P3a | `DownloadLifecycleReducerTests` (PMSKit), `DownloadLifecycleStoreTests`: finalization/relaunch, condemnation, exact ownership and recovery. |
+| P3b | `DownloadSchemaUpgradeTests`, `ManagerSchemaUpgradeTests`: v5-only schema admission, fail-closed pre-v5 destructive reset (preserving embedded v4 cleanup intents before quarantine), unreadable/future index rejection, and row-deletion barriers/capsules. |
 | P4 | `DownloadAdmissionCoordinatorTests`, `SeasonPlannerIntegrationTests`, `ServerPrepRunnerIntegrationTests`, admission/prep policy tests. |
-| P5 | `P5SessionTransportTests`, storage admission/estimate/source-size tests and season cap/fallback integration controls. |
-| P6 | `P6ContractTests`, store resolution/I/O/load/inventory/artifact/reconcile/path-lease suites, manager persistence/rework/review suites and session wake/checkpoint/opaque-resume/lease suites. |
-| P7 | `P7OfflinePlaybackTests`, subtitle/source-recovery, availability/return, MediaBrowser negotiation, row, joined-control and side-asset ordering suites; PMSKit P7 container/presentation/lifecycle tests. |
+| P5 | `@Suite` `P5SessionTransportTests` (grouped in consolidated `LabstreamTests/` files), storage admission/estimate/source-size tests and season cap/fallback integration controls. |
+| P6 | `@Suite` `P6ContractTests` (grouped in consolidated `LabstreamTests/` files), store resolution/I/O/load/inventory/artifact/reconcile/path-lease suites, manager persistence/rework/review suites and session wake/checkpoint/opaque-resume/lease suites. |
+| P7 | `@Suite` `P7OfflinePlaybackTests` (grouped in consolidated `LabstreamTests/` files), subtitle/source-recovery, availability/return, MediaBrowser negotiation, row, joined-control and side-asset ordering suites; PMSKit P7 container/presentation/lifecycle tests. |
 
 Use the no-simulator Mac hosted lane for deterministic app-level download checks:
 
@@ -182,7 +182,7 @@ scripts/native-test-matrix.py affected \
 xcrun simctl shutdown "$SIMID"
 ```
 
-`pmskit-correctness` explicitly skips `Live*ProbeTests`; app-hosted lanes skip the Debug Plex
+`pmskit-correctness` explicitly skips `Live.*ProbeTests`; app-hosted lanes skip the Debug Plex
 browse probe. Credentialless probe returns are readiness signals, not hermetic correctness
 passes. Live probes remain separate opt-in commands. Timing benchmarks must likewise use a future
 optimized benchmark target/lane and must not be added to smoke, affected, or ordinary hosted
@@ -215,8 +215,10 @@ Use this migration sequence:
 1. Move request/model/wire-format and platform-independent playback decisions into PMSKit with
    hermetic package tests. Keep app-owned lifecycle, presentation ownership, and Cinema handoff
    policy in the app layer.
-2. Complete the platform source split so a vision test target can host only shared app-core plus
-   narrow vision integration seams, without compiling mobile, TV, or Mac shell code by accident.
+2. The platform source split (`Shared/`, `Capabilities/Downloads/`, `Platforms/`) is already
+   complete, so only the remaining `LabstreamVisionTests` Xcode target wiring is still needed to
+   host shared app-core plus narrow vision integration seams without compiling mobile, TV, or Mac
+   shell code.
 3. Add `LabstreamVisionTests`, a checked `.xctestplan`, and a concrete visionOS-simulator command
    to the existing `visionos-hosted` manifest lane. Start with window/Cinema handoff, scoped Now
    Playing, SharePlay attachment, and vision-only capability composition.
@@ -421,7 +423,11 @@ separate approval. Reported controller progress is not visible-frame or hardware
 
 ## Optional live-server checks
 
-Live probes are opt-in and must stay secret-gated. They validate real Plex/Jellyfin/Emby wire behavior without committing tokens, URLs, item IDs, media titles, or logs. Keep their env files gitignored and review generated output before sharing.
+Live probes are opt-in and must stay secret-gated. They validate real Plex/Jellyfin/Emby wire
+behavior without committing tokens, URLs, item IDs, media titles, or logs. Run
+`scripts/live-probe.sh --list` or `scripts/live-probe.sh <probe-name>` to inspect and invoke
+wrapped PMSKit probes (see [Scripts](SCRIPTS.md)). Keep their env files gitignored and review
+generated output before sharing.
 
 ## Physical-device checks
 
@@ -447,12 +453,10 @@ For the Mac target, use a real signed-in host session for keyboard/fullscreen be
 commands, system media keys, live playback, and download reconciliation. Keep that evidence labeled
 as pre-release acceptance rather than released-platform support.
 
-Semantic AX performance captures have a narrower admission boundary: keep the interactive Mac
-session unlocked and available to the foreground, grant Accessibility trust to the invoking
-process, and allow the exact audit app PID to become active. The driver does not use coordinates,
-but it still cannot produce admissible Home, catalog, Search, or artwork evidence from a locked or
-background-only login session. Missing trust, failed activation, ambiguous selectors, or a lost PID
-fails the arm rather than becoming a timing sample.
+Semantic macOS Accessibility runs (`scripts/agent-macos-run.sh` / `scripts/agent-macos-ax-driver.swift`)
+require an unlocked interactive foreground Mac session with Accessibility trust granted to the
+invoking process; the driver does not use coordinates, but cannot drive the app from a locked or
+background-only login session.
 
 When a headset-only bug is reproduced, collect a bounded bundle with
 `scripts/headset-evidence.sh` before trying ad hoc log collection, then triage it first with

@@ -5,13 +5,13 @@ Emby server that you administer or are authorized to access. It connects to the 
 the app does not bundle or sell media. A separate optional project-operated review/demo service
 hosts licensed sample content; see the [Privacy Policy](privacy.md).
 
-The repository contains four coordinated pre-release targets: Apple Vision Pro, one universal
+The repository contains four coordinated native targets: Apple Vision Pro, one universal
 iPhone/iPad target (including the iPhone Duo foldable), a streaming-only Apple TV target, and a
-native Mac target. Vision Pro, iPhone/iPad and Mac also download media for offline playback. Labstream is
-available as public source for local builds. The repository records invitation-only internal
-TestFlight binaries, but there is no public App Store release. The
-[release and App Store status](RELEASES.md) page is the single source of truth for the current
-source version, processed binaries, platform gates, and submission readiness.
+native Mac target. Vision Pro, iPhone/iPad and Mac also download media for offline playback.
+**1.8.0 (build 1669)** is live on the App Store for Apple Vision Pro and iPhone/iPad, Apple TV is
+approved (Pending Developer Release), Mac is in App Review, and the repository also supports local
+source builds. The [release and App Store status](RELEASES.md) page is the single source of truth
+for the current source version, processed binaries, platform gates, and submission readiness.
 
 Labstream does not automatically upload app analytics or diagnostic reports. If you select the
 project-operated review/demo server, it receives normal server requests and retains operational
@@ -21,7 +21,7 @@ export, share, or open a bug report.
 ```mermaid
 flowchart TD
   accTitle: Labstream service topology
-  accDescr: Labstream has pre-release targets for Apple Vision Pro, iPhone, iPad, Apple TV, and Mac; it connects directly to a user-selected Plex, Jellyfin, or Emby server, including the optional project-operated Jellyfin demo with retained operational records, and makes a diagnostic report available only after the user chooses to copy, export, or share it.
+  accDescr: Labstream targets Apple Vision Pro, iPhone, iPad, Apple TV, and Mac; it connects directly to a user-selected Plex, Jellyfin, or Emby server, including the optional project-operated Jellyfin demo with retained operational records, and makes a diagnostic report available only after the user chooses to copy, export, or share it.
   Spatial[Apple Vision Pro] --> App[Labstream]
   Mobile[iPhone / iPad] --> App
   TV[Apple TV] --> App

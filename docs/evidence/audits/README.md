@@ -8,7 +8,7 @@ This directory contains dated, point-in-time audit and validation evidence. File
 - coverage matrices and adversarial review evidence that remain useful for comparison;
 - bounded harness records whose code and current `--help` output remain authoritative for execution.
 
-Do not treat this directory as an implementation backlog. Active remediation belongs in `docs/plans/`; unresolved investigation belongs in `docs/research/`; resolved branch reviews belong in `docs/archive/reviews/`; current behavior belongs in the published topic pages.
+Do not treat this directory as an implementation backlog. Active remediation belongs in `docs/plans/`; unresolved investigation belongs in `docs/research/`; resolved branch reviews are retired to Git history (see [`docs/archive/README.md`](../../archive/README.md)); current behavior belongs in the published topic pages.
 
 ## Naming and lifecycle
 

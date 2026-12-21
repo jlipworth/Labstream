@@ -1,4 +1,4 @@
-# Labstream (Labstream) — Claude Code notes
+# Labstream — Claude Code notes
 
 Apple-platform Plex/Jellyfin/Emby client. App code in `Labstream/`, networking/model
 layer in `PMSKit/` (local Swift package with its own tests). The four App Store targets are

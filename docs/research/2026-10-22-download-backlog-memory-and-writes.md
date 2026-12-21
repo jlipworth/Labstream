@@ -84,8 +84,14 @@ cap one, and five server preparations do not count toward transfer total.
 
 ## Reproduction and bounds
 
-The committed standalone Swift worker and Python driver live in `scripts/research/`.
-They run actual Swift structured tasks, `Data`, atomic file writes, rename, and the
+> **Status note:** The standalone Swift worker and Python driver
+> (`scripts/research/download-backlog-worker.swift` and
+> `scripts/research/download-backlog-measure.py`) used for these 2026-10-22 measurements were
+> subsequently retired to Git history (last present at baseline
+> `e2e4c3b810eafba24f0b95fa7b68e26d9264ee64`). The historical measurements and reproduction
+> commands below are preserved as recorded.
+
+The standalone Swift worker and Python driver ran actual Swift structured tasks, `Data`, atomic file writes, rename, and the
 same 4 MiB `FileHandle` loop shape. The file case stores a URL array, not production
 session tasks/closures. They **model** ownership; they do not execute production
 fetch, decoding, store, URLSession daemon, or checkpoint durability.

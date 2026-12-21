@@ -44,8 +44,8 @@ flowchart TD
 
 ## Native targets and release trains
 
-The repository contains four native application targets in one coordinated pre-release
-universal-purchase set: visionOS, universal iOS/iPadOS, streaming-only tvOS, and native macOS. All four
+The repository contains four native application targets in one coordinated universal-purchase set:
+visionOS, universal iOS/iPadOS, streaming-only tvOS, and native macOS. All four
 attach the file-system-synchronized `Labstream/Shared/` root plus exactly one root under
 `Labstream/Platforms/`. Vision Pro, mobile, and Mac additionally attach the non-overlapping
 `Labstream/Capabilities/Downloads/` root; tvOS cannot compile or construct that capability.
@@ -73,11 +73,11 @@ shared-platform branches are in the shared player and login/detail UI.
 
 ## App-lifetime composition
 
-Every target guards the optional result of `AppRuntime.make()` in its `App` initializer
-and has a `SecureStorageUnavailableView` fallback. The current factory returns a service
-graph even when the durable client identifier cannot be read by using a process-local
-identifier for that launch; credentials themselves still fail closed. `AppRuntime`
-constructs the common long-lived services and the one launch bootstrap:
+`AppRuntime.make()` is non-optional. Mobile, Mac, and tvOS entry points skip constructing
+`AppRuntime` and render `EmptyView()` only when `AppLaunchMode.isUnitTestHost` is true. When the
+durable client identifier cannot be read, `AppRuntime.make()` still succeeds by using a
+process-local identifier for that launch, while credentials themselves remain fail-closed.
+`AppRuntime` constructs the common long-lived services and the one launch bootstrap:
 
 - `AppModel`: active backend and the three live server/session lanes.
 - `AuthManager`: authentication, restore, backend switching, and Keychain writes. It privately
@@ -182,16 +182,17 @@ details remain explicit.
 ## Browse, search, and music
 
 - Pure Plex hubs, search, and metadata requests are built by `PlexBrowseRequest` in PMSKit.
-  Video-library section pages, filters, and sorts use `PlexLibraryBrowseRequest`. The small
-  app facade in `Labstream/Shared/Backend/PlexBrowseAPI.swift` covers both. `PlexBrowseService` pins one
+  Video-library section pages, filters, and sorts use `PlexLibraryBrowseRequest`.
+  `PlexBrowseService` calls both request builders directly, pins one
   immutable backend session and client identity, retains transport isolation through the shared
   `PlexClient`, and moves response decoding and normalization off the main actor before returning
   completed values to its MainActor callers.
-- Jellyfin and Emby retain concrete facades under `Labstream/Shared/Backend/Jellyfin/` and
-  `Labstream/Shared/Backend/Emby/`, backed by `MediaBrowserBrowseCore` only for their genuinely
-  shared browse behavior. The MainActor facades snapshot an immutable authenticated context and
-  transport; the Sendable core executes requests, decodes JSON, and maps DTOs off the main actor,
-  returning only completed values to UI owners.
+- Unified `Labstream/Shared/Backend/MediaBrowserBrowseService.swift` is the MainActor Jellyfin/Emby
+  browse and playback facade, with `JellyfinBrowseService` and `EmbyBrowseService` under
+  `Labstream/Shared/Backend/Jellyfin/` and `Labstream/Shared/Backend/Emby/` as thin typed
+  compatibility facades over it. It snapshots an immutable authenticated context and transport into
+  the Sendable browse-only `MediaBrowserBrowseCore`, which executes browse requests, decodes JSON,
+  and maps DTOs off the main actor, returning only completed values to UI owners.
 - Backend-neutral paging models live in `Labstream/Shared/Backend/Paging/`. The grouped,
   deduplicated search-result model lives in
   `PMSKit/Sources/PMSKit/Search/SearchResults.swift`, while `Labstream/Shared/UI/SearchView.swift`
