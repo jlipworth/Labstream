@@ -201,6 +201,7 @@ struct DownloadIndexCodingTests {
         let envelope = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         #expect(envelope["schemaVersion"] as? Int == 5)
         let result = DownloadIndexCoding.decode(StubRow.self, from: encoded)
+        #expect(result.topLevelDecodeSucceeded)
         #expect(result.rows == rows)
         #expect(result.schemaVersion == DownloadIndexCoding.currentSchemaVersion)
         #expect(result.skippedRowCount == 0)
@@ -211,6 +212,7 @@ struct DownloadIndexCodingTests {
     @Test func oneCorruptRowInEnvelopeDoesNotDropTheRest() {
         let json = #"{"schemaVersion":5,"rows":[{"key":"a","bytes":1},"garbage",{"key":"c","bytes":3}]}"#
         let result = DownloadIndexCoding.decode(StubRow.self, from: data(json))
+        #expect(result.topLevelDecodeSucceeded)
         #expect(result.rows.map(\.key) == ["a", "c"])
         #expect(result.schemaVersion == 5)
         #expect(result.skippedRowCount == 1)
@@ -220,6 +222,7 @@ struct DownloadIndexCodingTests {
         // `bytes` as a string can't decode into Int — that one row drops, others survive.
         let json = #"{"schemaVersion":5,"rows":[{"key":"a","bytes":1},{"key":"b","bytes":"oops"}]}"#
         let result = DownloadIndexCoding.decode(StubRow.self, from: data(json))
+        #expect(result.topLevelDecodeSucceeded)
         #expect(result.rows.map(\.key) == ["a"])
         #expect(result.schemaVersion == 5)
         #expect(result.skippedRowCount == 1)
@@ -229,6 +232,7 @@ struct DownloadIndexCodingTests {
 
     @Test func unreadableTopLevelYieldsEmptyNotCrash() {
         let result = DownloadIndexCoding.decode(StubRow.self, from: data("not json at all"))
+        #expect(!result.topLevelDecodeSucceeded)
         #expect(result.rows.isEmpty)
         #expect(result.skippedRowCount == 0)
     }
@@ -237,8 +241,69 @@ struct DownloadIndexCodingTests {
     func nonCurrentVersionEnvelopeIsNotDecoded(version: Int) {
         let json = #"{"schemaVersion":\#(version),"rows":[{"key":"a","bytes":1},{"key":"bad","bytes":"oops"},{"key":"b","bytes":2}]}"#
         let result = DownloadIndexCoding.decode(StubRow.self, from: data(json))
+        #expect(!result.topLevelDecodeSucceeded)
         #expect(result.rows.isEmpty)
         #expect(result.schemaVersion == DownloadIndexCoding.currentSchemaVersion)
         #expect(result.skippedRowCount == 0)
+    }
+
+    @Test func startupProbeMatchesJSONDecoderNestingDepthLimitAndDecodeFailsClosed() {
+        // Foundation's JSONDecoder enforces a maximum total container nesting depth of 512
+        // (counting the root `{` or `[` as depth 1). Verify exact parity around the boundary
+        // (510, 511, 512, 513 nested arrays inside root `{`, i.e., total depths 511..514).
+        for nestedInsideRootObject in [510, 511, 512, 513] {
+            let nested = String(repeating: "[", count: nestedInsideRootObject)
+                + String(repeating: "]", count: nestedInsideRootObject)
+            let withinDecoderLimit = (nestedInsideRootObject + 1) <= 512
+
+            let v5WithBadRow = data(#"{"schemaVersion":5,"rows":[42],"extra":\#(nested)}"#)
+            let v5Empty = data(#"{"schemaVersion":5,"rows":[],"extra":\#(nested)}"#)
+            let v4Legacy = data(#"{"schemaVersion":4,"rows":[],"extra":\#(nested)}"#)
+            let versionless = data(#"{"rows":[],"extra":\#(nested)}"#)
+
+            #expect(DownloadIndexCoding.startupProbe(data: v5WithBadRow)
+                    == (withinDecoderLimit ? .current : .unreadable))
+            #expect(DownloadIndexCoding.startupProbe(data: v5Empty)
+                    == (withinDecoderLimit ? .current : .unreadable))
+            #expect(DownloadIndexCoding.startupProbe(data: v4Legacy)
+                    == (withinDecoderLimit ? .unsupported(schemaVersion: 4) : .unreadable))
+            #expect(DownloadIndexCoding.startupProbe(data: versionless)
+                    == (withinDecoderLimit ? .unsupported(schemaVersion: nil) : .unreadable))
+
+            // `decode` must succeed iff total container depth is within JSONDecoder's limit,
+            // and never confuse a top-level decode failure with a clean empty v5 index.
+            let decodedWithBadRow = DownloadIndexCoding.decode(StubRow.self, from: v5WithBadRow)
+            #expect(decodedWithBadRow.topLevelDecodeSucceeded == withinDecoderLimit)
+            #expect(decodedWithBadRow.skippedRowCount == (withinDecoderLimit ? 1 : 0))
+
+            let decodedEmpty = DownloadIndexCoding.decode(StubRow.self, from: v5Empty)
+            #expect(decodedEmpty.topLevelDecodeSucceeded == withinDecoderLimit)
+            #expect(decodedEmpty.rows.isEmpty)
+            #expect(decodedEmpty.skippedRowCount == 0)
+        }
+
+        // Bare root arrays obey the exact same total container depth limit (root `[` = depth 1).
+        for totalDepth in [511, 512, 513] {
+            let bareArray = data(
+                String(repeating: "[", count: totalDepth) + String(repeating: "]", count: totalDepth)
+            )
+            #expect(DownloadIndexCoding.startupProbe(data: bareArray)
+                    == (totalDepth <= 512 ? .unsupported(schemaVersion: 1) : .unreadable))
+        }
+
+        // Distinguish a clean empty v5 index from top-level decode failures.
+        let validEmpty = DownloadIndexCoding.decode(
+            StubRow.self, from: data(#"{"schemaVersion":5,"rows":[]}"#)
+        )
+        #expect(validEmpty.topLevelDecodeSucceeded)
+        #expect(validEmpty.rows.isEmpty)
+        #expect(validEmpty.skippedRowCount == 0)
+
+        let wrongRowsType = DownloadIndexCoding.decode(
+            StubRow.self, from: data(#"{"schemaVersion":5,"rows":"bad"}"#)
+        )
+        #expect(!wrongRowsType.topLevelDecodeSucceeded)
+        #expect(wrongRowsType.rows.isEmpty)
+        #expect(wrongRowsType.skippedRowCount == 0)
     }
 }

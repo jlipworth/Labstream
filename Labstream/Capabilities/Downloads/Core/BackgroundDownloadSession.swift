@@ -821,7 +821,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     var availableStorageBytesForTesting: Int64?
     var diagnosticsEnabledOverrideForTesting: Bool?
     private var debugSessionInvalidated = false
-    private var debugInvalidationWaiters: [CheckedContinuation<Void, Never>] = []
+    private var debugInvalidationWaiters: [UInt64: DownloadBoundedWaiter<Void>] = [:]
+    private var debugNextInvalidationWaiterID: UInt64 = 0
     private let debugPendingSessionQueries = DispatchGroup()
     private let debugPendingCheckpoints = DispatchGroup()
     /// B00: the instant a finished/errored task leaves live tracking, before disposition.
@@ -838,40 +839,86 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     var debugHealthBookkeepingCounts: (used: Int, waiting: Int, refills: Int) {
         (healthUsed.count, healthWaiting.count, healthRefills.count)
     }
-    func debugWaitForSessionInvalidation() async {
+    func debugWaitForSessionInvalidation(deadline: DownloadStoreDeadline = .after(5)) async {
         guard injectedProtocolClasses != nil else { return }
-        await withCheckedContinuation { continuation in
-            lock.lock()
-            if debugSessionInvalidated {
+        if lock.withLock({ debugSessionInvalidated }) { return }
+        guard deadline.remaining > 0, !Task.isCancelled else { return }
+        let waiter = DownloadBoundedWaiter<Void>()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !waiter.isAlreadyResolved else {
+                    waiter.install(continuation)
+                    return
+                }
+                lock.lock()
+                if debugSessionInvalidated {
+                    lock.unlock()
+                    waiter.resolve((), runCleanup: false)
+                    waiter.install(continuation)
+                    return
+                }
+                guard deadline.remaining > 0 else {
+                    lock.unlock()
+                    waiter.resolve((), runCleanup: false)
+                    waiter.install(continuation)
+                    return
+                }
+                debugNextInvalidationWaiterID &+= 1
+                let id = debugNextInvalidationWaiterID
+                debugInvalidationWaiters[id] = waiter
                 lock.unlock()
-                continuation.resume()
-            } else {
-                debugInvalidationWaiters.append(continuation)
-                lock.unlock()
+                waiter.setCleanup { [weak self] in
+                    self?.lock.withLock {
+                        _ = self?.debugInvalidationWaiters.removeValue(forKey: id)
+                    }
+                }
+                waiter.armTimer(deadline: deadline) { () }
+                waiter.install(continuation)
             }
+        } onCancel: {
+            waiter.resolve(())
         }
     }
-    func debugWaitForPendingSessionQueries() async {
-        await withCheckedContinuation { continuation in
-            debugPendingSessionQueries.notify(queue: DownloadWaitTimerQueue.shared) {
-                continuation.resume()
-            }
-        }
+    func debugWaitForPendingSessionQueries(deadline: DownloadStoreDeadline = .after(5)) async {
+        await Self.debugWaitForDispatchGroup(debugPendingSessionQueries, deadline: deadline)
     }
-    func debugWaitForPendingCheckpoints() async {
-        await withCheckedContinuation { continuation in
-            debugPendingCheckpoints.notify(queue: DownloadWaitTimerQueue.shared) {
-                continuation.resume()
+    func debugWaitForPendingCheckpoints(deadline: DownloadStoreDeadline = .after(5)) async {
+        await Self.debugWaitForDispatchGroup(debugPendingCheckpoints, deadline: deadline)
+    }
+    private static func isDispatchGroupIdle(_ group: DispatchGroup) -> Bool {
+        group.wait(timeout: .now()) == .success
+    }
+    private static func debugWaitForDispatchGroup(
+        _ group: DispatchGroup,
+        deadline: DownloadStoreDeadline
+    ) async {
+        if isDispatchGroupIdle(group) { return }
+        guard deadline.remaining > 0, !Task.isCancelled else { return }
+        let waiter = DownloadBoundedWaiter<Void>()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !waiter.isAlreadyResolved else {
+                    waiter.install(continuation)
+                    return
+                }
+                waiter.armTimer(deadline: deadline) { () }
+                group.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
+                    waiter.resolve((), runCleanup: false)
+                }
+                waiter.install(continuation)
             }
+        } onCancel: {
+            waiter.resolve((), runCleanup: false)
         }
     }
     func debugMarkSessionInvalidated() {
-        lock.lock()
-        debugSessionInvalidated = true
-        let waiters = debugInvalidationWaiters
-        debugInvalidationWaiters.removeAll()
-        lock.unlock()
-        for waiter in waiters { waiter.resume() }
+        let waiters: [DownloadBoundedWaiter<Void>] = lock.withLock {
+            debugSessionInvalidated = true
+            let current = Array(debugInvalidationWaiters.values)
+            debugInvalidationWaiters.removeAll()
+            return current
+        }
+        for waiter in waiters { waiter.resolve((), runCleanup: false) }
     }
     var debugDiagnosticBookkeepingCounts: (rangeSnapshots: Int, opaqueMilestones: Int) {
         lock.withLock {

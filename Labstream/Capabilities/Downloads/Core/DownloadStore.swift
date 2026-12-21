@@ -129,6 +129,10 @@ final class DownloadStore: @unchecked Sendable {
         var completedIDs: [UInt64] = []
         for id in pathLeaseWaiters.keys.sorted() {
             guard let entry = pathLeaseWaiters[id] else { continue }
+            if entry.waiter.isAlreadyResolved {
+                completedIDs.append(id)
+                continue
+            }
             let attempt = tryAcquirePathLeaseLocked(
                 for: entry.key,
                 relativePaths: entry.relativePaths,
@@ -186,7 +190,7 @@ final class DownloadStore: @unchecked Sendable {
         guard !pathLeaseWaiters.isEmpty else { return }
         let ready = popReadyPathLeaseWaitersLocked()
         guard !ready.isEmpty else { return }
-        DownloadWaitTimerQueue.shared.async { [self] in
+        DownloadWaitCleanupQueue.async { [self] in
             self.resolvePathLeaseWaiters(ready)
         }
     }
@@ -222,10 +226,34 @@ final class DownloadStore: @unchecked Sendable {
         recoverPendingArtifactIntents()
     }
 
-    func drainArtifactWorkerForP6Testing() async {
-        await withCheckedContinuation { continuation in
-            artifactWorkerQueue.async { continuation.resume() }
+    func drainArtifactWorkerForP6Testing(timeout: TimeInterval = 5) async {
+        let deadline = DownloadStoreDeadline.after(timeout)
+        guard deadline.remaining > 0, !Task.isCancelled else { return }
+        let waiter = DownloadBoundedWaiter<Void>()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !waiter.isAlreadyResolved else {
+                    waiter.install(continuation)
+                    return
+                }
+                waiter.armTimer(deadline: deadline) { () }
+                artifactWorkerQueue.async {
+                    waiter.resolve((), runCleanup: false)
+                }
+                waiter.install(continuation)
+            }
+        } onCancel: {
+            waiter.resolve((), runCleanup: false)
         }
+    }
+
+    /// Deterministically hold `lock` in contention/deadlock regression tests.
+    func holdLockForTesting(_ body: () -> Void) {
+        lock.withLock(body)
+    }
+
+    var pathLeaseWaiterCountForTesting: Int {
+        lock.withLock { pathLeaseWaiters.count }
     }
 
     var artifactEntryCountsForP6Testing: (live: Int, retired: Int) {
@@ -1060,7 +1088,7 @@ final class DownloadStore: @unchecked Sendable {
             didDecode()
             let decoded = DownloadIndexCoding.decode(Row.self, from: indexData)
             let keys = decoded.rows.map(\.ratingKey)
-            if decoded.skippedRowCount > 0 || Set(keys).count != keys.count {
+            if !decoded.topLevelDecodeSucceeded || decoded.skippedRowCount > 0 || Set(keys).count != keys.count {
                 probe = .unreadable
             } else {
                 decodedRows = decoded
@@ -3299,26 +3327,29 @@ final class DownloadStore: @unchecked Sendable {
         }
         let retiredSideAssetPaths = previousSideAssetPaths
             .subtracting(sideAssetRelativePaths(for: metadata))
-        rowMutationGenerations[record.ratingKey, default: 0] &+= 1
-        rows[record.ratingKey] = Row(ratingKey: record.ratingKey,
-                                     attemptID: attemptID,
-                                     title: record.title,
-                                     relativePath: rel,
-                                     attemptWorkingRelativePath: (record.status == .complete
-                                        || record.status == .unverified) ? nil : attemptID.map {
-                                        Self.attemptStagingRelativePath(
-                                            for: DownloadAttemptKey(
-                                                ratingKey: record.ratingKey, attemptID: $0),
-                                            stableRelativePath: rel) },
-                                     bytes: record.bytes,
-                                     progress: record.progress,
-                                     status: record.status,
-                                     metadata: metadata,
-                                     heldRangeBodyDeletionIntents: existing?.heldRangeBodyDeletionIntents ?? [],
-                                     sideAssetGeneration: existing?.sideAssetGeneration ?? 0)
+        setRowLocked(
+            Row(ratingKey: record.ratingKey,
+                attemptID: attemptID,
+                title: record.title,
+                relativePath: rel,
+                attemptWorkingRelativePath: (record.status == .complete
+                    || record.status == .unverified) ? nil : attemptID.map {
+                    Self.attemptStagingRelativePath(
+                        for: DownloadAttemptKey(
+                            ratingKey: record.ratingKey, attemptID: $0),
+                        stableRelativePath: rel) },
+                bytes: record.bytes,
+                progress: record.progress,
+                status: record.status,
+                metadata: metadata,
+                heldRangeBodyDeletionIntents: existing?.heldRangeBodyDeletionIntents ?? [],
+                sideAssetGeneration: existing?.sideAssetGeneration ?? 0),
+            for: record.ratingKey
+        )
         sideAssetHydrationCache.removeValue(forKey: record.ratingKey)
+        let ticket = enqueuePersistenceLocked()
         lock.unlock()
-        let persistence = persist()
+        let persistence = waitForPersistence(through: ticket)
         if persistence.result.committed(through: persistence.ticket), let attemptID {
             retireUnreferencedSideAssets(
                 retiredSideAssetPaths,
@@ -5221,8 +5252,9 @@ final class DownloadStore: @unchecked Sendable {
         row.metadata = meta
         setRowLocked(row, for: ratingKey)
         sideAssetHydrationCache.removeValue(forKey: ratingKey)
+        let ticket = enqueuePersistenceLocked()
         lock.unlock()
-        let persistence = persist()
+        let persistence = waitForPersistence(through: ticket)
         if persistence.result.committed(through: persistence.ticket),
            let attemptID = row.attemptID {
             let retired = previousSideAssetPaths
@@ -5363,6 +5395,7 @@ final class DownloadStore: @unchecked Sendable {
         let shouldPersist = statusChanged
             || now.timeIntervalSince(lastProgressPersist) >= Self.progressPersistInterval
         if shouldPersist { lastProgressPersist = now }
+        let ticket = shouldPersist ? enqueuePersistenceLocked() : nil
         lock.unlock()
         if statusChanged {
             AppDiagnostics.record(.downloads, "downloads.status_transition", fields: [
@@ -5374,7 +5407,7 @@ final class DownloadStore: @unchecked Sendable {
                 "source": .label("progress"),
             ])
         }
-        if shouldPersist { persist() }
+        if let ticket { _ = waitForPersistence(through: ticket) }
     }
 
     @discardableResult
@@ -5665,6 +5698,7 @@ final class DownloadStore: @unchecked Sendable {
         let progress = row.progress
         row.status = status // P3a-legacy-fixture
         setRowLocked(row, for: ratingKey)
+        let ticket = enqueuePersistenceLocked()
         lock.unlock()
         if previousStatus != status {
             AppDiagnostics.record(.downloads, "downloads.status_transition", fields: [
@@ -5676,7 +5710,7 @@ final class DownloadStore: @unchecked Sendable {
                 "source": .label("setStatus"),
             ])
         }
-        persist()
+        _ = waitForPersistence(through: ticket)
     }
 
     @discardableResult
@@ -6399,8 +6433,9 @@ final class DownloadStore: @unchecked Sendable {
         // The repaired values are already in memory and ride along with the migration snapshot.
         if fencedSideAssetRows > 0 || adoptedSideAssetRows > 0,
            startupSchemaProbe == .current {
+            let ticket = enqueuePersistenceLocked()
             lock.unlock()
-            persist()
+            _ = waitForPersistence(through: ticket)
             lock.lock()
         }
     }
@@ -6411,14 +6446,6 @@ final class DownloadStore: @unchecked Sendable {
     private func heldRangeManifestRelativePathsLocked() -> Set<String> {
         Set(rows.values.flatMap { $0.metadata?.heldRangeSegments?.map(\.relativePath) ?? [] }
             .filter(Self.isSafeOneLevelRelativePath))
-    }
-
-    @discardableResult
-    private func persist() -> PersistenceAttempt {
-        lock.lock()
-        let ticket = enqueuePersistenceLocked()
-        lock.unlock()
-        return waitForPersistence(through: ticket)
     }
 
     /// Linearize an attempt-conditional mutation and submit its full-state revision while the

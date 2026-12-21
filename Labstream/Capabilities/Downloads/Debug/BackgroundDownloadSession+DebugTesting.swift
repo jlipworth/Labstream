@@ -46,18 +46,20 @@ extension BackgroundDownloadSession {
 
     /// Invalidate an injected test URLSession and wait for pending `getAllTasks` callbacks,
     /// in-flight durable checkpoint callbacks, final `didBecomeInvalidWithError` delivery, and
-    /// queued `rangeIOQueue` callbacks before test teardown deletes the store root.
-    func drainInjectedSessionForTesting() async {
-        await debugWaitForPendingSessionQueries()
-        await debugWaitForPendingCheckpoints()
+    /// queued `rangeIOQueue` callbacks before test teardown deletes the store root. Bounded by a
+    /// safety timeout so a failing fixture cannot hang teardown indefinitely.
+    func drainInjectedSessionForTesting(timeout: TimeInterval = 5) async {
+        let deadline = DownloadStoreDeadline.after(timeout)
+        await debugWaitForPendingSessionQueries(deadline: deadline)
+        await debugWaitForPendingCheckpoints(deadline: deadline)
         guard debugInjectedProtocolClasses != nil else {
-            await drainRangeIOForTesting()
+            await drainRangeIOForTesting(deadline: deadline)
             return
         }
         debugURLSession.invalidateAndCancel()
-        await debugWaitForSessionInvalidation()
-        await debugWaitForPendingCheckpoints()
-        await drainRangeIOForTesting()
+        await debugWaitForSessionInvalidation(deadline: deadline)
+        await debugWaitForPendingCheckpoints(deadline: deadline)
+        await drainRangeIOForTesting(deadline: deadline)
     }
 
     var healthBookkeepingForTesting: (used: Int, waiting: Int, refills: Int) {
@@ -155,9 +157,27 @@ extension BackgroundDownloadSession {
     func releaseRangeIOForTesting() { debugRangeIOQueue.resume() }
 
     /// Join callbacks already enqueued on the serialized range queue without a settling poll.
-    func drainRangeIOForTesting() async {
-        await withCheckedContinuation { continuation in
-            debugRangeIOQueue.async { continuation.resume() }
+    func drainRangeIOForTesting(timeout: TimeInterval = 5) async {
+        await drainRangeIOForTesting(deadline: .after(timeout))
+    }
+
+    func drainRangeIOForTesting(deadline: DownloadStoreDeadline) async {
+        guard deadline.remaining > 0, !Task.isCancelled else { return }
+        let waiter = DownloadBoundedWaiter<Void>()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !waiter.isAlreadyResolved else {
+                    waiter.install(continuation)
+                    return
+                }
+                waiter.armTimer(deadline: deadline) { () }
+                debugRangeIOQueue.async {
+                    waiter.resolve((), runCleanup: false)
+                }
+                waiter.install(continuation)
+            }
+        } onCancel: {
+            waiter.resolve((), runCleanup: false)
         }
     }
 

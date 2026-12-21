@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Serializes full-state persistence snapshots without running encoding or I/O under the
 /// caller's state lock. Higher revisions subsume lower ones, so queued obsolete snapshots can
@@ -48,6 +49,9 @@ final class RevisionedPersistenceWriter<Snapshot: Sendable>: @unchecked Sendable
 
     private var newestSubmittedRevision: UInt64 = 0
     private var committedRevision: UInt64 = 0
+    /// Lock-free mirror of `committedRevision` for timer and cancellation snapshots so timeout
+    /// resolution never acquires `condition` on `DownloadWaitTimerQueue` or `onCancel`.
+    private let atomicCommittedRevision = Atomic<UInt64>(0)
     private var pending: Submission?
     private var dirty: Submission?
     private var workerRunning = false
@@ -170,7 +174,7 @@ final class RevisionedPersistenceWriter<Snapshot: Sendable>: @unchecked Sendable
                 waiter.armTimer(deadline: deadline) { [self] in
                     .timedOut(
                         targetRevision: targetRevision,
-                        committedRevision: self.state.committedRevision
+                        committedRevision: self.atomicCommittedRevision.load(ordering: .acquiring)
                     )
                 }
                 waiter.install(continuation)
@@ -179,7 +183,7 @@ final class RevisionedPersistenceWriter<Snapshot: Sendable>: @unchecked Sendable
             waiter.resolve(
                 .timedOut(
                     targetRevision: targetRevision,
-                    committedRevision: self.state.committedRevision
+                    committedRevision: self.atomicCommittedRevision.load(ordering: .acquiring)
                 )
             )
         }
@@ -335,6 +339,7 @@ final class RevisionedPersistenceWriter<Snapshot: Sendable>: @unchecked Sendable
 
                 condition.lock()
                 committedRevision = max(committedRevision, submission.revision)
+                atomicCommittedRevision.store(committedRevision, ordering: .releasing)
                 // A worker always takes the newest accepted pending snapshot. Any retained dirty
                 // snapshot is therefore this revision or an older full-state snapshot.
                 dirty = nil

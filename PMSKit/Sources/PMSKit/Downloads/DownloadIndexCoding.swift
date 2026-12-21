@@ -18,6 +18,12 @@ public enum DownloadIndexCoding {
     /// loader must branch on.
     public static let currentSchemaVersion = 5
 
+    /// Matches Foundation's `JSONDecoder` (`swift-foundation` `JSONScanner`) maximum container
+    /// nesting depth across Darwin and Linux so `startupProbe` never accepts a deep payload that
+    /// `JSONDecoder` subsequently rejects (unlike legacy `JSONSerialization`, which can accept
+    /// empty containers at total depth 513).
+    private static let maxJSONNestingDepth = 512
+
     /// A mutation-free startup classification. The app must run this before constructing any
     /// persistence writer, cleaning temporary files, or creating/protecting the Downloads root.
     /// Only an absent index and a current (v5) envelope are admissible. Older schemas are reset
@@ -159,11 +165,12 @@ public enum DownloadIndexCoding {
         }
 
         /// Scans a `{...}` or `[...]` value starting at `i` while rejecting any trailing comma
-        /// (`,` followed by optional JSON whitespace and `}` or `]`) at any nesting depth.
-        func scanContainerCheckingTrailingCommas() -> Range<Int>? {
+        /// (`,` followed by optional JSON whitespace and `}` or `]`) or nesting deeper than
+        /// `maxJSONNestingDepth` at any point in the document.
+        func scanContainerCheckingTrailingCommas(initialDepth: Int) -> Range<Int>? {
             guard i < count, bytes[i] == 0x7B || bytes[i] == 0x5B else { return nil }
             let start = i
-            var depth = 0
+            var depth = initialDepth
             while i < count {
                 let b = bytes[i]
                 if b == 0x22 {
@@ -187,9 +194,10 @@ public enum DownloadIndexCoding {
                 }
                 if b == 0x7B || b == 0x5B {
                     depth += 1
+                    guard depth <= Self.maxJSONNestingDepth else { return nil }
                 } else if b == 0x7D || b == 0x5D {
                     depth -= 1
-                    if depth == 0 {
+                    if depth == initialDepth {
                         i += 1
                         return start..<i
                     }
@@ -199,14 +207,14 @@ public enum DownloadIndexCoding {
             return nil
         }
 
-        func scanValueCheckingTrailingCommas() -> Range<Int>? {
+        func scanValueCheckingTrailingCommas(parentDepth: Int) -> Range<Int>? {
             guard i < count else { return nil }
             let start = i
             switch bytes[i] {
             case 0x22:
                 return scanString()?.range
             case 0x7B, 0x5B:
-                return scanContainerCheckingTrailingCommas()
+                return scanContainerCheckingTrailingCommas(initialDepth: parentDepth)
             default:
                 while i < count {
                     switch bytes[i] {
@@ -293,7 +301,7 @@ public enum DownloadIndexCoding {
         skipWhitespace()
         guard i < count else { return .unreadable }
         if bytes[i] == 0x5B { // '[' bare array
-            guard scanContainerCheckingTrailingCommas() != nil else { return .unreadable }
+            guard scanContainerCheckingTrailingCommas(initialDepth: 0) != nil else { return .unreadable }
             skipWhitespace()
             return i == count ? .bareArray : .unreadable
         }
@@ -317,7 +325,8 @@ public enum DownloadIndexCoding {
             guard i < count, bytes[i] == 0x3A else { return .unreadable } // ':'
             i += 1
             skipWhitespace()
-            guard let valRange = scanValueCheckingTrailingCommas() else { return .unreadable }
+            // Root `{` is already container depth 1.
+            guard let valRange = scanValueCheckingTrailingCommas(parentDepth: 1) else { return .unreadable }
 
             switch keyKind {
             case .schemaVersion:
@@ -355,18 +364,26 @@ public enum DownloadIndexCoding {
         return .unreadable
     }
 
-    /// Outcome of a current-envelope load: the rows that decoded, the schema version, and how many rows were
-    /// skipped because they failed to decode. A non-zero `skippedRowCount` is the
-    /// caller's cue to log — silent truncation is exactly the failure this guards against.
+    /// Outcome of a current-envelope load: the rows that decoded, the schema version, how many
+    /// rows were skipped because they failed to decode, and whether top-level envelope decoding
+    /// succeeded. Callers must fail closed when `topLevelDecodeSucceeded == false` rather than
+    /// mistaking a top-level decode error for a legitimate empty v5 index.
     public struct DecodeResult<Row> {
         public let rows: [Row]
         public let schemaVersion: Int
         public let skippedRowCount: Int
+        public let topLevelDecodeSucceeded: Bool
 
-        public init(rows: [Row], schemaVersion: Int, skippedRowCount: Int) {
+        public init(
+            rows: [Row],
+            schemaVersion: Int,
+            skippedRowCount: Int,
+            topLevelDecodeSucceeded: Bool = true
+        ) {
             self.rows = rows
             self.schemaVersion = schemaVersion
             self.skippedRowCount = skippedRowCount
+            self.topLevelDecodeSucceeded = topLevelDecodeSucceeded
         }
     }
 
@@ -402,9 +419,13 @@ public enum DownloadIndexCoding {
             let rows = envelope.rows.compactMap(\.row)
             return DecodeResult(rows: rows,
                                 schemaVersion: envelope.schemaVersion,
-                                skippedRowCount: envelope.rows.count - rows.count)
+                                skippedRowCount: envelope.rows.count - rows.count,
+                                topLevelDecodeSucceeded: true)
         }
-        return DecodeResult(rows: [], schemaVersion: currentSchemaVersion, skippedRowCount: 0)
+        return DecodeResult(rows: [],
+                            schemaVersion: currentSchemaVersion,
+                            skippedRowCount: 0,
+                            topLevelDecodeSucceeded: false)
     }
 
     /// Encode rows into the current versioned envelope (`schemaVersion == currentSchemaVersion`).

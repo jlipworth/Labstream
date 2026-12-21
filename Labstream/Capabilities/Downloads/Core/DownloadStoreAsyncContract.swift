@@ -19,48 +19,70 @@ struct DownloadStoreDeadline: Sendable, Equatable {
     }
 }
 
-/// Reusable pool of overcommit serial `.utility` worker queues for `DownloadStoreWork`.
+/// Reusable pool of overcommit serial queues.
 ///
 /// A single `.concurrent` `DispatchQueue` is non-overcommit in libdispatch (capped to CPU core
-/// count), so blocking I/O or synchronous persistence waits can starve unrelated store operations
-/// and tests. Serial queues are overcommit while pooling idle queues eliminates per-call queue
-/// allocation and teardown in steady state (#395).
-private enum DownloadStoreWorkQueue {
-    private final class Pool: @unchecked Sendable {
-        private let lock = NSLock()
-        private var idle: [DispatchQueue] = []
-        private let maxIdleCount = 16
+/// count), so blocking I/O or lock waits can starve unrelated operations. Serial queues are
+/// overcommit while pooling idle queues eliminates per-call queue allocation and teardown in
+/// steady state (#395).
+private final class OvercommitSerialQueuePool: @unchecked Sendable {
+    private let label: String
+    private let qos: DispatchQoS
+    private let lock = NSLock()
+    private var idle: [DispatchQueue] = []
+    private let maxIdleCount = 16
 
-        func borrow() -> DispatchQueue {
-            lock.lock()
-            let queue = idle.popLast()
-            lock.unlock()
-            return queue ?? DispatchQueue(label: "org.labstream.download-store-work", qos: .utility)
-        }
-
-        func giveBack(_ queue: DispatchQueue) {
-            lock.lock()
-            if idle.count < maxIdleCount {
-                idle.append(queue)
-            }
-            lock.unlock()
-        }
+    init(label: String, qos: DispatchQoS) {
+        self.label = label
+        self.qos = qos
     }
 
-    private static let pool = Pool()
-
-    static func async(_ work: @escaping @Sendable () -> Void) {
-        let queue = pool.borrow()
+    func async(_ work: @escaping @Sendable () -> Void) {
+        let queue: DispatchQueue = lock.withLock {
+            idle.popLast() ?? DispatchQueue(label: label, qos: qos)
+        }
         queue.async {
             work()
-            pool.giveBack(queue)
+            self.lock.withLock {
+                if self.idle.count < self.maxIdleCount {
+                    self.idle.append(queue)
+                }
+            }
         }
     }
 }
 
-/// Dedicated serial overcommit timer/wake queue for bounded continuation deadlines.
-/// Runs only microsecond non-blocking waiter resolutions, isolated from `.utility` blocking I/O
-/// pools so deadlines never stall behind saturated disk workers or trigger priority inversions.
+/// Reusable pool of overcommit serial `.utility` worker queues for `DownloadStoreWork`.
+private enum DownloadStoreWorkQueue {
+    private static let pool = OvercommitSerialQueuePool(
+        label: "org.labstream.download-store-work",
+        qos: .utility
+    )
+
+    static func async(_ work: @escaping @Sendable () -> Void) {
+        pool.async(work)
+    }
+}
+
+/// Non-timer overcommit pool for deferred waiter-table cleanup and off-lock waiter wakeups.
+/// Keeps owner-lock contention strictly off `DownloadWaitTimerQueue` and off synchronous
+/// `withTaskCancellationHandler` `onCancel` callbacks so neither deadlines nor cancellations can
+/// block or deadlock behind owner locks.
+enum DownloadWaitCleanupQueue {
+    private static let pool = OvercommitSerialQueuePool(
+        label: "org.labstream.download-wait-cleanup",
+        qos: .userInitiated
+    )
+
+    static func async(_ work: @escaping @Sendable () -> Void) {
+        pool.async(work)
+    }
+}
+
+/// Dedicated serial overcommit timer queue for bounded continuation deadlines.
+/// Runs only microsecond non-blocking leaf-lock waiter resolutions (never acquiring any owner
+/// lock), isolated from worker I/O and cleanup pools so deadlines never stall behind contended
+/// store/writer locks or trigger priority inversions.
 enum DownloadWaitTimerQueue {
     static let shared = DispatchQueue(
         label: "org.labstream.download-wait-timer",
@@ -71,7 +93,8 @@ enum DownloadWaitTimerQueue {
 /// Race-free single-resume continuation box with one monotonic deadline timer and cancellation.
 ///
 /// Lock discipline: `lock` is always a leaf lock — never acquire an owner's lock while holding
-/// `DownloadBoundedWaiter.lock`, and never resume a continuation while holding any lock.
+/// `DownloadBoundedWaiter.lock`, never run owner-lock cleanup synchronously on timer/cancel
+/// threads, and never resume a continuation while holding any lock.
 final class DownloadBoundedWaiter<Value: Sendable>: @unchecked Sendable {
     private enum PendingValue {
         case none
@@ -87,6 +110,7 @@ final class DownloadBoundedWaiter<Value: Sendable>: @unchecked Sendable {
     private var continuation: CheckedContinuation<Value, Never>?
     private var pendingValue: PendingValue = .none
     private var isResolved = false
+    private var shouldRunCleanup = false
     private var timer: DispatchSourceTimer?
     private var cleanup: (@Sendable () -> Void)?
 
@@ -95,12 +119,14 @@ final class DownloadBoundedWaiter<Value: Sendable>: @unchecked Sendable {
     }
 
     func setCleanup(_ cleanup: @escaping @Sendable () -> Void) {
-        let runNow = lock.withLock { () -> Bool in
-            if isResolved { return true }
+        let runAsync = lock.withLock { () -> Bool in
+            if isResolved { return shouldRunCleanup }
             self.cleanup = cleanup
             return false
         }
-        if runNow { cleanup() }
+        if runAsync {
+            DownloadWaitCleanupQueue.async(cleanup)
+        }
     }
 
     func armTimer(deadline: DownloadStoreDeadline, timeoutValue: @escaping @Sendable () -> Value) {
@@ -158,6 +184,7 @@ final class DownloadBoundedWaiter<Value: Sendable>: @unchecked Sendable {
         ) = lock.withLock {
             guard !isResolved else { return (false, nil, nil, nil) }
             isResolved = true
+            shouldRunCleanup = runCleanup
             let cont = self.continuation
             self.continuation = nil
             if cont == nil {
@@ -171,8 +198,10 @@ final class DownloadBoundedWaiter<Value: Sendable>: @unchecked Sendable {
         }
         guard won else { return false }
         timer?.cancel()
-        cleanup?()
         continuation?.resume(returning: value)
+        if let cleanup {
+            DownloadWaitCleanupQueue.async(cleanup)
+        }
         return true
     }
 }
