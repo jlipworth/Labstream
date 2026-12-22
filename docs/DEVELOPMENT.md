@@ -1,16 +1,19 @@
 # Development setup
 
-This page is the shortest path from a clean checkout to a running Labstream build.
+For a clean checkout, choose a platform build below and finish with the
+[install and smoke check](#install-and-observe-a-simulator-smoke). For UI work, start with
+[credential-free fixtures](#credential-free-ui-fixtures) and choose a quick capture or a full
+suite for the device you want to test.
 
 ## Requirements
 
-- macOS with Xcode 27.1 (27A9275). It ships the iOS 27.1 SDK and the visionOS, tvOS, and macOS
-  27.0 SDKs; see [the toolchain note](#build-for-an-iphone-or-ipad-simulator) below.
+- macOS with Xcode 27.1 or newer. The baseline Xcode 27.1 (27A9275) ships the iOS 27.1 SDK
+  and the visionOS, tvOS, and macOS 27.0 SDKs. See the [toolchain note](#build-for-an-iphone-or-ipad-simulator).
 - Deployment targets (from `Labstream.xcodeproj`, not changed by the toolchain): visionOS 26.0,
   iOS/iPadOS 26.1, tvOS 26.0, and macOS 26.0. `PMSKit` declares the same iOS, tvOS, and visionOS
   floors; its own macOS floor is 15, below the Mac app target.
-- An iOS Simulator runtime for the `LabstreamMobile` target; the iPhone Duo device type needs the
-  iOS 27.1 runtime.
+- An iOS Simulator runtime compatible with the selected `LabstreamMobile` device type.
+  iPhone Duo requires iOS 27.1 or newer with explicit Duo support.
 - An installed tvOS simulator runtime (27.0 with Xcode 27.1) for the `LabstreamTV` target.
 - macOS 26 or later on an Apple-silicon host when testing the `LabstreamMac` target.
 - A visionOS 26 or newer Apple Vision Pro simulator runtime compatible with the active Xcode
@@ -110,31 +113,40 @@ Simulator runtime in Xcode Settings, then rerun it. If validation rejects a stal
 that file and rerun the bootstrap. A newly created simulator has no Labstream credentials; sign in
 through the app after the first launch when your test requires backend data. Do not commit `.simid`.
 
-After the main checkout is initialized, `scripts/worktree-sim.sh` owns the lifecycle. A linked
-worktree gets a shutdown clone of the main simulator when you run:
+After the main checkout is initialized, `scripts/worktree-sim.sh` owns the lifecycle. Under the
+[single simulator lease](#simulator-verification-rules), create a shutdown clone of the main
+simulator from a linked worktree with the following command.
 
 ```sh
 scripts/worktree-sim.sh --platform visionos setup
 ```
 
-Always resolve a concrete UDID with the script rather than targeting `booted`.
-Booted simulators are not free: obtain the current simulator lease, use only one
-simulator at a time, shut it down before switching platforms, and release the lease
-before another agent boots a simulator. Do not leave the golden visionOS simulator
-booted while a linked-worktree simulator is running.
+## Simulator verification rules
+
+Before setup or boot, coordinate the single simulator lease across worktrees and check
+`xcrun simctl list devices`. Use only one simulator at a time, including the golden. Always
+resolve a concrete UDID with the script. Never target `booted`. Shut the leased simulator down
+when finished, even after a failed check, before switching platforms or releasing the lease.
+The [Xcode host lock](#shared-xcode-host-lease) also serializes builds.
+
+Run the selected build block and the [smoke check](#install-and-observe-a-simulator-smoke)
+in the same shell. Stop on any failed command. For every fix build, remove only the relevant
+worktree-local DerivedData directory first. An incremental build can recompile an object and
+skip the link step. Require a successful build and a fresh executable before installing.
 
 ## Build for the visionOS simulator
 
-Use a dedicated DerivedData directory and remove it before a verification build. That makes the
-product named by `$APP` unambiguous and ensures the subsequent install uses this build rather than
-another checkout's product:
+Follow the [simulator verification rules](#simulator-verification-rules) with the `Labstream` scheme.
 
 ```sh
-scripts/worktree-sim.sh --platform visionos setup
-SIMID=$(scripts/worktree-sim.sh --platform visionos id)
-xcrun simctl boot "$SIMID" 2>/dev/null || true
+PLATFORM=visionos
+scripts/worktree-sim.sh --platform "$PLATFORM" setup
+SIMID=$(scripts/worktree-sim.sh --platform "$PLATFORM" id)
+xcrun simctl bootstatus "$SIMID" -b
 DD="$PWD/build/DerivedData-visionos"
 rm -rf "$DD"
+mkdir -p "$DD"
+touch "$DD/.build-start"
 
 scripts/xcodebuild-versioned.sh \
   -project Labstream.xcodeproj \
@@ -145,25 +157,27 @@ scripts/xcodebuild-versioned.sh \
   build CODE_SIGNING_ALLOWED=NO
 
 APP="$DD/Build/Products/Debug-xrsimulator/Labstream.app"
-test -x "$APP/Labstream"
+test -x "$APP/Labstream" && test "$APP/Labstream" -nt "$DD/.build-start"
 ```
 
 Continue with [Install and observe a simulator smoke](#install-and-observe-a-simulator-smoke).
 
 ## Build for an iPhone or iPad simulator
 
-The mobile target is named/schemed `LabstreamMobile` and builds one universal iPhone/iPad app whose
-displayed product name is still `Labstream`. Unlike visionOS, the script can create a fresh iPhone
-or iPad simulator without a pre-existing golden simulator. Select the platform explicitly; a
-`.simplatform` file is optional convenience, not a prerequisite:
+Follow the [simulator verification rules](#simulator-verification-rules). The `LabstreamMobile`
+scheme builds one universal `Labstream` app. Mobile simulators are independent of the visionOS
+golden. Choose `iphone` for compact width, `ipad` for regular width, `duo` for a foldable or
+`iphone69` for the 6.9-inch Pro Max.
 
 ```sh
-PLATFORM=iphone                    # ipad for the regular-width path; duo for the iPhone Duo foldable
+PLATFORM=iphone
 scripts/worktree-sim.sh --platform "$PLATFORM" setup
 SIMID=$(scripts/worktree-sim.sh --platform "$PLATFORM" id)
-xcrun simctl boot "$SIMID" 2>/dev/null || true
+xcrun simctl bootstatus "$SIMID" -b
 DD="$PWD/build/DerivedData-ios-$PLATFORM"
 rm -rf "$DD"
+mkdir -p "$DD"
+touch "$DD/.build-start"
 
 scripts/xcodebuild-versioned.sh \
   -project Labstream.xcodeproj \
@@ -174,30 +188,32 @@ scripts/xcodebuild-versioned.sh \
   build CODE_SIGNING_ALLOWED=NO
 
 APP="$DD/Build/Products/Debug-iphonesimulator/Labstream.app"
-test -x "$APP/Labstream"
+test -x "$APP/Labstream" && test "$APP/Labstream" -nt "$DD/.build-start"
 ```
 
 If Xcode says the iOS platform/runtime is missing or warns that the deployment target is newer than
 the installed SDK, install the matching iOS Simulator runtime/platform in Xcode Settings. A newer
 simulator runtime may not be usable with an older installed iOS SDK.
 
-`PLATFORM=duo` creates a `duowt-*` simulator from the `iPhone Duo`
-(`com.apple.CoreSimulator.SimDeviceType.iPhone-Duo`) device type, which requires Xcode 27.1 and an
-iOS 27.1 or later simulator runtime (`xcodebuild -downloadPlatform iOS`). The script never falls back
-to a non-foldable iPhone for this platform. Simulator folding/unfolding is not proof of physical
-iPhone Duo behavior; the hardware gate stays open.
+`PLATFORM=duo` creates a `duowt-*` simulator with the `iPhone Duo` device type. The helper looks
+for the newest compatible installed runtime. Check `supportedDeviceTypes` in
+`xcrun simctl list runtimes -j` for `com.apple.CoreSimulator.SimDeviceType.iPhone-Duo`.
+A newer iOS version alone does not guarantee support. If no available runtime supports Duo,
+report that lane as blocked. The helper never substitutes a slab iPhone. Physical fold and
+unfold behavior still needs hardware.
 
-Verified on Xcode 27.1 with the Duo simulator (2026-10-26):
+The December 2026 sweep on Xcode 27.3 used iOS 27.1 for Duo and iOS 27.2 for the other
+mobile simulators. The installed 27.2 runtime did not list Duo as a supported device.
+When driving Duo, keep these findings from Xcode 27.1 and 27.3 in mind.
 
-- The iOS 27.1 simulator runtime supports only the iPhone Duo device type. iPhone and iPad
-  worktree simulators are created on the newest runtime that lists their device type (iOS 27.0),
-  which `scripts/worktree-sim.sh` selects automatically.
 - `XCUIDevice.shared.orientation` changes the reported device orientation but never rotates the
   folded Duo app. Folded-landscape evidence uses the DEBUG `--ui-testing-orientation
   landscape-left|landscape-right` capture route (a scene geometry request).
-- A plain `simctl io screenshot` targets the inner `LCD-1` display, which is black while folded.
-  Capture the outer display by its UUID (`simctl io <id> enumerate`, the 1398x2034 port) and an
-  `appResize` session with `--display=Resizable`.
+- Select the display explicitly. A plain screenshot can capture a black inner screen or fail
+  with “Cannot choose between 2 displays.” Use `--display=primary` for the folded outer display
+  (1398×2034) and `--display=resizable` during an `appResize` session. Start video capture
+  after that session opens or it can record the outer wallpaper. The mobile passive runner
+  handles both with `--duo-display outer` and `--duo-display inner`, respectively.
 - While `devicectl device appResize` has moved the app to the Resizable display, XCUITest still
   reports the outer-display window (466x678), so inner-size and resize-during-playback runs are
   judged from screenshots and `AppDiagnostics`, not XCUITest. The `appResize` session also uses
@@ -206,14 +222,12 @@ Verified on Xcode 27.1 with the Duo simulator (2026-10-26):
   bar's selected item system blue (the accent is lost), so do not tint segmented pickers through
   the appearance proxy.
 
-Xcode 27.1 (27A9275) is the required toolchain for every target. It ships the iOS 27.1 SDK, which
-opts `LabstreamMobile` into the full iPhone Duo inner display and the vertical tab bar/toolbars on
-the trailing edge. The visionOS, tvOS and macOS SDKs bundled with it remain 27.0. Every target
-uses an unversioned `SDKROOT`, so the move is a toolchain change only; deployment targets are
-unchanged. Duo-specific SwiftUI API (for example `toolbarVerticalEdge`) is `anyAppleOS 27.1`, so
+The iOS 27.1 SDK opts `LabstreamMobile` into the full iPhone Duo inner display and vertical tab
+bar/toolbars on the trailing edge. Every target uses an unversioned `SDKROOT`. Deployment
+targets are unchanged. Duo-specific SwiftUI API (for example `toolbarVerticalEdge`) is `anyAppleOS 27.1`, so
 shared code must guard it with `#if os(iOS)` and `if #available(iOS 27.1, *)` or the 27.0-SDK
-targets stop compiling. The Duo UI lane is `duo-ui-smoke` in `scripts/native-test-matrix.py`
-(`--duo-sim-id "$(scripts/worktree-sim.sh --platform duo id)"`).
+targets stop compiling. The [native matrix](TESTING-STRATEGY.md#native-apple-matrix-driver)
+offers `duo-ui-smoke` and `duo-ui-full` using `--duo-sim-id`.
 
 All four production targets use `org.labstream.Labstream` on their respective platforms; ordinary
 Mac host development is the documented exception and uses an isolated worktree identity. A
@@ -221,36 +235,23 @@ development install can replace another Labstream build
 with the same bundle identifier on the same compatible device, but separate simulator devices and
 operating-system platforms do not share or replace one another's app container or login state.
 
-Debug mobile builds also accept the credential-free browse fixture described in the tvOS section
-below. For a bounded agent smoke that builds, installs, launches, records screenshots/video/logs,
-and shuts down the leased simulator, use:
-
-```sh
-# The visionOS runner requires the explicit one-simulator lease assertion.
-scripts/agent-sim-run.sh launch-fixture-home-passive --allow-simulator
-scripts/agent-mobile-run.sh iphone fixture-home-passive --allow-simulator
-# Use `ipad` to exercise the regular-width layout.
-```
-
-The mobile and visionOS runners require `--allow-simulator` as an assertion that their caller owns
-the repository's single-simulator lease. VisionOS evidence defaults to `artifacts/agent-sim-runs/`; mobile
-and tvOS runner evidence defaults to `artifacts/agent-platform-runs/`. The fixture exposes stable accessibility targets including
-`labstream.fixture.browse.root` and `labstream.home.fixture-resume.<backend>-orbit`, so Xcode 27
-Device Interaction can inspect and drive it semantically rather than by free-form coordinates.
+Continue with [Install and observe a simulator smoke](#install-and-observe-a-simulator-smoke).
 
 ## Build for an Apple TV simulator
 
-The tvOS release-candidate target is named/schemed `LabstreamTV`. It supports only the current Apple TV
-4K third-generation simulator types; the helper intentionally does not fall back to older Apple TV
-hardware. Unlike visionOS, tvOS creates a fresh shutdown simulator rather than cloning the Vision
-Pro golden simulator:
+Follow the [simulator verification rules](#simulator-verification-rules) with the `LabstreamTV`
+scheme. The helper creates an independent simulator and requires an Apple TV 4K third-generation
+device type. It never falls back to older hardware.
 
 ```sh
-scripts/worktree-sim.sh --platform tvos setup
-SIMID=$(scripts/worktree-sim.sh --platform tvos id)
-xcrun simctl boot "$SIMID" 2>/dev/null || true
+PLATFORM=tvos
+scripts/worktree-sim.sh --platform "$PLATFORM" setup
+SIMID=$(scripts/worktree-sim.sh --platform "$PLATFORM" id)
+xcrun simctl bootstatus "$SIMID" -b
 DD="$PWD/build/DerivedData-tvos"
 rm -rf "$DD"
+mkdir -p "$DD"
+touch "$DD/.build-start"
 
 scripts/xcodebuild-versioned.sh \
   -project Labstream.xcodeproj \
@@ -261,7 +262,7 @@ scripts/xcodebuild-versioned.sh \
   build CODE_SIGNING_ALLOWED=NO
 
 APP="$DD/Build/Products/Debug-appletvsimulator/Labstream.app"
-test -x "$APP/Labstream"
+test -x "$APP/Labstream" && test "$APP/Labstream" -nt "$DD/.build-start"
 ```
 
 If `worktree-sim.sh` reports `no available tvOS simulator runtime found`, install the matching tvOS
@@ -269,46 +270,108 @@ runtime in Xcode Settings. The SDK alone can still prove the compile foundation 
 destination, but it cannot satisfy the launch/smoke gate:
 
 ```sh
-scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj -scheme LabstreamTV \
-  -destination 'generic/platform=tvOS Simulator' \
-  -derivedDataPath "$PWD/build/DerivedData-tvos-generic" \
-  build CODE_SIGNING_ALLOWED=NO
+scripts/native-test-matrix.py smoke --run --lane tvos-build
 ```
 
 Continue with [Install and observe a simulator smoke](#install-and-observe-a-simulator-smoke) only
 when a concrete tvOS simulator runtime and `$SIMID` are available. The tvOS product deliberately has
 no downloads, Offline destination, or download-storage settings.
 
-Debug builds on every platform expose production-isolated launch arguments for deterministic UI
-work. They never read or persist production credentials: `--ui-testing` starts signed out,
-`--ui-testing-backend plex|jellyfin|emby` selects the authentication surface, and
-`--ui-testing-fixture browse` supplies synthetic data to the real Home/Libraries/Detail views:
+## Credential-free UI fixtures
+
+Set `PLATFORM` to `iphone`, `iphone69`, `ipad`, `duo`, `tvos` or `visionos`. Under the
+[single simulator lease](#simulator-verification-rules), provision the device with
+`scripts/worktree-sim.sh --platform "$PLATFORM" setup`.
+
+- For a quick capture or a focused Home-to-detail test, use a
+  [named runner](TESTING-STRATEGY.md#named-agent-evidence-runners). For mobile browse runs
+  select a synthetic backend with `--backend plex`, `--backend jellyfin` or `--backend emby`.
+  Simulator runners require `--allow-simulator`, boot the owned device and shut it down by
+  default. Inspect screenshots, logs and `run.json` in `artifacts/agent-sim-runs/` for visionOS or
+  `artifacts/agent-platform-runs/` for mobile and tvOS.
+- To exercise all fixture test classes for one device, start with all simulators shut down
+  and run `scripts/run-ui-fixtures.sh "$PLATFORM" --allow-simulator`. The
+  [fixture runner](TESTING-STRATEGY.md#run-one-simulator-lane) handles boot and shutdown.
+  Inspect skips for width and posture requirements.
+  XCUITest uses element queries on visionOS. Use [host screenshots](TESTING-STRATEGY.md#visionos-xcuitest)
+  there. Xcode Device Interaction is an exploratory iOS tool only.
+
+For a manual Debug launch, substitute this command for the launch line in the
+[smoke check](#install-and-observe-a-simulator-smoke). The app uses an isolated test session.
+Omit `--ui-testing-fixture browse` to start signed out. Use `--ui-testing-backend` to select
+the Plex, Jellyfin or Emby authentication surface. With `--ui-testing`, the sign-in screen
+uses a per-launch credential store. The picker and form validation work, while authentication
+requests and Spotlight indexing or deletion are disabled. Live auth tests omit this flag.
 
 ```sh
 xcrun simctl launch "$SIMID" org.labstream.Labstream \
   --ui-testing --ui-testing-backend plex --ui-testing-fixture browse
 ```
 
-`--ui-testing-fixture offline` (not tvOS) opens the restricted cold-launch Offline surface with no
-server, so its navigation subtitle and Reconnect/Sign In/Settings toolbar can be screenshot-tested
-headlessly. It shows whatever completed downloads exist in the simulator, or the empty state.
+| Debug fixture | Platforms | What it exercises |
+| --- | --- | --- |
+| `browse` | All | Backend-specific libraries, alphabet and paging data, Search, Home and Detail in the real views. The first Plex card is `labstream.home.fixture-resume.plex-orbit`. |
+| `season` | tvOS | A season with episode rows and no download action. |
+| `player` | All simulators and Mac development identities | Player controls over a generated local clip, with optional paused launch on the simulators. |
+| `offline` | All except tvOS | Restricted cold launch without a server, showing completed downloads or the empty state and the Reconnect, Sign In and Settings controls. |
+
+The browse fixture supports `--ui-testing-open-first-library` and
+`--ui-testing-open-item <backend>-orbit` on the simulator. Play or Resume from a
+detail page opens the local clip in the real player. The selected title and proportional
+resume position carry over. The standalone `player` fixture also supports
+`--ui-testing-player-paused` on the simulators and Mac host. Use the [test matrix](TESTING-STRATEGY.md#server-free-ui-suites)
+for sign-in, layout, interaction and recovery coverage by platform.
+
+On tvOS, add `--ui-testing-fail-first-home` to a browse launch to check **Retry**.
+For Search, use `--ui-testing-search-query Orbit --ui-testing-fail-first-search` and
+move to the Search tab. Select **Retry** and check that the query is still there and
+the result opens. Both errors are local. In Settings, **Send log to iPhone** serves
+a synthetic report and one sample event while the UI test has the screen open.
+
+For slower remote interactions, use these Debug options with the indicated fixture.
+
+| Fixture | Option | Remote check |
+| --- | --- | --- |
+| Plex `browse` | `--ui-testing-delay-grid-page` | In Movies, jump to Z and move left to Filter before the second page loads. Filter keeps focus. Pick Z again to focus Zephyr. |
+| Jellyfin `browse` with `--ui-testing-music` | `--ui-testing-delay-video-open` | Start a song and resume a movie from Home. Back during the six-second delay leaves music playing. |
+| tvOS `player` | `--ui-testing-player-all-menus` | Open all six playback menus with the remote. Back returns to the invoking button after each one. |
+| tvOS `player` | `--ui-testing-player-up-next` | Exercise [Play Now and Cancel](TVOS.md#player-focus-for-on-screen-actions) near the end of the clip. |
+| tvOS or isolated Mac `player` | `--ui-testing-player-consent` | Approve or decline a synthetic request for video transcoding. Playback after approval uses the local clip. |
+
+Use `offline` for cold-launch recovery. For the standard Downloads list with synthetic rows,
+use `browse` with `--ui-testing-initial-tab offline --ui-testing-download-rows`. These rows
+support checking presentation and menus without transferring files.
+
+For a populated Music tab, add `--ui-testing-music --ui-testing-initial-tab music` to a
+Jellyfin or Emby browse launch. The local album has 25 tracks that play a minute of generated
+silence each. To check the handoff to video, start a track, return to Home and resume a movie.
+Close the movie. The same track should be paused until you press Play.
+For expanded search, use
+`--ui-testing-music --ui-testing-initial-tab search --ui-testing-search-query "Night Shift"`,
+then choose **Show all 25 songs**. Omit `--ui-testing-music` to check the video-only catalog.
+For real-server checks follow the
+[opt-in live workflow](TESTING-STRATEGY.md#live-catalog-sign-in-tests).
 
 ## Install and observe a simulator smoke
 
-After either simulator build above, `$SIMID` and `$APP` identify the exact simulator and product.
-Install that product, compare the installed executable with it, launch, inspect bounded logs, and
-capture a screenshot:
+After the selected clean build, `$SIMID` and `$APP` identify the exact simulator and product.
+A Mach-O UUID mismatch catches a wrong install, but different builds can have identical UUIDs.
+Compare the unsigned simulator executable and any Debug dylib byte for byte. Terminate any old
+process before launching. For a synthetic session, use the [fixture launch](#credential-free-ui-fixtures).
 
 ```sh
 xcrun simctl install "$SIMID" "$APP"
 INSTALLED_APP=$(xcrun simctl get_app_container "$SIMID" org.labstream.Labstream app)
 BUILT_UUID=$(xcrun dwarfdump --uuid "$APP/Labstream" | awk '{print $2}')
 INSTALLED_UUID=$(xcrun dwarfdump --uuid "$INSTALLED_APP/Labstream" | awk '{print $2}')
-[ "$BUILT_UUID" = "$INSTALLED_UUID" ] || {
+[ -n "$BUILT_UUID" ] && [ "$BUILT_UUID" = "$INSTALLED_UUID" ] || {
   printf '%s\n' "Installed executable does not match $APP" >&2
   exit 1
 }
-printf '%s\n' "UUID_MATCH $BUILT_UUID"
+cmp "$APP/Labstream" "$INSTALLED_APP/Labstream" || exit 1
+if [ -f "$APP/Labstream.debug.dylib" ] || [ -f "$INSTALLED_APP/Labstream.debug.dylib" ]; then
+  cmp "$APP/Labstream.debug.dylib" "$INSTALLED_APP/Labstream.debug.dylib" || exit 1
+fi
 
 xcrun simctl terminate "$SIMID" org.labstream.Labstream 2>/dev/null || true
 xcrun simctl launch "$SIMID" org.labstream.Labstream
@@ -316,23 +379,23 @@ sleep 3
 xcrun simctl spawn "$SIMID" log show --last 2m \
   --predicate 'process == "Labstream"' | tail -120
 mkdir -p build
-xcrun simctl io "$SIMID" screenshot build/labstream-smoke.png
+if [ "$PLATFORM" = duo ]; then
+  xcrun simctl io "$SIMID" screenshot --display=primary build/labstream-smoke.png
+else
+  xcrun simctl io "$SIMID" screenshot build/labstream-smoke.png
+fi
 ```
 
-A passing smoke is observable, not just a successful build: `simctl launch` prints a process ID;
-the bounded log has no crash, `fatalError`, or assertion for the changed area; and
-`build/labstream-smoke.png` shows the expected app surface. A fresh simulator normally shows sign-in,
-while a previously configured simulator should reach its browse UI. Inspect the PNG locally and do
-not publish screenshots that expose server or media details.
+Confirm that `simctl launch` prints a new process ID, the app stays alive, the bounded log
+has no crash, `fatalError` or assertion for the changed area, and `build/labstream-smoke.png`
+shows the expected surface. An ordinary fresh install normally shows sign-in. A configured
+simulator should reach browse. For UI tests, check the requested fixture. Inspect the PNG
+locally and keep screenshots with server or media details private.
 
 Shut the simulator down as soon as the check finishes:
 
 ```sh
 xcrun simctl shutdown "$SIMID"
-
-# Credential-free semantic mobile evidence (run one platform at a time under the lease).
-scripts/agent-mobile-run.sh iphone fixture-detail-semantic --allow-simulator
-scripts/agent-mobile-run.sh ipad fixture-detail-semantic --allow-simulator
 ```
 
 Shutting down preserves the simulator and its app state. Do not use `teardown` for the main
@@ -408,9 +471,6 @@ validation, and release gates.
 # Hermetic Swift package correctness; live probes remain separate and opt-in
 swift test --package-path PMSKit --no-parallel --skip 'Live.*ProbeTests'
 
-# Repository hygiene, redaction, and tooling tests
-scripts/ci-hygiene.sh
-
 # Documentation build
 uv run --with-requirements requirements.txt mkdocs build --strict
 
@@ -420,25 +480,24 @@ uv run python scripts/check-doc-links.py --site-dir site
 
 # Validate that every published Mermaid fence rendered.
 uv run python scripts/check-docs-mermaid.py
+
+# Repository hygiene, redaction and tooling tests. Also repeats the documentation checks.
+scripts/ci-hygiene.sh
 ```
 
 PMSKit geometry helpers and their tests conditionally import `CoreGraphics` where available;
 Linux uses Foundation geometry types. Keep these helpers in the portable test lane rather than
 excluding pose or player-arrangement coverage from Linux CI.
 
-`PMSKit/Tests/PMSKitTests` is the portable package suite. App-owned deterministic tests live in
-`LabstreamTests/` and are hosted by platform-specific Xcode test targets over the same test sources:
+The portable package tests live in `PMSKit/Tests/PMSKitTests`. The iOS, macOS and tvOS app hosts
+share applicable test sources from `LabstreamTests/`. UI test bundles exercise the app separately.
 
-- `LabstreamTests`, selected by the `LabstreamMobile` scheme and `LabstreamTests.xctestplan`, runs
-  on an iPhone/iPad simulator;
-- `LabstreamMobileUITests`, selected by the same scheme/test plan, owns the credential-free
-  semantic Home-to-detail regression used by the mobile agent loop;
-- `LabstreamMacTests`, selected by the `LabstreamMac` scheme and
-  `LabstreamMacTests.xctestplan`, runs on the macOS host;
-- `LabstreamTVTests`, selected by `LabstreamTVTests.xctestplan`, runs the applicable shared app
-  tests for tvOS while excluding the approved download-only exception;
-  `LabstreamTVUITests.xctestplan` isolates deterministic authentication and the initial
-  remote-only Home-to-detail browse journey so unrelated hosted sources cannot block UI execution.
+| Scheme | Hosted test plan | UI test plan |
+| --- | --- | --- |
+| `LabstreamMobile` | `LabstreamTests` | `LabstreamTests` also includes `LabstreamMobileUITests` |
+| `LabstreamTV` | `LabstreamTVTests` excludes download-only tests | `LabstreamTVUITests` |
+| `Labstream` | [Planned](TESTING-STRATEGY.md#visionos-hosted-test-migration) | `LabstreamVisionUITests` |
+| `LabstreamMac` | `LabstreamMacTests` | [Host Accessibility runner](MACOS.md) |
 
 On Xcode 27, a printed test-pass summary is not a completed hosted run: require the
 terminal `xcodebuild` result and a readable `.xcresult`. If the runner stops making
@@ -451,52 +510,43 @@ or prove every runner hang has the same cause. The
 [P7 decoder-boundary research note](https://github.com/jlipworth/Labstream/blob/main/docs/research/dv-p7-decoder-boundary.md)
 summarizes the bounded observation and its limitations (the full historical run log lives in Git history).
 
-For a deterministic smoke, affected-platform, or full plan, use the checked
-[`native-test-matrix.py`](TESTING-STRATEGY.md#native-apple-matrix-driver) driver. The commands below
-remain the direct forms for an individually leased platform lane. Run the app suite for the
-platform affected by a change (all three hosts — iOS, macOS, and tvOS — for shared app
-infrastructure):
+Use the [native matrix](TESTING-STRATEGY.md#native-apple-matrix-driver) for test selection.
+Run `scripts/native-test-matrix.py affected --include-working-tree` to include local edits.
+For shared app infrastructure, run all three applicable hosted suites. For simulator UI checks
+use the [fixture procedure](#credential-free-ui-fixtures) separately.
+
+For an individually leased simulator, run the block once for `iphone` and once for `tvos` when
+both are affected. The matrix selects just the hosted test bundle and skips the live browse probe.
 
 ```sh
-# Mobile-hosted app tests.
-scripts/worktree-sim.sh --platform iphone setup
-SIMID=$(scripts/worktree-sim.sh --platform iphone id)
-xcrun simctl boot "$SIMID" 2>/dev/null || true
-scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj \
-  -scheme LabstreamMobile -testPlan LabstreamTests \
-  -destination "platform=iOS Simulator,id=$SIMID" test CODE_SIGNING_ALLOWED=NO
-xcrun simctl shutdown "$SIMID"
+scripts/xcodebuild-lease.py run --lane hosted -- sh -eu <<'SH'
+PLATFORM=iphone
+case "$PLATFORM" in
+  iphone) LANE=mobile-hosted ;;
+  tvos) LANE=tvos-hosted ;;
+  *) exit 2 ;;
+esac
+scripts/worktree-sim.sh --platform "$PLATFORM" setup
+SIMID=$(scripts/worktree-sim.sh --platform "$PLATFORM" id)
+trap 'xcrun simctl shutdown "$SIMID"' EXIT
+xcrun simctl bootstatus "$SIMID" -b
+rm -rf "build/native-test-matrix/$LANE"
+scripts/native-test-matrix.py full "--${PLATFORM}-sim-id" "$SIMID" \
+  --allow-simulator --run --lane "$LANE"
+SH
+```
 
-# Mac-hosted app tests.
-# Keep the unsigned host lane on the isolated development entitlements; the canonical Mac
-# entitlements contain a keychain access group and require a development-signed build.
+For a direct unsigned Mac test, use the isolated development entitlements. The canonical Mac
+entitlements contain a keychain access group and require a development-signed build.
+
+```sh
 scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj \
   -scheme LabstreamMac -testPlan LabstreamMacTests \
-  -destination 'platform=macOS,arch=arm64' test CODE_SIGNING_ALLOWED=NO \
+  -destination 'platform=macOS,arch=arm64' \
+  -derivedDataPath "$PWD/build/native-test-matrix/macos-hosted" \
+  -skip-testing:LabstreamMacTests/DebugPlexBrowseProbeTests \
+  test CODE_SIGNING_ALLOWED=NO -enableCodeCoverage NO \
   CODE_SIGN_ENTITLEMENTS=Config/LabstreamMacDevelopment.entitlements
-
-# tvOS test build (works with the SDK even before a runtime is installed).
-scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj \
-  -scheme LabstreamTV -testPlan LabstreamTVTests \
-  -destination 'generic/platform=tvOS Simulator' build-for-testing CODE_SIGNING_ALLOWED=NO
-
-# tvOS unit and UI suites (requires the worktree's concrete tvOS simulator).
-scripts/worktree-sim.sh --platform tvos setup
-SIMID=$(scripts/worktree-sim.sh --platform tvos id)
-xcrun simctl boot "$SIMID" 2>/dev/null || true
-scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj \
-  -scheme LabstreamTV -testPlan LabstreamTVTests \
-  -destination "platform=tvOS Simulator,id=$SIMID" \
-  -only-testing:LabstreamTVTests test CODE_SIGNING_ALLOWED=NO -enableCodeCoverage NO
-scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj \
-  -scheme LabstreamTV -testPlan LabstreamTVUITests \
-  -destination "platform=tvOS Simulator,id=$SIMID" \
-  -only-testing:LabstreamTVUITests test CODE_SIGNING_ALLOWED=NO -enableCodeCoverage NO
-
-# Credential-free TV evidence wrappers.
-scripts/agent-tvos-run.sh fixture-home-semantic --allow-simulator
-scripts/agent-tvos-run.sh fixture-player-basic --allow-simulator
-xcrun simctl shutdown "$SIMID"
 ```
 
 The shared app suites are host-app unit tests, not live-server acceptance tests. Keep policy and

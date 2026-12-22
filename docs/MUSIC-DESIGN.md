@@ -71,6 +71,27 @@ shuffle/repeat traversal, failure auto-advance, and per-track observer cleanup. 
 backend-resolved track URLs from `MusicStreamResolver`, then drives playback independently
 from the video `PlaybackController`.
 
+Up Next shows the remaining entries in the controller's playback order. Each entry
+retains its queue index, including duplicate tracks in a playlist. Move Up and Move
+Down only exchange upcoming songs. During shuffle they change the shuffled sequence
+and leave the original list intact. Clear Queue keeps the current song, removes both
+earlier and upcoming songs and discards pending Play Next and Add to Queue results.
+Removing the last playing song can leave earlier tracks in the queue. On Apple TV
+the Queue shortcut remains available to play or clear those tracks.
+
+Shuffle Library reserves its place before the Plex request starts. A later explicit
+track selection, Stop, video playback or a backend change supersedes that request.
+Restarting the current song leaves the request intact.
+
+On iPhone and iPad, each Now Playing transport button has its own tap area of at least
+44 × 44 pt. Active Shuffle and Repeat use a dark symbol on an amber circle. The current
+track uses a darker amber on light backgrounds so the title and waveform stay legible.
+
+A scrub captures the playback generation when the drag begins. If the track changes
+before release, the new track keeps its own playhead. On Apple TV, separate ten-second
+buttons beside the progress bar seek within a song. Moving between buttons leaves
+the position alone. See [TV remote controls](TVOS.md#deterministic-fixtures).
+
 Track replacement advances `MusicPlaybackLifecycle` and rebinds player, item, and audio
 session observers to that generation. Queued callbacks and artwork completions must still
 match the current generation/request before they mutate state; observer removal alone does
