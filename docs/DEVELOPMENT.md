@@ -485,6 +485,11 @@ uv run python scripts/check-docs-mermaid.py
 scripts/ci-hygiene.sh
 ```
 
+After committing, run `python3 scripts/check-tla-drift.py origin/main...HEAD` against
+the PR target (replace `origin/main` for another base). This separate CI check reads
+commits only. See [Keeping specs and code together](https://github.com/jlipworth/Labstream/blob/main/specs/README.md#keeping-specs-and-code-together)
+for model updates and the `Spec-Unaffected` trailer.
+
 PMSKit geometry helpers and their tests conditionally import `CoreGraphics` where available;
 Linux uses Foundation geometry types. Keep these helpers in the portable test lane rather than
 excluding pose or player-arrangement coverage from Linux CI.

@@ -64,8 +64,9 @@ Resolve(id) ==
                 THEN 0 ELSE proof
     /\ UNCHANGED <<disk, committed, row, revision, granted>>
 
-\* A failed flush or a deadline expires. The continuation returns without
-\* clearing the proof. Neither outcome cancels subsequent disk writes.
+\* The async flush(through:deadline:) waiter can fail or expire independently
+\* of runWorker. Returning from that wait neither clears the admission proof
+\* nor cancels a later Commit for this revision.
 FailedWait ==
     /\ CanFail /\ proof \in resolving /\ committed < proof
     /\ resolving' = resolving \ {proof}

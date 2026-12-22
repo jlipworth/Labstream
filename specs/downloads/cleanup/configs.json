@@ -46,7 +46,13 @@
     "DeleteSelection-Current-Confirm": {
       "preset": "selection",
       "expect": "pass",
-      "properties": ["DeletionFinishes"]
+      "properties": ["CancelIsFinal", "DeletionFinishes"]
+    },
+    "DeleteSelection-Mutant-LateConfirm": {
+      "preset": "selection",
+      "expect": "violation CancelIsFinal",
+      "constants": { "Mutation": "\"lateConfirm\"" },
+      "properties": ["CancelIsFinal"]
     },
     "DeleteSelection-Mutant-SkipFinish": {
       "preset": "selection",

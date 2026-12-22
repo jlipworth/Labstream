@@ -196,7 +196,15 @@ class AgentPlatformRunnerTests(unittest.TestCase):
             scripts = root / "scripts"
             stub(scripts / "git", 'if [[ $2 == --show-toplevel ]]; then pwd; else echo stub; fi')
             (scripts / "xcodebuild-lease.py").write_text("raise SystemExit(0)\n")
-            stub(scripts / "deploy-macos-to-host.sh", 'echo "app: $PWD/Labstream Dev.app"')
+            # Alpine has no macOS shasum. Check the worktree input and the resulting identity.
+            stub(scripts / "shasum", r"""
+                [[ $1 == -a && $2 == 256 && $(cat) == "$PWD" ]]
+                echo "0123456789abcdef  -"
+            """)
+            stub(scripts / "deploy-macos-to-host.sh", r"""
+                [[ $1 == --bundle-id-suffix && $2 == agent-fixture-01234567 && $3 == --no-build ]]
+                echo "app: $PWD/Labstream Dev.app"
+            """)
             stub(root / "Labstream Dev.app/Contents/MacOS/Labstream", "exit 1")
             stub(scripts / "open", '[[ $1 == -n ]]; touch launched')
             stub(scripts / "pkill", 'echo unexpected >> signals; exit 1')
