@@ -8,10 +8,10 @@ hosts licensed sample content; see the [Privacy Policy](privacy.md).
 The repository contains four coordinated native targets: Apple Vision Pro, one universal
 iPhone/iPad target (including the iPhone Duo foldable), a streaming-only Apple TV target, and a
 native Mac target. Vision Pro, iPhone/iPad and Mac also download media for offline playback.
-**1.8.0 (build 1669)** is live on the App Store for Apple Vision Pro and iPhone/iPad, Apple TV is
-approved (Pending Developer Release), Mac is in App Review, and the repository also supports local
-source builds. The [release and App Store status](RELEASES.md) page is the single source of truth
-for the current source version, processed binaries, platform gates, and submission readiness.
+**1.8.0 (build 1669)** is live on the App Store for Apple Vision Pro, iPhone, iPad and Mac.
+Apple TV is approved and pending developer release. The repository also supports local builds.
+See [release and App Store status](RELEASES.md) for the source version, internal TestFlight builds,
+App Store selections and outstanding device checks.
 
 Labstream does not automatically upload app analytics or diagnostic reports. If you select the
 project-operated review/demo server, it receives normal server requests and retains operational

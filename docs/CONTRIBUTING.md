@@ -6,10 +6,10 @@ Thanks for helping improve Labstream. This project touches private media servers
 
 - Read [Development setup](DEVELOPMENT.md).
 - Skim the [Architecture overview](ARCHITECTURE.md) and [Code map](CODE-MAP.md).
-- For host-Mac work, read the [macOS target guide](MACOS.md); local builds use isolated
-  development identities even though the production target is a release candidate.
-- For tvOS work, read the [tvOS target guide](TVOS.md); `LabstreamTV` is a streaming-only release
-  candidate with the Downloads capability compiled out.
+- For host-Mac work, read the [macOS target guide](MACOS.md). Local builds use isolated
+  development identities to protect the installed App Store or TestFlight app.
+- For tvOS work, read the [tvOS target guide](TVOS.md). `LabstreamTV` is streaming-only,
+  with the Downloads capability compiled out.
 - Check open issues to avoid duplicating work. New issues carry `needs-triage` until the
   maintainer accepts them; automated triage follows the
   [bot policy](https://github.com/jlipworth/Labstream/blob/main/.github/triage/BOT-POLICY.md).

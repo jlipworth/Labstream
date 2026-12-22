@@ -168,10 +168,20 @@ repeat it. The player timeline therefore pairs it with `TVDirectionHoldMonitor`,
 arrow-only long-press recognizers to the window and repeats the scrub step until release;
 `LabstreamTVPlayerTests/testHoldingRightOnTheTimelineKeepsScrubbing` covers it in the simulator.
 
-A green simulator build or UI suite does not establish physical Siri Remote behavior, native
-keyboard/dictation, HDR or Dolby Vision rendering, HDMI/audio routing, interruptions, lifecycle,
-long-play memory/energy/thermal behavior, accessibility, signing, TestFlight, or App Store readiness.
-Run and record those cells on physical Apple TV hardware before making a product or release claim.
+For a physical check, install the [internal TestFlight build](RELEASES.md#current-status) on Apple TV
+and sign in to a library with at least two Continue Watching items. Use only the Siri Remote.
+
+1. From the Home tab, press Down once. The first card should have focus.
+2. Press Select to open its details. Check that one action has visible focus. Press Back and
+   verify that focus returns to the same card.
+3. Press Right to focus the next card, Up to return to the Home tab, then Down. The second card
+   should regain focus.
+4. Start playback, bring up the timeline and hold Right. Check that scrubbing continues during
+   the hold and stops on release.
+
+Record the build and remote model alongside the result. Keyboard and dictation, HDR or Dolby
+Vision rendering, HDMI/audio routing, interruptions, lifecycle, accessibility and long-play
+memory, energy and thermal behavior also require hardware checks.
 
 Use the repository [manual validation checklist](https://github.com/jlipworth/Labstream/blob/main/TESTING-CHECKLIST.md)
 for current platform gates and [Testing strategy](TESTING-STRATEGY.md) for evidence tiers.

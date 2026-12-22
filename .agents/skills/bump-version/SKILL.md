@@ -59,16 +59,18 @@ Set `MARKETING_VERSION = X.Y.Z` for the selected scope. Use semver-ish `MAJOR.MI
 for a distributed platform, never decrease relative to what was already submitted in App Store
 Connect. A version bump does not itself authorize or claim distribution.
 
-For a brand-new marketing version, set that target's `CURRENT_PROJECT_VERSION = 1` unless the user explicitly requests another build number.
+Check App Store Connect before choosing `CURRENT_PROJECT_VERSION`. For a new marketing version,
+iOS, visionOS and tvOS can start at 1. [Mac build numbers must increase across all versions](https://developer.apple.com/documentation/xcode/preparing-your-app-for-distribution).
+For a coordinated build, choose one number above the Mac's full upload history and the highest
+upload for the selected version on the other platforms. Include internal-only builds in the check.
 
 ### Build-number-only bump
 
 Change only `CURRENT_PROJECT_VERSION` (`CFBundleVersion`) for the selected scope.
-Keep build numbers increasing for each platform and marketing version. Verify the latest
-upload before selecting a number. On-demand `ship` builds can override the number at archive
-time without editing the project. Its default `auto` value uses the commit count, which can
-fall behind uploaded builds after squash merges. Follow the [TestFlight procedure](../testflight-deploy/SKILL.md)
-for an explicit higher `--build-number` when needed.
+Check the upload history as above. On-demand `ship` builds can override the number at archive
+time without editing the project. The default `auto` value uses the commit count, which can
+fall behind uploaded builds after squash merges. Follow the
+[TestFlight procedure](../testflight-deploy/SKILL.md) for an explicit higher `--build-number` when needed.
 
 ## Do NOT touch
 

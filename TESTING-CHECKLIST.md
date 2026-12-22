@@ -25,8 +25,8 @@ library screenshots into committed evidence.
 | Physical iPhone Duo | Signed mobile build on the foldable | Real fold/unfold during browse and playback, both folded-landscape camera rotations, book and tabletop poses, PiP across displays |
 | Physical iPhone/iPad | Signed mobile build with required trust/Developer Mode | PiP, AirPlay, Control Center/lock screen, audio routes, cellular policy, background transfers, Spotlight and App Intents |
 | Apple TV simulator | Exact worktree `LabstreamTV` simulator; signed-in test session or production-isolated fixture | Ten-foot shell, deterministic focus/navigation, custom-player remote paths, and absence of downloads; not physical Siri Remote, HDR/audio/HDMI, lifecycle, or performance |
-| Physical Apple TV (future acceptance) | Signed `LabstreamTV` development build on explicitly selected hardware with a real Siri Remote and display/audio chain | Evidence for remote-only operation, focus, system keyboard/dictation, HDR/DV, HDMI/audio, interruptions, lifecycle, accessibility, and long-play performance; this open gate does not establish release acceptance |
-| macOS (pre-release) | `LabstreamMac` host build under the worktree development identity | Native split view, menus, Settings window, keyboard/full-screen/media-key behavior, live playback and download reconciliation; record as pre-release acceptance evidence, not released-platform support |
+| Physical Apple TV | Install `LabstreamTV` through TestFlight or use a signed development build. Record the build, Siri Remote model and display/audio chain. | [Remote-only operation and focus](docs/TVOS.md#what-simulator-evidence-cannot-prove), system keyboard/dictation, HDR/DV, HDMI/audio, interruptions, lifecycle, accessibility and long-play performance |
+| macOS | `LabstreamMac` under the worktree development identity, TestFlight or the App Store. Record the channel and build. | Native split view, menus, Settings window, keyboard/full-screen/media-key behavior, live playback and download reconciliation |
 
 - [ ] Record the exact target/scheme, configuration, OS/runtime, app marketing/build ID,
       and whether this is an upgrade install or a fresh container.
@@ -375,7 +375,7 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       interruptions, routes, HDR/DV, HDMI audio, background behavior, and long-play
       thermal/memory behavior are proven on a physical Apple TV.
       Simulator focus and remote automation cannot satisfy these cells.
-- [ ] **macOS (pre-release):** overlay/full-screen presentation, Escape/Close, toolbar visibility,
+- [ ] **macOS** — Verify that overlay/full-screen presentation, Escape/Close, toolbar visibility,
       menu commands, media keys, Now Playing ownership, and restoration to the prior split-view
       state all behave natively.
 
