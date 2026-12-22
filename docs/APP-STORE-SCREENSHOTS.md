@@ -98,7 +98,11 @@ does not rotate Home. Phone-class playback locks to landscape. Large scenes can 
 inner target is a **proxy**: a `devicectl device appResize` session at 669 × 951 points (3×, Apple's
 2007 × 2853 inner size) on the folded simulator, cropped from the Resizable display. Simulator
 folding is GUI-only and `simctl io screenConfig` power changes do not unfold the device, so the
-proxy proves layout only. Live Duo inner captures read the real inner display (`primary-1`) after a
+proxy proves layout only. On a cold launch, appResize can report that no app is in the foreground.
+The fixture runner checks the original app PID and retries once before recording. It preserves
+the first diagnostic in `appresize-initial.log`. A second failure stops the capture.
+
+Live Duo inner captures read the real inner display (`primary-1`) after a
 person unfolds the simulator in Device Hub; live outer captures read `primary`.
 
 ## Fixture capture

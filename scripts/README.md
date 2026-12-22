@@ -287,6 +287,7 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   and `fixture-detail-semantic`. The latter verifies the selected backend's Home card,
   overview and Resume control. Passive runs support `--fixture browse|player|offline` and
   Duo `--duo-display outer|inner`. Inner screenshots and video use the appResize display.
+  The runner retries once if appResize reports no foreground app and the launched PID is still active.
 - `agent-tvos-run.sh` — `fixture-home-semantic`, `fixture-player-basic`, or
   `fixture-home-passive` with `--fixture browse|player`. The simulator runners accept
   repeatable `--launch-arg` fixture switches and plain values in passive fixture mode.

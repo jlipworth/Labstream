@@ -63,7 +63,7 @@ class AgentPlatformRunnerTests(unittest.TestCase):
                     self.assertIn("Rejected launch argument", result.stderr)
 
     def run_fixture(self, script: str, *arguments: str, running_pid: int = 1234, expected_exit: int = 0,
-                    mismatched_dylib: bool = False, fatal: bool = False, resize_failed: bool = False,
+                    mismatched_dylib: bool = False, fatal: bool = False, resize_error: str = "",
                     checkpoint: str = "valid") -> dict:
         """Exercise argument handling, test selection and receipts with no Apple tools or devices."""
         temporary = tempfile.TemporaryDirectory()
@@ -111,7 +111,14 @@ class AgentPlatformRunnerTests(unittest.TestCase):
         stub(scripts / "xcrun", r"""
             case "$1 $2" in
                 "devicectl device")
-                    [[ $3 == appResize && $4 == start && $RESIZE_FAILED == 0 ]] || exit 1
+                    [[ $3 == appResize && $4 == start ]] || exit 1
+                    echo attempt >> resize-attempts
+                    if [[ $RESIZE_ERROR == other ]]; then exit 1; fi
+                    if [[ $RESIZE_ERROR == persistent ||
+                          ($RESIZE_ERROR == transient && $(wc -l < resize-attempts) -eq 1) ]]; then
+                        echo "There is no foreground application to move to the resizable display." >&2
+                        exit 1
+                    fi
                     exec python3 scripts/record.py resizing ;;
                 "simctl list") echo '{"devices":{"test":[{"udid":"STUB-SIM","state":"Shutdown"}]}}' ;;
                 "simctl io")
@@ -164,7 +171,7 @@ class AgentPlatformRunnerTests(unittest.TestCase):
             [str(ROOT / "scripts" / script), *arguments, "--allow-simulator"],
             cwd=root, env=dict(os.environ, PATH=f"{scripts}{os.pathsep}{os.environ['PATH']}",
                                RUNNING_PID=str(running_pid), SIMULATE_FATAL=str(int(fatal)),
-                               RESIZE_FAILED=str(int(resize_failed)), CHECKPOINT=checkpoint),
+                               RESIZE_ERROR=resize_error, CHECKPOINT=checkpoint),
             capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(result.returncode, expected_exit, result.stdout + result.stderr)
@@ -179,6 +186,8 @@ class AgentPlatformRunnerTests(unittest.TestCase):
             receipt["selectors"] = [arg for arg in command if arg.startswith("-only-testing:")]
         if (root / "displays").exists():
             receipt["displays"] = (root / "displays").read_text().splitlines()
+        if (root / "resize-attempts").exists():
+            receipt["resizeAttempts"] = len((root / "resize-attempts").read_text().splitlines())
         return receipt
 
     def test_mac_capture_uses_only_its_new_process(self) -> None:
@@ -232,8 +241,25 @@ class AgentPlatformRunnerTests(unittest.TestCase):
         self.assertEqual(receipt["displays"], [
             "screenshot --display=resizable", "recordVideo --display=resizable", "screenshot --display=resizable",
         ])
-        failed = self.run_fixture(*args, resize_failed=True, expected_exit=1)
+        self.assertEqual(receipt["resizeAttempts"], 1)
+        failed = self.run_fixture(*args, resize_error="other", expected_exit=1)
         self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["resizeAttempts"], 1)
+
+    def test_duo_retries_only_a_missing_foreground_app_with_the_original_pid(self) -> None:
+        args = ("agent-mobile-run.sh", "duo", "fixture-home-passive", "--duo-display", "inner",
+                "--skip-build", "--duration", "1")
+        recovered = self.run_fixture(*args, resize_error="transient")
+        self.assertEqual(recovered["resizeAttempts"], 2)
+        self.assertEqual(recovered["status"], "passed")
+        self.assertEqual(recovered["displays"].count("recordVideo --display=resizable"), 1)
+        failed = self.run_fixture(*args, resize_error="persistent", expected_exit=1)
+        self.assertEqual(failed["resizeAttempts"], 2)
+        self.assertEqual(failed["status"], "failed")
+        replaced = self.run_fixture(*args, resize_error="transient", running_pid=4567, expected_exit=1)
+        self.assertEqual(replaced["resizeAttempts"], 1)
+        for receipt in (failed, replaced):
+            self.assertNotIn("recordVideo --display=resizable", receipt["displays"])
 
     def test_manual_duo_shot_selects_a_display_before_invoking_simctl(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

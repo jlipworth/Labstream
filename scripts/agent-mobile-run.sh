@@ -299,17 +299,25 @@ scripts/run-bounded-command.py --timeout 60 --output "$outdir/launch.log" -- \
   xcrun simctl launch --terminate-running-process "$simid" org.labstream.Labstream "${fixture_launch_args[@]}"
 app_pid=$(awk -F': ' '/org\.labstream\.Labstream:/{print $2}' "$outdir/launch.log" | tail -1)
 if [[ $platform == duo && $duo_display == inner ]]; then
-  # Inner-display proxy: 669x951 points at 3x is Apple's 2007x2853 inner screenshot size. The app
-  # must be portrait and frontmost when the session starts, so start it immediately after launch.
+  # The simulator can return a PID before the portrait app is frontmost. Allow
+  # one more attempt only for that specific startup race and the same process.
   sleep 2
-  xcrun devicectl device appResize start --device "$simid" --preferred-size 669x951 \
-    >"$outdir/appresize.log" 2>&1 &
-  appresize_pid=$!
-  sleep 3
-  kill -0 "$appresize_pid" 2>/dev/null || {
+  for attempt in 1 2; do
+    xcrun devicectl device appResize start --device "$simid" --preferred-size 669x951 \
+      >"$outdir/appresize.log" 2>&1 &
+    appresize_pid=$!
+    sleep 3
+    if kill -0 "$appresize_pid" 2>/dev/null; then break; fi
+    wait "$appresize_pid" 2>/dev/null || true
+    appresize_pid=
+    if ((attempt == 1)) && grep -Fq 'There is no foreground application' "$outdir/appresize.log"; then
+      verify_simulator_process
+      mv "$outdir/appresize.log" "$outdir/appresize-initial.log"
+      continue
+    fi
     printf 'The inner-display session exited before capture. See appresize.log.\n' >&2
     exit 1
-  }
+  done
   capture_screen start "$capture_display"
   start_recording
 fi
