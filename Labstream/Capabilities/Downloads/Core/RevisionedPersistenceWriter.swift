@@ -253,53 +253,6 @@ final class RevisionedPersistenceWriter<Snapshot: Sendable>: @unchecked Sendable
         )
     }
 
-    private func blockingFlush(through targetRevision: UInt64, timeout: TimeInterval) -> FlushResult {
-        condition.lock()
-        if committedRevision >= targetRevision {
-            let revision = committedRevision
-            condition.unlock()
-            return .committed(revision: revision)
-        }
-
-        let startingOutcome = outcomeGeneration
-        if !workerRunning, let dirty {
-            pending = dirty
-            startWorkerIfNeededLocked()
-        }
-        let boundedTimeout = timeout.isFinite ? max(0, timeout) : 0
-        let start = DispatchTime.now().uptimeNanoseconds
-        let timeoutNanoseconds = UInt64(min(
-            boundedTimeout * 1_000_000_000,
-            Double(UInt64.max - start)
-        ))
-        let deadline = start + timeoutNanoseconds
-
-        while committedRevision < targetRevision {
-            if outcomeGeneration > startingOutcome,
-               let failure = lastFailure,
-               failure.revision >= targetRevision,
-               !workerRunning {
-                condition.unlock()
-                return .failed(failure)
-            }
-            let now = DispatchTime.now().uptimeNanoseconds
-            guard now < deadline else {
-                let committed = committedRevision
-                condition.unlock()
-                return .timedOut(
-                    targetRevision: targetRevision,
-                    committedRevision: committed
-                )
-            }
-            let remaining = Double(deadline - now) / 1_000_000_000
-            _ = condition.wait(until: Date().addingTimeInterval(min(remaining, 0.05)))
-        }
-
-        let revision = committedRevision
-        condition.unlock()
-        return .committed(revision: revision)
-    }
-
     private func startWorkerIfNeededLocked() {
         guard !workerRunning else { return }
         workerRunning = true
