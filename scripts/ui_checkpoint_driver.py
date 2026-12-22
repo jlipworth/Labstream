@@ -15,10 +15,13 @@ from __future__ import annotations
 import os
 import re
 import selectors
+import signal
 import subprocess
 import time
 from pathlib import Path
 from typing import Callable, Iterable, Mapping
+
+from xcode_lease import default_path, inherited
 
 CHECKPOINT_ENV = "LABSTREAM_UI_CHECKPOINT_DIR"
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
@@ -59,15 +62,26 @@ def run(command: list[str], *, checkpoint_dir: Path, on_checkpoint: Callable[[st
     full_env = {**os.environ, **(env or {})}
     log_path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + timeout
-    with log_path.open("w") as log:
-        process = subprocess.Popen(command, cwd=cwd, env=full_env, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, text=True, bufsize=1,
-                                   start_new_session=True)
-        assert process.stdout is not None
-        selector = selectors.DefaultSelector()
-        selector.register(process.stdout, selectors.EVENT_READ)
+    with log_path.open("w") as log, selectors.DefaultSelector() as selector:
+        # A nested versioned xcodebuild must inherit the lease held by the checkpoint runner.
+        lease_fd = inherited(default_path())
+        # As in xcode_lease, defer cancellation until the new process group has
+        # an owner. The child must still receive the caller's original signal mask.
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
         try:
+            process = subprocess.Popen(
+                command, cwd=cwd, env=full_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                bufsize=0, start_new_session=True, pass_fds=() if lease_fd is None else (lease_fd,),
+                preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask))
+        except BaseException:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            raise
+        try:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            assert process.stdout is not None
+            selector.register(process.stdout, selectors.EVENT_READ)
             open_stream = True
+            pending = bytearray()
             while True:
                 for ready in sorted(checkpoint_dir.glob("*.ready"), key=lambda p: p.stat().st_mtime):
                     name = ready.stem
@@ -87,22 +101,30 @@ def run(command: list[str], *, checkpoint_dir: Path, on_checkpoint: Callable[[st
                     done.write_text("ok")
                 if open_stream:
                     if selector.select(timeout=0.25):
-                        line = process.stdout.readline()
-                        if line == "":
+                        # A command may flush half a line, then wait for a capture.
+                        # Read ready bytes only, redacting complete lines so a secret
+                        # split across writes never leaks to the log.
+                        chunk = os.read(process.stdout.fileno(), 65536)
+                        if not chunk:
                             open_stream = False
                             selector.unregister(process.stdout)
+                            log.write(redact(pending.decode(errors="replace")))
                         else:
-                            log.write(redact(line))
+                            pending.extend(chunk)
+                            end = pending.rfind(b"\n") + 1
+                            if end:
+                                log.write(redact(pending[:end].decode(errors="replace")))
+                                del pending[:end]
                 else:
                     time.sleep(0.25)
                 if not open_stream and process.poll() is not None:
                     break
                 if time.monotonic() > deadline:
                     raise CheckpointError(f"test command exceeded {int(timeout)}s")
+        except BaseException:
+            from bounded_process import terminate_process_group
+            terminate_process_group(process)
+            raise
         finally:
-            if process.poll() is None:
-                from bounded_process import terminate_process_group
-                terminate_process_group(process)
-            selector.close()
             process.stdout.close()
     return process.returncode, seen

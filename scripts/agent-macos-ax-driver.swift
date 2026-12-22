@@ -11,6 +11,7 @@ private enum DriverError: String, Error {
     case invalidArguments = "invalid_arguments"
     case processUnavailable = "process_unavailable"
     case accessibilityNotTrusted = "accessibility_not_trusted"
+    case screenRecordingNotPermitted = "screen_recording_not_permitted"
     case targetNotFound = "target_not_found"
     case targetAmbiguous = "target_ambiguous"
     case actionFailed = "action_failed"
@@ -99,6 +100,9 @@ private final class FixtureDriver {
         guard AXIsProcessTrustedWithOptions([promptKey: false] as CFDictionary) else {
             throw DriverError.accessibilityNotTrusted
         }
+        guard CGPreflightScreenCaptureAccess() else {
+            throw DriverError.screenRecordingNotPermitted
+        }
         let root = AXUIElementCreateApplication(pid)
         if !application.isActive {
             _ = application.activate(options: [.activateAllWindows])
@@ -162,7 +166,7 @@ private final class FixtureDriver {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         process.arguments = ["-x", "-l\(windowID)", output.path]
-        try? process.run()
+        try process.run()
         process.waitUntilExit()
         let fileSize = try? output.resourceValues(forKeys: [.fileSizeKey]).fileSize
         guard process.terminationStatus == 0, (fileSize ?? 0) > 0 else {
@@ -771,6 +775,7 @@ if CommandLine.arguments.dropFirst().first == "live" {
 
 var outputURL: URL?
 var resultPID: pid_t = 0
+var scenario = "fixture-detail"
 var completedStage = "preflight"
 var actionCount = 0
 
@@ -778,6 +783,7 @@ do {
     let arguments = try parseArguments()
     outputURL = arguments.output
     resultPID = arguments.pid
+    scenario = arguments.captureOnly ? "fixture-home-passive" : "fixture-detail"
     let driver = try FixtureDriver(pid: arguments.pid, timeout: arguments.timeout)
     do {
         try driver.run(screenshotBefore: arguments.screenshotBefore,
@@ -791,18 +797,19 @@ do {
         throw error
     }
     try write(DriverResult(schemaVersion: 1, status: "passed", pid: resultPID,
-                           scenario: arguments.captureOnly ? "fixture-home-passive" : "fixture-detail",
+                           scenario: scenario,
                            completedStage: completedStage,
                            actionCount: actionCount, windowID: largestWindowID(for: resultPID),
                            errorCode: nil), to: arguments.output)
 } catch {
     let code = (error as? DriverError) ?? .actionFailed
+    let blocked = code == .accessibilityNotTrusted || code == .screenRecordingNotPermitted
     if let outputURL {
-        try? write(DriverResult(schemaVersion: 1, status: "failed", pid: resultPID,
-                                scenario: "fixture-detail", completedStage: completedStage,
+        try? write(DriverResult(schemaVersion: 1, status: blocked ? "blocked" : "failed", pid: resultPID,
+                                scenario: scenario, completedStage: completedStage,
                                 actionCount: actionCount, windowID: largestWindowID(for: resultPID),
                                 errorCode: code.rawValue), to: outputURL)
     }
     fputs("agent-macos-ax-driver: failed code=\(code.rawValue)\n", stderr)
-    exit(code == .accessibilityNotTrusted ? 2 : 1)
+    exit(blocked ? 2 : 1)
 }
