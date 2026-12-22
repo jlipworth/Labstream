@@ -79,6 +79,13 @@ build 1669. tvOS is approved and held at **Pending Developer Release**, and macO
 shares with the other platforms, the fix needs a new build and a follow-up release on the platforms
 already released.
 
+**macOS approved and released on 2026-12-21.** After about six days at **Waiting for Review**, the
+maintainer requested an expedited review on 2026-12-21 (Apple's expedite form now takes only the app
+and platform, with no free-text reason). App Review approved macOS at 23:42 UTC the same day, so the
+entitlement explanation in the review notes was enough. macOS was released through the App Store
+Connect API on 2026-12-22 (UTC) and reached **Ready for Sale** with build 1669. tvOS remains approved
+and held at **Pending Developer Release**.
+
 `main` is squash-merged, so its commit count (the `--build-number auto` value) is about 140 below
 the integration-branch builds. Until the commit count passes 1669, pass an explicit
 `--build-number` above the last upload (check App Store Connect first: builds can be uploaded from
@@ -88,12 +95,12 @@ binary version separate when reporting release status. 1.8.0 device acceptance i
 [#403](https://github.com/jlipworth/Labstream/issues/403). PMSKit has no app-version constant; the
 runtime client identity reads the bundle version and falls back to `0.0.0`.
 
-| Product | Current source | Latest processed / selected | App Store status (2026-12-18) | Open acceptance |
+| Product | Current source | Latest processed / selected | App Store status (2026-12-22) | Open acceptance |
 | --- | --- | --- | --- | --- |
 | Apple Vision Pro (`Labstream`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | **Ready for Sale** | Physical TestFlight/device sweep (#403). |
 | iPhone and iPad (`LabstreamMobile`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | **Ready for Sale** | Physical iPhone/iPad sweep (#403); Duo App Store screenshots (#419). App Review journey passed on physical iPhone (2026-12-12). |
 | Apple TV (`LabstreamTV`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | **Approved (Pending Developer Release)** | Physical Apple TV acceptance (#246, #403). |
-| Mac (`LabstreamMac`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | **Waiting for Review** | Sandbox/live-host acceptance; 1669 TestFlight Plex smoke passed 2026-12-12. |
+| Mac (`LabstreamMac`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | **Ready for Sale** | Sandbox/live-host acceptance; 1669 TestFlight Plex smoke passed 2026-12-12. |
 
 ### 1.8.0 release build & TestFlight milestones
 
@@ -101,7 +108,7 @@ Full build-by-build TestFlight history (builds 1523–1668) lives in Git history
 
 | Date | Build | Commit | Milestone |
 | --- | --- | --- | --- |
-| 2026-12-06 / 12-11 | **1669** | `19abf9ea` (`v1.8.0-build1669`) | **Shipped App Store build (iOS & visionOS Ready for Sale; tvOS approved; macOS in review).** Adds Plex optimize queue-item folder adoption ([#568](https://github.com/jlipworth/Labstream/pull/568)) on top of all 1.8.0 milestones below. |
+| 2026-12-06 / 12-11 | **1669** | `19abf9ea` (`v1.8.0-build1669`) | **Shipped App Store build (iOS, visionOS & macOS Ready for Sale; tvOS approved, held).** Adds Plex optimize queue-item folder adoption ([#568](https://github.com/jlipworth/Labstream/pull/568)) on top of all 1.8.0 milestones below. |
 | 2026-12-05 | 1668 | `0b0b1dec` | Per-server prep cap (25), paced submissions/polls, finished-render slot release, `.stage` playback-probe type fix ([#566](https://github.com/jlipworth/Labstream/pull/566)). |
 | 2026-12-04 | 1666–1667 | `ed65a2be` | Paused Plex keepalive & one-shot session-expiry reopen, tvOS focus/browse/credits-watched fixes, chapter thumbnail cache & prefetch. |
 | 2026-11-26 | 1664 | `4ec0ae24` | Playback TLA+ error-recovery fixes ([#547](https://github.com/jlipworth/Labstream/pull/547)) + Downloads TLA+ fixes ([#505](https://github.com/jlipworth/Labstream/pull/505)). |

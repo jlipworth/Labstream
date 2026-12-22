@@ -4,7 +4,7 @@ Apple-platform Plex/Jellyfin/Emby client. App code in `Labstream/`, networking/m
 layer in `PMSKit/` (local Swift package with its own tests). The four App Store targets are
 `Labstream` (visionOS), `LabstreamMobile` (universal iOS/iPadOS), `LabstreamTV` (streaming-only
 tvOS), and `LabstreamMac` (native macOS); see `docs/RELEASES.md` for current App Store release
-status (1.8.0 build 1669 live on iOS & visionOS, tvOS approved, macOS in review). `docs/DEVELOPMENT.md`
+status (1.8.0 build 1669 live on iOS, visionOS & macOS; tvOS approved, held). `docs/DEVELOPMENT.md`
 covers build/run setup; current player ownership and the load-bearing startup, stall,
 seek/restart, cleanup, HDR/DV, and Cinema invariants live in
 `docs/PLAYBACK-ARCHITECTURE.md`.
