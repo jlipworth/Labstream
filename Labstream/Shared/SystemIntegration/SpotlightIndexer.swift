@@ -49,6 +49,9 @@ enum SpotlightIndexer {
     }
 
     static func index(_ items: [MediaItem], backend: MediaBackendKind, server: URL) {
+        #if DEBUG
+        if DebugUITestLaunchConfiguration.isEnabled { return }
+        #endif
         guard PlaybackPreferences.systemMediaSuggestionsEnabled() else { return }
         guard CSSearchableIndex.isIndexingAvailable() else { return }
         let searchable = items.compactMap { searchableItem(for: $0, backend: backend, server: server) }
@@ -66,6 +69,12 @@ enum SpotlightIndexer {
     /// as a manual stale-index cleanup action; completion reports whether CoreSpotlight
     /// accepted the delete request.
     static func deleteAll(completion: (@Sendable (Bool) -> Void)? = nil) {
+        #if DEBUG
+        if DebugUITestLaunchConfiguration.isEnabled {
+            completion?(true)
+            return
+        }
+        #endif
         CSSearchableIndex.default()
             .deleteSearchableItems(withDomainIdentifiers: [domainIdentifier]) { error in
                 if let error {

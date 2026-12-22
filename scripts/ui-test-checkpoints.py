@@ -14,6 +14,7 @@ Exit status is the test command's.
 from __future__ import annotations
 
 import argparse
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -40,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     def capture(name: str) -> None:
         display = [f"--display={args.display}"] if args.display else []
         subprocess.run(["xcrun", "simctl", "io", args.udid, "screenshot", *display,
-                        str(out / f"{name}.png")], check=True, capture_output=True)
+                        str(out / f"{name}.png")], check=True, capture_output=True, timeout=20)
 
     code, seen = driver.run(command, checkpoint_dir=checkpoints, on_checkpoint=capture,
                             log_path=out / "test.log",
@@ -51,4 +52,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # The lease owner cancels its process group with SIGTERM. Turn it into an
+    # exception so the driver can stop the test command in its own session.
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, signal.default_int_handler)
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

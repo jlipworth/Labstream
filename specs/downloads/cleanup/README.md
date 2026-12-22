@@ -13,18 +13,23 @@ swift test --package-path PMSKit --no-parallel --filter DownloadsFormalModelClea
 
 The Offline library and Download Options carry the displayed attempt into
 `DownloadManager.delete`. The model starts at the confirmation dialog. A second attempt
-may replace the first under the same key. Once a matching deletion is queued the store
+may replace the first under the same key. Cancel or dismissal clears the pending
+selection. A late confirmation for that dialog cannot queue a deletion, even if the
+row still has the same owner. Once a matching deletion is queued the store
 blocks replacement, leaves other rows' files alone and reserves paths before releasing
 the lock for the unlink. Another row can already reference the file or try to adopt it
 between selection and unlink.
 
-`DeleteSelection-Current-Confirm` checks exact ownership, preservation of shared files,
-reclamation after the last reference and eventual completion under weak fairness of
-the worker. Six mutations separately break the attempt check, the replacement barrier,
-the shared reference check, path reservation, reclamation and completion. The model
-uses one stable path, up to two attempts under one key and one other reference. It
-assumes successful commits and omits the other row's subsequent deletion.
+`DeleteSelection-Current-Confirm` checks cancellation, exact ownership, preservation
+of shared files, reclamation after the last reference and eventual completion under
+weak fairness of the worker. The late-confirmation mutation reuses a cancelled selection
+and must violate `CancelIsFinal`. Six other mutations separately break the attempt check,
+the replacement barrier, shared reference check, path reservation, reclamation and
+completion. The model uses one stable path, up to two attempts under one key and one
+other reference. It assumes successful commits and omits the other row's subsequent
+deletion.
 
+The mobile and visionOS fixture tests tap Cancel and check that the row stays actionable.
 `P7DownloadRowsTests.staleSheetConfirmationCannotDeleteReplacement` exercises the UI
 boundary. `DownloadStorePersistenceTests.deletionRespectsOtherRowsAtTheSamePath` checks
 both an existing reference and adoption during a blocked unlink with a real file.

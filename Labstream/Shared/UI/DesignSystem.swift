@@ -274,6 +274,21 @@ private struct PosterHoverEffect: ViewModifier {
 #endif
 
 #if os(tvOS)
+/// Directional entry from a centered tab or picker can skip the first card entirely.
+/// Correct the first landing only. Subsequent moves and Back keep the user's position.
+struct TVFirstCardFocus: ViewModifier {
+    let focus: FocusState<Int?>.Binding
+    @State private var entered = false
+
+    func body(content: Content) -> some View {
+        content.onChange(of: focus.wrappedValue, initial: true) { _, index in
+            guard !entered, let index else { return }
+            entered = true
+            if index != 0 { focus.wrappedValue = 0 }
+        }
+    }
+}
+
 extension View {
     /// `prefersDefaultFocus` behind an optional namespace, so rails shared across hosts
     /// can mark a default-focus card only when their screen provides a focus scope.
@@ -596,11 +611,12 @@ private struct MediaRailScrollStyleModifier: ViewModifier {
 struct SpecChip: View {
     let text: String
     var monospaced: Bool = false
+    @Environment(\.labstreamCompactWidth) private var compactWidth
 
     var body: some View {
         Text(text)
             .font(specFont)
-            .padding(.horizontal, DS.Space.md)
+            .padding(.horizontal, compactWidth ? DS.Space.sm : DS.Space.md)
             .padding(.vertical, DS.Space.xs + 1)
             .background(.thinMaterial, in: Capsule())
             .overlay(Capsule().strokeBorder(.primary.opacity(0.08), lineWidth: 0.5))

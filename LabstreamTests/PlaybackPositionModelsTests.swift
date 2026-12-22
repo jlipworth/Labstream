@@ -1,7 +1,36 @@
 import Testing
+#if os(tvOS)
+import SwiftUI
+#endif
 @testable import Labstream
 
 struct PlaybackPositionModelsTests {
+    #if os(tvOS)
+    @MainActor @Test func remoteScrubAcceleratesOnlyWithinOneContinuousDirection() {
+        var steps = TVScrubSteps()
+        for index in 0...30 {
+            let stride = steps.next(.right, continuing: index != 0, at: Double(index) / 10)
+            let expected = switch index {
+            case ..<5: 10_000
+            case ..<12: 30_000
+            case ..<30: 60_000
+            default: 120_000
+            }
+            #expect(stride == expected)
+        }
+        // A tap back after a long hold is a small correction.
+        #expect(steps.next(.left, continuing: true, at: 3.1) == 10_000)
+        for index in 32...36 {
+            _ = steps.next(.left, continuing: true, at: Double(index) / 10)
+        }
+        #expect(steps.next(.left, continuing: false, at: 3.7) == 10_000)
+        for index in 38...42 {
+            _ = steps.next(.left, continuing: true, at: Double(index) / 10)
+        }
+        #expect(steps.next(.left, continuing: true, at: 5.0) == 10_000)
+    }
+    #endif
+
     @Test func transientZeroDoesNotReplaceMeaningfulPendingEvidence() {
         let pending = PlaybackPositionSample(positionMs: 60_000,
                                              capturedAt: 10,

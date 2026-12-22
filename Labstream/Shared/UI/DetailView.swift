@@ -63,6 +63,9 @@ struct DetailView: View {
     /// may satisfy immediate Play without another authoritative metadata request.
     @State private var detailedMetadataSnapshot: MetadataSnapshot?
     @State private var presentingPlayer = false
+    #if DEBUG
+    @State private var browseFixtureFile: URL?
+    #endif
     #if !os(tvOS)
     @State private var localPlaybackRequest: LocalPlaybackRequest?
     #endif
@@ -145,11 +148,19 @@ struct DetailView: View {
     @State private var relatedShelf: [MediaItem] = []
 
     #if os(tvOS)
+    @FocusState private var tvPlayFocused: Bool
     /// The episodes before and after this one across the whole show (episode detail only), for
     /// the Previous/Next actions. Empty until the show's episode list loads.
     @State private var episodeNeighbors: EpisodeNeighbors = .none
     @Environment(\.replaceTopMediaItem) private var replaceTopMediaItem
     #endif
+
+    /// Previous/Next replaces a destination at the same stack depth. Give each
+    /// episode its own state so the old metadata and watch actions cannot survive.
+    static func destination(for item: MediaItem, originBackend: MediaBackendKind) -> some View {
+        DetailView(item: item, originBackend: originBackend)
+            .id(item.ratingKey)
+    }
 
     init(item: MediaItem, originBackend: MediaBackendKind? = nil) {
         self.item = item
@@ -286,6 +297,7 @@ struct DetailView: View {
 
             Spacer(minLength: 0)
         }
+        .defaultFocus($tvPlayFocused, true)
     }
 
     private var tvMetadataColumn: some View {
@@ -706,7 +718,18 @@ struct DetailView: View {
         // can't re-trigger it.
         .task(id: activeVersionRatingKey) {
             #if DEBUG
-            if DebugUIFixtureCatalog.isBrowseEnabled { return }
+            if DebugUIFixtureCatalog.isBrowseEnabled {
+                if SystemEntryRouter.shared.consumeAutoPlay(for: activeVersionRatingKey) != nil {
+                    let requestID = UUID()
+                    playbackRequestID = requestID
+                    isResolvingPlayback = true
+                    await startPlayback(requestID: requestID)
+                }
+                #if os(iOS)
+                await loadSimilarItems()
+                #endif
+                return
+            }
             #endif
             let autoPlay = SystemEntryRouter.shared.consumeAutoPlay(for: activeVersionRatingKey)
             if let handoff = autoPlay?.snapshot,
@@ -749,6 +772,13 @@ struct DetailView: View {
         // Keyed on the show as well: a trimmed list payload may only gain its show link once
         // full metadata hydrates.
         .task(id: episodeNeighborLoadKey) { await loadEpisodeNeighbors() }
+        .onDisappear {
+            // Select starts a request that can outlive this page. Back must
+            // invalidate it, including any late encoder returned by PlaybackInfo.
+            guard !presentingPlayer, isResolvingPlayback else { return }
+            playbackRequestID = nil
+            isResolvingPlayback = false
+        }
         #endif
         #if os(macOS)
         .sheet(isPresented: $showDownloadOptions) {
@@ -1144,10 +1174,18 @@ struct DetailView: View {
             .font(detailActionFont.weight(.semibold))
             #if os(iOS)
             .padding(.horizontal, DS.Space.sm)
+            #elseif os(tvOS)
+            // Keep the primary action centered over the file and edition pickers.
+            // With a narrower button, Up from the picker lands on Mark Watched.
+            .frame(minWidth: (detailed.media?.count ?? 0) > 1 || movieVersions.count > 1 ? 264 : nil)
             #endif
         }
         .labstreamGlassProminentButtonStyle()
         #if os(tvOS)
+        // Episode titles contain links above the actions. Select on arrival should play.
+        .focused($tvPlayFocused)
+        .accessibilityLabel(resumeLabel)
+        .accessibilityValue(isResolvingPlayback ? "Preparing video" : "")
         // Disabling the focused action during resolution forces the focus engine onto the
         // watched button before the player appears. The action guard above already rejects
         // repeat presses, so retain focus until presentation completes.
@@ -1217,7 +1255,12 @@ struct DetailView: View {
                 .font(detailActionFont)
         }
         .labstreamGlassButtonStyle()
+        #if os(tvOS)
+        // Keep the remote on the same action while the request runs. The trigger guards repeats.
+        .disabled(!metadataReadyForActions)
+        #else
         .disabled(isTogglingWatched || !metadataReadyForActions)
+        #endif
     }
 
     private var detailActionFont: Font {
@@ -1294,6 +1337,24 @@ struct DetailView: View {
 
     @ViewBuilder
     private var playerCover: some View {
+        #if DEBUG
+        if let browseFixtureFile, let playingItem {
+            CustomPlayerView(localFile: browseFixtureFile, item: playingItem,
+                             onClose: { presentingPlayer = false })
+                #if os(iOS)
+                .withMobileOrientationCoordinator(mobilePlayerOrientationCoordinator)
+                #endif
+                .customPlayerPresentationSafeArea()
+        } else {
+            streamingPlayerCover
+        }
+        #else
+        streamingPlayerCover
+        #endif
+    }
+
+    @ViewBuilder
+    private var streamingPlayerCover: some View {
         // The item currently in the cover: starts as `detailed`, then swaps to the next
         // episode on Up Next autoplay (#15). Fall back to `detailed` defensively.
         let playing = playingItem ?? detailed
@@ -1411,6 +1472,13 @@ struct DetailView: View {
     private func toggleWatched() async {
         defer { isTogglingWatched = false }
         guard !isResolvingPlayback else { return }
+        #if DEBUG
+        if DebugUIFixtureCatalog.isBrowseEnabled {
+            watchedOverride = !isWatched
+            watchedOverrideItemID = detailed.ratingKey
+            return
+        }
+        #endif
         let previousOverride = watchedOverride
         let previousOverrideItemID = watchedOverrideItemID
         guard let action = await authoritativeItemForAction() else {
@@ -1557,6 +1625,30 @@ struct DetailView: View {
         // Defense-in-depth (#15): music is filtered from browse, but never let a music item
         // launch the video player. Unreachable in normal flow.
         guard !displayedSubject.isMusic else { return }
+        #if DEBUG
+        // Browse fixtures have no authoritative server. Exercise the real cover, transport
+        // controls and dismissal using the same local file as the standalone player fixture.
+        if DebugUIFixtureCatalog.isBrowseEnabled {
+            do {
+                let file = try await DebugPlayerFixtureMedia.ensureVideoFile()
+                #if os(tvOS)
+                if ProcessInfo.processInfo.arguments.contains("--ui-testing-delay-video-open") {
+                    try await Task.sleep(for: .seconds(6))
+                }
+                #endif
+                guard !Task.isCancelled, playbackRequestID == requestID,
+                      metadataReadyForActions, !presentingPlayer else { return }
+                browseFixtureFile = file
+                playingItem = DebugPlayerFixtureMedia.browseItem(displayedSubject)
+                playbackErrorMessage = nil
+                await presentResolvedPlayer()
+            } catch {
+                guard !Task.isCancelled, playbackRequestID == requestID else { return }
+                playbackErrorMessage = "Couldn’t prepare the local video."
+            }
+            return
+        }
+        #endif
         // Presentation cache can paint this page, but it cannot select stream metadata. Reuse the
         // initial native Detail read when it is still exact-current; otherwise perform one native
         // authority-fenced read before any backend's playback path proceeds.
@@ -1583,7 +1675,6 @@ struct DetailView: View {
                                                         "quality_kbps": activeMaxVideoBitrateKbps,
                                                      ])
         playbackErrorMessage = nil
-        musicPlayer.pauseForVideo()
         playingItem = DetailPlaybackLauncher.itemWithResumeRewind(subject, resumeRewindSeconds: resumeRewindSeconds)
         switch launchBackend {
         case .plex:
@@ -1687,6 +1778,9 @@ struct DetailView: View {
         #if os(iOS)
         await mobilePlayerOrientationCoordinator.enterLandscapeBeforePresentationIfNeeded()
         #endif
+        // A slow open can still fail or be abandoned, and the remote can
+        // control music until video owns the screen. Transfer audio only now.
+        musicPlayer.pauseForVideo()
         presentingPlayer = true
     }
 

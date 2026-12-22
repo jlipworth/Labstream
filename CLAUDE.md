@@ -1,370 +1,149 @@
-# Labstream — Claude Code notes
+# Labstream — project guidance for agents
 
-Apple-platform Plex/Jellyfin/Emby client. App code in `Labstream/`, networking/model
-layer in `PMSKit/` (local Swift package with its own tests). The four App Store targets are
-`Labstream` (visionOS), `LabstreamMobile` (universal iOS/iPadOS), `LabstreamTV` (streaming-only
-tvOS), and `LabstreamMac` (native macOS); see `docs/RELEASES.md` for current App Store release
-status (1.8.0 build 1669 live on iOS & visionOS, tvOS approved, macOS in review). `docs/DEVELOPMENT.md`
-covers build/run setup; current player ownership and the load-bearing startup, stall,
-seek/restart, cleanup, HDR/DV, and Cinema invariants live in
-`docs/PLAYBACK-ARCHITECTURE.md`.
+Labstream is a Plex, Jellyfin, and Emby client. App code lives in `Labstream/`, networking and
+models in the local `PMSKit/` Swift package. See [release status](docs/RELEASES.md) for the
+current distribution record and [playback architecture](docs/PLAYBACK-ARCHITECTURE.md) for
+startup, stall, seek/restart, cleanup, HDR/DV, and Cinema invariants.
 
-## Build / install / test loop
+Use Xcode 27.1 or newer with the [required SDKs and runtimes](docs/DEVELOPMENT.md#requirements).
+Xcode picks up new Swift files through file-system-synchronized groups. Never edit the pbxproj
+to add one. Check apparent SourceKit module errors with `xcodebuild`.
 
-```sh
-# This worktree's simulator. In the main worktree this resolves to the golden
-# sim recorded in <main>/.simid; in a linked worktree it's that worktree's own cloned sim (see
-# "Worktree simulators" below). It may be Shutdown — boot it first.
-SIMID=$(scripts/worktree-sim.sh --platform visionos id)
-xcrun simctl boot "$SIMID" 2>/dev/null || true   # no-op if already booted
+## Build and verification
 
-# Build with a worktree-local DerivedData path (the product path is fixed below).
-# ⚠️ LINK-SKIP TRAP (bit us live): after a source edit xcodebuild may recompile the .o
-# but SKIP the Ld step — exit 0, no new binary, and the "fix" you then install is the OLD
-# app. Guard every fix build: delete the local DerivedData/product first, then require a
-# fresh product mtime. The install UUID check below confirms the installed copy is this
-# product; it cannot prove freshness against the source because this project uses a
-# deterministic UUID.
-# ⚠️ DETERMINISTIC LC_UUID (don't be fooled): this project emits a content-INDEPENDENT
-# Mach-O UUID — two different builds (even a real source change) produce the IDENTICAL
-# `dwarfdump --uuid`, and even a full clean rebuild reuses it. So a cross-build UUID
-# comparison CANNOT detect a stale binary, and grepping the binary for a changed string
-# is unreliable (Swift literal storage). The only thing that proves the Ld step ran is a
-# FULL clean-DerivedData build (`rm -rf "$DD"`, the worktree-local path) with exit 0 — there
-# is no incremental link to skip — plus a fresh product mtime. The UUID diff below is
-# still valid for ONE thing: confirming the INSTALLED copy == the copy you just built
-# (same build → same UUID), i.e. the STALE-PROCESS/wrong-install guard, NOT staleness vs
-# the source.
-# Use a worktree-local DerivedData path; never delete or select another worktree's product.
-DD="$PWD/build/DerivedData-visionos"
-rm -rf "$DD"
-scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj -scheme Labstream \
-  -destination "platform=visionOS Simulator,id=$SIMID" \
-  -configuration Debug -derivedDataPath "$DD" build CODE_SIGNING_ALLOWED=NO -quiet
+1. For app changes, including delegated edits, run `scripts/native-test-matrix.py affected --include-working-tree`.
+   The default plan compares commits only. Run the applicable hosted and UI suites from
+   [Testing strategy](docs/TESTING-STRATEGY.md#native-apple-matrix-driver).
+2. Acquire the [simulator lease](#worktree-simulators) before setup or boot. Use the
+   [sim-driving skill](.agents/skills/sim-driving/SKILL.md) for credential-free scenarios.
+   For manual verification use the linked clean build and
+   [install, launch, logs, screenshot and shutdown](docs/DEVELOPMENT.md#install-and-observe-a-simulator-smoke)
+   procedure. Mac runs directly on the host.
+3. Every agent or workflow that builds app code must run the affected product on this worktree's
+   simulator or isolated Mac host. Use the appropriate named evidence runner or the manual smoke.
+   Check the process stays alive, inspect the screenshot and bounded logs, and check for new
+   crashes, fatal errors and assertions. Report skipped, blocked and hardware-only checks separately.
+4. Before publishing app or docs changes, run the [core checks](docs/DEVELOPMENT.md#core-validation-commands)
+   in order, including hermetic PMSKit tests, strict MkDocs, rendered links, Mermaid and hygiene.
+   Live probes are opt-in. Keep [the manual checklist](TESTING-CHECKLIST.md) current as fixes ship.
 
-# Install + relaunch on this worktree's simulator (upgrade in place — login survives).
-# Install only the exact product from this worktree-local DerivedData path.
-APP="$DD/Build/Products/Debug-xrsimulator/Labstream.app"
-xcrun simctl install "$SIMID" "$APP"
-xcrun simctl terminate "$SIMID" org.labstream.Labstream 2>/dev/null || true
-xcrun simctl launch "$SIMID" org.labstream.Labstream
+| Product and build instructions | Scheme | Worktree platform |
+| --- | --- | --- |
+| [Apple Vision Pro](docs/DEVELOPMENT.md#build-for-the-visionos-simulator) | `Labstream` | `visionos` |
+| [iPhone and iPad](docs/DEVELOPMENT.md#build-for-an-iphone-or-ipad-simulator) | `LabstreamMobile` | `iphone`, `ipad`, `duo`, or `iphone69` for Pro Max captures |
+| [Apple TV](docs/DEVELOPMENT.md#build-for-an-apple-tv-simulator) | `LabstreamTV` | `tvos` (streaming only, no Downloads or Offline) |
+| [Mac](#mac-host-and-cleanup) | `LabstreamMac` | isolated Apple-silicon host |
 
-# Hermetic PMSKit correctness (live probes are always opt-in and excluded here)
-swift test --package-path PMSKit --no-parallel --skip 'Live.*ProbeTests'
-```
+**LINK-SKIP TRAP.** An incremental build can compile changed objects and skip linking. For every
+fix build, delete only this worktree's relevant DerivedData directory, use
+`scripts/xcodebuild-versioned.sh`, require exit 0 and a fresh product mtime, then install that
+exact product. Reuse a build only while its sources are unchanged. The Mach-O UUID can repeat
+across different binaries. A mismatch flags a wrong install, but a match cannot prove freshness.
 
-New Swift files are picked up automatically (file-system-synchronized groups) — never
-edit the pbxproj to add one.
-
-### Building the native iPad/iPhone target
-
-The mobile app target/scheme is `LabstreamMobile`; its product/display name is
-`Labstream` and it shares the bundle id `org.labstream.Labstream`.
-
-```sh
-PLATFORM=iphone                    # ipad for the regular-width path; duo for the iPhone Duo foldable
-printf '%s\n' "$PLATFORM" > .simplatform # gitignored per-worktree default
-SIMID=$(scripts/worktree-sim.sh --platform "$PLATFORM" id)
-xcrun simctl boot "$SIMID" 2>/dev/null || true
-
-DD="$PWD/build/DerivedData-ios-$PLATFORM"
-rm -rf "$DD"
-scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj -scheme LabstreamMobile \
-  -destination "platform=iOS Simulator,id=$SIMID" \
-  -configuration Debug -derivedDataPath "$DD" build CODE_SIGNING_ALLOWED=NO -quiet
-
-APP="$DD/Build/Products/Debug-iphonesimulator/Labstream.app"
-xcrun simctl install "$SIMID" "$APP"
-xcrun simctl terminate "$SIMID" org.labstream.Labstream 2>/dev/null || true
-xcrun simctl launch "$SIMID" org.labstream.Labstream
-```
-
-The required toolchain is Xcode 27.1 (iOS 27.1 SDK; its visionOS, tvOS and macOS SDKs are
-27.0). Deployment targets are iOS/iPadOS 26.1 and visionOS/tvOS/macOS 26.0. Mobile simulator
-builds require an iOS Simulator runtime compatible with the installed iOS SDK; the iPhone Duo
-device type needs the iOS 27.1 runtime. If Xcode reports the iOS platform/runtime is missing,
-install the matching runtime in Xcode Settings before treating `LabstreamMobile` as broken.
-
-### Building the native Apple TV target
-
-The tvOS release-candidate target/scheme is `LabstreamTV`. It owns a streaming-only TV shell;
-the Downloads capability, Offline destination, and download-storage settings are absent at
-compile time. Use the exact worktree Apple TV simulator rather than a generic `booted` device:
-
-```sh
-scripts/worktree-sim.sh --platform tvos setup
-SIMID=$(scripts/worktree-sim.sh --platform tvos id)
-xcrun simctl boot "$SIMID" 2>/dev/null || true
-DD="$PWD/build/DerivedData-tvos"
-rm -rf "$DD"
-
-scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj -scheme LabstreamTV \
-  -destination "platform=tvOS Simulator,id=$SIMID" -configuration Debug \
-  -derivedDataPath "$DD" build CODE_SIGNING_ALLOWED=NO
-```
-
-The complete install, launch, fixture, test, and shutdown procedures live in
-`docs/DEVELOPMENT.md` and `docs/TVOS.md`. Simulator evidence does not close physical Siri
-Remote, HDR/audio/HDMI, lifecycle, accessibility, performance, or release gates.
-
-### Installing on a physical iPhone or iPad (device testing)
-
-Simulator builds (`CODE_SIGNING_ALLOWED=NO`) will not install on hardware. Use
-`scripts/deploy-mobile-to-device.sh` (`--launch` to also launch, `--no-build` to reinstall the
-last build); the `deploy-mobile-to-device` skill and
-`docs/DEVELOPMENT.md#physical-iphone-or-ipad-install` own device selection, env vars, worktree-local
-DerivedData, and profile rules. A `No Account for Team` / missing-profile error means the user must
-sign the matching Apple ID into Xcode Settings ▸ Accounts — Claude cannot do that. Device testing
-is the USER's half; Claude owns the build/install command once signing is unblocked.
-
-### Installing on a physical Vision Pro (device testing)
-
-Use `scripts/deploy-to-device.sh` (`--launch` to also launch while the headset is awake/worn,
-`--no-build` to reinstall the last build); the `deploy-to-device` skill and
-`docs/DEVELOPMENT.md#physical-apple-vision-pro-install` own pairing, Developer Mode/same-Wi-Fi
-setup, env vars, worktree-local DerivedData, the six-day profile refusal, and the Ad Hoc/TestFlight
-alternatives. ⚠️ **Recurring signing gotcha:** `No Account for Team` / `No profiles for
-'org.labstream.Labstream'` despite a valid keychain cert means the user must sign the Apple ID into
-Xcode Settings ▸ Accounts (or install once from Xcode) — **Claude cannot do this**. Device testing
-is the USER's half; Claude owns the build/install command once signing is unblocked.
-
-### Publishing to TestFlight
-
-Use `scripts/testflight-release.py` (`preflight` → `archive` → `validate` → `upload --yes` →
-`status --wait` → `distribute --group <internal group> --yes` when needed → `select-build`, or
-`ship --group <internal group> --yes` for an on-demand build to the user's devices) via the
-`testflight-deploy` skill instead of Xcode Organizer or the App Store Connect website;
-`prune-archives` trims old Xcode archives. Product-page text and review notes live in `appstore/metadata/`;
-`scripts/asc-metadata.py push --yes` writes them back and also needs the user's go-ahead, as does
-`scripts/asc-screenshots.py upload --yes` for screenshot sets. Uploads, `ship`, `distribute`, and build selection
-need the user's explicit go-ahead;
-App Review submission is never automated. The API key comes from 1Password through a read-only
-service account token in the login Keychain (`scripts/asc.local.env`, gitignored); never print or
-commit the key, its identifiers, the team ID, or the token.
-
-### Verification expectation — a green build is NOT "done"
-
-Compiling is necessary but not sufficient. Before publishing app or docs changes, run the
-canonical core checks from `docs/DEVELOPMENT.md`: hermetic PMSKit tests
-(`swift test --package-path PMSKit --no-parallel --skip 'Live.*ProbeTests'`), then the strict
-MkDocs build followed by `uv run python scripts/check-doc-links.py --site-dir site` and
-`uv run python scripts/check-docs-mermaid.py`; `scripts/ci-hygiene.sh` runs this documentation
-sequence plus repository redaction and tooling tests. Any time you change app code — yourself OR via
-a workflow / subagent — also use `scripts/native-test-matrix.py affected` to identify the
-affected targets, then headlessly verify the applicable product actually *runs* on **this
-worktree's own simulator** (or through the isolated Mac host path). Resolve the selected
-platform with `scripts/worktree-sim.sh id` or `--platform visionos|iphone|ipad|tvos|duo`; boot it
-first because worktree simulators are created Shutdown, and never target `booted`. The
-command below is the minimum visionOS smoke; use the exact mobile/tvOS equivalents in
-`docs/DEVELOPMENT.md` for those products. Claude self-serves this passive half of the
-live-testing workflow—do not ask the user to do it:
-
-```sh
-SIMID=$(scripts/worktree-sim.sh --platform visionos id)
-xcrun simctl boot "$SIMID" 2>/dev/null || true
-DD="$PWD/build/DerivedData-visionos"
-APP="$DD/Build/Products/Debug-xrsimulator/Labstream.app"
-xcrun simctl install "$SIMID" "$APP"
-# install guard (see STALE-PROCESS trap): installed UUID must match the build you just made.
-# NOTE: LC_UUID is deterministic here (see DETERMINISTIC LC_UUID above), so this proves
-# install==build, NOT that the binary is newer than your source edit — a clean build is what
-# proves the latter. dwarfdump prints full paths (which differ), so compare only the UUID token.
-B=$(xcrun dwarfdump --uuid "$APP/Labstream" | awk '{print $2}')
-I=$(xcrun dwarfdump --uuid "$(xcrun simctl get_app_container "$SIMID" org.labstream.Labstream app)/Labstream" | awk '{print $2}')
-[ "$B" = "$I" ] && echo UUID_MATCH || echo "UUID_MISMATCH built=$B installed=$I"
-xcrun simctl terminate "$SIMID" org.labstream.Labstream 2>/dev/null || true
-xcrun simctl launch "$SIMID" org.labstream.Labstream
-xcrun simctl spawn "$SIMID" log show --last 2m --predicate 'process == "Labstream"' | tail -120
-xcrun simctl io "$SIMID" screenshot /tmp/labstream-smoke.png   # then Read it
-```
-
-Confirm: the process stays alive (no crash/`.ips`, no `fatalError`/assertion), the log is
-clean for the area you touched, and the screenshot shows the expected UI (the golden-clone
-sim is signed in to **Plex** — you should reach the browse UI, not login; it is **not**
-configured for Jellyfin/Emby). This is the default close-out for every code change.
-
-**Automated runs must self-test, not be told to.** Any workflow/subagent that builds app code
-is expected to include the applicable install→launch→log→screenshot or named platform-runner
-smoke on this worktree's own product/simulator as its final gate — it should not need to be
-spelled out in each workflow prompt. Agents own credential-free/passive and semantic runner
-artifacts where the platform supports them; full *interactive* functional testing (synthetic
-visionOS taps, interactive live-backend flows, gaze/pinch/immersive interaction, and physical
-hardware) remains the USER's half (see the `sim-driving` skill status note). Do not report an
-agent smoke as live-backend or hardware acceptance.
+**STALE-PROCESS TRAP.** A running app can survive installation, even when `simctl terminate`
+finds nothing. Relaunch and check the new process. Before attributing a crash to a fix, compare
+the report's `procLaunch` time and image UUIDs to the build time and `dwarfdump --uuid` for the
+fixed dylib. Preserve the app container and login. The configured golden visionOS simulator and
+its clones normally reach Plex browse. Fresh simulators normally show sign-in. Never assume
+Jellyfin or Emby is configured.
 
 ## Worktree simulators
 
-Each worktree gets its own simulator so parallel worktrees don't clobber each other's app
-container / login. `scripts/worktree-sim.sh` is the single source of truth; the same
-script backs both the git hook and these agent steps.
+**One booted simulator across all agents and worktrees, including the golden.** The lead
+serializes simulator build, install, launch and visual checks. Obtain the current turn before
+setup or boot. Source work and independent unit tests can continue in parallel. Check
+`xcrun simctl list devices` between turns. Shut down the leased simulator immediately with
+`xcrun simctl shutdown "$SIMID"`, including after a failed or interrupted run, before switching
+platforms or releasing the turn. Shutdown preserves login. Never target `booted`.
 
-- The **main** worktree owns the visionOS *golden* logged-in sim (recorded in
-  `<main>/.simid`). Never delete it.
-- By default, a **linked** worktree gets a `vpwt-<branch>-<hash>` visionOS clone of the
-  golden, created **shut down** (boot it yourself when building). Its UDID lives in
-  `<worktree>/.simid` (git-ignored).
-- iPhone/iPadOS work can opt into independent iOS simulators without touching the
-  visionOS golden. Use `LABSTREAM_SIM_PLATFORM=iphone` or `ipad`,
-  `scripts/worktree-sim.sh --platform iphone|ipad ...`, or a gitignored `.simplatform`
-  containing `iphone` or `ipad`; iPhone UDIDs live in `.simid-iphone`, iPad UDIDs in `.simid-ipad`.
-  App Store 6.9-inch captures use the opt-in `--platform iphone69` Pro Max-only lane
-  (`iphone69wt-*`, `.simid-iphone69`); the default iPhone lane is unchanged.
-- iPhone Duo (foldable) work uses `--platform duo` / `.simplatform` `duo`: a fresh `duowt-*`
-  simulator (UDID in `.simid-duo`) that only ever selects the iPhone Duo device type (Xcode 27.1+
-  with the iOS 27.1+ runtime) and never falls back to a slab iPhone.
-- tvOS work uses a fresh Apple TV simulator rather than cloning the visionOS golden. Select it
-  with `LABSTREAM_SIM_PLATFORM=tvos`, `scripts/worktree-sim.sh --platform tvos ...`, or a
-  gitignored `.simplatform` containing `tvos`; its UDID lives in `.simid-tvos`.
-- `scripts/worktree-sim.sh id` prints the selected platform's UDID — used as `$SIMID`
-  above. Always target `"$SIMID"`, never `booted` (which errors once two sims are up).
-
-```sh
-scripts/worktree-sim.sh install-hook   # one-time: post-checkout auto-clones on `git worktree add`
-scripts/worktree-sim.sh setup          # provision this worktree's sim (idempotent; clone bounces the golden briefly)
-scripts/worktree-sim.sh teardown       # delete this worktree's clone + .simid (run before removing the worktree)
-scripts/worktree-sim.sh teardown --all # delete every sim owned by this linked worktree
-scripts/worktree-sim.sh closeout PATH  # teardown PATH if present, then prune orphaned vpwt-*/iphonewt-*/iphone69wt-*/duowt-*/ipadwt-*/tvwt-* sims
-scripts/worktree-sim.sh prune          # sweep worktree sims whose worktree is gone (backstop after a bare `git worktree remove`)
-scripts/worktree-sim.sh --platform visionos id
-scripts/worktree-sim.sh --platform iphone id
-scripts/worktree-sim.sh --platform duo id
-scripts/worktree-sim.sh --platform ipad id
-scripts/worktree-sim.sh --platform tvos id
-```
-
-If `install-hook` warns that `core.hooksPath` is set, Git will ignore the shared hook it
-just wrote; unset that config before relying on auto-clone behavior.
-
-**Agent rule:** after creating a worktree, run `setup`; when finishing/removing one,
-prefer `scripts/worktree-sim.sh closeout PATH` from any repo worktree, or run
-`scripts/worktree-sim.sh teardown --all` inside the linked worktree **before**
-`git worktree remove`. Use `prune` immediately afterward if removal already happened.
-visionOS `setup` clones from the golden sim, which `simctl` can only do while the golden
-is **shut down**, so it briefly bounces your booted main sim — expect a ~10s blip in the
-main worktree's simulator when a new visionOS worktree sim is provisioned. iPhone/iPhone Duo/iPad
-and tvOS setup create fresh simulators from the newest compatible installed runtime instead.
-
-**Booted sims are NOT free — use a strict one-at-a-time queue.** Never run multiple
-simulators simultaneously. This is especially important when parallel agents are working
-in separate worktrees: source work and unit tests may proceed in parallel, but simulator
-build/install/launch/visual-verification turns must be serialized by the lead agent. An
-agent must obtain the current simulator lease before booting any visionOS, iPhone, iPhone Duo,
-iPad, or tvOS simulator; all other agents wait with their simulators shut down. A leased agent may use
-only one simulator at a time, must shut it down before switching platforms, and must release
-the lease before another agent boots a simulator. Do not leave the golden simulator booted
-while a linked-worktree simulator is running.
-
-**Xcode host lease.** `scripts/xcodebuild-versioned.sh` and the `agent-*-run.sh` runners hold a
-per-user OS lock (`~/.cache/labstream/xcode.lease`) shared by every worktree; wrap other Xcode
-work in `scripts/xcodebuild-lease.py run --lane NAME -- ...`. Exit 75 means the bounded wait
-timed out. Never delete the lock file to break a live lease. `scripts/workspace-status.py`,
-`issues.py`, `ci-wait.py` and `workflow-state.py` give read-only cross-worktree status, issue
-search, exact-commit CI and local receipts; see
-`docs/DEVELOPMENT.md#workflow-status-and-review-evidence`.
-
-**Shut the leased sim down immediately when its verification turn ends** —
-`xcrun simctl shutdown $(scripts/worktree-sim.sh id)` from inside the worktree (or
-`xcrun simctl shutdown <UDID>`). The lead should check `xcrun simctl list devices` between
-queued turns and proactively shut down any simulator left booted by a finished/interrupted
-agent. Shutting down ≠ teardown — it just frees RAM/CPU and the clone (and its login)
-survive for later. The **golden** sim should be booted only during its own leased main-
-worktree verification turn; it is re-booted on demand, and `setup` needs it shut down to
-clone anyway.
+- After creating a worktree, run `scripts/worktree-sim.sh --platform "$PLATFORM" setup`.
+  Resolve its exact UDID with `SIMID=$(scripts/worktree-sim.sh --platform "$PLATFORM" id)`.
+  Simulators start shut down. The script also accepts a `LABSTREAM_SIM_PLATFORM` or gitignored
+  `.simplatform` default. The optional `install-hook` sets up new worktrees unless
+  `core.hooksPath` overrides the hook.
+- Never delete the main worktree's [golden visionOS simulator](docs/DEVELOPMENT.md#bootstrap-the-first-visionos-simulator)
+  recorded in `.simid`. Linked worktrees get their own `.simid` clone. Cloning briefly shuts
+  down a running golden. Other platforms get independent devices recorded in `.simid-<platform>`.
+  Duo requires a runtime that supports the Duo device type. Never substitute a slab iPhone.
+- The [Xcode host lease](docs/DEVELOPMENT.md#shared-xcode-host-lease) is an additional per-user
+  lock at `~/.cache/labstream/xcode.lease`. The versioned build wrapper and `agent-*-run.sh`
+  runners acquire it. Wrap other Xcode work in `scripts/xcodebuild-lease.py run --lane NAME -- ...`.
+  Exit 75 means the wait timed out. Never delete the lock to break a live lease.
+  See [workflow status and receipts](docs/DEVELOPMENT.md#workflow-status-and-review-evidence)
+  for worktree, issue, CI and review evidence.
 
 ### Worktree closeout checklist
 
-Never call worktree cleanup done until the linked simulator is gone. Preferred flow:
+Check `git worktree list` at startup and close out clean, already merged linked worktrees.
+Follow the [merge-worktree skill](.agents/skills/merge-worktree/SKILL.md) in the same session
+once a PR is merged or the linked HEAD tree matches `origin/main` after fetching. Squash merges
+can leave the branch looking unmerged.
 
-```sh
-# Before removing a linked worktree that may own visionOS plus iPhone/Duo/iPad/tvOS simulators:
-cd <worktree>
-scripts/worktree-sim.sh teardown --all
-cd <main>
-git worktree remove <worktree>
-git branch -D <branch>
+1. Preserve needed gitignored artifacts in main and remove staged Mac apps from the linked worktree.
+2. Run `scripts/worktree-sim.sh closeout PATH` from any checkout, or `scripts/worktree-sim.sh teardown --all`
+   inside the linked worktree before `git worktree remove`. If already removed, run
+   `scripts/worktree-sim.sh prune` immediately.
+3. Verify the linked simulators are gone and the golden remains. Finish worktree removal and
+   branch deletion per the skill. The simulator helper alone does not remove a Git worktree.
 
-# Preferred one-command helper from any repo worktree:
-scripts/worktree-sim.sh closeout <worktree>
+Reuse the canonical per-platform directories under `build/` from the build instructions and
+device wrappers. Keep runner outputs in their own standard paths. Avoid DerivedData snapshots.
+Remove any one-off directories and worktree-staged Mac apps before finishing.
 
-# If the worktree was already removed or you are unsure:
-scripts/worktree-sim.sh prune
-xcrun simctl list devices | rg 'vpwt|iphonewt|iphone69wt|duowt|ipadwt|tvwt|<branch-fragment>' || true
-```
+## Physical devices and distribution
 
-Closeout invariant: only the main worktree owns the golden sim; linked-worktree closeout
-must remove the relevant `vpwt-*`, `iphonewt-*`, `iphone69wt-*`, `duowt-*`, `ipadwt-*`, and/or `tvwt-*` simulator and must not
-remove the golden sim.
+For a signed hardware build, use the corresponding skill and helper. Simulator builds cannot
+install on hardware. Both helpers support `--launch` and `--no-build` for a verified existing build.
 
-**Close out on merge — don't leave merged worktrees behind.** A linked worktree is finished
-once its PR is merged, or once its HEAD tree matches `origin/main` (squash merges leave the
-branch looking unmerged; check with `git fetch && git diff --quiet origin/main HEAD`). In the
-same session, carry any gitignored evidence still needed (e.g. `artifacts/` runs) into the main
-worktree, then run the checklist above through `git branch -D`. A stale linked worktree with its
-`build/` and cloned sims easily holds 40+ GB. When starting work, also check `git worktree list`
-and close out any linked worktree that is already merged and clean.
+- [iPhone or iPad](docs/DEVELOPMENT.md#physical-iphone-or-ipad-install) — `deploy-mobile-to-device`
+  and `scripts/deploy-mobile-to-device.sh`.
+- [Apple Vision Pro](docs/DEVELOPMENT.md#physical-apple-vision-pro-install) — `deploy-to-device`
+  and `scripts/deploy-to-device.sh`. Check pairing, Developer Mode, Wi-Fi and the six-day profile
+  rule. Launch while the headset is awake and worn.
 
-**`build/` hygiene.** Reuse the canonical per-platform paths (`build/DerivedData-visionos`,
-`build/DerivedData-ios-<platform>`, `build/DerivedData-tvos`, the device-deploy wrappers'
-`build/DerivedData-device-visionos` and `build/DerivedData-device-ios`, `build/macos-host/`) — they are
-deleted and rebuilt in place by the clean-build rule above. Do not create named snapshot
-DerivedData directories (`DerivedData-<platform>-before-<fix>`, `release-<label>-v<version>`,
-one-off probe/sweep dirs) to keep around for comparison; each costs 0.5–2 GB. If a one-off
-directory is genuinely needed, delete it before the task ends, along with
-`scripts/deploy-macos-to-host.sh --delete-all-staged` for any staged macOS apps.
+A missing team account or profile can require the user to sign the matching Apple ID into Xcode
+Settings → Accounts even with a valid Keychain certificate. Agents own the authorized build and
+install once signing works. The user owns physical interaction and hardware acceptance.
 
-## Native macOS host deploy/run and cleanup
+### Publishing to TestFlight
 
-There is no macOS simulator lane. Use the host helper, which builds `LabstreamMac` for
-`platform=macOS,arch=arm64`, never uses `simctl`/`devicectl`, and defaults to a
-per-worktree dev bundle id so parallel worktrees do not collide with the production
-sandbox/keychain identity:
+Follow the [testflight-deploy skill](.agents/skills/testflight-deploy/SKILL.md) and
+`scripts/testflight-release.py` for preflight, archive, validation, upload, processing,
+distribution, build selection and archive pruning. Check the latest uploaded build first.
+A squash-merged branch's commit count can be below it.
 
-```sh
-scripts/deploy-macos-to-host.sh
-scripts/deploy-macos-to-host.sh --launch
-scripts/deploy-macos-to-host.sh --no-build --launch
-```
+Require explicit user authorization for uploads, `ship`, distribution, build selection and
+changes to store metadata or screenshots (`scripts/asc-metadata.py`, `scripts/asc-screenshots.py`).
+Keep product-page text and review notes in `appstore/metadata/`. Never automate App Review
+submission. Access the App Store Connect key in 1Password through the read-only service account token in the
+login Keychain and gitignored `scripts/asc.local.env`. Never print or commit the key, its
+identifiers, the team ID or the token.
 
-Use `--use-production-bundle-id` only intentionally. The helper stages dev apps under
-`build/macos-host/<identity>/Labstream.app` and never deletes `/Applications/Labstream.app`.
+## Mac host and cleanup
 
-**macOS host cleanup rule:** because there is no simulator to tear down, clean up the host
-app/state when you are done with a macOS check, especially before closing out a worktree or
-a one-off UI/smoke identity:
+Use [the native arm64 host helper](docs/MACOS.md#build-stage-and-launch)
+`scripts/deploy-macos-to-host.sh --launch`. The isolated `Labstream Dev — <identity>` app lives
+under `build/macos-host/<identity>/`. For a clean fix build, remove only this worktree's
+`build/DerivedData-macos` first. Use `--no-build` only with a verified, unchanged product.
 
-```sh
-scripts/deploy-macos-to-host.sh --delete           # remove this identity's staged app only
-scripts/deploy-macos-to-host.sh --delete-all-staged # remove all apps staged by this worktree
-scripts/deploy-macos-to-host.sh --reset-container  # remove this identity's sandbox container only
-```
-
-Per-worktree builds are visibly labeled `Labstream Dev — <identity>` in macOS; an intentional
-production-identity build remains `Labstream`. Cleanup commands preserve sandbox containers and
-Keychain credentials unless `--reset-container` is explicitly requested.
-
-`--use-production-bundle-id` is automatically Apple-Development-signed and provisions the Mac so
-the canonical synchronized Plex-token Keychain item is accessible. Do not replace it with an ad-hoc
-build: Security rejects synchronizable token access with OSStatus `-34018`, which surfaces as a
-misleading token/session error.
-
-Production container reset is intentionally guarded and requires both
-`--use-production-bundle-id` and `--allow-production-container-reset`; do not touch the
-production container unless explicitly testing/resetting the App Store identity. For old
-manual identities, inspect `~/Library/Containers/org.labstream.Labstream.dev.*` and remove
-only stale dev containers after confirming they do not correspond to an active worktree.
-Current contributor guidance: `docs/MACOS.md`.
+- After verification use `--delete` for that identity or `--delete-all-staged` for all apps
+  staged by this worktree. Preserve `/Applications/Labstream.app`, sandbox containers and
+  Keychain credentials. Check [cleanup rules](docs/MACOS.md#cleanup) before a deliberate
+  `--reset-container`. Remove stale `~/Library/Containers/org.labstream.Labstream.dev.*`
+  identities only after ruling out every active worktree.
+- Reserve `--use-production-bundle-id` for intentional production identity testing. Keep the
+  helper's Apple Development signing and provisioning. Ad-hoc builds fail synchronized Plex
+  Keychain access with OSStatus `-34018`. A production reset requires an explicit request
+  and both `--use-production-bundle-id` and `--allow-production-container-reset`.
 
 ## Live-testing workflow
 
-Use the named platform runners in `docs/TESTING-STRATEGY.md`: semantic XCUITest for iPhone/iPad,
-the isolated Accessibility runner for macOS, XCUITest/XCUIRemote for tvOS, and for visionOS the
-passive/probe-first runner plus the `LabstreamVisionUITests` element-query XCUITest lane
-(`visionos-ui-smoke`), both documented by the **`sim-driving` skill**. Xcode Device Interaction is an
-iPhone/iPad exploratory path only; it is not the durable regression contract and does not support
-the visionOS simulator. On Xcode 27, do not use free-form/coordinate clicking
-for visionOS. Hand off authentication, gaze/hover, pinch-drag, immersive UI, and
-hardware-only checks to the user/headset. Self-serve runner artifacts, screenshots, and logs rather
-than asking the user to collect them.
+Use [named evidence runners](docs/TESTING-STRATEGY.md#named-agent-evidence-runners) and collect
+the screenshots and logs yourself. XCUITest supports semantic element taps on visionOS.
+Never use free-form or coordinate clicking there. Xcode Device Interaction is for exploratory
+iPhone/iPad use only. Keep authentication that needs a person, gaze, pinch-drag, immersive UI
+and physical checks with the user. Fixture results cannot establish live-server or hardware
+acceptance, including Siri Remote, HDR/audio/HDMI, lifecycle, accessibility and performance.
 
 For post-reproduction logs or evidence bundles, use the **`diagnostic-triage` skill**. Do not
 open or paste complete diagnostic JSONL directories or broad unified logs into conversation
@@ -372,35 +151,10 @@ context by default. Run deterministic summarization/deduplication first, read it
 and escalate only to a named source window with a stated reason. Every subsequent evidence pull
 must be diffed against the prior bundle before its raw contents are read.
 
-```sh
-# SIMID is this worktree's visionOS sim (see Build block / "Worktree simulators"); always target it
-# explicitly even though simulator turns are serialized; never target `booted`.
-SIMID=$(scripts/worktree-sim.sh --platform visionos id)
-
-# Claude takes its own screenshots after the user interacts
-xcrun simctl io "$SIMID" screenshot /tmp/labstream-test.png   # then Read the PNG
-
-# Claude reads app-owned NSLog/os.Logger messages itself; AppDiagnostics also records
-# bounded machine-readable evidence for probe/diagnostic workflows.
-xcrun simctl spawn "$SIMID" log show --last 5m --predicate 'process == "Labstream"'
-```
-
-⚠️ STALE-PROCESS TRAP (bit us live): a running copy of the app can survive
-`simctl install` (and `terminate` may report "found nothing to terminate" while it
-lives on), so the user can keep interacting with the OLD binary after a fix is
-installed. Before concluding a fix failed from a new .ips crash report, check the
-report's `procLaunch` time and image UUIDs against the build time / `dwarfdump --uuid`
-of the fixed dylib.
-
 When a fix is speculative, instrument it with the app's `os.Logger`/`AppDiagnostics` (or
 existing `NSLog` path) and read the log after the user exercises it — one build cycle instead of
 two. If `NSLog` is used, never pass a dynamic raw string as its format; use a format such as
 `NSLog("%@", str)`.
-
-SourceKit diagnostics like "No such module 'PMSKit'/'UIKit'" are phantom noise in this
-project — `xcodebuild` is the only truth.
-
-Manual test plan: `TESTING-CHECKLIST.md` (keep it updated as fixes ship).
 
 **Keep growing the headless tooling.** Treat `scripts/` (and the in-app probes and hermetic
 tests they drive) as a continuously improved asset. Whenever a task needed a manual, ad hoc, or
@@ -447,23 +201,16 @@ every match to the user, and review those files line by line rather than trustin
 
 ## Documentation information architecture
 
-Evaluate factual accuracy and document placement together. Classify before creating: current
-published guidance stays directly under `docs/`; active implementation/acceptance work uses
-`docs/plans/`; unresolved investigation uses `docs/research/`; immutable point-in-time audits and
-profiles use `docs/evidence/`; completed or superseded context uses `docs/archive/`. Never create a
-tool-branded hierarchy such as `docs/superpowers/`, and do not split one coherent program into
-separate design and implementation plans when one durable plan is sufficient.
+Follow the [documentation lifecycle](docs/CONTRIBUTING.md#documentation-information-architecture).
+Keep current guidance under `docs/`, active work in `docs/plans/`, unresolved investigations in
+`docs/research/` and point-in-time audits in `docs/evidence/`. Promote durable behavior, then
+retire completed or superseded material to Git history per [the archive policy](docs/archive/README.md).
+Avoid tool-branded directories and duplicate plans for the same program.
 
-Keep published URLs stable unless a move has concrete semantic benefit. Promote proven behavior
-into canonical current docs, then archive completed plans and resolved reviews. During moves,
-preserve historical prose while repairing live links, nav, scripts, and current instructions.
-Co-locate Mermaid source with the canonical prose; include accessible title/description and
-complete adjacent prose, and update the diagram whenever depicted behavior or ownership changes.
-After any documentation content or path change, run the strict MkDocs build first, then
-`uv run python scripts/check-doc-links.py --site-dir site` for rendered-site targets/anchors,
-`uv run python scripts/check-docs-mermaid.py`, and `scripts/ci-hygiene.sh` (which reruns the
-published checks plus tooling tests). Also search unpublished plan/research/evidence/archive
-lanes for links that MkDocs cannot see.
+Keep published URLs stable. Repair live links, navigation, scripts and instructions during moves.
+Maintain accessible Mermaid source beside complete explanatory prose whenever the depicted
+ownership or behavior changes. For any docs edit run the [documentation checks in order](docs/DEVELOPMENT.md#core-validation-commands)
+and search unpublished plans, research, evidence and archive links as well.
 
 ## Hard constraints (do not regress)
 

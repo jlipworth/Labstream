@@ -2,6 +2,31 @@ import Foundation
 import PMSKit
 import SwiftUI
 
+/// A hold can skip minutes at a time. A correction or a new seek starts at ten seconds.
+struct TVScrubSteps {
+    private var lastDirection: MoveCommandDirection?
+    private var lastStep: TimeInterval = 0
+    private var streak = 0
+
+    mutating func next(_ direction: MoveCommandDirection, continuing: Bool,
+                       at now: TimeInterval = Date.timeIntervalSinceReferenceDate) -> Int {
+        let interval = now - lastStep
+        if continuing, direction == lastDirection, (0..<0.4).contains(interval) {
+            streak += 1
+        } else {
+            streak = 0
+        }
+        lastDirection = direction
+        lastStep = now
+        return switch streak {
+        case ..<5: 10_000
+        case ..<12: 30_000
+        case ..<30: 60_000
+        default: 120_000
+        }
+    }
+}
+
 // Target-exclusive TV presentation, focus, and remote-input leaf for the shared player chrome.
 /// Explicit focus ownership keeps a hidden player surface in the remote responder chain, then
 /// restores focus to real chrome controls when any directional command reveals them.
@@ -17,11 +42,16 @@ enum TVPlayerFocus: Hashable {
     case hiddenSurface
     /// Skip Intro / Skip Credits. Rendered whether or not the chrome is visible.
     case skipMarker
-    /// The Up Next card's Play Now button.
+    /// Both choices must claim focus so a pending focus retry cannot override Cancel.
     case upNextPrimary
-    /// The primary action of a center dialog: the transcode-consent prompt's Allow button, the
-    /// failure card's Retry, or the reconnecting card's Close.
+    case upNextCancel
+    /// The consent and failure cards can replace each other in one render.
+    case transcodeAllow
+    case transcodeDecline
+    /// Retry on failure or Close while reconnecting.
     case statusPrimary
+    case failureClose
+    case failureReport
 }
 /// Renders nothing but the label, focused or not. The hidden-chrome input owner must be
 /// invisible: every built-in tvOS button style paints a focused platter over its label,
@@ -129,13 +159,15 @@ extension CustomPlayerChrome {
             .accessibilityValue(format(ms: scrubState.displayedPositionMs))
             .overlay(alignment: .topLeading) {
                 if scrubState.isDragging, isFocused {
+                    // Keep the bottom edge above the entire menu strip, whether
+                    // the preview is just a clock or also has a thumbnail.
+                    let center = TrickPlayPreviewGeometry.cardCenterX(
+                        pointerX: Double(geometry.size.width * fraction),
+                        trackWidth: Double(geometry.size.width),
+                        cardWidth: 210)
                     trickPlayPreview
                         .fixedSize()
-                        .position(x: CGFloat(TrickPlayPreviewGeometry.cardCenterX(
-                            pointerX: Double(geometry.size.width * fraction),
-                            trackWidth: Double(geometry.size.width),
-                            cardWidth: 210
-                        )), y: trickPlayProvider == nil ? -34 : -112)
+                        .position(x: CGFloat(center), y: trickPlayProvider == nil ? -138 : -198)
                         .zIndex(20)
                 }
             }
@@ -151,23 +183,13 @@ extension CustomPlayerChrome {
         switch direction {
         case .left, .right:
             guard scrubState.durationMs > 0 else { return }
+            let strideMs = tvScrubSteps.next(direction, continuing: scrubState.isDragging)
             if !scrubState.isDragging {
                 // Seed from the displayed position, not the raw player clock: while a prior
                 // committed seek is still rebuilding the stream, currentResumeMs can report
                 // the pre-seek offset and a rapid second scrub would restart from there.
                 scrubState.beginDrag(livePositionMs: scrubState.displayedPositionMs)
             }
-            // Press-streak acceleration: hammering the direction, or holding it (repeats come
-            // from TVDirectionHoldMonitor, not from onMoveCommand), escalates the
-            // stride, so long titles are traversable without giving up fine-grained steps.
-            let now = Date()
-            if now.timeIntervalSince(tvScrubLastStepAt) < 0.4 {
-                tvScrubStreak += 1
-            } else {
-                tvScrubStreak = 0
-            }
-            tvScrubLastStepAt = now
-            let strideMs = Self.tvScrubStride(streak: tvScrubStreak)
             let delta = direction == .right ? strideMs : -strideMs
             let target = min(max(scrubState.displayedPositionMs + delta, 0), scrubState.durationMs)
             scrubState.updateDrag(fraction: Double(target) / Double(scrubState.durationMs))
@@ -180,18 +202,6 @@ extension CustomPlayerChrome {
             // never sees the press and cannot restart the auto-hide countdown — captured
             // evidence showed the chrome hiding mid-strip-traversal 5s after the reveal.
             scheduleChromeHideIfNeeded()
-        }
-    }
-
-    /// Stride for the Nth consecutive step of a streak (rapid presses, or the repeats of a
-    /// hold at about eight a second): fine steps first, then faster the longer it runs, so a
-    /// three-hour film is crossed in well under half a minute.
-    static func tvScrubStride(streak: Int) -> Int {
-        switch streak {
-        case ..<5: 10_000
-        case ..<12: 30_000
-        case ..<30: 60_000
-        default: 120_000
         }
     }
 
@@ -296,6 +306,7 @@ extension CustomPlayerChrome {
     /// appearance changes, so closing a submenu (which restores focus to its strip button)
     /// is not mistaken for a priority action appearing.
     var tvPriorityFocusCandidate: TVPlayerFocus? {
+        if controller.videoTranscodeConsent.isPending { return .transcodeAllow }
         if tvStatusPrimaryTakesFocus { return .statusPrimary }
         if controller.skipMarker.active != nil { return .skipMarker }
         if tvUpNextPrimaryAvailable { return .upNextPrimary }
@@ -310,12 +321,11 @@ extension CustomPlayerChrome {
         return false
     }
 
-    /// The dialogs whose primary action is moved into focus on appearance: the transcode
-    /// prompt (Allow) and the failure card (Retry). The reconnecting card's only action is
+    /// Only the failure card takes focus on appearance. The reconnecting card's only action is
     /// Close, which ends playback, so a stray Select during a transient reconnect must not hit
     /// it — that card is reachable (focus section, Up fallback) but never auto-focused.
     var tvStatusPrimaryTakesFocus: Bool {
-        if controller.videoTranscodeConsent.isPending { return true }
+        if controller.videoTranscodeConsent.isPending { return false }
         if case .failed = controller.transportStatus.activeStatus { return true }
         return false
     }
@@ -326,6 +336,9 @@ extension CustomPlayerChrome {
 
     /// Whether `target` is currently rendered and focusable (see the chrome body's conditions).
     func tvFocusTargetIsValid(_ target: TVPlayerFocus) -> Bool {
+        if tvChromeHeldByPrompt {
+            return selectedMenu == nil && (target == .transcodeAllow || target == .transcodeDecline)
+        }
         switch target {
         case .hiddenSurface:
             return !shouldShowChrome && tvPriorityFocusTarget == nil
@@ -333,10 +346,14 @@ extension CustomPlayerChrome {
             return shouldShowChrome
         case .skipMarker:
             return selectedMenu == nil && controller.skipMarker.active != nil
-        case .upNextPrimary:
+        case .upNextPrimary, .upNextCancel:
             return selectedMenu == nil && tvUpNextPrimaryAvailable
+        case .transcodeAllow, .transcodeDecline:
+            return false
         case .statusPrimary:
             return selectedMenu == nil && tvStatusPrimaryAvailable
+        case .failureClose, .failureReport:
+            return selectedMenu == nil && tvStatusPrimaryTakesFocus
         }
     }
 
@@ -361,10 +378,11 @@ extension CustomPlayerChrome {
         tvEvidenceLog("priorityFocus \(String(describing: old)) -> \(String(describing: new))")
         // A dismissed dialog (e.g. the consent prompt, which held the chrome) releases the
         // chrome: restart the auto-hide countdown it suppressed.
-        if old == .statusPrimary, new != .statusPrimary { scheduleChromeHideIfNeeded() }
+        if old == .statusPrimary || old == .transcodeAllow,
+           new != .statusPrimary && new != .transcodeAllow { scheduleChromeHideIfNeeded() }
         guard selectedMenu == nil else { return }
         if let new {
-            guard new == .statusPrimary || !scrubState.isDragging else { return }
+            guard new == .statusPrimary || new == .transcodeAllow || !scrubState.isDragging else { return }
             tvEnsureFocus(new)
         } else if tvPlayerFocus == nil || tvPlayerFocus.map(tvFocusTargetIsValid) == false {
             tvEnsureFocus(shouldShowChrome ? tvDefaultChromeFocus : .hiddenSurface)
@@ -385,24 +403,24 @@ extension CustomPlayerChrome {
         }
     }
 
-    /// Writes `tvPlayerFocus` after the render pass that (re)introduces the target view, then
-    /// VERIFIES the write stuck. A `@FocusState` write that races the view's insertion is
-    /// silently dropped and resets to nil; captured evidence (TVUI-024 flake) shows the focus
-    /// engine then auto-picks an item outside the chrome's command scope and every subsequent
-    /// remote press bypasses SwiftUI. Outside an open submenu, nil focus is never a valid
-    /// resting state for the player, so a nil observed after the write is always a dropped
-    /// write — retry, bounded so a torn-down player can't loop.
-    func tvEnsureFocus(_ target: TVPlayerFocus, attempt: Int = 0) {
-        Task { @MainActor in
-            await Task.yield()
-            guard selectedMenu == nil else { return }
-            guard tvFocusTargetIsValid(target) else { return }
-            tvPlayerFocus = target
-            guard attempt < 4 else { return }
-            try? await Task.sleep(for: .milliseconds(120))
-            if tvPlayerFocus == nil, selectedMenu == nil {
-                tvEvidenceLog("focus write \(String(describing: target)) dropped; retry \(attempt + 1)")
-                tvEnsureFocus(target, attempt: attempt + 1)
+    /// A write during presentation can be dropped. Only the newest request may
+    /// retry it. In particular, a pending timeline retry must not claim focus
+    /// after the consent card has appeared (#642).
+    func tvEnsureFocus(_ target: TVPlayerFocus) {
+        tvFocusRequest?.cancel()
+        let priority = tvPriorityFocusTarget
+        tvFocusRequest = Task { @MainActor in
+            for attempt in 0...4 {
+                await Task.yield()
+                guard !Task.isCancelled, selectedMenu == nil,
+                      tvPriorityFocusTarget == priority, tvFocusTargetIsValid(target) else { return }
+                if attempt > 0 {
+                    guard tvPlayerFocus == nil else { return }
+                    tvEvidenceLog("focus write \(String(describing: target)) dropped; retry \(attempt)")
+                }
+                tvPlayerFocus = target
+                guard attempt < 4 else { return }
+                try? await Task.sleep(for: .milliseconds(120))
             }
         }
     }
@@ -425,6 +443,7 @@ extension CustomPlayerChrome {
         guard selectedMenu == nil else { return nil }
         if controller.skipMarker.active != nil { return .skipMarker }
         if tvUpNextPrimaryAvailable { return .upNextPrimary }
+        if controller.videoTranscodeConsent.isPending { return .transcodeAllow }
         if tvStatusPrimaryAvailable { return .statusPrimary }
         return nil
     }

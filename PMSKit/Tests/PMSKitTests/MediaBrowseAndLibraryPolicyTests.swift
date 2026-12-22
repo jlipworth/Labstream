@@ -372,6 +372,8 @@ struct IncrementalPagingStateTests {
         let acceptedSecond = state.acceptPage(["3"], reportedTotal: nil, token: second)
         #expect(acceptedSecond)
         #expect(state.isTerminal)
+        #expect(state.loadedIDs == ["1", "2", "3"])
+        #expect(state.beginRequest(offset: 3) == nil)
 
         state.refresh(identity: "a")
         let empty = state.beginRequest(offset: 0)!
@@ -418,6 +420,42 @@ struct IncrementalPagingStateTests {
         _ = state.acceptPage(["1", "1", "2"], reportedTotal: nil, token: token)
         #expect(state.loadedIDs == ["1", "2"])
         #expect(state.nextOffset == 3)
+    }
+
+    @Test func overlappingPagesDeduplicateUntilRefreshAndRetainServerOffsets() throws {
+        var state = IncrementalPagingState(identity: "rail", pageSize: 3)
+        for (offset, ids) in [(0, ["a", "b", "a"]), (3, ["b", "c", "d"]), (6, ["d", "a", "c"])] {
+            let pending = state.beginRequest(offset: offset)
+            let request = try #require(pending)
+            let accepted = state.acceptPage(ids, reportedTotal: 9, token: request)
+            #expect(accepted)
+            #expect(state.nextOffset == offset + ids.count)
+        }
+        #expect(state.loadedIDs == ["a", "b", "c", "d"])
+        #expect(state.isTerminal)
+        #expect(state.beginRequest(offset: 9) == nil)
+        state.refresh(identity: "rail")
+        let freshRequest = state.beginRequest(offset: 0)
+        let fresh = try #require(freshRequest)
+        let accepted = state.acceptPage(["b", "a"], reportedTotal: 2, token: fresh)
+        #expect(accepted)
+        #expect(state.loadedIDs == ["b", "a"])
+    }
+
+    @Test func restoringAPreviousPageSizeDoesNotReadmitAnOldRequest() throws {
+        var state = IncrementalPagingState(identity: "rail", pageSize: 1)
+        let oldRequest = state.beginRequest(offset: 0)
+        let old = try #require(oldRequest)
+        state.refresh(identity: "rail", pageSize: 2)
+        #expect(state.pageSize == 2)
+        state.refresh(identity: "rail", pageSize: 1)
+        let freshRequest = state.beginRequest(offset: 0)
+        let fresh = try #require(freshRequest)
+        let acceptedOld = state.acceptPage(["old"], reportedTotal: 1, token: old)
+        #expect(!acceptedOld)
+        let acceptedFresh = state.acceptPage(["fresh"], reportedTotal: 1, token: fresh)
+        #expect(acceptedFresh)
+        #expect(state.loadedIDs == ["fresh"])
     }
 }
 

@@ -102,6 +102,10 @@ struct SettingsView: View {
         }
         .modifier(SettingsNavigationTitle(category: category))
         .onAppear {
+            #if DEBUG
+            // A synthetic browse session must leave the installed user's quality keys alone.
+            if DebugUIFixtureCatalog.isBrowseEnabled { return }
+            #endif
             PlaybackPreferences.migrateLegacyQualityIfNeeded()
             homeMaxVideoBitrateKbps = PlaybackPreferences.qualityKbps(forDefaultsKey: PlaybackPreferences.Keys.homeQualityKbps)
             remoteMaxVideoBitrateKbps = PlaybackPreferences.qualityKbps(forDefaultsKey: PlaybackPreferences.Keys.remoteQualityKbps)
@@ -129,22 +133,8 @@ struct SettingsView: View {
         .reportProblemSheet(isPresented: $presentingFeedback, source: "settings")
         #if os(tvOS)
         .fullScreenCover(isPresented: $presentingLogShare) {
-            TVDiagnosticLogShareScreen(reportText: diagnosticReportText)
+            TVDiagnosticLogShareScreen { diagnosticReportText }
         }
-        #if DEBUG
-        // UI tests cannot reliably walk the long lazy form with the remote; open it directly.
-        .task {
-            guard DebugUITestLaunchConfiguration.isEnabled else { return }
-            let arguments = ProcessInfo.processInfo.arguments
-            if arguments.contains("--ui-testing-present-feedback") {
-                presentingFeedback = true
-            } else if arguments.contains("--ui-testing-present-log-share") {
-                // Seed an event so the screen has a log to serve.
-                AppDiagnostics.setEnabled(true)
-                presentingLogShare = true
-            }
-        }
-        #endif
         #endif
         .confirmationDialog(differentServerConfirmationTitle,
                             isPresented: differentServerConfirmationBinding,
@@ -207,24 +197,50 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder
+    private func settingsPicker<Selection: Hashable, Options: View, Title: View>(
+        selection: Binding<Selection>, @ViewBuilder content: () -> Options, @ViewBuilder label: () -> Title
+    ) -> some View {
+        let picker = Picker(selection: selection, content: content, label: label)
+        #if os(tvOS)
+        // The automatic pushed picker opens an empty page on TV. A menu keeps
+        // focus in the form, but shows only its value, so retain the row title.
+        LabeledContent {
+            picker.pickerStyle(.menu)
+        } label: { label() }
+        #else
+        picker
+        #endif
+    }
+
     // MARK: Playback
 
     private var playbackSection: some View {
         SwiftUI.Section {
-            Picker(selection: $homeMaxVideoBitrateKbps) {
+            settingsPicker(selection: $homeMaxVideoBitrateKbps) {
                 qualityRows
             } label: {
                 Label("Home / Local Quality", systemImage: "house")
             }
+            .accessibilityIdentifier("settings.quality.local")
+            #if os(tvOS)
+            .accessibilityLabel("Home / Local Quality")
+            .accessibilityValue(StreamingQuality.label(kbps: homeMaxVideoBitrateKbps))
+            #endif
             .onChange(of: homeMaxVideoBitrateKbps) { _, newValue in
                 PlaybackPreferences.setQualityKbps(newValue, forDefaultsKey: PlaybackPreferences.Keys.homeQualityKbps)
             }
 
-            Picker(selection: $remoteMaxVideoBitrateKbps) {
+            settingsPicker(selection: $remoteMaxVideoBitrateKbps) {
                 qualityRows
             } label: {
                 Label("Internet / Remote Quality", systemImage: "globe")
             }
+            .accessibilityIdentifier("settings.quality.remote")
+            #if os(tvOS)
+            .accessibilityLabel("Internet / Remote Quality")
+            .accessibilityValue(StreamingQuality.label(kbps: remoteMaxVideoBitrateKbps))
+            #endif
             .onChange(of: remoteMaxVideoBitrateKbps) { _, newValue in
                 PlaybackPreferences.setQualityKbps(newValue, forDefaultsKey: PlaybackPreferences.Keys.remoteQualityKbps)
             }
@@ -233,7 +249,7 @@ struct SettingsView: View {
                 Label("Auto Play Up Next", systemImage: "forward.end")
             }
 
-            Picker(selection: $upNextCountdownSeconds) {
+            settingsPicker(selection: $upNextCountdownSeconds) {
                 ForEach([0, 5, 10, 15, 30, 60], id: \.self) { seconds in
                     Text(seconds == 0 ? "Immediate" : "\(seconds)s").tag(seconds)
                 }
@@ -242,7 +258,7 @@ struct SettingsView: View {
             }
             .disabled(!autoPlayUpNext)
 
-            Picker(selection: $resumeRewindSeconds) {
+            settingsPicker(selection: $resumeRewindSeconds) {
                 ForEach([0, 5, 10, 15, 30, 60], id: \.self) { seconds in
                     Text(seconds == 0 ? "None" : "\(seconds)s").tag(seconds)
                 }
@@ -250,13 +266,13 @@ struct SettingsView: View {
                 Label("Rewind on Resume", systemImage: "gobackward")
             }
 
-            Picker(selection: skipIntroModeBinding) {
+            settingsPicker(selection: skipIntroModeBinding) {
                 skipModeRows
             } label: {
                 Label("Skip Intro", systemImage: "forward.frame")
             }
 
-            Picker(selection: skipCreditsModeBinding) {
+            settingsPicker(selection: skipCreditsModeBinding) {
                 skipModeRows
             } label: {
                 Label("Skip Credits", systemImage: "forward.end.alt")
@@ -297,7 +313,7 @@ struct SettingsView: View {
 
     private var audioSubtitlesSection: some View {
         SwiftUI.Section {
-            Picker(selection: $preferredAudioLanguage) {
+            settingsPicker(selection: $preferredAudioLanguage) {
                 ForEach(PlaybackLanguageOption.common) { option in
                     Text(option.label).tag(option.id)
                 }
@@ -305,7 +321,7 @@ struct SettingsView: View {
                 Label("Preferred Audio", systemImage: "speaker.wave.2")
             }
 
-            Picker(selection: Binding(
+            settingsPicker(selection: Binding(
                 get: { preferredSubtitleLanguage },
                 set: { language in
                     preferredSubtitleLanguage = language
@@ -319,7 +335,7 @@ struct SettingsView: View {
                 Label("Preferred Subtitles", systemImage: "captions.bubble")
             }
 
-            Picker(selection: Binding(
+            settingsPicker(selection: Binding(
                 get: { SubtitleAutoSelectMode(rawValue: subtitleAutoSelectModeRaw) ?? .manual },
                 set: { subtitleAutoSelectModeRaw = $0.rawValue }
             )) {
@@ -330,7 +346,7 @@ struct SettingsView: View {
                 Label("Auto-select Subtitles", systemImage: "text.bubble")
             }
 
-            Picker(selection: Binding(
+            settingsPicker(selection: Binding(
                 get: { SubtitleBurnMode(rawValue: subtitleBurnModeRaw) ?? .automatic },
                 set: { subtitleBurnModeRaw = $0.rawValue }
             )) {
@@ -453,7 +469,7 @@ struct SettingsView: View {
                     Text("No Plex servers discovered.")
                         .foregroundStyle(.secondary)
                 } else {
-                    Picker(selection: Binding(
+                    settingsPicker(selection: Binding(
                         get: { appModel.selectedServer?.clientIdentifier ?? "" },
                         set: { serverID in
                             guard !serverID.isEmpty,
@@ -544,6 +560,11 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(rediscovering || selectingPlexServerID != nil || checkingPlexServers)
+                #if DEBUG
+                // Rediscovery contacts the Plex account service independently of
+                // the local fixture server URL.
+                .disabled(DebugUIFixtureCatalog.isBrowseEnabled)
+                #endif
             case .jellyfin, .emby:
                 let backend = appModel.activeBackend
                 if let url = appModel.mediaBrowserServerBaseURL(for: backend) {

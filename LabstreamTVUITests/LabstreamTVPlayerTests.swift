@@ -48,10 +48,9 @@ final class LabstreamTVPlayerTests: XCTestCase {
 
     /// Revealed chrome must give deterministic initial focus to the timeline and allow
     /// remote traversal into EVERY player menu the fixture offers; closing each menu
-    /// must restore focus to its originating button. The local fixture has no Quality menu
-    /// (no server reload available); Quality is covered by live-Plex validation.
+    /// must restore focus to its originating button. Only a live stream can test a quality reload.
     func testRevealedChromeReachesMenusAndRestoresFocus() throws {
-        let app = launchPlayerFixture()
+        let app = launchPlayerFixture(extraArguments: ["--ui-testing-player-all-menus"])
         try awaitAutoHide(app)
 
         XCUIRemote.shared.press(.down)
@@ -62,28 +61,38 @@ final class LabstreamTVPlayerTests: XCTestCase {
         // Up moves from the timeline into the menu strip. The full-width timeline gives the
         // engine latitude on WHICH strip button it enters, so walk Left to the strip's start.
         XCUIRemote.shared.press(.up)
-        let firstMenu = app.buttons["Subtitles"]
+        let firstMenu = app.buttons["Quality"]
         XCTAssertTrue(firstMenu.waitForExistence(timeout: 3))
         for _ in 0..<5 where !firstMenu.hasFocus {
             XCUIRemote.shared.press(.left)
             if waitForFocus(firstMenu, timeout: 1) { break }
         }
 
-        // Strip order in the fixture (Quality absent): open and close every menu, moving
+        // Open and close every menu in the streaming layout, moving
         // right one button at a time. Auto-hide never fires while a menu is open, and the
         // strip stays visible between menus because closing restores focus into the strip.
-        let menus = ["Subtitles", "Audio", "Chapters", "Speed", "Stats"]
+        let menus = ["Quality", "Subtitles", "Audio", "Chapters", "Speed", "Stats"]
         for (index, title) in menus.enumerated() {
             let button = app.buttons[title]
             XCTAssertTrue(button.waitForExistence(timeout: 3), "\(title) button should exist")
             XCTAssertTrue(waitForFocus(button), "menu strip focus should reach \(title)")
 
             XCUIRemote.shared.press(.select)
-            XCTAssertTrue(app.buttons["Close menu"].waitForExistence(timeout: 3),
+            let close = app.buttons["Close menu"]
+            XCTAssertTrue(close.waitForExistence(timeout: 3),
                           "\(title) menu should open")
+            if title == "Quality" {
+                XCTAssertTrue(app.buttons["playback.quality.8000"].waitForExistence(timeout: 3))
+            }
             attachScreen(named: "\(title) menu", app: app)
 
-            XCUIRemote.shared.press(.menu)
+            if title == "Stats" {
+                for _ in 0..<4 where !close.hasFocus { XCUIRemote.shared.press(.up) }
+                XCTAssertTrue(waitForFocus(close), "The close button must be reachable with Up")
+                XCUIRemote.shared.press(.select)
+            } else {
+                XCUIRemote.shared.press(.menu)
+            }
             XCTAssertTrue(button.waitForExistence(timeout: 3),
                           "closing \(title) should return to the chrome, not exit playback")
             XCTAssertTrue(waitForFocus(button),
@@ -208,6 +217,10 @@ final class LabstreamTVPlayerTests: XCTestCase {
         sleep(1)
         let held = clockSeconds(timeline.value)
         attachScreen(named: "timeline after holding right", app: app)
+        let preview = app.descendants(matching: .any)["Scrub preview"].firstMatch
+        XCTAssertTrue(preview.exists)
+        XCTAssertLessThan(preview.frame.maxY, app.buttons["Chapters"].frame.minY,
+                          "The draft clock must leave the menu strip readable")
         XCTAssertGreaterThanOrEqual(held - before, 60,
                                     "a 3s hold moved the draft only \(held - before)s")
 
@@ -215,9 +228,11 @@ final class LabstreamTVPlayerTests: XCTestCase {
         sleep(2)
         XCTAssertEqual(clockSeconds(timeline.value), held, "scrub kept going after release")
 
+        XCUIRemote.shared.press(.left)
+        XCTAssertEqual(clockSeconds(timeline.value), held - 10, "one Left should make a small correction")
         XCUIRemote.shared.press(.left, forDuration: 2)
         sleep(1)
-        XCTAssertLessThan(clockSeconds(timeline.value), held, "holding Left should scrub back")
+        XCTAssertLessThan(clockSeconds(timeline.value), held - 10, "holding Left should scrub back")
         XCUIRemote.shared.press(.menu)
     }
 
@@ -271,6 +286,96 @@ final class LabstreamTVPlayerTests: XCTestCase {
         XCUIRemote.shared.press(.menu)
     }
 
+    func testUpNextCancelReturnsFocusToTheTimeline() throws {
+        let app = launchWithUpNext()
+        let cancel = app.buttons["playback.upNext.cancel"]
+        XCUIRemote.shared.press(.left)
+        XCTAssertTrue(waitForFocus(cancel))
+        attachScreen(named: "Up Next with Cancel focused", app: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(waitForFocus(app.buttons["tv.player.timeline"]))
+        XCTAssertTrue(app.staticTexts["First Episode"].exists)
+        XCUIRemote.shared.press(.menu)
+    }
+
+    func testUpNextPlayNowStartsTheNextEpisode() throws {
+        let app = launchWithUpNext()
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.buttons["playback.upNext.playNow"].waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["Next Episode"].waitForExistence(timeout: 6))
+        XCTAssertTrue(waitForFocus(app.buttons["tv.player.timeline"]))
+        attachScreen(named: "Next episode after Play Now", app: app)
+        XCUIRemote.shared.press(.menu)
+    }
+
+    private func launchWithUpNext() -> XCUIApplication {
+        let app = launchPlayerFixture(extraArguments: [
+            "--ui-testing-player-up-next", "-playerAutoPlayUpNext", "YES",
+            "-playerUpNextCountdownSeconds", "20",
+        ])
+        let play = app.buttons["playback.upNext.playNow"]
+        XCTAssertTrue(play.waitForExistence(timeout: 25))
+        XCTAssertTrue(waitForFocus(play, timeout: 5), "Play Now should take focus on appearance")
+        attachScreen(named: "Up Next with Play Now focused", app: app)
+        return app
+    }
+
+    private func launchWithTranscodingPrompt() -> XCUIApplication {
+        let app = launchPlayerFixture(extraArguments: ["--ui-testing-player-consent"])
+        let allow = app.buttons["playback.allowVideoTranscoding"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 25))
+        let focused = waitForFocus(allow, timeout: 5)
+        if !focused { attachScreen(named: "Prompt without Allow focus", app: app) }
+        XCTAssertTrue(focused)
+        XCTAssertFalse(app.buttons["tv.player.timeline"].isEnabled)
+        XCTAssertGreaterThan(allow.frame.width, 0)
+        XCTAssertLessThan(allow.frame.maxY, app.buttons["playback.declineVideoTranscoding"].frame.minY)
+        return app
+    }
+
+    func testAllowTranscodingResumesPlaybackAndReturnsToTheTimeline() throws {
+        let app = launchWithTranscodingPrompt()
+        XCUIRemote.shared.press(.playPause)
+        XCTAssertTrue(waitForFocus(app.buttons["playback.allowVideoTranscoding"]))
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.buttons["playback.allowVideoTranscoding"].waitForNonExistence(timeout: 5))
+        try awaitAutoHide(app)
+        XCUIRemote.shared.press(.playPause)
+        let timeline = app.buttons["tv.player.timeline"]
+        XCTAssertTrue(waitForFocus(timeline, timeout: 5))
+        XCTAssertGreaterThan(clockSeconds(timeline.value), 0)
+        attachScreen(named: "Advancing local clip after approval", app: app)
+        XCUIRemote.shared.press(.menu)
+    }
+
+    func testDeclineTranscodingCanRetryOrCloseWithTheRemote() throws {
+        let app = launchWithTranscodingPrompt()
+        attachScreen(named: "Transcoding prompt with Allow focused", app: app)
+        let remote = XCUIRemote.shared
+        let decline = app.buttons["playback.declineVideoTranscoding"]
+        func declineAndCheckRetry() {
+            remote.press(.down)
+            XCTAssertTrue(waitForFocus(decline))
+            remote.press(.down)
+            XCTAssertTrue(waitForFocus(decline), "Down must stay in the prompt until the viewer decides")
+            remote.press(.select)
+            XCTAssertTrue(decline.waitForNonExistence(timeout: 4))
+            XCTAssertTrue(waitForFocus(app.buttons["playback.retry"], timeout: 5))
+        }
+        declineAndCheckRetry()
+        remote.press(.select)
+        XCTAssertTrue(waitForFocus(app.buttons["playback.allowVideoTranscoding"], timeout: 5),
+                      "Retry must ask for consent again")
+        declineAndCheckRetry()
+        remote.press(.down)
+        XCTAssertTrue(waitForFocus(app.buttons["playback.failure.close"]))
+        attachScreen(named: "Playback declined with Close focused", app: app)
+        remote.press(.select)
+        XCTAssertTrue(app.staticTexts["tv.fixture.player.closed"].waitForExistence(timeout: 6))
+        XCTAssertTrue(waitForFocus(app.buttons["tv.fixture.player.reopen"]))
+    }
+
     /// The failure card (Retry / Close / Report a problem) must take focus when it appears and
     /// be reachable with a single Up from ANY strip button, including the trailing ones whose
     /// vertical projection misses the centered card (Siri Remote report, 2026-12).
@@ -280,6 +385,16 @@ final class LabstreamTVPlayerTests: XCTestCase {
         XCTAssertTrue(retry.waitForExistence(timeout: 25), "failure card should appear")
         XCTAssertTrue(waitForFocus(retry, timeout: 5), "Retry should take focus on appearance")
         attachScreen(named: "failure card retry focused", app: app)
+        let cardButtons = [retry, app.buttons["playback.failure.close"], app.buttons["playback.report"]]
+        for button in cardButtons.dropFirst() {
+            XCUIRemote.shared.press(.down)
+            XCTAssertTrue(waitForFocus(button), "Down to \(button.identifier)")
+            attachScreen(named: "Failure with \(button.label) focused", app: app)
+        }
+        for button in cardButtons.dropLast().reversed() {
+            XCUIRemote.shared.press(.up)
+            XCTAssertTrue(waitForFocus(button), "Up to \(button.identifier)")
+        }
 
         // Failure pins the chrome; walk down out of the card into the strip, then to its end.
         let timeline = app.buttons["tv.player.timeline"]
@@ -296,8 +411,19 @@ final class LabstreamTVPlayerTests: XCTestCase {
         }
         XCTAssertTrue(lastMenu.hasFocus, "focus should reach the trailing strip button")
 
+        XCUIRemote.shared.press(.select)
+        let closeMenu = app.buttons["Close menu"]
+        XCTAssertTrue(closeMenu.waitForExistence(timeout: 3))
         XCUIRemote.shared.press(.up)
-        let cardButtons = [retry, app.buttons["playback.failure.close"], app.buttons["playback.report"]]
+        XCUIRemote.shared.press(.left)
+        XCTAssertFalse(cardButtons.contains { $0.exists },
+                       "a modal menu must not leave failure actions behind it")
+        attachScreen(named: "Stats over a failure", app: app)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(waitForFocus(lastMenu, timeout: 3), "Back from Stats restores the opener")
+        XCTAssertFalse(closeMenu.exists)
+
+        XCUIRemote.shared.press(.up)
         let reached = expectation(for: NSPredicate { _, _ in cardButtons.contains { $0.exists && $0.hasFocus } },
                                   evaluatedWith: nil)
         XCTAssertEqual(XCTWaiter().wait(for: [reached], timeout: 3), .completed,

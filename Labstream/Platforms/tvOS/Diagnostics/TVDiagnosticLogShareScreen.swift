@@ -55,8 +55,8 @@ final class TVDiagnosticLogShareModel {
 /// report and event log are offered to a phone on the same network through a QR code. The link
 /// stops working when this screen closes.
 struct TVDiagnosticLogShareScreen: View {
-    /// Built by Settings when the screen opens; already redacted.
-    let reportText: String
+    /// Only request the redacted report for an actual sharing session.
+    let reportText: () -> String
 
     @Environment(\.dismiss) private var dismiss
     @State private var model = TVDiagnosticLogShareModel()
@@ -127,6 +127,15 @@ struct TVDiagnosticLogShareScreen: View {
         // Opaque: the cover is otherwise translucent and Settings shows through the text.
         .background(Color.black.ignoresSafeArea())
         .task {
+            #if DEBUG
+            // Exercise the share screen without enabling logging or serving the device's log.
+            if DebugUITestLaunchConfiguration.isEnabled {
+                eventCount = 1
+                model.start(payload: .init(reportText: "Labstream Diagnostic Report\nUI fixture\n",
+                                           eventLog: Data("{\"event\":\"fixture\"}\n".utf8)))
+                return
+            }
+            #endif
             let eventLog = AppDiagnostics.eventLogSnapshot()
             eventCount = eventLog.reduce(into: 0) { count, byte in
                 if byte == UInt8(ascii: "\n") { count += 1 }
@@ -135,12 +144,15 @@ struct TVDiagnosticLogShareScreen: View {
                 "events_on_disk": .int(eventCount),
                 "logging_enabled": .bool(AppDiagnostics.isEnabled),
             ])
-            model.start(payload: .init(reportText: reportText, eventLog: eventLog))
+            model.start(payload: .init(reportText: reportText(), eventLog: eventLog))
         }
         .onDisappear { model.stop() }
     }
 
     private var status: String {
+        #if DEBUG
+        if DebugUITestLaunchConfiguration.isEnabled { return "1 sample event." }
+        #endif
         if eventCount == 0 {
             return AppDiagnostics.isEnabled
                 ? "No events recorded yet. Reproduce the problem, then open this screen again."

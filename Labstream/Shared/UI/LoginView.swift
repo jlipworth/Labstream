@@ -498,6 +498,14 @@ struct LoginView: View {
     }
 
     private func launchAuthTask(_ operation: @escaping @MainActor () async -> Void) {
+        #if DEBUG
+        // Selecting a Connect method can immediately create a real PIN. Live
+        // auth probes launch the ordinary UI without the UI-testing flag.
+        if DebugUITestLaunchConfiguration.isEnabled {
+            errorMessage = "Sign-in is disabled in UI fixtures."
+            return
+        }
+        #endif
         authTasks.launch(operation)
     }
 }

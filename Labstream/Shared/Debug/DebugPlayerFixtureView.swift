@@ -1,4 +1,4 @@
-#if DEBUG && (os(iOS) || os(tvOS))
+#if DEBUG && (os(iOS) || os(tvOS) || os(visionOS))
 import PMSKit
 import SwiftUI
 
@@ -7,8 +7,11 @@ struct DebugPlayerFixtureView: View {
     #if os(iOS)
     private let identifier = "mobile.fixture.player"
     @State private var orientationCoordinator = MobilePlayerOrientationCoordinator()
+    #elseif os(visionOS)
+    private let identifier = "vision.fixture.player"
     #else
     private let identifier = "tv.fixture.player"
+    @State private var advancedItem: MediaItem?
     #endif
 
     private enum Phase {
@@ -63,7 +66,37 @@ struct DebugPlayerFixtureView: View {
         #if os(iOS)
         configuredPlayer(item: item, url: url)
             .withMobileOrientationCoordinator(orientationCoordinator)
+        #elseif os(tvOS)
+        if DebugUITestLaunchConfiguration.playerFixtureHasNextEpisode {
+            episodePlayer(url: url, duration: item.duration ?? 0)
+        } else if DebugUITestLaunchConfiguration.playerFixtureRequestsConsent {
+            CustomPlayerView(item: item, controllerFactory: {
+                DebugPlayerFixtureMedia.consentController(item: item, file: url)
+            }, onClose: { presentingPlayer = false })
+        } else {
+            standardPlayer(item: item, url: url)
+        }
         #else
+        standardPlayer(item: item, url: url)
+        #endif
+    }
+
+    #if os(tvOS)
+    /// Seed only the queue. The actual playhead drives the card, countdown and advance.
+    private func episodePlayer(url: URL, duration: Int) -> some View {
+        let first = MediaItem(ratingKey: "fixture-first", title: "First Episode", type: "episode",
+                              duration: duration, viewOffset: max(0, duration - 25_000))
+        let item = advancedItem ?? first
+        return configuredPlayer(item: item, url: url, next: advancedItem == nil
+            ? MediaItem(ratingKey: "fixture-next", title: "Next Episode", type: "episode", duration: duration)
+            : nil, onRequestPlay: { advancedItem = $0 })
+            .id(item.ratingKey)
+    }
+    #endif
+
+    #if !os(iOS)
+    @ViewBuilder
+    private func standardPlayer(item: MediaItem, url: URL) -> some View {
         if DebugUITestLaunchConfiguration.playerFixtureStartsBuffering
             || DebugUITestLaunchConfiguration.playerFixtureStartsPaused
             || DebugUITestLaunchConfiguration.playerFixtureStartsFailed
@@ -72,48 +105,21 @@ struct DebugPlayerFixtureView: View {
         } else {
             CustomPlayerView(localFile: url, item: item, onClose: { presentingPlayer = false })
         }
-        #endif
     }
+    #endif
 
-    private func configuredPlayer(item: MediaItem, url: URL) -> CustomPlayerView {
+    private func configuredPlayer(item: MediaItem, url: URL, next: MediaItem? = nil,
+                                  onRequestPlay: ((MediaItem) -> Void)? = nil) -> CustomPlayerView {
         let identity = PlatformClientIdentity.make(clientIdentifier: "offline")
         let client = PlexClient(identity: identity)
         return CustomPlayerView(item: item, controllerFactory: {
             let controller = PlaybackController(
                 item: item, sessionSource: .offline(OfflinePlaybackSession(fileURL: url)),
                 identity: identity, client: client)
-            let paused = DebugUITestLaunchConfiguration.playerFixtureStartsPaused
-            if paused { holdPaused(controller) }
-            if DebugUITestLaunchConfiguration.playerFixtureStartsBuffering {
-                #if os(iOS)
-                controller.transportStatus.holdForTesting(paused ? .pausedBuffering : .buffering)
-                #else
-                controller.transportStatus.holdForTesting(.buffering)
-                #endif
-            }
-            #if os(tvOS)
-            if DebugUITestLaunchConfiguration.playerFixtureStartsFailed {
-                controller.transportStatus.holdForTesting(.failed(message: "Fixture playback failure"))
-            }
-            #endif
-            DebugStatsFixture.seedWhenReady(controller)
+            DebugPlayerFixtureMedia.configure(controller)
+            if let next { controller.upNext.setNextItem(next) }
             return controller
-        }, onClose: { presentingPlayer = false })
-    }
-
-    /// Pause once the local item is playing so the chrome stays revealed in the paused state.
-    private func holdPaused(_ controller: PlaybackController) {
-        Task { @MainActor [weak controller] in
-            for _ in 0..<40 {
-                try? await Task.sleep(for: .milliseconds(250))
-                guard let controller else { return }
-                if controller.player.currentItem?.status == .readyToPlay {
-                    try? await Task.sleep(for: .milliseconds(500))
-                    controller.requestPause()
-                    return
-                }
-            }
-        }
+        }, onClose: { presentingPlayer = false }, onRequestPlay: onRequestPlay)
     }
 
     private func prepare() async {
@@ -127,6 +133,9 @@ struct DebugPlayerFixtureView: View {
             let url = try await DebugPlayerFixtureMedia.ensureVideoFile()
             #endif
             phase = .ready(url)
+            #if os(tvOS)
+            advancedItem = nil
+            #endif
             #if os(iOS)
             let delay = DebugUITestLaunchConfiguration.playerFixturePresentDelaySeconds
             if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }

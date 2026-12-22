@@ -33,6 +33,11 @@ struct Labstream: App {
                 .environment(customCinemaSession)
                 .environment(watchTogetherCoordinator)
                 .task {
+                    #if DEBUG
+                    // A real incoming SharePlay invitation must not interrupt a synthetic
+                    // UI run or trigger a lookup against its placeholder session.
+                    if DebugUITestLaunchConfiguration.isEnabled { return }
+                    #endif
                     watchTogetherCoordinator.configure(
                         appModel: runtime.appModel,
                         catalogRepository: runtime.libraryCatalogRepository)

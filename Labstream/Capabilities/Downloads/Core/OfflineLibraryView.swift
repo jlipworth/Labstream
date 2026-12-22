@@ -58,6 +58,16 @@ public struct OfflineLibraryView: View {
 
     public var body: some View {
         platformPresentedContent
+            #if os(visionOS) || os(iOS)
+            // iPad and visionOS present confirmationDialog as a popover without Cancel.
+            // Keep both choices visible and reachable without a tap outside the popover.
+            .alert(pendingDeletion?.dialogTitle ?? "Delete download?",
+                   isPresented: deletionDialogIsPresented) {
+                deletionDialogActions
+            } message: {
+                deletionDialogMessage
+            }
+            #else
             .confirmationDialog(
                 pendingDeletion?.dialogTitle ?? "Delete download?",
                 isPresented: deletionDialogIsPresented,
@@ -67,6 +77,7 @@ public struct OfflineLibraryView: View {
             } message: {
                 deletionDialogMessage
             }
+            #endif
             .alert("Can't play offline", isPresented: Binding(
                 get: { playbackError != nil }, set: { if !$0 { playbackError = nil } })) {
                 Button("OK", role: .cancel) { playbackError = nil }
@@ -283,7 +294,9 @@ public struct OfflineLibraryView: View {
         var isMultiple: Bool { entries.count > 1 }
 
         var dialogTitle: String {
-            isMultiple ? "Delete \(entries.count) downloads?" : "Delete download?"
+            if isMultiple { return "Delete \(entries.count) downloads?" }
+            if let title, !title.isEmpty { return "Delete download of “\(title)”?" }
+            return "Delete download?"
         }
 
         var actionTitle: String {
@@ -832,101 +845,6 @@ private struct OfflineRowActionControlModifier: ViewModifier {
             .font(.system(size: glyphSize, weight: .semibold))
             .frame(width: size, height: size)
             .contentShape(Circle())
-    }
-}
-
-struct OfflineMetricToken: Sendable, Equatable {
-    let text: String
-    let envelope: HotMetricEnvelope?
-
-    static func tokenize(_ caption: String) -> [Self] {
-        caption.components(separatedBy: " • ").map { text in
-            let lowercase = text.lowercased()
-            let envelope: HotMetricEnvelope?
-            if lowercase.hasSuffix("%") {
-                envelope = .percent
-            } else if lowercase.contains("/s") {
-                envelope = lowercase.contains("server-paced") ? .annotatedRate : .rate
-            } else if lowercase.contains(" left") || lowercase.contains("under a min") {
-                envelope = .duration
-            } else if [" kb", " mb", " gb", " tb"].contains(where: lowercase.contains) {
-                envelope = .bytes
-            } else {
-                envelope = nil
-            }
-            return Self(text: text, envelope: envelope)
-        }
-    }
-}
-
-/// A small leading-aligned flow layout for compact metric fields. Unlike free-form `Text`
-/// wrapping, a field never breaks between its number and unit; it moves intact to the next row.
-struct OfflineMetricFlowLayout: Layout {
-    let horizontalSpacing: CGFloat
-    let verticalSpacing: CGFloat
-
-    struct Cache {
-        var sizes: [CGSize] = []
-    }
-
-    func makeCache(subviews: Subviews) -> Cache {
-        Cache(sizes: subviews.map { $0.sizeThatFits(.unspecified) })
-    }
-
-    func updateCache(_ cache: inout Cache, subviews: Subviews) {
-        cache.sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-    }
-
-    func sizeThatFits(
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout Cache
-    ) -> CGSize {
-        layout(proposedWidth: proposal.width, sizes: cache.sizes).size
-    }
-
-    func placeSubviews(
-        in bounds: CGRect,
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout Cache
-    ) {
-        let result = layout(proposedWidth: bounds.width, sizes: cache.sizes)
-        for (index, point) in result.origins.enumerated() where index < subviews.count {
-            subviews[index].place(
-                at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y),
-                anchor: .topLeading,
-                proposal: ProposedViewSize(cache.sizes[index])
-            )
-        }
-    }
-
-    private func layout(
-        proposedWidth: CGFloat?,
-        sizes: [CGSize]
-    ) -> (size: CGSize, origins: [CGPoint]) {
-        let available = max(1, proposedWidth ?? sizes.reduce(0) {
-            $0 + $1.width + horizontalSpacing
-        })
-        var origins: [CGPoint] = []
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        var usedWidth: CGFloat = 0
-
-        for size in sizes {
-            if x > 0, x + size.width > available {
-                x = 0
-                y += rowHeight + verticalSpacing
-                rowHeight = 0
-            }
-            origins.append(CGPoint(x: x, y: y))
-            x += size.width + horizontalSpacing
-            rowHeight = max(rowHeight, size.height)
-            usedWidth = max(usedWidth, min(available, x - horizontalSpacing))
-        }
-
-        return (CGSize(width: proposedWidth ?? usedWidth, height: y + rowHeight), origins)
     }
 }
 

@@ -37,10 +37,6 @@ struct MobileShowBrowser: View {
     /// The page's global frame: the content region for the split and the hinge conversion.
     @State private var region: CGRect = .zero
     @State private var heroTitleVisible = true
-    @State private var viewportHeight: CGFloat = 0
-    /// Measured content-region width of the show column (its scroll view minus the safe-area
-    /// insets, e.g. the vertical bar's); the key art and the season grid size from it.
-    @State private var columnContentWidth: CGFloat = 0
 
     private var displayShow: MediaItem { hydratedShow ?? show }
 
@@ -74,13 +70,10 @@ struct MobileShowBrowser: View {
         Group {
             switch layout {
             case .single:
-                showColumn(highlightedSeasonKey: nil, columnWidth: columnContentWidth)
+                showColumn(highlightedSeasonKey: nil)
             case .split(let listWidth, let detailStart):
                 HStack(spacing: 0) {
-                    // The list column's width is the split's own; a measured value would lag a
-                    // frame behind the single → split flip.
-                    showColumn(highlightedSeasonKey: displayedSeason?.ratingKey,
-                               columnWidth: CGFloat(listWidth))
+                    showColumn(highlightedSeasonKey: displayedSeason?.ratingKey)
                         .frame(width: CGFloat(listWidth))
                     Rectangle()
                         .fill(.separator)
@@ -147,37 +140,28 @@ struct MobileShowBrowser: View {
 
     private var padding: CGFloat { DS.pagePadding(compact: compactWidth) }
 
-    private func showColumn(highlightedSeasonKey: String?, columnWidth: CGFloat) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: DS.Space.lg) {
-                DetailKeyArtBand(path: displayShow.art ?? displayShow.thumb,
-                                 height: CGFloat(MobileDetailLayoutPolicy.artworkHeight(
-                                    viewportWidth: Double(columnWidth),
-                                    viewportHeight: Double(viewportHeight)) ?? 0))
-                header
-                    .frame(maxWidth: 640, alignment: .leading)
-                    .padding(.horizontal, padding)
-                if columnWidth > 0 {
-                    seasonsSection(highlightedSeasonKey: highlightedSeasonKey,
-                                   columnWidth: columnWidth)
+    private func showColumn(highlightedSeasonKey: String?) -> some View {
+        // Measure outside the scroll view so the vertical tab bar is excluded before
+        // the grid chooses its fixed column widths, including on the first frame.
+        GeometryReader { viewport in
+            let columnWidth = viewport.size.width
+            ScrollView {
+                VStack(alignment: .leading, spacing: DS.Space.lg) {
+                    DetailKeyArtBand(path: displayShow.art ?? displayShow.thumb,
+                                     height: CGFloat(MobileDetailLayoutPolicy.artworkHeight(
+                                        viewportWidth: Double(columnWidth),
+                                        viewportHeight: Double(viewport.size.height)) ?? 0))
+                    header
+                        .frame(maxWidth: 640, alignment: .leading)
+                        .padding(.horizontal, padding)
+                    if columnWidth > 0 {
+                        seasonsSection(highlightedSeasonKey: highlightedSeasonKey,
+                                       columnWidth: columnWidth)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, DS.Space.xxxl)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.bottom, DS.Space.xxxl)
-        }
-        // The scroll view's own width (its frame already excludes the bar's inset): the column's content
-        // region, independent of the content laid out in it (no feedback from the grid's width).
-        // `onGeometryChange` also reports the first value, so a fresh column (single ↔ split)
-        // measures itself.
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.width
-        } action: { width in
-            if columnContentWidth != width { columnContentWidth = width }
-        }
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.height
-        } action: { height in
-            if viewportHeight != height { viewportHeight = height }
         }
     }
 

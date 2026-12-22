@@ -1,5 +1,72 @@
 import SwiftUI
 import PMSKit
+import Observation
+
+/// Video and music grids share the same sparse offsets. Reveal a placeholder immediately,
+/// then re-anchor only if this is still the user's latest selection in the same listing.
+@MainActor
+@Observable
+final class LibraryAlphabetJump {
+    @ObservationIgnored private(set) var loadTask: Task<Void, Never>?
+    private(set) var focusOffset: Int?
+
+    func cancel() {
+        loadTask?.cancel()
+        loadTask = nil
+        focusOffset = nil
+    }
+
+    func select(_ offset: Int, paging: LibraryPagingModel, source: LibraryPagingSource,
+                isCurrent: @escaping @MainActor () -> Bool,
+                reveal: @escaping @MainActor (Int) -> Void) {
+        cancel()
+        guard paging.slots.indices.contains(offset), isCurrent() else { return }
+        let loaded = paging.isLoaded(at: offset)
+        if loaded { focusOffset = offset }
+        reveal(offset)
+        guard !loaded else { return }
+        loadTask = Task { [weak self] in
+            await paging.loadPage(containing: offset, source: source, isCurrent: isCurrent)
+            guard let self, !Task.isCancelled else { return }
+            self.loadTask = nil
+            // Only the selected page's own success may request focus. A later
+            // scroll-prefetch after a failed jump must not claim the remote.
+            guard isCurrent(), paging.isLoaded(at: offset) else { return }
+            self.focusOffset = offset
+            reveal(offset)
+        }
+    }
+}
+
+#if os(tvOS)
+/// A lazy grid can scroll to a placeholder before its focusable link exists.
+/// The picker can also restore focus to Jump after a first write to a visible card.
+struct TVAlphabetJumpFocus: ViewModifier {
+    let jump: LibraryAlphabetJump
+    let index: Int
+    let loaded: Bool
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        let requested = loaded && jump.focusOffset == index
+        content
+            .focused($focused)
+            .task(id: requested) {
+                guard requested else { return }
+                // Leaving Jump, including a successful handoff, cancels the request.
+                // Retry only while the picker is still returning control to the grid.
+                await Task.yield()
+                for _ in 0..<6 {
+                    guard !Task.isCancelled, jump.focusOffset == index else { return }
+                    focused = true
+                    do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                }
+                guard !Task.isCancelled, jump.focusOffset == index else { return }
+                jump.cancel()
+            }
+    }
+}
+#endif
 
 #if os(visionOS) || os(tvOS)
 /// Focus/gaze-friendly replacement for the persistent edge index on spatial and television
@@ -7,9 +74,14 @@ import PMSKit
 /// intentional browse action instead of permanent chrome over the poster grid.
 struct LibraryAlphabetJumpButton: View {
     let entries: [AlphabetBucket]
+    let jump: LibraryAlphabetJump
     let onPick: (AlphabetBucket) -> Void
 
     @State private var isPresented = false
+    #if os(tvOS)
+    @State private var selectedEntry: AlphabetBucket?
+    @FocusState private var buttonFocused: Bool
+    #endif
     private var cellSide: CGFloat {
         #if os(tvOS)
         100
@@ -34,6 +106,7 @@ struct LibraryAlphabetJumpButton: View {
 
     var body: some View {
         Button {
+            jump.cancel()
             isPresented = true
         } label: {
             Label("Jump", systemImage: "textformat.abc")
@@ -45,7 +118,18 @@ struct LibraryAlphabetJumpButton: View {
         #endif
         .accessibilityLabel("Jump through library")
         #if os(tvOS)
-        .fullScreenCover(isPresented: $isPresented) {
+        .focused($buttonFocused)
+        .onChange(of: buttonFocused) { _, focused in
+            // After the picker closes, focus rests on Jump until the destination
+            // loads. Leaving it with the remote supersedes the pending request.
+            if !focused { jump.cancel() }
+        }
+        .fullScreenCover(isPresented: $isPresented, onDismiss: {
+            // Wait for the grid to own focus again. Back makes no selection.
+            guard let selectedEntry else { return }
+            self.selectedEntry = nil
+            onPick(selectedEntry)
+        }) {
             tvJumpPicker
         }
         #else
@@ -66,7 +150,11 @@ struct LibraryAlphabetJumpButton: View {
                 ForEach(entries, id: \.display) { entry in
                     Button {
                         isPresented = false
+                        #if os(tvOS)
+                        selectedEntry = entry
+                        #else
                         onPick(entry)
+                        #endif
                     } label: {
                         Text(entry.display)
                             .font(jumpCellFont)

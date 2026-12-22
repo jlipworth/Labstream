@@ -9,7 +9,7 @@ struct LibrariesView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.labstreamCompactWidth) private var compactWidth
 
-    @State private var rootItems: [LibraryRootItem] = []
+    @State private var rootItems: [LibraryCatalogDescriptor] = []
     @State private var loadState: BrowseLoadState = .idle
     @State private var loadedIdentity: String?
     @State private var loadGeneration = 0
@@ -32,26 +32,17 @@ struct LibrariesView: View {
     var body: some View {
         BrowseStateContainer(state: loadState,
                              errorTitle: "Couldn’t load libraries",
-                             minHeight: nil) {
+                             minHeight: nil,
+                             onRetry: tvBrowseRetry { await load(force: true) }) {
             librariesList
         }
         .labstreamTopLevelNavigationTitle("Libraries")
-        .navigationDestination(for: LibraryRootItem.Destination.self) { destination in
-            switch destination {
-            case .plex(let section):
-                LibraryGridView(section: section)
-            case .jellyfin(let view):
-                LibraryGridView(jellyfin: view)
-            case .emby(let view):
-                LibraryGridView(emby: view)
-            }
-        }
         .navigationDestination(for: MediaItem.self) { item in
             // Capture the active backend as the item's origin (#100) so actions resolve
             // against the source backend even after a backend switch.
-            DetailView(item: item, originBackend: appModel.activeBackend)
+            DetailView.destination(for: item, originBackend: appModel.activeBackend)
         }
-        // Pushed from a Plex section grid's Collections toolbar entry (#199).
+        // Library cards and the Plex Collections toolbar entry both push a grid.
         .navigationDestination(for: LibraryGridSource.self) { source in
             LibraryGridView(source: source)
         }
@@ -73,10 +64,10 @@ struct LibrariesView: View {
 
     private func libraryVisibilityPicker(for prompt: LibraryVisibilityPrompt) -> some View {
         LibraryVisibilityPickerSheet(prompt: prompt) { hiddenIDs in
+            // A changed selection posts didChangeNotification and reloads this list once.
             visibilityStore.setHiddenIDs(hiddenIDs, forBackendKey: prompt.backendKey)
             visibilityStore.markPromptShown(forBackendKey: prompt.backendKey)
             firstRunPrompt = nil
-            Task { await load(force: true) }
         } onCancel: {
             // Cancellation preserves the existing show-all behavior and records the prompt so it
             // does not interrupt the next launch. Settings remains the persistent editor.
@@ -90,9 +81,6 @@ struct LibrariesView: View {
     }
 
     // The Libraries menu is one shared card grid across all three backends (GH #94/#153).
-    // Each backend maps its native section/view type into a `LibraryRootItem` descriptor;
-    // layout (`librarySectionColumns`) and empty-state copy are identical, so the menu
-    // reads as the same app regardless of which server is signed in.
 
     @ViewBuilder
     private var librariesList: some View {
@@ -102,7 +90,7 @@ struct LibrariesView: View {
             ScrollView {
                 LazyVGrid(columns: librarySectionColumns, spacing: DS.gridGutter(compact: compactWidth)) {
                     ForEach(rootItems) { item in
-                        NavigationLink(value: item.destination) {
+                        NavigationLink(value: LibraryGridSource(catalog: item)) {
                             LibrarySectionCard(title: item.title, kind: item.kind)
                         }
                         .cardLink(cornerRadius: DS.Radius.card)
@@ -171,8 +159,8 @@ struct LibrariesView: View {
         loadState = .loading
 
         #if DEBUG
-        if let fixtureItems = DebugUIFixtureCatalog.libraryRootItems(for: appModel.activeBackend) {
-            rootItems = fixtureItems
+        if DebugUIFixtureCatalog.isBrowseEnabled {
+            rootItems = DebugUIFixtureCatalog.libraries(for: appModel.activeBackend)
             loadedIdentity = activeIdentity
             loadState = .loaded
             return
@@ -206,7 +194,7 @@ struct LibrariesView: View {
                                        candidates: candidates.map(visibilityCandidate))
             let hidden = visibilityStore.hiddenIDs(forBackendKey: backendKey)
             let visible = LibraryVisibility.visible(candidates, hiddenIDs: hidden) { $0.sourceID }
-            rootItems = visible.map(LibraryRootItem.init(catalog:))
+            rootItems = visible
             loadedIdentity = activeIdentity
             loadState = .loaded
             span.end(fields: ["library_count": rootItems.count])
@@ -251,65 +239,6 @@ struct LibrariesView: View {
         LibraryVisibility.Candidate(id: descriptor.sourceID,
                                     title: descriptor.title,
                                     kind: descriptor.kind.visibilityKindToken)
-    }
-}
-
-struct LibraryRootItem: Identifiable, Hashable {
-    enum Destination: Hashable {
-        case plex(PlexSection)
-        case jellyfin(MediaBrowserLibraryLink)
-        case emby(MediaBrowserLibraryLink)
-    }
-
-    let id: String
-    let backend: MediaBackendChoice
-    let title: String
-    let kind: LibrarySectionKind
-    let destination: Destination
-
-    init(plex section: PlexSection) {
-        self.id = "plex:\(section.key)"
-        self.backend = .plex
-        self.title = section.title
-        self.kind = LibrarySectionKind(plexType: section.type)
-        self.destination = .plex(section)
-    }
-
-    init(jellyfin view: MediaBrowserLibraryLink) {
-        self.id = "jellyfin:\(view.id)"
-        self.backend = .jellyfin
-        self.title = view.title
-        self.kind = LibrarySectionKind(collectionType: view.collectionType)
-        self.destination = .jellyfin(view)
-    }
-
-    init(emby view: MediaBrowserLibraryLink) {
-        self.id = "emby:\(view.id)"
-        self.backend = .emby
-        self.title = view.title
-        self.kind = LibrarySectionKind(collectionType: view.collectionType)
-        self.destination = .emby(view)
-    }
-
-    init(catalog descriptor: LibraryCatalogDescriptor) {
-        id = descriptor.id
-        backend = descriptor.backend
-        title = descriptor.title
-        kind = descriptor.kind
-        switch descriptor.backend {
-        case .plex:
-            destination = .plex(PlexSection(key: descriptor.sourceID,
-                                            title: descriptor.title,
-                                            type: descriptor.sourceKind ?? ""))
-        case .jellyfin:
-            destination = .jellyfin(MediaBrowserLibraryLink(id: descriptor.sourceID,
-                                                             title: descriptor.title,
-                                                             collectionType: descriptor.sourceKind))
-        case .emby:
-            destination = .emby(MediaBrowserLibraryLink(id: descriptor.sourceID,
-                                                        title: descriptor.title,
-                                                        collectionType: descriptor.sourceKind))
-        }
     }
 }
 
@@ -420,10 +349,13 @@ struct LibraryGridView: View {
     @State private var paging = LibraryPagingModel()
     @State private var sort: LibraryBrowseSort = .titleAscending
     @State private var filter: LibraryBrowseFilter = .all
+    #if os(tvOS)
+    @FocusState private var tvFilterFocused: Bool
+    #endif
     @State private var capabilityState: LibraryBrowseCapabilityLoadState = .loading
     @State private var loadedCapabilityIdentity: String?
     @State private var loadedPreferenceIdentity: String?
-    @State private var jumpTask: Task<Void, Never>?
+    @State private var alphabetJump = LibraryAlphabetJump()
 
     private var regularColumns: [GridItem] {
         #if os(tvOS)
@@ -498,10 +430,6 @@ struct LibraryGridView: View {
         self.source = source
     }
 
-    init(section: PlexSection) {
-        self.source = .plex(section)
-    }
-
     init(jellyfin view: MediaBrowserLibraryLink) {
         self.source = .jellyfin(view)
     }
@@ -529,6 +457,7 @@ struct LibraryGridView: View {
                             BrowseStateContainer(state: paging.loadState,
                                                  isEmpty: paging.slots.isEmpty,
                                                  errorTitle: "Couldn’t load \(source.title)",
+                                                 onRetry: tvBrowseRetry { await refresh() },
                                                  loading: {
                                                      SkeletonGrid(availableWidth: geometry.size.width)
                                                  },
@@ -539,7 +468,7 @@ struct LibraryGridView: View {
                                                           globalMinX: geometry.frame(in: .global).minX)
                                 LazyVGrid(columns: gridColumns(metrics: metrics),
                                           spacing: metrics?.rowSpacing ?? regularGridRowSpacing) {
-                                    ForEach(Array(paging.slots.enumerated()), id: \.offset) { index, slot in
+                                    ForEach(paging.slots.enumerated(), id: \.offset) { index, slot in
                                         LibraryGridSlot(index: index,
                                                         item: slot,
                                                         width: metrics?.posterWidth ?? regularPosterWidth,
@@ -553,6 +482,10 @@ struct LibraryGridView: View {
                                         // jump and leave the slot blank/missing metadata once the page
                                         // arrives.
                                         .id(index)
+                                        #if os(tvOS)
+                                        .modifier(TVAlphabetJumpFocus(jump: alphabetJump,
+                                                                     index: index, loaded: slot != nil))
+                                        #endif
                                     }
                                 }
                                 .padding(.horizontal, metrics?.horizontalPadding ?? regularGridHorizontalPadding)
@@ -601,17 +534,15 @@ struct LibraryGridView: View {
         .task(id: capabilityIdentity) { await loadBrowseCapabilities() }
         .task(id: loadIdentity) { await load() }
         .onChange(of: browseQuery) { _, query in savePreferences(query) }
-        .onDisappear {
-            jumpTask?.cancel()
-            jumpTask = nil
-        }
-        .refreshable {
-            // Capability discovery can fail independently of the library request. Retry it
-            // on an explicit refresh instead of leaving a transient outage sticky for the
-            // lifetime of this navigation destination.
-            await loadBrowseCapabilities(force: true)
-            await load(force: true)
-        }
+        .onChange(of: loadIdentity) { alphabetJump.cancel() }
+        .onDisappear { alphabetJump.cancel() }
+        .refreshable { await refresh() }
+    }
+
+    private func refresh() async {
+        // A transient outage can affect capability discovery independently of the grid.
+        await loadBrowseCapabilities(force: true)
+        await load(force: true)
     }
 
     /// iPhone/iPad grids come from the measured width (iPhone Duo design spec, global rule 8):
@@ -778,7 +709,7 @@ struct LibraryGridView: View {
             }
             #if os(visionOS) || os(tvOS)
             if alphabetRailVisible {
-                LibraryAlphabetJumpButton(entries: paging.alphabetBuckets) { entry in
+                LibraryAlphabetJumpButton(entries: paging.alphabetBuckets, jump: alphabetJump) { entry in
                     jump(to: entry, proxy: proxy)
                 }
             }
@@ -818,11 +749,16 @@ struct LibraryGridView: View {
     private var sortMenu: some View {
         browseMenu(title: "Sort", selection: $sort, options: availableSorts,
                    label: sort.label, systemImage: "arrow.up.arrow.down")
+            .accessibilityIdentifier("library.sort")
     }
 
     private var filterMenu: some View {
         browseMenu(title: "Filter", selection: $filter, options: availableFilters,
                    label: "Filter", systemImage: "line.3.horizontal.decrease.circle")
+            .accessibilityIdentifier("library.filter")
+            #if os(tvOS)
+            .focused($tvFilterFocused)
+            #endif
     }
 
     private func browseMenu<Option: Identifiable & Hashable>(
@@ -843,6 +779,9 @@ struct LibraryGridView: View {
                 .font(.callout)
         }
         .libraryBrowseControlStyle()
+        #if os(tvOS)
+        .accessibilityLabel(label)
+        #endif
     }
 
     private var activeSortChip: some View {
@@ -853,6 +792,10 @@ struct LibraryGridView: View {
 
     private var activeFilterChip: some View {
         activeClearChip(title: filter.label, accessibilityLabel: "Clear \(filter.label) filter") {
+            #if os(tvOS)
+            // The clear button disappears. Return to its menu instead of jumping to Sort.
+            tvFilterFocused = true
+            #endif
             filter = .all
         }
     }
@@ -922,6 +865,12 @@ struct LibraryGridView: View {
 
     private func loadPreferences() {
         let identity = preferenceIdentity
+        #if DEBUG
+        if DebugUIFixtureCatalog.isBrowseEnabled {
+            loadedPreferenceIdentity = identity
+            return
+        }
+        #endif
         let query = LibraryBrowsePreferenceStore().query(for: identity)
         sort = query.sort
         filter = query.filter
@@ -952,6 +901,9 @@ struct LibraryGridView: View {
 
     private func savePreferences(_ query: LibraryBrowseQuery) {
         guard loadedPreferenceIdentity == preferenceIdentity else { return }
+        #if DEBUG
+        if DebugUIFixtureCatalog.isBrowseEnabled { return }
+        #endif
         LibraryBrowsePreferenceStore().save(query, for: preferenceIdentity)
     }
 
@@ -964,6 +916,13 @@ struct LibraryGridView: View {
         // chosen sort/filter and force a full grid reload. Load once per identity.
         guard force || loadedCapabilityIdentity != capabilityIdentity else { return }
         let activeIdentity = capabilityIdentity
+        #if DEBUG
+        if DebugUIFixtureCatalog.isBrowseEnabled {
+            loadedCapabilityIdentity = activeIdentity
+            capabilityState = .loaded(.videoMVP)
+            return
+        }
+        #endif
         capabilityState = .loading
         guard let server = appModel.serverBaseURL, let token = appModel.serverToken else {
             guard capabilityIdentity == activeIdentity, !Task.isCancelled else { return }
@@ -1040,26 +999,11 @@ struct LibraryGridView: View {
     }
 
     private func jump(to entry: AlphabetBucket, proxy: ScrollViewProxy) {
-        jumpTask?.cancel()
         let source = pagingSource
-        let needsPageLoad = !paging.isLoaded(at: entry.offset)
-        withAnimation(.snappy(duration: 0.16)) {
-            proxy.scrollTo(entry.offset, anchor: .top)
-        }
-
-        // Loaded targets are a local scroll only. For a sparse target, keep the immediate
-        // placeholder jump, but allow only the latest selection to re-anchor after its page
-        // arrives; older A-Z tasks must never pull the user back to a superseded letter.
-        guard needsPageLoad else { return }
-        jumpTask = Task {
-            await paging.loadPage(containing: entry.offset, source: source) {
-                pagingIdentity == source.identity
-            }
-            guard !Task.isCancelled,
-                  pagingIdentity == source.identity,
-                  paging.isLoaded(at: entry.offset) else { return }
+        alphabetJump.select(entry.offset, paging: paging, source: source,
+                            isCurrent: { pagingIdentity == source.identity }) { offset in
             withAnimation(.snappy(duration: 0.16)) {
-                proxy.scrollTo(entry.offset, anchor: .top)
+                proxy.scrollTo(offset, anchor: .top)
             }
         }
     }
@@ -1188,7 +1132,9 @@ extension LibraryBrowseFilter: BrowseMenuOption {}
 private extension View {
     func libraryBrowseControlStyle() -> some View {
         buttonStyle(.bordered)
-        #if os(tvOS)
+        #if os(iOS)
+            .tint(.primary)
+        #elseif os(tvOS)
             .controlSize(.small)
             .fixedSize()
         #endif

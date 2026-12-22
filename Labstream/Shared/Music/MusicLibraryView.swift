@@ -39,7 +39,8 @@ struct MusicLibraryView: View {
                              emptyTitle: "No Music Libraries",
                              emptySystemImage: "music.note",
                              emptyDescription: "This server has no music libraries.",
-                             minHeight: nil) {
+                             minHeight: nil,
+                             onRetry: tvBrowseRetry { await load(force: true) }) {
             if let library = selectedLibrary {
                 MusicHomeView(library: library,
                               requestedPivot: macPivot,
@@ -242,7 +243,7 @@ enum MusicLibraryCatalogPolicy {
 /// `sectionKey` enables the artist.id discography search; callers without one
 /// (e.g. cross-section search results) pass nil and the artist view falls back
 /// to the children endpoint.
-@ViewBuilder
+@MainActor @ViewBuilder
 func musicDestination(for item: MediaItem, sectionKey: String?) -> some View {
     switch item.kind {
     case .artist: ArtistDetailView(artist: item, sectionKey: sectionKey)
@@ -343,11 +344,11 @@ private struct MusicHomePivot: View {
                                  emptyTitle: "Empty library",
                                  emptySystemImage: "music.note",
                                  emptyDescription: "No music in \(library.title).",
+                                 onRetry: tvBrowseRetry { await load(force: true) },
                                  loading: { MusicSkeleton() }) {
                 LazyVStack(alignment: .leading, spacing: DS.Space.xxxl) {
                     if !historyTracks.isEmpty {
-                        MusicTrackRail(title: "Recently Played", tracks: historyTracks,
-                                       hydratesFullMetadata: true)
+                        MusicTrackRail(title: "Recently Played", tracks: historyTracks)
                     }
                     ForEach(hubs) { hub in
                         MusicRail(title: hub.title, items: hub.metadata)
@@ -368,6 +369,11 @@ private struct MusicHomePivot: View {
                 .padding(.vertical, DS.Space.xl)
             }
         }
+        #if os(tvOS)
+        // When the mini player appears, move the last rail with the bottom
+        // of the viewport so the focused song's title stays visible.
+        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        #endif
         .task { await load() }
         .refreshable { await load(force: true) }
     }
@@ -473,17 +479,20 @@ private struct MusicHomePivot: View {
     /// re-randomizes per container page, producing duplicates (MUSIC-DESIGN §3.1).
     private func shuffleLibrary() async {
         guard let service = try? PlexBrowseService(appModel: appModel) else { return }
+        let intent = player.beginQueueIntent()
         isShuffling = true
         shuffleError = nil
         defer { isShuffling = false }
         do {
             let tracks = try await service.randomTracks(sectionKey: library.id)
+            guard player.acceptsQueueIntent(intent) else { return }
             guard !tracks.isEmpty else {
                 shuffleError = "No tracks to shuffle."
                 return
             }
-            player.playAlbumShuffled(tracks: tracks)
+            player.playFetchedTracks(tracks, shuffled: true, intent: intent)
         } catch {
+            guard player.acceptsQueueIntent(intent) else { return }
             shuffleError = friendlyMessage(error)
         }
     }
@@ -509,7 +518,8 @@ private struct MediaBrowserMusicHome: View {
                                  errorTitle: "Couldn’t load Home",
                                  emptyTitle: "Nothing here yet",
                                  emptySystemImage: "music.note",
-                                 emptyDescription: "Recently added, recently played, and favorites will appear here.") {
+                                 emptyDescription: "Recently added, recently played, and favorites will appear here.",
+                                 onRetry: tvBrowseRetry { await load(force: true) }) {
                 LazyVStack(alignment: .leading, spacing: DS.Space.xxxl) {
                     ForEach(rails) { rail in
                         switch rail.style {
@@ -517,14 +527,18 @@ private struct MediaBrowserMusicHome: View {
                             MusicRail(title: rail.title, items: rail.items,
                                       destination: rail.destination)
                         case .tracks:
-                            MusicTrackRail(title: rail.title, tracks: rail.items,
-                                           hydratesFullMetadata: false)
+                            MusicTrackRail(title: rail.title, tracks: rail.items)
                         }
                     }
                 }
                 .padding(.vertical, DS.Space.xl)
             }
         }
+        #if os(tvOS)
+        // When the mini player appears, move the last rail with the bottom
+        // of the viewport so the focused song's title stays visible.
+        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        #endif
         .task { await load() }
         .refreshable { await load(force: true) }
     }
@@ -550,6 +564,9 @@ struct MusicRail: View {
     var destination: RailViewAllDestination? = nil
 
     @Environment(\.labstreamCompactWidth) private var compactWidth
+    #if os(tvOS)
+    @FocusState private var albumFocus: Int?
+    #endif
 
     var body: some View {
         MediaRailContainer(title: title, destination: destination) { viewportWidth in
@@ -558,82 +575,101 @@ struct MusicRail: View {
                 compact: compactWidth,
                 margin: DS.Scroll.railHorizontalMargin(compact: compactWidth),
                 gutter: compactWidth ? DS.Space.md : DS.Space.xl)
-            ForEach(items.prefix(20)) { item in
+            let visible = items.prefix(20)
+            ForEach(visible.enumerated(), id: \.element.id) { index, item in
                 NavigationLink(value: item) {
                     SquareArtCell(item: item,
                                   size: railArtSize,
                                   subtitle: item.parentTitle)
                 }
                 .cardLink()
+                #if os(tvOS)
+                .focused($albumFocus, equals: index)
+                #endif
             }
+            #if os(tvOS)
+            if let destination {
+                RailViewAllCard(title: title, destination: destination,
+                                width: railArtSize, height: railArtSize)
+                    .focused($albumFocus, equals: visible.count)
+            }
+            #endif
         }
+        #if os(tvOS)
+        .modifier(TVFirstCardFocus(focus: $albumFocus))
+        #endif
     }
 }
 
-/// Horizontal rail of recently-played SONGS. Tap REPLAYS (Plexamp's Recent Plays
-/// behavior — items replay, they don't navigate). When `hydratesFullMetadata` is true
-/// (Plex play history rows are skinny), a tap fetches full metadata for the rail in one
-/// comma-keyed request; otherwise (MediaBrowser), the tracks play directly.
+/// Replay a song from Recently Played, using the same queue policy as Search.
 private struct MusicTrackRail: View {
     let title: String
     let tracks: [MediaItem]
-    let hydratesFullMetadata: Bool
 
-    @Environment(AppModel.self) private var appModel
     @Environment(MusicPlayerController.self) private var player
     @Environment(\.labstreamCompactWidth) private var compactWidth
 
+    #if os(tvOS)
+    @FocusState private var focusedTrack: String?
+    @State private var playbackOrigin: String?
+    #endif
     @State private var isStarting = false
+    @State private var playError: String?
 
     var body: some View {
-        let visibleTracks = Array(tracks.prefix(20))
         MediaRailContainer(title: title) { viewportWidth in
             let railArtSize = DS.Poster.measuredRailWidth(
                 viewport: viewportWidth,
                 compact: compactWidth,
                 margin: DS.Scroll.railHorizontalMargin(compact: compactWidth),
                 gutter: compactWidth ? DS.Space.md : DS.Space.xl)
-            ForEach(Array(visibleTracks.enumerated()), id: \.element.id) { index, track in
+            ForEach(tracks.prefix(MusicTrackSelection.limit)) { track in
                 Button {
-                    if hydratesFullMetadata {
-                        Task { await playHydrated(from: track) }
-                    } else {
-                        player.play(tracks: visibleTracks, startingAt: index)
+                    guard !isStarting else { return }
+                    isStarting = true
+                    Task {
+                        playError = nil
+                        defer { isStarting = false }
+                        playError = await player.playSong(track, in: tracks)
+                        #if os(tvOS)
+                        if playError == nil, player.current?.ratingKey == track.ratingKey {
+                            playbackOrigin = track.ratingKey
+                        }
+                        #endif
                     }
                 } label: {
-                    SquareArtCell(item: hydratesFullMetadata ? displayItem(for: track) : track,
+                    SquareArtCell(item: track,
                                   size: railArtSize,
                                   subtitle: track.grandparentTitle)
                 }
                 .cardLink()
+                #if os(tvOS)
+                // Keep the focused card enabled while the queue loads.
+                .focused($focusedTrack, equals: track.ratingKey)
+                #else
                 .disabled(isStarting)
+                #endif
             }
         }
-    }
-
-    /// Track cells show the resolved music art (album cover; track thumbs 404 on Plex).
-    private func displayItem(for track: MediaItem) -> MediaItem {
-        MediaItem(ratingKey: track.ratingKey, title: track.title,
-                  type: track.type, thumb: track.musicArtPath)
-    }
-
-    private func playHydrated(from tapped: MediaItem) async {
-        guard let service = try? PlexBrowseService(appModel: appModel) else { return }
-        isStarting = true
-        defer { isStarting = false }
-        let keys = tracks.prefix(20).map(\.ratingKey).joined(separator: ",")
-        do {
-            let full = try await service.metadataItems(ratingKeys: keys).filter { $0.kind == .track }
-            guard !full.isEmpty else { return }
-            let index = full.firstIndex { $0.ratingKey == tapped.ratingKey } ?? 0
-            player.play(tracks: full, startingAt: index)
-        } catch {
-            AppDiagnostics.record(.music, "music.recently_played_replay_failed", fields: [
-                "error": .error(error),
-                "candidate_count": .int(tracks.count),
-            ])
-            NSLog("[VP] recently-played replay failed: %@",
-                  DiagnosticRedactor.safeErrorSummary(error))
+        #if os(tvOS)
+        // When Stop removes the focused mini player, return to the song
+        // that opened it. Other rails and other queues have no origin here.
+        .onChange(of: player.current != nil) { _, hasSong in
+            guard !hasSong, let key = playbackOrigin else { return }
+            playbackOrigin = nil
+            guard focusedTrack == nil,
+                  tracks.prefix(MusicTrackSelection.limit).contains(where: { $0.ratingKey == key }) else { return }
+            Task { @MainActor in
+                await Task.yield()
+                focusedTrack = key
+            }
+        }
+        #endif
+        if let playError {
+            Label(playError, systemImage: "exclamationmark.triangle.fill")
+                .font(.callout)
+                .foregroundStyle(.yellow)
+                .padding(.horizontal, DS.Scroll.railHorizontalMargin(compact: compactWidth))
         }
     }
 }
@@ -661,6 +697,7 @@ struct MusicPlaylistsPivot: View {
                                  emptyTitle: "No Playlists",
                                  emptySystemImage: "music.note.list",
                                  emptyDescription: "This server has no audio playlists.",
+                                 onRetry: tvBrowseRetry { await load(force: true) },
                                  loading: { MusicSkeleton() }) {
                 playlistList
                     .padding(.horizontal, compactWidth ? DS.pagePadding(compact: true) : DS.Space.xxl)
@@ -948,7 +985,8 @@ struct SquareArtCell: View {
 
     var body: some View {
         VStack(alignment: textAlignment, spacing: usesMacGridMetrics ? DS.Space.xs : DS.Space.sm) {
-            PosterImage(path: item.thumb, width: resolvedSize, height: resolvedSize,
+            PosterImage(path: item.kind == .track ? item.musicArtPath : item.thumb,
+                        width: resolvedSize, height: resolvedSize,
                         cornerRadius: artRadius,
                         placeholderSymbol: item.kind == .artist ? "music.microphone" : "music.note")
                 .posterHover()

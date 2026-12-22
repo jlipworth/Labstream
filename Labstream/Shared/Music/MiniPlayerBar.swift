@@ -67,6 +67,12 @@ struct MiniPlayerBar: View {
     @Environment(MusicPlayerController.self) private var player
     @Environment(\.labstreamCompactWidth) private var compactWidth
 
+    #if os(iOS)
+    @Environment(\.tabViewBottomAccessoryPlacement) private var accessoryPlacement
+    #elseif os(tvOS)
+    @FocusState private var retainedQueueFocused: Bool
+    #endif
+
     @Binding private var presentation: NowPlayingPresentationState
     /// iOS only: whether the bar draws its own glass capsule. The system supplies the capsule
     /// for `tabViewBottomAccessory`; the app-hosted bottom inset beside a vertical bar does not.
@@ -79,7 +85,9 @@ struct MiniPlayerBar: View {
 
     /// Artwork size inside the bar (64-pt visionOS ornament; the iOS 26 tab-view
     /// bottom accessory is shorter, so its art is smaller).
-    #if os(visionOS)
+    #if os(tvOS)
+    private let artSize: CGFloat = 76
+    #elseif os(visionOS)
     private let artSize: CGFloat = 44
     #else
     private let artSize: CGFloat = 34
@@ -91,6 +99,34 @@ struct MiniPlayerBar: View {
         // the bar moves between the tab bottom accessory and a per-tab bottom inset as the
         // vertical bar comes and goes, and only one node may own the presentation.
         barBody
+        #elseif os(tvOS)
+        // Removing the final playing row can leave earlier songs in the queue.
+        // The cover must survive the switch from playback controls to the queue shortcut.
+        ZStack {
+            if let current = player.current {
+                bar(for: current)
+            } else {
+                Button { presentation.present(scrollToQueue: true) } label: {
+                    Label(player.queue.count == 1 ? "Queue, 1 track" : "Queue, \(player.queue.count) tracks",
+                          systemImage: "list.bullet")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .focused($retainedQueueFocused)
+                .padding(.vertical, DS.Space.lg)
+            }
+        }
+        .accessibilityHidden(presentation.isPresented)
+        .fullScreenCover(isPresented: $presentation.isPresented, onDismiss: {
+            presentation.dismiss()
+            if player.current == nil && !player.queue.isEmpty { retainedQueueFocused = true }
+        }) {
+            NowPlayingView(scrollToQueue: presentation.scrollToQueue)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black.ignoresSafeArea())
+                .preferredColorScheme(.dark)
+                .onPlayPauseCommand { player.togglePlayPause() }
+        }
         #else
         // The sheet must hang off a node that stays in the hierarchy while the bar
         // itself is gone — leaving the bar visible under NowPlayingView reads as a
@@ -112,7 +148,7 @@ struct MiniPlayerBar: View {
         }
     }
 
-    #if os(macOS) || os(tvOS)
+    #if os(macOS)
     private var nowPlayingPanel: some View {
         NowPlayingView(scrollToQueue: presentation.scrollToQueue)
             .frame(width: 620, height: 700)
@@ -152,6 +188,12 @@ struct MiniPlayerBar: View {
             .contentShape(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
             .onTapGesture { presentation.present() }
             .hoverEffect(.highlight)
+        #elseif os(tvOS)
+        barContent(for: current)
+            .padding(.horizontal, DS.Space.xxl)
+            .padding(.vertical, DS.Space.lg)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DS.Radius.card))
+            .focusSection()
         #else
         if hostsPlatter {
             // App-hosted bottom inset beside a vertical bar: the bar draws the same Liquid
@@ -168,7 +210,7 @@ struct MiniPlayerBar: View {
             // Inside the iOS 26 tab-view bottom accessory: the system supplies the Liquid
             // Glass capsule, so the bar renders bare content — no platter of its own.
             barContent(for: current)
-                .padding(.horizontal, DS.Space.md)
+                .padding(.horizontal, tightSpacing ? DS.Space.sm : DS.Space.md)
                 .overlay(alignment: .bottom) { MiniPlayerProgressHairline() }
                 .contentShape(Rectangle())
                 .onTapGesture { presentation.present() }
@@ -241,7 +283,7 @@ struct MiniPlayerBar: View {
             }
             .buttonStyle(.borderless)
             .help("Show Queue (\(player.queue.count) tracks)")
-            .accessibilityLabel("Queue, \(player.queue.count) tracks")
+            .accessibilityLabel(player.queue.count == 1 ? "Queue, 1 track" : "Queue, \(player.queue.count) tracks")
 
             Button { presentation.present() } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -297,27 +339,84 @@ struct MiniPlayerBar: View {
     }
     #endif
 
-    private func barContent(for current: MediaItem) -> some View {
-        HStack(spacing: DS.Space.md) {
-                PosterImage(path: current.musicArtPath,
-                            width: artSize, height: artSize,
-                            cornerRadius: DS.Radius.chip)
+    /// The inline accessory sits between the collapsed tab bar and Search.
+    /// Leave the width for the song title and the three full-size transport buttons.
+    private var inlineAccessory: Bool {
+        #if os(iOS)
+        accessoryPlacement == .inline
+        #else
+        false
+        #endif
+    }
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(current.title)
-                        .font(.subheadline.weight(.semibold))
+    private var tightSpacing: Bool {
+        #if os(iOS)
+        compactWidth || inlineAccessory
+        #else
+        false
+        #endif
+    }
+
+    private func trackMetadata(_ current: MediaItem) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            if inlineAccessory {
+                // A single line here can show as little as the first word.
+                // Keep artist metadata in the accessibility value below.
+                Text(current.title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.9)
+            } else {
+                Text(current.title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                if let subtitle = trackSubtitle(current) {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    // Regular-width music chrome has room for album context; the
-                    // compact iPhone accessory deliberately stays at two terse lines.
-                    if let subtitle = trackSubtitle(current) {
-                        Text(subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
                 }
+            }
+        }
+    }
 
-                #if !os(visionOS)
+    @ViewBuilder
+    private func trackInfo(_ current: MediaItem) -> some View {
+        #if os(tvOS)
+        // An accessibility action alone cannot receive directional focus.
+        Button { presentation.present() } label: {
+            HStack(spacing: DS.Space.lg) {
+                PosterImage(path: current.musicArtPath, width: artSize, height: artSize,
+                            cornerRadius: DS.Radius.chip)
+                trackMetadata(current)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(DS.Space.sm)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open Now Playing")
+        .accessibilityValue([current.title, trackSubtitle(current)].compactMap { $0 }.joined(separator: ", "))
+        #else
+        if !inlineAccessory {
+            PosterImage(path: current.musicArtPath,
+                        width: artSize, height: artSize,
+                        cornerRadius: DS.Radius.chip)
+                .accessibilityHidden(true)
+        }
+        trackMetadata(current)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Open Now Playing")
+            .accessibilityValue([current.title, trackSubtitle(current)].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { presentation.present() }
+        #endif
+    }
+
+    private func barContent(for current: MediaItem) -> some View {
+        HStack(spacing: tightSpacing ? DS.Space.xs : DS.Space.md) {
+                trackInfo(current)
+
+                #if !os(visionOS) && !os(tvOS)
                 if showsExpandedContext, let queueContext {
                     Text(queueContext)
                         .font(.caption)
@@ -327,7 +426,7 @@ struct MiniPlayerBar: View {
                 }
                 #endif
 
-                Spacer(minLength: DS.Space.lg)
+                Spacer(minLength: tightSpacing ? 0 : DS.Space.lg)
 
                 // The compact iOS accessory keeps only play/pause · next · stop
                 // (Apple Music accessory density); previous and the queue shortcut
@@ -347,6 +446,7 @@ struct MiniPlayerBar: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
 
                 Button {
                     player.next()
@@ -357,6 +457,7 @@ struct MiniPlayerBar: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Next track")
 
                 // Queue shortcut: same presentation as a bar tap, pre-scrolled to Up Next.
                 #if os(visionOS)
@@ -368,19 +469,30 @@ struct MiniPlayerBar: View {
                 }
                 #endif
 
-                // "Turn the music off": full teardown — clears the queue, so the bar
-                // (current == nil) removes itself.
+                // Stopping clears the whole queue. On TV distinguish it from
+                // closing the Now Playing panel, which keeps the music playing.
                 Button {
                     player.stop()
                 } label: {
+                    #if os(tvOS)
+                    Label("Stop", systemImage: "stop.fill")
+                        .font(.callout)
+                    #else
                     Image(systemName: "xmark")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .frame(minWidth: Self.transportHit, minHeight: Self.transportHit)
                         .contentShape(Rectangle())
+                    #endif
                 }
+                #if os(tvOS)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityIdentifier("music.stop")
+                #else
                 .buttonStyle(.plain)
-                .padding(.leading, DS.Space.sm)
+                .padding(.leading, tightSpacing ? 0 : DS.Space.sm)
+                #endif
                 .accessibilityLabel("Stop music")
             }
     }
@@ -391,7 +503,7 @@ struct MiniPlayerBar: View {
         #if os(visionOS)
         false
         #else
-        !compactWidth
+        !compactWidth && !inlineAccessory
         #endif
     }
 
@@ -438,8 +550,13 @@ struct MiniPlayerBar: View {
                 .overlay(alignment: .topTrailing) {
                     if showsExpandedContext, player.queue.count > 1 {
                         Text(String(player.queue.count))
+                            #if os(tvOS)
+                            .font(.system(size: 18, weight: .bold))
+                            .padding(5)
+                            #else
                             .font(.system(size: 8, weight: .bold))
                             .padding(2)
+                            #endif
                             .background(.tint, in: Circle())
                             .foregroundStyle(.white)
                             .offset(x: 7, y: -7)
@@ -449,7 +566,7 @@ struct MiniPlayerBar: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Queue, \(player.queue.count) tracks")
+        .accessibilityLabel(player.queue.count == 1 ? "Queue, 1 track" : "Queue, \(player.queue.count) tracks")
     }
 
     private func moreMenu(for current: MediaItem) -> some View {
@@ -470,17 +587,20 @@ struct MiniPlayerBar: View {
                       systemImage: "shuffle")
             }
             Button { player.cycleRepeatMode() } label: {
-                Label(repeatMenuTitle, systemImage: player.repeatMode.symbolName)
+                Label(repeatMenuTitle, systemImage: player.repeatMode.next.symbolName)
             }
             if player.queue.count > 1 {
                 Button { player.clearUpcoming() } label: {
-                    Label("Clear Upcoming", systemImage: "text.badge.minus")
+                    Label("Clear Queue", systemImage: "text.badge.minus")
                 }
+                .accessibilityHint("Keeps the current song and removes the rest.")
             }
+            #if !os(tvOS)
             Divider()
             Button(role: .destructive) { player.stop() } label: {
                 Label("Stop Music", systemImage: "stop.fill")
             }
+            #endif
         } label: {
             Image(systemName: "ellipsis")
                 .font(.title3)
@@ -493,10 +613,10 @@ struct MiniPlayerBar: View {
     }
 
     private var repeatMenuTitle: String {
-        switch player.repeatMode {
-        case .off: "Repeat Off"
-        case .all: "Repeat All"
-        case .one: "Repeat One"
+        switch player.repeatMode.next {
+        case .off: "Turn Repeat Off"
+        case .all: "Repeat All Tracks"
+        case .one: "Repeat This Track"
         }
     }
 
@@ -508,7 +628,9 @@ struct MiniPlayerBar: View {
     /// title3/footnote glyphs are far under the 44-pt HIG minimum and near-misses fall
     /// through to the whole-bar tap (opening Now Playing instead); visionOS keeps the
     /// ornament's density — gaze targeting doesn't need the padding.
-    #if os(visionOS)
+    #if os(tvOS)
+    private static let transportHit: CGFloat = 72
+    #elseif os(visionOS)
     private static let transportHit: CGFloat = 0
     #else
     private static let transportHit: CGFloat = 44

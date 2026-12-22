@@ -82,29 +82,34 @@ simulator taps are needed:
 | Scene | Fixture route | Targets |
 | --- | --- | --- |
 | home | `--ui-testing-fixture browse` | all |
-| library | `--ui-testing-open-first-library` | all except Mac (its sidebar lists libraries from the live catalog repository, which has no fixture data) |
+| library | `--ui-testing-open-first-library` | All targets. Mac selects the first sidebar library. |
 | detail | `--ui-testing-open-item plex-orbit` | all |
-| playback | `--ui-testing-fixture player --ui-testing-player-paused` (Mac unpaused; Duo inner adds `--ui-testing-player-present-delay 8` so the appResize session starts first) | iPhone, iPad, Duo, tvOS, Mac; **visionOS has no fixture route** (spatial player, passive-only simulator) |
-| downloads | `--ui-testing-initial-tab offline` | all except tvOS (streaming-only, no Downloads) |
+| playback | `--ui-testing-fixture player --ui-testing-player-paused` (Duo inner adds `--ui-testing-player-present-delay 8` so the appResize session starts first) | All targets. The [visionOS UI test](TESTING-STRATEGY.md#visionos-xcuitest) also reaches the player from Detail. |
+| downloads | `--ui-testing-initial-tab offline --ui-testing-download-rows` | All except tvOS. The synthetic list includes ready, downloading, queued and failed rows. |
 
-The tab, first-library, and open-item routes are applied for every product by `RootView`
-(`DebugUITestLaunchConfiguration.applySharedCaptureRoute`); Settings routing stays in the mobile
-shell. The platform runners pass routes through `--launch-arg`, which accepts only `--ui-testing-*`
-flags and plain values.
+`RootView` applies the shared tab, first-library and open-item routes through
+`DebugUITestLaunchConfiguration.applySharedCaptureRoute`. On Mac the first library is the
+root of its own stack, so `MacRootShell` selects it once the sidebar catalog loads.
+Settings routing stays in the mobile shell. The platform runners pass routes through
+`--launch-arg`, which accepts only `--ui-testing-*` flags and plain values.
 
-Mobile playback locks to landscape, so those images are landscape sizes of the same class. The Duo
+Folded Duo fixture exports request portrait for browse scenes so a previous landscape session
+does not rotate Home. Phone-class playback locks to landscape. Large scenes can keep their current orientation. The Duo
 inner target is a **proxy**: a `devicectl device appResize` session at 669 × 951 points (3×, Apple's
 2007 × 2853 inner size) on the folded simulator, cropped from the Resizable display. Simulator
 folding is GUI-only and `simctl io screenConfig` power changes do not unfold the device, so the
-proxy proves layout only. Live Duo inner captures read the real inner display (`primary-1`) after a
+proxy proves layout only. On a cold launch, appResize can report that no app is in the foreground.
+The fixture runner checks the original app PID and retries once before recording. It preserves
+the first diagnostic in `appresize-initial.log`. A second failure stops the capture.
+
+Live Duo inner captures read the real inner display (`primary-1`) after a
 person unfolds the simulator in Device Hub; live outer captures read `primary`.
 
 ## Fixture capture
 
-Hold the repository's one-simulator lease first. No other simulator may be booted. The exporter
-resolves only IDs recorded by `scripts/worktree-sim.sh`, captures one target at a time (building
-once per target and keeping the simulator booted between its scenes), and shuts each simulator
-down before the next target. The 6.9-inch lane uses its own Pro Max-only simulator
+Coordinate the simulator turn first. The exporter refuses a booted simulator and only uses
+devices owned by `scripts/worktree-sim.sh`. It holds the host lock from the first scene through
+shutdown, builds once per target and keeps the simulator booted between scenes. The 6.9-inch lane uses its own Pro Max-only simulator
 (`scripts/worktree-sim.sh --platform iphone69 setup`); the default iPhone simulator is unchanged.
 
 ```sh
@@ -320,8 +325,8 @@ fixture export can never satisfy coverage.
 
 Fixture captures use `--ui-testing --ui-testing-backend plex --ui-testing-fixture browse|player`
 plus routes. The fixture contains invented titles, people, studio names, summaries, IDs, and a
-non-resolving `fixture.invalid` URL. Artwork requests cannot reach a real service, so the production
-UI renders its own placeholders. Mobile captures override the status bar to 9:41 with full Wi-Fi and
+non-resolving `fixture.invalid` URL. Fixture artwork paths render locally generated images
+without contacting a server. Mobile captures override the status bar to 9:41 with full Wi-Fi and
 battery and clear it during cleanup. Release builds do not compile the catalog or routes.
 
 Exports exclude runner logs, video, `.xcresult` data, app paths, simulator IDs, host paths, server

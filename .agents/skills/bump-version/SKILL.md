@@ -63,9 +63,12 @@ For a brand-new marketing version, set that target's `CURRENT_PROJECT_VERSION = 
 
 ### Build-number-only bump
 
-Set only `CURRENT_PROJECT_VERSION` for the selected scope. On-demand TestFlight builds do not need
-this: `scripts/testflight-release.py ship` stamps `--build-number auto` (the commit count) at
-archive time. Once such builds exist for a version, a committed build number must exceed them. This is `CFBundleVersion`, not the user-visible version. Each upload under the same marketing version must have a higher build number than previous uploads for that same platform/version. Never decrease it.
+Change only `CURRENT_PROJECT_VERSION` (`CFBundleVersion`) for the selected scope.
+Keep build numbers increasing for each platform and marketing version. Verify the latest
+upload before selecting a number. On-demand `ship` builds can override the number at archive
+time without editing the project. Its default `auto` value uses the commit count, which can
+fall behind uploaded builds after squash merges. Follow the [TestFlight procedure](../testflight-deploy/SKILL.md)
+for an explicit higher `--build-number` when needed.
 
 ## Do NOT touch
 
@@ -106,65 +109,21 @@ rg -n 'MARKETING_VERSION|CURRENT_PROJECT_VERSION' Labstream.xcodeproj/project.pb
 swift test --package-path PMSKit --no-parallel --skip 'Live.*ProbeTests'
 ```
 
-Then build the touched target and verify the generated bundle:
+Build each touched target using the [project verification procedure](../../../CLAUDE.md#build-and-verification).
+For [visionOS](../../../docs/DEVELOPMENT.md#build-for-the-visionos-simulator),
+[mobile](../../../docs/DEVELOPMENT.md#build-for-an-iphone-or-ipad-simulator) and
+[tvOS](../../../docs/DEVELOPMENT.md#build-for-an-apple-tv-simulator), use the `APP` from the
+selected build in that shell. Run one simulator at a time. For the
+[Mac host helper](../../../CLAUDE.md#mac-host-and-cleanup), set
+`APP="$PWD/build/DerivedData-macos/Build/Products/Debug/Labstream.app"`.
 
-### visionOS simulator bundle
-
-```sh
-SIMID=$(scripts/worktree-sim.sh --platform visionos id)
-xcrun simctl boot "$SIMID" 2>/dev/null || true
-DD="$PWD/build/DerivedData-visionos"
-rm -rf "$DD"
-scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj -scheme Labstream \
-  -destination "platform=visionOS Simulator,id=$SIMID" \
-  -configuration Debug -derivedDataPath "$DD" build CODE_SIGNING_ALLOWED=NO -quiet
-APP="$DD/Build/Products/Debug-xrsimulator/Labstream.app"
-/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
-/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist"
-xcrun simctl shutdown "$SIMID"
-```
-
-### mobile simulator bundle
+Read the generated bundle before smoke and cleanup.
 
 ```sh
-printf 'ipad\n' > .simplatform
-SIMID=$(scripts/worktree-sim.sh --platform ipad id)
-xcrun simctl boot "$SIMID" 2>/dev/null || true
-DD="$PWD/build/DerivedData-ios-ipad"
-rm -rf "$DD"
-scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj -scheme LabstreamMobile \
-  -destination "platform=iOS Simulator,id=$SIMID" \
-  -configuration Debug -derivedDataPath "$DD" build CODE_SIGNING_ALLOWED=NO -quiet
-APP="$DD/Build/Products/Debug-iphonesimulator/Labstream.app"
-/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
-/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist"
-xcrun simctl shutdown "$SIMID"
-```
-
-### macOS bundle
-
-```sh
-DD="$PWD/build/DerivedData-macos"   # the macOS host helper's DerivedData path
-rm -rf "$DD"
-scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj -scheme LabstreamMac \
-  -destination 'platform=macOS,arch=arm64' -configuration Debug \
-  -derivedDataPath "$DD" build CODE_SIGNING_ALLOWED=NO
-APP="$DD/Build/Products/Debug/Labstream.app"
-/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist"
-```
-
-### tvOS bundle
-
-```sh
-DD="$PWD/build/DerivedData-tvos"
-rm -rf "$DD"
-scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj -scheme LabstreamTV \
-  -destination 'generic/platform=tvOS Simulator' -configuration Debug \
-  -derivedDataPath "$DD" build CODE_SIGNING_ALLOWED=NO
-APP="$DD/Build/Products/Debug-appletvsimulator/Labstream.app"
-/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
-/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist"
+PLIST="${APP:?set APP to the freshly built product}/Info.plist"
+if [ -f "$APP/Contents/Info.plist" ]; then PLIST="$APP/Contents/Info.plist"; fi
+/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST"
+/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST"
 ```
 
 For build-number-only release prep, verify the marketing version stayed unchanged and the build

@@ -15,6 +15,9 @@ struct MediaBrowserMusicProvider: MusicProvider {
     let appModel: AppModel
 
     private var browser: MediaBrowserMusicBrowsing {
+        #if DEBUG
+        if DebugMusicFixture.isEnabled { return DebugMusicFixture() }
+        #endif
         let backend: MediaBackendKind = appModel.activeBackend == .emby ? .emby : .jellyfin
         return MediaBrowserBrowseService(backend: backend, appModel: appModel)
     }

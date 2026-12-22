@@ -498,9 +498,10 @@ OwedForSideAssets(b) ==
 \* A pass started now would start something.
 EdgeUseful == \E r \in Candidates : Sess(r) /\ RepairOffers(r) # {}
 
-\* An edge reaches rehydrateMissingOptionalSideAssetsForCompletedRows.  It
-\* starts a pass, or is dropped because one is running.  The caller has
-\* checked the Pause All gate.
+\* An edge reaches rehydrateMissingOptionalSideAssetsForCompletedRows after
+\* the Pause All gate. ContentView.mainBody supplies the launch, backend-ready
+\* and backend-switch triggers. A standalone Debug player fixture bypasses
+\* those observers and cannot supply a repair edge.
 EdgeArrives ==
     /\ IF pass = "idle" /\ Candidates # {}
           THEN /\ pass' = "running" /\ passRows' = Candidates /\ passStale' = {}

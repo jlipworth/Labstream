@@ -370,6 +370,9 @@ UserResume(r) ==
                    lastSig, timerArmed, capHigh>>
     /\ FgTrack
 
+\* OfflineLibraryView.queueToolbarButton dispatches PauseAll or ResumeAll
+\* from the snapshot's Toolbar action. Dismissing a row's delete prompt
+\* leaves the queue gate alone (see DownloadsDeleteSelection).
 \* pauseQueue: the gate, then pause(record:) for every pausable row.
 PauseAll ==
     /\ up /\ Toolbar = "pauseQueue" /\ Spend

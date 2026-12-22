@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -392,11 +393,10 @@ class AppStoreScreenshotTests(unittest.TestCase):
             scenes = screenshots.live_scenes(target)
             self.assertEqual(scenes[:4], ("home", "library", "detail", "playback"))
             self.assertEqual("downloads" in scenes, target != "tvos")
-        self.assertNotIn("playback", screenshots.fixture_scenes("visionos"))
-        self.assertNotIn("library", screenshots.fixture_scenes("macos"))
-        self.assertIn("library", screenshots.live_scenes("macos"))
-        for target in screenshots.MOBILE_TARGETS | {"tvos", "macos"}:
-            self.assertIn("playback", screenshots.fixture_scenes(target))
+            self.assertEqual(screenshots.fixture_scenes(target), scenes)
+            if "downloads" in scenes:
+                command = screenshots._runner_command(target, "downloads", Path("e"), first=True, last=True)
+                self.assertIn("--ui-testing-download-rows", command)
 
     def test_export_names_order_scenes_and_record_pixels(self) -> None:
         self.assertEqual(screenshots.export_name("iphone69", "detail", (1320, 2868)),
@@ -417,12 +417,56 @@ class AppStoreScreenshotTests(unittest.TestCase):
         self.assertEqual(inner[inner.index("--duo-display") + 1], "inner")
         outer = screenshots._runner_command("duo-outer", "home", Path("e"), first=True, last=True)
         self.assertNotIn("--duo-display", outer)
+        for scene in ("home", "detail", "library", "downloads"):
+            capture = screenshots._runner_command("duo-outer", scene, Path("e"), first=True, last=True)
+            self.assertIn("--ui-testing-orientation", capture)
+            self.assertIn("portrait", capture)
         vision = screenshots._runner_command("visionos", "downloads", Path("e"), first=True, last=True)
         self.assertIn("offline", vision)
-        with self.assertRaisesRegex(screenshots.ScreenshotError, "no fixture route"):
-            screenshots._runner_command("visionos", "playback", Path("e"), first=True, last=True)
+        for target in screenshots.TARGET_ORDER:
+            player = screenshots._runner_command(target, "playback", Path("e"), first=True, last=True)
+            self.assertEqual(player[player.index("--fixture") + 1], "player", target)
+            self.assertIn("--ui-testing-player-paused", player, target)
+            self.assertNotIn("--ui-testing-orientation", player, target)
         with self.assertRaisesRegex(screenshots.ScreenshotError, "no fixture route"):
             screenshots._runner_command("tvos", "downloads", Path("e"), first=True, last=True)
+
+    def test_fixture_capture_preserves_the_callers_host_lease(self) -> None:
+        from xcode_lease import acquire
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            with acquire(path / "lock", "fixture-capture", 0):
+                screenshots._run([sys.executable, "scripts/xcodebuild-lease.py", "held"],
+                                 output=path / "receipt.log")
+
+    def test_fixture_target_lease_covers_cleanup_on_a_failed_scene(self) -> None:
+        from xcode_lease import inherited
+        with tempfile.TemporaryDirectory() as directory:
+            lock = Path(directory) / "lock"
+            def run(command):
+                self.assertIsNotNone(inherited(lock))
+                self.assertEqual(command, ["xcrun", "simctl", "shutdown", "SIM"])
+
+            with mock.patch.object(screenshots, "default_path", return_value=lock), \
+                    mock.patch.object(screenshots, "_booted_udids", side_effect=[set(), {"SIM"}]), \
+                    mock.patch.object(screenshots, "_simulator_udid", return_value="SIM"), \
+                    mock.patch.object(screenshots, "_run", side_effect=run) as commands:
+                with self.assertRaisesRegex(screenshots.ScreenshotError, "scene failed"):
+                    with screenshots._fixture_target("duo-outer"):
+                        self.assertIsNotNone(inherited(lock))
+                        raise screenshots.ScreenshotError("scene failed")
+                commands.assert_called_once()
+                self.assertIsNone(inherited(lock))
+
+    def test_fixture_target_keeps_preexisting_simulator_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(screenshots, "default_path", return_value=Path(directory) / "lock"), \
+                mock.patch.object(screenshots, "_booted_udids", return_value={"SIM"}), \
+                mock.patch.object(screenshots, "_run") as commands:
+            with self.assertRaisesRegex(screenshots.ScreenshotError, "already booted"):
+                with screenshots._fixture_target("visionos"):
+                    self.fail("unexpected launch")
+            commands.assert_not_called()
 
     def test_coverage_requires_each_apple_class(self) -> None:
         specs = screenshots.load_specs()
@@ -890,7 +934,9 @@ class AppStoreScreenshotTests(unittest.TestCase):
         self.assertIn("DerivedData-agent-visionos", vision_runner)
         mobile_runner = (ROOT / "scripts" / "agent-mobile-run.sh").read_text()
         self.assertIn("iphone69", mobile_runner)
-        self.assertIn("--display=$capture_display", mobile_runner.replace('"', ""))
+        self.assertIn("start_recording", mobile_runner)
+        shared = (ROOT / "scripts" / "agent-simulator-common.sh").read_text()
+        self.assertIn("--display=$capture_display", shared.replace('"', ""))
 
     def test_runners_reject_non_fixture_launch_arguments(self) -> None:
         for runner in ("agent-mobile-run.sh", "agent-tvos-run.sh", "agent-sim-run.sh",

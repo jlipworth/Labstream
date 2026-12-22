@@ -21,7 +21,10 @@ ASSUME /\ MaxPlays \in 0..2 /\ {RestoreFile, FixRefresh} \subseteq BOOLEAN
 Views == {"original", "replacement", "deleting", "demoted", "blocked", "opaque"}
 Attempt(v) == IF v = "replacement" THEN 2 ELSE 1
 \* A readable recovery block stops mutations but still permits local Play.
-\* A pending deletion fails ownsAttempt and an opaque index cannot open.
+\* "deleting" starts when the store stages deletion and ownsAttempt fails.
+\* Showing or cancelling OfflineLibraryView's prompt leaves the candidate
+\* playable. DownloadsDeleteSelection models that decision before staging.
+\* An opaque index cannot open.
 Candidate(v) == v \notin {"deleting", "demoted", "opaque"}
 Result(a, filesOnDisk) == IF a \in filesOnDisk THEN "present" ELSE "missing"
 Probe(kind, id, a) == [kind |-> kind, id |-> id, attempt |-> a, result |-> "pending"]

@@ -17,6 +17,7 @@ struct MusicPagedGrid: View {
     @Environment(AppModel.self) private var appModel
 
     @State private var paging = LibraryPagingModel()
+    @State private var alphabetJump = LibraryAlphabetJump()
     @State private var sort: MusicBrowseSort
 
     init(libraryID: String, libraryTitle: String, kind: MusicGridKind) {
@@ -62,6 +63,7 @@ struct MusicPagedGrid: View {
                                          emptyTitle: kind == .albums ? "No Albums" : "No Artists",
                                          emptySystemImage: "music.note",
                                          emptyDescription: "Nothing to show in \(libraryTitle).",
+                                         onRetry: tvBrowseRetry { await load(force: true) },
                                          loading: { MusicSkeleton() }) {
                         loadedGrid
                     }
@@ -81,6 +83,8 @@ struct MusicPagedGrid: View {
             }
         }
         .task(id: loadIdentity) { await load() }
+        .onChange(of: loadIdentity) { alphabetJump.cancel() }
+        .onDisappear { alphabetJump.cancel() }
         .refreshable { await load(force: true) }
     }
 
@@ -89,12 +93,15 @@ struct MusicPagedGrid: View {
             LazyVGrid(columns: columns, spacing: MusicArt.gridRowSpacing(compact: compactWidth)) {
                 // Position-keyed: a slot's identity is its place in the listing; its content
                 // arrives when the page loads (same contract as the video grid's slots).
-                ForEach(Array(paging.slots.enumerated()), id: \.offset) { index, slot in
+                ForEach(paging.slots.enumerated(), id: \.offset) { index, slot in
                     MusicPagedGridSlot(index: index,
                                        item: slot,
                                        subtitle: slot.flatMap(subtitle(_:)),
                                        onPlaceholderAppear: { await prefetchPage(containing: index) })
                     .id(index)
+                    #if os(tvOS)
+                    .modifier(TVAlphabetJumpFocus(jump: alphabetJump, index: index, loaded: slot != nil))
+                    #endif
                 }
             }
             .padding(.horizontal, DS.pagePadding(compact: compactWidth))
@@ -114,7 +121,7 @@ struct MusicPagedGrid: View {
             sortMenu
             #if os(visionOS) || os(tvOS)
             if alphabetRailVisible {
-                LibraryAlphabetJumpButton(entries: paging.alphabetBuckets) { entry in
+                LibraryAlphabetJumpButton(entries: paging.alphabetBuckets, jump: alphabetJump) { entry in
                     jump(to: entry, proxy: proxy)
                 }
             }
@@ -183,20 +190,10 @@ struct MusicPagedGrid: View {
 
     private func jump(to entry: AlphabetBucket, proxy: ScrollViewProxy) {
         let source = pagingSource
-        // The sparse grid already has a placeholder at every server offset, so move
-        // immediately and let the page fill in as soon as it arrives. Waiting for the
-        // network page first made rail scrubbing feel delayed.
-        withAnimation(.snappy(duration: 0.16)) {
-            proxy.scrollTo(entry.offset, anchor: .top)
-        }
-        Task {
-            await paging.loadPage(containing: entry.offset, source: source) {
-                loadIdentity == source.identity
-            }
-            await MainActor.run {
-                withAnimation(.snappy(duration: 0.16)) {
-                    proxy.scrollTo(entry.offset, anchor: .top)
-                }
+        alphabetJump.select(entry.offset, paging: paging, source: source,
+                            isCurrent: { loadIdentity == source.identity }) { offset in
+            withAnimation(.snappy(duration: 0.16)) {
+                proxy.scrollTo(offset, anchor: .top)
             }
         }
     }

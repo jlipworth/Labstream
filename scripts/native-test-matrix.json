@@ -13,10 +13,15 @@
       "visionos-build",
       "visionos-hosted",
       "visionos-ui-smoke",
+      "visionos-ui-full",
       "mobile-build",
       "mobile-hosted",
       "mobile-ui-smoke",
       "duo-ui-smoke",
+      "iphone-ui-full",
+      "iphone69-ui-full",
+      "ipad-ui-full",
+      "duo-ui-full",
       "tvos-build",
       "tvos-hosted",
       "tvos-ui-full",
@@ -56,7 +61,20 @@
         "-destination", "platform=visionOS Simulator,id={visionos_sim_id}",
         "-derivedDataPath", "{output_dir}/visionos-ui-smoke",
         "-only-testing:LabstreamVisionUITests/LabstreamVisionFixtureUITests/testFixtureHomeOpensDetailAndPlay",
-        "-collect-test-diagnostics", "never",
+        "-collect-test-diagnostics", "never", "-parallel-testing-enabled", "NO",
+        "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
+      ]
+    },
+    "visionos-ui-full": {
+      "kind": "ui-full-manual",
+      "simulator": "visionos",
+      "command": [
+        "scripts/xcodebuild-versioned.sh", "-project", "Labstream.xcodeproj",
+        "-scheme", "Labstream", "-testPlan", "LabstreamVisionUITests",
+        "-destination", "platform=visionOS Simulator,id={visionos_sim_id}",
+        "-derivedDataPath", "{output_dir}/visionos-ui-full",
+        "-only-testing:LabstreamVisionUITests/LabstreamVisionFixtureUITests",
+        "-collect-test-diagnostics", "never", "-parallel-testing-enabled", "NO",
         "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
       ]
     },
@@ -93,6 +111,7 @@
         "-derivedDataPath", "{output_dir}/mobile-ui-smoke",
         "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests/testFixtureHomeOpensDetailSemantically",
         "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests/testPlayerLandscapeLockFollowsMeasuredSceneClass",
+        "-collect-test-diagnostics", "never", "-parallel-testing-enabled", "NO",
         "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
       ]
     },
@@ -113,6 +132,64 @@
         "-only-testing:LabstreamMobileUITests/LabstreamMobileDuoUITests/testFoldedLandscapeRightBrowseDetailPlayback",
         "-only-testing:LabstreamMobileUITests/LabstreamMobileDuoUITests/testFoldedSettingsSheetKeepsTheVerticalBar",
         "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests/testUnfinishedDownloadRowTapOpensItsActions",
+        "-collect-test-diagnostics", "never", "-parallel-testing-enabled", "NO",
+        "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
+      ]
+    },
+    "iphone-ui-full": {
+      "kind": "ui-full-manual",
+      "simulator": "iphone",
+      "command": [
+        "scripts/xcodebuild-versioned.sh", "-project", "Labstream.xcodeproj",
+        "-scheme", "LabstreamMobile", "-testPlan", "LabstreamTests",
+        "-destination", "platform=iOS Simulator,id={iphone_sim_id}",
+        "-derivedDataPath", "{output_dir}/iphone-ui-full",
+        "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests",
+        "-only-testing:LabstreamMobileUITests/LabstreamMobileStatsUITests",
+        "-collect-test-diagnostics", "never", "-parallel-testing-enabled", "NO",
+        "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
+      ]
+    },
+    "iphone69-ui-full": {
+      "kind": "ui-full-manual",
+      "simulator": "iphone69",
+      "command": [
+        "scripts/xcodebuild-versioned.sh", "-project", "Labstream.xcodeproj",
+        "-scheme", "LabstreamMobile", "-testPlan", "LabstreamTests",
+        "-destination", "platform=iOS Simulator,id={iphone69_sim_id}",
+        "-derivedDataPath", "{output_dir}/iphone69-ui-full",
+        "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests",
+        "-only-testing:LabstreamMobileUITests/LabstreamMobileStatsUITests",
+        "-collect-test-diagnostics", "never", "-parallel-testing-enabled", "NO",
+        "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
+      ]
+    },
+    "ipad-ui-full": {
+      "kind": "ui-full-manual",
+      "simulator": "ipad",
+      "command": [
+        "scripts/xcodebuild-versioned.sh", "-project", "Labstream.xcodeproj",
+        "-scheme", "LabstreamMobile", "-testPlan", "LabstreamTests",
+        "-destination", "platform=iOS Simulator,id={ipad_sim_id}",
+        "-derivedDataPath", "{output_dir}/ipad-ui-full",
+        "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests",
+        "-only-testing:LabstreamMobileUITests/LabstreamMobileStatsUITests",
+        "-collect-test-diagnostics", "never", "-parallel-testing-enabled", "NO",
+        "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
+      ]
+    },
+    "duo-ui-full": {
+      "kind": "ui-full-manual",
+      "simulator": "duo",
+      "command": [
+        "scripts/xcodebuild-versioned.sh", "-project", "Labstream.xcodeproj",
+        "-scheme", "LabstreamMobile", "-testPlan", "LabstreamTests",
+        "-destination", "platform=iOS Simulator,id={duo_sim_id}",
+        "-derivedDataPath", "{output_dir}/duo-ui-full",
+        "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests",
+        "-only-testing:LabstreamMobileUITests/LabstreamMobileStatsUITests",
+        "-only-testing:LabstreamMobileUITests/LabstreamMobileDuoUITests",
+        "-collect-test-diagnostics", "never", "-parallel-testing-enabled", "NO",
         "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
       ]
     },
@@ -149,6 +226,7 @@
         "-derivedDataPath", "{output_dir}/tvos-ui-smoke",
         "-only-testing:LabstreamTVUITests/LabstreamTVLaunchTests/testAppLaunches",
         "-only-testing:LabstreamTVUITests/LabstreamTVLaunchTests/testRemoteBrowsesFromFixtureHomeIntoDetailAndBack",
+        "-collect-test-diagnostics", "never", "-parallel-testing-enabled", "NO",
         "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
       ]
     },
@@ -160,7 +238,10 @@
         "-scheme", "LabstreamTV", "-testPlan", "LabstreamTVUITests",
         "-destination", "platform=tvOS Simulator,id={tvos_sim_id}",
         "-derivedDataPath", "{output_dir}/tvos-ui-full",
-        "-only-testing:LabstreamTVUITests",
+        "-only-testing:LabstreamTVUITests/LabstreamTVLaunchTests",
+        "-only-testing:LabstreamTVUITests/LabstreamTVPlayerTests",
+        "-only-testing:LabstreamTVUITests/LabstreamTVStatsTests",
+        "-collect-test-diagnostics", "never", "-parallel-testing-enabled", "NO",
         "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
       ]
     },
@@ -182,7 +263,8 @@
         "-destination", "platform=macOS,arch=arm64",
         "-derivedDataPath", "{output_dir}/macos-hosted",
         "-skip-testing:LabstreamMacTests/DebugPlexBrowseProbeTests",
-        "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
+        "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO",
+        "CODE_SIGN_ENTITLEMENTS=Config/LabstreamMacDevelopment.entitlements"
       ]
     }
   },

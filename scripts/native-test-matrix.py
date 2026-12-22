@@ -24,8 +24,15 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
 DEFAULT_MANIFEST = SCRIPT_DIR / "native-test-matrix.json"
 SIMULATOR_ID_FILES = {
-    "iphone": ".simid-iphone", "duo": ".simid-duo", "tvos": ".simid-tvos", "visionos": ".simid",
+    "iphone": ".simid-iphone",
+    "iphone69": ".simid-iphone69",
+    "ipad": ".simid-ipad",
+    "duo": ".simid-duo",
+    "tvos": ".simid-tvos",
+    "visionos": ".simid",
 }
+
+
 class MatrixError(RuntimeError):
     pass
 
@@ -166,10 +173,7 @@ def render_lane(
     lane: dict[str, Any],
     *,
     output_dir: Path,
-    iphone_sim_id: str | None,
-    tvos_sim_id: str | None,
-    duo_sim_id: str | None = None,
-    visionos_sim_id: str | None = None,
+    simulator_ids: dict[str, str | None],
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "name": name,
@@ -181,17 +185,12 @@ def render_lane(
         return entry
 
     values = {
-        "output_dir": str(output_dir),
-        "iphone_sim_id": iphone_sim_id or "<required:iphone-sim-id>",
-        "tvos_sim_id": tvos_sim_id or "<required:tvos-sim-id>",
-        "duo_sim_id": duo_sim_id or "<required:duo-sim-id>",
-        "visionos_sim_id": visionos_sim_id or "<required:visionos-sim-id>",
+        f"{platform}_sim_id": simulator_ids.get(platform) or f"<required:{platform}-sim-id>"
+        for platform in SIMULATOR_ID_FILES
     }
-    command = [part.format(**values) for part in lane["command"]]
+    command = [part.format(output_dir=output_dir, **values) for part in lane["command"]]
     simulator = lane.get("simulator")
-    supplied = {"iphone": iphone_sim_id, "duo": duo_sim_id, "tvos": tvos_sim_id,
-                "visionos": visionos_sim_id}
-    missing = simulator is not None and not supplied.get(simulator)
+    missing = simulator is not None and not simulator_ids.get(simulator)
     entry.update(
         {
             "simulator": simulator,
@@ -215,10 +214,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--head", default="HEAD")
     result.add_argument("--include-working-tree", action="store_true")
     result.add_argument("--changed-file", action="append", default=[])
-    result.add_argument("--iphone-sim-id")
-    result.add_argument("--tvos-sim-id")
-    result.add_argument("--duo-sim-id", help="this worktree's iPhone Duo simulator (.simid-duo)")
-    result.add_argument("--visionos-sim-id", help="this worktree's visionOS simulator (.simid)")
+    for platform, record in SIMULATOR_ID_FILES.items():
+        result.add_argument(f"--{platform}-sim-id", help=f"this worktree's simulator UDID ({record})")
     result.add_argument("--output-dir", type=Path, default=REPO_ROOT / "build" / "native-test-matrix")
     result.add_argument("--format", choices=("text", "json"), default="text")
     result.add_argument("--run", action="store_true", help="execute one explicitly selected lane")
@@ -244,15 +241,13 @@ def main(argv: list[str] | None = None) -> int:
             paths = []
             names = list(manifest["tiers"][args.tier])
         output_dir = args.output_dir.resolve()
+        simulator_ids = {platform: getattr(args, f"{platform}_sim_id") for platform in SIMULATOR_ID_FILES}
         entries = [
             render_lane(
                 name,
                 manifest["lanes"][name],
                 output_dir=output_dir,
-                iphone_sim_id=args.iphone_sim_id,
-                tvos_sim_id=args.tvos_sim_id,
-                duo_sim_id=args.duo_sim_id,
-                visionos_sim_id=args.visionos_sim_id,
+                simulator_ids=simulator_ids,
             )
             for name in names
         ]
@@ -270,12 +265,7 @@ def main(argv: list[str] | None = None) -> int:
             if entry.get("simulator") and not args.allow_simulator:
                 raise MatrixError("simulator lane requires --allow-simulator after acquiring the lease")
             if entry.get("simulator"):
-                simulator_id = {
-                    "iphone": args.iphone_sim_id,
-                    "duo": args.duo_sim_id,
-                    "tvos": args.tvos_sim_id,
-                    "visionos": args.visionos_sim_id,
-                }[entry["simulator"]]
+                simulator_id = simulator_ids[entry["simulator"]]
                 assert simulator_id is not None
                 require_worktree_simulator(entry["simulator"], simulator_id)
             output_dir.mkdir(parents=True, exist_ok=True)

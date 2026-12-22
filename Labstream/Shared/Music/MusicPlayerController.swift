@@ -35,8 +35,17 @@ import PMSKit
 final class MusicPlayerController {
 
     /// Queue repeat behavior. `one` replays the current track; `all` wraps the queue.
-    enum RepeatMode: CaseIterable {
+    enum RepeatMode {
         case off, all, one
+
+        /// The menu and the transport button must agree on the next choice.
+        var next: Self {
+            switch self {
+            case .off: .all
+            case .all: .one
+            case .one: .off
+            }
+        }
 
         /// SF Symbol for the repeat control in this mode.
         var symbolName: String { self == .one ? "repeat.1" : "repeat" }
@@ -44,9 +53,17 @@ final class MusicPlayerController {
 
     // MARK: - Observable state
 
-    /// Tracks in DISPLAY order (the order the NowPlaying queue list shows). Shuffle
-    /// never reorders this — it only changes the traversal (`playOrder`).
+    /// Tracks in album or insertion order. Shuffle preserves this order for restoration.
     private(set) var queue: [MediaItem] = []
+
+    /// Queue indices in playback order. Both the Up Next list and the transport
+    /// follow this order, including a manual reorder while shuffle is enabled.
+    private(set) var playOrder: [Int] = []
+
+    var currentPlayPosition: Int? {
+        guard let currentIndex, playOrder.indices.contains(currentIndex) else { return nil }
+        return shuffleEnabled ? playOrder.firstIndex(of: currentIndex) : currentIndex
+    }
 
     /// Index into `queue` of the playing track; `nil` when nothing has been loaded.
     private(set) var currentIndex: Int?
@@ -95,11 +112,6 @@ final class MusicPlayerController {
     /// (audio keeps playing when the app loses the foreground).
     @ObservationIgnored private lazy var audioSession =
         AudioSessionCoordinator(player: player, mode: .default, pausesOnBackground: false)
-
-    /// Traversal order: indices into `queue`. Identity when unshuffled; with shuffle on,
-    /// the current track's index comes first followed by the rest in random order.
-    /// `next()`/`previous()` walk this array, NOT `queue` directly.
-    @ObservationIgnored private var playOrder: [Int] = []
 
     /// Browse-session identity that produced the current queue. Queue `MediaItem`s carry backend
     /// ids but no explicit origin session, so every transport/queue action verifies this before it
@@ -162,6 +174,7 @@ final class MusicPlayerController {
         fileprivate let sessionKey: String
     }
     @ObservationIgnored private var pendingQueueIntent: PendingQueueIntent?
+    @ObservationIgnored private var queueAdditionIntent: PendingQueueIntent?
 }
 
 extension MusicPlayerController {
@@ -179,13 +192,10 @@ extension MusicPlayerController {
     ///   • end of `playOrder` + repeat-all → wraps to the first track in play order
     ///   • end of `playOrder` + repeat-off → `nil` (playback stops at the queue end)
     ///   • otherwise → the next entry in `playOrder` (so shuffle names its real traversal)
-    /// Touches `shuffleEnabled` so SwiftUI re-derives when a reshuffle rewrites the
-    /// observation-ignored `playOrder` without moving `currentIndex`.
     var upNextTrack: MediaItem? {
-        _ = shuffleEnabled
         guard let currentIndex, queue.indices.contains(currentIndex) else { return nil }
         if repeatMode == .one { return queue[currentIndex] }
-        guard let pos = playOrder.firstIndex(of: currentIndex) else { return nil }
+        guard let pos = currentPlayPosition else { return nil }
         let nextPos = pos + 1
         let nextIndex: Int
         if nextPos < playOrder.count {
@@ -211,6 +221,8 @@ extension MusicPlayerController {
     /// Reserve queue publication before an asynchronous catalog fetch. New playback,
     /// another fetch, and stop each revoke earlier reservations.
     func beginQueueIntent() -> PendingQueueIntent {
+        stopIfBrowseSessionChanged()
+        queueAdditionIntent = nil
         let intent = PendingQueueIntent(id: UUID(), sessionKey: appModel.activeBrowseSessionKey)
         pendingQueueIntent = intent
         return intent
@@ -221,11 +233,53 @@ extension MusicPlayerController {
             && !Task.isCancelled
     }
 
+    /// Concurrent Play Next and Add to Queue requests belong to the same queue,
+    /// even when the first result starts playback from idle.
+    func beginQueueAddition() -> PendingQueueIntent {
+        stopIfBrowseSessionChanged()
+        if let queueAdditionIntent { return queueAdditionIntent }
+        let intent = PendingQueueIntent(id: UUID(), sessionKey: appModel.activeBrowseSessionKey)
+        queueAdditionIntent = intent
+        return intent
+    }
+
+    func acceptsQueueAddition(_ intent: PendingQueueIntent) -> Bool {
+        queueAdditionIntent == intent && intent.sessionKey == appModel.activeBrowseSessionKey
+            && !Task.isCancelled
+    }
+
     func playFetchedTracks(_ tracks: [MediaItem], shuffled: Bool,
                            intent: PendingQueueIntent) {
         guard acceptsQueueIntent(intent) else { return }
         if shuffled { playAlbumShuffled(tracks: tracks) }
         else { play(tracks: tracks, startingAt: 0) }
+    }
+
+    /// Search and Recently Played both receive Plex rows without playable parts.
+    /// Keep the tapped song and the user's latest playback intent across the fetch.
+    func playSong(_ tapped: MediaItem, in tracks: [MediaItem]) async -> String? {
+        let selection = MusicTrackSelection.queue(tracks, from: tapped)
+        guard appModel.activeBackend == .plex else {
+            play(tracks: selection.tracks, startingAt: selection.startingAt)
+            return nil
+        }
+        let intent = beginQueueIntent()
+        do {
+            let service = try PlexBrowseService(appModel: appModel)
+            let keys = selection.tracks.map(\.ratingKey).joined(separator: ",")
+            let metadata = try await service.metadataItems(ratingKeys: keys)
+            guard acceptsQueueIntent(intent) else { return nil }
+            guard let full = selection.hydrated(with: metadata) else { return "Couldn’t load that song." }
+            play(tracks: full.tracks, startingAt: full.startingAt)
+        } catch {
+            guard acceptsQueueIntent(intent) else { return nil }
+            AppDiagnostics.record(.music, "music.song_play_failed", fields: [
+                "error": .error(error),
+                "candidate_count": .int(selection.tracks.count),
+            ])
+            return friendlyMessage(error)
+        }
+        return nil
     }
 
     /// The artist UI and integration tests share this provider-to-queue boundary.
@@ -252,6 +306,11 @@ extension MusicPlayerController {
     /// plays first and the rest follow in a fresh random order.
     func play(tracks: [MediaItem], startingAt index: Int) {
         guard tracks.indices.contains(index) else { return }
+        queueAdditionIntent = nil
+        startQueue(tracks: tracks, startingAt: index)
+    }
+
+    private func startQueue(tracks: [MediaItem], startingAt index: Int) {
         pendingQueueIntent = nil
         lifecycle.advance()
         queueBrowseSessionKey = appModel.activeBrowseSessionKey
@@ -291,8 +350,12 @@ extension MusicPlayerController {
 
     /// Yield to a video presentation: pause music AND detach from the system transport
     /// (otherwise an AirPods tap during the movie would resume music underneath it).
-    /// Call before launching any fullscreen video player. No-op when idle.
+    /// Call before launching any fullscreen video player.
     func pauseForVideo() {
+        // A first song or album may still be loading even when there is no current
+        // item. Its completion must not claim the audio session back from video.
+        pendingQueueIntent = nil
+        queueAdditionIntent = nil
         guard ensureCurrentQueueSession() else { return }
         guard sessionPrepared, player.currentItem != nil else { return }
         lifecycle.advance()
@@ -335,7 +398,8 @@ extension MusicPlayerController {
     /// queue wraps to the start regardless of repeat mode (the user asked explicitly);
     /// only the AUTO advance at play-to-end honors `.off` by stopping.
     func next() {
-        guard ensureCurrentQueueSession() else { return }
+        guard ensureCurrentQueueSession(), currentIndex != nil else { return }
+        pendingQueueIntent = nil
         advance(auto: false)
     }
 
@@ -348,21 +412,24 @@ extension MusicPlayerController {
             seek(to: 0)
             return
         }
-        guard let currentIndex,
-              let pos = playOrder.firstIndex(of: currentIndex),
-              pos > 0 else {
+        guard let pos = currentPlayPosition, pos > 0 else {
             seek(to: 0)
             return
         }
+        pendingQueueIntent = nil
         startTrack(at: playOrder[pos - 1])
     }
+
+    var scrubGeneration: MusicPlaybackLifecycle.Generation { lifecycle.current }
 
     /// Seek the current track to `seconds`. Zero tolerance so the scrubber lands exactly
     /// where the user dropped it; `elapsedSeconds` updates eagerly so the UI doesn't snap
     /// back while the seek completes.
-    func seek(to seconds: Double) {
-        guard ensureCurrentQueueSession() else { return }
-        let clamped = max(0, seconds)
+    func seek(to seconds: Double, ifCurrent generation: MusicPlaybackLifecycle.Generation? = nil) {
+        if let generation, !lifecycle.isCurrent(generation) { return }
+        guard seconds.isFinite, ensureCurrentQueueSession(), current != nil else { return }
+        let duration = durationSeconds
+        let clamped = max(0, duration > 0 ? min(seconds, duration) : seconds)
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
         elapsedSeconds = clamped
@@ -380,9 +447,7 @@ extension MusicPlayerController {
     /// Cycle off → all → one → off.
     func cycleRepeatMode() {
         guard ensureCurrentQueueSession() else { return }
-        let all = RepeatMode.allCases
-        guard let idx = all.firstIndex(of: repeatMode) else { return }
-        repeatMode = all[(idx + 1) % all.count]
+        repeatMode = repeatMode.next
     }
 
     /// Play a specific queue row (tapped in the NowPlaying queue list). With shuffle on,
@@ -390,6 +455,9 @@ extension MusicPlayerController {
     func jump(to index: Int) {
         guard ensureCurrentQueueSession() else { return }
         guard queue.indices.contains(index) else { return }
+        // Choosing a row supersedes an earlier catalog play request. Pending
+        // additions still belong to this queue.
+        pendingQueueIntent = nil
         rebuildPlayOrder(currentFirst: index)
         startTrack(at: index)
     }
@@ -405,12 +473,8 @@ extension MusicPlayerController {
     /// them (matching the system-music expectation).
     func playNext(_ tracks: [MediaItem]) {
         guard !tracks.isEmpty else { return }
-        guard ensureCurrentQueueSession() else {
-            play(tracks: tracks, startingAt: 0)
-            return
-        }
-        guard current != nil else {
-            play(tracks: tracks, startingAt: 0)
+        guard ensureCurrentQueueSession(), current != nil else {
+            startQueue(tracks: tracks, startingAt: 0)
             return
         }
         apply(QueueMutation.playNext(tracks, in: mutationState))
@@ -421,12 +485,8 @@ extension MusicPlayerController {
     /// MUSIC-DESIGN §4.3). Starts playback when nothing is loaded.
     func addToQueue(_ tracks: [MediaItem]) {
         guard !tracks.isEmpty else { return }
-        guard ensureCurrentQueueSession() else {
-            play(tracks: tracks, startingAt: 0)
-            return
-        }
-        guard current != nil else {
-            play(tracks: tracks, startingAt: 0)
+        guard ensureCurrentQueueSession(), current != nil else {
+            startQueue(tracks: tracks, startingAt: 0)
             return
         }
         apply(QueueMutation.addToQueue(tracks, in: mutationState))
@@ -455,26 +515,28 @@ extension MusicPlayerController {
         }
     }
 
-    /// Display-order reorder (`List.onMove` offset semantics — also what the
-    /// queue's Move Up/Down menu actions feed in). `currentIndex` follows its
-    /// track. Shuffle off → the traversal becomes the new display order; shuffle
-    /// on → the traversal is rebuilt (current first, rest reshuffled).
-    func move(fromOffsets source: IndexSet, toOffset destination: Int) {
-        guard ensureCurrentQueueSession() else { return }
-        let state = QueueMutation.move(fromOffsets: source, toOffset: destination,
-                                       in: mutationState)
+    /// A move cannot put a song into played history or displace the playing row.
+    /// Recheck when the menu action fires in case playback advanced while it was open.
+    func canMoveUpcoming(at position: Int, by step: Int) -> Bool {
+        let current = currentPlayPosition ?? -1
+        return (step == -1 || step == 1) && playOrder.indices.contains(position)
+            && position > current && position + step > current
+            && playOrder.indices.contains(position + step)
+    }
+
+    func moveUpcoming(at position: Int, by step: Int) {
+        guard ensureCurrentQueueSession(), canMoveUpcoming(at: position, by: step) else { return }
         if shuffleEnabled {
-            queue = state.queue
-            currentIndex = state.currentIndex
-            rebuildPlayOrder(currentFirst: state.currentIndex ?? 0)
+            playOrder.swapAt(position, position + step)
         } else {
-            apply(state)
+            queue.swapAt(position, position + step)
         }
     }
 
     /// "Clear queue": drop everything except the current track.
     func clearUpcoming() {
         guard ensureCurrentQueueSession() else { return }
+        queueAdditionIntent = nil
         guard !queue.isEmpty else { return }
         apply(QueueMutation.clearUpcoming(in: mutationState))
     }
@@ -515,8 +577,11 @@ extension MusicPlayerController {
     /// the queue. Called both from RootView/ContentView on session changes and defensively before
     /// transport actions, so a stale queue can never later resolve ids against a different server.
     func stopIfBrowseSessionChanged() {
-        guard let queueBrowseSessionKey,
-              queueBrowseSessionKey != appModel.activeBrowseSessionKey else { return }
+        let session = appModel.activeBrowseSessionKey
+        // A first fetch can outlive a switch away and back before a queue exists.
+        if pendingQueueIntent?.sessionKey != session { pendingQueueIntent = nil }
+        if queueAdditionIntent?.sessionKey != session { queueAdditionIntent = nil }
+        guard let queueBrowseSessionKey, queueBrowseSessionKey != session else { return }
         NSLog("MusicPlayerController: clearing music queue for browse session change")
         stop()
     }
@@ -536,6 +601,7 @@ extension MusicPlayerController {
     /// other audio apps), and the queue cleared.
     func stop() {
         pendingQueueIntent = nil
+        queueAdditionIntent = nil
         lifecycle.advance()
         reporter?.report(state: .stopped, force: true)
         reporter = nil
@@ -591,8 +657,7 @@ extension MusicPlayerController {
     /// a queue where every track fails can't loop forever.
     private func advance(auto: Bool, wrapOnEnd: Bool = true) {
         guard ensureCurrentQueueSession() else { return }
-        guard let currentIndex,
-              let pos = playOrder.firstIndex(of: currentIndex) else { return }
+        guard let pos = currentPlayPosition else { return }
         let nextPos = pos + 1
         if nextPos < playOrder.count {
             startTrack(at: playOrder[nextPos])
