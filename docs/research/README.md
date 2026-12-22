@@ -8,7 +8,7 @@ This lane is only for unresolved investigations that may shape future implementa
 - source/API comparisons that need live or device validation before becoming an accepted invariant;
 - bounded spikes with an explicit decision or validation exit.
 
-Do not put approved implementation plans here (`docs/plans/`), immutable audit or profiling evidence here (`docs/evidence/`), resolved reviews or closed investigations here (`docs/archive/`), or current product guidance here (the published top level of `docs/`).
+Do not put approved implementation plans here (`docs/plans/`), immutable audit or profiling evidence here (`docs/evidence/`), resolved reviews or closed investigations here (retire them to Git history), or current product guidance here (the published top level of `docs/`).
 
 ## Naming and lifecycle
 

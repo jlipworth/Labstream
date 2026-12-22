@@ -31,7 +31,7 @@ enum DebugUIFixtureCatalog {
     )
 
     static func containerChildren(for container: MediaItem) -> [MediaItem]? {
-        if isBrowseEnabled, let children = showFixtureChildren(for: container) { return children }
+        if isBrowseEnabled { return showFixtureChildren(for: container) ?? [] }
         guard DebugUITestLaunchConfiguration.fixtureKind == .season,
               container.ratingKey == seasonContainer.ratingKey else { return nil }
         return [
@@ -51,12 +51,8 @@ enum DebugUIFixtureCatalog {
     private static let showEpisodeTitles = ["Pilot Light", "Low Water", "The Crossing", "Signals",
                                             "Undertow", "Fog Bank", "Return", "Open Sea"]
 
-    /// "<backend>-atlas" is the fixture show: three seasons of eight episodes, with S1 E1–E2
+    /// Fixture shows have three seasons of eight episodes, with S1 E1–E2
     /// watched and S1 E3 started, so the show page reads "Resume S1, E3" with "23m left".
-    private static func isFixtureShow(_ item: MediaItem) -> Bool {
-        item.kind == .show && item.ratingKey.hasSuffix("-atlas")
-    }
-
     private static func fixtureSeasons(showKey: String, showTitle: String) -> [MediaItem] {
         (1...3).map { (season: Int) -> MediaItem in
             MediaItem(ratingKey: "\(showKey)-s\(season)", title: "Season \(season)", type: "season",
@@ -86,11 +82,11 @@ enum DebugUIFixtureCatalog {
     }
 
     private static func showFixtureChildren(for container: MediaItem) -> [MediaItem]? {
-        if isFixtureShow(container) {
+        if container.kind == .show {
             return fixtureSeasons(showKey: container.ratingKey, showTitle: container.title)
         }
         guard container.kind == .season,
-              let showKey = container.parentRatingKey, showKey.hasSuffix("-atlas"),
+              let showKey = container.parentRatingKey,
               let season = container.index else { return nil }
         return fixtureEpisodes(showKey: showKey, showTitle: container.parentTitle ?? "Atlas Station",
                                season: season)
@@ -98,7 +94,7 @@ enum DebugUIFixtureCatalog {
 
     /// Every episode of the fixture show, for its resume action.
     static func showEpisodes(for show: MediaItem) -> [MediaItem]? {
-        guard isBrowseEnabled, isFixtureShow(show) else { return nil }
+        guard isBrowseEnabled, show.kind == .show else { return nil }
         return (1...3).flatMap { fixtureEpisodes(showKey: show.ratingKey, showTitle: show.title, season: $0) }
     }
 
@@ -115,7 +111,7 @@ enum DebugUIFixtureCatalog {
         let items = fixtureItems(backend: backend)
         if let item = items.first(where: { $0.ratingKey == ratingKey }) { return item }
         // A fixture season ("<backend>-atlas-s1") opens the pushed season level directly.
-        for show in items where isFixtureShow(show) {
+        for show in items where show.kind == .show {
             let seasons = fixtureSeasons(showKey: show.ratingKey, showTitle: show.title)
             if let season = seasons.first(where: { $0.ratingKey == ratingKey }) { return season }
             // A fixture episode ("<backend>-atlas-s1e3") opens the episode detail directly.
@@ -127,7 +123,7 @@ enum DebugUIFixtureCatalog {
         return nil
     }
 
-    static func homeContent(for backend: MediaBackendKind) -> HomeContent? {
+    static func homeContent(for backend: MediaBackendKind, sessionIdentity: String) -> HomeContent? {
         guard isBrowseEnabled else { return nil }
         let rows = fixtureItems(backend: backend)
         if backend == .plex {
@@ -154,14 +150,17 @@ enum DebugUIFixtureCatalog {
         }
 
         let libraries = mediaBrowserLibraries
+        let plan = MediaBrowserHomeRailPlan(libraries: libraries, backend: backend, sessionIdentity: sessionIdentity)
         return HomeContent(
             hubs: [],
             mediaBrowserLibraries: libraries,
             mediaBrowserRails: [
                 MediaBrowserHomeRail(id: "fixture-resume", title: "Continue Watching",
-                                     items: resumeItems(backend: backend), destination: nil),
+                                     items: resumeItems(backend: backend),
+                                     destination: plan.entries.first { $0.key == .continueWatching }?.destination),
                 MediaBrowserHomeRail(id: "fixture-latest", title: "Recently Added Movies",
-                                     items: rows, destination: nil),
+                                     items: rows.filter { $0.kind == .movie },
+                                     destination: plan.latestEntries.first?.destination),
             ] + mixedShapeHubs(backend: backend).map {
                 MediaBrowserHomeRail(id: $0.id, title: $0.title,
                                      items: $0.metadata, destination: nil)
@@ -198,66 +197,147 @@ enum DebugUIFixtureCatalog {
     /// Real raster sources make crop versus stretch visible: the white circle must
     /// remain round in either shelf shape. These paths never make network requests.
     static func homeArtwork(for path: String?) -> Image? {
-        guard isBrowseEnabled else { return nil }
+        guard let path, path.hasPrefix("fixture://home-artwork/"), isBrowseEnabled else { return nil }
         switch path {
         case "fixture://home-artwork/landscape": return landscapeArtwork
         case "fixture://home-artwork/portrait": return portraitArtwork
-        default: return nil
+        default: return posters[path]
         }
     }
 
     private static let landscapeArtwork = makeHomeArtwork(width: 320, height: 180)
     private static let portraitArtwork = makeHomeArtwork(width: 120, height: 180)
 
-    private static func makeHomeArtwork(width: CGFloat, height: CGFloat) -> Image? {
+    // Different adjacent covers expose recycled cells that kept the previous poster after
+    // sorting or scrolling. The shape-audit shelves above always use the same white circle.
+    private static let posterColors: [[Color]] = [
+        [.indigo, .teal], [.purple, .orange], [.cyan, .indigo],
+        [.teal, .green], [.pink, .purple], [.orange, .red],
+    ]
+
+    private static func posterPath(_ index: Int) -> String {
+        "fixture://home-artwork/poster-\(index % posterColors.count)"
+    }
+
+    private static let posters: [String: Image] = {
+        var result: [String: Image] = [:]
+        for (index, colors) in posterColors.enumerated() {
+            result[posterPath(index)] = makeHomeArtwork(width: 120, height: 180, colors: colors)
+        }
+        return result
+    }()
+
+    private static func makeHomeArtwork(width: CGFloat, height: CGFloat,
+                                        colors: [Color] = [.indigo, .teal]) -> Image? {
         let renderer = ImageRenderer(content:
             ZStack {
-                LinearGradient(colors: [.indigo, .teal], startPoint: .topLeading, endPoint: .bottomTrailing)
+                LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
                 Circle().fill(.white).frame(width: 70, height: 70)
             }.frame(width: width, height: height))
         guard let image = renderer.cgImage else { return nil }
         return Image(decorative: image, scale: 1)
     }
 
-    static func libraryRootItems(for backend: MediaBackendKind) -> [LibraryRootItem]? {
-        guard isBrowseEnabled else { return nil }
-        switch backend {
-        case .plex:
+    /// The picker, capture routes, Music and Search use the same native IDs and library order.
+    static func libraries(for backend: MediaBackendKind) -> [LibraryCatalogDescriptor] {
+        if backend == .plex {
             return [
-                LibraryRootItem(plex: PlexSection(key: "1", title: "Movies", type: "movie")),
-                LibraryRootItem(plex: PlexSection(key: "2", title: "TV Shows", type: "show")),
+                LibraryCatalogDescriptor(plex: PlexSection(key: "1", title: "Movies", type: "movie")),
+                LibraryCatalogDescriptor(plex: PlexSection(key: "2", title: "TV Shows", type: "show")),
             ]
-        case .jellyfin:
-            return mediaBrowserLibraries.map {
-                LibraryRootItem(jellyfin: MediaBrowserLibraryLink(id: $0.id,
-                                                                  title: $0.title,
-                                                                  collectionType: $0.collectionType))
-            }
-        case .emby:
-            return mediaBrowserLibraries.map {
-                LibraryRootItem(emby: MediaBrowserLibraryLink(id: $0.id,
-                                                              title: $0.title,
-                                                              collectionType: $0.collectionType))
-            }
         }
+        var descriptors = mediaBrowserLibraries.map {
+            let link = MediaBrowserLibraryLink(id: $0.id, title: $0.title, collectionType: $0.collectionType)
+            return LibraryCatalogDescriptor(mediaBrowser: link, backend: backend)
+        }
+        if DebugMusicFixture.isEnabled {
+            descriptors.append(LibraryCatalogDescriptor(mediaBrowser: DebugMusicFixture.library, backend: backend))
+        }
+        return descriptors
     }
 
-    /// Alphabetical Plex movie-section items so agent runs can capture the real library grid and
-    /// its A–Z rail (column counts, rail placement, book split) without a server.
-    static func libraryGridItems(for section: PlexSection) -> [MediaItem]? {
-        guard isBrowseEnabled, section.key == "1" else { return nil }
+    /// Paging sources are also constructed just to read their identity. Build the grid only
+    /// when a page or its letter counts are requested.
+    static func gridSource(_ source: LibraryGridSource, query: LibraryBrowseQuery) -> LibraryPagingSource {
+        let library = libraries(for: source.backend).first { $0.id == source.capabilityIdentity }
+        let hasAlphabet = library != nil && query.supportsAlphabetRail
+        // The 78-film Plex fixture normally fits on one page. Split before U so a
+        // Remote test can leave Jump while its selected letter is still loading.
+        let delaySecondPage = source.backend == .plex && library?.kind == .movies
+            && ProcessInfo.processInfo.arguments.contains("--ui-testing-delay-grid-page")
+        return LibraryPagingSource(
+            title: source.title,
+            identity: "fixture-grid:\(source.capabilityIdentity):\(query.identityComponent)",
+            backendLabel: source.backend.displayName,
+            pageSize: delaySecondPage ? 60 : LibraryPagingSource.defaultPageSize,
+            cacheEmptyFirstPage: false,
+            collapsesMovieVersions: source.backend.isMediaBrowser && library?.kind == .movies,
+            supportsAlphabetRail: hasAlphabet,
+            fetchPage: { start, limit in
+                if delaySecondPage, start > 0 {
+                    try await Task.sleep(for: .seconds(4))
+                }
+                let items = gridItems(source, query: query)
+                return LibraryPagingPage(items: Array(items.dropFirst(start).prefix(limit)),
+                                         reportedTotal: items.count)
+            },
+            fetchAlphabetCounts: {
+                guard hasAlphabet else { return [] }
+                return AlphabetBucket.buckets(fromTitles: gridItems(source, query: query).map(\.title))
+                    .map { ($0.display, $0.count) }
+            })
+    }
+
+    private static func gridItems(_ source: LibraryGridSource, query: LibraryBrowseQuery) -> [MediaItem] {
+        if case .plexCollections(let section) = source {
+            let movies = section.type == "movie"
+            return [MediaItem(ratingKey: "plex-collection-\(section.key)",
+                              title: movies ? "Movie Night" : "Series Spotlight", type: "collection",
+                              thumb: "fixture://home-artwork/portrait")]
+        }
+        guard let library = libraries(for: source.backend).first(where: { $0.id == source.capabilityIdentity })
+        else { return [] }
+        var rows = library.kind == .movies ? movieGrid(backend: source.backend) : items(in: library)
+        switch query.filter {
+        case .all: break
+        case .watched: rows.removeAll { ($0.viewCount ?? 0) == 0 }
+        case .unwatched: rows.removeAll { ($0.viewCount ?? 0) > 0 }
+        case .inProgress: rows.removeAll { ($0.viewOffset ?? 0) == 0 }
+        }
+        switch query.sort {
+        case .titleAscending: rows.sort { $0.title < $1.title }
+        case .titleDescending: rows.sort { $0.title > $1.title }
+        case .recentlyAdded: break // Catalog order is newest import first.
+        case .releaseDate: rows.sort { ($0.year ?? 0) > ($1.year ?? 0) }
+        case .rating: rows.sort { ($0.rating ?? 0) > ($1.rating ?? 0) }
+        }
+        return rows
+    }
+
+    /// Three imports of A–Z titles, newest batch first, each with a different watch state.
+    private static func movieGrid(backend: MediaBackendKind) -> [MediaItem] {
         let words = ["Atlas", "Beacon", "Cinder", "Delta", "Ember", "Fable", "Glacier", "Harbor",
                      "Iris", "Juniper", "Kestrel", "Lantern", "Meridian", "Nimbus", "Orbit",
                      "Prism", "Quarry", "Riverside", "Summit", "Tidal", "Umbra", "Vesper",
                      "Willow", "Xenon", "Yarrow", "Zephyr"]
-        return words.enumerated().flatMap { letterIndex, word in
-            (0..<3).map { copy in
-                MediaItem(ratingKey: "plex-grid-\(letterIndex)-\(copy)",
-                          title: copy == 0 ? word : "\(word) \(copy + 1)",
-                          type: "movie", duration: 6_000_000,
-                          year: 2018 + (letterIndex + copy) % 8)
+        return (0..<3).reversed().flatMap { copy in
+            words.enumerated().map { letterIndex, word -> MediaItem in
+                let index = letterIndex * 3 + copy
+                return MediaItem(ratingKey: "\(backend.rawValue)-grid-\(letterIndex)-\(copy)",
+                                 title: copy == 0 ? word : "\(word) \(copy + 1)",
+                                 type: "movie", duration: 6_000_000,
+                                 viewOffset: copy == 1 ? 1_800_000 : nil, viewCount: copy == 2 ? 1 : nil,
+                                 year: 2018 + index % 8, thumb: posterPath(index),
+                                 rating: Double(60 + index % 35) / 10)
             }
         }
+    }
+
+    static func collectionItems(for container: MediaItem) -> [MediaItem] {
+        guard let library = libraries(for: .plex).first(where: {
+            container.ratingKey == "plex-collection-\($0.sourceID)"
+        }) else { return [] }
+        return items(in: library)
     }
 
     /// Synthetic Downloads rows (`--ui-testing-download-rows`, browse fixture) so agent runs
@@ -268,7 +348,7 @@ enum DebugUIFixtureCatalog {
               ProcessInfo.processInfo.arguments.contains("--ui-testing-download-rows") else { return nil }
         let rows: [(String, DownloadStatus, Double?, String)] = [
             ("Harbor Lights", .complete, nil, "Ready"),
-            ("Atlas Station", .downloading, 0.42, "42%"),
+            ("Atlas Station", .downloading, 0.42, "42% • 6 min left"),
             ("Quiet Current", .queued, nil, "Queued"),
             ("Paper Moons", .failed, nil, "Failed"),
             ("Glass River", .complete, nil, "Ready"),
@@ -287,19 +367,43 @@ enum DebugUIFixtureCatalog {
             queueToolbarAction: nil, isQueuePaused: false, aggregateStats: .empty)
     }
 
-    /// Title-substring matches over the fixture rows, so agent runs can drive the real Search
-    /// root and its pushed detail without a server.
-    static func searchResults(query: String, backend: MediaBackendKind) -> SearchResults? {
-        guard isBrowseEnabled else { return nil }
-        let matches = fixtureItems(backend: backend).filter {
-            $0.title.localizedCaseInsensitiveContains(query)
+    private static func items(in library: LibraryCatalogDescriptor) -> [MediaItem] {
+        if library.kind == .music { return DebugMusicFixture.tracks }
+        return fixtureItems(backend: library.backend).filter { item in
+            library.kind == .tvShows ? item.kind == .show : item.kind == .movie
         }
-        return SearchResults(groups: [
-            SearchResultGroup(id: "fixture-search", libraryID: "1", title: "Movies",
-                              hubs: [Hub(title: "Movies", hubIdentifier: "fixture-search-movies",
-                                         metadata: matches)],
-                              backendID: backend.rawValue),
-        ])
+    }
+
+    /// Search results retain their source library, including when opened through View All.
+    static func searchResults(query: String, backend: MediaBackendKind) -> SearchResults {
+        SearchResults(groups: libraries(for: backend).compactMap { library in
+            let matches = items(in: library).filter { $0.title.localizedCaseInsensitiveContains(query) }
+            guard !matches.isEmpty else { return nil }
+            let hub = Hub(title: library.title, hubIdentifier: "fixture-search-\(library.id)", metadata: matches)
+            return SearchResultGroup(id: library.id, libraryID: library.sourceID, title: library.title,
+                                     hubs: [hub], backendID: backend.rawValue)
+        })
+    }
+
+    static func railItems(for destination: RailViewAllDestination) -> [MediaItem] {
+        let backend = destination.backend
+        switch destination.query {
+        case .plexRecentlyAdded:
+            return fixtureItems(backend: backend)
+        case .mediaBrowserResume:
+            return resumeItems(backend: backend)
+        case .mediaBrowserRecentlyAdded(let parentID, _):
+            guard let library = libraries(for: backend).first(where: { $0.sourceID == parentID }) else { return [] }
+            return items(in: library)
+        case .mediaBrowserSearch(let text, let parentID, _):
+            return searchResults(query: text, backend: backend).groups
+                .first { $0.libraryID == parentID }?.hubs.flatMap(\.metadata) ?? []
+        case .albums(let libraryID):
+            return DebugMusicFixture.isEnabled && libraryID == DebugMusicFixture.library.id
+                ? [DebugMusicFixture.album] : []
+        case .mediaBrowserNextUp:
+            return []
+        }
     }
 
     private static let mediaBrowserLibraries = [
@@ -328,7 +432,7 @@ enum DebugUIFixtureCatalog {
                         (index + shelf - 1) % syntheticShelfItemTitles.count
                       ],
                       type: "movie",
-                      duration: 5_400_000, year: 2020 + (index % 6))
+                      duration: 5_400_000, year: 2020 + (index % 6), thumb: posterPath(index + shelf))
         }
     }
 
@@ -343,9 +447,9 @@ enum DebugUIFixtureCatalog {
             .first { $0.viewOffset != nil }
         let harbor = MediaItem(ratingKey: "\(prefix)-harbor", title: "Harbor Lights", type: "movie",
                                duration: 6_540_000, viewOffset: 3_600_000, year: 2025,
-                               summary: "A family returns to the island where their story began.")
+                               summary: "A family returns to the island where their story began.", thumb: posterPath(1))
         let quiet = MediaItem(ratingKey: "\(prefix)-quiet", title: "A Quiet Current", type: "movie",
-                              duration: 5_820_000, viewOffset: 5_100_000, year: 2024)
+                              duration: 5_820_000, viewOffset: 5_100_000, year: 2024, thumb: posterPath(3))
         return [orbit] + (startedEpisode.map { [$0] } ?? []) + [harbor, quiet]
     }
 
@@ -376,16 +480,17 @@ enum DebugUIFixtureCatalog {
                       studios: [Tag(tag: "Labstream Pictures")]),
             MediaItem(ratingKey: "\(prefix)-harbor", title: "Harbor Lights", type: "movie",
                       duration: 6_540_000, year: 2025,
-                      summary: "A family returns to the island where their story began."),
+                      summary: "A family returns to the island where their story began.", thumb: posterPath(1)),
             MediaItem(ratingKey: "\(prefix)-atlas", title: "Atlas Station", type: "show",
                       year: 2026, summary: "Engineers keep an impossible station alive.",
-                      thumb: "fixture://home-artwork/portrait",
+                      thumb: posterPath(2),
                       art: "fixture://home-artwork/landscape",
                       contentRating: "TV-14", leafCount: 24),
             MediaItem(ratingKey: "\(prefix)-quiet", title: "A Quiet Current", type: "movie",
-                      duration: 5_820_000, year: 2024),
+                      duration: 5_820_000, year: 2024, thumb: posterPath(3)),
             MediaItem(ratingKey: "\(prefix)-north", title: "Northbound", type: "movie",
-                      duration: 6_060_000, year: 2026),
+                      duration: 6_060_000, year: 2026, thumb: posterPath(4)),
+            // Leave a real missing-artwork case in Recently Added.
             MediaItem(ratingKey: "\(prefix)-signal", title: "Signal House", type: "show",
                       year: 2025),
         ]

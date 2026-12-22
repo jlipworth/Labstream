@@ -172,7 +172,9 @@ of the inner display is about the size of the outer display.
   around a book hinge), 3 upright, 3 folded portrait, 4 folded landscape.
 - The mini player is a **bottom inset**: beside a vertical bar the shell hosts `MiniPlayerBar` with
   `safeAreaInset(edge: .bottom)`, centred in the content region; with horizontal bars it stays the
-  `tabViewBottomAccessory`. Either way, scroll viewports end above it.
+  `tabViewBottomAccessory`. Either way, scroll viewports end above it. The inline accessory
+  gives the title two lines beside Play/Pause, Next and Stop. VoiceOver retains the artist.
+  Starting a song in Search dismisses the keyboard without clearing the query.
 - Text columns (detail metadata, Settings, login, empty states) are capped and centred in the
   content region; regular-width Settings (unfolded Duo, iPad) is two columns like iPad Settings: a category list
   (the selected row is the only amber) beside the selected category's form, with the split on the
@@ -211,34 +213,28 @@ against the seam only, and real Device Hub and hardware fold frames remain an op
 
 ## Build and smoke on an iPhone or iPad simulator
 
-Use the canonical [iPhone/iPad simulator build](DEVELOPMENT.md#build-for-an-iphone-or-ipad-simulator)
-and [observable smoke](DEVELOPMENT.md#install-and-observe-a-simulator-smoke) procedures. Select
-`PLATFORM=iphone` for the compact-width path, `PLATFORM=ipad` for the regular-width path, or
-`PLATFORM=duo` for the iPhone Duo foldable (`duowt-*`, `.simid-duo`; the `iPhone Duo` device type
-needs the iOS 27.1 simulator runtime and never falls back to a slab iPhone). The
-simulator helper creates independent mobile simulators, so neither path clones or mutates the
-visionOS golden simulator.
+Follow the [mobile build](DEVELOPMENT.md#build-for-an-iphone-or-ipad-simulator) and
+[smoke check](DEVELOPMENT.md#install-and-observe-a-simulator-smoke) with `PLATFORM=iphone`
+for compact width, `iphone69` for the 6.9-inch Pro Max, `ipad` for regular width or `duo` for
+the foldable. Each uses an independent simulator. The helper selects the newest installed
+runtime that supports the chosen device type. Duo needs iOS 27.1 or newer with explicit
+iPhone Duo support. If that runtime is unavailable, record the Duo checks as blocked.
 
-A compatible installed iOS Simulator runtime is required (Xcode 27.1 ships the iOS 27.1 SDK; the
-newest installed iOS runtime is selected). The mobile target is iOS/iPadOS 26.1+,
-so older local Xcode/SDK installations may report deployment-target warnings or fail before app
-code compiles; install the matching platform/runtime in Xcode Settings before treating the mobile
-target as broken. Shut the selected simulator down when the smoke finishes, as described in the
-canonical procedure.
-
-For a credential-free agent loop, acquire the one-simulator lease and use the named runner rather
-than driving coordinates:
+For a focused credential-free check, acquire the single simulator lease and provision the
+selected device first. The runner handles boot and shutdown.
 
 ```sh
-scripts/agent-mobile-run.sh iphone fixture-detail-semantic --allow-simulator
-scripts/agent-mobile-run.sh ipad fixture-detail-semantic --allow-simulator
+PLATFORM=iphone
+scripts/worktree-sim.sh --platform "$PLATFORM" setup
+scripts/agent-mobile-run.sh "$PLATFORM" fixture-detail-semantic --allow-simulator --backend plex
 ```
 
-The semantic scenario runs `LabstreamMobileFixtureUITests` against the shared synthetic browse
-fixture, activates `labstream.home.fixture-resume.plex-orbit`, and asserts the detail summary. Its
-artifact directory contains a screen recording, host screenshots, bounded logs, the `.xcresult`,
-exported XCTest attachments, `test-summary.json`, and machine-readable `run.json`. Use
-`fixture-home-passive` only when launch/render evidence is sufficient.
+The semantic runner selects a matching `LabstreamMobileFixtureUITests` test for
+`--backend plex` (default), `jellyfin` or `emby`. It opens the first Continue Watching card and
+checks the movie overview and Resume action. The artifact directory contains a recording, host
+screenshots, bounded logs, the `.xcresult`, exported attachments, `test-summary.json` and
+`run.json`. Use `fixture-home-passive` for a launch capture. For broader coverage, run the
+[full UI lane](TESTING-STRATEGY.md#native-apple-matrix-driver) for each device separately.
 
 `LabstreamMobileFixtureUITests` also owns the player-chrome geometry regression. It launches
 `--ui-testing --ui-testing-fixture player --ui-testing-player-aspect 16x9|239x100|4x3
@@ -258,9 +254,10 @@ contract. Neither path needs or may invent real backend credentials.
 `LabstreamTests.xctestplan`. The hosted sources live in `LabstreamTests/`; the UI target owns the
 credential-free semantic fixture regression. Neither is live-server acceptance. Use the exact test
 command and simulator shutdown in
-[Core validation commands](DEVELOPMENT.md#core-validation-commands). Select an iPad worktree
-simulator instead for platform-specific regular-width cases. Shared app infrastructure should also
-run the macOS-hosted counterpart described in [Testing strategy](TESTING-STRATEGY.md).
+[Core validation commands](DEVELOPMENT.md#core-validation-commands). The `mobile-hosted`
+lane uses the worktree iPhone. For regular-width UI cases run `ipad-ui-full`. Shared app
+infrastructure should also run the macOS and tvOS hosted suites in
+[Testing strategy](TESTING-STRATEGY.md).
 
 ## Install on a physical iPhone or iPad
 
@@ -278,7 +275,7 @@ multiple-device selection, install, and launch.
 - iPhone Duo: physical-device fold/unfold, real Device Hub inner-display, folded-landscape (both
   rotations), book, tabletop and fold frames (the DEBUG pose override proves layout against the
   seam only), the bottom-inset mini player beside the vertical bar and minimize-on-scroll with
-  horizontal bars (not yet observed with music playing), and Duo App Store screenshots. See
+  horizontal bars on hardware, and Duo App Store screenshots. See
   [#419](https://github.com/jlipworth/Labstream/issues/419).
 - Physical iPhone/iPad validation for PiP, AirPlay, Control Center/lock-screen Now
   Playing, background interruption behavior, and App Intents/Spotlight invocation.

@@ -50,6 +50,12 @@ extension LibraryPagingSource {
                 // Only an alphabetical sort makes A–Z offsets meaningful; otherwise the rail
                 // hides (its buckets would point into a non-alphabetical list).
                 guard sort.isAlphabetical else { return [] }
+                #if DEBUG
+                if DebugMusicFixture.isEnabled {
+                    let item = kind == .artists ? DebugMusicFixture.artist : DebugMusicFixture.album
+                    return AlphabetBucket.buckets(fromTitles: [item.title]).map { ($0.display, $0.count) }
+                }
+                #endif
                 switch appModel.activeBackend {
                 case .jellyfin, .emby:
                     return await mediaBrowserMusicAlphabetCounts(backend: appModel.activeBackend,

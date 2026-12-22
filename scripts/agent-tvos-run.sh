@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bounded, credential-free tvOS XCUITest/XCUIRemote evidence runner.
+# Bounded, credential-free tvOS simctl and XCUITest/XCUIRemote evidence runner.
 set -euo pipefail
 lease_original_args=("$@")
 
@@ -63,7 +63,7 @@ if [[ $scenario != fixture-home-passive ]] && { [[ $fixture != browse ]] ||
   exit 2
 fi
 for arg in ${extra_launch_args[@]+"${extra_launch_args[@]}"}; do
-  [[ $arg =~ ^--ui-testing-[a-z0-9-]+$ || $arg =~ ^[A-Za-z0-9._-]+$ ]] || {
+  [[ $arg =~ ^--ui-testing-[a-z0-9-]+$ || $arg =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || {
     printf 'Rejected launch argument: %s\n' "$arg" >&2; exit 2;
   }
   [[ $arg != --ui-testing-backend && $arg != --ui-testing-fixture ]] || {
@@ -77,6 +77,8 @@ done
 
 repo_root=$(git rev-parse --show-toplevel)
 cd "$repo_root"
+# shellcheck source=scripts/agent-simulator-common.sh
+source scripts/agent-simulator-common.sh
 # Hold the same host lease across build/install/UI/teardown, not just compilation.
 if ! python3 "$repo_root/scripts/xcodebuild-lease.py" held; then
   exec python3 "$repo_root/scripts/xcodebuild-lease.py" run --lane agent-tvos-run -- "$repo_root/scripts/agent-tvos-run.sh" "${lease_original_args[@]}"
@@ -85,60 +87,54 @@ simid=$(scripts/worktree-sim.sh --platform tvos id) || {
   printf 'No worktree-owned tvOS simulator. Acquire the lease before setup.\n' >&2
   exit 2
 }
-foreign_booted=$(SIMID="$simid" python3 - <<'PY'
-import json, os, subprocess
-data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "--json"]))
-wanted = os.environ["SIMID"]
-print(" ".join(device["udid"] for devices in data["devices"].values() for device in devices
-               if device.get("state") == "Booted" and device.get("udid") != wanted))
-PY
-)
-[[ -z $foreign_booted ]] || {
-  printf 'Another simulator is booted; lease invariant violated: %s\n' "$foreign_booted" >&2
-  exit 2
-}
+check_simulator_available || exit 2
 
 timestamp=$(date -u +%Y%m%dT%H%M%SZ)
 started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 log_start=$(date '+%Y-%m-%d %H:%M:%S')
-outdir="$artifact_root/$timestamp-tvos-$scenario"
-mkdir -p "$outdir"
+mkdir -p "$artifact_root"
+outdir=$(mktemp -d "$artifact_root/$timestamp-tvos-$scenario-XXXXXX")
 outdir=$(cd "$outdir" && pwd -P)
 derived_data="$repo_root/build/DerivedData-agent-tvos-ui"
-result_bundle="$outdir/Test.xcresult"
+screen_checkpoint=
 video_pid=
+tail_collected=0
+build_started=0
+system_log=simulator.log
 status=failed
 result_code=1
 blocker=
-
-bounded_screenshot() {
-  SIMID="$simid" DESTINATION="$1" python3 - <<'PY'
-import os, subprocess, sys
-try:
-    result = subprocess.run(
-        ["xcrun", "simctl", "io", os.environ["SIMID"], "screenshot", os.environ["DESTINATION"]],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15,
-    )
-except subprocess.TimeoutExpired:
-    print("screenshot timed out after 15 seconds")
-    raise SystemExit(1)
-sys.stdout.write(result.stdout)
-raise SystemExit(result.returncode)
-PY
-}
+app_pid=
+capture_display=
 
 write_result() {
   OUTDIR="$outdir" STATUS="$status" RESULT_CODE="$result_code" SCENARIO="$scenario" \
-    SIMID="$simid" STARTED_AT="$started_at" BLOCKER="$blocker" \
-    COMMIT="$(git rev-parse HEAD)" python3 - <<'PY'
+    SIMID="$simid" STARTED_AT="$started_at" BLOCKER="$blocker" APP_PID="$app_pid" FIXTURE="$fixture" \
+    SCREEN_CHECKPOINT="$screen_checkpoint" COMMIT="$(git rev-parse HEAD)" python3 - <<'PY'
 import json, os
 out = os.environ["OUTDIR"]
+passive = os.environ["SCENARIO"] == "fixture-home-passive"
+artifacts = {
+    "screenStart": f"{out}/screen-start.png",
+    "screenEnd": f"{out}/screen-end.png",
+    "screenCheckpoint": os.environ["SCREEN_CHECKPOINT"],
+    "screenRecording": f"{out}/screen-recording.mp4",
+    "appLog": f"{out}/app.log",
+    "simulatorLog": f"{out}/simulator.log",
+    "buildLog": f"{out}/xcodebuild.log",
+}
 summary = None
-try:
-    with open(f"{out}/test-summary.json") as handle:
-        summary = json.load(handle)
-except (OSError, json.JSONDecodeError):
-    pass
+if passive:
+    artifacts.update(installLog=f"{out}/install.log", launchLog=f"{out}/launch.log",
+                     launchArguments=f"{out}/launch-args.txt")
+else:
+    try:
+        with open(f"{out}/test-summary.json") as handle:
+            summary = json.load(handle)
+        artifacts["testSummary"] = f"{out}/test-summary.json"
+    except (OSError, json.JSONDecodeError):
+        pass
+    artifacts.update(testResult=f"{out}/Test.xcresult", attachments=f"{out}/attachments")
 payload = {
     "schemaVersion": 1,
     "platform": "tvos",
@@ -148,7 +144,7 @@ payload = {
     "simulatorUDID": os.environ["SIMID"],
     "commit": os.environ["COMMIT"],
     "startedAt": os.environ["STARTED_AT"],
-    "driver": "xcuitest-xcuiremote",
+    "driver": "simctl-passive-fixture" if passive else "xcuitest-xcuiremote",
     "credentialPolicy": "synthetic-fixture-only",
     "blocker": os.environ["BLOCKER"] or None,
     "assertions": None if summary is None else {
@@ -156,18 +152,13 @@ payload = {
         "passedTests": summary.get("passedTests"),
         "failedTests": summary.get("failedTests"),
     },
-    "artifacts": {
-        "screenStart": f"{out}/screen-start.png",
-        "screenEnd": f"{out}/screen-end.png",
-        "screenRecording": f"{out}/screen-recording.mp4",
-        "appLog": f"{out}/app.log",
-        "simulatorLog": f"{out}/simulator.log",
-        "buildLog": f"{out}/xcodebuild.log",
-        "testResult": f"{out}/Test.xcresult",
-        "testSummary": f"{out}/test-summary.json",
-        "attachments": f"{out}/attachments",
-    },
+    "artifacts": {key: path for key, path in artifacts.items()
+                  if os.path.isfile(path) or (os.path.isdir(path) and os.listdir(path))},
 }
+if passive:
+    payload["fixture"] = os.environ["FIXTURE"]
+    payload["backend"] = "plex"
+    payload["appPID"] = int(os.environ["APP_PID"]) if os.environ["APP_PID"].isdigit() else None
 with open(f"{out}/run.json", "w") as handle:
     json.dump(payload, handle, indent=2, sort_keys=True)
     handle.write("\n")
@@ -176,34 +167,22 @@ PY
 
 cleanup() {
   local ec=$?
-  if [[ -n ${video_pid:-} ]] && kill -0 "$video_pid" 2>/dev/null; then
-    kill -INT "$video_pid" 2>/dev/null || true
-    wait "$video_pid" 2>/dev/null || true
-  fi
-  xcrun simctl spawn "$simid" log show --start "$log_start" --style compact \
-    --predicate 'process == "Labstream"' >"$outdir/app.log" 2>&1 || true
-  xcrun simctl spawn "$simid" log show --last 30s --style compact \
-    --predicate 'process == "PineBoard" OR eventMessage CONTAINS[c] "Labstream"' \
-    >"$outdir/simulator.log" 2>&1 || true
-  [[ -s $outdir/screen-end.png ]] || bounded_screenshot "$outdir/screen-end.png" \
-    >>"$outdir/screenshot.log" 2>&1 || true
+  stop_recording || true
+  if ((tail_collected == 0)); then collect_tail_artifacts || true; fi
   ((keep_booted == 1)) || xcrun simctl shutdown "$simid" >/dev/null 2>&1 || true
   if ((ec != 0)) && ((result_code == 0)); then result_code=$ec; status=failed; fi
   write_result
 }
 trap cleanup EXIT
 
-xcrun simctl boot "$simid" >/dev/null 2>&1 || true
-xcrun simctl bootstatus "$simid" -b >/dev/null
-bounded_screenshot "$outdir/screen-start.png" >"$outdir/screenshot.log" 2>&1
-xcrun simctl io "$simid" recordVideo "$outdir/screen-recording.mp4" \
-  >"$outdir/record-video.log" 2>&1 &
-video_pid=$!
+scripts/run-bounded-command.py --timeout 180 --output "$outdir/boot.log" -- \
+  xcrun simctl bootstatus "$simid" -b
 
 if [[ $scenario == fixture-home-passive ]]; then
   derived_data="$repo_root/build/DerivedData-agent-tvos-passive"
   if ((skip_build == 0)); then
     rm -rf "$derived_data"
+    build_started=$(date +%s)
     scripts/run-bounded-command.py --timeout 300 --output "$outdir/xcodebuild.log" -- \
       scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj -scheme LabstreamTV \
       -configuration Debug -destination "platform=tvOS Simulator,id=$simid" \
@@ -212,26 +191,19 @@ if [[ $scenario == fixture-home-passive ]]; then
     printf 'skip-build: reusing %s\n' "$derived_data" >"$outdir/xcodebuild.log"
   fi
   app_path="$derived_data/Build/Products/Debug-appletvsimulator/Labstream.app"
-  [[ -x $app_path/Labstream ]] || { printf 'Built app missing: %s\n' "$app_path" >&2; result_code=2; exit 2; }
-  xcrun simctl install "$simid" "$app_path" >"$outdir/install.log" 2>&1
-  installed_app=$(xcrun simctl get_app_container "$simid" org.labstream.Labstream app)
-  built_uuid=$(xcrun dwarfdump --uuid "$app_path/Labstream" | awk '{print $2}')
-  installed_uuid=$(xcrun dwarfdump --uuid "$installed_app/Labstream" | awk '{print $2}')
-  [[ -n $built_uuid && $built_uuid == "$installed_uuid" ]] || {
-    printf 'Installed executable does not match built product.\n' >&2; exit 1;
-  }
-  xcrun simctl terminate "$simid" org.labstream.Labstream >/dev/null 2>&1 || true
+  install_simulator_build "$app_path" "$build_started" || { result_code=$?; exit "$result_code"; }
+  capture_screen start "$capture_display"
+  start_recording
   launch_args=(--ui-testing --ui-testing-backend plex --ui-testing-fixture "$fixture"
     ${extra_launch_args[@]+"${extra_launch_args[@]}"})
   printf '%s\n' "${launch_args[@]}" >"$outdir/launch-args.txt"
-  xcrun simctl launch "$simid" org.labstream.Labstream "${launch_args[@]}" \
-    >"$outdir/launch.log" 2>&1
+  log_start=$(date '+%Y-%m-%d %H:%M:%S')
+  scripts/run-bounded-command.py --timeout 60 --output "$outdir/launch.log" -- \
+    xcrun simctl launch --terminate-running-process "$simid" org.labstream.Labstream "${launch_args[@]}"
+  app_pid=$(awk '$1 == "org.labstream.Labstream:" {print $2}' "$outdir/launch.log")
   sleep "$duration"
-  bounded_screenshot "$outdir/screen-end.png" >>"$outdir/screenshot.log" 2>&1
-  kill -INT "$video_pid" 2>/dev/null || true
-  wait "$video_pid" 2>/dev/null || true
-  video_pid=
-  [[ -s $outdir/screen-end.png && -s $outdir/screen-recording.mp4 ]]
+  finish_recording
+  verify_simulator_process
   status=passed
   result_code=0
   printf 'PASS: %s\n' "$outdir"
@@ -241,38 +213,35 @@ fi
 selectors=()
 expected_passes=2
 if [[ $scenario == fixture-home-semantic ]]; then
+  checkpoint_label="TV leaf detail"
   selectors+=(
     -only-testing:LabstreamTVUITests/LabstreamTVLaunchTests/testAppLaunches
     -only-testing:LabstreamTVUITests/LabstreamTVLaunchTests/testRemoteBrowsesFromFixtureHomeIntoDetailAndBack
   )
 else
+  checkpoint_label="basic playback chrome revealed"
   selectors+=(
     -only-testing:LabstreamTVUITests/LabstreamTVPlayerTests/testBasicPlaybackRevealAndExit
   )
   expected_passes=1
 fi
 
+rm -rf "$derived_data"
+capture_screen start "$capture_display"
+start_recording
 set +e
-scripts/run-bounded-command.py --timeout 90 --output "$outdir/xcodebuild.log" -- \
+scripts/run-bounded-command.py --timeout 300 --output "$outdir/xcodebuild.log" -- \
   scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj -scheme LabstreamTV \
   -testPlan LabstreamTVUITests -destination "platform=tvOS Simulator,id=$simid" \
-  -derivedDataPath "$derived_data" -resultBundlePath "$result_bundle" \
-  "${selectors[@]}" test CODE_SIGNING_ALLOWED=NO -enableCodeCoverage NO
+  -derivedDataPath "$derived_data" -resultBundlePath "$outdir/Test.xcresult" \
+  "${selectors[@]}" -collect-test-diagnostics never -parallel-testing-enabled NO test CODE_SIGNING_ALLOWED=NO -enableCodeCoverage NO
 test_code=$?
 set -e
-kill -INT "$video_pid" 2>/dev/null || true
-wait "$video_pid" 2>/dev/null || true
-video_pid=
-bounded_screenshot "$outdir/screen-end.png" >>"$outdir/screenshot.log" 2>&1 || true
+evidence_code=0
+finish_recording || evidence_code=$?
 
-if [[ -d $result_bundle ]]; then
-  xcrun xcresulttool get test-results summary --path "$result_bundle" \
-    >"$outdir/test-summary.json" 2>"$outdir/xcresult-summary.log" || true
-  mkdir -p "$outdir/attachments"
-  xcrun xcresulttool export attachments --path "$result_bundle" --output-path "$outdir/attachments" \
-    >"$outdir/xcresult-attachments.log" 2>&1 || true
-fi
-[[ $test_code -eq 0 && -s $outdir/test-summary.json && -s $outdir/screen-recording.mp4 ]] || {
+screen_checkpoint=$(export_test_checkpoint "$expected_passes" "$checkpoint_label") || evidence_code=1
+[[ $test_code -eq 0 && $evidence_code -eq 0 ]] || {
   if [[ $test_code -eq 124 ]]; then
     status=blocked
     blocker=xcodebuild-test-log-finalization-timeout
@@ -283,15 +252,6 @@ fi
   ((result_code != 0)) || result_code=1
   exit "$result_code"
 }
-TEST_SUMMARY="$outdir/test-summary.json" EXPECTED_PASSES="$expected_passes" python3 - <<'PY'
-import json, os
-with open(os.environ["TEST_SUMMARY"]) as handle:
-    summary = json.load(handle)
-if (summary.get("result") != "Passed" or summary.get("failedTests") != 0
-        or summary.get("passedTests") != int(os.environ["EXPECTED_PASSES"])):
-    raise SystemExit(1)
-PY
-
 status=passed
 result_code=0
 printf 'PASS: %s\n' "$outdir"

@@ -71,25 +71,16 @@ The final report should state docs and validation status even when a gate remain
 
 ## 2. Align documentation before the final merge
 
-Inspect all changed docs plus any plan/research file linked from the issue. Do not archive a document merely because a branch is merging.
+Inspect changed docs and any plans or research linked from the issue. Follow the
+[documentation lifecycle](../../../docs/CONTRIBUTING.md#documentation-information-architecture).
+A merge alone does not close an acceptance gate. Keep open work visible in the plan or an
+explicitly linked successor and reflect its status in the issue.
 
-- Current verified behavior and procedures belong in published topic docs directly under `docs/`.
-- Approved work with an open implementation or acceptance gate stays in `docs/plans/`.
-- Unresolved investigation stays in `docs/research/`.
-- Immutable audit/profiling observations stay in `docs/evidence/`.
-- Completed or superseded plans, closed investigations, and resolved branch reviews are retired to
-  Git history after their durable facts are promoted into canonical docs (see
-  `docs/archive/README.md` and `docs/plans/README.md`), rather than kept under active trees.
-
-Before retiring a document, promote durable facts into canonical current docs and move any unfinished item into an explicitly linked successor. Preserve the historical journal in Git history instead of rewriting it as if it had always been complete. Update status text, `docs/plans/README.md`, `docs/research/README.md`, `docs/archive/README.md`, and all live links/navigation affected by the change. Keep the issue and document status consistent: a hardware-blocked plan is still active even if its code merged.
-
-For any documentation content or path change, run:
-
-```sh
-scripts/ci-hygiene.sh
-```
-
-This includes strict MkDocs, rendered link/anchor, and Mermaid checks. Also search the whole tracked tree for every old path and validate relative links and heading anchors in unpublished `plans`, `research`, `evidence`, and `archive` lanes; MkDocs does not cover all of them.
+Before retiring material to Git history, promote durable findings into current docs. Preserve
+the historical record. Update the affected lane READMEs, live links and navigation. Search the
+whole tracked tree for old paths, including unpublished plans, research, evidence and archive
+links. For any docs edit run the [core checks](../../../docs/DEVELOPMENT.md#core-validation-commands)
+in order, including strict MkDocs, rendered links, Mermaid and `scripts/ci-hygiene.sh`.
 
 ## 3. Rebase, revalidate, and integrate
 

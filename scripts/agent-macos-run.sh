@@ -43,9 +43,9 @@ while (($#)); do
     *) printf 'Unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
   esac
 done
-[[ $settle =~ ^[0-9]+$ ]] && ((settle <= 60)) || {
+if [[ ! $settle =~ ^[0-9]+$ ]] || ((10#$settle > 60)); then
   printf 'Settle must be an integer from 0 through 60.\n' >&2; exit 2;
-}
+fi
 [[ $fixture == browse || $fixture == player ]] || {
   printf 'Unsupported macOS fixture: %s\n' "$fixture" >&2; exit 2;
 }
@@ -55,16 +55,16 @@ if [[ $scenario != fixture-home-passive ]] && { [[ $fixture != browse ]] ||
   exit 2
 fi
 for arg in ${extra_launch_args[@]+"${extra_launch_args[@]}"}; do
-  [[ $arg =~ ^--ui-testing-[a-z0-9-]+$ || $arg =~ ^[A-Za-z0-9._-]+$ ]] || {
+  [[ $arg =~ ^--ui-testing-[a-z0-9-]+$ || $arg =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || {
     printf 'Rejected launch argument: %s\n' "$arg" >&2; exit 2;
   }
   [[ $arg != --ui-testing-backend && $arg != --ui-testing-fixture ]] || {
     printf 'Use --fixture instead of %s.\n' "$arg" >&2; exit 2;
   }
 done
-[[ $timeout =~ ^[1-9][0-9]*$ ]] && ((timeout <= 60)) || {
+if [[ ! $timeout =~ ^[1-9][0-9]*$ ]] || ((timeout > 60)); then
   printf 'Timeout must be an integer from 1 through 60.\n' >&2; exit 2;
-}
+fi
 
 repo_root=$(git rev-parse --show-toplevel)
 cd "$repo_root"
@@ -75,8 +75,8 @@ fi
 timestamp=$(date -u +%Y%m%dT%H%M%SZ)
 started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 log_start=$(date '+%Y-%m-%d %H:%M:%S')
-outdir="$artifact_root/$timestamp-macos-$scenario"
-mkdir -p "$outdir"
+mkdir -p "$artifact_root"
+outdir=$(mktemp -d "$artifact_root/$timestamp-macos-$scenario-XXXXXX")
 outdir=$(cd "$outdir" && pwd -P)
 suffix="agent-fixture-$(printf '%s' "$repo_root" | shasum -a 256 | awk '{print substr($1,1,8)}')"
 app_pid=
@@ -102,13 +102,14 @@ payload = {
     "schemaVersion": 1,
     "platform": "macos",
     "scenario": os.environ["SCENARIO"],
+    "backend": "plex",
     "status": os.environ["STATUS"],
     "exitCode": int(os.environ["RESULT_CODE"]),
     "commit": os.environ["COMMIT"],
     "startedAt": os.environ["STARTED_AT"],
     "appPath": os.environ["APP_PATH"],
     "appPID": int(os.environ["APP_PID"]) if os.environ["APP_PID"].isdigit() else None,
-    "driver": "macos-accessibility",
+    "driver": "macos-accessibility" if os.environ["SCENARIO"] == "fixture-detail" else "macos-window-capture",
     "credentialPolicy": "synthetic-fixture-only",
     "driverResult": driver,
     "artifacts": {
@@ -116,28 +117,54 @@ payload = {
         "screenAfter": f"{out}/screen-after.png",
         "appLog": f"{out}/app.log",
         "processLog": f"{out}/process.log",
+        "launchArguments": f"{out}/launch-args.txt",
         "buildLog": f"{out}/deploy.log",
         "driverResult": driver_path,
     },
 }
+payload["artifacts"] = {key: path for key, path in payload["artifacts"].items() if os.path.isfile(path)}
+if "launchArguments" in payload["artifacts"]:
+    with open(payload["artifacts"]["launchArguments"]) as handle:
+        args = handle.read().splitlines()
+    payload["launchArguments"] = args
+    payload["fixture"] = args[args.index("--ui-testing-fixture") + 1]
 with open(f"{out}/run.json", "w") as handle:
     json.dump(payload, handle, indent=2, sort_keys=True)
     handle.write("\n")
 PY
 }
 
+# Match the full executable path even when the worktree contains spaces. open -n
+# asks Launch Services for a new instance. Never claim or stop an older window.
+fixture_pids() {
+  ps -axww -o pid=,command= | awk -v prefix="$executable --ui-testing " '
+    { pid=$1; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "") }
+    index($0, prefix) == 1 { print pid }'
+}
+owns_fixture_process() {
+  [[ $app_pid =~ ^[1-9][0-9]*$ ]] &&
+    [[ $(ps -ww -p "$app_pid" -o command= 2>/dev/null) == "$executable --ui-testing "* ]]
+}
+
 cleanup() {
   local ec=$?
-  if [[ -n ${app_pid:-} ]] && kill -0 "$app_pid" 2>/dev/null; then
+  if owns_fixture_process; then
     kill "$app_pid" 2>/dev/null || true
     for _ in {1..20}; do kill -0 "$app_pid" 2>/dev/null || break; sleep 0.1; done
-    kill -9 "$app_pid" 2>/dev/null || true
+    if owns_fixture_process; then kill -9 "$app_pid" 2>/dev/null || true; fi
   fi
-  /usr/bin/log show --start "$log_start" --style compact \
-    --predicate 'process == "Labstream" OR subsystem == "org.labstream.Labstream"' \
-    >"$outdir/app.log" 2>&1 || true
+  if [[ $app_pid =~ ^[1-9][0-9]*$ ]]; then
+    if ! scripts/run-bounded-command.py --timeout 30 --output "$outdir/app.log" -- \
+      /usr/bin/log show --start "$log_start" --style compact \
+      --predicate "process == \"Labstream\" AND processIdentifier == $app_pid" || [[ ! -s $outdir/app.log ]]; then
+      echo "Mac app log collection failed." >&2
+      if ((ec == 0)); then ec=1; fi
+    fi
+  fi
   if ((ec != 0)) && ((result_code == 0)); then result_code=$ec; status=failed; fi
   write_result
+  if ((ec == 0)); then printf 'PASS: %s\n' "$outdir"; fi
+  exit "$ec"
 }
 trap cleanup EXIT
 
@@ -152,43 +179,35 @@ app_path=$(awk -F'app:[[:space:]]+' '/^app:/ {print $2}' "$outdir/deploy.log" | 
 executable="$app_path/Contents/MacOS/Labstream"
 [[ -x $executable ]] || { printf 'Staged executable is missing.\n' >&2; result_code=2; exit 2; }
 
-xcrun swiftc scripts/agent-macos-ax-driver.swift -o "$repo_root/build/agent-macos-ax-driver"
-pkill -f "^$executable( |$)" >/dev/null 2>&1 || true
+driver="$repo_root/build/agent-macos-ax-driver"
+if ((skip_build == 0)) || [[ ! -x $driver || scripts/agent-macos-ax-driver.swift -nt $driver ]]; then
+  xcrun swiftc scripts/agent-macos-ax-driver.swift -o "$driver"
+fi
+previous_pids=" $(fixture_pids | paste -sd ' ' -) "
 launch_args=(--ui-testing --ui-testing-backend plex --ui-testing-fixture "$fixture"
   ${extra_launch_args[@]+"${extra_launch_args[@]}"})
 printf '%s\n' "${launch_args[@]}" >"$outdir/launch-args.txt"
 open -n "$app_path" --args "${launch_args[@]}" >"$outdir/process.log" 2>&1
 for _ in {1..100}; do
-  app_pid=$(ps -axo pid=,command= | awk -v executable="$executable" \
-    '$2 == executable && !found {value=$1; found=1} END {if (found) print value}')
+  for candidate in $(fixture_pids); do
+    [[ $previous_pids == *" $candidate "* ]] && continue
+    app_pid=$candidate
+    break
+  done
   [[ -n $app_pid ]] && break
   sleep 0.1
 done
-[[ $app_pid =~ ^[0-9]+$ ]] && kill -0 "$app_pid" 2>/dev/null || {
+if ! owns_fixture_process; then
   printf 'App did not register a running process.\n' >&2; result_code=2; exit 2;
-}
-running_command=$(ps -p "$app_pid" -o command= || true)
-[[ $running_command == "$executable"* ]] || { printf 'PID does not match staged executable.\n' >&2; exit 1; }
-
-# `open` can leave the new process behind the previously focused simulator after a serial all-
-# platform run. Accessibility is already an explicit runner prerequisite; use the exact PID rather
-# than an app name (which can collide across worktrees) to make the window visibly frontmost.
-osascript - "$app_pid" <<'APPLESCRIPT' >/dev/null 2>&1 || true
-on run argv
-    set targetPID to (item 1 of argv) as integer
-    tell application "System Events"
-        set frontmost of first application process whose unix id is targetPID to true
-    end tell
-end run
-APPLESCRIPT
-
+fi
+# The driver activates the exact PID through Accessibility after checking trust.
 ((settle == 0)) || sleep "$settle"
 driver_args=(--pid "$app_pid" --output "$outdir/driver.json"
   --screenshot-before "$outdir/screen-before.png"
   --screenshot-after "$outdir/screen-after.png" --timeout "$timeout")
 [[ $scenario == fixture-detail ]] || driver_args+=(--capture-only)
 set +e
-"$repo_root/build/agent-macos-ax-driver" "${driver_args[@]}"
+"$driver" "${driver_args[@]}"
 driver_code=$?
 set -e
 if ((driver_code != 0)); then
@@ -198,6 +217,6 @@ if ((driver_code != 0)); then
 fi
 
 [[ -s $outdir/screen-before.png && -s $outdir/screen-after.png ]] || exit 1
+owns_fixture_process || { echo "App exited during capture." >&2; exit 1; }
 status=passed
 result_code=0
-printf 'PASS: %s\n' "$outdir"

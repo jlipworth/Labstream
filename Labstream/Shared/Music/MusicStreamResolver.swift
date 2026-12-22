@@ -32,13 +32,26 @@ enum MusicStreamResolver {
         }
     }
 
+    /// A search hit can have the right ID while still missing its playable part.
+    /// Queue construction and playback must agree on whether that track is usable.
+    nonisolated static func plexPartKey(for track: MediaItem) -> String? {
+        guard track.kind == .track, let key = track.media?.first?.part.first?.key,
+              !key.isEmpty else { return nil }
+        return key
+    }
+
     static func stream(for track: MediaItem, appModel: AppModel) throws -> Stream {
+        #if DEBUG
+        if DebugMusicFixture.isEnabled {
+            return Stream(url: try DebugMusicFixture.audioFile.get(), headers: [:])
+        }
+        #endif
         switch appModel.activeBackend {
         case .plex:
             guard let server = appModel.serverBaseURL, let token = appModel.serverToken else {
                 throw ResolveError.notConnected
             }
-            guard let partKey = track.media?.first?.part.first?.key else {
+            guard let partKey = plexPartKey(for: track) else {
                 throw ResolveError.noPlayableFile
             }
             return Stream(url: MusicRequest.trackStreamURL(server: server, token: token, partKey: partKey),

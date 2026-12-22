@@ -158,6 +158,9 @@ struct CustomTransportStatusOverlay: View {
                         }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("playback.failure.close")
+                        #if os(tvOS)
+                        .tvFocusTracked(tvPrimaryFocus, equals: .failureClose)
+                        #endif
                     }
                     if allowsProblemReport {
                         Button {
@@ -168,6 +171,9 @@ struct CustomTransportStatusOverlay: View {
                         }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("playback.report")
+                        #if os(tvOS)
+                        .tvFocusTracked(tvPrimaryFocus, equals: .failureReport)
+                        #endif
                     }
                 }
                 .padding(.top, 2)
@@ -338,6 +344,10 @@ private extension View {
     func playerTransportProminentButtonStyle() -> some View {
         #if os(visionOS)
         self.labstreamGlassProminentButtonStyle()
+        #elseif os(tvOS)
+        // White is the remote's focus indicator. A white tint on Retry
+        // looks active even when Select will close playback or report a problem.
+        self.buttonStyle(.bordered)
         #else
         self.buttonStyle(.glassProminent)
             .tint(.white)

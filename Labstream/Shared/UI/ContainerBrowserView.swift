@@ -28,6 +28,7 @@ struct ContainerBrowserView: View {
     /// Measured width of the page's scroll viewport; the season and collection grids derive an
     /// explicit column count and poster width from it so posters fill the screen.
     @State private var tvContentWidth: CGFloat = 0
+    @FocusState private var seasonFocus: Int?
     #endif
     #if !os(tvOS)
     @State private var showingSeasonDownloadPlanner = false
@@ -111,7 +112,8 @@ struct ContainerBrowserView: View {
                                  errorTitle: "Couldn’t load \(container.title)",
                                  emptyTitle: emptyTitle,
                                  emptySystemImage: emptySystemImage,
-                                 emptyDescription: emptyDescription) {
+                                 emptyDescription: emptyDescription,
+                                 onRetry: tvBrowseRetry { await load() }) {
                 if childrenAreEpisodes {
                     episodeList
                 } else {
@@ -158,6 +160,7 @@ struct ContainerBrowserView: View {
             BrowseStateContainer(state: collectionPaging.loadState,
                                  isEmpty: collectionPaging.slots.isEmpty,
                                  errorTitle: "Couldn’t load \(container.title)",
+                                 onRetry: tvBrowseRetry { await loadCollection(force: true) },
                                  loading: {
                                      BrowseLoadingPlaceholder(title: "Loading collection…", minHeight: 360)
                                  },
@@ -174,7 +177,7 @@ struct ContainerBrowserView: View {
                 VStack(alignment: .leading, spacing: collectionStackSpacing) {
                     CollectionDetailHeader(collection: container, total: collectionPaging.total)
                     LazyVGrid(columns: collectionColumns, spacing: collectionRowSpacing) {
-                        ForEach(Array(collectionPaging.slots.enumerated()), id: \.offset) { index, slot in
+                        ForEach(collectionPaging.slots.enumerated(), id: \.offset) { index, slot in
                             if let item = slot {
                                 NavigationLink(value: item) {
                                     PosterCell(item: item, width: collectionPosterWidth)
@@ -245,19 +248,21 @@ struct ContainerBrowserView: View {
         // measured width, rather than 220 pt cells inside wider adaptive tracks.
         let metrics = tvGridMetrics(.televisionSeasons)
         LazyVGrid(columns: tvGridColumns(metrics), spacing: CGFloat(metrics.rowSpacing)) {
-            ForEach(Array(children.enumerated()), id: \.element.containerRowIdentity) { _, child in
+            ForEach(children.enumerated(), id: \.element.containerRowIdentity) { index, child in
                 NavigationLink(value: child) {
                     PosterCell(item: child, width: CGFloat(metrics.posterWidth))
                 }
                 .cardLink()
+                .focused($seasonFocus, equals: index)
                 .videoCardContextMenu(for: child)
             }
         }
+        .modifier(TVFirstCardFocus(focus: $seasonFocus))
         .padding(.horizontal, CGFloat(metrics.horizontalPadding))
         .padding(.vertical, DS.Space.lg)
         #else
         LazyVGrid(columns: columns, spacing: DS.Space.xxl) {
-            ForEach(Array(children.enumerated()), id: \.element.containerRowIdentity) { _, child in
+            ForEach(children, id: \.containerRowIdentity) { child in
                 NavigationLink(value: child) {
                     PosterCell(item: child, width: DS.Poster.gridMin(compact: false))
                 }
@@ -294,7 +299,7 @@ struct ContainerBrowserView: View {
     /// "S{parentIndex}E{index} · {title}" — Plex/Emby style.
     private var episodeList: some View {
         LazyVStack(spacing: DS.Space.md) {
-            ForEach(Array(children.enumerated()), id: \.element.containerRowIdentity) { _, episode in
+            ForEach(children, id: \.containerRowIdentity) { episode in
                 NavigationLink(value: episode) {
                     EpisodeRow(episode: episode)
                 }
@@ -314,6 +319,13 @@ struct ContainerBrowserView: View {
             cacheEmptyFirstPage: true,
             supportsAlphabetRail: false,
             fetchPage: { start, limit in
+                #if DEBUG
+                if DebugUIFixtureCatalog.isBrowseEnabled {
+                    let items = DebugUIFixtureCatalog.collectionItems(for: container)
+                    return LibraryPagingPage(items: Array(items.dropFirst(start).prefix(limit)),
+                                             reportedTotal: items.count)
+                }
+                #endif
                 switch backend {
                 case .plex:
                     guard let server = appModel.serverBaseURL,

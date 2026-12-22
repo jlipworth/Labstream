@@ -7,10 +7,79 @@ import PMSKit
 /// Generates the fixture's local video: 20 minutes of alternating solid frames, H.264, silent.
 /// Written once into Caches and reused across launches.
 enum DebugPlayerFixtureMedia {
+    #if os(tvOS) || os(macOS)
+    /// Exercise the real preflight prompt. Both the source and any attempted reopen stay local.
+    @MainActor
+    static func consentController(item: MediaItem, file: URL) -> PlaybackController {
+        let identity = PlatformClientIdentity.make(clientIdentifier: "fixture")
+        let session = MediaBrowserPlaybackSession(
+            streamURL: file, backend: .emby, backendLabel: "Emby", httpHeaders: [:],
+            playSessionID: "fixture", sourceMetadata: .init(videoCodec: "unsupported"),
+            playMethod: .transcode, transcodeReasons: ["VideoCodecNotSupported"],
+            progressSession: nil, onStop: {}, reopener: { request in
+                // Retry still needs approval for the same unsupported source.
+                RemoteStreamOpenResult(url: file, headers: [:],
+                                       playSessionId: request.videoTranscodeApproved ? "fixture-approved" : "fixture-retry",
+                                       playMethod: .transcode, onStopAcknowledged: { true })
+            }, onStopAcknowledged: { true })
+        return PlaybackController(item: item, sessionSource: .mediaBrowser(session),
+                                  identity: identity, client: PlexClient(identity: identity),
+                                  maxVideoBitrateKbps: 0)
+    }
+    #endif
+
+    /// Apply the same transport and diagnostic variants on the simulators and the Mac host.
+    @MainActor
+    static func configure(_ controller: PlaybackController) {
+        let paused = DebugUITestLaunchConfiguration.playerFixtureStartsPaused
+        if paused { holdPaused(controller) }
+        if DebugUITestLaunchConfiguration.playerFixtureStartsBuffering {
+            #if os(iOS)
+            controller.transportStatus.holdForTesting(paused ? .pausedBuffering : .buffering)
+            #else
+            controller.transportStatus.holdForTesting(.buffering)
+            #endif
+        }
+        if DebugUITestLaunchConfiguration.playerFixtureStartsFailed {
+            controller.transportStatus.holdForTesting(.failed(message: "Fixture playback failure"))
+        }
+        DebugStatsFixture.seedWhenReady(controller)
+    }
+
+    /// Pause once the local item is playing so the chrome stays revealed in the paused state.
+    @MainActor
+    private static func holdPaused(_ controller: PlaybackController) {
+        Task { @MainActor [weak controller] in
+            for _ in 0..<40 {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let controller else { return }
+                if controller.player.currentItem?.status == .readyToPlay {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    controller.requestPause()
+                    return
+                }
+            }
+        }
+    }
+
+    /// Keep the tapped title and scale its resume point to the generated clip. A catalog
+    /// offset (e.g. 36 minutes) can otherwise seek past the end of the 20-minute file.
+    static func browseItem(_ subject: MediaItem) -> MediaItem {
+        let duration = max(1, subject.duration ?? durationMs)
+        let offset = subject.viewOffset.map {
+            let progress = Double(max($0, 0)) / Double(duration)
+            return min(Int(min(progress, 1) * Double(durationMs)), durationMs - 1)
+        }
+        return MediaItem(ratingKey: subject.ratingKey, title: subject.title, type: subject.type,
+                         duration: durationMs, viewOffset: offset, year: subject.year,
+                         grandparentTitle: subject.grandparentTitle, parentTitle: subject.parentTitle,
+                         parentIndex: subject.parentIndex, index: subject.index)
+    }
+
     static var item: MediaItem {
-        MediaItem(ratingKey: "tv-player-fixture", title: "TV Player Fixture", type: "movie",
+        MediaItem(ratingKey: "tv-player-fixture", title: "Player Fixture", type: "movie",
                   duration: durationMs, year: 2026,
-                  summary: "Deterministic local playback fixture for tvOS player chrome work.",
+                  summary: "Generated video for local playback controls.",
                   chapters: [
                       Chapter(id: 1, tag: "Opening", startTimeOffset: 0),
                       Chapter(id: 2, tag: "Middle", startTimeOffset: durationMs / 3),

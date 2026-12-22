@@ -9,4 +9,98 @@ extension XCUIApplication {
             .map(\.frame)
             .max { $0.width * $0.height < $1.width * $1.height } ?? .zero
     }
+
+    @MainActor
+    var playbackRemainingTime: XCUIElement {
+        staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Remaining ")).firstMatch
+    }
+
+    /// Read the visible scrubber without toggling controls during a transition.
+    @MainActor
+    func playbackRemainingSeconds() throws -> Int {
+        let time = playbackRemainingTime
+        let visible = time.exists || time.waitForExistence(timeout: 3)
+        let label = try XCTUnwrap(visible ? time.label : nil, "remaining time")
+        let components = label.dropFirst("Remaining ".count).split(separator: ":")
+        XCTAssertTrue((2...3).contains(components.count), label)
+        return try components.reduce(0) { try $0 * 60 + XCTUnwrap(Int($1), label) }
+    }
+
+    /// Measure the vertical tab bar on either side of the scene. Horizontal tab bars
+    /// don't take any of the content's width.
+    @MainActor
+    func verticalTabColumn(in window: CGRect) -> CGRect? {
+        let frames = ["Home", "Libraries", "Music", "Offline", "Search"].compactMap { name in
+            buttons.matching(NSPredicate(format: "label == %@", name))
+                .allElementsBoundByIndex.first { $0.frame.width > 0 && $0.frame.width < 120 }?.frame
+        }
+        let union = frames.reduce(CGRect.null) { $0.union($1) }
+        guard frames.count > 1, union.height > union.width else { return nil }
+        return CGRect(x: union.minX - 2, y: window.minY, width: union.width + 4, height: window.height)
+    }
+}
+
+@MainActor
+private final class WindowSample {
+    var frame = CGRect.zero
+}
+
+extension XCTestCase {
+    @MainActor
+    @discardableResult
+    func assertHitTarget(_ element: XCUIElement, _ context: String,
+                         file: StaticString = #filePath, line: UInt = #line) -> CGRect {
+        let frame = element.frame
+        // The folded Duo can report a 44 pt frame as 43.99999999999994 after conversion.
+        let tolerance: CGFloat = 1e-6
+        XCTAssertGreaterThanOrEqual(frame.width + tolerance, 44, "hit width: \(context)", file: file, line: line)
+        XCTAssertGreaterThanOrEqual(frame.height + tolerance, 44, "hit height: \(context)", file: file, line: line)
+        return frame
+    }
+
+    /// UIKit can report the new device orientation while the scene is still rotating.
+    /// Require two matching window measurements before comparing controls with the hinge.
+    @MainActor
+    @discardableResult
+    func waitForWindow(_ app: XCUIApplication, landscape: Bool? = nil, context: String,
+                       file: StaticString = #filePath, line: UInt = #line) throws -> CGRect {
+        let sample = WindowSample()
+        // Take the first reading immediately. Waiting for two XCTest polling intervals
+        // can miss the buffering spinner before it escalates to the card at 3.5 seconds.
+        sample.frame = app.sceneFrame
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let frame = app.sceneFrame
+            let repeated = sample.frame == frame
+            sample.frame = frame
+            guard repeated, !frame.isEmpty else { return false }
+            guard let landscape else { return true }
+            return landscape ? frame.width > frame.height : frame.height > frame.width
+        }, object: nil)
+        let settled = XCTWaiter().wait(for: [expectation], timeout: 10) == .completed
+        let expected = landscape.map { $0 ? "landscape" : "portrait" } ?? "stable"
+        return try XCTUnwrap(settled ? sample.frame : nil,
+                             "\(expected) scene (\(context)): \(sample.frame.size)",
+                             file: file, line: line)
+    }
+
+    /// Fixed season columns can widen the whole show page beyond its scroll viewport.
+    @MainActor
+    func assertShowContentFits(in app: XCUIApplication, expectsVerticalBar: Bool = false) {
+        let scene = app.sceneFrame
+        let bar = app.verticalTabColumn(in: scene)
+        if expectsVerticalBar { XCTAssertNotNil(bar, "expected a vertical tab bar") }
+        let buttons = ["Resume", "Season 1", "Season 3"].map {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", $0)).firstMatch
+        }
+        for element in [app.staticTexts["Atlas Station"].firstMatch] + buttons {
+            XCTAssertTrue(element.exists || element.waitForExistence(timeout: 5))
+            let frame = element.frame
+            XCTAssertGreaterThan(frame.width, 0, "empty frame for \(element.label)")
+            XCTAssertGreaterThanOrEqual(frame.minX, scene.minX - 0.5, "\(element.label) clipped on the left")
+            XCTAssertLessThanOrEqual(frame.maxX, scene.maxX + 0.5, "\(element.label) clipped on the right")
+            if let bar {
+                XCTAssertFalse(frame.intersects(bar), "\(element.label) overlaps the vertical tab bar")
+            }
+        }
+    }
 }

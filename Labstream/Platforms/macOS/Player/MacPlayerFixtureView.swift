@@ -7,7 +7,6 @@ import SwiftUI
 /// Isolated, synthetic surface over the actual player/chrome. Live auth is never used.
 struct MacPlayerFixtureView: View {
     @State private var file: URL?
-    @State private var controller: PlaybackController?
     @State private var closed = false
     @State private var failed = false
 
@@ -19,21 +18,16 @@ struct MacPlayerFixtureView: View {
                 Text("Fixture blocked").accessibilityIdentifier("playback.fixture.blocked")
             } else if let file {
                 CustomPlayerView(item: DebugPlayerFixtureMedia.item, controllerFactory: {
-                    let identity = PlatformClientIdentity.make(clientIdentifier: "fixture")
-                    let source: PlaybackSessionSource
-                    if ProcessInfo.processInfo.arguments.contains("--ui-testing-player-consent") {
-                        source = .mediaBrowser(MediaBrowserPlaybackSession(
-                            streamURL: URL(string: "https://fixture.invalid/master.m3u8")!,
-                            backend: .emby, backendLabel: "Emby", httpHeaders: [:], playSessionID: "fixture",
-                            sourceMetadata: .init(videoCodec: "unsupported"), playMethod: .transcode,
-                            transcodeReasons: ["VideoCodecNotSupported"], progressSession: nil,
-                            onStop: {}, reopener: { _ in throw URLError(.cancelled) }, onStopAndWait: {}))
-                    } else { source = .offline(OfflinePlaybackSession(fileURL: file)) }
-                    let value = PlaybackController(item: DebugPlayerFixtureMedia.item,
-                        sessionSource: source, identity: identity, client: PlexClient(identity: identity),
-                        maxVideoBitrateKbps: 0)
-                    controller = value
-                    DebugStatsFixture.seedWhenReady(value)
+                    let value: PlaybackController
+                    if DebugUITestLaunchConfiguration.playerFixtureRequestsConsent {
+                        value = DebugPlayerFixtureMedia.consentController(item: DebugPlayerFixtureMedia.item, file: file)
+                    } else {
+                        let identity = PlatformClientIdentity.make(clientIdentifier: "fixture")
+                        value = PlaybackController(item: DebugPlayerFixtureMedia.item,
+                            sessionSource: .offline(OfflinePlaybackSession(fileURL: file)),
+                            identity: identity, client: PlexClient(identity: identity), maxVideoBitrateKbps: 0)
+                    }
+                    DebugPlayerFixtureMedia.configure(value)
                     return value
                 }, onClose: { closed = true })
             } else { ProgressView("Preparing fixture") }
@@ -42,12 +36,6 @@ struct MacPlayerFixtureView: View {
             DebugStatsFixture.prepareLaunch()
             do { file = try await DebugPlayerFixtureMedia.ensureVideoFile() }
             catch { failed = true }
-        }
-        .task(id: controller != nil) {
-            guard let controller else { return }
-            if DebugUITestLaunchConfiguration.playerFixtureStartsBuffering {
-                controller.transportStatus.holdForTesting(.buffering)
-            }
         }
     }
 }

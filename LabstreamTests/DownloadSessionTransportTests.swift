@@ -424,8 +424,16 @@ struct P5SessionTransportTests {
             session.availableStorageBytesForTesting = headroom + 650
             first.finish(status: 206, body: Data(repeating: 1, count: 64),
                          headers: ["Content-Range": "bytes 0-63/400"])
-            #expect(await waitUntil { store.lifecycleState(for: key)?.history.lastFailure == .storage })
+            try #require(await waitUntil { store.lifecycleState(for: key)?.history.lastFailure == .storage })
             #expect(retired.values == [true])
+            // Storage failure is visible before held-body cleanup commits. A concurrent
+            // row change invalidates the file-size snapshot, even for an intact checkpoint.
+            guard case .committed = await store.flushLifecycleAndPersistence(
+                through: store.currentPersistenceTicket(),
+                artifactWatermark: store.currentArtifactLifecycleWatermark(), timeout: 5) else {
+                Issue.record("Storage failure and held-body cleanup did not commit")
+                return
+            }
             #expect(store.durableStaticRangeCheckpointSize(for: key) == 64)
             #expect(requests.count == 1)
         }

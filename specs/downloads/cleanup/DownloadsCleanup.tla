@@ -276,8 +276,9 @@ Init ==
 -----------------------------------------------------------------------------
 (* The index writer                                                        *)
 
-\* RevisionedPersistenceWriter: the newest full snapshot reaches the disk.
-\* One write commits every revision submitted so far.
+\* RevisionedPersistenceWriter.runWorker commits a full snapshot through
+\* its revision. This step covers index persistence only. A caller waiting
+\* for file removal also needs the artifact watermark in flushLifecycleAndPersistence.
 Commit ==
     /\ up /\ CanCommit
     /\ mIdx # dIdx \/ \E r \in Rows : fresh[r]

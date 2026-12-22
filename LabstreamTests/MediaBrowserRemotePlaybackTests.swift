@@ -57,6 +57,24 @@ struct MediaBrowserRemotePlaybackTests {
         #expect(!captured.isCurrent(in: appModel))
     }
 
+    @Test func leavingDetailRejectsAndCleansTheLateOpenInTheSameSession() async throws {
+        let appModel = configuredAppModel(token: "token-A")
+        let context = try DetailPlaybackLauncher.context(backend: .jellyfin, appModel: appModel)
+        let opened = DetailRemotePlaybackOpen(
+            playback: MediaBrowserRemotePlayback(
+                context: context,
+                result: try openResult(playSessionID: "abandoned-open")),
+            playMethod: MediaBrowserPlayMethod.transcode.rawValue)
+        var cleaned: [MediaBrowserRemotePlayback] = []
+        let accepted = await DetailPlaybackLauncher.acceptInitialOpen(
+            opened, requestStillCurrent: false, appModel: appModel,
+            cleanup: { cleaned.append($0) })
+
+        #expect(context.isCurrent(in: appModel))
+        #expect(!accepted)
+        #expect(cleaned == [opened.playback])
+    }
+
     @Test func heldOpenStaleFailureDoesNotSurfaceOnCurrentDetail() async throws {
         let appModel = configuredAppModel(token: "token-A")
         let captured = try DetailPlaybackLauncher.context(backend: .jellyfin, appModel: appModel)

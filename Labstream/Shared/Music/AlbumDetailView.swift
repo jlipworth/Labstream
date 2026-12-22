@@ -80,6 +80,7 @@ struct AlbumDetailView: View {
                              emptySystemImage: "music.note",
                              emptyDescription: "Nothing to show for \(album.title).",
                              minHeight: 240,
+                             onRetry: tvBrowseRetry { await load() },
                              loading: { MusicTrackSkeleton(rowHeight: 40) }) {
             trackList
         }

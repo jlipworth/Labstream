@@ -79,8 +79,9 @@ build 1669. tvOS is approved and held at **Pending Developer Release**, and macO
 shares with the other platforms, the fix needs a new build and a follow-up release on the platforms
 already released.
 
-**macOS approved and released on 2026-12-21.** After about six days at **Waiting for Review**, the
-maintainer requested an expedited review on 2026-12-21 (Apple's expedite form now takes only the app
+**macOS approved on 2026-12-21 and released on 2026-12-22 (UTC).** After about six days at
+**Waiting for Review**, the maintainer requested an expedited review on 2026-12-21
+(Apple's expedite form now takes only the app
 and platform, with no free-text reason). App Review approved macOS at 23:42 UTC the same day, so the
 entitlement explanation in the review notes was enough. macOS was released through the App Store
 Connect API on 2026-12-22 (UTC) and reached **Ready for Sale** with build 1669. tvOS remains approved

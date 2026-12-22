@@ -4,8 +4,10 @@ Use this matrix for current hands-on validation of Labstream. It records behavio
 requires a simulator, live server, host UI session, or physical Apple device; it is not a
 release history or a substitute for automated checks.
 
-Run the automated gates and platform smoke loops in
-[`docs/TESTING-STRATEGY.md`](docs/TESTING-STRATEGY.md) before beginning this pass.
+Run the [automated gates](docs/TESTING-STRATEGY.md) before beginning this pass.
+For UI changes, run the affected [server-free suites](docs/TESTING-STRATEGY.md#server-free-ui-suites)
+one simulator at a time. Record any width or posture skips. Keep real authentication, server
+streaming, transfer and physical-device checks open until independently verified.
 Do not copy server URLs, tokens, usernames, media titles, device identifiers, or private
 library screenshots into committed evidence.
 
@@ -15,11 +17,11 @@ library screenshots into committed evidence.
 
 | Lane | Minimum setup | What this lane can prove |
 | --- | --- | --- |
-| visionOS simulator | Worktree simulator selected explicitly; signed-in test session or planned fresh-login pass | Shared compile/UI flow, routing, settings, browse, deterministic simulator checks; not headset rendering or durable off-head background behavior |
+| visionOS simulator | Worktree simulator with synthetic browse or player fixture, or an authorized live session | Shared compile/UI flow, routing, settings, browse, deterministic simulator checks; not headset rendering or durable off-head background behavior |
 | Apple Vision Pro | Signed device build, awake/paired headset, same network as the server | Real video/audio rendering, Custom Cinema, immersive transitions, off-head lifecycle, background download continuation |
 | iPhone simulator | `LabstreamMobile` on a compact-width simulator | Phone tab shell, login/browse/detail layout, player controls, orientation code paths; not PiP/AirPlay/cellular/background-device guarantees |
 | iPad simulator | `LabstreamMobile` on an iPad simulator | Adaptive sidebar, regular-width grids/sheets, shared player UI; not physical background transfer or external-route behavior |
-| iPhone Duo simulator | `LabstreamMobile` built with Xcode 27.1 on the worktree `duowt-*` simulator (iOS 27.1 runtime); `scripts/duo-appresize.sh` for inner-size and DEBUG book/tabletop captures | Folded outer-display layout, vertical-bar safe-area clearance, inner-size layout against the `appResize` proxy, and book/tabletop layout against the DEBUG pose seam; not a real Device Hub or hardware fold |
+| iPhone Duo simulator | `LabstreamMobile` built with Xcode 27.1 or newer on the worktree `duowt-*` simulator with a Duo-compatible runtime; `scripts/duo-appresize.sh` for inner-size and DEBUG book/tabletop captures | Folded outer-display layout, vertical-bar safe-area clearance, inner-size layout against the `appResize` proxy, and book/tabletop layout against the DEBUG pose seam; not a real Device Hub or hardware fold |
 | Physical iPhone Duo | Signed mobile build on the foldable | Real fold/unfold during browse and playback, both folded-landscape camera rotations, book and tabletop poses, PiP across displays |
 | Physical iPhone/iPad | Signed mobile build with required trust/Developer Mode | PiP, AirPlay, Control Center/lock screen, audio routes, cellular policy, background transfers, Spotlight and App Intents |
 | Apple TV simulator | Exact worktree `LabstreamTV` simulator; signed-in test session or production-isolated fixture | Ten-foot shell, deterministic focus/navigation, custom-player remote paths, and absence of downloads; not physical Siri Remote, HDR/audio/HDMI, lifecycle, or performance |
@@ -94,6 +96,13 @@ skipping them.
 
 ## 3. Browse, search, and detail
 
+- [ ] In light and dark appearances, detail metadata remains readable over the artwork.
+      A library named for its type and a matching single Search rail each show one heading.
+      Check that a typical five-badge version leaves the chapter count visible at the default
+      phone text size. Longer technical summaries should scroll horizontally.
+      View All retains its search term and source library. Check that clearing filters restores
+      A–Z on the default sort, then jump to the last letter on each backend.
+
 Run these rows for every configured backend and in both compact and regular-width UI when
 layout code changed.
 
@@ -111,7 +120,9 @@ layout code changed.
       Jump control instead of that trailing rail.
 - [ ] Shows open seasons and seasons open numerically ordered episodes. Multiple physical
       versions of the same visible episode produce one understandable row rather than
-      indistinguishable duplicates.
+      indistinguishable duplicates. On a wide iPad, switch seasons in landscape and check
+      that the episode list updates alongside the posters. Rotate back to portrait and
+      open an episode from the selected season.
 - [ ] Search cancellation and rapid query changes do not show stale results from an earlier
       query or backend. Results are grouped sensibly by library/media type and deduplicated.
 - [ ] Music search results route to music detail/playback; video results route to video detail.
@@ -125,6 +136,28 @@ layout code changed.
       detail open, move up to the tab bar and press Select on Search: the detail closes and
       the query and results are still there (Select on any other current tab returns to that
       tab's root). Moving back Down instead keeps the detail.
+- [ ] On Apple TV, use only the remote to retry a failed Home or Search load. Keep the
+      current query and open the recovered item. In Libraries, jump to a letter and press
+      Select to open the first matching item. Back restores that item's focus. If you move
+      to Filter before the page arrives, focus stays on Filter. Clear an active filter and
+      confirm focus returns to its menu. Sort by Title Z–A and open the new first movie.
+- [ ] On Apple TV, enter Music, follow Recently Added through View All, and return to the
+      same card. Play a recent song, move down to the mini-player, open Now Playing and
+      press Down to reach Close Now Playing. Closing leaves music playing. Stop Music
+      clears the player and returns focus to the song you started. Start another song
+      without reopening Now Playing. Hold Select on an upcoming song and move it up.
+      Check focus follows that song and Select plays it. Move an upcoming song down,
+      remove it and check focus stays on the next song in the list. Choose a track past
+      the first screen, clear upcoming songs, and check focus stays with the playing song.
+      Back returns to Queue.
+      Pause, skip and stop with visible focus throughout. Back during video preparation
+      leaves the song playing. A movie that opens takes control of Play/Pause.
+- [ ] In Now Playing on Apple TV, pause a song and use the ten-second buttons on
+      either side of the progress bar. Two skips forward and one back should leave
+      the same track paused ten seconds later. Toggle Shuffle, cross the playback
+      buttons with Right and cycle Repeat through all tracks, one track and off.
+- [ ] In Apple TV Settings check that local and remote quality are both labeled. Enter
+      local quality and press Back. The value and focus stay on the same setting.
 - [ ] Apple TV browse layout: a library section, a collection, a Home rail's View All, and a
       show's season grid fill the screen width (five library columns, four larger season
       posters at 1920 × 1080) with no wide empty border. Show, season, collection, album,
@@ -245,7 +278,8 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       waiting/playing chatter never flickers; pausing during a wait shows the "Resume when
       ready" card at once; reconnect/failure appear immediately. With chrome visible, the
       spinner/card sits between the top bar and the scrubber (iPhone landscape, iPad both
-      orientations), and appear/escalate transitions animate rather than pop.
+      orientations). Let the playing controls hide, check that the buffering action remains
+      reachable, then reveal the controls again. The status transitions should animate.
 - [ ] Stats reports source, decision/play method, rendered stream, bitrate, audio,
       and HDR facts without private server or media identifiers.
 - [ ] **Stats redesign (#331):** Stats opens on the compact summary, and See more / Show less
@@ -323,16 +357,20 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       interruptions control the active video rather than resuming suspended music underneath.
 - [ ] **tvOS:** Using only Siri Remote input, hidden chrome reveals predictably; the focusable
       timeline scrubs and commits without double seeks; holding Left or Right keeps scrubbing
-      and speeds up, and stops on release (#458); Menu/Back dismisses a submenu before
+      and speeds up, and stops on release (#458). Reversing direction or starting a new
+      scrub draft begins with a ten-second step. Menu/Back dismisses a submenu before
       exiting playback; every quality/audio/subtitle/chapter/speed/Stats action is reachable; and
       focus returns coherently after auto-hide, errors, item completion, and player close.
 - [ ] **tvOS:** Skip Intro/Skip Credits, Up Next's Play Now, and the primary action of a center
       dialog (playback failure Retry, "Allow video transcoding?") take focus when they appear,
       so one Select acts on them (the reconnecting card's Close is reachable, never auto-focused); Skip Intro keeps focus while the chrome
       auto-hides; and a single Up from any menu-strip button (leading or trailing) reaches them.
-      The transcode-consent prompt keeps the chrome visible until answered. Simulator coverage:
-      `LabstreamTVPlayerTests/testSkipIntroTakesFocusAndIsReachableFromAnyStripButton` and
-      `testFailureCardTakesFocusAndIsReachableFromAnyStripButton`; physical Siri Remote open.
+      Cancel Up Next returns to the timeline and Play Now opens the next episode.
+      The transcode-consent prompt keeps focus on its two choices. Play/Pause leaves it open.
+      Allow starts playback. Not Now focuses Retry. Select to try again and check that
+      the same unsupported source still requires approval. Decline again and press Down to reach Close.
+      Only the focused button lights up as you move between Retry, Close and Report a problem. See the
+      [simulator scenarios](docs/TVOS.md#player-focus-for-on-screen-actions).
 - [ ] **tvOS hardware:** system Play/Pause (no video Now Playing is published, by design),
       interruptions, routes, HDR/DV, HDMI audio, background behavior, and long-play
       thermal/memory behavior are proven on a physical Apple TV.
@@ -389,6 +427,9 @@ The downloads overhaul's deterministic pin suites and Mac hosted command are doc
 [Testing strategy](docs/TESTING-STRATEGY.md#downloads-overhaul-pin-suites). Their results do not
 check off the live-server or physical-device items below.
 
+- [ ] On iPhone, iPad and visionOS, choose Delete on an unfinished download. Confirm the
+      dialog names the selected title and offers both Delete Download and Cancel. Cancel
+      should leave the row and its actions available.
 - [ ] Reject or supersede an offline launch while orientation is suspended: no stale player
       appears and orientation returns to the surface.
 - [ ] Sign out with an encoder-release journal write held or failed: UI remains responsive,
@@ -682,6 +723,18 @@ Run the common music rows against Plex and at least one Jellyfin and Emby librar
       supported capability difference, not a loading failure.
 - [ ] Play album/artist/playlist, shuffle, repeat, Play Next, Add to Queue, reorder, remove,
       clear, next/previous, and seek preserve the intended display and traversal order.
+- [ ] Start the final song in a two-song album and enable Shuffle. Up Next shows the
+      other song below the current one. Next plays it. With a longer queue, move the
+      third song up and check that it becomes next while the current song stays pinned.
+- [ ] Select Clear Queue while an addition is loading. Only the current song remains,
+      even after the late result arrives. Release a seek after the song changes and
+      check that the new song starts at its own position.
+- [ ] In expanded song results, tap tracks at positions 20 and 21. Both start the selected
+      song. A missing Plex metadata row must not substitute a different track.
+- [ ] On iPhone, Duo and iPad, open Now Playing in both appearances. The five transport
+      controls have separate tap targets at least 44 pt wide and tall. Shuffle and Repeat
+      show a filled circle when active. Repeat cycles through All, One and Off. Check
+      the playing title and waveform against both the album list and Up Next.
 - [ ] Mini Player and Now Playing survive normal navigation and route artist/album taps back
       into the Music stack.
 - [ ] Background audio, interruptions, route changes, Control Center/media keys, and artwork
