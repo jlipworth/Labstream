@@ -34,12 +34,21 @@ App Store Connect website for these steps; the canonical sequence and gates are 
 
 ## On-demand continuous build
 
-When the user wants the current `main` on their own devices:
+Check the requested audience first. The standard `ship` command uploads an App Store-eligible
+build and adds it to an internal group. The group controls who receives it.
+
+For [TestFlight Internal Only](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/),
+verify `testFlightInternalTestingOnly = true` in each Xcode export plist before uploading.
+The helper currently needs an export override for this mode
+([#649](https://github.com/jlipworth/Labstream/issues/649)). Check that App Store Connect reports
+`buildAudienceType = INTERNAL_ONLY` and that the intended group has the build. Skip `select-build`.
+
+For a standard build of the current `main` distributed to the internal group:
 
 ```sh
 git switch main && git pull --ff-only
-# Set NEXT_BUILD to an integer above every upload for this marketing version
-# on the selected platforms. Check their upload histories in App Store Connect first.
+# Set NEXT_BUILD above all uploads for this version on the selected platforms.
+# For Mac, also check all prior marketing versions in App Store Connect.
 scripts/testflight-release.py ship --build-number "${NEXT_BUILD:?set NEXT_BUILD first}" --group "<internal group>" --yes
 ```
 
@@ -88,13 +97,23 @@ scripts/testflight-release.py select-build --yes
 Use `--platform visionos|ios|tvos|macos` (repeatable) for a single-platform replacement build;
 the privacy comparison runs only when all four are selected. `status`/`select-build` take
 `--version`/`--build-number` to inspect a set other than the project's current numbers.
+Immediately after a successful export, `status` can say `not uploaded` while the App Store
+Connect `buildUploads` record says `PROCESSING`. Check the delivery for that platform, version
+and build before retrying. Wait for the processed build to appear.
+
 `validate` and `upload` check the archive itself (clean source-derived build ID from a commit on
 `origin/main`), not the current checkout, so a failed upload can be retried later with
 `upload --platform <p> --build-number <n> --yes`. The Mac upload is a `.pkg` signed with the
 team's installer identity (3rd Party Mac Developer Installer), which must be in the keychain. Every
 command accepts `--build-number auto|<n>`; use the same value across the steps of one build set.
-Build numbers only increase per version and platform, so once `auto` numbers (around the commit
-count) are in use, a hand-bumped `CURRENT_PROJECT_VERSION` must exceed them.
+Preflight checks the selected marketing version. For Mac, also check the highest build across
+[all versions](https://developer.apple.com/documentation/xcode/preparing-your-app-for-distribution).
+The commit count used by `auto` can lag behind uploaded builds after squash merges.
+
+For Mac archives and exports, use the normal `022` file creation mask for Xcode. A restrictive
+`077` mask can make `Contents/_CodeSignature/CodeResources` readable only by its owner. Apple
+can reject that installer even when local signature verification passes. Keep the helper's
+private key directory and key file at `0700` and `0600` respectively.
 
 ## After upload
 

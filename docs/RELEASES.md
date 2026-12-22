@@ -8,15 +8,42 @@ query; verify them in App Store Connect again before any upload or submission.
 
 ## Current status
 
-The repository source is **1.8.0 (build 2)** across all four app targets. 1.8.0 is the downloads
-overhaul (P1–P7: download admission, cleanup and lifecycle durability, storage accounting, bounded
-background wakes, offline playback and shared download rows; see the
-[bugs-versus-main audit](https://github.com/jlipworth/Labstream/blob/main/docs/evidence/2026-10-17-downloads-overhaul-bugs-vs-main.md))
-plus the work integrated on the same branch: iPhone Duo support and the Xcode 27.1 toolchain
-([#419](https://github.com/jlipworth/Labstream/issues/419)), the iOS player and Stats rework,
-Emby copy-lane fixes, bounded headless codec regression testing and Mac navigation fixes.
+**TestFlight Internal Only, 2026-12-22.** All four **1.8.1 (build 1670)** Release archives came
+from clean [`93b30086`](https://github.com/jlipworth/Labstream/commit/93b3008660bcd031c59f1899b120eeb140676e9a)
+on `main`, including the [remote navigation and music fixes](https://github.com/jlipworth/Labstream/pull/648).
+The archive settings overrode the version and build number. The project still specifies
+**1.8.0 (build 2)** for all four targets.
 
-The newest build, **1.8.0 (build 1669)**, was archived on 2026-12-06 from clean `main` commit
+Apple completed all four uploads on 2026-12-22 with no processing errors or warnings. Each
+build reported `VALID`, `INTERNAL_ONLY` and `IN_BETA_TESTING` in App Store Connect. The
+**Labstream Internal** group received all four automatically. No 1.8.1 App Store version was
+created or submitted for review.
+
+**App Store.** All four platforms still select **1.8.0 (build 1669)**. iOS, visionOS and macOS
+are live. Apple TV is approved and awaits manual release. [#403](https://github.com/jlipworth/Labstream/issues/403)
+tracks the remaining 1.8.0 device checks.
+
+| Product | Internal TestFlight | App Store selection | App Store state | Open checks |
+| --- | --- | --- | --- | --- |
+| Apple Vision Pro (`Labstream`) | 1.8.1 (1670) | 1.8.0 (1669) | Ready for Sale | Physical headset and TestFlight sweep (#403). |
+| iPhone and iPad (`LabstreamMobile`) | 1.8.1 (1670) | 1.8.0 (1669) | Ready for Sale | Physical iPhone and iPad sweep (#403), Duo screenshots (#419). |
+| Apple TV (`LabstreamTV`) | 1.8.1 (1670) | 1.8.0 (1669) | Pending Developer Release | [Physical Siri Remote checks](TVOS.md#what-simulator-evidence-cannot-prove) (#246, #403). |
+| Mac (`LabstreamMac`) | 1.8.1 (1670) | 1.8.0 (1669) | Ready for Sale | Sandbox and live-host acceptance. |
+
+Local fixture checks covered Home on all four platforms, including both iPhone and iPad layouts.
+On the Apple TV simulator, Back returned focus to the card that opened the detail page. Moving
+to the next card, up to the Home tab and back down restored the second card. Physical TestFlight
+installs and live-server playback still need device checks.
+
+### 1.8.0 App Store history
+
+1.8.0 includes the [downloads overhaul](https://github.com/jlipworth/Labstream/blob/main/docs/evidence/2026-10-17-downloads-overhaul-bugs-vs-main.md)
+covering download admission, cleanup, lifecycle durability, storage accounting, bounded
+background wakes, offline playback and shared download rows. It also includes iPhone Duo support
+and the Xcode 27.1 toolchain ([#419](https://github.com/jlipworth/Labstream/issues/419)), the iOS
+player and Stats rework, Emby copy-lane fixes, codec regression tests and Mac navigation fixes.
+
+The selected build, **1.8.0 (build 1669)**, was archived on 2026-12-06 from clean `main` commit
 `19abf9ea` ([#568](https://github.com/jlipworth/Labstream/pull/568)) for Apple Vision Pro, iPhone
 and iPad, and Apple TV; the Mac build followed from the same commit on 2026-12-11. A finished Plex optimize is now adopted by its own queue-item
 folder (`Plex Versions/<label> <id>/`) before any resolution/bitrate matching, so a render that
@@ -27,7 +54,7 @@ were selected for their 1.8.0 App Store versions, replacing 1659 (submitted on 2
 day a new Mac Installer Distribution certificate was created through the App Store Connect API, its
 identity installed on the release Mac and backed up in the release 1Password vault, and a Mac 1669
 build was archived from the same commit, validated, uploaded, processed to **VALID**, added to
-**Labstream Internal** and selected for the Mac 1.8.0 version. All four platforms now use 1669.
+**Labstream Internal** and selected for the Mac 1.8.0 version. All four 1.8.0 versions use 1669.
 
 On 2026-12-12 the maintainer ran the App Review journey from the review notes on a physical iPhone
 with the 1669 TestFlight build, signing in to the dedicated Jellyfin review account. It passed with no
@@ -44,14 +71,11 @@ Privacy label was confirmed to match the 1669 privacy manifests (seven data type
 none used for tracking), and the 24 screenshots (four per display class) were confirmed complete at
 full resolution.
 
-**Submitted for App Review on 2026-12-12.** The maintainer submitted all four 1.8.0 versions with
-build 1669, one review submission per platform (App Store Connect creates one per platform):
-iOS at 19:16 UTC, macOS at 19:16, tvOS at 19:16 and visionOS at 19:17. All four are **Waiting for
-Review**. Release is manual on every platform, so an approved version waits at **Pending Developer
-Release** until the maintainer releases it. The submitted source is tagged `v1.8.0-build1669`
-(`19abf9ea`); the existing `v1.8.0` tag marks the earlier version-bump commit and is unchanged. Keep
-the review server and demo account unchanged until every platform has a decision. After release, add
-the App Store listing URLs to the website (`TODO(app-store-launch)` in the site repository).
+**Submitted for App Review on 2026-12-12.** The maintainer submitted 1.8.0 (1669) for iOS,
+macOS and tvOS at 19:16 UTC and for visionOS at 19:17. All four entered **Waiting for Review**
+with manual release selected. The submitted source is tagged `v1.8.0-build1669` (`19abf9ea`).
+The existing `v1.8.0` tag marks the earlier version-bump commit. Track the App Store listing
+URLs in the site repository (`TODO(app-store-launch)`).
 
 **macOS rejected, then all four resubmitted on 2026-12-14.** iOS was approved on 2026-12-13 and
 waited at **Pending Developer Release**. On 2026-12-14 App Review rejected the macOS version on two
@@ -62,8 +86,8 @@ because it names other developers' products. The subtitle belongs to the app inf
 four platforms share, and App Store Connect locks it while any version is in review or pending
 release. So the iOS release was cancelled (Developer Rejected), the tvOS and visionOS submissions
 were withdrawn, the subtitle was changed to "Stream from your media servers", and all four versions
-were resubmitted with the same build 1669 at 22:07–22:09 UTC. All four are **Waiting for Review**
-again; iOS needs a new approval.
+were resubmitted with the same build 1669 at 22:07–22:09 UTC. All four returned to **Waiting for
+Review**, including iOS, which needed a new approval.
 
 **macOS rejected again on 2026-12-15, resubmitted the same day.** An automated App Review check
 rejected the macOS version again for `com.apple.security.network.server`: the reply in the message
@@ -74,10 +98,8 @@ at 13:41 UTC. The subtitle issue did not recur. iOS, tvOS and visionOS stayed in
 **iOS and visionOS released on 2026-12-18.** By 14:00 UTC App Review had approved iOS, tvOS and
 visionOS, and all three waited at **Pending Developer Release** (manual release). The maintainer
 released iOS and visionOS through the App Store Connect API; both reached **Ready for Sale** with
-build 1669. tvOS is approved and held at **Pending Developer Release**, and macOS is still
-**Waiting for Review** after the 2026-12-15 resubmission. If macOS is later rejected over code it
-shares with the other platforms, the fix needs a new build and a follow-up release on the platforms
-already released.
+build 1669. tvOS remained at **Pending Developer Release** and macOS was still **Waiting for
+Review** after the 2026-12-15 resubmission.
 
 **macOS approved on 2026-12-21 and released on 2026-12-22 (UTC).** After about six days at
 **Waiting for Review**, the maintainer requested an expedited review on 2026-12-21
@@ -86,22 +108,6 @@ and platform, with no free-text reason). App Review approved macOS at 23:42 UTC 
 entitlement explanation in the review notes was enough. macOS was released through the App Store
 Connect API on 2026-12-22 (UTC) and reached **Ready for Sale** with build 1669. tvOS remains approved
 and held at **Pending Developer Release**.
-
-`main` is squash-merged, so its commit count (the `--build-number auto` value) is about 140 below
-the integration-branch builds. Until the commit count passes 1669, pass an explicit
-`--build-number` above the last upload (check App Store Connect first: builds can be uploaded from
-another machine before they are recorded here); App Store Connect rejects a lower build number for the same
-version. Keep the source version and the processed
-binary version separate when reporting release status. 1.8.0 device acceptance is tracked in
-[#403](https://github.com/jlipworth/Labstream/issues/403). PMSKit has no app-version constant; the
-runtime client identity reads the bundle version and falls back to `0.0.0`.
-
-| Product | Current source | Latest processed / selected | App Store status (2026-12-22) | Open acceptance |
-| --- | --- | --- | --- | --- |
-| Apple Vision Pro (`Labstream`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | **Ready for Sale** | Physical TestFlight/device sweep (#403). |
-| iPhone and iPad (`LabstreamMobile`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | **Ready for Sale** | Physical iPhone/iPad sweep (#403); Duo App Store screenshots (#419). App Review journey passed on physical iPhone (2026-12-12). |
-| Apple TV (`LabstreamTV`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | **Approved (Pending Developer Release)** | Physical Apple TV acceptance (#246, #403). |
-| Mac (`LabstreamMac`) | 1.8.0 (build 2) | 1.8.0 (build 1669) | **Ready for Sale** | Sandbox/live-host acceptance; 1669 TestFlight Plex smoke passed 2026-12-12. |
 
 ### 1.8.0 release build & TestFlight milestones
 
@@ -124,9 +130,16 @@ Connect universal-purchase record (`LabstreamMobile` covers iPhone and iPad; vis
 macOS each use their own archive). Metadata, screenshots, build selection, review notes, and
 acceptance remain platform-specific.
 
-`1.8.0` is the current source marketing version (`CFBundleShortVersionString`). A new marketing
-version begins at build 1; each replacement upload for the same platform and marketing version must
-use a higher build number. The repository's
+`1.8.0` is the current source marketing version (`CFBundleShortVersionString`). Every replacement
+upload for a platform and marketing version must use a higher build number. New versions on
+iOS, visionOS and tvOS can start at build 1. On Mac, [build numbers must increase across all
+versions](https://developer.apple.com/documentation/xcode/preparing-your-app-for-distribution).
+Include internal-only uploads when choosing the next number. Squash merges can leave the
+`main` commit count used by `--build-number auto` behind App Store Connect. Check the live upload
+history first and pass an explicit higher `--build-number` when necessary.
+
+PMSKit has no app-version constant. The runtime client identity reads the bundle version and
+falls back to `0.0.0`. The repository's
 [`bump-version` skill](https://github.com/jlipworth/Labstream/blob/main/.agents/skills/bump-version/SKILL.md)
 owns the per-platform bump, tagging, and verification procedure.
 
@@ -170,12 +183,20 @@ creating a duplicate record:
    `validate` checks each archive plus the four-app privacy manifest comparison, and
    `upload --yes` uploads with an App Store Connect API key.
    `distribute --group <internal group> --yes` adds already-processed builds to an internal
-   TestFlight group. Organizer remains the place to generate the aggregate privacy report. For an on-demand build to internal testers,
-   choose an integer above every uploaded build for the version on the selected platforms.
-   `ship --build-number <n> --group <internal group> --yes` runs the sequence and adds the
-   processed builds to that group. One of those builds can then be selected for review. Successful
-   ships prune local archives to the newest three uploaded sets plus any set attached to an App
-   Store version (`prune-archives` dry-runs the same policy).
+   TestFlight group. Organizer can generate the aggregate privacy report.
+
+   Choose the [next build number](#product-record-and-version-numbers) from App Store Connect.
+   The standard `ship --build-number <n> --group <internal group> --yes` uploads App Store-eligible
+   builds and adds them to the named group after processing. Successful runs keep the newest
+   three uploaded archive sets, sets attached to an App Store version and newer pending sets
+   (`prune-archives` previews the cleanup).
+
+   For [TestFlight Internal Only](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/),
+   set `testFlightInternalTestingOnly = true` in the Xcode export options before upload. The
+   group controls distribution. The export option restricts the build to internal testing.
+   The helper currently needs an explicit export override for this mode
+   ([#649](https://github.com/jlipworth/Labstream/issues/649)). Check the processed build's
+   audience and group membership in App Store Connect and skip App Store selection and submission.
 
    The script exists because Xcode 27 `xcodebuild` cannot use an account signed in through Xcode
    Settings ▸ Apple Accounts (`No Accounts`), and tvOS automatic signing fails while the team has
@@ -261,6 +282,9 @@ and App Store Connect state before relying on them for a new submission.
 - [x] Clean Release archives for **1.8.0 (build 1669)** were produced from `19abf9ea`, validated,
       uploaded, processed to **VALID**, added to **Labstream Internal**, and selected for all four
       platform versions (iOS/iPadOS, visionOS, and tvOS on 2026-12-06; macOS on 2026-12-11).
+- [x] All four **1.8.1 (build 1670)** internal-only archives from `93b30086` passed signature,
+      provisioning, entitlement, device family, architecture, debug symbol and privacy manifest
+      checks. App Store Connect confirmed [internal testing on 2026-12-22](#current-status).
 - [x] App Store Connect processing completes without compliance or binary warnings for every
       **1.7.2 (build 2)** upload, and each build is selected for its platform version.
 - [x] Clean **1.7.2 (build 1490)** archives from `4c8de88c` were built, validated, uploaded, and
