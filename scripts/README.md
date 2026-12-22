@@ -160,7 +160,8 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   uses fresh DerivedData and saves test results and screenshots to `build/ui-fixtures/`.
   The `ui_fixture_results.py` helper checks each export against the selected Swift
   test classes and their extensions. A full sweep also writes
-  `all-<id>/coverage.json` with each test's outcome by device.
+  `all-<id>/coverage.json` with each test's outcome by device. Check
+  `animationTimeouts` for delays that XCTest reported even when assertions passed.
   See [simulator setup and results](../docs/TESTING-STRATEGY.md#run-one-simulator-lane).
 - `ui-test-checkpoints.py` + `ui_checkpoint_driver.py` — capture the simulator display
   from the host at each named checkpoint. The driver forwards a held Xcode lease to nested

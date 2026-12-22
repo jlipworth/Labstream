@@ -73,6 +73,7 @@ class UIFixtureRunnerTests(unittest.TestCase):
             [[ $2 == "--$platform-sim-id" && $6 == --lane && $7 == "$platform-ui-full" && $8 == --output-dir ]]
             mkdir -p "$9/$7/Build"
             echo 'fixture log' > "$9/test.log"
+            if [[ $platform == ipad ]]; then echo "${IPAD_LOG:-}" >> "$9/test.log"; fi
             if [[ -n ${NO_RESULT_CODE:-} ]]; then exit "$NO_RESULT_CODE"; fi
             mkdir -p "$9/$7/Logs/Test/Test.xcresult"
             if [[ -n ${EXTRA_RESULT:-} ]]; then mkdir "$9/$7/Logs/Test/Extra.xcresult"; fi
@@ -91,7 +92,7 @@ class UIFixtureRunnerTests(unittest.TestCase):
                     if [[ $(cat requested) == duo && -n ${DRIFT:-} ]]; then name=testOther; fi
                     if [[ $4 == tests ]]; then
                         printf '{"testNodes":[{"nodeType":"Test Plan","children":[
-                          {"nodeType":"Test Case","nodeIdentifier":"Browse/testMovie()","result":"Passed"},
+                          {"nodeType":"Test Case","nodeIdentifier":"Browse/testMovie()","result":"Passed","durationInSeconds":152.34},
                           {"nodeType":"Test Case","nodeIdentifier":"Browse/%s()","result":"%s"},
                           {"nodeType":"Test Case","nodeIdentifier":"%s/testVideo()","result":"Passed"}
                         ]}]}' "$name" "$status" "${SUITE:-Player}"
@@ -146,11 +147,39 @@ class UIFixtureRunnerTests(unittest.TestCase):
         self.assertEqual(data["byCase"]["Browse/testResize()"]["ipad"], "Passed")
         self.assertEqual(data["byCase"]["Browse/testResize()"]["iphone"], "Skipped")
         self.assertTrue(data["verified"])
+        self.assertEqual(data["animationTimeouts"], {})
         for option in ("ALL_SKIPPED", "DRIFT"):
             with self.subTest(option=option):
                 result = self.invoke("all", "--allow-simulator", **{option: "1"})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Browse/testResize()", result.stderr)
+
+    def test_animation_timeouts_are_reported_only_for_the_matching_case_and_device(self):
+        warning = "    t =    72.32s App animations complete notification not received, will attempt to continue."
+        log = "\n".join([
+            warning,
+            "Test Case '-[Target.Browse testMovie]' started.",
+            warning, warning,
+            "Test Case '-[Target.Browse testMovie]' passed (152.34 seconds).",
+            warning,
+            "Test Case '-[Target.Live testSignIn]' started.",
+            warning,
+            "Test Case '-[Target.Player testVideo]' started.",
+            "Ignored diagnostic text " + warning,
+            warning,
+        ])
+        result = self.invoke("all", "--allow-simulator", IPAD_LOG=log)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ipad Browse/testMovie()", result.stderr)
+        self.assertIn("152.3s", result.stderr)
+        self.assertNotIn("testSignIn", result.stderr)
+        report = next((self.root / "build/ui-fixtures").glob("all-*/coverage.json"))
+        data = json.loads(report.read_text())
+        self.assertTrue(data["verified"])
+        self.assertEqual(data["animationTimeouts"], {"ipad": {
+            "Browse/testMovie()": {"count": 2, "testSeconds": 152.34},
+            "Player/testVideo()": {"count": 1, "testSeconds": None},
+        }})
 
     def test_summary_must_account_for_every_reported_test(self):
         result = self.invoke("tvos", "--allow-simulator", BAD_COUNTS="1")

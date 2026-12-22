@@ -232,6 +232,12 @@ also fails if a case never passes anywhere. For example, the larger portrait and
 tabletop layouts can skip on a phone when they pass on iPad. Review individual skips
 and screenshots before reporting coverage.
 
+XCTest can time out waiting for animations and still pass a test. The runner warns
+when it finds this diagnostic in a case's log. In `coverage.json`, `animationTimeouts`
+groups those cases by device. Each entry records the warning count and the whole
+test duration in seconds when available. Check the affected interactions before
+attributing a delay to the app. These diagnostics leave the XCTest verdict unchanged.
+
 `pmskit-correctness` explicitly skips `Live.*ProbeTests`; app-hosted lanes skip the Debug Plex
 browse probe. Credentialless probe returns are readiness signals, not hermetic correctness
 passes. Live probes remain separate opt-in commands. Timing benchmarks must likewise use a future

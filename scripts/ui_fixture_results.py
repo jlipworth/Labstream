@@ -24,8 +24,31 @@ def declared_cases(selected: dict[str, set[str]]) -> set[str]:
     return tests
 
 
-def cases(platform: str, folder: Path) -> dict[str, str]:
+def animation_timeouts(folder: Path) -> Counter[str]:
+    """XCTest can wait a minute for animations and still pass the test."""
+    counts = Counter()
+    log = folder / "test.log"
+    if not log.is_file():
+        return counts
+    start = re.compile(r"Test Case '-\[(?:\w+\.)?(\w+) (test\w+)\]' started\b")
+    timeout = re.compile(r"\s*t =\s+[\d.]+s\s+App animations complete notification not received\b")
+    current = None
+    # The UI lanes disable parallel XCTest execution. Reset on every case boundary
+    # so a diagnostic outside a test cannot be assigned to the preceding case.
+    with log.open(errors="replace") as lines:
+        for line in lines:
+            if line.startswith("Test Case "):
+                match = start.match(line)
+                current = f"{match[1]}/{match[2]}()" if match else None
+            elif current and timeout.match(line):
+                counts[current] += 1
+    return counts
+
+
+def cases(platform: str, folder: Path) -> tuple[dict[str, str], dict[str, dict]]:
     pending = json.loads((folder / "tests.json").read_text())["testNodes"]
+    timeouts = animation_timeouts(folder)
+    warnings = {}
     found = {}
     while pending:
         node = pending.pop()
@@ -36,6 +59,12 @@ def cases(platform: str, folder: Path) -> dict[str, str]:
         if key in found or node["result"] not in ("Passed", "Skipped"):
             raise SystemExit(f"Duplicate or unsuccessful test: {key}")
         found[key] = node["result"]
+        if timeouts[key]:
+            seconds = node.get("durationInSeconds")
+            warnings[key] = {
+                "count": timeouts[key],
+                "testSeconds": seconds if isinstance(seconds, (float, int)) else None,
+            }
 
     # A missing extension can disappear from every export, including the summary counts.
     manifest = json.loads(Path("scripts/native-test-matrix.json").read_text())
@@ -53,7 +82,7 @@ def cases(platform: str, folder: Path) -> dict[str, str]:
     if declared != found.keys():
         raise SystemExit(f"{platform}: fixture method mismatch. Missing {sorted(declared - found.keys())}, "
                          f"unexpected {sorted(found.keys() - declared)}")
-    return found
+    return found, warnings
 
 
 def check_lane(platform: str, folder: Path) -> None:
@@ -63,7 +92,13 @@ def check_lane(platform: str, folder: Path) -> None:
     if summary["result"] != "Passed" or not passed or failed:
         raise SystemExit(1)
 
-    results = cases(platform, folder)
+    results, warnings = cases(platform, folder)
+    for case, warning in warnings.items():
+        count, seconds = warning["count"], warning["testSeconds"]
+        unit = "time" if count == 1 else "times"
+        duration = f" The test took {seconds:.1f}s." if seconds is not None else ""
+        print(f"warning: {platform} {case} timed out {count} {unit} waiting for animations.{duration}",
+              file=sys.stderr)
     counts = Counter(results.values())
     if counts["Passed"] != passed or counts["Skipped"] != skipped:
         raise SystemExit(f"{platform}: test counts do not match the XCTest summary")
@@ -78,9 +113,12 @@ def check_sweep(folder: Path, platforms: list[str]) -> None:
     if not platforms:
         raise SystemExit("No fixture platforms supplied")
     by_case = defaultdict(dict)
+    timeouts = {}
     for platform in platforms:
         lane = folder / platform
-        results = cases(platform, lane)
+        results, warnings = cases(platform, lane)
+        if warnings:
+            timeouts[platform] = warnings
         if not results or (lane / "rc").read_text().strip() != "0":
             raise SystemExit(f"{platform}: incomplete fixture run")
         for key, status in results.items():
@@ -90,7 +128,8 @@ def check_sweep(folder: Path, platforms: list[str]) -> None:
         if "Passed" not in results.values():
             errors.append(f"{key} did not pass on any device")
     report = folder / "coverage.json"
-    report.write_text(json.dumps({"verified": not errors, "byCase": by_case, "errors": errors},
+    report.write_text(json.dumps({"verified": not errors, "byCase": by_case, "errors": errors,
+                                  "animationTimeouts": timeouts},
                                  sort_keys=True, indent=2) + "\n")
     print(f"{len(by_case)} distinct UI tests. Coverage: {report}")
     if errors:
