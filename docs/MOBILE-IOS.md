@@ -8,14 +8,8 @@ target:
 | `Labstream` | visionOS / visionOS Simulator | `Labstream` | `org.labstream.Labstream` |
 | `LabstreamMobile` | iOS, iPadOS, and iOS Simulator | `Labstream` | `org.labstream.Labstream` |
 
-The repository also contains the native `LabstreamMac` release candidate. It is documented
-separately in the [macOS target guide](MACOS.md) and is not part of the iOS/iPadOS binary described
-here.
-
-The repository also contains `LabstreamTV`, a streaming-only Apple TV release candidate (no
-Downloads/Offline capability at compile time). It is documented separately in
-[the tvOS target guide](TVOS.md) and is not part of the iOS/iPadOS binary described
-here.
+The [native Mac app](MACOS.md) (`LabstreamMac`) and [streaming-only Apple TV app](TVOS.md)
+(`LabstreamTV`) ship as separate binaries. The Apple TV target compiles out Downloads and Offline.
 
 `LabstreamMobile` is the universal iPhone/iPad target. It compiles `Labstream/Shared/`,
 `Labstream/Capabilities/Downloads/`, and its exclusive `Labstream/Platforms/Mobile/` owner

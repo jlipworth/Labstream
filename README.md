@@ -20,9 +20,8 @@ Mac target.
 They share the SwiftUI app core, custom AVFoundation player, and
 `PMSKit` backend layer while owning platform-specific shells, input, and system integration.
 
-> **Distribution status:** **1.8.0 (build 1669)** is live on the App Store (**Ready for Sale**) for
-> iPhone/iPad and Apple Vision Pro (released 2026-12-18). Apple TV is approved (Pending Developer
-> Release) and Mac is in App Review. The source repository also supports local builds.
+> **1.8.0 (build 1669)** is live on the App Store for iPhone, iPad, Apple Vision Pro and Mac.
+> Apple TV is approved and pending developer release. Local builds are also supported.
 > See [release and App Store status](docs/RELEASES.md) for exact source versions, processed builds,
 > and remaining platform/hardware gates.
 
@@ -108,7 +107,7 @@ Labstream is unofficial and independent. It is not affiliated with, endorsed by,
 | iPhone / iOS 26.1+ | `LabstreamMobile` | Live on the App Store (**1.8.0**, build 1669), including the iPhone Duo foldable (outer and inner displays, vertical bars, book and tabletop poses). Physical iPhone/Duo follow-up acceptance remains open (#403, #419). |
 | iPad / iPadOS 26.1+ | `LabstreamMobile` | Live on the App Store (**1.8.0**, build 1669) in the same universal binary, using the regular-width sidebar layout. Physical iPad follow-up acceptance remains open (#403). |
 | Apple TV / tvOS 26+ | `LabstreamTV` | Approved (**1.8.0**, build 1669; Pending Developer Release). Streaming-only ten-foot shell with custom Siri Remote player interactions; Downloads and Offline are absent. Physical Apple TV acceptance remains open (#246, #403). |
-| Mac / macOS 26 | `LabstreamMac` | In App Review (**1.8.0**, build 1669; 1669 TestFlight Plex smoke passed). Native single-window Mac app with shared sign-in, playback, media-key, and background-download code; broader sandbox/live-host acceptance remains open. |
+| Mac / macOS 26 | `LabstreamMac` | Live on the App Store (**1.8.0**, build 1669). The native single-window app shares sign-in, playback, media-key and background-download code. Broader sandbox and live-host checks remain open. |
 
 ## Tech stack
 
@@ -143,7 +142,7 @@ Labstream is unofficial and independent. It is not affiliated with, endorsed by,
 
 - Apple Vision Pro: complete the [first-use pairing, Developer Mode, Xcode account/signing, install, and launch procedure](docs/DEVELOPMENT.md#physical-apple-vision-pro-install).
 - iPhone/iPad: use the canonical [signed hardware install procedure](docs/DEVELOPMENT.md#physical-iphone-or-ipad-install).
-- Apple TV: simulator procedures are documented today; physical Apple TV deployment and acceptance remain open release gates in the [tvOS target guide](docs/TVOS.md).
+- For Apple TV, install the [internal TestFlight build](docs/RELEASES.md#current-status) and run the [physical Siri Remote checks](docs/TVOS.md#what-simulator-evidence-cannot-prove).
 - Mac: use the [host build-and-run helper](docs/DEVELOPMENT.md#build-and-run-the-macos-target).
 
 All four production targets use `org.labstream.Labstream`. The Mac host helper defaults to a

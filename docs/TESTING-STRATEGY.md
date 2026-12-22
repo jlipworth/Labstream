@@ -504,11 +504,12 @@ deploy/acceptance path exists. Simulator evidence cannot close them.
 - background, locked, off-head, and cellular download scheduling;
 - audio route/interruption behavior;
 - Spotlight, Shortcuts, and App Intents end-to-end;
-- physical Apple TV remote, HDR/HDMI, and audio-route behavior (blocked until a deploy path exists).
+- [physical Siri Remote navigation](TVOS.md#what-simulator-evidence-cannot-prove), HDR/HDMI and
+  audio routing on an Apple TV running the TestFlight build.
 
 For the Mac target, use a real signed-in host session for keyboard/fullscreen behavior, menu
-commands, system media keys, live playback, and download reconciliation. Keep that evidence labeled
-as pre-release acceptance rather than released-platform support.
+commands, system media keys, live playback, and download reconciliation. Record the exact build
+and whether it came from the local host helper, TestFlight or the App Store.
 
 Semantic macOS Accessibility runs (`scripts/agent-macos-run.sh` / `scripts/agent-macos-ax-driver.swift`)
 require an unlocked interactive Mac session with Accessibility and Screen Recording

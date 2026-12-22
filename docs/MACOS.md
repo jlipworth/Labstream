@@ -6,9 +6,8 @@ bundled macOS 27.0 SDK). It compiles `Labstream/Shared/`,
 `Labstream/Capabilities/Downloads/`, and its exclusive `Labstream/Platforms/macOS/` owner
 root, plus the shared `PMSKit` package.
 
-The Mac target is a **pre-release App Store candidate**, not yet a compatibility promise.
-Distribution signing, universal-purchase configuration, sandbox behavior, and live-host acceptance
-remain release gates. The repository's GPL section-7 exception covers the macOS application path.
+The Mac app is [available on the App Store](RELEASES.md#current-status) as part of the
+universal purchase. The repository's GPL section-7 exception covers the macOS application path.
 
 ## Current implementation
 
@@ -61,9 +60,8 @@ and verification are distinct. Exact-attempt confirmations explain cancellation 
 unfinished server jobs and retention of finished server versions. Mac resizing, keyboard and
 VoiceOver parity still need host acceptance; shared rows do not prove it.
 
-Treat this as pre-release source coverage rather than a released compatibility promise. Real Plex,
-Jellyfin, and Emby authentication, media-key behavior, playback, sandboxing, and background-download
-recovery still need platform-specific TestFlight and release acceptance.
+For each TestFlight build, verify authentication with real Plex, Jellyfin and Emby servers,
+media keys, playback, sandboxing and background-download recovery on a signed-in Mac.
 
 ## Build, stage, and launch
 
@@ -225,13 +223,11 @@ See [Testing strategy](TESTING-STRATEGY.md) for the repository-wide validation l
 
 ## Release status
 
-The Mac target participates in the coordinated universal-purchase release and uses the
-production identifier `org.labstream.Labstream`. Licensing, universal-purchase topology, identity,
-and version policy are decided; they are not remaining design questions. Live submission, review,
-and build state are tracked in [Release and App Store status](RELEASES.md). Remaining open Mac
-gates are broader App Store sandbox/entitlement verification, fresh-install sign-in, real-backend
-playback, keyboard/media-key and window lifecycle behavior, download recovery, accessibility, and
-final App Review approval.
+The production app uses `org.labstream.Labstream`. [Release and App Store status](RELEASES.md)
+tracks the selected App Store build and the latest internal TestFlight build separately. Record
+the distribution channel and build number when checking fresh-install sign-in, sandbox entitlements,
+playback, keyboard and media keys, window lifecycle, download recovery and accessibility.
+
 Direct-download (Developer ID-signed, notarized) distribution outside the App Store is deferred;
 the Mac app ships only through the App Store universal purchase.
 
