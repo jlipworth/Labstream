@@ -61,6 +61,22 @@ struct ArtworkShimmerClockTests {
 #if DEBUG
 @MainActor
 struct DebugUITestLaunchConfigurationTests {
+    @Test func fixtureSignInStateIsLocalToOneLaunch() throws {
+        let store = KeychainStore.uiFixture()
+        let client = try #require(store.clientIdentifier())
+        #expect(store.saveSelectedBackend(.emby))
+        #expect(store.selectedBackend == .emby)
+        #expect(store.saveToken("fixture-only"))
+        #expect(store.clientIdentifier() == client)
+        let nextLaunch = KeychainStore.uiFixture()
+        #expect(nextLaunch.selectedBackend == .plex)
+        #expect(nextLaunch.token == nil)
+        #expect(nextLaunch.clientIdentifier() != client)
+        #expect(store.token == "fixture-only")
+        #expect(store.resetSelectedBackend())
+        #expect(store.selectedBackend == .plex)
+    }
+
     @Test func sharedProbeArgumentsPreserveFirstMatchAndRejectMissingNumbers() {
         let args = ["Labstream", "--count", "2", "--count", "5", "--name", "a b", "--missing"]
         #expect(DebugLaunchArguments.value(after: "--name", in: args) == "a b")
@@ -138,12 +154,111 @@ struct FeedbackReportTests {
     }
 }
 
-// MARK: - HomeShelfFixtureTests
+// MARK: - PlexHomeProjectionTests
+
+@Suite("Plex Home rails")
+@MainActor
+struct PlexHomeProjectionTests {
+    private let track = MediaItem(ratingKey: "song", title: "Song", type: "track")
+
+    @Test func emptyAndTrackOnlyRailsLeaveHomeEmpty() {
+        let hubs = [Hub(title: "Empty"), Hub(title: "Songs", metadata: [track])]
+        #expect(hubs.hidingMusicTracks.isEmpty)
+    }
+
+    @Test func visibleRailsKeepFocusOrderAndViewAllDestination() throws {
+        let path = "/library/sections/1/recentlyAdded"
+        let album = MediaItem(ratingKey: "album", title: "Album", type: "album")
+        let movie = MediaItem(ratingKey: "movie", title: "Movie", type: "movie")
+        let hubs = [
+            Hub(title: "Songs", metadata: [track]),
+            Hub(key: path, title: "Recently Added", hubIdentifier: "latest",
+                metadata: [track, album, movie]),
+            Hub(title: "Movies", hubIdentifier: "movies", metadata: [movie]),
+        ]
+        let visible = hubs.hidingMusicTracks
+        #expect(visible.map(\.id) == ["latest", "movies"])
+        let first = try #require(visible.first)
+        #expect(first.metadata.map(\.id) == ["album", "movie"])
+        let destination = RailViewAllEligibility.plexRecentlyAdded(hub: first, sessionIdentity: "session")
+        #expect(destination?.query == .plexRecentlyAdded(path: path, type: nil))
+    }
+}
+
+// MARK: - BrowseFixtureTests
 
 #if DEBUG
-@Suite("Home mixed artwork fixture")
+@Suite("Server-free browse fixtures")
 @MainActor
-struct HomeShelfFixtureTests {
+struct BrowseFixtureTests {
+    @Test(arguments: MediaBackendKind.allCases)
+    func moviePagingAndAlphabetAgree(_ backend: MediaBackendKind) async throws {
+        let libraries = DebugUIFixtureCatalog.libraries(for: backend)
+        #expect(libraries.map(\.sourceID) == (backend == .plex ? ["1", "2"] : ["movies", "shows"]))
+        #expect(libraries.allSatisfy { $0.backend == backend })
+        let movies = try #require(libraries.first)
+        let source = LibraryGridSource(catalog: movies)
+        let grid = DebugUIFixtureCatalog.gridSource(source, query: .default)
+        let counts = await grid.fetchAlphabetCounts()
+        let last = try #require(counts.last)
+        #expect(last.display == "Z")
+        let offset = counts.dropLast().reduce(0) { $0 + $1.count }
+        let page = try await grid.fetchPage(offset, 10)
+        #expect(page.total == offset + last.count)
+        #expect(page.items.map(\.title) == ["Zephyr", "Zephyr 2", "Zephyr 3"])
+        #expect(page.items.allSatisfy { $0.ratingKey.hasPrefix(backend.rawValue + "-") })
+        #expect(grid.collapsesMovieVersions == backend.isMediaBrowser)
+
+        let filtered = DebugUIFixtureCatalog.gridSource(source, query: .init(sort: .titleDescending,
+                                                                             filter: .inProgress))
+        #expect(filtered.identity != grid.identity)
+        #expect(!filtered.supportsAlphabetRail)
+        let filteredCounts = await filtered.fetchAlphabetCounts()
+        #expect(filteredCounts.isEmpty)
+        let started = try await filtered.fetchPage(0, 3)
+        #expect(started.items.map(\.title) == ["Zephyr 2", "Yarrow 2", "Xenon 2"])
+        let recent = DebugUIFixtureCatalog.gridSource(source, query: .init(sort: .recentlyAdded))
+        let imported = try await recent.fetchPage(0, 2)
+        #expect(imported.items.map(\.title) == ["Atlas 3", "Beacon 3"])
+    }
+
+    @Test(arguments: [MediaBackendKind.jellyfin, .emby])
+    func viewAllPreservesTheQueryAndNativeLibrary(_ backend: MediaBackendKind) throws {
+        let results = DebugUIFixtureCatalog.searchResults(query: "aTlAs", backend: backend)
+        let shows = try #require(results.groups.first)
+        #expect(results.groups.count == 1)
+        #expect(shows.libraryID == "shows")
+        func matches(parentID: String) -> [String] {
+            let destination = RailViewAllDestination(title: "TV Shows", backend: backend,
+                sessionIdentity: "fixture", query: .mediaBrowserSearch(text: "Atlas",
+                parentID: parentID, itemTypes: "Series"))
+            return DebugUIFixtureCatalog.railItems(for: destination).map(\.ratingKey)
+        }
+        #expect(matches(parentID: "shows") == ["\(backend.rawValue)-atlas"])
+        #expect(matches(parentID: "movies").isEmpty)
+        #expect(DebugUIFixtureCatalog.searchResults(query: "unknown name", backend: backend).groups.isEmpty)
+    }
+
+    @Test func collectionAndLocalResumeUseTheSelectedItem() async throws {
+        let library = try #require(DebugUIFixtureCatalog.libraries(for: .plex).first?.plexSection)
+        let grid = DebugUIFixtureCatalog.gridSource(.plexCollections(library), query: .default)
+        #expect(!grid.supportsAlphabetRail)
+        let page = try await grid.fetchPage(0, 1)
+        let collection = try #require(page.items.first)
+        let movies = DebugUIFixtureCatalog.collectionItems(for: collection)
+        #expect(movies.allSatisfy { $0.kind == .movie })
+        let movie = try #require(movies.first)
+        let clip = DebugPlayerFixtureMedia.browseItem(movie)
+        #expect(clip.ratingKey == movie.ratingKey)
+        #expect(clip.title == movie.title)
+        let duration = try #require(clip.duration)
+        let offset = try #require(clip.viewOffset)
+        #expect(offset > 0 && offset < duration)
+        #expect(offset == duration * 36 / 119)
+        let unstarted = try #require(movies.last)
+        #expect(DebugPlayerFixtureMedia.browseItem(unstarted).viewOffset == nil)
+    }
+
     @Test("Every backend exercises landscape-first posters and mixed episode artwork")
     func mixedSources() throws {
         for backend in [MediaBackendKind.plex, .jellyfin, .emby] {
@@ -214,6 +329,141 @@ struct PlatformFeaturePolicyTests {
             supportsDownloads: true,
             childrenAreEpisodes: true,
             hasLoadedChildren: false))
+    }
+}
+
+// MARK: - RailPagingModelTests
+
+@Suite("View All paging")
+@MainActor
+struct RailPagingModelTests {
+    @Test(arguments: [0, 1])
+    func cancelledPageReturningDataCanRetryTheSameOffset(offset: Int) async throws {
+        let model = RailPagingModel()
+        let release = TestGate()
+        let source = RailPagingSource(identity: "rail", pageSize: 1) { start, _ in
+            if start < offset { return Self.page("first", total: 2) }
+            await release.wait() // Simulate a transport that ignores cancellation.
+            return Self.page("cancelled", total: offset + 1)
+        }
+
+        let pending = Task {
+            await model.loadInitial(source: source)
+            if offset > 0 { await model.loadNext(source: source) }
+        }
+        try await waitForObservedState { offset == 0 ? model.isInitialLoading : model.isLoadingNext }
+        pending.cancel()
+        await release.open()
+        await pending.value
+
+        let prefix: [String] = offset == 0 ? [] : ["first"]
+        #expect(model.items.map(\.ratingKey) == prefix)
+        #expect(!model.isInitialLoading && !model.isLoadingNext)
+        #expect(model.initialError == nil && model.nextError == nil)
+        #expect(model.canLoadMore)
+
+        let retry = RailPagingSource(identity: "rail", pageSize: 1) { start, _ in
+            #expect(start == offset)
+            return Self.page("retry", total: offset + 1)
+        }
+        if offset == 0 { await model.loadInitial(source: retry) }
+        else { await model.loadNext(source: retry) }
+        #expect(model.items.map(\.ratingKey) == prefix + ["retry"])
+        #expect(!model.canLoadMore)
+    }
+
+    @Test(arguments: [0, 1], [false, true])
+    func latePageCannotEndRefreshOrPublishAnError(offset: Int, fails: Bool) async throws {
+        let model = RailPagingModel()
+        let releasePage = TestGate()
+        let source = RailPagingSource(identity: "rail", pageSize: 1) { start, _ in
+            if start < offset { return Self.page("first", total: 2) }
+            await releasePage.wait()
+            if fails { throw URLError(.notConnectedToInternet) }
+            return Self.page("stale", total: 2)
+        }
+        let oldPage = Task {
+            await model.loadInitial(source: source)
+            if offset > 0 { await model.loadNext(source: source) }
+        }
+        try await waitForObservedState { offset == 0 ? model.isInitialLoading : model.isLoadingNext }
+
+        // Settle the old transport inside the replacement fetch, even when both requests
+        // have the same session and offset. Only the generation distinguishes them.
+        let replacement = RailPagingSource(identity: "rail", pageSize: 1) { _, _ in
+            #expect(!model.isLoadingNext)
+            await releasePage.open()
+            await oldPage.value
+            #expect(model.isInitialLoading)
+            #expect(model.items.isEmpty)
+            #expect(model.initialError == nil && model.nextError == nil)
+            return Self.page("fresh", total: 1)
+        }
+
+        await model.refresh(source: replacement)
+        #expect(model.items.map(\.ratingKey) == ["fresh"])
+        #expect(!model.isInitialLoading && !model.isLoadingNext)
+    }
+
+    @Test func switchingRailsInOneSessionReplacesLoadedAndPendingPages() async throws {
+        let model = RailPagingModel()
+        let app = AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "rail-navigation"))
+        func source(_ text: String) -> RailPagingSource {
+            let destination = RailViewAllDestination(title: "Movies", backend: .jellyfin,
+                                                     sessionIdentity: "same-session",
+                                                     query: .mediaBrowserSearch(text: text, parentID: "1", itemTypes: "Movie"))
+            return RailPagingSource(destination: destination, appModel: app)
+        }
+        let gate = TestGate()
+        let before = RailPagingSource(identity: source("before").identity, pageSize: 1) { start, _ in
+            if start == 0 { return Self.page("old", total: 2) }
+            await gate.wait()
+            return Self.page("stale", total: 2)
+        }
+        let after = RailPagingSource(identity: source("after").identity, pageSize: 1) { _, _ in
+            Self.page("new", total: 1)
+        }
+        await model.loadInitial(source: before)
+        let pending = Task { await model.loadNext(source: before) }
+        try await waitForObservedState { model.isLoadingNext }
+        await model.loadInitial(source: after)
+        await gate.open()
+        await pending.value
+        #expect(model.items.map(\.ratingKey) == ["new"])
+        #expect(!model.canLoadMore && !model.isLoadingNext)
+    }
+
+    @Test func duplicateRowsKeepFirstOccurrenceWithoutChangingServerOffsets() async {
+        let model = RailPagingModel()
+        let source = RailPagingSource(identity: "overlap", pageSize: 3) { start, limit in
+            #expect(limit == 3)
+            #expect(start == 0 || start == 3)
+            let keys = start == 0 ? ["a", "b", "a"] : ["b", "c", "c"]
+            let items = keys.enumerated().map {
+                MediaItem(ratingKey: $1, title: "row-\(start + $0)", type: "movie")
+            }
+            return RailPage(items: items, reportedTotal: 6)
+        }
+        await model.loadInitial(source: source)
+        #expect(model.canLoadMore)
+        await model.loadNext(source: source)
+        #expect(model.items.map(\.title) == ["row-0", "row-1", "row-4"])
+        #expect(!model.canLoadMore)
+    }
+
+    @Test func returningToAnEmptyTerminalRailDoesNotStartASpinner() async {
+        let model = RailPagingModel()
+        let source = RailPagingSource(identity: "empty", pageSize: 1) { _, _ in
+            RailPage(items: [], reportedTotal: 0)
+        }
+        await model.loadInitial(source: source)
+        await model.loadInitial(source: source)
+        #expect(!model.isInitialLoading)
+        #expect(!model.canLoadMore)
+    }
+
+    private static func page(_ key: String, total: Int) -> RailPage {
+        RailPage(items: [MediaItem(ratingKey: key, title: key, type: "movie")], reportedTotal: total)
     }
 }
 

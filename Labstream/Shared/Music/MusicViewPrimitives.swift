@@ -56,6 +56,19 @@ extension MediaItem {
 
 // MARK: - Shared music rows, actions, skeletons, and scrubber
 
+/// The bright selection tint is meant for a fill. Small labels and waveforms
+/// need a darker amber against the light album list and Up Next material.
+struct PlayingTrackStyle: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> some ShapeStyle {
+        #if os(iOS)
+        if environment.colorScheme == .light {
+            return AnyShapeStyle(Color(red: 0.52, green: 0.34, blue: 0))
+        }
+        #endif
+        return AnyShapeStyle(.tint)
+    }
+}
+
 /// Shared track row used across album, playlist, artist popular, and search song lists.
 struct MusicTrackRow: View {
     enum Leading {
@@ -85,7 +98,7 @@ struct MusicTrackRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title)
                     .font(titleFont)
-                    .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                    .foregroundStyle(isCurrent ? AnyShapeStyle(PlayingTrackStyle()) : AnyShapeStyle(.primary))
                     .lineLimit(1)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
@@ -121,7 +134,7 @@ struct MusicTrackRow: View {
             Group {
                 if isCurrent {
                     Image(systemName: "waveform")
-                        .foregroundStyle(.tint)
+                        .foregroundStyle(PlayingTrackStyle())
                 } else {
                     Text(label)
                         .foregroundStyle(.secondary)
@@ -144,12 +157,12 @@ struct MusicTrackRow: View {
             if isCurrent {
                 Image(systemName: "waveform")
                     .font(.subheadline)
-                    .foregroundStyle(.tint)
+                    .foregroundStyle(PlayingTrackStyle())
             }
         case .playOrWaveform:
             Image(systemName: isCurrent ? "waveform" : "play.fill")
                 .font(.subheadline)
-                .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .foregroundStyle(isCurrent ? AnyShapeStyle(PlayingTrackStyle()) : AnyShapeStyle(.secondary))
         }
     }
 
@@ -239,11 +252,11 @@ struct MusicPlaybackScrubber: View {
     let style: Style
 
     @Environment(MusicPlayerController.self) private var player
-    @State private var isScrubbing = false
+    @State private var scrubGeneration: MusicPlaybackLifecycle.Generation?
     @State private var scrubSeconds: Double = 0
 
     private var displayedSeconds: Double {
-        isScrubbing ? scrubSeconds : player.elapsedSeconds
+        scrubGeneration == player.scrubGeneration ? scrubSeconds : player.elapsedSeconds
     }
 
     var body: some View {
@@ -260,6 +273,9 @@ struct MusicPlaybackScrubber: View {
 
                 HStack {
                     Text(formatTrackDuration(seconds: displayedSeconds))
+                        #if os(tvOS)
+                        .accessibilityIdentifier("nowPlaying.elapsed")
+                        #endif
                     Spacer()
                     Text(formatTrackDuration(seconds: player.durationSeconds))
                 }
@@ -290,10 +306,10 @@ struct MusicPlaybackScrubber: View {
         ) { editing in
             if editing {
                 scrubSeconds = player.elapsedSeconds
-                isScrubbing = true
-            } else {
-                player.seek(to: scrubSeconds)
-                isScrubbing = false
+                scrubGeneration = player.scrubGeneration
+            } else if let generation = scrubGeneration {
+                scrubGeneration = nil
+                player.seek(to: scrubSeconds, ifCurrent: generation)
             }
         }
     }

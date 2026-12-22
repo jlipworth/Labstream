@@ -28,7 +28,7 @@ struct RailViewAllView: View {
         .navigationTitleHiddenOnTV(destination.title)
         .navigationDestination(for: MediaItem.self) { item in
             if item.isMusicContainer { musicDestination(for: item, sectionKey: nil) }
-            else { DetailView(item: item, originBackend: destination.backend) }
+            else { DetailView.destination(for: item, originBackend: destination.backend) }
         }
         .task(id: destination.id) { await model.loadInitial(source: source) }
         .refreshable { await model.refresh(source: source) }
@@ -52,14 +52,14 @@ struct RailViewAllView: View {
                 let metrics = compactGridMetrics(availableWidth: availableWidth)
                 LazyVGrid(columns: gridColumns(metrics: metrics),
                           spacing: metrics?.rowSpacing ?? DS.Space.xxl) {
-                    ForEach(Array(model.items.enumerated()), id: \.element.ratingKey) { index, item in
+                    ForEach(model.items.enumerated(), id: \.element.ratingKey) { index, item in
                         NavigationLink(value: item) {
                             viewAllCell(item: item, metrics: metrics)
                         }
                             .cardLink()
                             .videoCardContextMenu(for: item)
                             .onAppear {
-                                guard index >= model.items.count - 10 else { return }
+                                guard model.canLoadMore, index >= model.items.count - 10 else { return }
                                 Task { await model.loadNext(source: source) }
                             }
                     }

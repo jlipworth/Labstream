@@ -11,15 +11,23 @@ struct RailPagingSource {
     let identity: String
     let pageSize: Int
     let fetchPage: @MainActor @Sendable (_ start: Int, _ limit: Int) async throws -> RailPage
+}
 
+extension RailPagingSource {
     init(destination: RailViewAllDestination, appModel: AppModel, pageSize: Int = 60) {
-        self.identity = destination.sessionIdentity
-        self.pageSize = pageSize
+        self.identity = destination.id
+        self.pageSize = max(1, pageSize)
         self.fetchPage = { start, limit in
             guard appModel.activeBackend == destination.backend,
                   appModel.activeBrowseSessionKey == destination.sessionIdentity else {
                 throw CancellationError()
             }
+            #if DEBUG
+            if DebugUIFixtureCatalog.isBrowseEnabled {
+                let items = DebugUIFixtureCatalog.railItems(for: destination)
+                return RailPage(items: Array(items.dropFirst(start).prefix(limit)), reportedTotal: items.count)
+            }
+            #endif
             switch destination.query {
             case .plexRecentlyAdded(let path, let type):
                 guard let service = try? PlexBrowseService(appModel: appModel) else {

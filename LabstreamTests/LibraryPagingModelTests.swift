@@ -73,6 +73,100 @@ struct LibraryPagingModelTests {
         #expect(starts == [0, 2])
     }
 
+    @Test func newerLocalAlphabetJumpSupersedesAnOutstandingPage() async throws {
+        let probe = ControlledPageFetch()
+        let source = source(identity: "jump", probe: probe)
+        let model = LibraryPagingModel()
+        await model.load(source: source) { true }
+        let jump = LibraryAlphabetJump()
+        var positions: [Int] = []
+        jump.select(2, paging: model, source: source, isCurrent: { true }) { positions.append($0) }
+        let first = try #require(jump.loadTask)
+        await probe.waitUntilStarted(count: 1)
+        #expect(positions == [2])
+
+        // Another visible slot still needs the page. Its success cannot move focus back
+        // after the user chooses a different letter on an already loaded page.
+        let joined = MainActorSignal()
+        let neighbor = Task {
+            await model.loadPage(containing: 3, source: source) {
+                joined.signal()
+                return true
+            }
+        }
+        await joined.wait()
+        jump.select(0, paging: model, source: source, isCurrent: { true }) { positions.append($0) }
+        #expect(jump.loadTask == nil)
+        #expect(first.isCancelled)
+        await probe.succeed(attempt: 0, items: [Self.item("c"), Self.item("d")], total: 4)
+        await neighbor.value
+        await first.value
+        #expect(model.isLoaded(at: 2))
+        #expect(positions == [2, 0])
+        #expect(jump.focusOffset == 0)
+        #expect(await probe.startedCount == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func delayedAlphabetJumpOnlyTakesFocusIfStillRequested(movedAway: Bool) async throws {
+        let probe = ControlledPageFetch()
+        let source = source(identity: "delayed-jump", probe: probe)
+        let model = LibraryPagingModel()
+        await model.load(source: source) { true }
+        let jump = LibraryAlphabetJump()
+        var positions: [Int] = []
+        jump.select(2, paging: model, source: source, isCurrent: { true }) { positions.append($0) }
+        let request = try #require(jump.loadTask)
+        await probe.waitUntilStarted(count: 1)
+        #expect(jump.focusOffset == nil)
+
+        // The visible placeholders still own a waiter even if focus leaves Jump.
+        let joined = MainActorSignal()
+        let prefetch = Task {
+            await model.prefetch(containing: 3, source: source) {
+                joined.signal()
+                return true
+            }
+        }
+        await joined.wait()
+        if movedAway { jump.cancel() }
+        await probe.succeed(attempt: 0, items: [Self.item("c"), Self.item("d")], total: 4)
+        await prefetch.value
+        await request.value
+        #expect(model.isLoaded(at: 2))
+        #expect(jump.loadTask == nil)
+        #expect(jump.focusOffset == (movedAway ? nil : 2))
+        #expect(positions == (movedAway ? [2] : [2, 2]))
+    }
+
+    @Test func failedAlphabetJumpDoesNotTakeFocusOnLaterPrefetch() async throws {
+        let probe = ControlledPageFetch()
+        let source = source(identity: "failed-jump", probe: probe)
+        let model = LibraryPagingModel()
+        await model.load(source: source) { true }
+        let jump = LibraryAlphabetJump()
+        var positions: [Int] = []
+        jump.select(2, paging: model, source: source, isCurrent: { true }) { positions.append($0) }
+        let request = try #require(jump.loadTask)
+        await probe.waitUntilStarted(count: 1)
+        await probe.fail(attempt: 0)
+        await request.value
+        #expect(jump.loadTask == nil)
+        #expect(jump.focusOffset == nil)
+
+        let retry = Task { await model.prefetch(containing: 2, source: source) { true } }
+        await probe.waitUntilStarted(count: 2)
+        await probe.succeed(attempt: 1, items: [Self.item("c"), Self.item("d")], total: 4)
+        await retry.value
+        #expect(model.isLoaded(at: 2))
+        #expect(jump.focusOffset == nil)
+        #expect(positions == [2])
+
+        jump.select(2, paging: model, source: source, isCurrent: { true }) { positions.append($0) }
+        #expect(jump.focusOffset == 2)
+        #expect(positions == [2, 2])
+    }
+
     @Test func duplicatePageCallersAwaitOneFetchAndOnePublishedPage() async {
         let probe = ControlledPageFetch()
         let source = source(identity: "coalesced", probe: probe)

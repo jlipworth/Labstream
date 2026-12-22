@@ -50,7 +50,7 @@ struct ContentView: View {
         case .browse, .offline, nil:
             mainBody
         }
-        #elseif os(iOS) && DEBUG
+        #elseif (os(iOS) || os(visionOS)) && DEBUG
         if DebugUITestLaunchConfiguration.fixtureKind == .player {
             DebugPlayerFixtureView()
                 .environment(musicPlayer)

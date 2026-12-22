@@ -298,6 +298,14 @@ struct PlatformRootShell: View {
     guard !Task.isCancelled else { return }
 
     let catalog = macSidebarModel.catalog
+    #if DEBUG
+    if DebugUIFixtureCatalog.isBrowseEnabled {
+      if DebugUITestLaunchConfiguration.opensFirstLibrary, let first = catalog.libraries.first {
+        macSelection = .library(first.id)
+      }
+      return
+    }
+    #endif
     let currentRoute = macSelection.routeID(serverIdentity: previousIdentity)
     let candidate: MacSidebarRouteID?
     if previousIdentity != catalog.serverIdentity {
@@ -339,6 +347,9 @@ struct PlatformRootShell: View {
     case .offline: navigation.selection = .offline
     }
 
+    #if DEBUG
+    if DebugUIFixtureCatalog.isBrowseEnabled { return }
+    #endif
     let route = newSelection.routeID(serverIdentity: macSidebarModel.catalog.serverIdentity)
     guard macSidebarModel.catalog.validRouteIDs.contains(route) else { return }
     MacSidebarSelectionStore().save(route, for: macSidebarModel.catalog.serverIdentity)

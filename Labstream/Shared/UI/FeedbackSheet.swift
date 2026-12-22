@@ -228,6 +228,9 @@ struct FeedbackSheet: View {
                     Text("Diagnostic report (exactly what is shared)")
                 }
             }
+            #if os(iOS)
+            .tint(.primary)
+            #endif
             .navigationTitle("Report a problem")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

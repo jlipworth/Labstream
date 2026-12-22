@@ -4,8 +4,8 @@ import Foundation
 /// Production-isolated launch configuration for deterministic agent and UI-test runs.
 ///
 /// The shared browse fixture lets every product exercise its real Home/Libraries/Detail composition
-/// without a server or credentials. The remaining fixture kinds are tvOS-only surfaces selected by
-/// `ContentView`. Release builds cannot see this type, and the placeholder session below is never
+/// without a server or credentials. ContentView selects the other surfaces by platform.
+/// Release builds cannot see this type, and the placeholder session below is never
 /// persisted.
 @MainActor
 enum DebugUITestLaunchConfiguration {
@@ -14,7 +14,7 @@ enum DebugUITestLaunchConfiguration {
     nonisolated static let fixtureFlag = "--ui-testing-fixture"
     nonisolated static let downloadCompositionEvidenceFlag = "--ui-testing-download-composition-evidence"
 
-    static var isEnabled: Bool {
+    nonisolated static var isEnabled: Bool {
         isEnabled(in: ProcessInfo.processInfo.arguments)
     }
 
@@ -65,7 +65,7 @@ enum DebugUITestLaunchConfiguration {
 
     /// Deterministic launch surfaces for UI tests. `browse` seeds synthetic credentials and
     /// catalog data through the real views; `player` presents the shared custom player over a
-    /// generated local file (tvOS, macOS dev identities, and iPhone/iPad).
+    /// generated local file (all simulators and macOS dev identities).
     enum FixtureKind: String {
         case browse
         /// Real season container browser with deterministic episode children. This fixture
@@ -77,9 +77,7 @@ enum DebugUITestLaunchConfiguration {
         case offline
     }
 
-    static var fixtureKind: FixtureKind? {
-        fixtureKind(in: ProcessInfo.processInfo.arguments)
-    }
+    static let fixtureKind: FixtureKind? = fixtureKind(in: ProcessInfo.processInfo.arguments)
 
     nonisolated static func fixtureKind(in arguments: [String]) -> FixtureKind? {
         guard isEnabled(in: arguments),
@@ -120,6 +118,18 @@ enum DebugUITestLaunchConfiguration {
     static var playerFixtureStartsFailed: Bool {
         fixtureKind == .player && ProcessInfo.processInfo.arguments.contains(playerFailedFlag)
     }
+
+    #if os(tvOS) || os(macOS)
+    static var playerFixtureRequestsConsent: Bool {
+        fixtureKind == .player && ProcessInfo.processInfo.arguments.contains("--ui-testing-player-consent")
+    }
+    #endif
+
+    #if os(tvOS)
+    static var playerFixtureHasNextEpisode: Bool {
+        fixtureKind == .player && ProcessInfo.processInfo.arguments.contains("--ui-testing-player-up-next")
+    }
+    #endif
 
     /// Mobile player-fixture source aspect (#258). Each value maps to an even encoded size of the
     /// synthetic local clip so chrome geometry can be compared across source aspects.
@@ -201,11 +211,14 @@ enum DebugUITestLaunchConfiguration {
             navigation.selection = destination
             #endif
         }
-        if opensFirstLibrary, navigation.librariesPath.isEmpty {
+        #if !os(macOS)
+        // On Mac the selected sidebar library is the root of the stack.
+        if opensFirstLibrary, navigation.librariesPath.isEmpty,
+           let first = DebugUIFixtureCatalog.libraries(for: backend).first {
             navigation.selection = .libraries
-            navigation.librariesPath.append(
-                LibraryRootItem.Destination.plex(PlexSection(key: "1", title: "Movies", type: "movie")))
+            navigation.librariesPath.append(LibraryGridSource(catalog: first))
         }
+        #endif
         if let key = initialOpenItemKey, navigation.homePath.isEmpty,
            let item = DebugUIFixtureCatalog.item(ratingKey: key, backend: backend) {
             navigation.selection = .home
@@ -217,6 +230,9 @@ enum DebugUITestLaunchConfiguration {
         guard let initialBackend else { return }
         appModel.activeBackend = initialBackend
         if usesBrowseFixture {
+            if DebugMusicFixture.isEnabled {
+                Task.detached { _ = DebugMusicFixture.audioFile }
+            }
             let fixtureURL = URL(string: "https://fixture.invalid")!
             switch initialBackend {
             case .plex:

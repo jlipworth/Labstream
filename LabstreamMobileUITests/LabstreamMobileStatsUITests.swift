@@ -36,7 +36,7 @@ final class LabstreamMobileStatsUITests: XCTestCase {
 
         let summary = app.descendants(matching: .any)["playback.stats.summary"]
         XCTAssertTrue(summary.waitForExistence(timeout: 10), "compact summary")
-        attach(app, "stats-compact-\(suffix)")
+        checkpoint("stats-compact-\(suffix)")
 
         let seeMore = app.buttons["playback.stats.expand"]
         XCTAssertTrue(seeMore.waitForExistence(timeout: 5), "See more")
@@ -45,11 +45,13 @@ final class LabstreamMobileStatsUITests: XCTestCase {
 
         let tabs = app.descendants(matching: .any)["playback.stats.sections"]
         XCTAssertTrue(tabs.waitForExistence(timeout: 5), "expanded section picker")
-        for section in ["Video", "Audio", "Network"] {
+        for (section, row) in [("Video", "Resolution"), ("Audio", "Track"), ("Network", "Target")] {
             let segment = tabs.buttons[section]
             XCTAssertTrue(segment.waitForExistence(timeout: 5), "\(section) segment")
             segment.tap()
-            attach(app, "stats-expanded-\(section.lowercased())-\(suffix)")
+            let label = NSPredicate(format: "label BEGINSWITH %@", row)
+            XCTAssertTrue(app.staticTexts.matching(label).firstMatch.waitForExistence(timeout: 5), "\(section) rows")
+            checkpoint("stats-expanded-\(section.lowercased())-\(suffix)")
         }
         let copy = app.buttons["playback.stats.copy"]
         XCTAssertTrue(copy.exists, "Copy diagnostics")
@@ -60,19 +62,5 @@ final class LabstreamMobileStatsUITests: XCTestCase {
         collapse.tap()
         XCTAssertTrue(app.buttons["playback.stats.expand"].waitForExistence(timeout: 5),
                       "Show less returns to the compact summary")
-    }
-
-    private func attach(_ app: XCUIApplication, _ name: String) {
-        // Full-screen capture: `app.screenshot()` crops the landscape-only player out of the
-        // simulator's portrait buffer.
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
-    private func assertHitTarget(_ element: XCUIElement, _ context: String) {
-        XCTAssertGreaterThanOrEqual(element.frame.width, 44, "hit width: \(context)")
-        XCTAssertGreaterThanOrEqual(element.frame.height, 44, "hit height: \(context)")
     }
 }

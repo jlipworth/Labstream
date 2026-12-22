@@ -135,6 +135,9 @@ final class SessionBootstrap {
 
 private enum AppKeychainService {
     static func makeStore() -> KeychainStore {
+        #if DEBUG
+        if DebugUITestLaunchConfiguration.isEnabled { return .uiFixture() }
+        #endif
         #if os(macOS)
         if let service = Bundle.main.object(forInfoDictionaryKey: "LabstreamKeychainService") as? String,
            !service.isEmpty,

@@ -8,6 +8,8 @@ import SwiftUI
 struct BlurredArtBackdrop: View {
     let art: String?
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         if let art, !art.isEmpty {
             // Color.clear.overlay, NOT a bare PosterImage: the 900x600 poster frame
@@ -28,11 +30,13 @@ struct BlurredArtBackdrop: View {
                 }
                 .clipped()
                 .overlay(
-                    LinearGradient(colors: [.clear, .black.opacity(0.55)],
+                    // A dark wash behind dark secondary labels loses the lower metadata in light mode.
+                    LinearGradient(colors: [.clear, (colorScheme == .dark ? Color.black : .white).opacity(0.55)],
                                    startPoint: .top, endPoint: .bottom)
                 )
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 }

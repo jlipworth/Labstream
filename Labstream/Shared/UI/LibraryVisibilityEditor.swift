@@ -269,6 +269,7 @@ struct LibraryVisibilityEditor: View {
     @State private var candidates: [LibraryVisibility.Candidate] = []
     @State private var hidden: Set<String> = []
     @State private var loadState: LoadState = .loading
+    @State private var retryAttempt = 0
 
     private let store = LibraryVisibilityStore()
 
@@ -286,6 +287,10 @@ struct LibraryVisibilityEditor: View {
                 HStack { ProgressView(); Text("Loading libraries…").foregroundStyle(.secondary) }
             case .failed(let message):
                 Text(message).foregroundStyle(.secondary)
+                Button("Retry") {
+                    loadState = .loading
+                    retryAttempt += 1
+                }
             case .unavailable:
                 Text("Connect to a server to choose libraries.").foregroundStyle(.secondary)
             case .loaded:
@@ -310,7 +315,7 @@ struct LibraryVisibilityEditor: View {
             }
         }
         .navigationTitle("Libraries")
-        .task { await load() }
+        .task(id: retryAttempt) { await load() }
     }
 
     private func bindingForVisible(_ id: String) -> Binding<Bool> {

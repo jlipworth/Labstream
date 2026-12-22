@@ -83,7 +83,9 @@ struct RootView: View {
 private extension View {
   @ViewBuilder
   func debugAgentFixtureRootAccessibility() -> some View {
-    #if DEBUG
+    // The TV focus engine propagates a container identifier to its child
+    // buttons, masking their individual controls in the remote tests.
+    #if DEBUG && !os(tvOS)
       if DebugUIFixtureCatalog.isBrowseEnabled {
         accessibilityIdentifier("labstream.fixture.browse.root")
       } else {
