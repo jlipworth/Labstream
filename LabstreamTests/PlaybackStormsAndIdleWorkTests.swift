@@ -566,6 +566,24 @@ struct PlaybackScrubStoreAndCinemaPlacementTests {
         })
     }
 
+    @Test func pausedScrubberTickReleasesExpiredHoldWithoutPublishingAnUnchangedPosition() {
+        let controller = makeOfflineTestController()
+        defer { controller.stop() }
+        controller.userWantsPaused = true
+        let store = PlaybackScrubStore(durationMs: 120_000, livePositionMs: controller.currentResumeMs)
+        controller.seekHold.begin(targetMs: 60_000,
+                                  now: ProcessInfo.processInfo.systemUptime - controller.maxSeekHoldSeconds - 1)
+        #expect(controller.isSeeking)
+
+        let changed = didTriggerObservation(observing: { _ = store.state }) {
+            tickCustomScrubberClock(store, from: controller, fallbackDurationMs: 120_000)
+        }
+
+        #expect(!controller.isSeeking)
+        #expect(!changed)
+        #expect(store.displayedPositionMs == 0)
+    }
+
     @Test func scrubStoreMatchesPlaybackScrubStateDragAndSeekHoldSemantics() {
         let store = PlaybackScrubStore(durationMs: 100_000, livePositionMs: 10_000)
 
@@ -885,7 +903,7 @@ struct TrickPlayZeroReencodeAndSingleFlightTests {
         #expect(Int(b) > max(Int(r), Int(g)) * 3)
     }
 
-    @Test func jellyfinTileCropReturnsNilWhenDetachedMaterializationFailsInsteadOfRetainingSheet() async throws {
+    @MainActor @Test func jellyfinTileCropFailureAndStaleRequestsCannotPopulateThePreviewCache() async throws {
         let sheetData = try makeTwoColorSheetPNG(width: 64, height: 32)
         let sheet = try #require(DecodedImage(data: sheetData))
         let tile = JellyfinTrickPlayTile(uri: "sheet0.jpg",
@@ -908,11 +926,29 @@ struct TrickPlayZeroReencodeAndSingleFlightTests {
             tileDataLoader: { _ in sheetData },
             tileMaterializer: { _ in nil }
         )
-        let previewCache = await MainActor.run { TrickPlayPreviewImageCache(limit: 8) }
-        let resolved = await provider.decodedThumbnail(nearMs: 0)
-        #expect(resolved == nil)
-        let cached = await MainActor.run { previewCache.image(for: 0) }
-        #expect(cached == nil)
+        let previewCache = TrickPlayPreviewImageCache(limit: 8)
+        let targetMs = 1_000
+        func resolve(_ thumbnail: DecodedTrickPlayThumbnail?,
+                     generation: Int) -> TrickPlayPreviewResolutionPolicy.Completion {
+            previewCache.resolve(thumbnail, requestGeneration: generation, currentGeneration: 2,
+                                 requestTargetMs: targetMs, activeTargetMs: targetMs)
+        }
+        let failed = await provider.loadDecodedThumbnail(nearMs: targetMs)
+        #expect(failed == nil)
+        #expect(resolve(failed, generation: 2) == .clearImage)
+        #expect(previewCache.image(for: 0) == nil)
+
+        let working = JellyfinTileSheetTrickPlayThumbnailProvider(
+            playlistLoader: { playlist },
+            tileDataLoader: { _ in sheetData }
+        )
+        let loaded = await working.loadDecodedThumbnail(nearMs: targetMs)
+        let thumbnail = try #require(loaded)
+        #expect(resolve(thumbnail, generation: 1) == .ignoredStale)
+        #expect(previewCache.image(for: 0) == nil)
+        #expect(resolve(thumbnail, generation: 2) == .showImage(captureTimeMs: 0))
+        #expect(previewCache.image(for: 0)?.cgImage === thumbnail.image.cgImage)
+        #expect(previewCache.image(for: targetMs) == nil)
     }
 
     @Test func jellyfinTileProviderCancelsAbandonedURILoadSharesLiveWaitersAndRetriesAfterFailure() async throws {

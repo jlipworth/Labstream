@@ -71,6 +71,13 @@ IsTask(t) ==
 SeekDeadline == 24
 SeekHolds == [gen : Nat, held : BOOLEAN, elapsed : 0..SeekDeadline]
 NoHold == [gen |-> 0, held |-> FALSE, elapsed |-> 0]
+ClearSeekHold(hold) == [hold EXCEPT !.held = FALSE, !.elapsed = 0]
+
+\* The hold uses uptime, independent of AVPlayer rate and whether a scrub
+\* view receives a new position. Clearing keeps the generation fence.
+SeekHoldAfterPoll(hold, step) ==
+    IF hold.elapsed + step >= SeekDeadline THEN ClearSeekHold(hold)
+    ELSE [hold EXCEPT !.elapsed = @ + step]
 
 ProxyGens == 1..MaxGeneration
 ProxyStates == [slot : Gens, live : SUBSET ProxyGens]

@@ -989,8 +989,23 @@ final class TrickPlayPreviewImageCache {
         return (nearest, image)
     }
 
-    func insert(_ image: DecodedImage, for timeMs: Int) {
-        images.insert(image, for: timeMs, cost: decodedImageByteCost(image))
+    /// Commit only the active request. The frame's capture time can differ from the seek target.
+    func resolve(_ thumbnail: DecodedTrickPlayThumbnail?,
+                 requestGeneration: Int,
+                 currentGeneration: Int,
+                 requestTargetMs: Int,
+                 activeTargetMs: Int?) -> TrickPlayPreviewResolutionPolicy.Completion {
+        let completion = TrickPlayPreviewResolutionPolicy.completion(
+            requestGeneration: requestGeneration,
+            currentGeneration: currentGeneration,
+            requestTargetMs: requestTargetMs,
+            activeTargetMs: activeTargetMs,
+            decodedThumbnailTimeMs: thumbnail?.timeMs
+        )
+        if case .showImage(let captureTimeMs) = completion, let thumbnail {
+            images.insert(thumbnail.image, for: captureTimeMs, cost: decodedImageByteCost(thumbnail.image))
+        }
+        return completion
     }
 
     func clear() {

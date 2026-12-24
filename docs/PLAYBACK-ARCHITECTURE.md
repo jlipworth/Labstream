@@ -342,6 +342,12 @@ pins the status through the real timing for deterministic review.
 
 ## Seeking and restart budgets
 
+The window and Cinema poll the controller every 500 ms while active. A stationary clock
+still needs to release expired seek holds and detect stalled playback. The poll does both
+before updating `PlaybackScrubStore`. Only the visible timeline and time labels observe
+the changing playhead. Other controls observe drag and duration availability separately.
+An unchanged clock sample or subtitle cue causes no new publication.
+
 The custom scrubber owns user seek intent. `RemoteSeekModePolicy` selects native in-buffer
 or copy-lane seeking versus a backend/session reopen. Out-of-buffer server-encoded seeks are
 debounced into one settled final-target rebuild instead of restarting for every drag sample.
@@ -506,8 +512,10 @@ cannot establish decoded HDR or display light output. See the
 
 Display capability is live state, not a property of the media file. The controller observes
 AVFoundation HDR-eligibility changes for the current item's lifetime (including while paused),
-refreshes on the diagnostics tick even after stream inspection is conclusive, and re-reads
-eligibility after asynchronous inspection so an old sample cannot win a display change.
+and re-reads eligibility after asynchronous inspection so an old sample cannot win a display
+change. Only one format probe runs at a time for a given item. If HLS format descriptions
+are still missing, retries back off from one to 30 seconds. Once descriptions arrive, probing
+stops and display notifications continue to update eligibility.
 On macOS the player-layer host samples its own window's screen, observes screen moves and
 screen-parameter changes, and removes its subscriptions when detached. Stats shows a separate
 **Display** row: AVPlayer eligibility, player-screen capability, and current EDR headroom.
@@ -552,9 +560,11 @@ broaden either policy without device and bitstream verification.
 The visionOS `App` owns one live app-lifetime `WatchTogetherCoordinator` and injects it into both
 the main window and Custom Cinema. The local player is not coordinated merely because a
 `GroupSession` exists: the participant must resolve and launch the exact local item first. A
-surface-owned attachment-maintenance loop then binds that controller's
-`AVPlayerPlaybackCoordinator` to the active session and reattaches whenever the group-session
-generation or `AVPlayerItem` changes.
+surface-owned `PlaybackSessionAttachmentDriver` listens for session and readiness changes
+and observes the player's current item. It attaches the playback coordinator once per
+session generation and item. A pending attachment can retry a bounded number of times.
+Inactive and attached sessions have no retry timer. Cancelling the driver removes both
+observers.
 
 The window-to-Cinema handoff preserves the same `PlaybackController` and SharePlay session. The
 window presenter disappearing during that handoff does not leave the activity; the Cinema
@@ -608,8 +618,14 @@ seeking and re-arms on the next `.playing`; it stops on failure, after three con
 chapters, or on `stop()`, which also cancels the background owner. Offline sessions skip it because
 their chapter images are local files. Pacing is never relaxed by network location: ingress
 protection always fronts the server and the app cannot observe it. Trick-play tiles are not
-prefetched. Sprite sheets and final scrub previews cross a detached,
-eager ImageIO decode boundary before entering provider or MainActor cache state. A parsed BIF retains
+prefetched. Jellyfin requests for the same sheet share a load until the last waiter cancels.
+Each crop gets its own pixel buffer. A failed copy leaves the preview empty so a single
+tile cannot retain the full sheet. Jellyfin, Emby and chapter providers pass decoded
+frames directly to the player. Other providers decode off the main actor. Only results
+matching the active request generation and target enter the preview cache, keyed by
+capture time. The time label continues to show the requested seek position.
+
+A parsed BIF retains
 one backing payload, maps safe offline files, and normal seek lookup copies only the selected frame;
 the source-compatible `frames` accessor materializes all payloads only when explicitly read.
 Largest-real-BIF and tile-sheet peak-RSS measurement is not a current release gate; the caches
@@ -627,6 +643,13 @@ lease path. tvOS compiles neither `VideoNowPlayingCore` nor the visionOS
 `VideoNowPlayingCoordinator`; it does not publish video Now Playing through either path.
 
 ## Playback explanation
+
+Opening Stats refreshes the current sample. The one-second diagnostics timer reads the
+access log when Stats is visible, adaptive bitrate needs an upshift sample, or a diagnostic
+snapshot is due. After a sampling gap, the next sample establishes a new rate baseline.
+Stats and recovery calculate buffered time from the longest usable range covering the
+playhead, allowing one second of slack at segment starts. A seek past a gap therefore
+ignores the earlier range.
 
 The player Stats panel (#331) opens on a compact summary: the path title and one reason line,
 then a signal chain from the server file to this device (video, HDR, audio), then Buffer,
@@ -684,6 +707,9 @@ controller, `AVPlayer`, and audio path. Stale scaffold generations cannot bind p
 maintain SharePlay attachment, tick, or finalize. Cinema binds presentation callbacks once per
 scaffold/controller pair using weak controller and session references. Queued delivery checks both
 the binding owner and Cinema generation; disappearing scaffolds clear only their own binding.
+Cinema measures and applies screen placement when the attachment or geometry changes.
+Once calibrated, the same screen and geometry need no additional bounds measurement or
+transform write. Disappearance clears the retained attachment.
 Terminal controller stop releases all presentation callbacks. These lifetime guards preserve the
 same controller during window-to-Cinema handoff. Do not restore a hidden second player or
 reintroduce an AVKit-only control surface.

@@ -66,7 +66,7 @@
       "constants": {
         "SessionIds": "{s1}", "MaxGeneration": "4", "MaxUserActions": "2",
         "SeekTickStep": "1", "RestartBudget": "5",
-        "UserPauses": "FALSE", "ResumeSeeks": "FALSE", "UsesProxy": "FALSE"
+        "UserPauses": "TRUE", "ResumeSeeks": "FALSE", "UsesProxy": "FALSE"
       },
       "invariants": ["TypeOK"],
       "properties": ["SeekHoldReleased", "SeekRearms", "SeekDeadlineHonored"]
@@ -88,6 +88,18 @@
         "SessionIds": "{s1}", "MaxGeneration": "4", "MaxUserActions": "1",
         "SeekTickStep": "1", "SeekHoldMutation": "\"noCeiling\"",
         "UserPauses": "FALSE", "ResumeSeeks": "FALSE", "UsesProxy": "FALSE"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["SeekHoldReleased"]
+    },
+    "Mutant-SeekPollOnlyWhilePlaying": {
+      "expect": "violation TEMPORAL",
+      "note": "A stationary player can miss every landing. Gating the poll on playback strands its hold.",
+      "specification": "FairSpec",
+      "constants": {
+        "SessionIds": "{s1}", "MaxGeneration": "4", "MaxUserActions": "2",
+        "SeekTickStep": "1", "SeekHoldMutation": "\"onlyPlaying\"",
+        "UserPauses": "TRUE", "ResumeSeeks": "FALSE", "UsesProxy": "FALSE"
       },
       "invariants": ["TypeOK"],
       "properties": ["SeekHoldReleased"]

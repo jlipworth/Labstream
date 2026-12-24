@@ -1120,31 +1120,22 @@ struct CustomPlayerChrome: View {
             // The detached ImageIO flight is allowed to finish after this request is superseded, but
             // a cancelled/stale generation must never publish or enter the MainActor cache.
             guard !Task.isCancelled else { return }
-            let decoded = resolved?.image
             await MainActor.run {
-                if trickPlayInFlightTargetMs == targetMs {
-                    trickPlayInFlightTargetMs = nil
-                }
-                let completion = TrickPlayPreviewResolutionPolicy.completion(
+                let completion = trickPlayImageCache.resolve(
+                    resolved,
                     requestGeneration: generation,
                     currentGeneration: trickPlayRequestGeneration,
                     requestTargetMs: targetMs,
-                    activeTargetMs: activeTrickPlayTargetMs,
-                    decodedThumbnailTimeMs: resolved?.timeMs
+                    activeTargetMs: activeTrickPlayTargetMs
                 )
-                switch completion {
-                case .ignoredStale:
-                    return
-                case .clearImage:
-                    trickPlayPreviewLoading = false
-                    trickPlayPreviewImage = nil
-                    trickPlayPreviewCaptureTimeMs = nil
-                case .showImage(let captureTimeMs):
-                    guard let decoded else { return }
-                    trickPlayPreviewLoading = false
-                    trickPlayImageCache.insert(decoded, for: captureTimeMs)
-                    trickPlayPreviewImage = decoded
+                guard completion != .ignoredStale else { return }
+                trickPlayInFlightTargetMs = nil
+                trickPlayPreviewLoading = false
+                trickPlayPreviewImage = resolved?.image
+                if case .showImage(let captureTimeMs) = completion {
                     trickPlayPreviewCaptureTimeMs = captureTimeMs
+                } else {
+                    trickPlayPreviewCaptureTimeMs = nil
                 }
             }
         }

@@ -282,6 +282,10 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       reachable, then reveal the controls again. The status transitions should animate.
 - [ ] Stats reports source, decision/play method, rendered stream, bitrate, audio,
       and HDR facts without private server or media identifiers.
+- [ ] On Plex, Jellyfin and Emby, seek forward across a buffer gap, then backward. Reopen
+      Stats and confirm Buffer follows the current position. Pause during a seek and verify
+      the target releases on landing or after 12 seconds of active UI time. During rapid
+      scrubbing, the label follows the target and a late thumbnail never replaces a newer one.
 - [ ] **Stats redesign (#331):** Stats opens on the compact summary, and See more / Show less
       switch in place and are remembered across launches. The device node colors only the
       streams the server converted; Buffer shows red only after a stall. At accessibility text
