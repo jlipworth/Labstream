@@ -96,10 +96,15 @@ def check_seek(app: App, picture: Path, chapter: int, duration: int) -> str:
 
 def check_film(app: App, backend: str, film: media.Movie, check_seeks: bool = False) -> str:
     """Leaves the app on the film's page with the player closed."""
-    # The sidebar collapses when the window is narrow.
-    app.ui("press", "--label", "Show Sidebar", "--role", "AXButton", "--first", "--timeout", 1, required=False)
     # Home first: Movies does nothing while one of its films is still open.
-    app.ui("press", "--identifier", "performance.mac.sidebar.home", "--first", "--timeout", 20)
+    home = ("press", "--identifier", "performance.mac.sidebar.home", "--first", "--timeout")
+    for _ in range(5):
+        if app.ui(*home, 2, required=False).get("status") == "passed":
+            break
+        # The sidebar collapses when the window is narrow.
+        app.ui("press", "--label", "Show Sidebar", "--role", "AXButton", "--first", "--timeout", 2, required=False)
+    else:
+        app.ui(*home, 2)
     app.ui("press", "--identifier", "performance.mac.sidebar.library", "--label", "Movies", "--first", "--timeout", 20)
     app.ui("press", "--label-prefix", film.title, "--role", "AXButton", "--first", "--timeout", 15)
     app.ui("wait", "--label", "Download", "--role", "AXButton", "--first", "--timeout", 15)
@@ -139,6 +144,8 @@ def check_film(app: App, backend: str, film: media.Movie, check_seeks: bool = Fa
         except CheckFailed:
             app.ui("capture", "--output", picture.with_suffix(".seek-failed.png"), required=False)
             raise
+    # The controls can hide while the screenshot is taken.
+    app.ui("action", "--identifier", "playback.surface", "--name", "Show playback controls")
     # Closing also ends the server's transcode, which would otherwise keep running.
     app.ui("press", "--identifier", "playback.close")
     deadline = time.monotonic() + 10

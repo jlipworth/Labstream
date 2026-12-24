@@ -38,6 +38,19 @@ extension XCUIApplication {
         guard frames.count > 1, union.height > union.width else { return nil }
         return CGRect(x: union.minX - 2, y: window.minY, width: union.width + 4, height: window.height)
     }
+
+    /// Player controls hide by themselves, even between finding one and tapping it, and a missing
+    /// element fails the test. Tap where the control is, or bring the controls back.
+    @MainActor
+    func tapPlayerControl(_ name: String) {
+        if let control = try? buttons[name].firstMatch.snapshot().frame, !control.isEmpty {
+            coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: control.midX - frame.minX, dy: control.midY - frame.minY)).tap()
+        } else {
+            // Above the centered transport controls. `windows.firstMatch` can be zero-size on iPad.
+            coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+        }
+    }
 }
 
 @MainActor

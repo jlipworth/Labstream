@@ -56,27 +56,26 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
     @MainActor
     private func scroll(to element: XCUIElement, in app: XCUIApplication) {
         // A card that is only partly on screen can be hittable and still ignore a tap at its center.
+        // The iPhone's tab bar covers the bottom of the screen. The iPad's is at the top.
+        let covered: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 0 : 100
         func inView() -> Bool {
             guard element.exists else { return false }
             // Asking whether an off-screen element is hittable fails the test.
             let scene = app.sceneFrame, frame = element.frame
-            return frame.minY >= scene.minY && frame.maxY < scene.maxY - 100 && element.isHittable
+            return frame.minY >= scene.minY && frame.maxY < scene.maxY - covered && element.isHittable
         }
         for _ in 0..<8 where !inView() { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(inView(), "\(element) is reachable by scrolling")
     }
 
-    /// The controls hide by themselves, and a tap toggles them, so a tap can land as they go.
     @MainActor
-    private func revealClose(in app: XCUIApplication) -> XCUIElement {
-        let close = app.buttons["Close"].firstMatch
-        for _ in 0..<4 where !(close.exists && close.isHittable) {
-            // Above the centered transport controls. `windows.firstMatch` can be zero-size on iPad.
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
-            _ = close.waitForExistence(timeout: 2)
+    private func closePlayer(in app: XCUIApplication) {
+        let surface = app.descendants(matching: .any)["playback.surface"].firstMatch
+        for _ in 0..<6 where surface.exists {
+            app.tapPlayerControl("Close")
+            _ = surface.waitForNonExistence(timeout: 2)
         }
-        XCTAssertTrue(close.exists && close.isHittable, "player controls return")
-        return close
+        XCTAssertFalse(surface.exists, "the player closes")
     }
 
     // MARK: Home, detail and playback
@@ -110,9 +109,7 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 30), .completed, "\(backend) playback position moves")
         checkpoint("\(backend)-playback")
 
-        let close = revealClose(in: app)
-        close.tap()
-        XCTAssertTrue(close.waitForNonExistence(timeout: 10), "\(backend) player closes")
+        closePlayer(in: app)
         XCTAssertTrue(play.waitForExistence(timeout: 10), "\(backend) returns to the film")
         guard backend != "plex" else { return } // An offline Plex server suggests nothing similar.
         scroll(to: app.staticTexts["More Like This"], in: app)
@@ -233,9 +230,7 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(try app.playbackRemainingSeconds(), 360, accuracy: 20, "Resume seeks into the episode")
         checkpoint("resumed-episode")
-        let close = revealClose(in: app)
-        close.tap()
-        XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+        closePlayer(in: app)
         XCTAssertTrue(resume.waitForExistence(timeout: 10) && resume.isHittable, "back on the same episode")
     }
 
@@ -333,12 +328,10 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         XCTAssertTrue(pause.exists, "music continues until the film starts")
         start.tap()
-        let close = app.buttons["Close"].firstMatch
-        XCTAssertTrue(close.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["Close"].firstMatch.waitForExistence(timeout: 30))
         XCTAssertTrue(pause.waitForExistence(timeout: 10))
         pause.tap()
-        revealClose(in: app).tap()
-        XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+        closePlayer(in: app)
 
         XCTAssertTrue(now.waitForExistence(timeout: 10))
         XCTAssertFalse(pause.exists, "closing the film leaves music paused")
