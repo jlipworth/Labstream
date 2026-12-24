@@ -318,7 +318,10 @@ struct CustomPlayerMenuPopover: View {
             }
         case .stats:
             StatsTabView(diagnostics: controller.diagnostics,
-                         loadTracks: { await controller.activeTrackNamesForStats() })
+                         loadTracks: { await controller.activeTrackNamesForStats() },
+                         onAppearSample: {
+                             controller.diagnostics.sample(player: controller.player, includeAccessLog: true)
+                         })
         }
     }
 }

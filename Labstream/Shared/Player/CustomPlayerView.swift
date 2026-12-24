@@ -39,7 +39,7 @@ struct CustomPlayerView: View {
     #endif
 
     @State private var controller: PlaybackController?
-    @State private var scrubState: PlaybackScrubState
+    @State private var scrubStore: PlaybackScrubStore
     @State private var clockTaskID = UUID()
     #if os(iOS)
     private var mobileOrientationCoordinator: MobilePlayerOrientationCoordinator
@@ -85,8 +85,8 @@ struct CustomPlayerView: View {
         #if os(iOS)
         self.mobileOrientationCoordinator = MobilePlayerOrientationCoordinator()
         #endif
-        _scrubState = State(initialValue: PlaybackScrubState(durationMs: item.duration ?? 0,
-                                                            livePositionMs: item.viewOffset ?? 0))
+        _scrubStore = State(initialValue: PlaybackScrubStore(durationMs: item.duration ?? 0,
+                                                             livePositionMs: item.viewOffset ?? 0))
     }
 
     #if !os(tvOS)
@@ -224,7 +224,7 @@ struct CustomPlayerView: View {
                     #if os(iOS)
                     CustomPlayerChrome(controller: controller,
                                        title: item.title,
-                                       scrubState: $scrubState,
+                                       scrubStore: scrubStore,
                                        trickPlayProvider: trickPlayProvider,
                                        mobileVideoDisplayMode: mobileVideoDisplayModeBinding,
                                        mobileSystemCoordinator: mobileSystemCoordinator,
@@ -247,7 +247,7 @@ struct CustomPlayerView: View {
                     #else
                     CustomPlayerChrome(controller: controller,
                                        title: item.title,
-                                       scrubState: $scrubState,
+                                       scrubStore: scrubStore,
                                        trickPlayProvider: trickPlayProvider,
                                        onRetry: { controller.retry() },
                                        onClose: onClose)
@@ -460,7 +460,7 @@ struct CustomPlayerView: View {
 
     @MainActor
     private func refreshScrubberClock(from controller: PlaybackController) {
-        tickCustomScrubberClock(&scrubState, from: controller, fallbackDurationMs: item.duration ?? 0)
+        tickCustomScrubberClock(scrubStore, from: controller, fallbackDurationMs: item.duration ?? 0)
     }
 
     @MainActor
@@ -598,23 +598,25 @@ func maintainWatchTogetherAttachment(coordinator: WatchTogetherCoordinator,
                                      item: MediaItem,
                                      launchEpoch: UInt64?,
                                      isOwner: @escaping @MainActor () -> Bool) async {
-    var attachedRevision: SharePlayPlaybackAttachmentRevision<ObjectIdentifier>?
-    while !Task.isCancelled {
-        guard isOwner() else { return }
-        if !coordinator.hasActiveSession {
-            attachedRevision = nil
-        } else if let currentItem = controller.player.currentItem {
-            let revision = SharePlayPlaybackAttachmentRevision(
+    await PlaybackSessionAttachmentDriver.run(
+        player: controller.player,
+        notifier: coordinator.attachmentNotifier,
+        readState: {
+            PlaybackSessionAttachmentDriver.State(
+                hasActiveSession: coordinator.hasActiveSession,
                 sessionGeneration: coordinator.playbackSessionGeneration,
-                itemID: ObjectIdentifier(currentItem))
-            if revision != attachedRevision,
-               coordinator.attachPlaybackCoordinatorIfReady(player: controller.player, item: item,
-                                                            launchEpoch: launchEpoch) {
-                attachedRevision = revision
-            }
-        }
-        try? await Task.sleep(for: .milliseconds(250))
-    }
+                readinessRevision: coordinator.attachmentReadinessRevision
+            )
+        },
+        attach: { _ in
+            coordinator.attachPlaybackCoordinatorIfReady(
+                player: controller.player,
+                item: item,
+                launchEpoch: launchEpoch
+            )
+        },
+        isOwner: isOwner
+    )
 }
 #endif
 
@@ -660,9 +662,15 @@ final class PlayerLayerHostView: NSView {
     let playerLayer = AVPlayerLayer()
     private var loggedZeroSizedLayer = false
     weak var displayDiagnostics: PlaybackDiagnostics? {
-        didSet { scheduleDisplayRefresh() }
+        didSet {
+            guard displayDiagnostics !== oldValue else { return }
+            scheduleDisplayRefresh()
+        }
     }
     private var displayObservers: [NSObjectProtocol] = []
+    #if DEBUG
+    private(set) var debugDisplayRefreshScheduleCount = 0
+    #endif
 
     func stopDisplayObservation() {
         displayObservers.forEach(NotificationCenter.default.removeObserver)
@@ -672,12 +680,16 @@ final class PlayerLayerHostView: NSView {
     }
 
     private func scheduleDisplayRefresh() {
+        guard displayDiagnostics != nil else { return }
+        #if DEBUG
+        debugDisplayRefreshScheduleCount += 1
+        #endif
         // Avoid publishing Observable changes synchronously inside SwiftUI's view update.
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, let diagnostics = self.displayDiagnostics else { return }
             let screen = self.window?.screen
-            self.displayDiagnostics?.applyHDRDisplayEligibility(AVPlayer.eligibleForHDRPlayback)
-            self.displayDiagnostics?.applyHDRDisplayScreen(
+            diagnostics.applyHDRDisplayEligibility(AVPlayer.eligibleForHDRPlayback)
+            diagnostics.applyHDRDisplayScreen(
                 potentialEDR: screen.map { Double($0.maximumPotentialExtendedDynamicRangeColorComponentValue) },
                 currentEDR: screen.map { Double($0.maximumExtendedDynamicRangeColorComponentValue) })
         }

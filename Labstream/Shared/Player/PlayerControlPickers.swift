@@ -736,6 +736,7 @@ struct AudioTabView: View {
 struct StatsTabView: View {
     let diagnostics: PlaybackDiagnostics
     var loadTracks: () async -> PlaybackStatsSummary.Tracks = { .init() }
+    var onAppearSample: () -> Void = {}
 
     @State private var tracks = PlaybackStatsSummary.Tracks()
     @State private var route: PlaybackConnectionRoute?
@@ -746,6 +747,7 @@ struct StatsTabView: View {
                 .padding(DS.Space.md)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .onAppear { onAppearSample() }
         .task {
             var loaded = await loadTracks()
             loaded.audioOutput = PlaybackAudioOutput.current()

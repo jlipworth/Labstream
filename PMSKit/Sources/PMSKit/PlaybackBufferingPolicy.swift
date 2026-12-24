@@ -44,6 +44,17 @@ public enum PlaybackBufferingPolicy {
                                      preferShortRemoteHLSBuffer: Bool,
                                      isEmbyVideoCopyHLS: Bool = false,
                                      isJellyfinVideoCopyHLS: Bool = false) -> PlaybackBufferingConfiguration {
+        configuration(isRemoteServerEncodedHLS: isRemoteServerEncodedHLS,
+                      preferShortRemoteHLSBuffer: preferShortRemoteHLSBuffer,
+                      isEmbyVideoCopyHLS: isEmbyVideoCopyHLS,
+                      isJellyfinHLS: isJellyfinVideoCopyHLS)
+    }
+
+    /// Use the backend also for encoded Jellyfin HLS, which needs the same recovery as copy.
+    public static func configuration(isRemoteServerEncodedHLS: Bool,
+                                     preferShortRemoteHLSBuffer: Bool,
+                                     isEmbyVideoCopyHLS: Bool = false,
+                                     isJellyfinHLS: Bool) -> PlaybackBufferingConfiguration {
         let usesShortRemoteHLSBuffer = isRemoteServerEncodedHLS && preferShortRemoteHLSBuffer
         let preferredForwardBufferSeconds = usesShortRemoteHLSBuffer
             ? remoteHLSSeekReopenForwardBufferSeconds
@@ -51,10 +62,10 @@ public enum PlaybackBufferingPolicy {
 
         return PlaybackBufferingConfiguration(
             preferredForwardBufferSeconds: preferredForwardBufferSeconds,
-            // With automatic waiting disabled, starvation can leave AVPlayer paused at
-            // rate zero. Keep automatic recovery for verified media-browser copy reopens without changing
-            // their short buffer target, delivery URL, audio conversion, or pause loading.
-            automaticallyWaitsToMinimizeStalling: !usesShortRemoteHLSBuffer || isEmbyVideoCopyHLS || isJellyfinVideoCopyHLS,
+            // Jellyfin can park on the first frame of a reopened HLS rendition even
+            // after the seek completes and the buffer fills. Let AVPlayer recover
+            // automatically for both copy and encode, keeping the short target.
+            automaticallyWaitsToMinimizeStalling: !usesShortRemoteHLSBuffer || isEmbyVideoCopyHLS || isJellyfinHLS,
             canUseNetworkResourcesForLiveStreamingWhilePaused: isRemoteServerEncodedHLS && !usesShortRemoteHLSBuffer,
             usesShortRemoteHLSBuffer: usesShortRemoteHLSBuffer)
     }

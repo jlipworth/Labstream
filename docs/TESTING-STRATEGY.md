@@ -515,6 +515,25 @@ cores each.
 The app check asks for Original quality, and prints how each film was delivered. Pass
 `--quality 8000` to repeat it with the app's default remote limit.
 
+Run `scripts/fixture-app-check.py --check-seeks` to check discontinuous seeks on all three
+servers. The Mac app opens Amber Coast, jumps to 8:00 and then 2:00, and opens Stats after
+each jump. The test requires the clock to advance near the target and the Network section
+to show a positive buffer within the remaining duration. Inspect the frame and Stats captures
+in `build/fixture-app-check/` and compare the burned-in clock with the timeline. The test
+changes the fixture's resume position. Use `--backend` to limit it to one server.
+For Jellyfin, repeat with `--quality 8000` and confirm Stats shows transcoding. Start
+around 2:05 to exercise the reported resume followed by a seek past the initial buffer.
+
+The Docker Plex fixture lets its transcoder prepare 600 seconds, the length of the chaptered
+film. With a shorter window, Plex sometimes stopped serving a requested segment after
+throttling a remux. The app keeps its usual buffer target and still requests new segments
+after the jump. This check does not cover a real server’s default throttle behavior.
+
+If Plex stalls, check the server log and run `docker exec labstream-fixture-plex df -h /transcode`
+during playback. Plex writes temporary HLS segments there even when copying video. Docker’s
+virtual disk can fill while the host still has free space. Check whether the server delivered
+the requested segment before diagnosing the player’s seek or buffer reading.
+
 These checks do not replace hardware, HDR, private corpus or remote-network evidence.
 
 ### Benchmarks

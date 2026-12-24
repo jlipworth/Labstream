@@ -136,21 +136,71 @@ final class PlaybackDiagnostics {
     var isFixtureFrozen = false
     #endif
 
-    private var lastAccessLogProgress: AccessLogProgressSignature?
-    private var lastObservedProgressUptime: TimeInterval?
+    @ObservationIgnored private var lastAccessLogProgress: AccessLogProgressSignature?
+    @ObservationIgnored private var lastAccessLogSampleUptime: TimeInterval?
+    @ObservationIgnored private var lastObservedProgressUptime: TimeInterval?
+    /// Reference count of currently mounted Stats for Nerds views. `@ObservationIgnored` so
+    /// opening/closing the panel never causes spurious observable invalidations.
+    @ObservationIgnored private var statsPanelVisibilityCount = 0
+
+    var isStatsPanelVisible: Bool { statsPanelVisibilityCount > 0 }
+
+    func setStatsPanelVisible(_ visible: Bool) {
+        if visible {
+            statsPanelVisibilityCount += 1
+        } else {
+            statsPanelVisibilityCount = max(0, statsPanelVisibilityCount - 1)
+        }
+    }
 }
 
 extension PlaybackDiagnostics {
+    /// Compute seconds of media buffered ahead of `nowSeconds` across all loaded time ranges,
+    /// including discontinuous ranges produced by forward or backward seeks.
+    nonisolated static func bufferedAheadSeconds(
+        at nowSeconds: Double,
+        loadedTimeRanges: [CMTimeRange]
+    ) -> Double {
+        guard nowSeconds.isFinite, nowSeconds >= 0 else { return 0 }
+        var bestAhead = 0.0
+        for range in loadedTimeRanges {
+            let start = range.start.seconds
+            let duration = range.duration.seconds
+            let end = (range.start + range.duration).seconds
+            guard start.isFinite, duration.isFinite, duration > 0,
+                  end.isFinite, end > nowSeconds else { continue }
+            if nowSeconds >= start - 1 {
+                bestAhead = max(bestAhead, end - nowSeconds)
+            }
+        }
+        return bestAhead
+    }
+
+    nonisolated static func bufferedAheadSeconds(
+        at nowSeconds: Double,
+        loadedTimeRangeValues: [NSValue]
+    ) -> Double {
+        bufferedAheadSeconds(at: nowSeconds, loadedTimeRanges: loadedTimeRangeValues.map(\.timeRangeValue))
+    }
+
     func applyHDRDisplayEligibility(_ eligible: Bool) {
         #if DEBUG
         guard !isFixtureFrozen else { return }
         #endif
-        runtimeEligibleForHDR = eligible
+        if runtimeEligibleForHDR != eligible {
+            runtimeEligibleForHDR = eligible
+        }
     }
 
     func applyHDRDisplayScreen(potentialEDR: Double?, currentEDR: Double?) {
-        displayPotentialEDR = potentialEDR.flatMap { $0.isFinite && $0 >= 1 ? $0 : nil }
-        displayCurrentEDR = currentEDR.flatMap { $0.isFinite && $0 >= 1 ? $0 : nil }
+        let nextPotential = potentialEDR.flatMap { $0.isFinite && $0 >= 1 ? $0 : nil }
+        let nextCurrent = currentEDR.flatMap { $0.isFinite && $0 >= 1 ? $0 : nil }
+        if displayPotentialEDR != nextPotential {
+            displayPotentialEDR = nextPotential
+        }
+        if displayCurrentEDR != nextCurrent {
+            displayCurrentEDR = nextCurrent
+        }
     }
 
     /// Prefer the player window's screen over a device-wide positive answer. Before
@@ -357,26 +407,30 @@ extension PlaybackDiagnostics {
             runtimeEligibleForHDR = result.eligibleForHDRPlayback
         }
         if let audioFourCC = result.audioCodecFourCC {
-            runtimeAudioCodecFourCC = audioFourCC
-            runtimeAudioChannels = result.audioChannels
+            if runtimeAudioCodecFourCC != audioFourCC { runtimeAudioCodecFourCC = audioFourCC }
+            if runtimeAudioChannels != result.audioChannels { runtimeAudioChannels = result.audioChannels }
             if isMediaBrowserLane,
                PlaybackAudioCodecFamily.runtimeDiffersFromSource(sourceCodec: audioCodec,
                                                                  runtimeFourCC: audioFourCC) == true {
-                playbackExplanation = playbackExplanation.refinedWithRuntimeAudioConversion()
+                let refined = playbackExplanation.refinedWithRuntimeAudioConversion()
+                if playbackExplanation != refined { playbackExplanation = refined }
             }
         }
         guard result.sawVideoFormatDescriptions else { return }
-        runtimeContainsHDR = result.containsHDRVideo
-        runtimeTransferFunction = result.transferFunction
-        runtimeVideoCodecFourCC = result.videoCodecFourCC
+        if runtimeContainsHDR != result.containsHDRVideo { runtimeContainsHDR = result.containsHDRVideo }
+        if runtimeTransferFunction != result.transferFunction { runtimeTransferFunction = result.transferFunction }
+        if runtimeVideoCodecFourCC != result.videoCodecFourCC { runtimeVideoCodecFourCC = result.videoCodecFourCC }
         if isMediaBrowserLane, isTranscoding, runtimeSuggestsVideoCopy {
-            playbackExplanation = playbackExplanation.refinedWithRuntimeVideoCopy()
+            let refined = playbackExplanation.refinedWithRuntimeVideoCopy()
+            if playbackExplanation != refined { playbackExplanation = refined }
             if playbackExplanation.lane == .audioOnlyTranscode {
-                modeText = "Direct Stream"
-                decisionText = "video copy · audio transcode"
+                if modeText != "Direct Stream" { modeText = "Direct Stream" }
+                if decisionText != "video copy · audio transcode" { decisionText = "video copy · audio transcode" }
             } else {
-                modeText = "Likely Direct Stream"
-                decisionText = "rendered video codec matches source"
+                if modeText != "Likely Direct Stream" { modeText = "Likely Direct Stream" }
+                if decisionText != "rendered video codec matches source" {
+                    decisionText = "rendered video codec matches source"
+                }
             }
         }
     }
@@ -487,6 +541,7 @@ extension PlaybackDiagnostics {
         likelyToKeepUp = false
         bufferedAheadSeconds = 0
         lastAccessLogProgress = nil
+        lastAccessLogSampleUptime = nil
         lastObservedProgressUptime = nil
     }
 
@@ -497,53 +552,125 @@ extension PlaybackDiagnostics {
         observedBitrateKbps = 0
         observedBitrateState = usesLocalMediaProxy ? .localProxy : .unavailable
         lastAccessLogProgress = nil
+        lastAccessLogSampleUptime = nil
         lastObservedProgressUptime = nil
     }
 
     /// Scrape the dynamic numbers from the current player item (call ~1s).
-    func sample(player: AVPlayer) {
+    /// Pass `includeAccessLog: false` to skip allocating `AVPlayerItem.accessLog()` when neither
+    /// the Stats panel nor adaptive bitrate nor diagnostic snapshots need access-log numbers.
+    func sample(player: AVPlayer, includeAccessLog: Bool = true) {
         guard let item = player.currentItem else { return }
         #if DEBUG
         guard !isFixtureFrozen else { return }
         #endif
         let sampleUptime = ProcessInfo.processInfo.systemUptime
-        likelyToKeepUp = item.isPlaybackLikelyToKeepUp
         let presentation = item.presentationSize
-        if presentation.width > 0, presentation.height > 0 {
-            deliveredWidth = Int(presentation.width.rounded())
-            deliveredHeight = Int(presentation.height.rounded())
-        }
+        let nextDeliveredWidth = (presentation.width > 0 && presentation.height > 0)
+            ? Int(presentation.width.rounded()) : nil
+        let nextDeliveredHeight = (presentation.width > 0 && presentation.height > 0)
+            ? Int(presentation.height.rounded()) : nil
+        let nextBufferedAhead = Self.bufferedAheadSeconds(
+            at: player.currentTime().seconds,
+            loadedTimeRangeValues: item.loadedTimeRanges
+        )
+        applyDynamicPlayerSample(likelyToKeepUp: item.isPlaybackLikelyToKeepUp,
+                                 deliveredWidth: nextDeliveredWidth,
+                                 deliveredHeight: nextDeliveredHeight,
+                                 bufferedAheadSeconds: nextBufferedAhead)
 
-        if let range = item.loadedTimeRanges.first?.timeRangeValue {
-            let bufferedEnd = (range.start + range.duration).seconds
-            let now = player.currentTime().seconds
-            if bufferedEnd.isFinite && now.isFinite {
-                bufferedAheadSeconds = max(0, bufferedEnd - now)
-            }
-        }
-
-        guard let access = item.accessLog(), let event = access.events.last else { return }
-        if event.indicatedBitrate > 0 { indicatedBitrateKbps = event.indicatedBitrate / 1000 }
-        if event.indicatedAverageBitrate > 0 { indicatedAverageBitrateKbps = event.indicatedAverageBitrate / 1000 }
-        if event.averageVideoBitrate > 0 { averageVideoBitrateKbps = event.averageVideoBitrate / 1000 }
-        if event.numberOfBytesTransferred >= 0 { transferredBytes = event.numberOfBytesTransferred }
-
+        guard includeAccessLog, let access = item.accessLog(), let event = access.events.last else { return }
         let progress = AccessLogProgressSignature(event: event)
-        let progressAdvanced = progress.isAhead(of: lastAccessLogProgress)
-        let firstProgressSample = lastAccessLogProgress == nil && progress.hasProgress
+        applyDynamicAccessLogSample(
+            indicatedBitrateKbps: event.indicatedBitrate > 0 ? event.indicatedBitrate / 1000 : nil,
+            indicatedAverageBitrateKbps: event.indicatedAverageBitrate > 0 ? event.indicatedAverageBitrate / 1000 : nil,
+            averageVideoBitrateKbps: event.averageVideoBitrate > 0 ? event.averageVideoBitrate / 1000 : nil,
+            transferredBytes: event.numberOfBytesTransferred >= 0 ? event.numberOfBytesTransferred : nil,
+            observedBitrateKbps: event.observedBitrate > 0 ? event.observedBitrate / 1000 : nil,
+            progress: progress,
+            sampleUptime: sampleUptime,
+            droppedFrames: event.numberOfDroppedVideoFrames >= 0 ? event.numberOfDroppedVideoFrames : nil,
+            stalls: event.numberOfStalls >= 0 ? event.numberOfStalls : nil
+        )
+    }
+
+    func applyDynamicPlayerSample(likelyToKeepUp nextLikelyToKeepUp: Bool,
+                                  deliveredWidth nextDeliveredWidth: Int?,
+                                  deliveredHeight nextDeliveredHeight: Int?,
+                                  bufferedAheadSeconds nextBufferedAhead: Double) {
+        #if DEBUG
+        guard !isFixtureFrozen else { return }
+        #endif
+        if likelyToKeepUp != nextLikelyToKeepUp {
+            likelyToKeepUp = nextLikelyToKeepUp
+        }
+        if let nextDeliveredWidth, let nextDeliveredHeight {
+            if deliveredWidth != nextDeliveredWidth { deliveredWidth = nextDeliveredWidth }
+            if deliveredHeight != nextDeliveredHeight { deliveredHeight = nextDeliveredHeight }
+        }
+        if bufferedAheadSeconds != nextBufferedAhead {
+            bufferedAheadSeconds = nextBufferedAhead
+        }
+    }
+
+    func applyDynamicAccessLogSample(indicatedBitrateKbps nextIndicated: Double?,
+                                     indicatedAverageBitrateKbps nextIndicatedAverage: Double?,
+                                     averageVideoBitrateKbps nextAverageVideo: Double?,
+                                     transferredBytes nextTransferredBytes: Int64?,
+                                     observedBitrateKbps nextObservedKbps: Double?,
+                                     progress: AccessLogProgressSignature,
+                                     sampleUptime: TimeInterval,
+                                     droppedFrames nextDroppedFrames: Int?,
+                                     stalls nextStalls: Int?) {
+        #if DEBUG
+        guard !isFixtureFrozen else { return }
+        #endif
+        let previousSampleUptime = lastAccessLogSampleUptime
+        let previousProgress = lastAccessLogProgress
+        lastAccessLogSampleUptime = sampleUptime
         lastAccessLogProgress = progress
+
+        // Only treat counter advancement as live throughput when measured against a recent
+        // consecutive sample inside the idle grace window. After a gated sampling gap (e.g.,
+        // Stats closed while playback ran and then paused), counters reflect historical bytes
+        // downloaded long ago; record them as a fresh baseline instead of claiming `.active`.
+        let hasRecentBaseline: Bool
+        if let previousSampleUptime {
+            let elapsed = sampleUptime - previousSampleUptime
+            hasRecentBaseline = elapsed >= 0 && elapsed <= Self.observedIdleGraceSeconds
+        } else {
+            hasRecentBaseline = false
+        }
+        let progressAdvanced = hasRecentBaseline && progress.isAhead(of: previousProgress)
+
+        if let nextIndicated, indicatedBitrateKbps != nextIndicated {
+            indicatedBitrateKbps = nextIndicated
+        }
+        if let nextIndicatedAverage, indicatedAverageBitrateKbps != nextIndicatedAverage {
+            indicatedAverageBitrateKbps = nextIndicatedAverage
+        }
+        if let nextAverageVideo, averageVideoBitrateKbps != nextAverageVideo {
+            averageVideoBitrateKbps = nextAverageVideo
+        }
+        if let nextTransferredBytes, transferredBytes != nextTransferredBytes {
+            transferredBytes = nextTransferredBytes
+        }
 
         // AVFoundation reports bits/sec; show kbps. -1 means "not available". When the app's
         // loopback proxy fronts a remote HLS seek, this value is localhost/proxy burst rate,
         // not the server/network bitrate; leave Observed blank and rely on Indicated/Target.
         if usesLocalMediaProxy {
-            observedBitrateState = .localProxy
-            observedBitrateKbps = 0
+            if observedBitrateState != .localProxy { observedBitrateState = .localProxy }
+            if observedBitrateKbps != 0 { observedBitrateKbps = 0 }
             lastObservedProgressUptime = nil
-        } else if event.observedBitrate > 0 {
-            if progressAdvanced || firstProgressSample {
-                observedBitrateKbps = event.observedBitrate / 1000
-                observedBitrateState = .active
+        } else if let nextObservedKbps, nextObservedKbps > 0 {
+            if !hasRecentBaseline {
+                if observedBitrateKbps != nextObservedKbps { observedBitrateKbps = nextObservedKbps }
+                if observedBitrateState != .idle { observedBitrateState = .idle }
+                lastObservedProgressUptime = nil
+            } else if progressAdvanced {
+                if observedBitrateKbps != nextObservedKbps { observedBitrateKbps = nextObservedKbps }
+                if observedBitrateState != .active { observedBitrateState = .active }
                 lastObservedProgressUptime = sampleUptime
             } else if let lastObservedProgressUptime,
                       sampleUptime - lastObservedProgressUptime < Self.observedIdleGraceSeconds {
@@ -551,16 +678,21 @@ extension PlaybackDiagnostics {
                 // same positive observedBitrate across a quiet 1s tick while the next segment has
                 // not advanced the access-log counters yet. Keep the last active value briefly so
                 // Stats does not alternate between `idle` and a real bitrate every sample.
-                observedBitrateState = .active
+                if observedBitrateState != .active { observedBitrateState = .active }
             } else {
-                observedBitrateState = .idle
+                if observedBitrateKbps == 0 { observedBitrateKbps = nextObservedKbps }
+                if observedBitrateState != .idle { observedBitrateState = .idle }
             }
         } else {
-            observedBitrateState = .unavailable
+            if observedBitrateState != .unavailable { observedBitrateState = .unavailable }
             lastObservedProgressUptime = nil
         }
-        if event.numberOfDroppedVideoFrames >= 0 { droppedFrames = event.numberOfDroppedVideoFrames }
-        if event.numberOfStalls >= 0 { stalls = event.numberOfStalls }
+        if let nextDroppedFrames, droppedFrames != nextDroppedFrames {
+            droppedFrames = nextDroppedFrames
+        }
+        if let nextStalls, stalls != nextStalls {
+            stalls = nextStalls
+        }
     }
 
     private static func bitrateLabel(_ value: Double) -> String {
@@ -579,10 +711,16 @@ enum ObservedBitrateState: Equatable {
     case idle
 }
 
-private struct AccessLogProgressSignature: Equatable {
+struct AccessLogProgressSignature: Equatable {
     let transferredBytes: Int64
     let transferDurationMs: Int
     let downloadedDurationMs: Int
+
+    init(transferredBytes: Int64, transferDurationMs: Int = 0, downloadedDurationMs: Int = 0) {
+        self.transferredBytes = max(0, transferredBytes)
+        self.transferDurationMs = max(0, transferDurationMs)
+        self.downloadedDurationMs = max(0, downloadedDurationMs)
+    }
 
     init(event: AVPlayerItemAccessLogEvent) {
         transferredBytes = max(0, event.numberOfBytesTransferred)

@@ -65,11 +65,20 @@ final class WatchTogetherCoordinator {
     private(set) var resolvingParticipantCount = 0
     private(set) var sessionStarted = false
     private(set) var isLocalInitiator = false
+    /// Observable mirror of `activeSession != nil` so observation-driven attachment maintenance
+    /// sleeps with zero idle wakeups while SharePlay is inactive and wakes immediately on join.
+    private(set) var hasActiveSession = false
     /// Advances whenever a newly delivered GroupSession becomes the active coordination target.
     /// A replacement session can be installed synchronously without the attachment-maintenance
     /// loop observing an intermediate inactive state, so player-item identity alone is insufficient
     /// to decide whether `coordinateWithSession` must run again.
     private(set) var playbackSessionGeneration: UInt64 = 0
+    /// Advances whenever any non-observable prerequisite of `attachPlaybackCoordinatorIfReady`
+    /// (`activeSession`, `resolvedItem`, `didLaunchResolvedItem`, `playerLaunchEpoch`) changes.
+    private(set) var attachmentReadinessRevision: UInt64 = 0
+    /// Explicitly removable observer registry so cancelled player surfaces leave zero dormant
+    /// callbacks on this app-lifetime coordinator when SharePlay is inactive.
+    @ObservationIgnored let attachmentNotifier = PlaybackSessionAttachmentNotifier()
 
     @ObservationIgnored private var observationTask: Task<Void, Never>?
     @ObservationIgnored private var activeSessionStateTask: Task<Void, Never>?
@@ -106,7 +115,6 @@ final class WatchTogetherCoordinator {
 }
 
 extension WatchTogetherCoordinator {
-    var hasActiveSession: Bool { activeSession != nil }
     /// A SharePlay activation is single-flight. Repeated taps while the system activation sheet is
     /// resolving (or while an existing activity is ready/active) would otherwise replace the live
     /// GroupSession and briefly tear playback coordination down before the replacement arrives.
@@ -194,7 +202,9 @@ extension WatchTogetherCoordinator {
         clearActiveSession(leaving: activeSession != nil)
         let payload = session.activity.payload
         activeSession = session
+        hasActiveSession = true
         playbackSessionGeneration &+= 1
+        notifyAttachmentStateChanged()
         isLocalInitiator = session.isLocallyInitiated
         activePayload = payload
         messenger = GroupSessionMessenger(session: session)
@@ -262,6 +272,7 @@ extension WatchTogetherCoordinator {
     private func acceptResolvedItem(_ item: MediaItem) {
         guard let payload = activePayload else { return }
         resolvedItem = item
+        notifyAttachmentStateChanged()
         if var prompt = joinPrompt { prompt.isReady = true; prompt.isSearching = false; joinPrompt = prompt }
         state = .ready(context(for: payload))
         setLocalStatus(.ready)
@@ -296,6 +307,7 @@ extension WatchTogetherCoordinator {
         // and it can no longer attach — while the replacement minted by this open captures the new
         // epoch (see `playerLaunchEpoch`).
         playerLaunchEpoch &+= 1
+        notifyAttachmentStateChanged()
         SystemEntryRouter.shared.open(item: item, autoPlay: true)
     }
 
@@ -579,6 +591,7 @@ extension WatchTogetherCoordinator {
         activeSessionStateTask?.cancel(); participantTask?.cancel(); messageTask?.cancel(); lookupTask?.cancel()
         activeSessionStateTask = nil; participantTask = nil; messageTask = nil; lookupTask = nil
         activeSession = nil; messenger = nil; activePayload = nil; resolvedItem = nil; joinPrompt = nil
+        if hasActiveSession { hasActiveSession = false }
         outboundStatusTail.cancelAll()
         terminalLeaveFallback.cancel()
         participantStatuses = [:]; participantStatusRevisions = [:]; bufferedParticipantMessages = [:]
@@ -589,6 +602,12 @@ extension WatchTogetherCoordinator {
         // `playerLaunchEpoch` deliberately survives: it is a monotonic epoch, not per-session state.
         playbackCoordinatorDelegate = nil
         state = .inactive
+        notifyAttachmentStateChanged()
+    }
+
+    private func notifyAttachmentStateChanged() {
+        attachmentReadinessRevision &+= 1
+        attachmentNotifier.notify()
     }
 }
 

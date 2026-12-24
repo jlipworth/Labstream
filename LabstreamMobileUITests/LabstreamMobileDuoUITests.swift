@@ -164,7 +164,10 @@ final class LabstreamMobileDuoUITests: XCTestCase {
         let surface = app.descendants(matching: .any)["playback.surface"].firstMatch
         let pause = app.buttons["Pause"].firstMatch
         XCTAssertTrue(pause.waitForExistence(timeout: 30) && surface.exists, "playing (\(context))")
-        // Pin the controls before waiting for rotation. Playing controls hide after five seconds.
+        // Pause can appear while the player is rotating. A tap then waits for an
+        // animation notification and can outlive the controls’ five-second auto-hide.
+        try waitForWindow(app, landscape: true, context: "player rotation \(context)")
+        XCTAssertTrue(pause.isHittable, "Pause hittable after rotation (\(context))")
         pause.tap()
         let play = app.buttons["Play"].firstMatch
         XCTAssertTrue(play.waitForExistence(timeout: 5), "paused (\(context))")

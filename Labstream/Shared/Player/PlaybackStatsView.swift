@@ -63,6 +63,8 @@ struct PlaybackStatsView: View {
         }
         // Only animate expansion. Cross-fading entire tables on a tab change superimposes their text.
         .animation(.smooth(duration: 0.2), value: section != nil)
+        .onAppear { diagnostics.setStatsPanelVisible(true) }
+        .onDisappear { diagnostics.setStatsPanelVisible(false) }
         #if os(iOS)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { panelWidth = $0 }
         #endif

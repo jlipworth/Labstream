@@ -24,7 +24,7 @@ struct CustomPlayerChrome: View {
 
     let controller: PlaybackController
     let title: String
-    @Binding var scrubState: PlaybackScrubState
+    let scrubStore: PlaybackScrubStore
     let trickPlayProvider: (any TrickPlayThumbnailProviding)?
     #if os(iOS)
     let mobileSystemCoordinator: MobilePlayerSystemCoordinator?
@@ -89,13 +89,13 @@ struct CustomPlayerChrome: View {
 
     init(controller: PlaybackController,
          title: String,
-         scrubState: Binding<PlaybackScrubState>,
+         scrubStore: PlaybackScrubStore,
          trickPlayProvider: (any TrickPlayThumbnailProviding)? = nil,
          onRetry: @escaping () -> Void,
          onClose: (() -> Void)?) {
         self.controller = controller
         self.title = title
-        _scrubState = scrubState
+        self.scrubStore = scrubStore
         self.trickPlayProvider = trickPlayProvider
         #if os(iOS)
         _mobileVideoDisplayMode = .constant(.fit)
@@ -112,7 +112,7 @@ struct CustomPlayerChrome: View {
     #if os(iOS)
     init(controller: PlaybackController,
          title: String,
-         scrubState: Binding<PlaybackScrubState>,
+         scrubStore: PlaybackScrubStore,
          trickPlayProvider: (any TrickPlayThumbnailProviding)? = nil,
          mobileVideoDisplayMode: Binding<MobileVideoDisplayMode>,
          mobileSystemCoordinator: MobilePlayerSystemCoordinator?,
@@ -123,7 +123,7 @@ struct CustomPlayerChrome: View {
          onClose: (() -> Void)?) {
         self.controller = controller
         self.title = title
-        _scrubState = scrubState
+        self.scrubStore = scrubStore
         self.trickPlayProvider = trickPlayProvider
         _mobileVideoDisplayMode = mobileVideoDisplayMode
         self.mobileSystemCoordinator = mobileSystemCoordinator
@@ -420,8 +420,8 @@ struct CustomPlayerChrome: View {
             tvPlayerFocusChangedAt = Date()
             // Leaving the timeline (Up, or a chrome hide) abandons any open scrub draft:
             // the draft's only commit path is Select ON the timeline.
-            if old == .timeline, new != .timeline, scrubState.isDragging {
-                scrubState.cancel()
+            if old == .timeline, new != .timeline, scrubStore.isDragging {
+                scrubStore.cancel()
                 clearTrickPlayPreview()
                 // The drag cancelled the hide timer (revealChrome(keepVisible:)) and any
                 // reschedule attempt that raced this change hit the isDragging guard, so
@@ -836,16 +836,18 @@ struct CustomPlayerChrome: View {
                 }
             }
 
-            Text(format(ms: TrickPlayPreviewResolutionPolicy.displayedTimeMs(
-                targetMs: trickPlayPreviewTimeMs,
-                thumbnailCaptureTimeMs: trickPlayPreviewCaptureTimeMs,
-                fallbackMs: scrubState.displayedPositionMs
-            )))
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(.thinMaterial, in: Capsule())
+            PlayerScrubObservedView(scrubStore: scrubStore) { state in
+                Text(format(ms: TrickPlayPreviewResolutionPolicy.displayedTimeMs(
+                    targetMs: trickPlayPreviewTimeMs,
+                    thumbnailCaptureTimeMs: trickPlayPreviewCaptureTimeMs,
+                    fallbackMs: state.displayedPositionMs
+                )))
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(.thinMaterial, in: Capsule())
+            }
         }
         .padding(10)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -860,9 +862,9 @@ struct CustomPlayerChrome: View {
     #if !os(tvOS)
     /// Shared slider surface. Continuous hover is deliberately attached to its padded container,
     /// not an overlay, so pointer previews never steal click/drag hit testing from `Slider`.
-    var timelineSlider: some View {
+    func timelineSlider(for state: PlaybackScrubState) -> some View {
         GeometryReader { geometry in
-            Slider(value: scrubberBinding, in: 0...1) { editing in
+            Slider(value: scrubberBinding(for: state), in: 0...1) { editing in
                 handleScrubEditingChanged(editing)
             }
             #if os(iOS)
@@ -875,7 +877,7 @@ struct CustomPlayerChrome: View {
                     .allowsHitTesting(false)
             }
             #endif
-            .disabled(scrubState.durationMs <= 0)
+            .disabled(state.durationMs <= 0)
             .accessibilityIdentifier("playback.timeline")
             .accessibilityLabel("Playback position")
             .frame(maxHeight: .infinity)
@@ -887,7 +889,7 @@ struct CustomPlayerChrome: View {
             #endif
             .overlay(alignment: .topLeading) {
                 if hoverPreviewTargetMs != nil,
-                   !scrubState.isDragging,
+                   !state.isDragging,
                    let hoverPreviewX {
                     trickPlayPreview
                         .fixedSize()
@@ -965,13 +967,13 @@ struct CustomPlayerChrome: View {
         .labstreamOverlayPlatter(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
-    var scrubberBinding: Binding<Double> {
+    func scrubberBinding(for state: PlaybackScrubState) -> Binding<Double> {
         Binding {
-            guard scrubState.durationMs > 0 else { return 0 }
-            return Double(scrubState.displayedPositionMs) / Double(scrubState.durationMs)
+            guard state.durationMs > 0 else { return 0 }
+            return Double(state.displayedPositionMs) / Double(state.durationMs)
         } set: { fraction in
             revealChrome(keepVisible: true)
-            if !scrubState.isDragging {
+            if !scrubStore.isDragging {
                 // This is the PRIMARY drag-begin path: handleScrubEditingChanged(true)
                 // deliberately does not beginDrag (the Slider keeps a session open across
                 // touches — see the comment there), so a drag opens on the first value-set
@@ -984,14 +986,15 @@ struct CustomPlayerChrome: View {
                 // has genuinely moved away from what is displayed. 250ms of media time is
                 // far below one point of thumb travel on any real timeline, so the first
                 // actual finger movement always clears it.
-                guard scrubState.durationMs > 0 else { return }
+                let current = scrubStore.state
+                guard current.durationMs > 0 else { return }
                 let clamped = min(max(fraction, 0), 1)
-                let targetMs = Int((Double(scrubState.durationMs) * clamped).rounded())
-                guard abs(targetMs - scrubState.displayedPositionMs) > 250 else { return }
-                scrubState.beginDrag(livePositionMs: controller.currentResumeMs)
+                let targetMs = Int((Double(current.durationMs) * clamped).rounded())
+                guard abs(targetMs - current.displayedPositionMs) > 250 else { return }
+                scrubStore.beginDrag(livePositionMs: controller.currentResumeMs)
             }
-            scrubState.updateDrag(fraction: fraction)
-            updateTrickPlayPreview(for: scrubState.draftPositionMs, debounce: false)
+            scrubStore.updateDrag(fraction: fraction)
+            updateTrickPlayPreview(for: scrubStore.draftPositionMs, debounce: false)
         }
     }
 
@@ -1010,7 +1013,7 @@ struct CustomPlayerChrome: View {
             // scrubberBinding on the first value-set that actually MOVES the value (the
             // post-release echo repeats the committed position exactly; a real finger
             // diverges immediately).
-        } else if scrubState.isDragging, let target = scrubState.commit() {
+        } else if scrubStore.isDragging, let target = scrubStore.commit() {
             controller.performUserSeek(toMs: target)
             refreshPreviewAfterDrag()
             revealChrome()
@@ -1039,7 +1042,7 @@ struct CustomPlayerChrome: View {
             guard let targetMs = TrickPlayPreviewGeometry.targetMs(
                 pointerX: Double(location.x),
                 trackWidth: Double(trackWidth),
-                durationMs: scrubState.durationMs
+                durationMs: scrubStore.durationMs
             ) else {
                 endHoverPreview()
                 return
@@ -1047,7 +1050,7 @@ struct CustomPlayerChrome: View {
             hoverPreviewX = min(max(location.x, 0), trackWidth)
             hoverPreviewTargetMs = targetMs
             revealChrome(keepVisible: true)
-            guard !scrubState.isDragging else { return }
+            guard !scrubStore.isDragging else { return }
             // Continuous pointer movement commonly arrives faster than the preview debounce.
             // Cancelling and restarting that delay on every event starves the provider entirely,
             // leaving the card shimmering until the pointer becomes perfectly still. Start the
@@ -1056,7 +1059,7 @@ struct CustomPlayerChrome: View {
             updateTrickPlayPreview(for: targetMs, debounce: false)
         case .ended:
             endHoverPreview()
-            if !scrubState.isDragging { scheduleChromeHideIfNeeded() }
+            if !scrubStore.isDragging { scheduleChromeHideIfNeeded() }
         }
     }
     #endif
@@ -1113,55 +1116,40 @@ struct CustomPlayerChrome: View {
                 try? await Task.sleep(for: .milliseconds(60))
                 guard !Task.isCancelled else { return }
             }
-            let thumbnail = await provider.thumbnail(nearMs: targetMs)
-            guard !Task.isCancelled else { return }
-            let decoded: DecodedImage?
-            if let thumbnail {
-                decoded = await DecodedImage.decodeEagerlyOffMain(data: thumbnail.imageData)
-            } else {
-                decoded = nil
-            }
+            let resolved = await provider.loadDecodedThumbnail(nearMs: targetMs)
             // The detached ImageIO flight is allowed to finish after this request is superseded, but
             // a cancelled/stale generation must never publish or enter the MainActor cache.
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                if trickPlayInFlightTargetMs == targetMs {
-                    trickPlayInFlightTargetMs = nil
-                }
-                let completion = TrickPlayPreviewResolutionPolicy.completion(
+                let completion = trickPlayImageCache.resolve(
+                    resolved,
                     requestGeneration: generation,
                     currentGeneration: trickPlayRequestGeneration,
                     requestTargetMs: targetMs,
-                    activeTargetMs: activeTrickPlayTargetMs,
-                    decodedThumbnailTimeMs: decoded == nil ? nil : thumbnail?.timeMs
+                    activeTargetMs: activeTrickPlayTargetMs
                 )
-                switch completion {
-                case .ignoredStale:
-                    return
-                case .clearImage:
-                    trickPlayPreviewLoading = false
-                    trickPlayPreviewImage = nil
-                    trickPlayPreviewCaptureTimeMs = nil
-                case .showImage(let captureTimeMs):
-                    guard let decoded else { return }
-                    trickPlayPreviewLoading = false
-                    trickPlayImageCache.insert(decoded, for: captureTimeMs)
-                    trickPlayPreviewImage = decoded
+                guard completion != .ignoredStale else { return }
+                trickPlayInFlightTargetMs = nil
+                trickPlayPreviewLoading = false
+                trickPlayPreviewImage = resolved?.image
+                if case .showImage(let captureTimeMs) = completion {
                     trickPlayPreviewCaptureTimeMs = captureTimeMs
+                } else {
+                    trickPlayPreviewCaptureTimeMs = nil
                 }
             }
         }
     }
 
     var activeTrickPlayTargetMs: Int? {
-        if scrubState.isDragging { return scrubState.draftPositionMs }
+        if scrubStore.isDragging { return scrubStore.draftPositionMs }
         return hoverPreviewTargetMs
     }
 
     func endHoverPreview() {
         hoverPreviewTargetMs = nil
         hoverPreviewX = nil
-        if !scrubState.isDragging { clearTrickPlayPreview() }
+        if !scrubStore.isDragging { clearTrickPlayPreview() }
     }
 
     func clearTrickPlayPreview() {
@@ -1177,8 +1165,8 @@ struct CustomPlayerChrome: View {
     func performRelativeSkip(seconds: Int) {
         revealChrome(keepVisible: true)
         let target = controller.performRelativeUserSeek(bySeconds: seconds,
-                                                        durationMs: scrubState.durationMs)
-        _ = scrubState.commit(toMs: target)
+                                                        durationMs: scrubStore.durationMs)
+        _ = scrubStore.commit(toMs: target)
         revealChrome()
     }
 
@@ -1338,7 +1326,7 @@ struct CustomPlayerChrome: View {
         guard !controller.transport.showsPausedControl,
               !controller.transportStatus.keepsChromeVisible,
               !tvChromeHeldByPrompt,
-              !scrubState.isDragging,
+              !scrubStore.isDragging,
               selectedMenu == nil else { return }
         hideTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(5))
@@ -1346,7 +1334,7 @@ struct CustomPlayerChrome: View {
                   !controller.transport.showsPausedControl,
                   !controller.transportStatus.keepsChromeVisible,
                   !tvChromeHeldByPrompt,
-                  !scrubState.isDragging,
+                  !scrubStore.isDragging,
                   selectedMenu == nil else { return }
             tvEvidenceLog("autoHide firing")
             chromeVisible = false

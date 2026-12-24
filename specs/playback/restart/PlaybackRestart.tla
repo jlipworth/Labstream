@@ -130,7 +130,7 @@ CONSTANTS
 ASSUME /\ MaxUserActions \in Nat
        /\ RestartBudget \in Nat
        /\ SeekTickStep \in {1, SeekDeadline}
-       /\ SeekHoldMutation \in {"none", "noCeiling", "oldTimer", "early", "armOnReload"}
+       /\ SeekHoldMutation \in {"none", "noCeiling", "oldTimer", "early", "armOnReload", "onlyPlaying"}
        /\ AbrRungs \in Nat
        /\ AbrMaxChanges \in Nat
        /\ AutoRestartBound \in Nat
@@ -325,7 +325,7 @@ RebuildActive(c) == task[c] # NoTask /\ task[c].rb
 HoldBegin(c) ==
     [gen |-> seekHold[c].gen + 1, held |-> TRUE,
      elapsed |-> IF SeekHoldMutation = "oldTimer" THEN seekHold[c].elapsed ELSE 0]
-HoldClear(c) == [seekHold[c] EXCEPT !.held = FALSE, !.elapsed = 0]
+HoldClear(c) == ClearSeekHold(seekHold[c])
 
 InFlightStops(c, s, i) ==
     {r \in StopsFor(c, s, i) : r.status = "inFlight"}
@@ -899,13 +899,14 @@ SeekLanded(c) == item[c] = "attached" /\ PollHold(c, HoldClear(c))
 \* tickCustomScrubberClock checks elapsed uptime even while not playing.
 \* Fairness is on observation. It cannot force a missing release.
 ScrubberTick(c) ==
-    LET age == seekHold[c].elapsed + SeekTickStep
-    IN PollHold(c,
-           IF age < (IF SeekHoldMutation = "early" THEN SeekDeadline - 1 ELSE SeekDeadline)
-           THEN [seekHold[c] EXCEPT !.elapsed = age]
-           ELSE IF SeekHoldMutation = "noCeiling"
-                THEN [seekHold[c] EXCEPT !.elapsed = SeekDeadline]
-                ELSE HoldClear(c))
+    /\ (SeekHoldMutation # "onlyPlaying" \/ playing[c])
+    /\ LET hold == seekHold[c]
+           age == hold.elapsed + SeekTickStep
+       IN PollHold(c,
+              CASE SeekHoldMutation = "early" /\ age >= SeekDeadline - 1 -> HoldClear(c)
+                [] SeekHoldMutation = "noCeiling" /\ age >= SeekDeadline ->
+                     [hold EXCEPT !.elapsed = SeekDeadline]
+                [] OTHER -> SeekHoldAfterPoll(hold, SeekTickStep))
 
 \* finalTargetSettleTask wakes after its debounce.  The cooldown answer
 \* of the budget (.deferred) only re-arms the same timer and is left out.

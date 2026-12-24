@@ -9,7 +9,7 @@ extension CustomPlayerChrome {
         VStack(alignment: .leading, spacing: 16) {
             regularControlsHeader
 
-            if scrubState.isDragging, trickPlayProvider != nil {
+            if scrubStore.isDragging, trickPlayProvider != nil {
                 trickPlayPreview
                     .frame(maxWidth: .infinity, alignment: .center)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -20,17 +20,21 @@ extension CustomPlayerChrome {
 
                 skipControls
 
-                Text(format(ms: scrubState.displayedPositionMs))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(width: 62, alignment: .trailing)
+                PlayerScrubObservedView(scrubStore: scrubStore) { state in
+                    HStack(spacing: 16) {
+                        Text(format(ms: state.displayedPositionMs))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 62, alignment: .trailing)
 
-                timelineSlider
+                        timelineSlider(for: state)
 
-                Text(format(ms: scrubState.durationMs))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(width: 62, alignment: .leading)
+                        Text(format(ms: state.durationMs))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 62, alignment: .leading)
+                    }
+                }
             }
         }
     }
@@ -104,7 +108,7 @@ extension CustomPlayerChrome {
         }
         .buttonStyle(.bordered)
         .controlSize(.regular)
-        .disabled(scrubState.durationMs <= 0)
+        .disabled(!scrubStore.hasDuration)
         .accessibilityLabel(isForward ? "Skip forward \(amount) seconds" : "Skip back \(amount) seconds")
     }
 

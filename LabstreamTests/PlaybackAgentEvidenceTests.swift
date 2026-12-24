@@ -97,19 +97,39 @@ struct PlaybackAgentEvidenceTests {
         #expect(DebugPlaybackEvidence.deliveryTransport(assetURL: URL(fileURLWithPath: "/fixture.mp4"),
             originalFileRoute: false) == .localFileURL)
     }
-    @Test func completedResumeSeekRestartsPausedPlayerOnlyWithCurrentAuthority() {
+    private func makeTranscodeController(backend: MediaBackendKind) -> PlaybackController {
         let identity = ClientIdentity(clientIdentifier: "fixture-only", product: "Labstream",
                                       version: "1", deviceName: "Fixture")
         let session = MediaBrowserPlaybackSession(
-            streamURL: URL(fileURLWithPath: "/fixture.invalid"), backend: .jellyfin,
-            backendLabel: "Jellyfin", httpHeaders: [:], playSessionID: "fixture-session",
+            streamURL: URL(fileURLWithPath: "/fixture.invalid"), backend: backend,
+            backendLabel: backend.displayName, httpHeaders: [:], playSessionID: "fixture-session",
             sourceMetadata: .init(videoCodec: "h264"), playMethod: .transcode,
             transcodeReasons: [], progressSession: nil, onStop: {},
             reopener: { _ in throw URLError(.cancelled) })
-        let controller = PlaybackController(
+        return PlaybackController(
             item: MediaItem(ratingKey: "fixture", title: "Fixture", type: "movie"),
             sessionSource: .mediaBrowser(session), identity: identity,
             client: PlexClient(identity: identity), maxVideoBitrateKbps: 8_000)
+    }
+
+    @Test(arguments: [MediaBackendKind.jellyfin, .emby])
+    func encodedSeekReopenPreservesPauseAndAppliesBackendBuffering(backend: MediaBackendKind) {
+        let controller = makeTranscodeController(backend: backend)
+        defer { controller.stop() }
+        controller.requestPause()
+        controller.preferShortRemoteHLSBufferForNextLoad = true
+        let item = AVPlayerItem(asset: AVMutableComposition())
+        controller.load(item, resumeOffsetMs: 480_000)
+
+        #expect(item.preferredForwardBufferDuration == 12)
+        #expect(!item.canUseNetworkResourcesForLiveStreamingWhilePaused)
+        #expect(controller.player.automaticallyWaitsToMinimizeStalling == (backend == .jellyfin))
+        #expect(controller.userWantsPaused)
+        #expect(controller.player.rate == 0)
+    }
+
+    @Test func completedResumeSeekRestartsPausedPlayerOnlyWithCurrentAuthority() {
+        let controller = makeTranscodeController(backend: .jellyfin)
         defer { controller.stop() }
         controller.player.pause()
         controller.resumeAfterCompletedSeek(finished: false, currentItem: true)

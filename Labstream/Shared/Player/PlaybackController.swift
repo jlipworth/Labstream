@@ -455,6 +455,13 @@ final class PlaybackController {
     /// current item. HLS items expose no format descriptions until segments load, so an
     /// inconclusive readyToPlay-time probe is retried from the diagnostics tick.
     var hdrProbeConclusive = false
+    /// Single-flight guard preventing overlapping `PlaybackHDRProbe.probe` tasks on the 1Hz tick.
+    var hdrProbeInFlight = false
+    var hdrProbeGeneration = 0
+    var hdrProbeInconclusiveAttempts = 0
+    var hdrProbeNextAllowedUptime: TimeInterval = 0
+    var hdrProbeRunner: @MainActor (AVPlayerItem, Bool) async -> PlaybackHDRProbeResult = PlaybackHDRProbe.probe
+    var hdrProbeClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     /// One-shot guard so the saved-audio-language auto-select runs once per item (#3). Reset in
     /// `load(_:)` alongside `didApplySavedSubtitle` so a Quality reload re-applies the preference
@@ -1688,6 +1695,11 @@ final class PlaybackController {
         didApplySavedSubtitle = false
         didApplyAudioPreference = false
         hdrProbeConclusive = false
+        hdrProbeInFlight = false
+        hdrProbeGeneration += 1
+        hdrProbeInconclusiveAttempts = 0
+        hdrProbeNextAllowedUptime = 0
+        diagnostics.applyHDRDisplayEligibility(AVPlayer.eligibleForHDRPlayback)
         setPendingResumeMs(resumeOffsetMs, cause: .load)
         didLogResumeClockDesync = false
         // Echo baseline: the resume seek's own `timeJumpedNotification` lands at this offset;
@@ -1741,7 +1753,7 @@ final class PlaybackController {
                 || PlaybackBufferingPolicy.isServerEncodedHLSPlaylist(url: itemStreamURL),
             preferShortRemoteHLSBuffer: preferShortRemoteHLSBuffer,
             isEmbyVideoCopyHLS: mediaBrowserSession?.backend == .emby && mediaBrowserVideoCopyEnforced,
-            isJellyfinVideoCopyHLS: mediaBrowserSession?.backend == .jellyfin && mediaBrowserVideoCopyEnforced)
+            isJellyfinHLS: mediaBrowserSession?.backend == .jellyfin)
         configureAdaptiveBitratePolicy(usesShortRemoteBuffer: bufferingConfig.usesShortRemoteHLSBuffer)
         activeForwardBufferTargetSeconds = bufferingConfig.preferredForwardBufferSeconds
         playerItem.preferredForwardBufferDuration = bufferingConfig.preferredForwardBufferSeconds
@@ -1811,9 +1823,34 @@ final class PlaybackController {
         updateTransportStatus()
     }
 
-    /// Poll the player's access/error logs ~1s for the Stats overlay. A repeating
-    /// `Timer` is used (rather than the timeline observer) so the numbers tick even
-    /// while paused and at a finer cadence than the 10s heartbeat.
+    var isAdaptiveBitrateSamplingNeeded: Bool {
+        adaptiveBitrateEnabled
+            && supportsQualityReload
+            && !playbackError.isFailed
+            && !userWantsPaused
+            && player.timeControlStatus == .playing
+            && adaptiveBitratePolicy.upshiftBitrateKbps(
+                afterHealthyPlaybackAt: maxVideoBitrateKbps,
+                userSelectedMaximumKbps: userSelectedMaxVideoBitrateKbps
+            ) != nil
+    }
+
+    var isDiagnosticSnapshotDue: Bool {
+        guard AppDiagnostics.isEnabled else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        return now - lastDiagnosticSnapshotUptime >= Self.diagnosticSnapshotIntervalSeconds
+    }
+
+    var shouldSampleDiagnosticsOnTick: Bool {
+        diagnostics.isStatsPanelVisible
+            || isAdaptiveBitrateSamplingNeeded
+            || isDiagnosticSnapshotDue
+    }
+
+    /// Poll the player's access/error logs ~1s when the Stats overlay is visible, ABR needs
+    /// upshift samples, or a periodic diagnostic snapshot is due. A repeating `Timer` is used
+    /// (rather than the timeline observer) so the numbers tick even while paused and at a finer
+    /// cadence than the 10s heartbeat.
     func startDiagnosticsSampling(playerItem: AVPlayerItem,
                                           itemGeneration: Int,
                                           observedPlaybackGeneration: Int) {
@@ -1824,11 +1861,14 @@ final class PlaybackController {
                 guard self.isCurrentObservedItem(playerItem,
                                                  itemGeneration: itemGeneration,
                                                  observedPlaybackGeneration: observedPlaybackGeneration) else { return }
-                self.diagnostics.sample(player: self.player)
+                let sampled = self.shouldSampleDiagnosticsOnTick
+                if sampled {
+                    self.diagnostics.sample(player: self.player, includeAccessLog: true)
+                }
                 self.runHDRProbeIfNeeded()
                 self.maintainForwardBufferTarget()
                 self.maybeAdaptBitrateAfterHealthyPlayback()
-                self.maybeRecordDiagnosticSnapshot()
+                self.maybeRecordDiagnosticSnapshot(alreadySampled: sampled)
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -1836,22 +1876,53 @@ final class PlaybackController {
     }
 
     /// Run the runtime HDR probe (#195) for the current item and publish the result to
-    /// Stats. Fired on `.readyToPlay` and retried from the 1s diagnostics tick until the
-    /// probe sees real format descriptions — HLS items expose none until segments load.
-    func runHDRProbeIfNeeded() {
-        let eligible = AVPlayer.eligibleForHDRPlayback
-        diagnostics.applyHDRDisplayEligibility(eligible)
-        guard !hdrProbeConclusive, let item = player.currentItem else { return }
+    /// Stats. Fired on `.readyToPlay` and retried from the 1s diagnostics tick with single-flight
+    /// protection and gentle backoff until the probe sees real format descriptions — HLS items
+    /// expose none until segments load. Live display eligibility changes are observed via
+    /// `AVPlayer.eligibleForHDRPlaybackDidChangeNotification`, so once initialized we do not
+    /// rewrite display eligibility on every 1Hz tick.
+    func runHDRProbeIfNeeded(force: Bool = false) {
+        if diagnostics.runtimeEligibleForHDR == nil {
+            diagnostics.applyHDRDisplayEligibility(AVPlayer.eligibleForHDRPlayback)
+        }
+        guard !hdrProbeConclusive, !hdrProbeInFlight, let item = player.currentItem else { return }
+        let now = hdrProbeClock()
+        guard force || now >= hdrProbeNextAllowedUptime else { return }
+        hdrProbeInFlight = true
+        let eligible = diagnostics.runtimeEligibleForHDR ?? AVPlayer.eligibleForHDRPlayback
         let observedPlaybackGeneration = playbackGeneration
+        let probeGeneration = hdrProbeGeneration
+        let runner = hdrProbeRunner
         Task { @MainActor [weak self] in
-            let result = await PlaybackHDRProbe.probe(playerItem: item, eligibleForHDRPlayback: eligible)
-            guard let self, self.player.currentItem === item,
+            let result = await runner(item, eligible)
+            guard let self else { return }
+            if self.hdrProbeGeneration == probeGeneration {
+                self.hdrProbeInFlight = false
+            }
+            guard self.hdrProbeGeneration == probeGeneration,
+                  self.player.currentItem === item,
                   self.isCurrentPlaybackLifecycle(observedPlaybackGeneration) else { return }
             self.diagnostics.applyRuntimeHDRProbe(result)
             // Eligibility may have changed while the asynchronous asset probe suspended.
             self.diagnostics.applyHDRDisplayEligibility(AVPlayer.eligibleForHDRPlayback)
-            self.hdrProbeConclusive = result.sawVideoFormatDescriptions
+            if result.sawVideoFormatDescriptions {
+                self.hdrProbeConclusive = true
+                self.hdrProbeInconclusiveAttempts = 0
+                self.hdrProbeNextAllowedUptime = 0
+            } else {
+                self.hdrProbeInconclusiveAttempts += 1
+                let backoffSeconds = Self.hdrProbeBackoffSeconds(
+                    inconclusiveAttempts: self.hdrProbeInconclusiveAttempts
+                )
+                self.hdrProbeNextAllowedUptime = self.hdrProbeClock() + backoffSeconds
+            }
         }
+    }
+
+    static func hdrProbeBackoffSeconds(inconclusiveAttempts: Int) -> TimeInterval {
+        guard inconclusiveAttempts > 0 else { return 0 }
+        let exponent = min(inconclusiveAttempts - 1, 5)
+        return min(30.0, Double(1 << exponent))
     }
 
     func maintainForwardBufferTarget() {
@@ -2035,6 +2106,7 @@ final class PlaybackController {
                     // A rebuild/reopen-backed user seek holds the scrubber on its target until the
                     // fresh item is ready at/after that target; release the hold now (GH #110).
                     self.clearSeekHoldIfLanded()
+                    self.runHDRProbeIfNeeded(force: true)
                     self.maybeRecordDiagnosticSnapshot(force: true)
                 case .failed:
                     self.recordPlaybackDiagnostic("playback.item_status", fields: [
@@ -2615,11 +2687,14 @@ final class PlaybackController {
         DiagnosticRedactor.safeErrorSummary(error)
     }
 
-    func maybeRecordDiagnosticSnapshot(force: Bool = false) {
+    func maybeRecordDiagnosticSnapshot(force: Bool = false, alreadySampled: Bool = false) {
         guard AppDiagnostics.isEnabled else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard force || now - lastDiagnosticSnapshotUptime >= Self.diagnosticSnapshotIntervalSeconds else {
             return
+        }
+        if !alreadySampled {
+            diagnostics.sample(player: player, includeAccessLog: true)
         }
         lastDiagnosticSnapshotUptime = now
         recordPlaybackDiagnostic("playback.snapshot", fields: runtimeSnapshotFields())

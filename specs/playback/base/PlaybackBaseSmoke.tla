@@ -98,7 +98,7 @@ SmokeAttach(c) ==
     /\ item' = Upd(item, c, "attached")
     /\ itemGen' = Upd(itemGen, c, gen[c])
     /\ task' = Upd(task, c, NoTask)
-    /\ seekHold' = Upd(seekHold, c, [seekHold[c] EXCEPT !.held = FALSE])
+    /\ seekHold' = Upd(seekHold, c, ClearSeekHold(seekHold[c]))
     /\ UNCHANGED <<serverVars, gen, unwinding, budget, paused, proxy,
                    pendingStops, jellyfinWindow, started>>
 

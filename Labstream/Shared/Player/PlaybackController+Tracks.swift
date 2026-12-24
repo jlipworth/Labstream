@@ -172,11 +172,16 @@ extension PlaybackController {
 
     func updateOfflineSubtitleOverlay(at seconds: Double) {
         guard sessionSource.kind == .offline, let selectedOfflineSubtitleTrackID else {
-            offlineSubtitleOverlay.set(nil)
+            if offlineSubtitleOverlay.text != nil {
+                offlineSubtitleOverlay.set(nil)
+            }
             return
         }
         guard seconds.isFinite, let cues = offlineSubtitleCuesByTrackID[selectedOfflineSubtitleTrackID] else {
-            offlineSubtitleOverlay.set(nil); return
+            if offlineSubtitleOverlay.text != nil {
+                offlineSubtitleOverlay.set(nil)
+            }
+            return
         }
         let timeMs = Int(seconds * 1000)
         offlineSubtitleOverlay.set(Self.cueText(in: cues, at: timeMs))

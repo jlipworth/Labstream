@@ -612,19 +612,10 @@ extension PlaybackController {
     }
 
     func bufferedAheadSeconds(for playerItem: AVPlayerItem) -> Double {
-        let now = player.currentTime().seconds
-        guard now.isFinite else { return 0 }
-        var bestAhead = 0.0
-        for value in playerItem.loadedTimeRanges {
-            let range = value.timeRangeValue
-            let start = range.start.seconds
-            let end = (range.start + range.duration).seconds
-            guard start.isFinite, end.isFinite, end >= now else { continue }
-            if now >= start - 1 {
-                bestAhead = max(bestAhead, max(0, end - now))
-            }
-        }
-        return bestAhead
+        PlaybackDiagnostics.bufferedAheadSeconds(
+            at: player.currentTime().seconds,
+            loadedTimeRangeValues: playerItem.loadedTimeRanges
+        )
     }
 
     /// A failing native Emby file gets one copy-only HLS attempt before any video encode.
@@ -940,6 +931,7 @@ extension PlaybackController {
             return
         }
         if AppDiagnostics.isEnabled {
+            diagnostics.sample(player: player)
             var fields = runtimeSnapshotFields()
             fields["dv_guard"] = .bool(true)
             recordPlaybackDiagnostic("playback.dv_guard_watchdog_fired", fields: fields)
@@ -992,6 +984,7 @@ extension PlaybackController {
         }
         var fields: [String: DiagnosticFieldValue] = [:]
         if AppDiagnostics.isEnabled {
+            diagnostics.sample(player: player)
             fields = runtimeSnapshotFields()
             fields["keep_up"] = .bool(current.isPlaybackLikelyToKeepUp)
             fields["adaptive_bitrate_enabled"] = .bool(adaptiveBitrateEnabled)
@@ -1141,6 +1134,7 @@ extension PlaybackController {
         let codes = Self.startupDeadlineCodes(in: playerItem)
         if attemptStartupDeadlineRetry(codes: codes, trigger: "error_log") { return }
         if AppDiagnostics.isEnabled {
+            diagnostics.sample(player: player)
             var fields = runtimeSnapshotFields()
             fields["error_log_codes"] = .text(codes.map(String.init).joined(separator: ","))
             recordPlaybackDiagnostic("playback.startup_deadline_failure", fields: fields)

@@ -25,6 +25,12 @@ the deadline, re-arming and release with a fair polling clock. Other runs collap
 quiet interval into a single tick. Time here represents observed uptime under regular
 polling. The model makes no wall-clock promise while the UI is suspended.
 
+A paused or stalled player can report the same position on every poll. The controller
+still checks the deadline before the scrub store suppresses an unchanged UI update.
+`Mutant-SeekPollOnlyWhilePlaying` strands a hold by tying the poll to playback.
+The Swift test `pausedScrubberTickReleasesExpiredHoldWithoutPublishingAnUnchangedPosition`
+checks this boundary in the shared window and Cinema clock.
+
 The focused run separates a five-rebuild allowance from four playback generations. Seek
 completion IDs have their own bound and never wrap. The tests in `PlaybackPositionModelsTests`
 check the Swift timer at 11.9 and 12 seconds. The mutants cover early release, a missing

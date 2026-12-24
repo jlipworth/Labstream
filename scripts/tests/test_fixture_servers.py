@@ -18,6 +18,7 @@ sys.path.insert(0, str(SCRIPTS))
 import fixture_media as media  # noqa: E402
 
 servers = load_script("fixture_servers", SCRIPTS / "fixture-servers.py")
+app_check = load_script("fixture_app_check", SCRIPTS / "fixture-app-check.py")
 
 STATE = {
     "media": "/media",
@@ -58,10 +59,74 @@ class MediaTests(unittest.TestCase):
         self.assertFalse([path for path in outputs if path.startswith("/") or ".." in path])
 
 
+class AppSeekTests(unittest.TestCase):
+    def test_expanded_stats_reads_the_path_heading_only_in_stats(self):
+        heading = "    AXStaticText AXValue=Copying video"
+        self.assertIsNone(app_check.delivery([heading]))
+        self.assertEqual(app_check.delivery([heading, "AXRadioGroup AXIdentifier=playback.stats.sections"]),
+                         "Copying video")
+        self.assertEqual(app_check.delivery([
+            "AXUnknown AXIdentifier=playback.stats.summary AXDescription=Direct play. Playing the original file."
+        ]), "Direct play")
+
+    @mock.patch.object(app_check.time, "sleep")
+    def test_jump_waits_for_advancement_and_a_plausible_buffer(self, _sleep):
+        app = mock.Mock()
+        app.lines.side_effect = [
+            ["AXStaticText AXValue=8:15"], ["AXStaticText AXValue=8:00"], ["AXStaticText AXValue=8:00"],
+            ["AXStaticText AXValue=8:02"], ["AXStaticText AXValue=Latency, 1.5 s"],
+            ["AXStaticText AXValue=Buffer ahead, 0.0 s"], ["AXStaticText AXValue=Buffer ahead, 300 s"],
+            ["AXStaticText AXValue=Buffer ahead, 87.4 s"],
+        ]
+        result = app_check.check_seek(app, pathlib.Path("player.png"), 5, 600)
+        self.assertEqual(result, "8:00 reached 482s with 87.4s buffered")
+        app.ui.assert_any_call("press", "--label", "Part 5, 8:00", "--role", "AXButton")
+
+    @mock.patch.object(app_check.time, "sleep")
+    def test_reveals_controls_after_the_seek_capture_before_opening_stats(self, _sleep):
+        app = mock.Mock()
+        app.lines.side_effect = [
+            ["AXStaticText AXValue=2:00"], ["AXStaticText AXValue=2:02"],
+            ["AXStaticText AXValue=Buffer ahead, 11.5 s"],
+        ]
+        app_check.check_seek(app, pathlib.Path("player.png"), 2, 600)
+        app.ui.assert_has_calls([
+            mock.call("capture", "--output", pathlib.Path("player-part-2.png")),
+            mock.call("action", "--identifier", "playback.surface", "--name", "Show playback controls"),
+            mock.call("press", "--identifier", "playback.menu.stats"),
+        ])
+
+    def test_pinned_seek_target_alone_does_not_prove_playback(self):
+        app = mock.Mock()
+        app.lines.return_value = ["AXStaticText AXValue=8:00"]
+        with mock.patch.object(app_check.time, "monotonic", side_effect=[0, 31]):
+            with self.assertRaisesRegex(app_check.CheckFailed, "seek to 8:00 did not advance"):
+                app_check.check_seek(app, pathlib.Path("player.png"), 5, 600)
+
+    @mock.patch.object(app_check.time, "sleep")
+    def test_stuck_zero_buffer_fails_after_a_backward_seek(self, _sleep):
+        app = mock.Mock()
+        app.lines.side_effect = [
+            ["AXStaticText AXValue=2:00"], ["AXStaticText AXValue=2:02"],
+            ["AXStaticText AXValue=Buffer ahead, 0.0 s"]
+        ]
+        with mock.patch.object(app_check.time, "monotonic", side_effect=[0, 1, 2, 11]):
+            with self.assertRaisesRegex(app_check.CheckFailed, "unexpected buffer after seeking to 2:00"):
+                app_check.check_seek(app, pathlib.Path("player.png"), 2, 600)
+
+
 class ServerTests(unittest.TestCase):
     def test_images_are_pinned_by_digest(self):
         for image in servers.IMAGES.values():
             self.assertRegex(image, r"@sha256:[0-9a-f]{64}$")
+
+    def test_plex_can_prepare_the_whole_seek_fixture_before_throttling(self):
+        with mock.patch.object(servers, "call") as call:
+            servers.configure_plex()
+        call.assert_called_once()
+        self.assertEqual(call.call_args.args, ("plex", "/:/prefs", "PUT"))
+        film = next(movie for movie in media.MOVIES if movie.title == "Amber Coast")
+        self.assertEqual(call.call_args.kwargs["query"]["TranscoderThrottleBuffer"], film.seconds)
 
     def test_servers_publish_on_loopback_only(self):
         with mock.patch.object(servers, "docker", return_value="2") as docker:
