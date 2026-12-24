@@ -52,7 +52,14 @@ struct AppRuntime {
         let clientIdentifier = keychain.clientIdentifier() ?? UUID().uuidString
         let identity = PlatformClientIdentity.make(clientIdentifier: clientIdentifier)
         let model = AppModel(identity: identity, activeBackend: keychain.selectedBackend)
+        #if DEBUG || PERFORMANCE_AUDIT
+        let fixtureServer = DebugFixtureServerSession.current
+        let authManager = AuthManager(
+            appModel: model, keychain: keychain,
+            plexSessionDiscoverer: fixtureServer.map { session in { _ in session.plexDiscovery } })
+        #else
         let authManager = AuthManager(appModel: model, keychain: keychain)
+        #endif
         let artworkPipeline = ArtworkPipeline()
 
         #if os(tvOS)
@@ -136,7 +143,10 @@ final class SessionBootstrap {
 private enum AppKeychainService {
     static func makeStore() -> KeychainStore {
         #if DEBUG
-        if DebugUITestLaunchConfiguration.isEnabled { return .uiFixture() }
+        if DebugUITestLaunchConfiguration.isEnabled { return .inMemory() }
+        #endif
+        #if DEBUG || PERFORMANCE_AUDIT
+        if let fixtureServer = DebugFixtureServerSession.current { return fixtureServer.makeKeychain() }
         #endif
         #if os(macOS)
         if let service = Bundle.main.object(forInfoDictionaryKey: "LabstreamKeychainService") as? String,
