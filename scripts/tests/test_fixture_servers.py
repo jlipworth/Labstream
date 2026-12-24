@@ -82,6 +82,20 @@ class AppSeekTests(unittest.TestCase):
         self.assertEqual(result, "8:00 reached 482s with 87.4s buffered")
         app.ui.assert_any_call("press", "--label", "Part 5, 8:00", "--role", "AXButton")
 
+    @mock.patch.object(app_check.time, "sleep")
+    def test_reveals_controls_after_the_seek_capture_before_opening_stats(self, _sleep):
+        app = mock.Mock()
+        app.lines.side_effect = [
+            ["AXStaticText AXValue=2:00"], ["AXStaticText AXValue=2:02"],
+            ["AXStaticText AXValue=Buffer ahead, 11.5 s"],
+        ]
+        app_check.check_seek(app, pathlib.Path("player.png"), 2, 600)
+        app.ui.assert_has_calls([
+            mock.call("capture", "--output", pathlib.Path("player-part-2.png")),
+            mock.call("action", "--identifier", "playback.surface", "--name", "Show playback controls"),
+            mock.call("press", "--identifier", "playback.menu.stats"),
+        ])
+
     def test_pinned_seek_target_alone_does_not_prove_playback(self):
         app = mock.Mock()
         app.lines.return_value = ["AXStaticText AXValue=8:00"]

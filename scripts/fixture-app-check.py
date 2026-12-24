@@ -78,6 +78,8 @@ def check_seek(app: App, picture: Path, chapter: int, duration: int) -> str:
             app.ui(*reveal)
         time.sleep(0.25)
     app.ui("capture", "--output", prefix.with_suffix(".png"))
+    # Resuming playback can rearm auto-hide while the screenshot is being taken.
+    app.ui(*reveal)
     app.ui("press", "--identifier", "playback.menu.stats")
     deadline = time.monotonic() + 8
     while True:
