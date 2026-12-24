@@ -21,8 +21,8 @@ final class LabstreamVisionLiveFixtureServerUITests: XCTestCase {
         XCTAssertTrue(film.waitForExistence(timeout: 20))
         checkpoint("home")
         film.tap()
-        let summary = app.staticTexts.matching(NSPredicate(format: "label == %@", "Synthetic fixture S01E03.")).firstMatch
-        XCTAssertTrue(summary.waitForExistence(timeout: 10), "detail page for the tapped film")
+        let episode = app.staticTexts["S1E3"].firstMatch
+        XCTAssertTrue(episode.waitForExistence(timeout: 10), "detail page for the tapped film")
         let play = app.buttons.matching(NSPredicate(format: "label IN %@", ["Play", "Resume"])).firstMatch
         XCTAssertTrue(play.waitForExistence(timeout: 10))
         checkpoint("detail")
@@ -39,7 +39,7 @@ final class LabstreamVisionLiveFixtureServerUITests: XCTestCase {
         checkpoint("paused-film")
         close.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout: 10))
-        XCTAssertTrue(summary.waitForExistence(timeout: 10))
+        XCTAssertTrue(episode.waitForExistence(timeout: 10))
         XCTAssertTrue(play.isHittable, "returned to the same film")
     }
 

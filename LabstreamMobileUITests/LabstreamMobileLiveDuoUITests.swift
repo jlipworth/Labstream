@@ -109,12 +109,14 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
         }
         XCTAssertTrue(card.isHittable, "first card hittable (\(label))")
         checkpoint("duo-home-\(label)")
+        let top = app.staticTexts["Continue Watching"].firstMatch, start = top.frame.minY
         try checkWideRail(in: app, column: column, window: window, label: label)
-        // Lower rails hold other Atlas Station cards, so go all the way back to the first rail.
-        let top = app.staticTexts["Continue Watching"].firstMatch
+        // Lower rails hold other Atlas Station cards, so go all the way back to the first rail. It
+        // counts as hittable while still under the title, so compare its position instead.
         // Short drags: a long one at the top pulls to refresh and empties the rails.
-        for _ in 0..<16 where !(top.exists && top.isHittable && card.isHittable) { drag(app, from: 0.4, to: 0.65) }
-        XCTAssertTrue(top.isHittable && card.isHittable, "back at the top of Home (\(label))")
+        func atTop() -> Bool { top.exists && top.frame.minY >= start - 1 }
+        for _ in 0..<16 where !atTop() { drag(app, from: 0.4, to: 0.65) }
+        XCTAssertTrue(atTop() && card.isHittable, "back at the top of Home (\(label))")
         // The Settings toolbar item sits in the column, never over a card.
         let settings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.exists && settings.isHittable, "Settings toolbar item (\(label))")
