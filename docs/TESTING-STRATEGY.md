@@ -524,6 +524,11 @@ changes the fixture's resume position. Use `--backend` to limit it to one server
 For Jellyfin, repeat with `--quality 8000` and confirm Stats shows transcoding. Start
 around 2:05 to exercise the reported resume followed by a seek past the initial buffer.
 
+The Docker Plex fixture lets its transcoder prepare 600 seconds, the length of the chaptered
+film. With a shorter window, Plex sometimes stopped serving a requested segment after
+throttling a remux. The app keeps its usual buffer target and still requests new segments
+after the jump. This check does not cover a real server’s default throttle behavior.
+
 If Plex stalls, check the server log and run `docker exec labstream-fixture-plex df -h /transcode`
 during playback. Plex writes temporary HLS segments there even when copying video. Docker’s
 virtual disk can fill while the host still has free space. Check whether the server delivered

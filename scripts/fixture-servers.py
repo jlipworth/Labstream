@@ -179,11 +179,19 @@ def plex_xml(path: str, method: str = "GET", **query) -> ET.Element:
     return ET.fromstring(raw) if raw.strip() else ET.Element("MediaContainer")
 
 
-def provision_plex(root: Path) -> dict:
-    machine = wait_for("plex startup", lambda: plex_xml("/identity").get("machineIdentifier"))
+def configure_plex() -> None:
+    # The pinned server can throttle its remux job just as a seek requests a new
+    # segment, then leave that request unanswered. Let it prepare all of Amber Coast.
+    # AVPlayer still has a shorter buffer and must fetch the chapter at 8:00.
     call("plex", "/:/prefs", "PUT", query={
         "FriendlyName": "Labstream Fixtures", "sendCrashReports": 0, "PublishServerOnPlexOnlineKey": 0,
-        "DlnaEnabled": 0, "GdmEnabled": 0, "RelayEnabled": 0, "AcceptedEULA": 1, "OnDeckWindow": 16})
+        "DlnaEnabled": 0, "GdmEnabled": 0, "RelayEnabled": 0, "AcceptedEULA": 1, "OnDeckWindow": 16,
+        "TranscoderThrottleBuffer": 600})
+
+
+def provision_plex(root: Path) -> dict:
+    machine = wait_for("plex startup", lambda: plex_xml("/identity").get("machineIdentifier"))
+    configure_plex()
     # The "none" agent never looks titles up online.
     kinds = {"movies": ("movie", "Plex Movie"), "tvshows": ("show", "Plex TV Series"), "music": ("artist", "Plex Music")}
     keys = {}
@@ -349,7 +357,8 @@ def create(backend: str, root: Path) -> None:
 @functools.cache  # Read the source once, so an edit during a run cannot change the key.
 def revision(backend: str) -> str:
     """Identifies a provisioned state: the media, the server image and the code that set it up."""
-    code = [provision_plex, plex_describe_movies, plex_describe_catalog, plex_describe_tracks, plex_edit] if backend == "plex" else [
+    code = [configure_plex, provision_plex, plex_describe_movies, plex_describe_catalog,
+            plex_describe_tracks, plex_edit] if backend == "plex" else [
         provision_media_browser, media_browser_headers]
     parts = [media.recipe_hash(), IMAGES[backend], json.dumps(LIBRARIES), *map(inspect.getsource, code)]
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:12]

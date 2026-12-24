@@ -120,6 +120,14 @@ class ServerTests(unittest.TestCase):
         for image in servers.IMAGES.values():
             self.assertRegex(image, r"@sha256:[0-9a-f]{64}$")
 
+    def test_plex_can_prepare_the_whole_seek_fixture_before_throttling(self):
+        with mock.patch.object(servers, "call") as call:
+            servers.configure_plex()
+        call.assert_called_once()
+        self.assertEqual(call.call_args.args, ("plex", "/:/prefs", "PUT"))
+        film = next(movie for movie in media.MOVIES if movie.title == "Amber Coast")
+        self.assertEqual(call.call_args.kwargs["query"]["TranscoderThrottleBuffer"], film.seconds)
+
     def test_servers_publish_on_loopback_only(self):
         with mock.patch.object(servers, "docker", return_value="2") as docker:
             for backend in servers.IMAGES:
