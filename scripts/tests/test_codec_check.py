@@ -1,5 +1,6 @@
 import contextlib
 import io
+import itertools
 import json
 import math
 import pathlib
@@ -118,6 +119,28 @@ class RecorderTests(unittest.TestCase):
         self.addCleanup(recorder.shutdown)
         recorder.record("/library/parts/1/2/file.mp4?X-Plex-Token=t", 206, "video/mp4", b"")
         self.assertEqual((recorder.stream()[0], recorder.direct), (b"", {"/library/parts/1/2/file.mp4"}))
+
+
+class SkipTests(unittest.TestCase):
+    """Skip from 5 seconds with a clock that runs one second per read. A clock of None is hidden."""
+
+    def skip(self, clocks, playing=True):
+        reads, now = iter([5, *clocks]), itertools.count()
+        app = mock.Mock(lines=lambda: ["playback.surface"] if playing else [], ui=mock.Mock(return_value={"status": "passed"}))
+        with mock.patch.object(check, "player_seconds", side_effect=lambda lines: next(reads)), \
+                mock.patch.object(check.time, "monotonic", side_effect=lambda: next(now)), mock.patch.object(check.time, "sleep"):
+            return check.skip_ahead(app, pathlib.Path("a"))
+
+    def test_hidden_clock_is_brought_back(self):
+        self.assertEqual(self.skip([15, None, None, 18]), ("ok", 18.5))
+
+    def test_clock_that_stays_put_is_stuck(self):
+        self.assertEqual(self.skip([5] * 30)[0], "stuck")
+
+    def test_unreadable_clock_or_ended_clip_is_not_a_playback_failure(self):
+        for playing, reason in ((True, "could not be read"), (False, "clip ended")):
+            with self.assertRaisesRegex(check.CheckFailed, reason):
+                self.skip([None] * 30, playing)
 
 
 class ReportTests(unittest.TestCase):

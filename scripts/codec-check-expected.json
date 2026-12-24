@@ -971,6 +971,14 @@
    "sound": "ok",
    "stream": "hevc, Main 10, HLG, aac 2ch"
   },
+  "mpeg2i": {
+   "delivery": "Transcoding after asking",
+   "picture": "ok",
+   "receives": "video 576p, HDR \u2014",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, Main, SDR, ac3 2ch"
+  },
   "music-aac": {
    "delivery": "Direct play",
    "sound": "original file",
@@ -1055,6 +1063,14 @@
    "seek": "ok",
    "sound": "ok",
    "stream": "h264, High, SDR, aac 6ch"
+  },
+  "vc1": {
+   "delivery": "Transcoding after asking",
+   "picture": "ok",
+   "receives": "video 480p, HDR \u2014",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 2ch"
   }
  }
 }

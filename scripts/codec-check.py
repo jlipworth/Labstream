@@ -387,14 +387,18 @@ def stuck(first: int | None, now: int | None) -> str:
     return "stuck: the player clock did not move"
 
 
+def show_controls(app: App) -> None:
+    """The player's controls and clock hide after five seconds. Opening and closing Stats brings them back."""
+    app.ui("press", "--identifier", "playback.menu.stats", "--timeout", 2, required=False)
+    app.ui("press", "--identifier", "playback.menu.close", "--timeout", 1, required=False)
+
+
 def press_control(app: App, identifier: str) -> None:
-    """Press a player control. They hide after five seconds; opening and closing Stats brings them back."""
     deadline = time.monotonic() + 15
     while app.ui("press", "--identifier", identifier, "--first", required=False).get("status") != "passed":
         if time.monotonic() > deadline:
             raise CheckFailed(f"{identifier} never appeared")
-        app.ui("press", "--identifier", "playback.menu.stats", "--timeout", 2, required=False)
-        app.ui("press", "--identifier", "playback.menu.close", "--timeout", 1, required=False)
+        show_controls(app)
 
 
 def open_library(app: App, name: str) -> None:
@@ -503,15 +507,23 @@ def skip_ahead(app: App, folder: Path) -> tuple[str, float]:
     """Skip ten seconds, let the clock run on for three, and take the third screenshot."""
     before = player_seconds(app.lines()) or 0
     press_control(app, "playback.skip.10")
-    deadline, landed = time.monotonic() + 15, None
+    deadline, landed, seen = time.monotonic() + 15, None, None
     while time.monotonic() < deadline:
-        now = player_seconds(app.lines())
-        if now is not None and now >= before + 9:
+        now = player_seconds(lines := app.lines())
+        if now is None:
+            if not any("playback.surface" in line for line in lines):
+                raise CheckFailed("the clip ended before the skip could be checked")
+            show_controls(app)
+            continue
+        seen = now
+        if now >= before + 9:
             landed = now if landed is None else landed
             if now >= landed + 3:
                 app.ui("capture", "--output", folder / "seek.png")
                 return "ok", now + 0.5
         time.sleep(0.2)
+    if seen is None:
+        raise CheckFailed("the player clock could not be read after the skip")
     app.ui("capture", "--output", folder / "seek.png", required=False)
     return "stuck", 0
 
@@ -602,6 +614,8 @@ def main() -> int:
                 # Says nothing about the codec, so try once more. A codec failure is never retried.
                 if not result["delivery"].startswith(NOT_CHECKED) or tries == 2:
                     results[clip.id] = result
+                else:
+                    print(f"{backend:<9} {clip.id:<16} trying again, {result['delivery']}", flush=True)
             again = ", second try" if tries == 2 else ""
             print(f"{backend:<9} {clip.id:<16} {' | '.join(v if k in ('delivery', 'receives', 'stream') else f'{k} {v}' for k, v in results[clip.id].items())}  ({time.monotonic() - began:.0f}s{again})", flush=True)
         if app:
