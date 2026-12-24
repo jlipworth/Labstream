@@ -3,10 +3,10 @@
 `scripts/app-store-screenshots.py` has two capture modes that share one export format and
 validator:
 
-- **Fixture mode** (`capture`) drives the real native shells with the Debug-only synthetic browse
-  catalog and launch routes. It does not authenticate, contact a media server, or read persisted
-  accounts. Its images are **layout evidence only**: every manifest says so, and none may be
-  uploaded.
+- **Fixture mode** (`capture`) opens the Debug app on set screens of the
+  [local fixture servers](TESTING-STRATEGY.md)' generated library. Run `scripts/fixture-servers.py up`
+  first. It uses no personal account or outside server. Its images are **layout evidence only**:
+  every manifest says so, and none may be uploaded.
 - **Live-catalog mode** (`live start|shot|drive|finish`) captures an ordinary signed-in session
   against the controlled licensed review catalog. The exporter launches the installed app with no
   arguments at all, a person (or `live drive`) signs in and navigates normally, and each shot

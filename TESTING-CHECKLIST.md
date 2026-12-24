@@ -17,7 +17,7 @@ library screenshots into committed evidence.
 
 | Lane | Minimum setup | What this lane can prove |
 | --- | --- | --- |
-| visionOS simulator | Worktree simulator with synthetic browse or player fixture, or an authorized live session | Shared compile/UI flow, routing, settings, browse, deterministic simulator checks; not headset rendering or durable off-head background behavior |
+| visionOS simulator | Worktree simulator with the fixture servers or the player fixture, or an authorized live session | Shared compile/UI flow, routing, settings, browse, deterministic simulator checks; not headset rendering or durable off-head background behavior |
 | Apple Vision Pro | Signed device build, awake/paired headset, same network as the server | Real video/audio rendering, Custom Cinema, immersive transitions, off-head lifecycle, background download continuation |
 | iPhone simulator | `LabstreamMobile` on a compact-width simulator | Phone tab shell, login/browse/detail layout, player controls, orientation code paths; not PiP/AirPlay/cellular/background-device guarantees |
 | iPad simulator | `LabstreamMobile` on an iPad simulator | Adaptive sidebar, regular-width grids/sheets, shared player UI; not physical background transfer or external-route behavior |
