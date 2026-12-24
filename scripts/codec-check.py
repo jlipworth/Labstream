@@ -384,6 +384,21 @@ def value(lines: list[str], identifier: str) -> str | None:
     return found[0] if found else None
 
 
+def clock(lines: list[str]) -> int | None:
+    """The elapsed time. When only the total time can be read, that is not the clock."""
+    seconds = player_seconds(lines)
+    return seconds if seconds is not None and seconds < media.SECONDS else None
+
+
+def playing(lines: list[str]) -> bool:
+    return any("playback.surface" in line for line in lines)
+
+
+def ended_early(when: float, reading: int) -> bool:
+    """Whether a player that has closed itself did so before the clip can have run out."""
+    return reading + time.monotonic() - when < media.SECONDS - 3
+
+
 def watched(seen: list[tuple[float, int]]) -> bool:
     """Whether the clock was in sight for long enough to say that it stood still. `seen` is (when, reading)."""
     return bool(seen) and seen[-1][0] - seen[0][0] >= 5
@@ -410,8 +425,8 @@ def show_controls(app: App) -> None:
 
 def press_control(app: App, identifier: str) -> None:
     deadline = time.monotonic() + 15
-    while app.ui("press", "--identifier", identifier, "--first", required=False).get("status") != "passed":
-        if time.monotonic() > deadline:
+    while app.ui("press", "--identifier", identifier, "--first", "--timeout", 1, required=False).get("status") != "passed":
+        if time.monotonic() > deadline or not playing(app.lines()):
             raise CheckFailed(f"{identifier} never appeared")
         show_controls(app)
 
@@ -459,7 +474,7 @@ def play(app: App, name: str, folder: Path) -> dict:
         summary = value(lines, "playback.stats.summary") or summary
         app.ui("press", "--identifier", "playback.menu.close", "--timeout", 1, required=False)
         lines += app.lines()
-        now = player_seconds(lines)
+        now = clock(lines)
         if now is not None:
             seen.append((time.monotonic(), now))
         if summary and now is not None and now >= seen[0][1] + 1:
@@ -477,10 +492,16 @@ def play(app: App, name: str, folder: Path) -> dict:
     clocks = [now + 0.5, now + 0.5 + time.monotonic() - shot]
     app.ui("capture", "--output", folder / "second.png")
     seek, landed = skip_ahead(app, folder)
+    skipped = time.monotonic()
     if seek != "ended early":
-        press_control(app, "playback.close")
+        try:
+            press_control(app, "playback.close")
+        except CheckFailed:
+            if seek != "ok" or playing(app.lines()) or not ended_early(skipped, int(landed)):
+                raise
+            seek = "ended early"
     deadline = time.monotonic() + 10
-    while any("playback.surface" in line for line in app.lines()):
+    while playing(app.lines()):
         if time.monotonic() > deadline:
             raise CheckFailed("the player did not close")
         time.sleep(0.3)
@@ -501,7 +522,7 @@ def play_song(app: App, clip: media.Clip, folder: Path) -> dict:
     deadline, seen = time.monotonic() + 25, []
     while True:
         lines = app.lines()
-        now = player_seconds(lines) if any(f"nowPlaying.title AXValue={name}" in line for line in lines) else None
+        now = clock(lines) if any(f"nowPlaying.title AXValue={name}" in line for line in lines) else None
         # After a failure the app moves on to the next song, so a later title means ours was refused.
         current = [int(m.group(1)) for line in lines if (m := re.search(r"nowPlaying.title AXValue=Song (\d+)", line))]
         refused = any(f"Couldn't play “{name}”" in line for line in lines) or (current and current[0] > number)
@@ -522,14 +543,17 @@ def play_song(app: App, clip: media.Clip, folder: Path) -> dict:
 
 def skip_ahead(app: App, folder: Path) -> tuple[str, float]:
     """Skip ten seconds, let the clock run on for three, and take the third screenshot."""
-    before = player_seconds(app.lines()) or 0
+    before = clock(app.lines()) or 0
     press_control(app, "playback.skip.10")
     deadline, landed, seen = time.monotonic() + 15, None, []
     while time.monotonic() < deadline:
-        now = player_seconds(lines := app.lines())
+        now = clock(lines := app.lines())
+        if any("Playback failed" in line for line in lines):
+            app.ui("capture", "--output", folder / "seek.png", required=False)
+            return "playback failed", 0
         if now is None:
-            if not any("playback.surface" in line for line in lines):
-                if seen and seen[-1][1] < media.SECONDS - 5:
+            if not playing(lines):
+                if seen and ended_early(*seen[-1]):
                     return "ended early", seen[-1][1]
                 raise CheckFailed("the clip ended before the skip could be checked")
             show_controls(app)
@@ -541,6 +565,8 @@ def skip_ahead(app: App, folder: Path) -> tuple[str, float]:
                 app.ui("capture", "--output", folder / "landed.png", required=False)  # Evidence, if the clip then ends early.
             if now >= landed + 3:
                 app.ui("capture", "--output", folder / "seek.png")
+                if any("Playback failed" in line for line in app.lines()):  # A busy Mac takes seconds over a screenshot.
+                    return "playback failed", 0
                 return "ok", now + 0.5
         time.sleep(0.2)
     if not watched(seen):
@@ -653,10 +679,17 @@ def main() -> int:
         recorder.shutdown()
         return results
 
+    busy = os.getloadavg()[1]
     with concurrent.futures.ThreadPoolExecutor(len(args.backend)) as pool:
         found = dict(zip(args.backend, pool.map(check_backend, args.backend)))
     (OUTPUT / "results.json").write_text(json.dumps(found, indent=1, sort_keys=True) + "\n")
     expected = json.loads(EXPECTED.read_text()) if EXPECTED.exists() else {}
+    busy = max(busy, os.getloadavg()[1])
+    overloaded = busy > 2 * (os.cpu_count() or 1)
+    if overloaded:
+        print(f"OVERLOADED  This Mac's load reached {busy:.0f} on {os.cpu_count()} cores. Playback can fail from that alone, so repeat any changed result when it is quiet.")
+    if args.update and overloaded:
+        raise SystemExit("Nothing recorded, because the Mac was overloaded.")
     if args.update:
         for backend, results in found.items():
             for clip, result in results.items():

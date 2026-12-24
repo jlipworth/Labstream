@@ -553,9 +553,9 @@ unlocked screen. It keeps the display awake while it runs, and stops if the scre
 | `scripts/codec-check.py --down` | Delete its servers. The clips stay in the cache. |
 
 The repository holds only the recipe, `scripts/codec_media.py`. It makes the clips on each machine with
-pinned tools, checks each one with ffprobe, and decodes it in full. Formats that free tools cannot
-make come from FFmpeg's public test samples, pinned by checksum. No clip comes from a real film. The
-clips take about 270 MB in the same cache as the fixture media.
+pinned tools, checks the format and the length of picture and sound with ffprobe, and decodes it in
+full. Formats that free tools cannot make come from FFmpeg's public test samples, pinned by checksum.
+No clip comes from a real film. The clips take about 300 MB in the same cache as the fixture media.
 
 For each clip the check records:
 
@@ -566,7 +566,7 @@ For each clip the check records:
   of the frame. A black or frozen picture, or one more than 1.5 seconds away from the player's clock,
   fails;
 - **seek** — the same after skipping ten seconds. `ended early` means the player closed itself while its
-  clock was still well short of the end;
+  clock was still well short of the end, and `playback failed` that the app showed its error;
 - **sound** — the tone in each channel of the delivered bytes, or its level for a public sample.
 
 Songs are played from an album. They have no picture, and the check does not skip through them.
@@ -577,6 +577,10 @@ and fails when it changes, including when it is fixed. A problem that comes and 
 outcome seen. `not checked` means the script could not drive the app or Plex could not download a
 decoder. It is tried twice, never recorded, and says nothing about the codec. Screenshots, measured
 times and delivered streams stay in the ignored `build/codec-check/` directory.
+
+Run it on a Mac that is not busy. Real playback stalls and fails when other builds or simulators take
+the processor, so the check prints `OVERLOADED` above twice as much load as there are cores, and then
+refuses to record results.
 
 The check does not listen to the speakers. HDR output, Atmos, other Apple devices and slow networks
 still need their own evidence. [The CI job](MACOS-CI.md#codec-playback) runs the same command.

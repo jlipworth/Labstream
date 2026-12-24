@@ -128,9 +128,13 @@ class SkipTests(unittest.TestCase):
     def skip(self, clocks, playing=True):
         reads, now = iter([5, *clocks]), itertools.count()
         app = mock.Mock(lines=lambda: ["playback.surface"] if playing else [], ui=mock.Mock(return_value={"status": "passed"}))
-        with mock.patch.object(check, "player_seconds", side_effect=lambda lines: next(reads)), \
+        with mock.patch.object(check, "clock", side_effect=lambda lines: next(reads)), \
                 mock.patch.object(check.time, "monotonic", side_effect=lambda: next(now)), mock.patch.object(check.time, "sleep"):
             return check.skip_ahead(app, pathlib.Path("a"))
+
+    def test_total_time_is_not_taken_for_the_clock(self):
+        self.assertEqual(check.clock(["AXStaticText AXValue=0:07", "AXStaticText AXValue=0:30"]), 7)
+        self.assertIsNone(check.clock(["AXStaticText AXValue=0:30"]))
 
     def test_hidden_clock_is_brought_back(self):
         self.assertEqual(self.skip([15, None, None, 18]), ("ok", 18.5))
@@ -140,6 +144,15 @@ class SkipTests(unittest.TestCase):
 
     def test_player_that_closes_itself_mid_clip_ended_early(self):
         self.assertEqual(self.skip([15, 16, None], playing=False)[0], "ended early")
+
+    def test_player_that_closes_at_the_real_end_did_not_end_early(self):
+        with mock.patch.object(check.time, "monotonic", return_value=100):
+            self.assertTrue(check.ended_early(98, 16))
+            self.assertFalse(check.ended_early(88, 16))
+
+    def test_error_after_a_skip_is_reported_as_one(self):
+        app = mock.Mock(lines=lambda: ["playback.surface", "Playback failed"], ui=mock.Mock(return_value={"status": "passed"}))
+        self.assertEqual(check.skip_ahead(app, pathlib.Path("a"))[0], "playback failed")
 
     def test_clock_first_seen_as_the_clip_ends_is_not_stuck(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -176,6 +189,11 @@ class ReportTests(unittest.TestCase):
 
 
 class ClipTests(unittest.TestCase):
+    def test_length_is_measured_for_picture_and_sound_separately(self):
+        packets = [{"codec_type": "video", "dts_time": str(1.4 + n), "duration_time": "1"} for n in range(19)]
+        packets += [{"codec_type": "audio", "pts_time": str(1.4 + n), "duration_time": "1"} for n in range(30)]
+        self.assertEqual({k: round(v) for k, v in media.lengths({"packets": packets}).items()}, {"video": 19, "audio": 30})
+
     def test_clips_have_unique_ids_and_titles_without_codec_words(self):
         self.assertEqual(len({clip.id for clip in media.CLIPS}), len(media.CLIPS))
         titles = [media.title(clip) for clip in media.CLIPS]

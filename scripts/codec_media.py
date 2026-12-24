@@ -239,7 +239,7 @@ HEVC, HEVC10 = {"codec": "hevc", "profile": "Main"}, {"codec": "hevc", "profile"
 RAW: dict = {"source": "out.hevc audio.mka", "mux": f"--default-duration 0:{RATE}fps"}
 
 
-def dts(id: str, name: str, sample: str, profile: str, channels: int, repeats: int = 340, unpack: bool = True) -> Clip:
+def dts(id: str, name: str, sample: str, profile: str, channels: int, repeats: int = 500, unpack: bool = True) -> Clip:
     return Clip(id, "audio", name, looped(name, sample, "dts", repeats, unpack), "mkv",
                 {"audio": "dts", "audio_profile": profile, "channels": channels}, samples=(sample,), generated=False)
 
@@ -269,7 +269,7 @@ VIDEO = [
          HEVC10 | {"hdr": "DV 8.1 HDR10+"}, **RAW),
     Clip("av1", "video", "AV1 10-bit", film("AV1 10 bit", "-c:v libsvtav1 -preset 10 -crf 42 -g 48", "mkv", "yuv420p10le"), "mkv", {"codec": "av1", "profile": "Main"}),
     Clip("vc1", "video", "VC-1",
-         "for i in $(seq 8); do cat /samples/vc1.vc1; done > all.vc1\n"  # This FFmpeg sometimes crashes on raw VC-1, so mkvmerge reads it.
+         "for i in $(seq 13); do cat /samples/vc1.vc1; done > all.vc1\n"  # This FFmpeg sometimes crashes on raw VC-1, so mkvmerge reads it.
          + SIDE_AUDIO, "mkv",
          {"codec": "vc1", "profile": "Advanced"}, source="all.vc1 audio.mka", mux="--default-duration 0:25fps", samples=("vc1.vc1",), generated=False),
     Clip("mpeg2i", "video", "MPEG-2 576i",
@@ -278,20 +278,20 @@ VIDEO = [
 ]
 AUDIO = [
     Clip("eac3", "audio", "E-AC-3 5.1", sound("EAC3", "5.1(side)", "-c:a eac3 -b:a 384k", "mp4"), "mp4", {"audio": "eac3", "channels": 6}, layout="5.1(side)"),
-    Clip("eac3-atmos", "audio", "E-AC-3 with Atmos", looped("EAC3 Atmos", "eac3-atmos.eac3", "eac3", 5), "mkv",
+    Clip("eac3-atmos", "audio", "E-AC-3 with Atmos", looped("EAC3 Atmos", "eac3-atmos.eac3", "eac3", 6), "mkv",
          {"audio": "eac3", "audio_profile": "Dolby Digital Plus + Dolby Atmos", "channels": 8}, samples=("eac3-atmos.eac3",), generated=False),
     Clip("ac3", "audio", "AC-3 5.1", sound("AC3", "5.1(side)", "-c:a ac3 -b:a 448k", "mkv"), "mkv", {"audio": "ac3", "channels": 6}, layout="5.1(side)"),
     Clip("aac", "audio", "AAC-LC 5.1", sound("AAC", "5.1", "-c:a aac -b:a 320k", "mkv"), "mkv", {"audio": "aac", "audio_profile": "LC", "channels": 6}, layout="5.1"),
     Clip("he-aac", "audio", "HE-AAC 5.1", f"$FF {picture('HE AAC', size=SMALL)} -i /work/aach.m4a -map 0:v -map 1:a {X264} -c:a copy -t {SECONDS} out.mkv", "mkv",
          {"audio": "aac", "audio_profile": "HE-AAC", "channels": 6}, layout="5.1", macos="aach"),
     Clip("truehd", "audio", "TrueHD 5.1", sound("TrueHD", "5.1(side)", "-c:a truehd -strict -2", "mkv"), "mkv", {"audio": "truehd", "channels": 6}, layout="5.1(side)"),
-    Clip("truehd-atmos", "audio", "TrueHD 7.1 with Atmos", looped("TrueHD Atmos", "truehd-atmos.thd", "thd", 200), "mkv",
+    Clip("truehd-atmos", "audio", "TrueHD 7.1 with Atmos", looped("TrueHD Atmos", "truehd-atmos.thd", "thd", 300), "mkv",
          {"audio": "truehd", "audio_profile": "Dolby TrueHD + Dolby Atmos", "channels": 8}, samples=("truehd-atmos.thd",), generated=False),
     Clip("dts", "audio", "DTS 5.1", sound("DTS", "5.1(side)", "-c:a dca -strict -2 -b:a 1509k", "mkv"), "mkv", {"audio": "dts", "audio_profile": "DTS", "channels": 6}, layout="5.1(side)"),
     dts("dts-hd-ma", "DTS-HD MA 5.1", "ma51.dtshd", "DTS-HD MA", 6),
     dts("dts-hd-ma-71", "DTS-HD MA 7.1", "ma71.dtshd", "DTS-HD MA", 8),
     dts("dts-hd-hra", "DTS-HD HRA 5.1", "hra51.dtshd", "DTS-HD HRA", 6),
-    dts("dts-x", "DTS-X", "dtsx.dts", "DTS-HD MA + DTS:X", 8, repeats=1000, unpack=False),
+    dts("dts-x", "DTS-X", "dtsx.dts", "DTS-HD MA + DTS:X", 8, repeats=1500, unpack=False),
     Clip("flac", "audio", "FLAC 5.1", sound("FLAC", "5.1", "-c:a flac", "mkv"), "mkv", {"audio": "flac", "channels": 6}, layout="5.1"),
     Clip("opus", "audio", "Opus 5.1", sound("Opus", "5.1", "-c:a libopus -b:a 256k", "mkv"), "mkv", {"audio": "opus", "channels": 6}, layout="5.1"),
     Clip("pcm", "audio", "PCM 24-bit 5.1", sound("PCM", "5.1", "-c:a pcm_s24le", "mkv"), "mkv", {"audio": "pcm_s24le", "channels": 6}, layout="5.1"),
@@ -453,6 +453,7 @@ def _build(clips: list[Clip], architecture: str, cpus: int) -> dict[str, str]:
 
 PROBE = """cd /clips && for f in "$@"; do
   timeout 100 $FP -v error -show_streams -show_format -show_frames -read_intervals %+#40 -of json "$f" > /out/"$f".json 2>/dev/null
+  timeout 100 $FP -v error -show_entries packet=codec_type,pts_time,dts_time,duration_time -of json "$f" > /out/"$f".packets 2>/dev/null
   timeout 100 $FF -nostdin -v error -i "$f" -f null - 2> /out/"$f".err || echo failed >> /out/"$f".err
 done"""
 
@@ -462,8 +463,7 @@ def facts(probe: dict) -> dict:
     streams = probe.get("streams", [])
     video = next((s for s in streams if s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic")), None)
     audio = next((s for s in streams if s["codec_type"] == "audio"), {})
-    found = {"audio": audio.get("codec_name"), "audio_profile": audio.get("profile"), "channels": audio.get("channels"),
-             "seconds": float(probe.get("format", {}).get("duration", 0))}
+    found = {"audio": audio.get("codec_name"), "audio_profile": audio.get("profile"), "channels": audio.get("channels")}
     if video:
         sides = {d["side_data_type"] for f in probe.get("frames", []) for d in f.get("side_data_list", [])}
         record = next((d for d in video.get("side_data_list", []) if "dv_profile" in d), None)
@@ -473,6 +473,18 @@ def facts(probe: dict) -> dict:
         found |= {"codec": video["codec_name"], "profile": video.get("profile"), "tag": video.get("codec_tag_string"), "height": video.get("height"),
                   "interlaced": video.get("field_order", "progressive") not in ("progressive", "unknown"), "hdr": hdr}
     return found
+
+
+def lengths(probe: dict) -> dict[str, float]:
+    """How long the picture and the sound really last. The file's own duration is only that of its longest track,
+    and the app stops as soon as either one runs out."""
+    spans: dict[str, tuple[float, float]] = {}
+    for packet in probe.get("packets", []):
+        time = next((float(packet[key]) for key in ("pts_time", "dts_time") if key in packet), None)
+        if time is not None:
+            start, end = spans.get(packet["codec_type"], (time, time))
+            spans[packet["codec_type"]] = min(start, time), max(end, time + float(packet.get("duration_time", 0)))
+    return {kind: end - start for kind, (start, end) in spans.items()}
 
 
 def _verify(clips: list[Clip], cpus: int) -> dict[str, str]:
@@ -487,12 +499,13 @@ def _verify(clips: list[Clip], cpus: int) -> dict[str, str]:
                 "-v", f"{CACHE / 'clips'}:/clips:ro", "-v", f"{name}:/out", "--entrypoint", "bash", FFMPEG_IMAGE, "-c", PROBE, "probe", *group), "probing"), groups))
         for file, clip in names.items():
             found = facts(json.loads((Path(name) / f"{file}.json").read_text() or "{}"))
+            tracks = lengths(json.loads((Path(name) / f"{file}.packets").read_text() or "{}"))
             wrong = {key: found.get(key) for key, value in clip.expect.items() if found.get(key) != value}
             decode = (Path(name) / f"{file}.err").read_text().strip()
             if wrong:
                 errors[clip.id] = f"wrong format: got {wrong}, want { {k: clip.expect[k] for k in wrong} }"
-            elif abs(found["seconds"] - SECONDS) > 1.5:
-                errors[clip.id] = f"wrong length: {found['seconds']:.1f} s"
+            elif not tracks or any(not SECONDS - 0.5 < length < SECONDS + 1.5 for length in tracks.values()):
+                errors[clip.id] = f"wrong length: { {kind: round(length, 1) for kind, length in tracks.items()} }"
             elif decode:
                 errors[clip.id] = f"decode errors: {decode[:300]}"
             path = stored(clip)
