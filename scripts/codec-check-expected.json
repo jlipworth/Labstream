@@ -206,11 +206,12 @@
     "ok",
     "out of step with the player clock"
    ],
-   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. Sometimes Emby sends only about half of the clip, so the player closes early. It varies between runs. See #658.",
    "receives": "audio AAC 5.1",
    "seek": [
     "ok",
-    "out of step with the player clock"
+    "out of step with the player clock",
+    "ended early"
    ],
    "sound": "ok",
    "stream": "h264, High, SDR, aac 6ch"
@@ -419,11 +420,12 @@
     "ok",
     "out of step with the player clock"
    ],
-   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. Sometimes Emby sends only about half of the clip, so the player closes early. It varies between runs. See #658.",
    "receives": "audio AAC 5.1",
    "seek": [
     "ok",
-    "out of step with the player clock"
+    "out of step with the player clock",
+    "ended early"
    ],
    "sound": "ok",
    "stream": "h264, High, SDR, aac 6ch"
@@ -680,8 +682,12 @@
   "mpeg2i": {
    "delivery": "Transcoding after asking",
    "picture": "ok",
+   "problem": "Jellyfin: after a skip, playback sometimes fails when Jellyfin restarts its conversion (CoreMedia error -16046). It varies between runs. See #658.",
    "receives": "video 576p, HDR \u2014",
-   "seek": "ok",
+   "seek": [
+    "ok",
+    "playback failed"
+   ],
    "sound": "ok",
    "stream": "h264, High, SDR, ac3 2ch"
   },
