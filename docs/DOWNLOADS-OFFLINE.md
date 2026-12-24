@@ -380,9 +380,18 @@ sequenceDiagram
   already on disk are counted once.
   A blob refused for space keeps its resume authority and display watermark; it reports storage
   exhaustion without treating the blob as corrupt or restarting the transfer.
-- **Transient Range retries are bounded by durable progress.** Optimistic URLSession progress does
-  not reset the retry budget. Positive appends, including held-body drains, reset it; explicit user
-  start/Resume resets it too. Transport drops get four retries with delays of 1, 2, 4, and 8 seconds. Delayed retries hold the background completion
+- **A changed file starts at zero.** When segment validators disagree, the session retires the
+  old tasks, partial file, held segments and display watermark. Until the replacement reports
+  progress, its downloaded byte count is zero. Samples carry the attempt and train generation
+  so a delayed callback cannot restore discarded bytes. Progress stays monotonic across
+  segment handoffs and sleep within one train ([#624](https://github.com/jlipworth/Labstream/issues/624)).
+  The session allows three automatic restarts. The fourth change fails the transfer and leaves
+  Retry available. Downloading the same prefix again or rebuilding an authenticated request
+  keeps the charges. A deliberate Retry or Resume starts with a fresh allowance
+  ([#623](https://github.com/jlipworth/Labstream/issues/623)).
+- **Durable progress resets transient retries.** Positive appends, including held-body drains,
+  reset transport and offset retries. Optimistic URLSession progress leaves them unchanged.
+  Transport drops get four retries with delays of 1, 2, 4, and 8 seconds. Delayed retries hold the background completion
   gate through successor registration and check attempt, train epoch, and restart generation.
   Pause/Resume invalidates old timers while preserving already finished bodies.
 - **Stash sweeps respect in-process ownership.** Both temporary and durable held bodies are claimed

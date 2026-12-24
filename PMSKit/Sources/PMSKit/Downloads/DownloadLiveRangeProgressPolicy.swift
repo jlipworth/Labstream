@@ -22,7 +22,7 @@ public struct DownloadLiveRangeProgressSample: Equatable, Sendable {
 /// Samples deliberately have NO time-based staleness: an active background URLSession can keep
 /// writing while the suspended app receives no delegate callbacks, and expiring the last sample
 /// made the toolbar total fall to the durable checkpoint and jump back at wake. A sample lives
-/// exactly as long as its row stays `.downloading` (terminal/pause cleanup removes it).
+/// only while its attempt and train remain current and the row stays `.downloading`.
 public enum DownloadLiveRangeProgressPolicy {
     /// Bytes a task may contribute to the optimistic row total. A closed Range segment owns at
     /// most its requested body length. CFNetwork can report a cumulative `totalBytesWritten` across

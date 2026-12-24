@@ -191,9 +191,9 @@ public struct StaticRangeRetryKey: Hashable, Sendable {
 
 /// IO-free retry counters for the static byte-range transfer engine.
 ///
-/// These counters deliberately live outside generic URLSession retry state: progress callbacks can
-/// reset transient network retry counts, but they must not erase consecutive validator-change or
-/// Content-Range mismatch attempts until a response body is actually appended to the durable partial.
+/// A durable append can clear offset mismatches. It cannot prove that a restarted resource
+/// is stable, since it may be the very same prefix. Keep validator charges until the transfer
+/// ends or a user starts a new retry.
 public struct StaticRangeRetryBudget: Sendable, Equatable {
     public let maxValidatorChangeRestarts: Int
     public let maxOffsetMismatchRetries: Int
@@ -213,6 +213,14 @@ public struct StaticRangeRetryBudget: Sendable, Equatable {
     public mutating func reset(key: StaticRangeRetryKey) {
         validatorChangeRestarts[key] = nil
         offsetMismatchRetries[key] = nil
+    }
+
+    /// An authenticated rebuild may mint a successor attempt without starting a new
+    /// user retry. Only the owner that committed that handoff can move these charges.
+    public mutating func transferForRequestRebuild(from old: StaticRangeRetryKey, to new: StaticRangeRetryKey) {
+        guard old != new, old.downloadID == new.downloadID else { return }
+        validatorChangeRestarts[new] = validatorChangeRestarts.removeValue(forKey: old)
+        offsetMismatchRetries[new] = offsetMismatchRetries.removeValue(forKey: old)
     }
 
     public mutating func resetOffsetMismatch(key: StaticRangeRetryKey) {

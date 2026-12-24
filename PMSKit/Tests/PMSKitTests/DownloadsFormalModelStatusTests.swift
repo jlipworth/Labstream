@@ -580,8 +580,11 @@ struct DownloadsFormalModelStatusTests {
     func segmentBoundaryDipIsHeldBeforeTheEstimator() throws {
         let session = try #require(Self.repositoryText(
             "Labstream/Capabilities/Downloads/Core/BackgroundDownloadSession.swift"))
+        let manager = try #require(Self.repositoryText(
+            "Labstream/Capabilities/Downloads/Core/DownloadManager.swift"))
         #expect(session.contains("bytesAwaitingAppend: unaccountedClaimBytes + appendedDuringCallback")
-            && session.contains("onTransferRateSample?(rangeEntry.attemptKey, rateBytes, Date())"),
+            && session.contains("rateBytes: rateBytes, time: Date()")
+            && manager.contains("aggregateRateEstimator.sample(key, bytes: update.rateBytes, at: update.time)"),
                 "the range callback no longer hands rateSampleBytes' result to the estimator: re-derive Callback's `dip`")
 
         func answerAfterBoundary(hold: Bool, awaitingAppend: Int) -> Double? {

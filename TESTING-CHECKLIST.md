@@ -620,6 +620,12 @@ claiming background durability.
       fail, quiesce, or take ownership from the newer attempt.
 - [ ] A changed validator, malformed/misaligned Range response, 416, network loss, and low
       storage fail or retry without marking an incomplete file complete.
+- [ ] Start two ranges before either returns. Finish the first with one strong ETag and the
+      second with a different one. Confirm Downloads returns to zero before new bytes arrive,
+      ignores late progress and finishes with only the replacement file. A normal segment
+      handoff or sleep within that file keeps the displayed progress.
+- [ ] Repeat that disagreement on each request pair. The fourth change stops the transfer.
+      Stabilize the source and confirm Retry downloads it successfully.
 - [ ] Long locked/off-head soak loses at most current non-durable work after interruption;
       previously assembled checkpoints remain monotonic.
 

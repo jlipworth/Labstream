@@ -368,7 +368,7 @@ public final class DownloadManager {
     /// Ephemeral live Range bytes. Persisted records stay pinned to durable checkpoints so storage
     /// and Pause/Pause All accounting never claim non-resumable OS temp bytes. This overlay drives
     /// active row progress, speed, and ETA between checkpoints.
-    private var liveRangeProgress: [String: DownloadLiveRangeProgressSample] = [:]
+    private var liveRangeProgress: [DownloadAttemptKey: (epoch: Int, sample: DownloadLiveRangeProgressSample)] = [:]
 
     /// P2: the single executor of journaled server cleanup. Created at the end of `init`.
     @ObservationIgnored var cleanupRunner: DownloadCleanupIntentRunner?
@@ -715,41 +715,12 @@ public final class DownloadManager {
         // `liveBytes` arrives already normalized against the resume display watermark — the
         // session owns the durable base offset the rebase needs, so it publishes display-ready
         // totals and records the rebase diagnostic itself.
-        self.session.onRangeLiveProgress = { [weak self] ratingKey, liveBytes, expectedBytes in
+        self.session.onRangeLiveProgress = { [weak self] update in
             Task { @MainActor in
-                guard let self else { return }
-                let now = Date()
-                self.liveRangeProgress[ratingKey] = DownloadLiveRangeProgressPolicy.mergedSample(
-                    liveBytes: liveBytes,
-                    expectedBytes: expectedBytes,
-                    previous: self.liveRangeProgress[ratingKey],
-                    updatedAt: now)
-                if self.isAppSceneActive,
-                   let foregroundedAt = self.rateEstimatorForegroundProgressPending
-                    .removeValue(forKey: ratingKey) {
-                    let baselineBytes = self.liveRangeProgress[ratingKey]?.bytes ?? liveBytes
-                    var estimator = self.rateEstimators[ratingKey]
-                        ?? DownloadRateEstimator(rebaselineSuppressWindow: 4.0)
-                    estimator.rebaseline(bytes: baselineBytes, at: now)
-                    self.rateEstimators[ratingKey] = estimator
-                    self.rateEstimatorForegroundGraceUntil[ratingKey] = now.addingTimeInterval(4)
-                    self.rateEstimatorForegroundSettledPending.insert(ratingKey)
-                    self.downloadSpeed.removeValue(forKey: ratingKey)
-                    self.downloadETA.removeValue(forKey: ratingKey)
-                    self.recordDownloadDiagnostic("downloads.rate_foreground_rebaseline", for: ratingKey, fields: [
-                        "foreground_delay_ms": .int(
-                            max(0, Int(now.timeIntervalSince(foregroundedAt) * 1_000))),
-                        "baseline_bytes": .bytes(baselineBytes),
-                    ])
-                }
-                // Range delegates can fire many times per second across several active downloads.
-                // Publishing the whole offline snapshot at the default 500 ms cadence made the
-                // headset main thread alternate between smooth frames and 300+ ms microhangs while
-                // scrolling. Keep live Range UI responsive, but cap full snapshot rebuilds to ~1 Hz.
-                self.scheduleRefreshRecords(reason: "range_live_progress", delay: .seconds(1))
+                self?.receiveRangeProgress(update)
             }
         }
-        self.session.onTransferRateSample = { [weak self] key, bytes, time in
+        self.session.onOpaqueRateSample = { [weak self] key, bytes, time in
             Task { @MainActor in
                 guard let self, self.store.ownsAttempt(key) else { return }
                 // Membership comes from snapshot publication; do not copy the entire library
@@ -4682,15 +4653,12 @@ extension DownloadManager {
         )
         staticRangeRecovery.subtractManualQueueResumes(manualResumeTerminalKeys)
         let activeKeys = Set(fresh.filter { $0.status == .downloading }.map(\.ratingKey))
-        liveRangeProgress = liveRangeProgress.filter { key, _ in
-            // An active background URLSession can keep writing while the suspended app receives no
-            // delegate callbacks. Expiring its last sample after 15 seconds made the toolbar total
-            // fall to the durable checkpoint and jump back at wake. Keep the monotonic watermark
-            // until the row actually leaves `.downloading`; terminal/pause cleanup still removes it.
-            return StaticRangeRefreshCleanupPolicy.shouldKeepLiveRangeProgress(
-                key: key,
-                activeDownloadingKeys: activeKeys
-            )
+        // Keep a silent train's watermark through sleep. Pause, replacement and terminal
+        // states retire it even if another attempt for that rating key is already active.
+        liveRangeProgress = liveRangeProgress.filter { key, progress in
+            StaticRangeRefreshCleanupPolicy.shouldKeepLiveRangeProgress(
+                key: key.ratingKey, activeDownloadingKeys: activeKeys)
+                && store.ownsAttempt(key) && session.isCurrentRangeTrain(for: key, epoch: progress.epoch)
         }
         // #123: drive one pure `DownloadRateEstimator` per actively-downloading row from its
         // cumulative byte count. The estimator owns ALL the speed/ETA math — first-emit window,
@@ -5163,23 +5131,71 @@ extension DownloadManager {
         DownloadProgressDisplay.fraction(
             for: record,
             displayBytes: displayBytes(for: record),
-            staticExpectedBytes: liveRangeProgress[record.ratingKey]?.expectedBytes ?? staticRangeExpectedBytes(for: record),
+            staticExpectedBytes: liveRangeSample(for: record)?.expectedBytes ?? staticRangeExpectedBytes(for: record),
             estimatedTotalBytes: DownloadPresetPolicy.estimatedTranscodeBytes(for: record))
     }
 
     private func expectedDownloadBytes(for record: DownloadRecord, liveBytes: Int? = nil) -> Int? {
         DownloadExpectedBytesPolicy.expectedDownloadBytes(
             record: record,
-            liveExpectedBytes: liveRangeProgress[record.ratingKey]?.expectedBytes,
+            liveExpectedBytes: liveRangeSample(for: record)?.expectedBytes,
             liveBytes: liveBytes,
             staticExpectedBytes: staticRangeExpectedBytes(for: record),
             estimatedTranscodeBytes: DownloadPresetPolicy.estimatedTranscodeBytes(for: record))
     }
 
+    /// A callback can be queued on the main actor while the session discards the old file.
+    /// Only samples for the same attempt and train share a monotonic watermark (#624).
+    func receiveRangeProgress(_ update: BackgroundDownloadSession.RangeProgress) {
+        let key = update.attemptKey
+        guard store.ownsAttempt(key), session.isCurrentRangeTrain(for: key, epoch: update.trainEpoch) else { return }
+        let ratingKey = key.ratingKey
+        let now = Date()
+        let previous = liveRangeProgress[key]
+        let merged = DownloadLiveRangeProgressPolicy.mergedSample(
+            liveBytes: update.liveBytes, expectedBytes: update.expectedBytes,
+            previous: previous?.epoch == update.trainEpoch ? previous?.sample : nil,
+            updatedAt: now)
+        liveRangeProgress[key] = (update.trainEpoch, merged)
+        aggregateRateEstimator.sample(key, bytes: update.rateBytes, at: update.time)
+        if isAppSceneActive,
+           let foregroundedAt = rateEstimatorForegroundProgressPending
+            .removeValue(forKey: ratingKey) {
+            let baselineBytes = merged.bytes
+            var estimator = rateEstimators[ratingKey]
+                ?? DownloadRateEstimator(rebaselineSuppressWindow: 4.0)
+            estimator.rebaseline(bytes: baselineBytes, at: now)
+            rateEstimators[ratingKey] = estimator
+            rateEstimatorForegroundGraceUntil[ratingKey] = now.addingTimeInterval(4)
+            rateEstimatorForegroundSettledPending.insert(ratingKey)
+            downloadSpeed.removeValue(forKey: ratingKey)
+            downloadETA.removeValue(forKey: ratingKey)
+            recordDownloadDiagnostic("downloads.rate_foreground_rebaseline", for: ratingKey, fields: [
+                "foreground_delay_ms": .int(
+                    max(0, Int(now.timeIntervalSince(foregroundedAt) * 1_000))),
+                "baseline_bytes": .bytes(baselineBytes),
+            ])
+        }
+        // Range delegates can fire many times per second across several active downloads.
+        // Publishing the whole offline snapshot at the default 500 ms cadence made the
+        // headset main thread alternate between smooth frames and 300+ ms microhangs while
+        // scrolling. Keep live Range UI responsive, but cap full snapshot rebuilds to ~1 Hz.
+        scheduleRefreshRecords(reason: "range_live_progress", delay: .seconds(1))
+    }
+
+    /// A snapshot can precede the replacement's first callback. Check the session's epoch
+    /// here too so even that snapshot cannot publish bytes from the discarded resource.
+    private func liveRangeSample(for record: DownloadRecord) -> DownloadLiveRangeProgressSample? {
+        guard record.status == .downloading, let key = attemptKey(for: record),
+              let progress = liveRangeProgress[key],
+              session.isCurrentRangeTrain(for: key, epoch: progress.epoch) else { return nil }
+        return progress.sample
+    }
+
     private func liveDisplayBytes(for record: DownloadRecord) -> Int? {
         DownloadLiveRangeProgressPolicy.liveDisplayBytes(
             for: record,
-            sample: liveRangeProgress[record.ratingKey])
+            sample: liveRangeSample(for: record))
     }
 
     private func displayBytes(for record: DownloadRecord, now: Date = Date()) -> Int? {
@@ -5222,7 +5238,7 @@ extension DownloadManager {
             displayFraction: { record in displayFraction(for: record) },
             displayBytes: { record in displayBytes(for: record) },
             trustworthyExpectedBytes: { record in
-                liveRangeProgress[record.ratingKey]?.expectedBytes
+                liveRangeSample(for: record)?.expectedBytes
                     ?? staticRangeExpectedBytes(for: record)
             },
             errorMessage: { record in

@@ -16,8 +16,8 @@ EXTENDS Naturals
 \* without leaving .downloading. No relaunch, retry tap or transport loss.
 \* Stop at the decision to finalize or fail, before the reducer handoff.
 CONSTANTS Source, Limit, AllowLateSample,
-          FixR5,        \* PROPOSED: retain restart cost on replay
-          FixR6,        \* PROPOSED: reset and reject old progress by epoch
+          FixR5,        \* retain restart cost on replay
+          FixR6,        \* reset and reject old progress by epoch
           ClearOnly     \* mutant: reset without fencing the callback
 ASSUME /\ Source \in {"stable", "once", "changing"}
        /\ Limit \in Nat \ {0}
@@ -60,14 +60,14 @@ Apply ==
        ELSE
           /\ phase' = IF durable = 1 THEN "assembled" ELSE "waiting"
           /\ durable' = durable + 1
-          \* A positive append clears the entire retry budget in Swift.
-          \* PROPOSED: replaying the same prefix earns no new restart.
+          \* Appending a prefix clears transport retries. Only the historical
+          \* behavior also restores the allowance for changing resources.
           /\ charges' = IF FixR5 THEN charges ELSE 0
           /\ UNCHANGED <<discards, stale, live>>
     /\ dirty' = TRUE /\ UNCHANGED <<pending, shown>>
 
-\* The current callback carries a row key. Clearing the watermark
-\* alone still lets a callback from the prior train raise it again.
+\* The callback carries its original attempt and train epoch. Clearing the
+\* watermark alone lets a callback from the prior train raise it again.
 Deliver ==
     /\ pending # 0 /\ pending' = 0 /\ stale' = FALSE
     /\ live' = IF stale /\ FixR6 THEN live

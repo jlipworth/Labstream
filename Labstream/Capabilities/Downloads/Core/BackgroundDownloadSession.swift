@@ -245,9 +245,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     /// paths that settle a halted lane record the right `DownloadPauseCause`. Guarded by `lock`;
     /// set and cleared alongside `rangeHaltKinds`.
     private var rangeHaltPauseCauses: [DownloadAttemptKey: DownloadPauseCause] = [:]
-    /// Range-specific retry counters that must not be reset by URLSession progress callbacks. They
-    /// bound validator-change restart loops and misaligned `Content-Range` retries until an actual
-    /// durable append proves forward progress.
+    /// A durable append clears transient failures. It can be a replay of the same prefix,
+    /// so it never replenishes the allowance for replacing the entire resource (#623).
     private var staticRangeRetryBudget = StaticRangeRetryBudget()
     /// taskIdentifiers whose expected-size has already been logged once (diagnostics).
     private var loggedExpectation: Set<Int> = []
@@ -312,6 +311,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     private let injectedPlaybackValidator:
         (@Sendable (URL, Double?) async -> PlaybackValidation)?
     private static let rangeProgressDiagnosticByteInterval = 32 * 1_024 * 1_024
+    private let rangeSegmentBytes: Int
     private let rangeRemainderPolicy = StaticRangeRemainderRequestPolicy()
     /// #169: a finished Range response-body append must not run on the (serial) URLSession delegate
     /// queue, or it stalls every other download's progress/completion callbacks for the copy's
@@ -562,12 +562,24 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     var onRangeRequestNeeded: ((_ attemptKey: DownloadAttemptKey, _ reason: BackgroundRangeRequestReason,
                                _ currency: DelayedRangeRetryCurrency) -> Void)?
 
-    /// Ephemeral live byte observations for static Range tasks. The store remains checkpoint-only
-    /// for durable/resumable accounting; DownloadManager uses these samples for active speed/ETA.
-    var onRangeLiveProgress: ((_ ratingKey: String, _ liveBytes: Int, _ expectedBytes: Int?) -> Void)?
+    /// The display and rate observations cross the same actor hop. Both belong to the train
+    /// that owned the task at delegate entry, even if the source changes during the hop.
+    struct RangeProgress: Sendable {
+        let attemptKey: DownloadAttemptKey
+        let trainEpoch: Int
+        let liveBytes: Int
+        let expectedBytes: Int?
+        let rateBytes: Int
+        let time: Date
+    }
+    var onRangeLiveProgress: ((RangeProgress) -> Void)?
 
-    /// Exact-attempt, callback-time watermarks for the shared aggregate speed window.
-    var onTransferRateSample: ((_ key: DownloadAttemptKey, _ bytes: Int, _ time: Date) -> Void)?
+    func isCurrentRangeTrain(for key: DownloadAttemptKey, epoch: Int) -> Bool {
+        lock.withLock { (rangeTrainEpochs[key] ?? 0) == epoch }
+    }
+
+    /// Forward-only tasks have one body per attempt.
+    var onOpaqueRateSample: ((_ key: DownloadAttemptKey, _ bytes: Int, _ time: Date) -> Void)?
 
     /// Finalization is owned by DownloadManager's exact-attempt work registry. This callback only
     /// brokers an already synchronously admitted request; it must either register the request or
@@ -759,6 +771,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     init(
         store: DownloadStore,
         protocolClasses: [AnyClass]? = nil,
+        rangeSegmentBytes: Int = StaticRangeTransferConfiguration.segmentBytes,
         playbackValidator: (@Sendable (URL, Double?) async -> PlaybackValidation)? = nil,
         wakeClockHooks: DownloadWakeClockHooks? = nil,
         wakeBudget: DownloadWakeBudget = .application,
@@ -771,6 +784,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             BackgroundDownloadCompletionRegistry.shared.fireCompletions(in: $0)
         }
     ) {
+        self.rangeSegmentBytes = rangeSegmentBytes
         self.healthPolicy = healthPolicy
         self.healthClock = wakeClockHooks ?? .live
         self.backgroundWakeCoordinator = BackgroundDownloadWakeCoordinator(clockHooks: wakeClockHooks, budget: wakeBudget)
@@ -1951,6 +1965,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             guard predecessor.attemptKey.attemptID == previous,
                   isDelayedRetryCurrentLocked(predecessor), store.attemptAdmitsWork(key),
                   rangeHaltKinds[key] == nil else { return false }
+            staticRangeRetryBudget.transferForRequestRebuild(
+                from: staticRangeRetryKey(for: predecessor.attemptKey), to: staticRangeRetryKey(for: key))
             context.advance(to: DelayedRangeRetryCurrency(attemptKey: key,
                 trainEpoch: rangeTrainEpochs[key] ?? 0, generation: delayedRetryGenerations[key] ?? 0))
             return true
@@ -2011,7 +2027,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 } }
             let upcoming = plansRanges ? StaticRangeSegmentQueuePolicy.segmentsToEnqueue(
                 durableBytes: checkpoint, expectedBytes: expected, liveSegments: coverage,
-                segmentBytes: StaticRangeTransferConfiguration.segmentBytes,
+                segmentBytes: rangeSegmentBytes,
                 maxQueuedSegments: StaticRangeTransferConfiguration.maxQueuedSegments) : []
             let pendingBodySizes = bodies.values.filter { body in
                 guard let offset = body.offset else { return true }
@@ -2472,7 +2488,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                         // Header lost (only the marker survived): derive from the segment grid with
                         // tail truncation against the expected total.
                         let base = reattachPlan.candidateBaseOffset
-                        let segBytes = StaticRangeTransferConfiguration.segmentBytes
+                        let segBytes = self.rangeSegmentBytes
                         if let expected = BackgroundDownloadProgressPolicy.derivedExpectedBytes(record),
                            expected > base {
                             return min(segBytes, expected - base)
@@ -2903,9 +2919,9 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         if byteRangeCheckpoint {
             _ = resolveLifecycleSubmission(store.submitSourcePartSizeIfMissing(for: attemptKey, expectedBytes))
         }
-        // A fresh user-initiated start/resume clears any prior cancel/pause halt for this row (a
-        // internal range continuation calls `startRangeRemainder` directly and deliberately does not),
-        // and resets the validator-change restart bound so a user-driven retry starts with a clean count.
+        // Only a fresh user start/resume can replenish the retry allowance. An automatic
+        // rebuild can have a new attempt token while continuing the same recovery.
+        let resetCounters = resetRangeRestartCounters && rebuildCurrency == nil
         lock.lock()
         if let rebuildCurrency {
             guard isDelayedRetryCurrentLocked(rebuildCurrency) else {
@@ -2917,7 +2933,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             rangeHaltKinds.removeValue(forKey: attemptKey)
             rangeHaltPauseCauses.removeValue(forKey: attemptKey)
         }
-        if resetRangeRestartCounters {
+        if resetCounters {
             retryCounts[attemptKey] = 0
             staticRangeRetryBudget.reset(key: staticRangeRetryKey(for: attemptKey))
             rangeHTTPRehydrateCounts.removeValue(forKey: attemptKey)
@@ -2930,7 +2946,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         if byteRangeCheckpoint {
             try startRangeRemainder(ratingKey: ratingKey, with: policyRequest,
                                 expectedBytes: expectedBytes,
-                                resetsRetryCount: resetRangeRestartCounters,
+                                resetsRetryCount: resetCounters,
                                 attemptID: attemptID, retryCurrency: rebuildCurrency)
             return
         }
@@ -2943,7 +2959,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             task.cancel()
             throw CancellationError()
         }
-        if resetRangeRestartCounters { retryCounts[attemptKey] = 0 }
+        if resetCounters { retryCounts[attemptKey] = 0 }
         lastProgressNotify = nil
         loggedProgressMilestones[task.taskIdentifier] = []
         lastRangeProgressDiagnostic.removeValue(forKey: task.taskIdentifier)
@@ -3102,7 +3118,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             durableBytes: offset,
             expectedBytes: expectedBytes,
             liveSegments: liveSegments,
-            segmentBytes: StaticRangeTransferConfiguration.segmentBytes,
+            segmentBytes: rangeSegmentBytes,
             maxQueuedSegments: StaticRangeTransferConfiguration.maxQueuedSegments)
         // I3: when we are about to enqueue a CLOSED-range train, supersede any live open-ended task
         // for this key first — an adopted `bytes=N-` remainder would otherwise double-fetch the same
@@ -3346,6 +3362,17 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
 
     private func staticRangeRetryKey(for key: DownloadAttemptKey) -> StaticRangeRetryKey {
         StaticRangeRetryKey(downloadID: key.ratingKey, attemptID: key.attemptID.rawValue)
+    }
+
+    /// Both direct appends and held-body drains can replay an already discarded prefix.
+    /// Clear the transient retry counts but keep the source-change bound for the attempt.
+    private func didAppendRangeBytes(for key: DownloadAttemptKey) {
+        lock.withLock {
+            retryCounts.removeValue(forKey: key)
+            rangeHTTPRehydrateCounts.removeValue(forKey: key)
+            rangeBlobResumeCounts.removeValue(forKey: key)
+            staticRangeRetryBudget.resetOffsetMismatch(key: staticRangeRetryKey(for: key))
+        }
     }
 
     /// Reset the visible range watermark only while the callback still owns the row. A stale
@@ -3906,6 +3933,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         guard !rejectTaskCallback(downloadTask) else { return }
         lock.lock()
         let rangeEntry = rangeInflight[downloadTask.taskIdentifier]
+        let trainEpoch = rangeEntry.flatMap { rangeTrainEpochs[$0.attemptKey] } ?? 0
         let entry = rangeEntry == nil ? inflight[downloadTask.taskIdentifier] : nil
         let firstCallback = (rangeEntry != nil || entry != nil)
             && loggedExpectation.insert(downloadTask.taskIdentifier).inserted
@@ -4085,23 +4113,25 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             // fresh bytes, then read the full set for the row under the same lock discipline the rest
             // of this delegate uses for cross-queue `rangeInflight` reads.
             lock.lock()
-            if var live = rangeInflight[downloadTask.taskIdentifier] {
-                live.bodyBytesWritten = accountedBodyBytes
-                rangeInflight[downloadTask.taskIdentifier] = live
+            guard var live = rangeInflight[downloadTask.taskIdentifier],
+                  (rangeTrainEpochs[rangeEntry.attemptKey] ?? 0) == trainEpoch else {
+                lock.unlock()
+                return
             }
+            live.bodyBytesWritten = accountedBodyBytes
+            rangeInflight[downloadTask.taskIdentifier] = live
             let liveSegmentBodyBytes = rangeInflight.values
-                .filter { $0.ratingKey == rangeEntry.ratingKey }
+                .filter { $0.attemptKey == rangeEntry.attemptKey }
                 .map(\.bodyBytesWritten)
             let heldSegmentBodyBytes = heldRangeSegments[rangeEntry.attemptKey]?.values.map(\.length) ?? []
-            let rateTrainEpoch = rangeTrainEpochs[rangeEntry.attemptKey] ?? 0
             // Finished current-train bodies not yet in the durable file or the held sum above.
             let heldURLs = Set(heldRangeSegments[rangeEntry.attemptKey]?.values.map(\.url.standardizedFileURL) ?? [])
             let unaccountedClaimBytes = claimedRangeBodyURLs
-                .filter { $0.value.key == rangeEntry.attemptKey && $0.value.trainEpoch == rateTrainEpoch
+                .filter { $0.value.key == rangeEntry.attemptKey && $0.value.trainEpoch == trainEpoch
                     && !heldURLs.contains($0.key) }
                 .reduce(0) { $0 + $1.value.bytes }
             let previousRateSample = rangeRateSamples[rangeEntry.attemptKey]
-                .flatMap { $0.trainEpoch == rateTrainEpoch ? $0.bytes : nil }
+                .flatMap { $0.trainEpoch == trainEpoch ? $0.bytes : nil }
             lock.unlock()
             // An append that finished after `durableBytes` was read released its claim before the
             // snapshot above; the file already holds those bytes, so re-reading accounts for them.
@@ -4153,64 +4183,56 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             let authoritativeExpectedBytes = responseExpectedBytes != nil
                 && StaticRangeTrainIntegrityPolicy.adoptedFinishRestriction(
                     remainderReason: rangeEntry.remainderReason) == .unrestricted
-            // Gate store metadata submission on first callback or changed/newly-authoritative size
-            // (#605) so repeated identical `didWriteData` callbacks do not re-enter `submitMetadata`.
-            let shouldSubmitExpectedBytes: Bool = {
-                guard let size = effectiveExpectedBytes, size > 0 else { return false }
-                return lock.withLock {
-                    guard var live = rangeInflight[downloadTask.taskIdentifier] else { return firstCallback }
-                    if live.persistedExpectedBytes == size {
-                        if !firstCallback && (!authoritativeExpectedBytes || live.persistedExpectedBytesAuthoritative) {
-                            return false
-                        }
-                        live.persistedExpectedBytesAuthoritative =
-                            live.persistedExpectedBytesAuthoritative || authoritativeExpectedBytes
-                    } else {
-                        live.persistedExpectedBytes = size
-                        live.persistedExpectedBytesAuthoritative = authoritativeExpectedBytes
-                    }
-                    rangeInflight[downloadTask.taskIdentifier] = live
-                    return true
-                }
-            }()
-            if shouldSubmitExpectedBytes {
-                if authoritativeExpectedBytes {
-                    resolveLifecycleSubmission(store.submitSourcePartSize(for: rangeEntry.attemptKey, effectiveExpectedBytes))
-                } else {
-                    resolveLifecycleSubmission(store.submitSourcePartSizeIfMissing(for: rangeEntry.attemptKey, effectiveExpectedBytes))
-                }
-            }
             // Never publish a live sample past the known total — a transient overlap between a
             // just-superseded segment and its replacement must not flash the row past 100%.
             displayTotal = DownloadLiveRangeProgressPolicy.activeDisplayBytes(
                 optimisticBytes: displayTotal,
                 expectedBytes: effectiveExpectedBytes,
                 durableBytes: durableBytes)
-            // A Range task's in-flight bytes live in an OS temp file until
-            // `didFinishDownloadingTo` lets us append them to the durable partial. Keep the visible
-            // row/aggregate "downloaded" total pinned to the last real checkpoint; detailed
-            // diagnostics still report optimistic `total_bytes`. This prevents Pause/Pause All from
-            // appearing to lose bytes that were never actually resumable.
+            // The store records only the durable checkpoint. Optimistic bytes remain in memory.
             let checkpointBytes = durableBytes
             let progress = (effectiveExpectedBytes ?? 0) > 0
                 ? min(1, Double(checkpointBytes) / Double(effectiveExpectedBytes!))
                 : 0
-            _ = resolveLifecycleSubmission(store.submitProgress(for: rangeEntry.attemptKey,
-                                     bytes: checkpointBytes, progress: progress))
-            onRangeLiveProgress?(rangeEntry.ratingKey, displayTotal, effectiveExpectedBytes)
             let rateBytes = DownloadLiveRangeProgressPolicy.rateSampleBytes(
                 reportedBytes: displayTotal,
                 previous: previousRateSample,
                 bytesAwaitingAppend: unaccountedClaimBytes + appendedDuringCallback)
-            lock.withLock {
-                let retained = DownloadLiveRangeProgressPolicy.retainedRateSampleKeys(
-                    inflight: Set(rangeInflight.values.map(\.attemptKey)),
-                    claims: claimedRangeBodyURLs.values.map { ($0.key, $0.trainEpoch) },
-                    trainEpochs: rangeTrainEpochs)
-                rangeRateSamples = rangeRateSamples.filter { retained.contains($0.key) }
-                rangeRateSamples[rangeEntry.attemptKey] = (rateBytes, rateTrainEpoch)
+            // Serialize the in-memory submissions with a resource change. An old callback
+            // must not write its checkpoint back after the restart has zeroed it (#624).
+            lock.lock()
+            guard var current = rangeInflight[downloadTask.taskIdentifier],
+                  (rangeTrainEpochs[rangeEntry.attemptKey] ?? 0) == trainEpoch else {
+                lock.unlock()
+                return
             }
-            onTransferRateSample?(rangeEntry.attemptKey, rateBytes, Date())
+            // #605: avoid re-entering submitMetadata on each identical callback.
+            var sizeSubmission: DownloadStore.AttemptMutationSubmission?
+            if let size = effectiveExpectedBytes, size > 0,
+               firstCallback || current.persistedExpectedBytes != size
+                || (authoritativeExpectedBytes && !current.persistedExpectedBytesAuthoritative) {
+                current.persistedExpectedBytesAuthoritative = authoritativeExpectedBytes
+                    || (current.persistedExpectedBytes == size && current.persistedExpectedBytesAuthoritative)
+                current.persistedExpectedBytes = size
+                rangeInflight[downloadTask.taskIdentifier] = current
+                sizeSubmission = authoritativeExpectedBytes
+                    ? store.submitSourcePartSize(for: rangeEntry.attemptKey, size)
+                    : store.submitSourcePartSizeIfMissing(for: rangeEntry.attemptKey, size)
+            }
+            let progressSubmission = store.submitProgress(for: rangeEntry.attemptKey,
+                                                          bytes: checkpointBytes, progress: progress)
+            let retained = DownloadLiveRangeProgressPolicy.retainedRateSampleKeys(
+                inflight: Set(rangeInflight.values.map(\.attemptKey)),
+                claims: claimedRangeBodyURLs.values.map { ($0.key, $0.trainEpoch) },
+                trainEpochs: rangeTrainEpochs)
+            rangeRateSamples = rangeRateSamples.filter { retained.contains($0.key) }
+            rangeRateSamples[rangeEntry.attemptKey] = (rateBytes, trainEpoch)
+            lock.unlock()
+            if let sizeSubmission { resolveLifecycleSubmission(sizeSubmission) }
+            resolveLifecycleSubmission(progressSubmission)
+            onRangeLiveProgress?(RangeProgress(attemptKey: rangeEntry.attemptKey, trainEpoch: trainEpoch,
+                                               liveBytes: displayTotal, expectedBytes: effectiveExpectedBytes,
+                                               rateBytes: rateBytes, time: Date()))
             recordRangeProgressIfNeeded(taskIdentifier: downloadTask.taskIdentifier,
                                         entry: rangeEntry,
                                         bodyBytes: Int(totalBytesWritten),
@@ -4256,7 +4278,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         _ = resolveLifecycleSubmission(store.submitProgress(for: entry.attemptKey,
                                  bytes: Int(totalBytesWritten),
                                  progress: progress))
-        onTransferRateSample?(entry.attemptKey, Int(totalBytesWritten), Date())
+        onOpaqueRateSample?(entry.attemptKey, Int(totalBytesWritten), Date())
         notifyProgressChangeIfNeeded(ratingKey: entry.ratingKey, progress: progress)
     }
 
@@ -4788,7 +4810,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             if let end = RangeTransferHTTPPolicy.rangeRequestEnd(rangeHeader), end >= start {
                 return end - start + 1
             }
-            let segBytes = StaticRangeTransferConfiguration.segmentBytes
+            let segBytes = rangeSegmentBytes
             if let expected = BackgroundDownloadProgressPolicy.derivedExpectedBytes(record),
                expected > baseOffset {
                 return min(segBytes, expected - baseOffset)
@@ -5616,16 +5638,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             #if DEBUG
             rangeBodyDidConsumeForTesting?(stash)
             #endif
-            // Forward progress: this response body's validator matched, so the resource is stable again — clear
-            // the consecutive validator-change restart counter (#169 HIGH 1 livelock bound).
-            if bodyBytes > 0 {
-                lock.lock()
-                retryCounts.removeValue(forKey: entry.attemptKey)
-                staticRangeRetryBudget.reset(key: staticRangeRetryKey(for: entry.attemptKey))
-                rangeHTTPRehydrateCounts.removeValue(forKey: entry.attemptKey)
-                rangeBlobResumeCounts.removeValue(forKey: entry.attemptKey)
-                lock.unlock()
-            }
+            if bodyBytes > 0 { didAppendRangeBytes(for: entry.attemptKey) }
             // The FIRST body carrying a validator already pinned it above (arrivingBodyDecision),
             // so later requests send `If-Range`. Only the never-pinned case is left to record.
             if validator == nil, entry.baseOffset == 0,
@@ -5873,14 +5886,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             do {
                 let appended = try appendFile(at: entry.url, onto: destination, for: key)
                 durable = onDisk + appended
-                if appended > 0 {
-                    lock.withLock {
-                        retryCounts.removeValue(forKey: key)
-                        rangeBlobResumeCounts.removeValue(forKey: key)
-                        rangeHTTPRehydrateCounts.removeValue(forKey: key)
-                        staticRangeRetryBudget.reset(key: staticRangeRetryKey(for: key))
-                    }
-                }
+                if appended > 0 { didAppendRangeBytes(for: key) }
             } catch {
                 // M1: an append failure for one held segment must not wedge the drain forever. Drop the
                 // failing entry (and its stash), record it, and keep draining the rest of the run.
@@ -5977,6 +5983,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let teardown = StaticRangeTrainIntegrityPolicy.terminalFailureTeardown()
         var superseded: [Int] = []
         lock.lock()
+        staticRangeRetryBudget.reset(key: staticRangeRetryKey(for: key))
         if teardown.insertHalt { rangeHaltKinds[key] = .cancel }
         if teardown.supersedeLiveTasks {
             superseded = supersedeRangeTasksLocked(ratingKey: ratingKey)
@@ -6311,9 +6318,21 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         }
         DownloadDiagnostics.record("downloads.range_validator_changed", for: entry.ratingKey,
             fields: ["bytes": .bytes(entry.baseOffset), "restart_count": .int(retryAttempt.attempt)])
-        try? fileManager.removeItem(at: entry.workingURL)
+        do {
+            try fileManager.removeItem(at: entry.workingURL)
+        } catch CocoaError.fileNoSuchFile {
+            // The old prefix was already absent.
+        } catch {
+            // Never clear the pin and reuse a file that still contains the old prefix.
+            store.releasePathLease(lease)
+            failRangeMoveWithoutRecovery(entry: entry, error: error, stage: "discard_changed_resource")
+            return
+        }
         store.releasePathLease(lease)
-        resolveLifecycleSubmission(store.submitRangeValidator(for: entry.attemptKey, nil))
+        resolveLifecycleSubmission(store.submitMetadata(for: entry.attemptKey) {
+            $0.rangeValidator = nil
+            $0.resumeDisplayBytes = nil
+        })
         _ = resolveLifecycleSubmission(store.submitProgress(for: entry.attemptKey, bytes: 0, progress: 0))
         // C2: the durable partial (offset 0..) is being rebuilt against the CURRENT resource; any held
         // segments belong to the stale resource and must be dropped, not appended after the restart.
@@ -6327,13 +6346,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         case .halted:
             return
         case .failExhausted:
-            // Bound the loop: a validator that keeps changing per-response (mechanism certain, e.g. a
-            // PlexOptimize Part still being written, or a load-balanced/proxied ETag) would otherwise spin
-            // forever re-downloading from 0 with zero forward progress. After N consecutive restarts with
-            // no successful append, fail clearly instead of livelocking.
-            lock.lock()
-            staticRangeRetryBudget.reset(key: staticRangeRetryKey(for: entry.attemptKey))
-            lock.unlock()
+            // A replayed prefix cannot authorize another restart. A user Retry gets a fresh budget.
             DownloadDiagnostics.record("downloads.range_validator_unstable", for: entry.ratingKey,
                 fields: ["restart_count": .int(retryAttempt.attempt)])
             setFailedPurgingHeldSegments(for: entry.attemptKey, reason: .server)
@@ -6348,6 +6361,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             beginRangeRequestRebuildGrace(for: entry.attemptKey)
             _ = resolveLifecycleSubmission(submitLifecycleEvent(.resourceChanged, for: entry.attemptKey, phase: "changed_resource_rebuild"))
             requestRangeRebuild(for: entry.attemptKey, reason: reason)
+            onChange?()
         case .startInSession:
             guard let request = entry.request else { return }
             do {
@@ -6356,6 +6370,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 try startRangeRemainder(ratingKey: entry.ratingKey, with: request,
                                     expectedBytes: entry.expectedBytes, resetsRetryCount: false,
                                     attemptID: entry.attemptID)
+                onChange?()
             } catch {
                 if shouldSuppressRangeStartFailure(for: entry.attemptKey,
                                                    error: error,
@@ -6610,6 +6625,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         purgeHeldRangeSegments(for: entry.attemptKey)
         let bytes = fileSize(at: entry.workingURL) ?? entry.totalBytes
         guard publishTransferFinalizing(for: entry.attemptKey, bytes: bytes) else { return }
+        lock.withLock { staticRangeRetryBudget.reset(key: staticRangeRetryKey(for: entry.attemptKey)) }
         let destination = entry.workingURL
         // The range lane knows the source's exact size; the finalize byte-completeness guard
         // depends on it (headset evidence: a 416'd legacy bounded response finalized a truncated
@@ -8285,14 +8301,12 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             delayedRetryGenerations[attemptKey, default: 0] += 1
             rangeHaltKinds.removeValue(forKey: attemptKey)
             rangeHaltPauseCauses.removeValue(forKey: attemptKey)
+            // A manual blob Resume gets the same fresh allowance as a plain Retry.
+            rangeBlobResumeCounts.removeValue(forKey: attemptKey)
+            staticRangeRetryBudget.reset(key: staticRangeRetryKey(for: attemptKey))
+            rangeHTTPRehydrateCounts.removeValue(forKey: attemptKey)
+            retryCounts[attemptKey] = 0
         }
-        // Mirror `start()`'s user-initiated reset: a manual Resume clears ALL restart budgets,
-        // not just the blob counter — otherwise a row resumed via persisted blob keeps the prior
-        // attempt's rehydrate/validator budgets while a plain Retry would have cleared them.
-        rangeBlobResumeCounts.removeValue(forKey: attemptKey)
-        staticRangeRetryBudget.reset(key: staticRangeRetryKey(for: attemptKey))
-        rangeHTTPRehydrateCounts.removeValue(forKey: attemptKey)
-        retryCounts[attemptKey] = 0
         lock.unlock()
         return adoptBlobResumedRangeTask(attemptKey: attemptKey,
                                          resumeData: resumeData,

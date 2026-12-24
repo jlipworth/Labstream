@@ -335,19 +335,23 @@ struct DownloadRecoveryRaceTests {
     }
 
     /// A different ETag at the same offset must not grant unlimited retries
-    /// or keep the discarded prefix in the Downloads total. The DEBUG segment
-    /// size override also allows the two responses to overlap before pinning.
+    /// or keep the discarded prefix in the Downloads total. Exercise both a
+    /// short first response and two requests issued before the first pin.
     @MainActor
     @Test("A validator restart discards old progress and bounds repeated prefix replays",
-          arguments: [true, false])
-    func changedResourceRestart(stabilizes: Bool) async throws {
+          arguments: [true, false], [true, false])
+    func changedResourceRestart(stabilizes: Bool, overlap: Bool) async throws {
         let size = body.count
         let replacement = Data(repeating: 8, count: size)
         let total = 2 * size
-        let (manager, store, session, key, requests, finalizers) = try await startManagedRange(total: total)
-        // Normal sizing exercises a short head and a server ignoring If-Range.
-        // With --vp-probe-range-segment-bytes 65536 both requests precede the pin.
-        let overlap = StaticRangeTransferConfiguration.segmentBytes == size
+        let (manager, store, session, key, requests, finalizers) = try await startManagedRange(
+            total: total, segmentBytes: overlap ? size : max(total, StaticRangeTransferConfiguration.segmentBytes))
+        let delivered = TestLockedBox<BackgroundDownloadSession.RangeProgress?>(nil)
+        let publish = session.onRangeLiveProgress
+        session.onRangeLiveProgress = { update in
+            delivered.withValue { $0 = update }
+            publish?(update)
+        }
         let limit = StaticRangeRetryBudget().maxValidatorChangeRestarts
         for cycle in 0...limit {
             let pair = await requests.waitForCount(2 * cycle + (overlap ? 2 : 1))
@@ -357,13 +361,32 @@ struct DownloadRecoveryRaceTests {
                 try #require(pair.suffix(2).allSatisfy { $0.request.value(forHTTPHeaderField: "If-Range") == nil })
             }
             let recovered = stabilizes && cycle > 0
-            head.finish(status: 206, body: recovered ? replacement : body, headers: [
+            let prior = delivered.value
+            head.respond(status: 206, body: recovered ? replacement : body, headers: [
                 "Content-Range": "bytes 0-\(size - 1)/\(total)", "Content-Length": "\(size)",
                 "ETag": recovered ? "\"v2\"" : "\"v1\""])
+            if recovered {
+                // The replacement's first sample must also survive a late delivery from
+                // the old train and a lower observation from its own segment handoff.
+                try #require(await eventually { @MainActor in
+                    manager.makeOfflineLibrarySnapshot(from: store.records).aggregateStats.downloadedBytes == size
+                })
+                let replacementSample = try #require(delivered.value)
+                let stale = try #require(prior)
+                #expect(replacementSample.trainEpoch != stale.trainEpoch)
+                manager.receiveRangeProgress(stale)
+                manager.receiveRangeProgress(.init(attemptKey: key, trainEpoch: replacementSample.trainEpoch,
+                    liveBytes: size / 2, expectedBytes: total, rateBytes: size, time: Date()))
+                #expect(manager.makeOfflineLibrarySnapshot(from: store.records).aggregateStats.downloadedBytes == size)
+            }
+            head.complete()
             try #require(await wait { store.record(for: key)?.bytes == size })
             try #require(store.rangeValidator(for: key) != nil)
             let sent = await requests.waitForCount(2 * cycle + 2)
             let tail = try #require(sent.suffix(2).first { $0.range == "bytes=\(size)-\(total - 1)" })
+            if !overlap {
+                #expect(tail.request.value(forHTTPHeaderField: "If-Range") == (recovered ? "\"v2\"" : "\"v1\""))
+            }
             tail.respond(status: 206, body: replacement, headers: [
                 "Content-Range": "bytes \(size)-\(total - 1)/\(total)", "Content-Length": "\(size)", "ETag": "\"v2\""])
             if stabilizes && cycle == 0 {
@@ -371,6 +394,7 @@ struct DownloadRecoveryRaceTests {
                 try #require(await eventually { @MainActor in
                     manager.makeOfflineLibrarySnapshot(from: store.records).aggregateStats.downloadedBytes == total - 1
                 })
+                _ = store.submitMetadata(for: key) { $0.resumeDisplayBytes = total - 1 }
             }
             tail.complete()
             if recovered {
@@ -389,22 +413,70 @@ struct DownloadRecoveryRaceTests {
             try #require(current.bytes == 0)
             try #require(store.durableStaticRangeCheckpointSize(for: key) == 0)
             try #require(store.rangeValidator(for: key) == nil)
+            #expect(current.metadata?.resumeDisplayBytes == nil)
             if cycle < limit { try #require(current.status == .downloading) }
             if stabilizes {
                 let snapshot = manager.makeOfflineLibrarySnapshot(from: store.records)
-                let bytes = snapshot.aggregateStats.downloadedBytes
-                let percent = snapshot.activeTransferPercentage
-                #expect((bytes == 0 && percent == 0) || (bytes == total - 1 && percent == 99))
-                withKnownIssue("#624: the previous train's optimistic count survives a full restart") {
-                    #expect(bytes == 0 && percent == 0)
-                }
+                #expect(snapshot.aggregateStats.downloadedBytes == 0)
+                #expect(snapshot.activeTransferPercentage == 0)
+                // Deliver the old callback again after the reset, before any new bytes.
+                let stale = try #require(delivered.value)
+                try #require(stale.liveBytes == total - 1)
+                manager.receiveRangeProgress(stale)
+                #expect(manager.makeOfflineLibrarySnapshot(from: store.records).aggregateStats.downloadedBytes == 0)
             }
         }
-        let status = try #require(store.record(for: key)?.status)
-        #expect(status == .failed || (status == .downloading && requests.count > 2 * (limit + 1)))
-        withKnownIssue("#623: a replay of the same prefix replenishes the validator budget") {
-            #expect(status == .failed)
+        #expect(store.record(for: key)?.status == .failed)
+        #expect(store.lifecycleState(for: key)?.history.lastFailure == .server)
+        #expect(requests.count == 2 * (limit + 1))
+        #expect(!session.isTrackingTransfer(ratingKey: key.ratingKey))
+        #expect(finalizers.count == 0)
+
+        // Deliberate Retry is still available after exhaustion.
+        guard case .accepted = store.submitLifecycleEvent(.retry(.freshAttempt), for: key) else {
+            Issue.record("Exhausted download could not be retried"); return
         }
+        let beforeRetry = requests.count
+        try session.start(ratingKey: key.ratingKey, from: URL(string: "https://\(host)/body")!,
+                          expectedBytes: total, byteRangeCheckpoint: true)
+        let fresh = await requests.waitForCount(beforeRetry + (overlap ? 2 : 1))
+        let head = try #require(fresh.dropFirst(beforeRetry).first { $0.range?.hasPrefix("bytes=0-") == true })
+        head.finish(status: 206, body: replacement, headers: [
+            "Content-Range": "bytes 0-\(size - 1)/\(total)", "Content-Length": "\(size)", "ETag": "\"v2\""])
+        try #require(await wait { store.record(for: key)?.bytes == size })
+        let sent = await requests.waitForCount(beforeRetry + 2)
+        let tail = try #require(sent.suffix(2).first { $0.range == "bytes=\(size)-\(total - 1)" })
+        tail.finish(status: 206, body: replacement, headers: [
+            "Content-Range": "bytes \(size)-\(total - 1)/\(total)", "Content-Length": "\(size)", "ETag": "\"v2\""])
+        try #require(await wait { finalizers.count == 1 })
+        let file = try #require(store.attemptWorkingFileURL(for: key))
+        #expect(try Data(contentsOf: file) == replacement + replacement)
+    }
+
+    @MainActor
+    @Test("A failed discard cannot combine a retained prefix with the replacement")
+    func changedResourceCannotRemovePrefix() async throws {
+        let size = body.count
+        let total = 2 * size
+        let (_, store, session, key, requests, finalizers) = try await startManagedRange(
+            total: total, segmentBytes: size)
+        let pair = await requests.waitForCount(2)
+        let head = try #require(pair.first { $0.range == "bytes=0-\(size - 1)" })
+        let tail = try #require(pair.first { $0.range == "bytes=\(size)-\(total - 1)" })
+        head.finish(status: 206, body: body, headers: [
+            "Content-Range": "bytes 0-\(size - 1)/\(total)", "Content-Length": "\(size)", "ETag": "\"v1\""])
+        try #require(await wait { store.record(for: key)?.bytes == size })
+        let working = try #require(store.attemptWorkingFileURL(for: key))
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: working.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: working.path) }
+        tail.finish(status: 206, body: Data(repeating: 8, count: size), headers: [
+            "Content-Range": "bytes \(size)-\(total - 1)/\(total)", "Content-Length": "\(size)", "ETag": "\"v2\""])
+        try #require(await wait { store.record(for: key)?.status == .failed })
+        await session.drainRangeIOForTesting()
+        #expect(try Data(contentsOf: working) == body)
+        #expect(store.rangeValidator(for: key) == "\"v1\"")
+        #expect(requests.count == 2)
+        #expect(finalizers.count == 0)
     }
 
     // MARK: 3. A lease wait that runs out
@@ -540,14 +612,15 @@ struct DownloadRecoveryRaceTests {
     /// A real static request held at the test transport, with manager,
     /// store and session ready for recovery or validator responses.
     @MainActor
-    private func startManagedRange(total: Int) async throws
+    private func startManagedRange(total: Int, segmentBytes: Int = StaticRangeTransferConfiguration.segmentBytes) async throws
         -> (DownloadManager, DownloadStore, BackgroundDownloadSession, DownloadAttemptKey,
             TestHeldURLRequests, FinalizerRequests) {
         let fixture = try P6Fixture()
         let store = fixture.store()
         let requests = TestHeldURLRequests()
         let stub = TestURLProtocolStub(route: .host(host), holding: requests)
-        let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self],
+                                                rangeSegmentBytes: segmentBytes)
         try prepare(session, fixture)
         let manager = DownloadTestFiles.manager(appModel: AppModel(identity: PlatformClientIdentity.make(
             clientIdentifier: "range-recovery")), store: store, session: session,

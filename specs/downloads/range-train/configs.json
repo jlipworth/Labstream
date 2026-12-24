@@ -61,55 +61,44 @@
       "check_deadlock": false,
       "constants": {
         "Limit": "3", "Source": "\"once\"", "AllowLateSample": "TRUE",
-        "FixR5": "FALSE", "FixR6": "FALSE", "ClearOnly": "FALSE"
+        "FixR5": "TRUE", "FixR6": "TRUE", "ClearOnly": "FALSE"
       },
-      "invariants": ["TypeOK", "ExhaustionOnly"]
+      "invariants": ["TypeOK", "ExhaustionOnly", "PublishedFromCurrentTrain"],
+      "properties": ["AttemptSettles"]
     }
   },
   "configs": {
     "Current-RestartStable": {
       "preset": "restart",
       "expect": "pass",
-      "constants": { "Source": "\"stable\"" },
-      "invariants": ["TypeOK", "ExhaustionOnly", "PublishedFromCurrentTrain"],
-      "properties": ["AttemptSettles"]
+      "constants": { "Source": "\"stable\"" }
     },
     "Current-RestartOnce": {
       "preset": "restart",
-      "expect": "pass",
-      "properties": ["AttemptSettles"]
+      "expect": "pass"
     },
-    "Finding-R5-ReplayedHead": {
+    "Current-RestartChanging": {
+      "preset": "restart",
+      "expect": "pass",
+      "constants": { "Source": "\"changing\"" }
+    },
+    "Faithful-R5-ReplayedHead": {
       "preset": "restart",
       "expect": "violation TEMPORAL",
       "note": "AttemptSettles fails when every first append clears the validator restart history.",
-      "constants": { "Source": "\"changing\"" },
-      "properties": ["AttemptSettles"]
+      "constants": { "Source": "\"changing\"", "FixR5": "FALSE" }
     },
-    "Proposed-R5-KeepRestartCharges": {
-      "preset": "restart",
-      "expect": "pass",
-      "constants": { "Source": "\"changing\"", "FixR5": "TRUE" },
-      "properties": ["AttemptSettles"]
-    },
-    "Finding-R6-RestartKeepsOldBytes": {
+    "Faithful-R6-RestartKeepsOldBytes": {
       "preset": "restart",
       "expect": "violation PublishedFromCurrentTrain",
-      "constants": { "AllowLateSample": "FALSE" },
-      "invariants": ["PublishedFromCurrentTrain"]
+      "constants": { "AllowLateSample": "FALSE", "FixR6": "FALSE" },
+      "properties": []
     },
     "Mutant-R6-ClearWithoutEpoch": {
       "preset": "restart",
       "expect": "violation PublishedFromCurrentTrain",
-      "constants": { "ClearOnly": "TRUE" },
-      "invariants": ["PublishedFromCurrentTrain"]
-    },
-    "Proposed-R6-EpochOverlay": {
-      "preset": "restart",
-      "expect": "pass",
-      "constants": { "FixR6": "TRUE", "FixR5": "TRUE" },
-      "invariants": ["TypeOK", "ExhaustionOnly", "PublishedFromCurrentTrain"],
-      "properties": ["AttemptSettles"]
+      "constants": { "FixR6": "FALSE", "ClearOnly": "TRUE" },
+      "properties": []
     },
     "Current-ShortHead": {
       "expect": "pass",
