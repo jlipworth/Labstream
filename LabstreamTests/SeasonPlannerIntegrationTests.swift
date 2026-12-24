@@ -196,7 +196,8 @@ struct SeasonPlannerIntegrationTests {
     }
 
     private func makeHarness(
-        _ label: String, defaults: UserDefaults? = nil, indexHold: P6Hold? = nil,
+        _ label: String, defaults: UserDefaults? = nil, beforeIndexCommit: (@Sendable () throws -> Void)? = nil,
+        configureManager: ((DownloadManager) -> Void)? = nil,
         beforeStartup: ((AppModel, DownloadStore, BackgroundDownloadSession) async throws -> Void)? = nil
     ) async throws -> Harness {
         let directory = DownloadTestFiles.temporaryDirectory
@@ -213,7 +214,7 @@ struct SeasonPlannerIntegrationTests {
         model.serverBaseURL = URL(string: "https://\(host)")
         let events = self.events
         let store = DownloadTestFiles.store(baseDirectory: directory, indexPersistence: .init { data, url in
-            indexHold?.hit()
+            try beforeIndexCommit?()
             try DownloadIndexFileCommitter().commit(data, to: url)
             events.signal()
         })
@@ -222,6 +223,7 @@ struct SeasonPlannerIntegrationTests {
         let manager = DownloadTestFiles.manager(appModel: model, store: store, session: session,
                                       registerForBackgroundEvents: false, preferencesDefaults: defaults)
         manager.setQueuePausedForTesting(false)
+        configureManager?(manager)
         let harness = Harness(directory: directory, host: host, gate: gate, stub: stub, transport: transport,
                               store: store, session: session, manager: manager,
                               completions: AdmissionCompletions(manager))
@@ -381,7 +383,7 @@ struct SeasonPlannerIntegrationTests {
     func interruptedRecoveryKeepsStorageFailure(backendReady: Bool) async throws {
         let id = "episode-1"
         let injected = TestLockedBox(false)
-        let h = try await makeHarness("storage-park") { model, store, session in
+        let h = try await makeHarness("storage-park", beforeStartup: { model, store, session in
             let host = try #require(model.serverBaseURL?.host)
             let directory = DownloadTestFiles.temporaryDirectory
             let available = try #require(DownloadVolumeFreeSpace.measure(directory: directory))
@@ -403,7 +405,7 @@ struct SeasonPlannerIntegrationTests {
                 session?.onError?(key, .storageFull)
                 injected.withValue { $0 = true }
             }
-        }
+        })
         h.session.rangeStashSweepDidEnumerateForTesting = nil
         try #require(injected.value)
         let attempt = try #require(h.store.record(for: id)?.attemptID)
@@ -820,6 +822,64 @@ struct SeasonPlannerIntegrationTests {
         #expect(range.hasPrefix("bytes=\(checkpointBytes)-"))
     }
 
+    /// #612. The first repair parks an interrupted transfer before its write fails.
+    /// The second listing sees a parked row, but still owes the original attempt one resume.
+    @Test(arguments: [false, true])
+    func failedLaunchRepairResumesTheOriginalTransferOnce(pause: Bool) async throws {
+        let id = "episode-1"
+        let failNext = TestLockedBox(false)
+        var observedFailure = false
+        let h = try await makeHarness("launch-repair", beforeIndexCommit: {
+            try failNext.withValue { armed in
+                guard armed else { return }
+                armed = false
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }, configureManager: { manager in
+            manager.initialReconcileDidResolveForTesting = { [weak manager] result in
+                guard case .failed? = result, let manager else { return }
+                observedFailure = true
+                guard pause, let row = manager.store.record(for: id) else { return }
+                // Pausing a waiting retry withdraws its intent without changing the earlier
+                // system pause cause. The launch candidate predates both actions.
+                manager.resumeQueue()
+                #expect(manager.store.record(for: id)?.admissionIntent == .retryRequested)
+                #expect(manager.pause(.init(ratingKey: id, attemptID: row.attemptID)))
+            }
+        }, beforeStartup: { model, store, _ in
+            let host = try #require(model.serverBaseURL?.host)
+            let key = try await seedSizedRow(id, bytes: 3, host: host, in: store,
+                                             status: .downloading, sourceBytes: 100)
+            let working = try #require(store.attemptWorkingFileURL(for: key))
+            try Data([1, 2, 3]).write(to: working)
+            failNext.withValue { $0 = true }
+        })
+        try #require(observedFailure)
+        if pause {
+            h.manager.pumpAdmission()
+            #expect(h.store.record(for: id)?.admissionIntent == nil)
+            #expect(h.manager.admission.supervised[id] == nil)
+            #expect(!h.manager.hasPendingStaticRangeResumes)
+            #expect(h.gate.metadataIDs.isEmpty)
+            #expect(h.gate.transferPaths.isEmpty)
+            return
+        }
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        let original = try #require(h.manager.admission.supervised[id])
+        #expect(original.origin == .automatic)
+        _ = try await foregroundRecoveryAdmitted(id, in: h)
+        #expect(h.manager.admission.isCurrent(id, generation: original.generation))
+        h.gate.releaseMetadata(id: id, failing: false)
+        try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
+        try #require(await eventually { h.manager.admission.supervised[id] == nil })
+        let duringTransfer = try await foregroundRecoveryAdmitted(id, in: h)
+        #expect(!duringTransfer)
+        #expect(h.session.isTrackingTransfer(ratingKey: id))
+        #expect(h.gate.metadataIDs == [id])
+        #expect(h.gate.transferPaths == ["/library/parts/episode-1/file.mp4"])
+        #expect(h.gate.firstTransferRange?.hasPrefix("bytes=3-") == true)
+    }
+
     enum RefreshOrder: CaseIterable { case freshMissing, freshMatch, staleFirst }
 
     /// A9. A paused first start still awaits metadata. Resume can restore queued
@@ -972,7 +1032,7 @@ struct SeasonPlannerIntegrationTests {
     /// Use the real occupancy-triggered pump with a stationary admission clock.
     @Test func deferralWriteKeepsTheNextGrantBehindBackoff() async throws {
         let hold = P6Hold()
-        let h = try await makeHarness("backoff-write", indexHold: hold)
+        let h = try await makeHarness("backoff-write", beforeIndexCommit: { hold.hit() })
         defer { hold.release.signal() }
         let id = "episode-1"
         var now: TimeInterval = 100

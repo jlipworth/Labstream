@@ -22,7 +22,7 @@
       "ForegroundReconcile": "FALSE",
       "FixReconcileSkipsChanged": "TRUE",
       "AllowRecoveryFailure": "FALSE",
-      "FixRecoveryRetry": "FALSE",
+      "FixRecoveryRetry": "TRUE",
       "FixStaticSnapshot": "TRUE",
       "FixExemptToolbar": "FALSE",
       "FixDeferralFence": "FALSE",
@@ -88,7 +88,7 @@
       "spec": "DownloadsAdmissionProof",
       "specification": "FairSpec",
       "check_deadlock": false,
-      "constants": { "MaxRequests": "2", "CanFail": "TRUE", "FixRecheck": "FALSE", "Mutation": "\"none\"" },
+      "constants": { "MaxRequests": "2", "CanFail": "TRUE", "FixRecheck": "TRUE", "Mutation": "\"none\"" },
       "invariants": ["TypeOK", "GrantRequiresCommit", "PauseFencesProof"]
     }
   },
@@ -223,17 +223,16 @@
       "constants": { "CanFail": "FALSE" },
       "properties": ["DurableRequestServed"]
     },
-    "AdmissionProof-Finding-A4-LateCommit": {
+    "AdmissionProof-Faithful-A4-LateCommit": {
       "preset": "DownloadsAdmissionProof",
       "expect": "violation TEMPORAL",
       "note": "DurableRequestServed fails after the waiter returns and the dirty request later commits.",
-      "constants": { "MaxRequests": "1" },
+      "constants": { "MaxRequests": "1", "FixRecheck": "FALSE" },
       "properties": ["DurableRequestServed"]
     },
-    "AdmissionProof-Proposed-A4-Recheck": {
+    "AdmissionProof-Current-A4-Recheck": {
       "preset": "DownloadsAdmissionProof",
       "expect": "pass",
-      "constants": { "FixRecheck": "TRUE" },
       "properties": ["DurableRequestServed"]
     },
     "AdmissionProof-Mutant-IgnoreProof": {
@@ -388,7 +387,7 @@
       "invariants": ["TypeOK", "ExemptWaitOffersPauseAll", "QueuePauseHolds", "UserPauseHolds"],
       "properties": []
     },
-    "Finding-A5-LaunchProof": {
+    "Faithful-A5-LaunchProof": {
       "expect": "violation TEMPORAL",
       "note": "WaitingRowIsServed fails after the initial reconcile proof is lost.",
       "specification": "FairSpec",
@@ -397,21 +396,33 @@
         "ForwardRows": "{}",
         "ForegroundReconcile": "TRUE",
         "AllowRecoveryFailure": "TRUE",
+        "FixRecoveryRetry": "FALSE",
         "EnvBudget": "3"
       },
       "invariants": ["TypeOK", "NothingGrantedBeforeRecovery"],
       "properties": ["WaitingRowIsServed"]
     },
-    "Proposed-A5-LaunchRetry": {
+    "Faithful-A5-OverlappingForeground": {
+      "expect": "violation LaunchOwnsReconciliation",
+      "note": "Without the launch guard a foreground listing can overlap the first pass even on healthy storage.",
+      "constants": {
+        "Rows": "{r1}",
+        "ForegroundReconcile": "TRUE",
+        "FixRecoveryRetry": "FALSE",
+        "EnvBudget": "2"
+      },
+      "invariants": ["TypeOK", "LaunchOwnsReconciliation"],
+      "properties": []
+    },
+    "Current-A5-LaunchRetry": {
       "expect": "pass",
       "specification": "FairSpec",
       "constants": {
         "ForegroundReconcile": "TRUE",
         "AllowRecoveryFailure": "TRUE",
-        "FixRecoveryRetry": "TRUE",
         "EnvBudget": "3"
       },
-      "invariants": ["TypeOK", "NothingGrantedBeforeRecovery"],
+      "invariants": ["TypeOK", "NothingGrantedBeforeRecovery", "LaunchOwnsReconciliation"],
       "properties": ["WaitingRowIsServed", "SupervisedStartEnds", "RecoveryCompletes"]
     },
     "Finding-A8-BackoffWrite": {

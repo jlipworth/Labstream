@@ -18,7 +18,7 @@
 (*                Recover opens the gate after a committed reconcile     *)
 (*   Foreground   ForegroundBegins takes the snapshot foreground reconcile *)
 (*                covers; ForegroundReconciles is the reconcile that runs  *)
-(*                after its task listing, even during launch recovery     *)
+(*                after its task listing, once launch recovery ends       *)
 (*                                                                         *)
 (* Durable state survives Crash. The manifest defaults select the         *)
 (* shipping behavior. Proposed fixes are individually marked below.       *)
@@ -111,7 +111,7 @@ CONSTANTS
                         \* and mutation generation from its snapshot and leaves a row that
                         \* changed since (DownloadReconcileSnapshotPolicy)
     AllowRecoveryFailure, \* the initial reconcile fails or its wait expires
-    FixRecoveryRetry,   \* PROPOSED (#612): re-arm the launch pass after its worker finishes
+    FixRecoveryRetry,   \* wait for the launch worker and retry failed repairs (#612)
     FixStaticSnapshot,  \* A2 (#517): leave waiting and supervised static starts to admission
     FixDeferralFence,   \* PROPOSED (#621): retain supervision until backoff is recorded
     FixExemptToolbar,   \* PROPOSED (#610): the toolbar counts a manually resumed waiter as requested
@@ -148,7 +148,7 @@ VARIABLES
     outage,      \* BOOLEAN: the backend is unreachable
     \* In memory
     up,          \* BOOLEAN: the app process is alive
-    recovery,    \* initial reattach: checking, complete, missed or retrying
+    recovery,    \* initial reattach: checking, settling, retrying, complete or missed
     sup,         \* [Rows -> {"none", "first", "retry"}]: the supervised start and its kind
     phase,       \* start progress, including "saving" in DeferralSpec
     backoff,     \* [Rows -> BOOLEAN]: the row's request is not eligible yet
@@ -279,7 +279,7 @@ TypeOK ==
     /\ cancelling \subseteq Rows
     /\ outage \in BOOLEAN
     /\ up \in BOOLEAN
-    /\ recovery \in {"checking", "complete", "missed", "retrying"}
+    /\ recovery \in {"checking", "settling", "complete", "missed", "retrying"}
     /\ sup \in [Rows -> {"none", "first", "retry"}]
     /\ phase \in [Rows -> {"none", "granted", "starting", "returned", "saving"}]
     /\ \A r \in Rows :
@@ -680,15 +680,21 @@ RecoveredSt(r) ==
        THEN RRelaunchSet(s, "failed", "none", "network")
     ELSE IF IsApplied(t) THEN t.state ELSE s
 
-\* performInitialStartupReattachIfNeeded runs once per manager. Only a
-\* committed result runs the recovery scans and sets admission.recoveryComplete.
-\* A5 compresses a failed/expired wait and later successful flush into one
-\* step. Require a real row repair. At the end storage is healthy, yet there
-\* is no waiter left to open admission. A foreground pass has its own guard
-\* and never sets the initial gate. Retry Recovery sees a UI already .ready.
+\* An expired waiter still owns the original launch pass. Recovery, including
+\* a late success, must wait for that worker. Foreground cannot start a second
+\* listing while the original worker or its replacement is outstanding.
+ExpireLaunchWait ==
+    /\ up /\ AllowRecoveryFailure /\ FixRecoveryRetry /\ recovery = "checking" /\ Spend
+    /\ recovery' = "settling"
+    /\ UNCHANGED <<durableVars, outage, up, sup, phase, backoff, deferrals, exempt,
+                   pumpFlag, lastSig, timerArmed, fgVars, held, capHigh>>
+
+\* The failed branch compresses a failed write and eventual dirty flush. A
+\* fresh, successful launch pass must count surviving work before any grant.
+\* Switching off FixRecoveryRetry restores the lost acknowledgement (#612).
 RecoverPass(failed) ==
-    /\ up /\ recovery \in {"checking", "retrying"}
-    /\ (~failed \/ (AllowRecoveryFailure /\ recovery = "checking"))
+    /\ up /\ recovery \in {"checking", "settling", "retrying"}
+    /\ (~failed \/ (AllowRecoveryFailure /\ recovery # "retrying"))
     /\ st' = [r \in Rows |-> RecoveredSt(r)]
     /\ IF failed THEN
            /\ st' # st /\ Spend
@@ -710,7 +716,7 @@ LoseReconcileProof == RecoverPass(TRUE)
 \* Each row's attempt
 \* and mutation generation are read in the same step (`touched` starts empty).
 ForegroundBegins ==
-    /\ ForegroundReconcile /\ up /\ ~fgOn /\ Spend
+    /\ ForegroundReconcile /\ up /\ ~fgOn /\ (~FixRecoveryRetry \/ Recovered) /\ Spend
     /\ fgOn' = TRUE
     /\ fgRows' = Rows \ {r \in Rows :
           (r \in ForwardRows \/ FixStaticSnapshot) /\ (sup[r] # "none" \/ Waiting(r))}
@@ -737,7 +743,7 @@ Next ==
     \/ PauseAll \/ ResumeAll \/ Pump
     \/ OutageBegins \/ OutageEnds
     \/ \E n \in CapChoices : SetCap(n)
-    \/ Crash \/ Relaunch \/ Recover \/ LoseReconcileProof
+    \/ Crash \/ Relaunch \/ ExpireLaunchWait \/ Recover \/ LoseReconcileProof
     \/ ForegroundBegins \/ ForegroundReconciles
     \/ \E r \in Rows :
           \/ UserPause(r) \/ UserResume(r)
@@ -851,6 +857,7 @@ ActiveRowHasOwner ==
         \A r \in Rows : st[r].lifecycle \in Active => (sup[r] # "none" \/ live[r])
 
 \* Nothing is granted before startup recovery finished.
+LaunchOwnsReconciliation == ~Recovered => ~fgOn
 NothingGrantedBeforeRecovery == ~Recovered => \A r \in Rows : sup[r] = "none"
 
 \* During Pause All only a row the user resumed by hand may start.
