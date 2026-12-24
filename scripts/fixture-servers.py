@@ -89,14 +89,19 @@ def call(backend: str, path: str, method: str = "GET", body: object = None, head
 
 
 def wait_for(what: str, check, timeout: float = 120, interval: float = 0.25):
-    """Poll `check` until it returns a truthy value. Connection errors and `NotYet` mean not ready."""
+    """Poll `check` until it returns a truthy value. Connection errors and `NotYet` mean not ready.
+
+    Gives up after `timeout` seconds without a change, so a busy computer can take longer to scan.
+    """
     deadline, last = time.monotonic() + timeout, None
     while time.monotonic() < deadline:
         try:
-            if last := check():
-                return last
+            if result := check():
+                return result
         except (OSError, RuntimeError, ValueError) as error:
-            last = error
+            result = error
+        if repr(result) != repr(last):
+            deadline, last = time.monotonic() + timeout, result
         time.sleep(interval)
     raise RuntimeError(f"Timed out waiting for {what}. Last result: {last!r}")
 
@@ -255,8 +260,7 @@ def provision_plex(root: Path) -> dict:
         # Without its online agent Plex lists the two Copper Lantern files as separate films.
         return expect(counts, {**EXPECTED, "Movies": EXPECTED["Movies"] + 1, "episodes": media.episode_count()})
 
-    # Plex needs about 80 ms per film.
-    counts = wait_for("plex library scan", complete, timeout=300) | {"Movies": EXPECTED["Movies"]}
+    counts = wait_for("plex library scan", complete) | {"Movies": EXPECTED["Movies"]}
     wait_for("plex scanners", lambda: all(d.get("refreshing") == "0" for d in plex_xml("/library/sections").iter("Directory")))
     movies = plex_describe_movies(keys["Movies"], root)
     plex_describe_catalog(keys["Catalog"])

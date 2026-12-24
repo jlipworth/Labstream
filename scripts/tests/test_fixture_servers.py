@@ -202,6 +202,11 @@ class ServerTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "have .*1.*want .*2"):
             servers.wait_for("scan", lambda: servers.expect({"n": 1}, {"n": 2}), timeout=0.02, interval=0.01)
 
+    def test_a_slow_scan_that_keeps_moving_does_not_time_out(self):
+        found = iter(range(1, 9))
+        self.assertEqual(servers.wait_for("scan", lambda: servers.expect({"n": next(found)}, {"n": 8}),
+                                          timeout=0.3, interval=0.06), {"n": 8})
+
 
 if __name__ == "__main__":
     unittest.main()
