@@ -81,6 +81,7 @@ stateDiagram-v2
   Admitted --> Admitted: Plex optimize preparation
   ServerPrep --> Admitted: prepared source handed off
   Admitted --> Transferring: transfer starts
+  Transferring --> Transferring: bounded range restart or request rebuild
   Transferring --> Finalizing: complete body at the working path
   Finalizing --> Complete: validated and published
   Finalizing --> Unverified: published; probe inconclusive or repeated truncation
@@ -302,13 +303,14 @@ fundamentally constrained by the platform, not by the server or the app:
   transfers, but the OS still decides when background work runs and how much network/power budget
   it receives.
 
-Labstream's static byte-range lane is shaped around these limits and follows the simplest
-Apple-standard architecture we can make stable:
+The static byte-range lane queues work ahead of the current checkpoint. Recovery depends
+on whether the session owns the request and can verify the file version.
 
 ```mermaid
 sequenceDiagram
   accTitle: Static segment-train data flow
-  accDescr: The background transfer owner reads one exact-attempt durable checkpoint, asks a pure policy for up to two closed ranges, and enqueues marked URLSession tasks. Completed bodies are stashed by offset, the maximal contiguous run is appended, the checkpoint is persisted, and the queue is refilled.
+  accDescr: The session queues up to two closed ranges. It appends valid contiguous bytes and holds later segments. A confirmed version change retires the old bytes. A rejected first response after relaunch can request an authenticated replacement. Both paths limit retries.
+  participant Manager as DownloadManager
   participant BGS as BackgroundDownloadSession
   participant Store as DownloadStore
   participant Policy as Segment policies
@@ -320,10 +322,22 @@ sequenceDiagram
   BGS->>URL: enqueue background download tasks
   loop each delivered completion
     URL-->>BGS: completed body and segment offset
-    BGS->>Policy: classify stashed bodies at durable offset
-    Policy-->>BGS: append run, hold later bodies, discard invalid bodies
-    BGS->>Store: append contiguous run and persist checkpoint
-    BGS->>Policy: refill from new durable offset
+    BGS->>Policy: check ownership, validator and offset
+    alt Owned response confirms a different version
+      BGS->>BGS: retire old tasks and advance train generation
+      BGS->>Store: discard partial, pin and display watermark
+      BGS->>Manager: refresh progress for the replacement
+      BGS->>Policy: restart at zero or fail with Retry available
+    else Rejected redelivery at byte zero
+      BGS->>Store: discard response and verify empty checkpoint
+      Store-->>BGS: release working path and acknowledge checkpoint
+      opt Current active attempt without replacement work
+        BGS->>Manager: request authenticated rebuild or offer Resume
+      end
+    else Valid segment
+      BGS->>Store: append contiguous bytes or hold later segment
+      BGS->>Policy: refill from durable offset
+    end
   end
 ```
 
