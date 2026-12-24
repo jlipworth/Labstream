@@ -318,8 +318,39 @@ extension DownloadManager {
 
     // MARK: - Requests
 
+    struct AdmissionPersistenceProof {
+        let id = UUID()
+        var retry: Task<Void, Never>?
+    }
+
+    /// A failed or expired wait does not withdraw the request. A later full snapshot can
+    /// cover the same ticket, and flushing it also restarts an idle writer with dirty data.
+    /// Wait outside the per-row operation queue so other actions can still make progress.
+    static func retryAdmissionPersistence(
+        in store: DownloadStore, through ticket: DownloadStore.PersistenceTicket,
+        whileCurrent isCurrent: () -> Bool
+    ) async -> Bool {
+        var delay = 1
+        while !Task.isCancelled && isCurrent() {
+            do { try await Task.sleep(for: .seconds(delay)) }
+            catch { return false }
+            guard !Task.isCancelled, isCurrent() else { return false }
+            let result = await store.flushPersistence(through: ticket, deadline: .after(30))
+            if case .committed = result { return !Task.isCancelled && isCurrent() }
+            delay = min(30, delay * 2)
+        }
+        return false
+    }
+
+    var admissionProofDeadline: DownloadStoreDeadline {
+        #if DEBUG
+        if let deadline = admissionProofDeadlineForTesting { return deadline }
+        #endif
+        return .after(30)
+    }
+
     /// Ask for a lane for a parked row (Resume All, a row Resume or Retry delayed by capacity).
-    /// The request is durable before it is queued; a failed write is not queued (amendment 3).
+    /// Both admission paths stay fenced until this request is durable (amendment 3, #611).
     @discardableResult
     func requestAdmission(for record: DownloadRecord, origin: DownloadAdmissionOrigin,
                           exemptFromQueuePause: Bool = false) -> Bool {
@@ -327,26 +358,47 @@ extension DownloadManager {
               let key = attemptKey(for: record), store.attemptAdmitsWork(key) else { return false }
         let intent: DownloadAdmissionIntent = record.lifecycle == .planned
             || record.admissionIntent == .seasonPlanned ? .seasonPlanned : .retryRequested
-        let proofID = UUID()
-        admissionPersistenceProofs[key] = proofID
         let submission: DownloadStore.LifecycleEventSubmission
         if !isWaitingForAdmission(record) || record.admissionIntent != intent {
             submission = store.submitLifecycleEvent(.admissionRequested(intent), for: key)
         } else { submission = .accepted(effects: [], ticket: store.currentPersistenceTicket()) }
-        guard case .accepted(_, let ticket) = submission else {
-            admissionPersistenceProofs.removeValue(forKey: key)
-            return false
+        guard case .accepted(_, let submitted) = submission,
+              let state = store.lifecycleState(for: key), state.history.admissionIntent == intent else { return false }
+        let ticket = submitted ?? store.currentPersistenceTicket()
+        let proof = AdmissionPersistenceProof()
+        admissionPersistenceProofs.updateValue(proof, forKey: key)?.retry?.cancel()
+        let isCurrent = { @MainActor [weak self, store] in
+            guard let self, self.admissionPersistenceProofs[key]?.id == proof.id else { return false }
+            // A store-side withdrawal or replacement can bypass the manager's Pause/Delete
+            // fence. Retire only our proof, without promoting the stale request.
+            guard store.attemptAdmitsWork(key), store.lifecycleState(for: key) == state else {
+                self.admissionPersistenceProofs.removeValue(forKey: key)
+                return false
+            }
+            return true
         }
-        let state = store.lifecycleState(for: key)
+        let finish = { @MainActor [weak self] in
+            guard let self, isCurrent() else { return }
+            self.admissionPersistenceProofs.removeValue(forKey: key)
+            if exemptFromQueuePause, self.isQueuePaused {
+                self.markRowResumedDuringQueuePause(key.ratingKey)
+            }
+            self.admission.noteRequest(key.ratingKey, origin: origin)
+            self.scheduleAdmissionPump()
+        }
         enqueueManagerOperation(ratingKey: key.ratingKey) { [weak self, store] in
-            let result = await store.resolve(DownloadStore.AttemptMutationSubmission.accepted(change: .applied, ticket: ticket), deadline: .after(30))
-            guard let self, result == .applied, store.attemptAdmitsWork(key),
-                  store.lifecycleState(for: key) == state,
-                  admissionPersistenceProofs[key] == proofID else { return }
-            admissionPersistenceProofs.removeValue(forKey: key)
-            if exemptFromQueuePause { markRowResumedDuringQueuePause(record.ratingKey) }
-            admission.noteRequest(record.ratingKey, origin: origin)
-            scheduleAdmissionPump()
+            guard let self, isCurrent() else { return }
+            let result = await store.flushPersistence(through: ticket, deadline: self.admissionProofDeadline)
+            guard isCurrent() else { return }
+            if case .committed = result {
+                finish()
+            } else {
+                self.admissionPersistenceProofs[key]?.retry = Task {
+                    if await Self.retryAdmissionPersistence(in: store, through: ticket, whileCurrent: isCurrent) {
+                        finish()
+                    }
+                }
+            }
         }
         return true
     }
@@ -382,7 +434,6 @@ extension DownloadManager {
         refillForwardOnlyStallBudgetForUserRetry(ratingKey: record.ratingKey)
         let exempt = isQueuePaused
         let lane = admissionLane(for: record)
-        if exempt { markRowResumedDuringQueuePause(record.ratingKey) }
         // A row paused while it waited for its first start goes back to `planned`, so it starts
         // through the refreshed, source-validated first-start path.
         if record.admissionIntent == .seasonPlanned || record.lifecycle == .planned {
@@ -393,6 +444,8 @@ extension DownloadManager {
             requestAdmission(for: record, origin: .user, exemptFromQueuePause: exempt)
             return
         }
+        // A queued tap earns its exemption only when its own write is proven.
+        if exempt { markRowResumedDuringQueuePause(record.ratingKey) }
         admission.clearRequest(record.ratingKey)
         launchAdmittedStart(record, lane: lane, origin: .user)
     }

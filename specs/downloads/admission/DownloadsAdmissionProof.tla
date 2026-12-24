@@ -8,11 +8,11 @@ EXTENDS DownloadsReducer, DownloadsQueue
 
 \* A single parked attempt, recovery open, queue running and a free lane.
 \* Stop at beginSupervision. DownloadsAdmission covers the start itself.
-\* A Pause can fence a waiter already inside store.resolve. A later Resume All
+\* A Pause can fence a waiter already inside flushPersistence. A later Resume All
 \* may request the very same state again on the same attempt. Each new request
 \* here writes a distinct revision, so its number also names its fresh proof UUID.
 CONSTANTS MaxRequests, CanFail, Mutation,
-          FixRecheck   \* PROPOSED (#611): recheck a proof after its first wait failed
+          FixRecheck   \* retry the same ticket after an uncertain wait (#611)
 ASSUME /\ MaxRequests \in Nat \ {0} /\ {CanFail, FixRecheck} \subseteq BOOLEAN
        /\ Mutation \in {"none", "ignoreProof", "ignoreID"}
 
@@ -72,13 +72,14 @@ FailedWait ==
     /\ resolving' = resolving \ {proof}
     /\ UNCHANGED <<disk, committed, row, revision, proof, granted>>
 
-\* PROPOSED (#611): re-observe an uncertain ticket, releasing only the still-current
-\* proof once a commit covers it. No grant based just on an expired deadline.
+\* A backoff wake observes the original ticket again. The commit may already
+\* have occurred, or this wait can fail, expire, or be fenced by another Pause.
+\* Only Resolve checks the committed revision and releases the matching proof.
 Recheck ==
     /\ FixRecheck /\ proof # 0 /\ proof \notin resolving
-    /\ proof = revision /\ committed >= proof /\ row = Requested
-    /\ proof' = 0
-    /\ UNCHANGED <<disk, committed, row, revision, resolving, granted>>
+    /\ proof = revision /\ row = Requested
+    /\ resolving' = resolving \cup {proof}
+    /\ UNCHANGED <<disk, committed, row, revision, proof, granted>>
 
 Pump ==
     /\ ~granted /\ WaitingIn(row) /\ (proof = 0 \/ Mutation = "ignoreProof")
@@ -89,7 +90,7 @@ ResolveAny == \E id \in resolving : Resolve(id)
 Next == Resume \/ Pause \/ Commit \/ ResolveAny \/ FailedWait \/ Recheck \/ Pump
 Spec == Init /\ [][Next]_vars
 \* No fairness on the user or the disk. Progress is conditional on an actual
-\* commit. Even scheduling every enabled pass cannot remove a stranded proof.
+\* commit. Without Recheck, scheduling the pump alone cannot clear the proof.
 FairSpec == Spec /\ WF_vars(ResolveAny) /\ WF_vars(Recheck) /\ WF_vars(Pump)
 
 TypeOK ==
