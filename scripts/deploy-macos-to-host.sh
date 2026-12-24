@@ -17,6 +17,7 @@
 # Dev identity controls:
 #   --bundle-id-suffix SUFFIX            use org.labstream.Labstream.dev.SUFFIX
 #   LABSTREAM_MAC_BUNDLE_ID_SUFFIX=...   env equivalent
+#   --configuration Debug|PerformanceAudit    default Debug; PerformanceAudit is optimized, for benchmarks
 #   --use-production-bundle-id           use org.labstream.Labstream intentionally
 #                                        (Apple Development signed for canonical Keychain access)
 #
@@ -41,8 +42,9 @@ RESET_CONTAINER=0
 USE_PRODUCTION=0
 ALLOW_PRODUCTION_CONTAINER_RESET=0
 BUNDLE_SUFFIX="${LABSTREAM_MAC_BUNDLE_ID_SUFFIX:-}"
+CONFIGURATION=Debug
 
-usage() { sed -n '1,34p' "$0"; }
+usage() { sed -n '1,35p' "$0"; }
 die() { echo "deploy-macos-to-host: $*" >&2; exit 1; }
 
 while [ "$#" -gt 0 ]; do
@@ -57,6 +59,9 @@ while [ "$#" -gt 0 ]; do
     --bundle-id-suffix)
       [ "$#" -ge 2 ] || die "--bundle-id-suffix requires a value"
       BUNDLE_SUFFIX="$2"; shift 2 ;;
+    --configuration)
+      [[ "${2:-}" == Debug || "${2:-}" == PerformanceAudit ]] || die "--configuration takes Debug or PerformanceAudit"
+      CONFIGURATION="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown arg: $1" ;;
   esac
@@ -98,7 +103,7 @@ else
 fi
 
 DERIVED_DATA="$REPO/build/DerivedData-macos"
-PRODUCT_APP="$DERIVED_DATA/Build/Products/Debug/$APP_NAME.app"
+PRODUCT_APP="$DERIVED_DATA/Build/Products/$CONFIGURATION/$APP_NAME.app"
 STAGE_ROOT="$REPO/build/macos-host"
 STAGE_DIR="$STAGE_ROOT/$IDENTITY_SLUG"
 STAGED_APP="$STAGE_DIR/$APP_NAME.app"
@@ -153,7 +158,7 @@ if [ "$BUILD" -eq 1 ]; then
   # LINK-SKIP/stale-product guard, scoped to this worktree's DerivedData.
   rm -rf "$PRODUCT_APP" "$STAGED_APP"
   mkdir -p "$DERIVED_DATA" "$STAGE_DIR"
-  echo "building (Debug, macOS host arm64)…"
+  echo "building ($CONFIGURATION, macOS host arm64)…"
   BUILD_LOG="$STAGE_DIR/build.log"
   SIGNING_ARGS=(CODE_SIGNING_ALLOWED=NO)
   if [ "$USE_PRODUCTION" -eq 1 ]; then
@@ -187,7 +192,7 @@ if [ "$BUILD" -eq 1 ]; then
     -project Labstream.xcodeproj \
     -scheme "$SCHEME" \
     -destination 'platform=macOS,arch=arm64' \
-    -configuration Debug \
+    -configuration "$CONFIGURATION" \
     ENABLE_DEBUG_DYLIB=NO \
     -derivedDataPath "$DERIVED_DATA" \
     PRODUCT_BUNDLE_IDENTIFIER="$EFFECTIVE_BUNDLE_ID" \

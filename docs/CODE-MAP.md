@@ -485,7 +485,7 @@ background.
 - `PMSKit/Sources/PMSKit/Diagnostics/` owns typed fields, redaction, the bounded event
   store, report rendering, and MetricKit summary models.
 - DEBUG-only probe and fixture harnesses live in `Labstream/Shared/Debug/` (playback, browse, and
-  HDR probes, frame capture, UI-test launch configuration and fixtures),
+  HDR probes, frame capture, UI-test launch configuration and fixtures, and local fixture-server sessions),
   `Labstream/Capabilities/Downloads/Debug/` (per-backend download probes and
   `BackgroundDownloadSession+DebugTesting.swift` fault-injection hooks), and
   `Labstream/Platforms/tvOS/Debug/` (TV input evidence and player fixture), and
