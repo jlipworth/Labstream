@@ -1,12 +1,12 @@
 #if DEBUG
 import Foundation
+import PMSKit
 
 /// Production-isolated launch configuration for deterministic agent and UI-test runs.
 ///
-/// The shared browse fixture lets every product exercise its real Home/Libraries/Detail composition
-/// without a server or credentials. ContentView selects the other surfaces by platform.
-/// Release builds cannot see this type, and the placeholder session below is never
-/// persisted.
+/// `--ui-testing` opens a signed-out app, the player over a generated clip, or the offline launch
+/// screen, without a server. Browsing always uses a real one: see `DebugFixtureServerSession`, which
+/// also enables the capture routes below. Release builds cannot see this type.
 @MainActor
 enum DebugUITestLaunchConfiguration {
     nonisolated static let enabledFlag = "--ui-testing"
@@ -18,36 +18,33 @@ enum DebugUITestLaunchConfiguration {
         isEnabled(in: ProcessInfo.processInfo.arguments)
     }
 
-    /// Browse-fixture capture routes for headless layout evidence: select a tab at launch
-    /// (`home`, `libraries`, `search`, `music`, `offline`), push the fixture's first library
-    /// grid, or push a fixture item (all products, via `applySharedCaptureRoute`), or seed the
-    /// Search query (iPhone/iPad). Nothing deep-links to these screens and simulator taps are not
-    /// scriptable everywhere, so these make folded/appResize and App Store layout captures possible.
+    /// Capture routes for a fixture-server launch: select a tab (`home`, `libraries`, `search`,
+    /// `music`, `offline`, or `settings` on iPhone and iPad), open a library, film or show by its
+    /// exact title, or seed the Search query. Nothing deep-links to these screens and simulator taps
+    /// are not scriptable everywhere, so these make folded/appResize and layout captures possible.
     nonisolated static let initialTabFlag = "--ui-testing-initial-tab"
-    nonisolated static let openFirstLibraryFlag = "--ui-testing-open-first-library"
+    nonisolated static let openLibraryFlag = "--ui-testing-open-library"
     nonisolated static let searchQueryFlag = "--ui-testing-search-query"
-    /// Push a fixture item (movie, show, fixture season or episode, by rating key) onto Home at launch.
     nonisolated static let openItemFlag = "--ui-testing-open-item"
+
     nonisolated static func argumentValue(_ flag: String, in arguments: [String]) -> String? {
-        guard isEnabled(in: arguments) else { return nil }
+        guard isEnabled(in: arguments) || DebugFixtureServerSession(arguments: arguments) != nil else { return nil }
         return DebugLaunchArguments.value(after: flag, in: arguments)
     }
 
-    static var initialTab: String? {
-        argumentValue(initialTabFlag, in: ProcessInfo.processInfo.arguments)
+    private static func routeValue(_ flag: String) -> String? {
+        guard DebugFixtureServerSession.current != nil else { return nil }
+        return argumentValue(flag, in: ProcessInfo.processInfo.arguments)
     }
 
-    static var opensFirstLibrary: Bool {
-        usesBrowseFixture && ProcessInfo.processInfo.arguments.contains(openFirstLibraryFlag)
+    /// The evidence runners pass this so the first-run library picker does not cover the screen.
+    static var isScreenCapture: Bool {
+        DebugFixtureServerSession.current != nil && ProcessInfo.processInfo.arguments.contains("--ui-testing-capture")
     }
 
-    static var initialOpenItemKey: String? {
-        usesBrowseFixture ? argumentValue(openItemFlag, in: ProcessInfo.processInfo.arguments) : nil
-    }
-
-    static var initialSearchQuery: String? {
-        usesBrowseFixture ? argumentValue(searchQueryFlag, in: ProcessInfo.processInfo.arguments) : nil
-    }
+    static var initialTab: String? { routeValue(initialTabFlag) }
+    static var initialLibraryTitle: String? { routeValue(openLibraryFlag) }
+    static var initialSearchQuery: String? { routeValue(searchQueryFlag) }
 
     static var initialBackend: MediaBackendKind? {
         initialBackend(in: ProcessInfo.processInfo.arguments)
@@ -63,14 +60,10 @@ enum DebugUITestLaunchConfiguration {
         return MediaBackendKind(rawValue: raw) ?? .plex
     }
 
-    /// Deterministic launch surfaces for UI tests. `browse` seeds synthetic credentials and
-    /// catalog data through the real views; `player` presents the shared custom player over a
-    /// generated local file (all simulators and macOS dev identities).
+    /// Deterministic launch surfaces for UI tests that need no server.
     enum FixtureKind: String {
-        case browse
-        /// Real season container browser with deterministic episode children. This fixture
-        /// protects the streaming-only product contract: tvOS must not expose Offline actions.
-        case season
+        /// The shared custom player over a generated local file (all simulators and macOS dev
+        /// identities).
         case player
         /// Restricted cold-launch Offline surface (banner + Offline library) without a
         /// reachable server. Not available on tvOS, which has no Offline surface.
@@ -83,10 +76,6 @@ enum DebugUITestLaunchConfiguration {
         guard isEnabled(in: arguments),
               let raw = DebugLaunchArguments.value(after: fixtureFlag, in: arguments) else { return nil }
         return FixtureKind(rawValue: raw)
-    }
-
-    static var usesBrowseFixture: Bool {
-        fixtureKind == .browse
     }
 
     /// Opt-in launch marker used by the TV UI smoke to prove that the streaming-only
@@ -195,13 +184,10 @@ enum DebugUITestLaunchConfiguration {
         fixtureKind == .player && ProcessInfo.processInfo.arguments.contains(playerAllMenusFlag)
     }
 
-    /// Shared browse-fixture capture route, applied once when the authenticated shell appears on
-    /// every product: select a tab, push the first library grid, or push a fixture item onto Home.
+    /// Shared capture route, applied once when the authenticated shell appears on every product.
     /// Settings presentation stays platform-owned (the compact iPhone shell uses a sheet), and
     /// tvOS has no Offline destination, so neither is routed here.
-    static func applySharedCaptureRoute(to navigation: RootNavigationCoordinator,
-                                        backend: MediaBackendKind) {
-        guard usesBrowseFixture else { return }
+    static func applySharedCaptureRoute(to navigation: RootNavigationCoordinator, runtime: AppRuntime) async {
         if let raw = initialTab,
            let destination = AppDestination.allCases.first(where: { "\($0)" == raw }),
            destination != .settings {
@@ -211,47 +197,40 @@ enum DebugUITestLaunchConfiguration {
             navigation.selection = destination
             #endif
         }
+        guard initialLibraryTitle != nil || routeValue(openItemFlag) != nil else { return }
+        let appModel = runtime.appModel
+        guard let libraries = try? await runtime.libraryCatalogRepository.catalog(appModel: appModel).descriptors
+        else { return }
         #if !os(macOS)
-        // On Mac the selected sidebar library is the root of the stack.
-        if opensFirstLibrary, navigation.librariesPath.isEmpty,
-           let first = DebugUIFixtureCatalog.libraries(for: backend).first {
+        // On Mac the selected sidebar library is the root of the stack: see `MacRootShell`.
+        if let title = initialLibraryTitle, let library = libraries.first(where: { $0.title == title }) {
             navigation.selection = .libraries
-            navigation.librariesPath.append(LibraryGridSource(catalog: first))
+            navigation.librariesPath.append(LibraryGridSource(catalog: library))
         }
         #endif
-        if let key = initialOpenItemKey, navigation.homePath.isEmpty,
-           let item = DebugUIFixtureCatalog.item(ratingKey: key, backend: backend) {
+        if let title = routeValue(openItemFlag),
+           let item = await item(titled: title, libraries: libraries, appModel: appModel) {
             navigation.selection = .home
             navigation.homePath.append(item)
         }
     }
 
+    private static func item(titled title: String, libraries: [LibraryCatalogDescriptor],
+                             appModel: AppModel) async -> MediaItem? {
+        let hubs: [Hub]?
+        if appModel.activeBackend == .plex {
+            hubs = try? await PlexBrowseService(appModel: appModel).search(query: title)
+        } else {
+            hubs = try? await MediaBrowserBrowseService(backend: appModel.activeBackend, appModel: appModel)
+                .searchResults(query: title, views: libraries.compactMap(\.mediaBrowserLink))
+                .groups.flatMap(\.hubs)
+        }
+        return hubs?.flatMap(\.metadata).first { $0.title == title }
+    }
+
     static func configure(appModel: AppModel, bootstrap: SessionBootstrap) {
         guard let initialBackend else { return }
         appModel.activeBackend = initialBackend
-        if usesBrowseFixture {
-            if DebugMusicFixture.isEnabled {
-                Task.detached { _ = DebugMusicFixture.audioFile }
-            }
-            let fixtureURL = URL(string: "https://fixture.invalid")!
-            switch initialBackend {
-            case .plex:
-                appModel.token = "ui-test-token"
-                appModel.serverToken = "ui-test-server-token"
-                appModel.serverBaseURL = fixtureURL
-            case .jellyfin:
-                appModel.jellyfinServerBaseURL = fixtureURL
-                appModel.jellyfinAccessToken = "ui-test-token"
-                appModel.jellyfinUserID = "ui-test-user"
-                appModel.jellyfinServerID = "ui-test-server"
-            case .emby:
-                appModel.embyServerBaseURL = fixtureURL
-                appModel.embyAccessToken = "ui-test-token"
-                appModel.embyUserID = "ui-test-user"
-                appModel.embyServerID = "ui-test-server"
-            }
-            bootstrap.hasEverBeenBrowseReady = true
-        }
         bootstrap.didStartRestore = true
         bootstrap.isRestoring = false
     }

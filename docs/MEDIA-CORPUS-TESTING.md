@@ -88,8 +88,8 @@ For the verified iPhone Jellyfin fallback:
 
 1. Check and boot the exact worktree simulator through `worktree-sim.sh`; Device Hub
    running does not mean the simulator is booted. The
-   `agent-mobile-run.sh iphone fixture-detail-semantic --allow-simulator` scenario
-   verifies navigation independently of Device Hub.
+   `fixture-simulator-check.py iphone --allow-simulator --only testJellyfinPlaysAndCloses`
+   check verifies navigation independently of Device Hub.
 2. Build for testing with the mobile scheme and `LabstreamTests` plan. Copy the
    `.xctestrun` beside the original under ignored build output to preserve `__TESTROOT__`.
    Set the UI-test target environment to `LABSTREAM_LIVE_AUTH_ALLOWED=1` and an

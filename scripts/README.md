@@ -273,8 +273,10 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   and write `run.json`. Passive launches compare the installed executable and Debug dylib
   byte for byte and check that the same process survived the capture. Supply
   `--allow-simulator` after coordinating the simulator turn. The default is to shut down.
+- `agent-fixture-args.sh` — launch arguments shared by the four `agent-*-run.sh` runners. It checks
+  extra arguments, rewinds the fixture servers for browse and keeps their token out of `run.json`.
 - `agent-sim-run.sh` — visionOS passive launch. Use `launch-fixture-home-passive` with
-  `--fixture browse|player|offline` for a synthetic session. The default fixture is browse.
+  `--fixture browse|player|offline`. The default, browse, opens the local fixture servers' library.
 - `agent-playback-run.py` — bounded synthetic hosted-controller consent/stop lifecycle check. It
   runs exactly the four named `PlaybackAgentEvidenceTests` fixture tests and passes only when all
   selected cases pass with none failed or skipped. It has no credentials or live admission and
@@ -283,19 +285,18 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   proves only sustained sampled playhead progress; it does not prove visible frames, hardware
   decode, server cleanup, or video-copy negotiation.
 - `agent-mobile-run.sh` — iPhone (`iphone`, `iphone69`), iPad and Duo.
-  `--backend plex|jellyfin|emby` selects the synthetic session for both `fixture-home-passive`
-  and `fixture-detail-semantic`. The latter verifies the selected backend's Home card,
-  overview and Resume control. Passive runs support `--fixture browse|player|offline` and
+  `fixture-home-passive` captures the app with `--fixture browse|player|offline`.
+  `--backend plex|jellyfin|emby` picks the fixture server for browse. Supports
   Duo `--duo-display outer|inner`. Inner screenshots and video use the appResize display.
   The runner retries once if appResize reports no foreground app and the launched PID is still active.
-- `agent-tvos-run.sh` — `fixture-home-semantic`, `fixture-player-basic`, or
+- `agent-tvos-run.sh` — `fixture-player-basic`, or
   `fixture-home-passive` with `--fixture browse|player`. The simulator runners accept
   repeatable `--launch-arg` fixture switches and plain values in passive fixture mode.
-  For mobile and TV XCUITest runs, `artifacts.screenCheckpoint` in `run.json` links to
+  For `fixture-player-basic`, `artifacts.screenCheckpoint` in `run.json` links to
   the required in-app screenshot. Use `--skip-build` only while reusing an unchanged product.
   See [named scenarios](../docs/TESTING-STRATEGY.md#named-agent-evidence-runners).
-- `agent-macos-run.sh` / `agent-macos-ax-driver.swift` — isolated credential-free macOS fixture
-  run using semantic Accessibility actions and Labstream-window-only screenshots. The driver's
+- `agent-macos-run.sh` / `agent-macos-ax-driver.swift` — isolated macOS fixture
+  capture with Labstream-window-only screenshots. The driver's
   `live <operation> --pid N` mode gives `app-store-screenshots.py` one-shot primitives for the Mac
   live lane (`preflight`, `window`, `activate`, `resize`, `count`, `wait`, `press`, `select-row`,
   `focus`, `action`, `set-value --env NAME`, `capture`, `dump`, `quit`); each prints one JSON
@@ -368,7 +369,9 @@ See [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers) f
 - `fixture-benchmark.py` — counts requests and times each step in the optimized Mac app. Use
   `--compare` with an earlier result to see what a change did.
 - `fixture-simulator-check.py` — runs the server-backed UI journeys on one worktree simulator. Needs
-  `--allow-simulator` and always shuts the simulator down.
+  `--allow-simulator` and always shuts the simulator down. The `*-ui-smoke` lanes run a few of them.
+- `fault_proxy.py` — a loopback proxy that fails or delays chosen requests to a fixture server. The
+  simulator check starts it. See [Failed and slow requests](../docs/TESTING-STRATEGY.md#failed-and-slow-requests).
 
 ## Opt-in live-server probes
 

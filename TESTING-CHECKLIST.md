@@ -188,7 +188,7 @@ layout code changed.
       at the content region and a tap on the column over a clipped card does nothing); grids are
       3 folded portrait / 4 folded landscape / 3 upright / 4 sideways; unfolded sideways shows the
       show | season split and Downloads stays one list; book keeps the grid's outer margins with a wide hinge
-      gutter. Simulator evidence (2026-10-26): `LabstreamMobileDuoUITests` folded runs and the
+      gutter. Simulator evidence (2026-10-26): `LabstreamMobileLiveDuoUITests` folded runs and the
       gallery in `artifacts/duo-final/gallery/` (gitignored) cover every surface; inner sizes
       come from the appResize proxy, which has horizontal bars. Open: the inner display with its
       own vertical bar, real Device Hub folds (Resolved decision 9) and the physical iPhone Duo.
@@ -345,7 +345,7 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       transport, title, scrubber and menus into the trailing half; tabletop shows the picture
       above the hinge and a deck below that does not auto-hide. Folding or unfolding mid-playback
       never stops, reloads or seeks. Simulator evidence (2026-10-26): the folded Duo UI smoke
-      (`LabstreamMobileDuoUITests`, both folded-landscape rotations through the DEBUG orientation
+      (`LabstreamMobileLiveDuoUITests`, both folded-landscape rotations through the DEBUG orientation
       route) and the book-override test pass; the appResize proxy flipped 669x951 / 466x678 /
       951x669 during playback with one `playback.session_start`, no stop, no view disappear and
       an advancing playhead; DEBUG book and tabletop captures match the design. Open: the

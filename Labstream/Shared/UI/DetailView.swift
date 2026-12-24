@@ -63,9 +63,6 @@ struct DetailView: View {
     /// may satisfy immediate Play without another authoritative metadata request.
     @State private var detailedMetadataSnapshot: MetadataSnapshot?
     @State private var presentingPlayer = false
-    #if DEBUG
-    @State private var browseFixtureFile: URL?
-    #endif
     #if !os(tvOS)
     @State private var localPlaybackRequest: LocalPlaybackRequest?
     #endif
@@ -717,20 +714,6 @@ struct DetailView: View {
         // exactly once as before. The autoplay token is one-shot, so a later version switch
         // can't re-trigger it.
         .task(id: activeVersionRatingKey) {
-            #if DEBUG
-            if DebugUIFixtureCatalog.isBrowseEnabled {
-                if SystemEntryRouter.shared.consumeAutoPlay(for: activeVersionRatingKey) != nil {
-                    let requestID = UUID()
-                    playbackRequestID = requestID
-                    isResolvingPlayback = true
-                    await startPlayback(requestID: requestID)
-                }
-                #if os(iOS)
-                await loadSimilarItems()
-                #endif
-                return
-            }
-            #endif
             let autoPlay = SystemEntryRouter.shared.consumeAutoPlay(for: activeVersionRatingKey)
             if let handoff = autoPlay?.snapshot,
                metadataRepository?.mayAuthorizeAction(handoff,
@@ -763,9 +746,6 @@ struct DetailView: View {
         // detail), so it runs once and never blocks the rest of the screen. No-op for items
         // with a single version.
         .task(id: item.ratingKey) {
-            #if DEBUG
-            if DebugUIFixtureCatalog.isBrowseEnabled { return }
-            #endif
             await resolveMovieVersionLabels()
         }
         #if os(tvOS)
@@ -1337,24 +1317,6 @@ struct DetailView: View {
 
     @ViewBuilder
     private var playerCover: some View {
-        #if DEBUG
-        if let browseFixtureFile, let playingItem {
-            CustomPlayerView(localFile: browseFixtureFile, item: playingItem,
-                             onClose: { presentingPlayer = false })
-                #if os(iOS)
-                .withMobileOrientationCoordinator(mobilePlayerOrientationCoordinator)
-                #endif
-                .customPlayerPresentationSafeArea()
-        } else {
-            streamingPlayerCover
-        }
-        #else
-        streamingPlayerCover
-        #endif
-    }
-
-    @ViewBuilder
-    private var streamingPlayerCover: some View {
         // The item currently in the cover: starts as `detailed`, then swaps to the next
         // episode on Up Next autoplay (#15). Fall back to `detailed` defensively.
         let playing = playingItem ?? detailed
@@ -1472,13 +1434,6 @@ struct DetailView: View {
     private func toggleWatched() async {
         defer { isTogglingWatched = false }
         guard !isResolvingPlayback else { return }
-        #if DEBUG
-        if DebugUIFixtureCatalog.isBrowseEnabled {
-            watchedOverride = !isWatched
-            watchedOverrideItemID = detailed.ratingKey
-            return
-        }
-        #endif
         let previousOverride = watchedOverride
         let previousOverrideItemID = watchedOverrideItemID
         guard let action = await authoritativeItemForAction() else {
@@ -1625,30 +1580,6 @@ struct DetailView: View {
         // Defense-in-depth (#15): music is filtered from browse, but never let a music item
         // launch the video player. Unreachable in normal flow.
         guard !displayedSubject.isMusic else { return }
-        #if DEBUG
-        // Browse fixtures have no authoritative server. Exercise the real cover, transport
-        // controls and dismissal using the same local file as the standalone player fixture.
-        if DebugUIFixtureCatalog.isBrowseEnabled {
-            do {
-                let file = try await DebugPlayerFixtureMedia.ensureVideoFile()
-                #if os(tvOS)
-                if ProcessInfo.processInfo.arguments.contains("--ui-testing-delay-video-open") {
-                    try await Task.sleep(for: .seconds(6))
-                }
-                #endif
-                guard !Task.isCancelled, playbackRequestID == requestID,
-                      metadataReadyForActions, !presentingPlayer else { return }
-                browseFixtureFile = file
-                playingItem = DebugPlayerFixtureMedia.browseItem(displayedSubject)
-                playbackErrorMessage = nil
-                await presentResolvedPlayer()
-            } catch {
-                guard !Task.isCancelled, playbackRequestID == requestID else { return }
-                playbackErrorMessage = "Couldn’t prepare the local video."
-            }
-            return
-        }
-        #endif
         // Presentation cache can paint this page, but it cannot select stream metadata. Reuse the
         // initial native Detail read when it is still exact-current; otherwise perform one native
         // authority-fenced read before any backend's playback path proceeds.

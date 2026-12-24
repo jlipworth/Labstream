@@ -151,34 +151,38 @@ collects that bundle and its screenshots in a private directory per run.
 
 | Full lane | Simulator flag | Coverage |
 | --- | --- | --- |
-| `iphone-ui-full` | `--iphone-sim-id` | Mobile browse, sign-in forms, Settings, Offline, canceling download deletion, player geometry, buffering, Skip Intro, failure actions and Stats |
+| `iphone-ui-full` | `--iphone-sim-id` | Sign-in forms, Offline, canceling download deletion, player geometry, buffering, Skip Intro, failure actions and Stats |
 | `iphone69-ui-full` | `--iphone69-sim-id` | Same mobile suite on the 6.9-inch Pro Max |
-| `ipad-ui-full` | `--ipad-sim-id` | Mobile suite with regular-width Settings, upright player and landscape and tabletop layouts |
-| `duo-ui-full` | `--duo-sim-id` | Mobile suite plus folded display, column clearance and both landscape rotations |
-| `tvos-ui-full` | `--tvos-sim-id` | Remote focus through Home, Libraries, Search, Music and Settings, keyboard, streaming-only composition, episode actions, player menus, recovery, Skip Intro and Stats |
-| `visionos-ui-full` | `--visionos-sim-id` | Semantic Home-to-player journey, sign-in, Offline, canceling download deletion, failure actions and paused player reopen |
+| `ipad-ui-full` | `--ipad-sim-id` | Mobile suite with upright player and landscape and tabletop layouts |
+| `duo-ui-full` | `--duo-sim-id` | Mobile suite on the folded display, plus book pose |
+| `tvos-ui-full` | `--tvos-sim-id` | Sign-in choices, streaming-only composition, remote focus in the player, player menus, recovery, Skip Intro and Stats |
+| `visionos-ui-full` | `--visionos-sim-id` | Sign-in, Offline, canceling download deletion, failure actions and paused player reopen |
 
-iPhone, iPad and Vision Pro journeys through libraries, search, shows and music run against the
+Journeys through Home, libraries, search, shows, music and Settings run against the
 [local fixture servers](#local-fixture-servers) instead, so they are not part of these lanes. What
-stays here needs no server or a state that a healthy server cannot provide: sign-in forms, the empty
-Music tab of a video-only account, Settings, mixed artwork shapes and player layouts.
-The `offline` fixture checks cold-launch recovery controls. Tests use the `browse` fixture's
-synthetic Downloads rows to verify that the delete prompt names the selected title and Cancel
-leaves the row intact.
+stays here needs no server or a state that a healthy server cannot provide: sign-in forms, player
+layouts and player failures. The `offline` fixture checks cold-launch recovery controls. Its
+synthetic Downloads rows verify that the delete prompt names the selected title and Cancel leaves
+the row intact.
 
-`duo-ui-smoke` runs the mobile semantic fixture smoke on this worktree's iPhone Duo simulator
-(`--duo-sim-id`, `.simid-duo`, folded outer display by default), plus player fixture checks:
+The four `*-ui-smoke` lanes start the app against the fixture servers, so run
+`scripts/fixture-servers.py up` first. Each opens a title from the server, plays it and returns, and
+some add a few server-free checks. They call `scripts/fixture-simulator-check.py`, so their results
+are in `build/fixture-simulator-check/PLATFORM/`.
+
+`duo-ui-smoke` runs on this worktree's iPhone Duo simulator (`--duo-sim-id`, `.simid-duo`, folded
+outer display by default). It includes these player fixture checks:
 the landscape lock follows the measured scene class (phone-class scenes lock, large scenes keep the
 device orientation), the chrome envelope stays put across reveal and hide, and the DEBUG book pose
-moves the control group into the trailing half. `LabstreamMobileDuoUITests` adds browse → detail
+moves the control group into the trailing half. `LabstreamMobileLiveDuoUITests` adds browse → detail
 → playback in folded portrait and both folded-landscape rotations (the DEBUG
 `--ui-testing-orientation` route, because the Duo simulator ignores `XCUIDevice.orientation`),
 checking that content clears the measured vertical-bar column. The test pauses to check
 the resume point and the Play, Close and timeline controls. It resumes, waits for the clock
-to advance, then closes the player and checks the original movie and window orientation.
-The full Duo lane also checks the show grid in both rotations, plays from Recently Played,
+to advance, then closes the player and checks the original episode and window orientation.
+`scripts/fixture-simulator-check.py duo` also checks the show grid in both rotations, plays an album track,
 switches to Libraries, then checks the inset player and advances to the next track.
-Shared and mobile-platform paths also select `mobile-ui-smoke` for Home-to-detail and the lock check.
+Shared and mobile-platform paths also select `mobile-ui-smoke` for playing a film and the lock check.
 The Duo tests prove the posture the simulator booted in only. `scripts/duo-appresize.sh` drives the
 inner-size proxy by hand (`launch [--pose book|tabletop|flat]`, `start`, `set WxH`, `shot`, `stop`):
 `--pose` sets the DEBUG-only `LABSTREAM_DEBUG_DUO_POSE` override so book and tabletop layouts can
@@ -341,8 +345,10 @@ long-play behavior, or system search/Shortcuts invocation.
 
 ### tvOS UI and evidence tiers
 
-The affected-platform tier checks launch and the fixture-backed Home-to-detail remote journey.
-Run `tvos-ui-full` for the [extended remote and player checks](TVOS.md#deterministic-fixtures).
+The affected-platform tier checks launch, then resumes a film from Home with the remote against the
+[local fixture servers](#local-fixture-servers). Run `tvos-ui-full` for the
+[player checks](TVOS.md#deterministic-fixtures) and `scripts/fixture-simulator-check.py tvos` for the
+[browse, music and Settings journeys](#server-backed-ui-journeys).
 
 The DEBUG-only `UIWindow.sendEvent` evidence swizzle is never installed by default. Only launches
 with `--tv-input-evidence` enable it; the exhaustive player UI fixture opts in explicitly. Ordinary
@@ -355,15 +361,10 @@ The native matrix is the selection/execution authority; the named runners are th
 boundary for repeatable agent scenarios:
 
 ```sh
-scripts/agent-mobile-run.sh iphone fixture-detail-semantic --allow-simulator
-scripts/agent-mobile-run.sh ipad fixture-detail-semantic --backend jellyfin --allow-simulator
 scripts/agent-mobile-run.sh duo fixture-home-passive --duo-display inner --allow-simulator
 scripts/agent-mobile-run.sh iphone fixture-home-passive --backend emby --allow-simulator \
-  --launch-arg --ui-testing-music --launch-arg --ui-testing-initial-tab --launch-arg search \
-  --launch-arg --ui-testing-search-query --launch-arg Night
-scripts/agent-tvos-run.sh fixture-home-semantic --allow-simulator
+  --launch-arg --ui-testing-open-item --launch-arg "Amber Coast"
 scripts/agent-tvos-run.sh fixture-player-basic --allow-simulator
-scripts/agent-macos-run.sh fixture-detail
 scripts/agent-macos-run.sh fixture-home-passive --fixture player --settle 5 \
   --launch-arg --ui-testing-player-consent
 scripts/agent-sim-run.sh launch-fixture-home-passive --allow-simulator
@@ -375,11 +376,15 @@ Each simulator runner requires `--allow-simulator`, resolves its worktree device
 a second booted device and shuts down on exit unless explicitly retained. Passive runs check
 the installed executable and any Debug dylib against the build, then require the launched PID
 to remain registered through capture. Review `run.json`, the screenshots, the video and
-bounded logs. The mobile semantic run uses the selected `--backend plex|jellyfin|emby` in
-the test itself.
+bounded logs.
 
-Mobile and TV XCUITest runners retain the test result and require the named in-app screenshot.
-Open `artifacts.screenCheckpoint` in `run.json` for the detail page or TV player controls.
+The default `browse` fixture shows the library of the [local fixture servers](#local-fixture-servers).
+The runner rewinds their watch state first and stops if they are not running. `--backend` picks the
+server on iPhone and iPad. The others use Plex. `run.json` lists the launch options without the
+server address or token. `player` and `offline` need no server.
+
+`fixture-player-basic` retains the test result and requires the named in-app screenshot.
+Open `artifacts.screenCheckpoint` in `run.json` for the TV player controls.
 `screenEnd` can show the simulator Home Screen after XCTest closes the app.
 
 On Mac the Accessibility driver targets the new process in an isolated development
@@ -393,9 +398,8 @@ display after the session opens. The folded display can show only wallpaper duri
 
 The `LabstreamVisionUITests` plan supports element queries for window content and the ornament
 tab bar. For example, the Home button has identifier `house`. The `visionos-ui-smoke` test
-opens a synthetic Home item, presses Resume, pauses the generated clip, closes playback and
-checks the original detail is still interactive. For the standalone player, the full lane
-also closes and reopens a paused clip.
+opens a film from the fixture servers, plays and pauses it, closes playback and checks that its
+detail page still works. For the standalone player, the full lane closes and reopens a paused clip.
 
 - Use the [single-lane example](#run-one-simulator-lane) with `visionos`.
   Both `XCUIScreen.main.screenshot()` and `app.screenshot()` return a 1×1 image there.
@@ -541,17 +545,32 @@ the simulator down. Screenshots land in `build/fixture-simulator-check/PLATFORM/
 | Platform | Journeys |
 | --- | --- |
 | All | Jellyfin sign-in, browse and play |
-| iPhone and iPad | Play and close on each server, alphabet jump through 1,500 films, sort and filter, Plex collections, show to resumed episode, search editing and View All, album playback, the handoff between music and video, song search beyond 20 results, Play Next, shuffle and repeat |
-| Apple TV | Siri Remote focus through Home, View All, watched marks, file choice, alphabet jump, collections, sort and filter, episode stepping, typed search, Settings pickers, the mini player, Now Playing and the queue, and the handoff between music and video |
-| Vision Pro | Alphabet picker, music ornament and Now Playing |
+| iPhone and iPad | Play and close on each server, alphabet jump through 1,500 films, sort and filter, Plex collections, show to resumed episode, search editing and View All, album playback, the handoff between music and video, song search beyond 20 results, Play Next, shuffle and repeat, mixed artwork shapes, Settings and Report a problem |
+| iPhone Duo | The iPhone journeys, plus browse, detail and playback in folded portrait and both landscape rotations, the show grid, music controls and the Settings sheet beside the vertical bar |
+| Apple TV | Siri Remote focus through Home, View All, watched marks, file choice, alphabet jump, collections, sort and filter, episode stepping, typed search, Settings pickers, the mini player, Now Playing and the queue, the handoff between music and video, the search keyboard, Report a problem, Send log to iPhone, and [failed and slow requests](#failed-and-slow-requests) |
+| Vision Pro | A film from Home to the player and back, alphabet picker, music ornament and Now Playing |
 
 A wide iPad also rotates the show test into its split view and back. The tests share one server state,
 so a new test that plays or marks something should use a title that no other test on that server
 depends on. Look titles up by name because item IDs differ between machines. The runner also clears
 the sort and filter the app saved for these servers, so a failed test cannot change the next run.
 
-While writing a test, `--only testName` runs just that method, and `--skip-build` reuses the last
-build. The Emby library has no album covers, so check music artwork on Plex or Jellyfin.
+While writing a test, `--only testName` runs just that method, `--only Class/testName` runs one from
+another class, and `--skip-build` reuses the last build. The Emby library has no album covers, so check music artwork on Plex or Jellyfin.
+
+### Failed and slow requests
+
+A healthy server never fails on request, so these tests reach it through `scripts/fault_proxy.py`.
+The simulator check starts one proxy per server. A test posts rules to `/__faults` on the proxy, and
+each rule fails or delays the requests whose path matches it:
+
+```json
+[{"path": "^/hubs/search", "fail": 503}, {"path": "/library/sections/.*/all", "delay": 5, "times": 1}]
+```
+
+`times` limits how often a rule applies. An empty list restores normal service. The Apple TV tests use
+this to check Retry on Home and in Search, moving on while a library page loads, and Back and
+Play/Pause while a video prepares.
 
 ### Codec check
 

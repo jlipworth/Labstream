@@ -41,11 +41,6 @@ enum MusicStreamResolver {
     }
 
     static func stream(for track: MediaItem, appModel: AppModel) throws -> Stream {
-        #if DEBUG
-        if DebugMusicFixture.isEnabled {
-            return Stream(url: try DebugMusicFixture.audioFile.get(), headers: [:])
-        }
-        #endif
         switch appModel.activeBackend {
         case .plex:
             guard let server = appModel.serverBaseURL, let token = appModel.serverToken else {

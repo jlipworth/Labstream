@@ -1,93 +1,6 @@
 import XCTest
 
 final class LabstreamMobileFixtureUITests: XCTestCase {
-    @MainActor
-    func testFixtureHomeOpensDetailSemantically() {
-        assertFixtureHomeOpensDetail(backend: "plex")
-    }
-
-    @MainActor
-    func testJellyfinFixtureHomeOpensDetailSemantically() {
-        assertFixtureHomeOpensDetail(backend: "jellyfin")
-    }
-
-    @MainActor
-    func testEmbyFixtureHomeOpensDetailSemantically() {
-        assertFixtureHomeOpensDetail(backend: "emby")
-    }
-
-    @MainActor
-    private func assertFixtureHomeOpensDetail(backend: String) {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
-        app.launchArguments = ["--ui-testing", "--ui-testing-backend", backend,
-                               "--ui-testing-fixture", "browse"]
-        app.launch()
-        defer { app.terminate() }
-
-        let rail = backend == "plex" ? "fixture-resume" : "\(backend)-fixture-resume"
-        let item = app.buttons["labstream.home.\(rail).\(backend)-orbit"]
-        XCTAssertTrue(item.waitForExistence(timeout: 10), "\(backend) Continue Watching card")
-        XCTAssertTrue(item.isHittable, "\(backend) card is reachable")
-        item.tap()
-
-        let detail = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@",
-                                                          "A research crew follows a signal")).firstMatch
-        XCTAssertTrue(detail.waitForExistence(timeout: 5), "\(backend) movie overview")
-        let resume = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Resume")).firstMatch
-        XCTAssertTrue(resume.waitForExistence(timeout: 5) && resume.isHittable, "\(backend) Resume action")
-        // This typical five-badge row should show the entire chapter count without
-        // horizontal scrolling. Longer formats and larger text can still scroll.
-        let chapters = app.staticTexts["3 chapters"].firstMatch
-        XCTAssertTrue(chapters.waitForExistence(timeout: 5))
-        let containers = app.scrollViews.containing(.staticText, identifier: "3 chapters")
-        for viewport in containers.allElementsBoundByIndex where viewport.frame.width > 0 {
-            XCTAssertLessThanOrEqual(chapters.frame.maxX, viewport.frame.maxX + 0.5,
-                                     "\(backend) chapters clipped at the end of the badge row")
-        }
-        checkpoint("fixture-detail-\(backend)")
-    }
-
-    /// Regular-width Settings (iPad, unfolded iPhone Duo) is two columns: categories on the left,
-    /// the selected category's form on the right, with the selection marked on the row.
-    /// A compact Settings sheet must actually open and dismiss before taking that branch.
-    @MainActor
-    func testRegularWidthSettingsShowsCategoriesBesideTheDetail() throws {
-        let app = XCUIApplication()
-        app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
-        app.launchArguments = ["--ui-testing", "--ui-testing-backend", "plex",
-                               "--ui-testing-fixture", "browse", "--ui-testing-initial-tab", "settings"]
-        app.launch()
-        continueAfterFailure = false
-        XCTAssertTrue(app.staticTexts["Backend"].waitForExistence(timeout: 10), "Account & Server detail")
-        let discover = app.buttons["Re-discover servers"]
-        XCTAssertTrue(discover.waitForExistence(timeout: 5))
-        XCTAssertFalse(discover.isEnabled, "Fixtures must not discover real Plex servers")
-        let accountRow = app.buttons["labstream.settings.category.accountServer"]
-        let close = app.buttons["Close"].firstMatch
-        if close.exists && close.isHittable {
-            XCTAssertFalse(accountRow.exists, "compact Settings uses a single form")
-            checkpoint("settings-compact")
-            close.tap()
-            XCTAssertTrue(app.staticTexts["Continue Watching"].waitForExistence(timeout: 5))
-            return
-        }
-        XCTAssertTrue(accountRow.waitForExistence(timeout: 5), "missing regular-width category list")
-        XCTAssertTrue(accountRow.isSelected, "the first category is selected by default")
-
-        let playbackRow = app.buttons["labstream.settings.category.playback"]
-        playbackRow.tap()
-        let quality = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Home / Local Quality")).firstMatch
-        XCTAssertTrue(quality.waitForExistence(timeout: 5), "Playback detail")
-        XCTAssertTrue(playbackRow.isSelected, "the tapped category is selected")
-        XCTAssertFalse(accountRow.isSelected, "one selected category")
-        XCTAssertFalse(app.staticTexts["Backend"].exists, "the detail shows only the selected category")
-        XCTAssertGreaterThan(quality.frame.minX, playbackRow.frame.maxX, "detail sits right of the list")
-
-        checkpoint("settings-two-columns")
-    }
-
     /// Downloads has no detail page: a tap on an unfinished row opens its actions (Pause, Delete),
     /// and a long-press offers the same; nothing is pushed.
     @MainActor
@@ -95,8 +8,7 @@ final class LabstreamMobileFixtureUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
-        app.launchArguments = ["--ui-testing", "--ui-testing-backend", "plex", "--ui-testing-fixture", "browse",
-                               "--ui-testing-initial-tab", "offline", "--ui-testing-download-rows"]
+        app.launchArguments = ["--ui-testing", "--ui-testing-fixture", "offline", "--ui-testing-download-rows"]
         app.launch()
         let downloading = app.staticTexts["Atlas Station"].firstMatch
         XCTAssertTrue(downloading.waitForExistence(timeout: 15), "downloading row")
@@ -126,80 +38,6 @@ final class LabstreamMobileFixtureUITests: XCTestCase {
         XCTAssertTrue(downloading.isHittable)
     }
 
-    /// #360: use the real Home LazyHStack with landscape-first mixed artwork. Test both
-    /// visible cards and a later card after horizontal realization changes the lazy row.
-    @MainActor
-    func testHomeMixedArtworkShelvesHaveStableGeometry() {
-        for backend in ["plex", "jellyfin", "emby"] {
-            let app = XCUIApplication()
-            app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
-            app.launchArguments = ["--ui-testing", "--ui-testing-backend", backend,
-                                   "--ui-testing-fixture", "browse"]
-            app.launch()
-            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier CONTAINS %@", "-orbit"))
-                .firstMatch.waitForExistence(timeout: 10))
-
-            for (kind, title, nextTitle) in [
-                ("movie", "Mixed Artwork Movies", "Mixed Artwork Shows"),
-                ("show", "Mixed Artwork Shows", "Mixed Artwork Episodes"),
-                ("episode", "Mixed Artwork Episodes", "")
-            ] {
-                let railID = backend == "plex" ? "fixture-shapes-\(kind)"
-                    : "\(backend)-fixture-shapes-\(kind)"
-                let first = app.buttons["labstream.home.\(railID).\(backend)-shapes-\(kind)-0"]
-                let rail = app.scrollViews["labstream.home.rail.\(railID)"]
-                let scene = app.sceneFrame
-                let viewport = scene.insetBy(dx: 0, dy: 90)
-                for _ in 0..<12 {
-                    if rail.exists {
-                        let frame = rail.frame
-                        // The final shelf can end at the bottom of the scroll range, inside
-                        // the 90-point margin. Keep the gesture center clear of the bar and
-                        // the whole shelf on screen instead of dragging against that limit.
-                        if first.exists, frame.minY >= viewport.minY, frame.midY <= viewport.maxY,
-                           frame.maxY <= scene.maxY, first.isHittable,
-                           nextTitle.isEmpty || app.staticTexts[nextTitle].isHittable { break }
-                        let delta = frame.minY < viewport.minY
-                            ? max(-220, frame.minY - viewport.minY - 20)
-                            : min(220, max(80, frame.maxY - viewport.maxY + 20))
-                        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
-                        start.press(forDuration: 0.01,
-                                    thenDragTo: start.withOffset(CGVector(dx: 0, dy: -delta)))
-                    } else {
-                        app.swipeUp()
-                    }
-                }
-                XCTAssertTrue(first.isHittable, "\(backend) \(kind) shelf should be reachable")
-                let second = app.buttons["labstream.home.\(railID).\(backend)-shapes-\(kind)-1"]
-                XCTAssertTrue(second.exists)
-                let firstFrame = first.frame
-                XCTAssertGreaterThan(firstFrame.height, 0)
-                XCTAssertEqual(firstFrame.height, second.frame.height, accuracy: 1)
-                XCTAssertEqual(firstFrame.minY, second.frame.minY, accuracy: 1)
-                XCTAssertTrue(app.staticTexts[title].exists)
-                XCTAssertLessThanOrEqual(app.staticTexts[title].frame.maxY, firstFrame.minY,
-                                         "Cards must start below their own header")
-                if !nextTitle.isEmpty {
-                    XCTAssertTrue(app.staticTexts[nextTitle].exists)
-                    XCTAssertLessThanOrEqual(firstFrame.maxY, app.staticTexts[nextTitle].frame.minY,
-                                             "Labels must finish before the next header")
-                }
-                XCTAssertTrue(rail.exists)
-                let last = app.buttons["labstream.home.\(railID).\(backend)-shapes-\(kind)-7"]
-                for _ in 0..<8 {
-                    if last.exists, scene.contains(last.frame), !last.frame.isEmpty, last.isHittable { break }
-                    rail.swipeLeft()
-                }
-                XCTAssertTrue(last.isHittable)
-                XCTAssertEqual(firstFrame.height, last.frame.height, accuracy: 1,
-                               "Realizing later artwork must not resize the shelf")
-                XCTAssertEqual(firstFrame.minY, last.frame.minY, accuracy: 1)
-                checkpoint("home-mixed-artwork-\(backend)-\(kind)")
-            }
-            app.terminate()
-        }
-    }
-
     /// #415: the restricted Offline surface keeps its status in navigation chrome. Reconnect,
     /// Sign In, and Settings must all be reachable (the old top inset covered the toolbar).
     @MainActor
@@ -219,39 +57,6 @@ final class LabstreamMobileFixtureUITests: XCTestCase {
         app.buttons["Sign In"].tap()
         XCTAssertTrue(app.buttons["Sign in with Plex"].waitForExistence(timeout: 5))
         checkpoint("offline-sign-in")
-    }
-
-    /// Report a problem is reachable from Settings and opens the report screen with the note
-    /// field, the GitHub handoff and a report that names the build and device.
-    @MainActor
-    func testReportAProblemOpensFromSettings() {
-        let app = XCUIApplication()
-        app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
-        app.launchArguments = ["--ui-testing", "--ui-testing-backend", "plex",
-                               "--ui-testing-fixture", "browse", "--ui-testing-initial-tab", "settings"]
-        app.launch()
-
-        // Regular width shows Settings in two columns; open the category that holds the row.
-        XCTAssertTrue(app.staticTexts["Backend"].waitForExistence(timeout: 10))
-        let about = app.buttons["labstream.settings.category.about"]
-        if about.exists { about.tap() }
-        let report = app.buttons["Report a problem"].firstMatch
-        for _ in 0..<12 {
-            if report.exists && report.isHittable { break }
-            app.swipeUp()
-        }
-        XCTAssertTrue(report.exists && report.isHittable, "Settings has no reachable Report a problem row")
-        report.tap()
-
-        XCTAssertTrue(app.buttons["feedback.openIssue"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.descendants(matching: .any)["feedback.note"].exists)
-        let model = NSPredicate(format: "label CONTAINS %@", "- Device model: ")
-        XCTAssertTrue(app.staticTexts.containing(model).firstMatch.waitForExistence(timeout: 5),
-                      "the previewed report names the device model")
-        checkpoint("report-a-problem")
-        app.buttons["Cancel"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["feedback.openIssue"].waitForNonExistence(timeout: 5))
-        XCTAssertTrue(report.isHittable, "Cancel returns to the same Settings row")
     }
 
     /// #258: for a fixed device, orientation, and chrome state, the player chrome must occupy the

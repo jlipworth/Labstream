@@ -22,12 +22,6 @@ extension RailPagingSource {
                   appModel.activeBrowseSessionKey == destination.sessionIdentity else {
                 throw CancellationError()
             }
-            #if DEBUG
-            if DebugUIFixtureCatalog.isBrowseEnabled {
-                let items = DebugUIFixtureCatalog.railItems(for: destination)
-                return RailPage(items: Array(items.dropFirst(start).prefix(limit)), reportedTotal: items.count)
-            }
-            #endif
             switch destination.query {
             case .plexRecentlyAdded(let path, let type):
                 guard let service = try? PlexBrowseService(appModel: appModel) else {

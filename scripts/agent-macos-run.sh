@@ -5,14 +5,17 @@ lease_original_args=("$@")
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/agent-macos-run.sh <fixture-home-passive|fixture-detail> [options]
+Usage: scripts/agent-macos-run.sh fixture-home-passive [options]
+
+Launches this worktree's isolated app and captures its window without input. For a check that
+clicks through the app, use scripts/fixture-app-check.py.
 
 Options:
   --artifact-root PATH  Default: artifacts/agent-platform-runs.
-  --timeout SECONDS     AX target/assertion timeout. Default: 15.
+  --timeout SECONDS     Wait for the window. Default: 15.
   --skip-build          Reuse this worktree's staged isolated app.
-  fixture-home-passive only:
-  --fixture browse|player  Debug fixture kind. Default: browse.
+  --fixture browse|player  Default: browse, the library of the local fixture servers
+                        (run scripts/fixture-servers.py up first). player needs no server.
   --settle SECONDS      Wait after launch before the window capture. Default: 0.
   --launch-arg ARG      Extra --ui-testing-* capture-route argument or plain value (repeatable).
 
@@ -22,7 +25,7 @@ USAGE
 
 scenario=${1:-}
 if [[ -z $scenario || $scenario == -h || $scenario == --help ]]; then usage; exit 0; fi
-[[ $scenario == fixture-home-passive || $scenario == fixture-detail ]] || { usage >&2; exit 2; }
+[[ $scenario == fixture-home-passive ]] || { usage >&2; exit 2; }
 shift
 
 artifact_root=artifacts/agent-platform-runs
@@ -49,19 +52,9 @@ fi
 [[ $fixture == browse || $fixture == player ]] || {
   printf 'Unsupported macOS fixture: %s\n' "$fixture" >&2; exit 2;
 }
-if [[ $scenario != fixture-home-passive ]] && { [[ $fixture != browse ]] ||
-  ((${#extra_launch_args[@]} > 0)); }; then
-  printf -- '--fixture and --launch-arg apply to fixture-home-passive only.\n' >&2
-  exit 2
-fi
-for arg in ${extra_launch_args[@]+"${extra_launch_args[@]}"}; do
-  [[ $arg =~ ^--ui-testing-[a-z0-9-]+$ || $arg =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || {
-    printf 'Rejected launch argument: %s\n' "$arg" >&2; exit 2;
-  }
-  [[ $arg != --ui-testing-backend && $arg != --ui-testing-fixture ]] || {
-    printf 'Use --fixture instead of %s.\n' "$arg" >&2; exit 2;
-  }
-done
+# shellcheck source=scripts/agent-fixture-args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/agent-fixture-args.sh"
+check_launch_args ${extra_launch_args[@]+"${extra_launch_args[@]}"} || exit 2
 if [[ ! $timeout =~ ^[1-9][0-9]*$ ]] || ((timeout > 60)); then
   printf 'Timeout must be an integer from 1 through 60.\n' >&2; exit 2;
 fi
@@ -72,6 +65,7 @@ cd "$repo_root"
 if ! python3 "$repo_root/scripts/xcodebuild-lease.py" held; then
   exec python3 "$repo_root/scripts/xcodebuild-lease.py" run --lane agent-macos-run -- "$repo_root/scripts/agent-macos-run.sh" "${lease_original_args[@]}"
 fi
+set_fixture_launch_args plex "$fixture" ${extra_launch_args[@]+"${extra_launch_args[@]}"} || exit 2
 timestamp=$(date -u +%Y%m%dT%H%M%SZ)
 started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 log_start=$(date '+%Y-%m-%d %H:%M:%S')
@@ -86,7 +80,7 @@ result_code=1
 
 write_result() {
   OUTDIR="$outdir" STATUS="$status" RESULT_CODE="$result_code" STARTED_AT="$started_at" \
-  APP_PATH="$app_path" APP_PID="$app_pid" SCENARIO="$scenario" COMMIT="$(git rev-parse HEAD)" \
+  APP_PATH="$app_path" APP_PID="$app_pid" SCENARIO="$scenario" FIXTURE="$fixture" COMMIT="$(git rev-parse HEAD)" \
   python3 - <<'PY'
 import json, os
 out = os.environ["OUTDIR"]
@@ -109,8 +103,9 @@ payload = {
     "startedAt": os.environ["STARTED_AT"],
     "appPath": os.environ["APP_PATH"],
     "appPID": int(os.environ["APP_PID"]) if os.environ["APP_PID"].isdigit() else None,
-    "driver": "macos-accessibility" if os.environ["SCENARIO"] == "fixture-detail" else "macos-window-capture",
+    "driver": "macos-window-capture",
     "credentialPolicy": "synthetic-fixture-only",
+    "fixture": os.environ["FIXTURE"],
     "driverResult": driver,
     "artifacts": {
         "screenBefore": f"{out}/screen-before.png",
@@ -125,9 +120,7 @@ payload = {
 payload["artifacts"] = {key: path for key, path in payload["artifacts"].items() if os.path.isfile(path)}
 if "launchArguments" in payload["artifacts"]:
     with open(payload["artifacts"]["launchArguments"]) as handle:
-        args = handle.read().splitlines()
-    payload["launchArguments"] = args
-    payload["fixture"] = args[args.index("--ui-testing-fixture") + 1]
+        payload["launchArguments"] = handle.read().splitlines()
 with open(f"{out}/run.json", "w") as handle:
     json.dump(payload, handle, indent=2, sort_keys=True)
     handle.write("\n")
@@ -137,13 +130,13 @@ PY
 # Match the full executable path even when the worktree contains spaces. open -n
 # asks Launch Services for a new instance. Never claim or stop an older window.
 fixture_pids() {
-  ps -axww -o pid=,command= | awk -v prefix="$executable --ui-testing " '
+  ps -axww -o pid=,command= | awk -v prefix="$executable --" '
     { pid=$1; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "") }
     index($0, prefix) == 1 { print pid }'
 }
 owns_fixture_process() {
   [[ $app_pid =~ ^[1-9][0-9]*$ ]] &&
-    [[ $(ps -ww -p "$app_pid" -o command= 2>/dev/null) == "$executable --ui-testing "* ]]
+    [[ $(ps -ww -p "$app_pid" -o command= 2>/dev/null) == "$executable --"* ]]
 }
 
 cleanup() {
@@ -184,9 +177,7 @@ if ((skip_build == 0)) || [[ ! -x $driver || scripts/agent-macos-ax-driver.swift
   xcrun swiftc scripts/agent-macos-ax-driver.swift -o "$driver"
 fi
 previous_pids=" $(fixture_pids | paste -sd ' ' -) "
-launch_args=(--ui-testing --ui-testing-backend plex --ui-testing-fixture "$fixture"
-  ${extra_launch_args[@]+"${extra_launch_args[@]}"})
-printf '%s\n' "${launch_args[@]}" >"$outdir/launch-args.txt"
+printf '%s\n' "${recorded_args[@]}" >"$outdir/launch-args.txt"
 open -n "$app_path" --args "${launch_args[@]}" >"$outdir/process.log" 2>&1
 for _ in {1..100}; do
   for candidate in $(fixture_pids); do
@@ -205,7 +196,6 @@ fi
 driver_args=(--pid "$app_pid" --output "$outdir/driver.json"
   --screenshot-before "$outdir/screen-before.png"
   --screenshot-after "$outdir/screen-after.png" --timeout "$timeout")
-[[ $scenario == fixture-detail ]] || driver_args+=(--capture-only)
 set +e
 "$driver" "${driver_args[@]}"
 driver_code=$?

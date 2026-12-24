@@ -299,10 +299,12 @@ struct PlatformRootShell: View {
 
     let catalog = macSidebarModel.catalog
     #if DEBUG
-    if DebugUIFixtureCatalog.isBrowseEnabled {
-      if DebugUITestLaunchConfiguration.opensFirstLibrary, let first = catalog.libraries.first {
-        macSelection = .library(first.id)
-      }
+    // On Mac the selected sidebar library is the root of its stack, so the capture route picks it here.
+    if let title = DebugUITestLaunchConfiguration.initialLibraryTitle,
+      let library = catalog.libraries.first(where: { $0.title == title })
+    {
+      macLoadedServerIdentity = catalog.serverIdentity
+      macSelection = .library(library.id)
       return
     }
     #endif
@@ -347,9 +349,6 @@ struct PlatformRootShell: View {
     case .offline: navigation.selection = .offline
     }
 
-    #if DEBUG
-    if DebugUIFixtureCatalog.isBrowseEnabled { return }
-    #endif
     let route = newSelection.routeID(serverIdentity: macSidebarModel.catalog.serverIdentity)
     guard macSidebarModel.catalog.validRouteIDs.contains(route) else { return }
     MacSidebarSelectionStore().save(route, for: macSidebarModel.catalog.serverIdentity)

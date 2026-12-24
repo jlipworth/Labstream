@@ -63,12 +63,13 @@ FIXTURE_PRIVACY = "synthetic-fixture-only; sanitized export excludes logs, IDs, 
 LIVE_PRIVACY = ("live review catalog; sanitized export excludes logs, simulator IDs, paths, "
                 "server addresses, accounts and credentials")
 
-# Debug fixture routes per scene. `None` means no credential-free route exists for that product;
+# Debug fixture routes per scene. `browse` shows the local fixture servers' library, so run
+# scripts/fixture-servers.py up first. `None` means no credential-free route exists for that product;
 # the scene stays a live/human capture. tvOS is streaming-only, so it has no Downloads scene.
 MOBILE_ROUTES: dict[str, dict[str, Any] | None] = {
     "home": {"fixture": "browse", "args": []},
-    "library": {"fixture": "browse", "args": ["--ui-testing-open-first-library"]},
-    "detail": {"fixture": "browse", "args": ["--ui-testing-open-item", "plex-orbit"]},
+    "library": {"fixture": "browse", "args": ["--ui-testing-open-library", "Movies"]},
+    "detail": {"fixture": "browse", "args": ["--ui-testing-open-item", "Amber Coast"]},
     "playback": {"fixture": "player", "args": ["--ui-testing-player-paused"]},
     "downloads": {"fixture": "browse", "args": ["--ui-testing-initial-tab", "offline", "--ui-testing-download-rows"]},
 }
@@ -360,7 +361,7 @@ def validate_export(export_dir: Path, specs: dict[str, Any] | None = None,
         arguments = entry.get("launchArguments")
         if mode == "live" and arguments != []:
             raise ScreenshotError(f"live {target} {scene} screenshot records launch arguments")
-        if mode == "fixture" and "--ui-testing" not in (arguments or []):
+        if mode == "fixture" and not any(arg.startswith("--ui-testing") for arg in arguments or []):
             raise ScreenshotError(f"fixture {target} {scene} screenshot lacks its fixture flags")
         expected_content = FIXTURE_CONTENT if mode == "fixture" else LIVE_CONTENT
         if entry.get("content") != expected_content:
@@ -497,10 +498,7 @@ def capture(targets: tuple[str, ...], artifact_root: Path, *, allow_simulator: b
                     pixels = capture_pixels  # type: ignore[assignment]
                 destination = export_dir / export_name(target, scene, pixels)
                 _convert_to_store_jpeg(source, destination, target, capture_pixels)  # type: ignore[arg-type]
-                route = FIXTURE_ROUTES[target][scene]
-                assert route is not None
-                launch = ["--ui-testing", "--ui-testing-backend", "plex", "--ui-testing-fixture",
-                          route["fixture"], *route["args"]]
+                launch = json.loads((run_dir / "run.json").read_text())["launchArguments"]
                 entries.append(_entry(specs, target, scene, destination, mode="fixture",
                                       launch_arguments=launch))
     _write_manifest(export_dir, specs, entries, mode="fixture", dirty=dirty,

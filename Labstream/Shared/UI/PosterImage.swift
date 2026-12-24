@@ -52,15 +52,7 @@ struct PosterImage: View {
         Group {
             // Hide old pixels immediately on sign-out, path removal, or facade loss; do not wait
             // for the replacement task to run and clear state.
-            #if DEBUG
-            if let fixture = DebugUIFixtureCatalog.homeArtwork(for: path) {
-                fixture.resizable().aspectRatio(contentMode: .fill)
-            } else {
-                artworkContent
-            }
-            #else
             artworkContent
-            #endif
         }
         // Retry transient image failures and restart when source, size, or authority changes.
         .task(id: loadKey) { await load() }
@@ -96,9 +88,6 @@ struct PosterImage: View {
         failed = false
         #if DEBUG || PERFORMANCE_AUDIT
         loadedMeasurementMilestone = false
-        #endif
-        #if DEBUG
-        if DebugUIFixtureCatalog.homeArtwork(for: path) != nil { return }
         #endif
         guard let descriptor = artworkDescriptor,
               let artworkPipeline else { return }

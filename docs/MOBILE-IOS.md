@@ -214,20 +214,21 @@ the foldable. Each uses an independent simulator. The helper selects the newest 
 runtime that supports the chosen device type. Duo needs iOS 27.1 or newer with explicit
 iPhone Duo support. If that runtime is unavailable, record the Duo checks as blocked.
 
-For a focused credential-free check, acquire the single simulator lease and provision the
-selected device first. The runner handles boot and shutdown.
+For a focused check, acquire the single simulator lease, provision the selected device and start the
+[local fixture servers](TESTING-STRATEGY.md#local-fixture-servers). The script handles boot and shutdown.
 
 ```sh
 PLATFORM=iphone
 scripts/worktree-sim.sh --platform "$PLATFORM" setup
-scripts/agent-mobile-run.sh "$PLATFORM" fixture-detail-semantic --allow-simulator --backend plex
+scripts/fixture-servers.py up
+scripts/fixture-simulator-check.py "$PLATFORM" --allow-simulator --only testPlexPlaysAndCloses
 ```
 
-The semantic runner selects a matching `LabstreamMobileFixtureUITests` test for
-`--backend plex` (default), `jellyfin` or `emby`. It opens the first Continue Watching card and
-checks the movie overview and Resume action. The artifact directory contains a recording, host
-screenshots, bounded logs, the `.xcresult`, exported attachments, `test-summary.json` and
-`run.json`. Use `fixture-home-passive` for a launch capture. For broader coverage, run the
+The test opens a film, checks its detail page, plays it and closes the player. Use
+`testJellyfinPlaysAndCloses` or `testEmbyPlaysAndCloses` for the other servers, or leave out `--only`
+to run every [server-backed journey](TESTING-STRATEGY.md#server-backed-ui-journeys). Use
+`scripts/agent-mobile-run.sh "$PLATFORM" fixture-home-passive --allow-simulator` for a launch capture
+with a recording, screenshots, bounded logs and `run.json`. For the server-free tests, run the
 [full UI lane](TESTING-STRATEGY.md#native-apple-matrix-driver) for each device separately.
 
 `LabstreamMobileFixtureUITests` also owns the player-chrome geometry regression. It launches

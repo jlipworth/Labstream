@@ -10,25 +10,8 @@ import XCTest
 final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
     let remote = XCUIRemote.shared
 
-    func fixtureValue(_ name: String, _ backend: String) throws -> String {
-        guard let value = ProcessInfo.processInfo.environment["LABSTREAM_FIXTURE_\(name)_\(backend.uppercased())"],
-              !value.isEmpty else {
-            throw XCTSkip("Run scripts/fixture-simulator-check.py to test against the fixture servers.")
-        }
-        return value
-    }
-
-    func makeApp(_ backend: String) throws -> XCUIApplication {
-        let arguments = try fixtureValue("ARGS", backend)
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
-        app.launchArguments = arguments.split(separator: " ").map(String.init)
-        return app
-    }
-
     private func launch(_ backend: String) throws -> XCUIApplication {
-        try launch(makeApp(backend), backend)
+        try launch(fixtureServerApp(backend), backend)
     }
 
     func launch(_ app: XCUIApplication, _ backend: String) throws -> XCUIApplication {
@@ -614,6 +597,11 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
         app = try launch("jellyfin")
         try openTab("Music", in: app)
         let latest = button(song(2), in: app), earlier = button(song(1), in: app)
+        // The third row is built only once the page scrolls near it.
+        for _ in 0..<6 where !latest.exists {
+            remote.press(.down)
+            _ = latest.waitForExistence(timeout: 1)
+        }
         try focus(latest, in: app)
         checkpoint("recently-played")
         remote.press(.select)

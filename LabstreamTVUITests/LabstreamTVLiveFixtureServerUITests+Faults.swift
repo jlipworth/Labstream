@@ -6,24 +6,16 @@ extension LabstreamTVLiveFixtureServerUITests {
     /// An app whose server address is the proxy, after replacing the proxy's rules.
     private func makeApp(_ backend: String, faults: [[String: Any]]) throws -> XCUIApplication {
         try setFaults(faults, for: backend)
-        let app = try makeApp(backend)
+        let app = try fixtureServerApp(backend)
         let url = try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-url")) + 1
-        app.launchArguments[url] = try fixtureValue("FAULTS", backend)
+        app.launchArguments[url] = try fixtureServerValue("FAULTS", backend)
         return app
     }
 
     private func setFaults(_ rules: [[String: Any]], for backend: String) throws {
-        var request = URLRequest(url: try XCTUnwrap(URL(string: fixtureValue("FAULTS", backend) + "/__faults")))
-        request.httpMethod = "POST"
-        request.httpBody = try JSONSerialization.data(withJSONObject: rules)
-        let done = expectation(description: "set faults")
-        nonisolated(unsafe) var status: Int?
-        URLSession(configuration: .ephemeral).dataTask(with: request) { _, response, _ in
-            status = (response as? HTTPURLResponse)?.statusCode
-            done.fulfill()
-        }.resume()
-        wait(for: [done], timeout: 10)
-        XCTAssertEqual(status, 204, "the proxy accepts the rules")
+        let control = try XCTUnwrap(URL(string: fixtureServerValue("FAULTS", backend) + "/__faults"))
+        XCTAssertEqual(fetch(control, posting: try JSONSerialization.data(withJSONObject: rules)).status, 204,
+                       "the proxy accepts the rules")
     }
 
     func testRetriesHomeWithoutLeavingTheTab() throws {

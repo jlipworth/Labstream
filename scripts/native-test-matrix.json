@@ -56,13 +56,8 @@
       "kind": "ui-smoke",
       "simulator": "visionos",
       "command": [
-        "scripts/xcodebuild-versioned.sh", "-project", "Labstream.xcodeproj",
-        "-scheme", "Labstream", "-testPlan", "LabstreamVisionUITests",
-        "-destination", "platform=visionOS Simulator,id={visionos_sim_id}",
-        "-derivedDataPath", "{output_dir}/visionos-ui-smoke",
-        "-only-testing:LabstreamVisionUITests/LabstreamVisionFixtureUITests/testFixtureHomeOpensDetailAndPlay",
-        "-collect-test-diagnostics", "never", "-parallel-testing-enabled", "NO",
-        "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
+        "scripts/fixture-simulator-check.py", "visionos", "--allow-simulator",
+        "--only", "testHomeOpensAFilmPlaysAndReturns"
       ]
     },
     "visionos-ui-full": {
@@ -105,35 +100,24 @@
       "kind": "ui-smoke",
       "simulator": "iphone",
       "command": [
-        "scripts/xcodebuild-versioned.sh", "-project", "Labstream.xcodeproj",
-        "-scheme", "LabstreamMobile", "-testPlan", "LabstreamTests",
-        "-destination", "platform=iOS Simulator,id={iphone_sim_id}",
-        "-derivedDataPath", "{output_dir}/mobile-ui-smoke",
-        "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests/testFixtureHomeOpensDetailSemantically",
-        "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests/testPlayerLandscapeLockFollowsMeasuredSceneClass",
-        "-collect-test-diagnostics", "never", "-parallel-testing-enabled", "NO",
-        "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
+        "scripts/fixture-simulator-check.py", "iphone", "--allow-simulator",
+        "--only", "testPlexPlaysAndCloses",
+        "--only", "LabstreamMobileFixtureUITests/testPlayerLandscapeLockFollowsMeasuredSceneClass"
       ]
     },
     "duo-ui-smoke": {
       "kind": "ui-smoke",
       "simulator": "duo",
       "command": [
-        "scripts/xcodebuild-versioned.sh", "-project", "Labstream.xcodeproj",
-        "-scheme", "LabstreamMobile", "-testPlan", "LabstreamTests",
-        "-destination", "platform=iOS Simulator,id={duo_sim_id}",
-        "-derivedDataPath", "{output_dir}/duo-ui-smoke",
-        "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests/testFixtureHomeOpensDetailSemantically",
-        "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests/testPlayerLandscapeLockFollowsMeasuredSceneClass",
-        "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests/testPlayerChromeEnvelopeIsStableAcrossRevealAndHide",
-        "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests/testBookPoseMovesTheControlGroupIntoTheTrailingHalf",
-        "-only-testing:LabstreamMobileUITests/LabstreamMobileDuoUITests/testFoldedPortraitBrowseDetailPlayback",
-        "-only-testing:LabstreamMobileUITests/LabstreamMobileDuoUITests/testFoldedLandscapeLeftBrowseDetailPlayback",
-        "-only-testing:LabstreamMobileUITests/LabstreamMobileDuoUITests/testFoldedLandscapeRightBrowseDetailPlayback",
-        "-only-testing:LabstreamMobileUITests/LabstreamMobileDuoUITests/testFoldedSettingsSheetKeepsTheVerticalBar",
-        "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests/testUnfinishedDownloadRowTapOpensItsActions",
-        "-collect-test-diagnostics", "never", "-parallel-testing-enabled", "NO",
-        "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
+        "scripts/fixture-simulator-check.py", "duo", "--allow-simulator",
+        "--only", "LabstreamMobileLiveDuoUITests/testFoldedPortraitBrowseDetailPlayback",
+        "--only", "LabstreamMobileLiveDuoUITests/testFoldedLandscapeLeftBrowseDetailPlayback",
+        "--only", "LabstreamMobileLiveDuoUITests/testFoldedLandscapeRightBrowseDetailPlayback",
+        "--only", "LabstreamMobileLiveDuoUITests/testFoldedSettingsSheetKeepsTheVerticalBar",
+        "--only", "LabstreamMobileFixtureUITests/testPlayerLandscapeLockFollowsMeasuredSceneClass",
+        "--only", "LabstreamMobileFixtureUITests/testPlayerChromeEnvelopeIsStableAcrossRevealAndHide",
+        "--only", "LabstreamMobileFixtureUITests/testBookPoseMovesTheControlGroupIntoTheTrailingHalf",
+        "--only", "LabstreamMobileFixtureUITests/testUnfinishedDownloadRowTapOpensItsActions"
       ]
     },
     "iphone-ui-full": {
@@ -188,7 +172,6 @@
         "-derivedDataPath", "{output_dir}/duo-ui-full",
         "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests",
         "-only-testing:LabstreamMobileUITests/LabstreamMobileStatsUITests",
-        "-only-testing:LabstreamMobileUITests/LabstreamMobileDuoUITests",
         "-collect-test-diagnostics", "never", "-parallel-testing-enabled", "NO",
         "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
       ]
@@ -220,14 +203,9 @@
       "kind": "ui-smoke",
       "simulator": "tvos",
       "command": [
-        "scripts/xcodebuild-versioned.sh", "-project", "Labstream.xcodeproj",
-        "-scheme", "LabstreamTV", "-testPlan", "LabstreamTVUITests",
-        "-destination", "platform=tvOS Simulator,id={tvos_sim_id}",
-        "-derivedDataPath", "{output_dir}/tvos-ui-smoke",
-        "-only-testing:LabstreamTVUITests/LabstreamTVLaunchTests/testAppLaunches",
-        "-only-testing:LabstreamTVUITests/LabstreamTVLaunchTests/testRemoteBrowsesFromFixtureHomeIntoDetailAndBack",
-        "-collect-test-diagnostics", "never", "-parallel-testing-enabled", "NO",
-        "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
+        "scripts/fixture-simulator-check.py", "tvos", "--allow-simulator",
+        "--only", "LabstreamTVLaunchTests/testAppLaunches",
+        "--only", "testHomeResumesAFilmAndRestoresFocus"
       ]
     },
     "tvos-ui-full": {

@@ -34,23 +34,8 @@ struct ContentView: View {
         } else {
             mainBody
         }
-        #elseif os(tvOS) && DEBUG
-        // Deterministic tvOS UI-test fixtures (season browser, player chrome, system keyboard)
-        // bypass the restore/login/browse gate entirely; production launches never set one.
-        switch DebugUITestLaunchConfiguration.fixtureKind {
-        case .season:
-            NavigationStack {
-                ContainerBrowserView(container: DebugUIFixtureCatalog.seasonContainer)
-            }
-            .environment(appModel)
-        case .player:
-            DebugPlayerFixtureView()
-                .environment(musicPlayer)
-                .environment(appModel)
-        case .browse, .offline, nil:
-            mainBody
-        }
-        #elseif (os(iOS) || os(visionOS)) && DEBUG
+        #elseif DEBUG
+        // The player fixture bypasses the restore/login/browse gate. Production launches never set it.
         if DebugUITestLaunchConfiguration.fixtureKind == .player {
             DebugPlayerFixtureView()
                 .environment(musicPlayer)

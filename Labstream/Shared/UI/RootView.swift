@@ -16,7 +16,6 @@ struct RootView: View {
 
   var body: some View {
     PlatformRootShell(runtime: runtime, navigation: navigation)
-      .debugAgentFixtureRootAccessibility()
       .environment(\.metadataRepository, runtime.metadataRepository)
       // Browse-session switch: discard only online navigation. Offline is deliberately
       // cross-backend because every DownloadRecord retains its own backend authority.
@@ -45,8 +44,7 @@ struct RootView: View {
       #endif
       #if DEBUG
         .task {
-          DebugUITestLaunchConfiguration.applySharedCaptureRoute(
-            to: navigation, backend: appModel.activeBackend)
+          await DebugUITestLaunchConfiguration.applySharedCaptureRoute(to: navigation, runtime: runtime)
         }
       #endif
       .task {
@@ -77,22 +75,5 @@ struct RootView: View {
       let destination = AppDestination.home
     #endif
     navigation.handleSystemEntry(route, target: destination, runtime: runtime)
-  }
-}
-
-private extension View {
-  @ViewBuilder
-  func debugAgentFixtureRootAccessibility() -> some View {
-    // The TV focus engine propagates a container identifier to its child
-    // buttons, masking their individual controls in the remote tests.
-    #if DEBUG && !os(tvOS)
-      if DebugUIFixtureCatalog.isBrowseEnabled {
-        accessibilityIdentifier("labstream.fixture.browse.root")
-      } else {
-        self
-      }
-    #else
-      self
-    #endif
   }
 }

@@ -1,31 +1,28 @@
 #!/usr/bin/env bash
-# Bounded credential-free iPhone/iPad/iPhone Duo agent scenario runner.
-#
-# Passive launches use simctl. Semantic runs use the requested backend's XCUITest.
+# Bounded credential-free iPhone/iPad/iPhone Duo evidence runner.
 # Never run without the repository's simulator lease.
 set -euo pipefail
 lease_original_args=("$@")
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/agent-mobile-run.sh <iphone|iphone69|ipad|duo> <scenario> --allow-simulator [options]
+Usage: scripts/agent-mobile-run.sh <iphone|iphone69|ipad|duo> fixture-home-passive --allow-simulator [options]
 
 Platforms resolve this worktree's simulator through scripts/worktree-sim.sh --platform <platform>:
 iphone (default 6.3-inch lane), iphone69 (6.9-inch Pro Max lane), ipad, or duo (iPhone Duo).
 
-Scenarios:
-  fixture-home-passive    Launch fixture and collect passive evidence.
-  fixture-detail-semantic Run the durable accessibility-targeted XCUITest and collect evidence.
+fixture-home-passive launches the app and collects screenshots, a recording and logs without input.
+For tests that tap through the app, use scripts/fixture-simulator-check.py.
 
 Options:
-  --backend plex|jellyfin|emby  Synthetic browse lane. Default: plex.
+  --backend plex|jellyfin|emby  Server for browse. Default: plex.
   --duration SECONDS            Recording/settle time after launch. Default: 5.
   --artifact-root PATH          Default: artifacts/agent-platform-runs.
   --keep-booted                 Leave the leased simulator booted after the run.
   --allow-simulator             Required assertion that the caller owns the one-simulator lease.
-  Passive-only options:
-  --fixture browse|player|offline  Debug fixture kind. Default: browse.
-  --launch-arg ARG              Extra fixture launch argument (repeatable). Only --ui-testing-*
+  --fixture browse|player|offline  Default: browse, the library of the local fixture servers
+                                (run scripts/fixture-servers.py up first). The others need no server.
+  --launch-arg ARG              Extra launch argument (repeatable). Only --ui-testing-*
                                 flags and their plain values are accepted.
   --skip-build                  Reuse this platform's last agent build (still installs and
                                 verifies the installed executable).
@@ -43,7 +40,7 @@ if [[ $platform == -h || $platform == --help || -z $platform ]]; then usage; exi
 [[ $platform == iphone || $platform == iphone69 || $platform == ipad || $platform == duo ]] || {
   usage >&2; exit 2;
 }
-[[ $scenario == fixture-home-passive || $scenario == fixture-detail-semantic ]] || {
+[[ $scenario == fixture-home-passive ]] || {
   usage >&2; exit 2;
 }
 shift 2
@@ -75,35 +72,21 @@ while (($#)); do
   esac
 done
 
-case "$backend" in
-  plex) detail_test=testFixtureHomeOpensDetailSemantically ;;
-  jellyfin) detail_test=testJellyfinFixtureHomeOpensDetailSemantically ;;
-  emby) detail_test=testEmbyFixtureHomeOpensDetailSemantically ;;
-  *) printf 'Unsupported backend: %s\n' "$backend" >&2; exit 2 ;;
-esac
+[[ $backend == plex || $backend == jellyfin || $backend == emby ]] || {
+  printf 'Unsupported backend: %s\n' "$backend" >&2; exit 2;
+}
 [[ $fixture == browse || $fixture == player || $fixture == offline ]] || {
   printf 'Unsupported fixture: %s\n' "$fixture" >&2; exit 2;
 }
-for arg in ${extra_launch_args[@]+"${extra_launch_args[@]}"}; do
-  [[ $arg =~ ^--ui-testing-[a-z0-9-]+$ || $arg =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || {
-    printf 'Rejected launch argument: %s\n' "$arg" >&2; exit 2;
-  }
-  [[ $arg != --ui-testing-backend && $arg != --ui-testing-fixture ]] || {
-    printf 'Use --backend/--fixture instead of %s.\n' "$arg" >&2; exit 2;
-  }
-done
+# shellcheck source=scripts/agent-fixture-args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/agent-fixture-args.sh"
+check_launch_args ${extra_launch_args[@]+"${extra_launch_args[@]}"} || exit 2
 [[ $duo_display == outer || $duo_display == inner ]] || {
   printf 'Unsupported --duo-display: %s\n' "$duo_display" >&2; exit 2;
 }
 [[ $duo_display == outer || $platform == duo ]] || {
   printf '%s\n' '--duo-display inner requires the duo platform.' >&2; exit 2;
 }
-if [[ $scenario == fixture-detail-semantic ]] && {
-  [[ $fixture != browse ]] || ((${#extra_launch_args[@]} > 0)) || ((skip_build == 1)) ||
-  [[ $duo_display != outer ]]; }; then
-  printf 'Fixture, launch-arg, skip-build and duo-display options apply to fixture-home-passive only.\n' >&2
-  exit 2
-fi
 [[ $duration =~ ^[1-9][0-9]*$ ]] || { printf 'Duration must be a positive integer.\n' >&2; exit 2; }
 ((allow_simulator == 1)) || {
   printf 'Refusing to boot a simulator without --allow-simulator (lease assertion).\n' >&2
@@ -140,28 +123,25 @@ status=failed
 result_code=1
 app_path=
 app_pid=
-screen_checkpoint=
 
 # The Duo has two primary displays. Choose the folded screen or the appResize window explicitly.
 capture_display=
 if [[ $platform == duo ]]; then
   if [[ $duo_display == inner ]]; then capture_display=resizable; else capture_display=primary; fi
 fi
-fixture_launch_args=(--ui-testing --ui-testing-backend "$backend" --ui-testing-fixture "$fixture"
-  ${extra_launch_args[@]+"${extra_launch_args[@]}"})
+set_fixture_launch_args "$backend" "$fixture" ${extra_launch_args[@]+"${extra_launch_args[@]}"} || exit 2
 
 write_result() {
   OUTDIR="$outdir" PLATFORM="$platform" SCENARIO="$scenario" BACKEND="$backend" \
   STATUS="$status" RESULT_CODE="$result_code" SIMID="$simid" STARTED_AT="$started_at" \
   APP_PATH="$app_path" APP_PID="$app_pid" COMMIT="$(git rev-parse HEAD)" \
-  FIXTURE="$fixture" DUO_DISPLAY="$duo_display" DETAIL_TEST="$detail_test" SCREEN_CHECKPOINT="$screen_checkpoint" \
-  LAUNCH_ARGS="$(printf '%s\n' "${fixture_launch_args[@]}")" python3 - <<'PY'
+  FIXTURE="$fixture" DUO_DISPLAY="$duo_display" \
+  LAUNCH_ARGS="$(printf '%s\n' "${recorded_args[@]}")" python3 - <<'PY'
 import json, os
 out=os.environ["OUTDIR"]
 artifacts={
   "screenStart": f"{out}/screen-start.png",
   "screenEnd": f"{out}/screen-end.png",
-  "screenCheckpoint": os.environ["SCREEN_CHECKPOINT"],
   "screenRecording": f"{out}/screen-recording.mp4",
   "appLog": f"{out}/app.log",
   "simulatorLog": f"{out}/simulator.log",
@@ -181,40 +161,13 @@ payload={
   "startedAt": os.environ["STARTED_AT"],
   "appPath": os.environ["APP_PATH"] if os.path.isdir(os.environ["APP_PATH"]) else None,
   "appPID": int(os.environ["APP_PID"]) if os.environ["APP_PID"].isdigit() else None,
-  "driver": ("xcuitest-accessibility" if os.environ["SCENARIO"] == "fixture-detail-semantic"
-             else "simctl-passive-fixture"),
+  "driver": "simctl-passive-fixture",
   "fixture": os.environ["FIXTURE"],
   "launchArguments": os.environ["LAUNCH_ARGS"].splitlines(),
   "artifacts": {key: path for key, path in artifacts.items() if os.path.isfile(path)},
 }
-if os.environ["FIXTURE"] == "browse":
-  backend = os.environ["BACKEND"]
-  rail = "fixture-resume" if backend == "plex" else f"{backend}-fixture-resume"
-  payload["semanticTargets"] = {
-    "fixtureRoot": "labstream.fixture.browse.root",
-    "firstHomeItem": f"labstream.home.{rail}.{backend}-orbit",
-    "detailText": "A research crew follows a signal",
-    "detailTextMatch": "beginsWith",
-  }
 if os.environ["PLATFORM"] == "duo":
   payload["duoDisplay"] = os.environ["DUO_DISPLAY"]
-if os.environ["SCENARIO"] == "fixture-detail-semantic":
-  payload["testMethod"] = os.environ["DETAIL_TEST"]
-  for key, directory in (("testResult", "Test.xcresult"), ("attachments", "attachments")):
-    path = f"{out}/{directory}"
-    if os.path.isdir(path) and os.listdir(path):
-      payload[key] = path
-  try:
-    with open(f"{out}/test-summary.json") as handle:
-      summary = json.load(handle)
-    payload["testSummary"] = f"{out}/test-summary.json"
-    payload["assertions"] = {
-      "result": summary.get("result"),
-      "passedTests": summary.get("passedTests"),
-      "failedTests": summary.get("failedTests"),
-    }
-  except (OSError, json.JSONDecodeError):
-    payload["assertions"] = None
 with open(f"{out}/run.json", "w") as f:
     json.dump(payload, f, indent=2, sort_keys=True)
     f.write("\n")
@@ -244,35 +197,6 @@ if xcrun simctl status_bar "$simid" override --time 09:41 \
   status_bar_overridden=1
 fi
 
-if [[ $scenario == fixture-detail-semantic ]]; then
-  rm -rf "$derived_data-ui"
-  capture_screen start "$capture_display"
-  start_recording
-  set +e
-  scripts/run-bounded-command.py --timeout 300 --output "$outdir/xcodebuild.log" -- \
-    scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj -scheme LabstreamMobile \
-    -testPlan LabstreamTests -destination "platform=iOS Simulator,id=$simid" \
-    -derivedDataPath "$derived_data-ui" -resultBundlePath "$outdir/Test.xcresult" \
-    "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests/$detail_test" \
-    -collect-test-diagnostics never -parallel-testing-enabled NO \
-    test CODE_SIGNING_ALLOWED=NO -enableCodeCoverage NO
-  test_code=$?
-  set -e
-  evidence_code=0
-  finish_recording || evidence_code=$?
-  screen_checkpoint=$(export_test_checkpoint 1 "fixture-detail-$backend") || evidence_code=1
-  app_path="$derived_data-ui/Build/Products/Debug-iphonesimulator/Labstream.app"
-  [[ $test_code -eq 0 && $evidence_code -eq 0 ]] || {
-    result_code=$test_code
-    ((result_code != 0)) || result_code=1
-    exit "$result_code"
-  }
-  status=passed
-  result_code=0
-  printf 'PASS: %s\n' "$outdir"
-  exit 0
-fi
-
 if ((skip_build == 0)); then
   # Clean DerivedData so the Ld step cannot be skipped (see CLAUDE.md LINK-SKIP TRAP).
   rm -rf "$derived_data"
@@ -296,7 +220,7 @@ if [[ $duo_display != inner ]]; then
 fi
 log_start=$(date '+%Y-%m-%d %H:%M:%S')
 scripts/run-bounded-command.py --timeout 60 --output "$outdir/launch.log" -- \
-  xcrun simctl launch --terminate-running-process "$simid" org.labstream.Labstream "${fixture_launch_args[@]}"
+  xcrun simctl launch --terminate-running-process "$simid" org.labstream.Labstream "${launch_args[@]}"
 app_pid=$(awk -F': ' '/org\.labstream\.Labstream:/{print $2}' "$outdir/launch.log" | tail -1)
 if [[ $platform == duo && $duo_display == inner ]]; then
   # The simulator can return a PID before the portrait app is frontmost. Allow

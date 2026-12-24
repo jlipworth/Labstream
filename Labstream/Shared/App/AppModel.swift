@@ -344,6 +344,11 @@ extension AppModel {
     }
 
     func migrateLibraryVisibilityKeysIfNeeded(store: LibraryVisibilityStore = LibraryVisibilityStore()) {
+        #if DEBUG
+        if DebugUITestLaunchConfiguration.isScreenCapture {
+            store.markPromptShown(forBackendKey: libraryVisibilityBackendKey)
+        }
+        #endif
         store.migrateLegacyBackendKeys(libraryVisibilityLegacyBackendKeys,
                                        toBackendKey: libraryVisibilityBackendKey)
     }

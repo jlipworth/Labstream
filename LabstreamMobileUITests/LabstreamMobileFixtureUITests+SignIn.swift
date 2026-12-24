@@ -1,18 +1,6 @@
 import XCTest
 
-/// Journeys through the real mobile shell. All items, sessions and media are local fixtures.
 extension LabstreamMobileFixtureUITests {
-    @MainActor
-    private func browse(_ backend: String, _ route: String...) -> XCUIApplication {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
-        app.launchArguments = ["--ui-testing", "--ui-testing-backend", backend,
-                               "--ui-testing-fixture", "browse"] + route
-        app.launch()
-        return app
-    }
-
     @MainActor
     func testServerSignInFormsRequireAnAddress() {
         continueAfterFailure = false
@@ -60,12 +48,5 @@ extension LabstreamMobileFixtureUITests {
             XCTAssertTrue(chooser.waitForExistence(timeout: 5))
             app.terminate()
         }
-    }
-
-    @MainActor
-    func testMusicUsesTheVideoOnlyFixtureCatalog() {
-        let app = browse("emby", "--ui-testing-initial-tab", "music")
-        XCTAssertTrue(app.staticTexts["No Music Libraries"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.staticTexts["Couldn’t load Music"].exists)
     }
 }
