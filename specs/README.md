@@ -52,7 +52,7 @@ queue and phase decisions with Swift in `DownloadsPresentationCheck.tla`.
 
 | Symptom | Start with |
 | --- | --- |
-| A row waits, ignores Pause, or starts twice | [Queue, persistence and season traces A2–A9](downloads/admission/README.md#reproducible-findings) and [foreground recovery A10](downloads/admission/README.md#foreground-recovery-after-a-row-pause) |
+| A row waits, ignores Pause, or starts twice | [Queue and season findings](downloads/admission/README.md#reproducible-findings), [write recovery A4–A5](downloads/admission/README.md#waiting-for-a-write) and [foreground recovery A10](downloads/admission/README.md#foreground-recovery-after-a-row-pause) |
 | An Optimize job starts on a full server | [Preparation slots, scanner and Download Options P1–P2](downloads/prep-lane/README.md) |
 | The Offline entry stays unavailable after foregrounding | [File checks and Play L1](downloads/offline/README.md) |
 | A storage-limit error leaves space unused | [Cap reservations and season refresh S2](downloads/storage/README.md#storage-reservations-during-a-start) |

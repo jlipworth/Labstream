@@ -231,7 +231,7 @@ public final class DownloadManager {
     @ObservationIgnored private var startupActivationAwaitingAuthorization = false
     @ObservationIgnored private(set) var startupIndexObservationTask: Task<Void, Never>?
     @ObservationIgnored private let startupIndexDeadline: @Sendable () -> DownloadStoreDeadline
-    @ObservationIgnored private var didRunInitialStartupReattach = false
+    @ObservationIgnored private var initialReconciliation: Task<Void, Never>?
     @ObservationIgnored private var startupRecoveryErrorKeys: Set<String> = []
     @ObservationIgnored private var startupRecoveryRetryTask: Task<Void, Never>?
     /// The healthy current-store path deliberately crosses one MainActor turn before it creates
@@ -478,7 +478,7 @@ public final class DownloadManager {
 
     // #135 Stage 5c: `internal` (not `private`) so the per-backend lane subsystems split into their
     // own files (e.g. DownloadManager+EmbyConvert.swift) can reach the shared download services.
-    @ObservationIgnored var admissionPersistenceProofs: [DownloadAttemptKey: UUID] = [:]
+    @ObservationIgnored var admissionPersistenceProofs: [DownloadAttemptKey: AdmissionPersistenceProof] = [:]
     @ObservationIgnored var managerActionGenerations: [String: UInt64] = [:]
     @ObservationIgnored private var managerOperations: [String: (UUID, Task<Void, Never>)] = [:]
     @ObservationIgnored private var startupReprobeGeneration = UUID()
@@ -486,6 +486,8 @@ public final class DownloadManager {
     @ObservationIgnored var storageLimitBytesOverrideForTesting: Int?
 
     #if DEBUG
+    @ObservationIgnored var admissionProofDeadlineForTesting: DownloadStoreDeadline?
+    @ObservationIgnored var initialReconcileDidResolveForTesting: ((DownloadStore.PersistenceFlushResult?) -> Void)?
     @ObservationIgnored var foregroundSnapshotDidFinishForTesting: (() -> Void)?
     @ObservationIgnored var foregroundRecoveryDidResolveForTesting: ((Bool) -> Void)?
     var startupActivationDecisionForTesting: (@Sendable () -> Void)?
@@ -819,7 +821,9 @@ extension DownloadManager {
     /// A Pause/Delete fence invalidates continuations immediately, ahead of older disk waits.
     private func fenceManagerOperations(ratingKey: String) {
         managerActionGenerations[ratingKey, default: 0] &+= 1
-        admissionPersistenceProofs = admissionPersistenceProofs.filter { $0.key.ratingKey != ratingKey }
+        for key in admissionPersistenceProofs.keys where key.ratingKey == ratingKey {
+            admissionPersistenceProofs.removeValue(forKey: key)?.retry?.cancel()
+        }
         managerOperations.removeValue(forKey: ratingKey)
     }
 
@@ -985,7 +989,6 @@ extension DownloadManager {
                     self.offlineLibrarySnapshot = self.makeOfflineLibrarySnapshot(from: self.records)
                     self.refreshOfflineAvailability()
                     self.performInitialStartupReattachIfNeeded()
-                    if self.isAppSceneActive { self.recoverStaticRangeTransfersAfterForeground() }
                 case .alreadyPurging:
                     self.recordDownloadDiagnostic("downloads.startup_reset_coalesced")
                 case .failed:
@@ -1070,7 +1073,6 @@ extension DownloadManager {
         for key in startupRecoveryErrorKeys { lastError[key] = nil }
         startupRecoveryErrorKeys.removeAll()
         performInitialStartupReattachIfNeeded()
-        if isAppSceneActive { recoverStaticRangeTransfersAfterForeground() }
     }
 
     private func blockDownloadStartup(
@@ -1144,9 +1146,14 @@ extension DownloadManager {
     /// The manager is the sole owner of initial reattach/reconcile. Registry registration and
     /// app-delegate handler storage never invoke this path, preventing duplicate launch snapshots.
     private func performInitialStartupReattachIfNeeded() {
-        guard !didRunInitialStartupReattach else { return }
-        didRunInitialStartupReattach = true
-        let interruptedStaticKeys = store.interruptedStaticByteRangeKeys()
+        guard !admission.recoveryComplete, initialReconciliation == nil else { return }
+        // A failed repair may already have parked the row. Retain the original candidate
+        // across listings, but let Pause or Delete during the wait withdraw that resume.
+        var interrupted: [DownloadAttemptKey: UInt64] = [:]
+        for id in store.interruptedStaticByteRangeKeys() {
+            guard let row = store.record(for: id), let key = attemptKey(for: row) else { continue }
+            interrupted[key] = managerActionGenerations[id, default: 0]
+        }
         for ratingKey in store.allRatingKeys {
             guard let record = store.record(for: ratingKey),
                   let key = attemptKey(for: record),
@@ -1162,40 +1169,65 @@ extension DownloadManager {
                 "held_body_bytes": .bytes(evidence.heldBodyBytes),
             ])
         }
-        let snapshotRatingKeys = store.allRatingKeys
-        // R2 (#476): `liveKeys` is a snapshot; reconcile also asks the session what it owns when
-        // it decides, so a finished body queued for its append is not failed with its row.
-        session.reattach { [weak self, store, session] liveKeys in
-            let submission = store.submitReconcile(
-                liveRatingKeys: liveKeys, snapshotRatingKeys: snapshotRatingKeys,
-                sessionOwnsWork: { session.ownsInProgressStaticRangeWork(ratingKey: $0) })
-            Task { @MainActor in
-                let proof = await store.resolve(submission, deadline: .after(30))
-                guard let self, case .committed = proof, self.startupRecoveryState == .ready else { return }
-                self.refreshRecords()
-                // Pending deletion is the first recovery concern after publishing the reconciled
-                // snapshot. It must migrate (or fail closed and halt A) before finalization,
-                // revalidation, server-prep polling, or static auto-resume scans can run.
-                self.migrateAndRetryActiveEncodingCleanupOnLaunch()
-                self.finalizeCompletedStaticRangeDownloads(reason: "launch_recovered")
-                self.refinalizeInterruptedForwardOnlyBodies()
-                self.revalidateUnverifiedDownloads(reason: "launch_recovered")
-                if !self.isQueuePaused {
-                    self.resumePendingServerPrepDownloads()
-                    self.resumeInterruptedStaticByteRangeDownloads(
-                        candidateKeys: interruptedStaticKeys,
-                        liveKeys: liveKeys
-                    )
+        initialReconciliation = Task { @MainActor [weak self, store, session] in
+            defer { self?.initialReconciliation = nil }
+            while !Task.isCancelled, self?.startupRecoveryState == .ready {
+                let snapshot = store.allRatingKeys
+                let liveKeys: Set<String> = await withCheckedContinuation { continuation in
+                    session.reattach { continuation.resume(returning: $0) }
                 }
-                // P4: admission opens only after tasks and pollers were reattached, so surviving
-                // work is counted before anything new is granted.
-                self.admission.recoveryComplete = true
+                guard !Task.isCancelled, self?.startupRecoveryState == .ready,
+                      let deadline = self?.admissionProofDeadline else { return }
+                let submission = store.submitReconcile(
+                    liveRatingKeys: liveKeys, snapshotRatingKeys: snapshot,
+                    sessionOwnsWork: { session.ownsInProgressStaticRangeWork(ratingKey: $0) })
+                let observed = await submission.observe(deadline: deadline)
                 #if DEBUG
-                self.acknowledgeStartupRecoveryForTesting(true)
+                self?.initialReconcileDidResolveForTesting?(observed)
                 #endif
-                self.scheduleAdmissionPump()
+                // A deadline only releases the waiter. Join the same worker before considering
+                // another listing, even if foreground activation or Retry arrives meanwhile.
+                let result: DownloadStore.PersistenceFlushResult
+                if let observed { result = observed }
+                else { result = await submission.completion() }
+                guard !Task.isCancelled, self?.startupRecoveryState == .ready else { return }
+                if case .committed = result {
+                    self?.finishInitialReconciliation(interrupted: interrupted, liveKeys: liveKeys)
+                    return
+                }
+                // Reconcile can leave a dirty repair in memory. A repeat scan alone sees no
+                // change and won't retry the write. Prove it first, then refresh the task list
+                // before counting survivors and running the one-time launch actions (#612).
+                guard await Self.retryAdmissionPersistence(in: store, through: store.currentPersistenceTicket(),
+                    whileCurrent: { self?.startupRecoveryState == .ready }) else { return }
             }
         }
+    }
+
+    private func finishInitialReconciliation(interrupted: [DownloadAttemptKey: UInt64], liveKeys: Set<String>) {
+        refreshRecords()
+        // Deletion must migrate (or fail closed and halt A) before finalization, revalidation,
+        // server-prep polling or static auto-resume. Only the successful pass reaches here.
+        migrateAndRetryActiveEncodingCleanupOnLaunch()
+        finalizeCompletedStaticRangeDownloads(reason: "launch_recovered")
+        refinalizeInterruptedForwardOnlyBodies()
+        revalidateUnverifiedDownloads(reason: "launch_recovered")
+        if !isQueuePaused {
+            resumePendingServerPrepDownloads()
+            if isAppSceneActive { session.observeStaticRangeHealthAfterReconciliation() }
+            let candidates = interrupted.compactMap { key, fence -> String? in
+                guard managerActionGenerations[key.ratingKey, default: 0] == fence,
+                      store.attemptAdmitsWork(key), !admissionMayOwnRow(key.ratingKey) else { return nil }
+                return key.ratingKey
+            }
+            resumeInterruptedStaticByteRangeDownloads(candidateKeys: candidates, liveKeys: liveKeys)
+        }
+        // P4: count surviving tasks and pollers before granting any new work.
+        admission.recoveryComplete = true
+        #if DEBUG
+        acknowledgeStartupRecoveryForTesting(true)
+        #endif
+        scheduleAdmissionPump()
     }
 
     /// #84: launch-time sweep that tears down server encoders whose download reached a terminal
@@ -2157,7 +2189,8 @@ extension DownloadManager {
     /// from sleep. A missing background task is converted to a resumable paused row and restarted
     /// automatically, which is the recovery users previously got only by Pause All → Resume All.
     private func recoverStaticRangeTransfersAfterForeground() {
-        guard startupRecoveryState == .ready else { return }
+        // The launch pass owns the listing and foreground health check until it opens admission.
+        guard startupRecoveryState == .ready, admission.recoveryComplete else { return }
         guard !foregroundStaticRangeRecoveryInFlight else { return }
         foregroundStaticRangeRecoveryInFlight = true
 

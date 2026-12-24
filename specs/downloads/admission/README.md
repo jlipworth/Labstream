@@ -21,7 +21,7 @@ A manually resumed row can still ask for a slot during Pause All. Crashing loses
 | `pumpAdmission`, `admissionHasRoom` | `PumpPass`, `HasRoom` | New grants fit the current limits, even after a cap change. Existing occupants can remain over the new limit. |
 | `admitRowAction`, `pauseQueue`, `resumeQueue` | `UserResume`, `UserPause`, `PauseAll`, `ResumeAll` | A user pause withdraws a retry and preserves a first start's route. Only exempt rows can start during Pause All. |
 | `launchAdmittedStart`, `finishAdmittedStart` | `StartApply`, negotiation, `Finish` | A start that returns without work reaches its supervisor. Refresh outages put first starts back in the queue. |
-| `performInitialStartupReattachIfNeeded` | `Relaunch`, `Recover`, `LoseReconcileProof` | Controls can be ready before admission opens. Grants must wait for the launch scan. |
+| `performInitialStartupReattachIfNeeded` | `Relaunch`, `ExpireLaunchWait`, `LoseReconcileProof`, `Recover` | Controls can be ready before admission opens. Grants and foreground listings wait for the launch scan. |
 | `recoverStaticRangeTransfersAfterForeground` | `ForegroundBegins`, `ForegroundReconciles` | The snapshot excludes waiting and supervised starts on both routes. A subsequent change to the attempt or mutation generation also protects a row. |
 
 Safety cases use one to three rows, one live-forward slot and `max(1, total - 1)` static slots.
@@ -53,6 +53,25 @@ the same lifecycle and history. The first waiter's completion must leave the sec
 progress once a request actually commits. There is no fairness assumption on disk writes or
 user actions. The two-request bound exercises pause, re-request and stale completion. Mutants
 that skip either the proof or the ID comparison must grant too early.
+
+For [#611](https://github.com/jlipworth/Labstream/issues/611), `Recheck` puts the original
+ticket back into the set of waiters. Another failed wait can precede or follow a pause.
+Only `Resolve` releases the current proof after the writer covers its revision.
+`AdmissionProof-Faithful-A4-LateCommit` disables the recheck and strands a durable request.
+`P6ManagerPersistenceTests.admissionCommitFence`, `resumeAllRetriesDirtyRequest` and
+`timedOutAdmissionIsFenced` exercise the real writer through repeated failures, supersession,
+lifecycle changes and deletion.
+
+For [#612](https://github.com/jlipworth/Labstream/issues/612), `Current-A5-LaunchRetry` checks
+that an expired launch wait retains the original worker. A failed write requires another
+pass after the repair commits. `LaunchOwnsReconciliation` excludes simultaneous foreground
+listings and `NothingGrantedBeforeRecovery` keeps admission closed. With retries disabled,
+`Faithful-A5-LaunchProof` strands the queue. `Faithful-A5-OverlappingForeground` reproduces
+an overlapping listing even when storage is healthy. The hosted test
+`P6ManagerPersistenceTests.launchReconcileCanRecover` holds the writer through expiry,
+covers late success and failure, and checks that Resume All can queue work before recovery
+finishes. `SeasonPlannerIntegrationTests.failedLaunchRepairResumesTheOriginalTransferOnce`
+checks the requested byte offset and a Pause between the two listings.
 
 ## Season plans and batch timing
 
@@ -121,8 +140,6 @@ inside `withKnownIssue` so a change in behavior requires review.
 | Case | Short trace and proposed rule | Swift reproduction |
 |---|---|---|
 | A3 [#610](https://github.com/jlipworth/Labstream/issues/610) | Manually resume during Pause All, then defer the start. The row offers Pause while the toolbar offers Resume All. Count an exempt waiter as requested work. | `DownloadsFormalModelAdmissionTests.exemptWaitOffersPauseAll` and `SeasonPlannerIntegrationTests.aRefreshOutageDefersAPlannedRowInsteadOfFailingIt` |
-| A4 [#611](https://github.com/jlipworth/Labstream/issues/611) | A retry wait fails, the same revision commits, and a stale proof prevents a grant. Recheck durability against the current request ID. | `P6ManagerPersistenceTests.admissionCommitFence` |
-| A5 [#612](https://github.com/jlipworth/Labstream/issues/612) | The launch repair loses its acknowledgement. A later commit and a successful foreground pass leave the whole queue closed. Re-arm launch recovery after the worker settles. | `P6ManagerPersistenceTests.launchReconcileCanRecover` |
 | A6 [#615](https://github.com/jlipworth/Labstream/issues/615) | Confirm a retry, then a later plan. Only new rows get user order, so the retry can be overtaken. Save confirmed retries with user priority too. | `SeasonPlannerIntegrationTests.seasonRetryKeepsItsPlaceAheadOfALaterPlan` |
 | A7 [#616](https://github.com/jlipworth/Labstream/issues/616) | Grant two prep starts. An occupancy refresh grants a third before the timer. Retain the per-server budget across passes. | `SeasonPlannerIntegrationTests.prepSpacingSurvivesAnOccupancyRefresh` |
 | A8 [#621](https://github.com/jlipworth/Labstream/issues/621) | A refresh grants the same episode while its deferral write is pending. Keep the row ineligible through the backoff update. | `SeasonPlannerIntegrationTests.deferralWriteKeepsTheNextGrantBehindBackoff` |
@@ -130,9 +147,10 @@ inside `withKnownIssue` so a change in behavior requires review.
 
 ## Limits
 
-The queue model combines a row request and its commit into one step. A5 combines an unsuccessful
-launch wait and eventual durable repair into one step. The proposed recovery pass assumes the next
-write succeeds. The proof model covers individual retry revisions separately. Neither checks
-arbitrary I/O failures, replacement or deletion mid-start, or delayed UI snapshots.
+The queue model combines a row request and its commit into one step. A5 models expiry
+separately from a failed write. It combines a failed write and eventual dirty flush into
+one step and assumes the next launch pass succeeds. The proof model covers individual retry
+revisions separately. Neither checks arbitrary I/O failures, replacement or deletion mid-start,
+or delayed UI snapshots.
 [Prep lane](../prep-lane/README.md) covers server buckets, request order and handoff.
 [Status](../status/README.md) compares row and toolbar decisions with Swift.
