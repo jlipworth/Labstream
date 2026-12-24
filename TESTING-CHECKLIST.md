@@ -483,6 +483,9 @@ background-session registration, or migration/recovery work.
       unambiguous backend badges.
 - [ ] Pause/Resume, Pause All/Resume All, Retry, Delete, completed-only deletion, queue pause,
       cellular permission, and storage-limit rejection leave coherent durable rows.
+- [ ] Return to the foreground while a static episode is still fetching metadata. Its original
+      start should issue one transfer, without an intervening failure or automatic retry.
+      Repeat with a partial file and with Pause during the task listing.
 - [ ] Bulk toolbar: mix transferring, server-prep, waiting, paused, failed and completed rows.
       Any running/requested work shows **Pause All** with the pause icon. Tap it: admission stops,
       waiting retries are withdrawn, server preparation (including Emby Convert) parks, and the

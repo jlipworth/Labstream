@@ -694,11 +694,11 @@ Recovery also:
 - puts a forward-only row back in the admission queue when it has no task, no body and no
   checkpoint: a granted start that the process lost before its task existed waits for a lane
   again, as it would in process, and a row paused before it ever started stays paused (it used
-  to come back as a network failure; Admission-A1, #475). Foreground reconcile skips
-  forward-only rows a granted start may still own. It compares attempt and mutation
-  generation to leave rows changed during the task listing alone. An unchanged static row
-  between admission and task creation can still be failed under its supervisor
-  ([#517](https://github.com/jlipworth/Labstream/issues/517)).
+  to come back as a network failure; Admission-A1, #475).
+- leaves waiting and supervised starts to the admission coordinator during foreground recovery
+  ([#517](https://github.com/jlipworth/Labstream/issues/517)). A static download can still be
+  fetching metadata when the app returns. The absence of a transfer task is expected then.
+  Reconciliation also skips rows whose attempt or mutation generation changed during the task listing.
 - retries interrupted static transfers from their durable checkpoint or from byte zero.
   The manager skips live tasks and checks the current attempt's pause cause before
   admitting a retry. A user pause during the task listing therefore holds even if the

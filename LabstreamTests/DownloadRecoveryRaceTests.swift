@@ -506,8 +506,8 @@ struct DownloadRecoveryRaceTests {
     /// Admission A2 (#517). Hold a first start between its grant and creation of its
     /// task. The generation check alone cannot protect a row unchanged since the snapshot.
     @MainActor
-    @Test("Foreground reconcile leaves an unchanged supervised static start alone")
-    func foregroundReconcileKeepsSupervisedStaticStart() async throws {
+    @Test("Foreground reconcile leaves an unchanged supervised static start alone", arguments: [0, 3])
+    func foregroundReconcileKeepsSupervisedStaticStart(checkpointBytes: Int) async throws {
         let f = try await P7PlaybackFixture(status: .complete)
         let row = f.files.record("starting", status: .paused, mode: .staticByteRange,
                                  ratingKey: "plex:starting", filename: "starting.mp4")
@@ -522,14 +522,16 @@ struct DownloadRecoveryRaceTests {
             }
         }
         try #require(f.store.lifecycleState(for: key)?.lifecycle == .admitted)
+        let working = try #require(f.store.attemptWorkingFileURL(for: key))
+        if checkpointBytes > 0 { try Data(count: checkpointBytes).write(to: working) }
         let recovered = P6Acknowledgement<Bool>()
         f.manager.foregroundRecoveryDidResolveForTesting = { recovered.signal($0) }
         f.manager.noteAppSceneRecovery(.aggregateSceneBecameActive)
         try #require(await recovered.wait(seconds: 10) == true)
         #expect(f.manager.admission.isCurrent(key.ratingKey, generation: generation))
-        withKnownIssue("#517: foreground reconcile can fail an unchanged supervised static start") {
-            #expect(f.store.lifecycleState(for: key)?.lifecycle == .admitted)
-        }
+        #expect(f.store.lifecycleState(for: key)?.lifecycle == .admitted)
+        #expect(f.store.durableStaticRangeCheckpointSize(for: key) == checkpointBytes)
+        #expect(!f.manager.hasPendingStaticRangeResumes)
         await f.finish()
     }
 

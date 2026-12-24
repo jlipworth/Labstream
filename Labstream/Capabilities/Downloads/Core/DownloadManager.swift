@@ -2181,17 +2181,12 @@ extension DownloadManager {
         guard !foregroundStaticRangeRecoveryInFlight else { return }
         foregroundStaticRangeRecoveryInFlight = true
 
-        let interruptedStaticKeys = store.interruptedStaticByteRangeKeys()
-
-        // B.13: same snapshot rule as launch — rows created while `getAllTasks` runs are skipped.
-        // Admission is open here, so forward-only rows a granted start may own are skipped too
-        // (Admission-A1, #475): relaunch would requeue one whose task does not exist yet.
-        // That exclusion is only as fresh as this snapshot. A paused row the user resumes while
-        // `getAllTasks` runs is granted and `admitted` before its task exists, so reconcile also
-        // gets each row's attempt and mutation generation, read before the exclusion, and leaves
-        // a row that changed since to whoever changed it (#475 review).
+        // Unlike launch, admission is open. Leave both the reconciliation and any automatic
+        // retry of a supervised or waiting row to admission. Capture generations first so
+        // reconcile also skips a row granted or paused during the task listing.
         let observedRows = store.reconcileRowObservations()
-        let snapshotRatingKeys = Set(observedRows.keys).subtracting(forwardOnlyRowsAdmissionMayOwn())
+        let snapshotRatingKeys = Set(observedRows.keys.filter { !admissionMayOwnRow($0) })
+        let interruptedStaticKeys = store.interruptedStaticByteRangeKeys().filter(snapshotRatingKeys.contains)
         // R2 (#476): `liveKeys` is a snapshot; reconcile also asks the session what it owns when
         // it decides, so a finished body queued for its append is not failed with its row.
         #if DEBUG

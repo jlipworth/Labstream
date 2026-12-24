@@ -22,7 +22,7 @@ A manually resumed row can still ask for a slot during Pause All. Crashing loses
 | `admitRowAction`, `pauseQueue`, `resumeQueue` | `UserResume`, `UserPause`, `PauseAll`, `ResumeAll` | A user pause withdraws a retry and preserves a first start's route. Only exempt rows can start during Pause All. |
 | `launchAdmittedStart`, `finishAdmittedStart` | `StartApply`, negotiation, `Finish` | A start that returns without work reaches its supervisor. Refresh outages put first starts back in the queue. |
 | `performInitialStartupReattachIfNeeded` | `Relaunch`, `Recover`, `LoseReconcileProof` | Controls can be ready before admission opens. Grants must wait for the launch scan. |
-| `recoverStaticRangeTransfersAfterForeground` | `ForegroundBegins`, `ForegroundReconciles` | A snapshot excludes some owned rows. A subsequent change to the attempt or mutation generation also protects a row. |
+| `recoverStaticRangeTransfersAfterForeground` | `ForegroundBegins`, `ForegroundReconciles` | The snapshot excludes waiting and supervised starts on both routes. A subsequent change to the attempt or mutation generation also protects a row. |
 
 Safety cases use one to three rows, one live-forward slot and `max(1, total - 1)` static slots.
 The pump can grant any maximal eligible set. Separate cases cover a lower cap, an Emby
@@ -97,8 +97,14 @@ checks the current attempt's pause cause before retrying a key from the earlier 
 checks that a user pause prevents both admission and transfer. Under weak fairness,
 interrupted transfers must resume and the pass must finish. A live task must not be
 duplicated. The two `NoRetry` cases suppress the retry for each checkpoint condition
-separately. Each must violate `InterruptedWorkResumes`. A metadata request may still
-have a supervisor (#517), so the model does not require a retry for that case.
+separately. Each must violate `InterruptedWorkResumes`.
+
+An outstanding metadata request still belongs to its supervisor
+(A2, [#517](https://github.com/jlipworth/Labstream/issues/517)). The foreground pass leaves
+that start alone. `Faithful-A2-StaticSupervision` restores the old exclusion for forward-only
+rows and fails `ForegroundKeepsStaticStart`. In Swift, `foregroundReconcileKeepsSupervisedStaticStart`
+covers both checkpoint sizes and `foregroundRecoveryKeepsTheOriginalStart` releases the
+pending metadata response and checks that exactly one transfer starts.
 
 `Redrive-Faithful-A10-off` removes the cause check and catches the unwanted retry.
 `Redrive-Faithful-A10-off-PauseDuringListing` lets that retry proceed to the media request.
@@ -114,7 +120,6 @@ inside `withKnownIssue` so a change in behavior requires review.
 
 | Case | Short trace and proposed rule | Swift reproduction |
 |---|---|---|
-| A2 [#517](https://github.com/jlipworth/Labstream/issues/517) | A static first start is admitted without a task. A foreground snapshot and decision can fail the unchanged row. Also exclude supervised static starts. | `DownloadRecoveryRaceTests.foregroundReconcileKeepsSupervisedStaticStart` |
 | A3 [#610](https://github.com/jlipworth/Labstream/issues/610) | Manually resume during Pause All, then defer the start. The row offers Pause while the toolbar offers Resume All. Count an exempt waiter as requested work. | `DownloadsFormalModelAdmissionTests.exemptWaitOffersPauseAll` and `SeasonPlannerIntegrationTests.aRefreshOutageDefersAPlannedRowInsteadOfFailingIt` |
 | A4 [#611](https://github.com/jlipworth/Labstream/issues/611) | A retry wait fails, the same revision commits, and a stale proof prevents a grant. Recheck durability against the current request ID. | `P6ManagerPersistenceTests.admissionCommitFence` |
 | A5 [#612](https://github.com/jlipworth/Labstream/issues/612) | The launch repair loses its acknowledgement. A later commit and a successful foreground pass leave the whole queue closed. Re-arm launch recovery after the worker settles. | `P6ManagerPersistenceTests.launchReconcileCanRecover` |

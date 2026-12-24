@@ -617,6 +617,23 @@ struct SeasonPlannerIntegrationTests {
         return result.admitted
     }
 
+    /// #517. A real metadata request owns the grant before any URLSession media task exists.
+    @Test func foregroundRecoveryKeepsTheOriginalStart() async throws {
+        let h = try await makeHarness("supervised-foreground")
+        let id = "episode-1"
+        let (identity, original) = try await holdFirstRefresh(h, id: id)
+        let admitted = try await foregroundRecoveryAdmitted(id, in: h)
+        #expect(!admitted)
+        #expect(h.manager.admission.isCurrent(id, generation: original))
+        #expect(h.store.record(for: id)?.attemptID == identity.attemptID)
+        #expect(h.store.record(for: id)?.lifecycle == .admitted)
+        h.gate.releaseMetadata(id: id, failing: false)
+        try #require(await h.completions.wait(for: [original]))
+        try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
+        #expect(h.gate.metadataIDs == [id])
+        #expect(h.gate.transferPaths == ["/library/parts/episode-1/file.mp4"])
+    }
+
     /// #626. Pause the same admitted static row on either side of the manager's
     /// foreground snapshot. The original metadata request is still held.
     @Test(arguments: [false, true])
@@ -660,9 +677,10 @@ struct SeasonPlannerIntegrationTests {
         #expect(h.gate.transferPaths.isEmpty)
     }
 
-    /// #626. Recover from the durable offset, then enumerate again with the media task live.
-    @Test(arguments: [0, 3])
-    func foregroundRecoveryResumesInterruptedStaticTransfer(checkpointBytes: Int) async throws {
+    /// #626. Unlike an in-flight metadata request, this row enters the snapshot. A pause
+    /// during enumeration must still win. Otherwise resume once from the durable offset.
+    @Test(arguments: [0, 3], [false, true])
+    func foregroundRecoveryResumesInterruptedStaticTransfer(checkpointBytes: Int, pauseDuringListing: Bool) async throws {
         let h = try await makeHarness("interrupted-foreground")
         let id = "episode-1"
         let key = try await seedSizedRow(id, bytes: checkpointBytes, host: h.host, in: h.store,
@@ -672,7 +690,20 @@ struct SeasonPlannerIntegrationTests {
             try Data(count: checkpointBytes).write(to: working)
         }
         try #require(h.store.interruptedStaticByteRangeKeys() == [id])
+        if pauseDuringListing {
+            h.manager.foregroundSnapshotDidFinishForTesting = {
+                #expect(h.manager.pause(.init(ratingKey: id, attemptID: key.attemptID)))
+            }
+        }
+        defer { h.manager.foregroundSnapshotDidFinishForTesting = nil }
         let admitted = try await foregroundRecoveryAdmitted(id, in: h)
+        if pauseDuringListing {
+            #expect(!admitted)
+            #expect(h.store.lifecycleState(for: key)?.history.pauseCause == .user)
+            #expect(h.gate.metadataIDs.isEmpty)
+            #expect(h.gate.transferPaths.isEmpty)
+            return
+        }
         try #require(admitted)
         try #require(await waitUntil { h.gate.heldIDs == [id] })
         h.gate.releaseMetadata(id: id, failing: false)

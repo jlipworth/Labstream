@@ -112,7 +112,7 @@ CONSTANTS
                         \* changed since (DownloadReconcileSnapshotPolicy)
     AllowRecoveryFailure, \* the initial reconcile fails or its wait expires
     FixRecoveryRetry,   \* PROPOSED (#612): re-arm the launch pass after its worker finishes
-    FixStaticSnapshot,  \* PROPOSED (#517): also exclude supervised static starts
+    FixStaticSnapshot,  \* A2 (#517): leave waiting and supervised static starts to admission
     FixDeferralFence,   \* PROPOSED (#621): retain supervision until backoff is recorded
     FixExemptToolbar,   \* PROPOSED (#610): the toolbar counts a manually resumed waiter as requested
     BoundEnvironment,   \* TRUE: at most EnvBudget user/crash/fault steps (liveness runs)
@@ -705,16 +705,15 @@ Recover == RecoverPass(FALSE)
 LoseReconcileProof == RecoverPass(TRUE)
 
 \* recoverStaticRangeTransfersAfterForeground, up to its task listing: the
-\* rows this reconcile will cover. Admission may be open, so forward-only rows a
-\* granted start may own are left out (forwardOnlyRowsAdmissionMayOwn): a
-\* supervised start, or a waiting row the pump may grant.  Each row's attempt
+\* rows this reconcile will cover. Admission may be open, so admissionMayOwnRow
+\* excludes supervised starts and rows the pump may grant on both routes.
+\* Each row's attempt
 \* and mutation generation are read in the same step (`touched` starts empty).
 ForegroundBegins ==
     /\ ForegroundReconcile /\ up /\ ~fgOn /\ Spend
     /\ fgOn' = TRUE
     /\ fgRows' = Rows \ {r \in Rows :
-          \/ r \in ForwardRows /\ (sup[r] # "none" \/ Waiting(r))
-          \/ FixStaticSnapshot /\ sup[r] # "none"}
+          (r \in ForwardRows \/ FixStaticSnapshot) /\ (sup[r] # "none" \/ Waiting(r))}
     /\ touched' = {}
     /\ UNCHANGED <<durableVars, outage, up, memVars, held, capHigh>>
 
