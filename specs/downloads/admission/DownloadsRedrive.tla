@@ -34,14 +34,15 @@ Pause ==
 
 Snapshot ==
     /\ phase = "before" /\ phase' = "listing"
-    /\ candidate' = (StatusOf(row.lifecycle) \in {"queued", "downloading"} \/ Mutation = "includePaused")
+    /\ candidate' = ((start # "refresh" /\ StatusOf(row.lifecycle) \in {"queued", "downloading"})
+                     \/ Mutation = "includePaused")
     /\ UNCHANGED <<start, row, paused>>
 
-\* The enumeration finds the live task or no task. If a user pause
-\* changed the observed row, the store's generation guard skips it.
+\* A pending refresh is supervised (#517). A user pause during enumeration
+\* also excludes an interrupted transfer via the store's generation guard.
 Reconcile ==
     /\ phase = "listing" /\ phase' = "decide"
-    /\ IF paused /\ candidate THEN UNCHANGED row
+    /\ IF start = "refresh" \/ (paused /\ candidate) THEN UNCHANGED row
        ELSE Apply(Ev("relaunchObserved"),
                   Fx("staticRange", FALSE, IF start = "partial" THEN "partial" ELSE "none",
                      "none", FALSE, FALSE, start = "live", TRUE))
@@ -76,8 +77,8 @@ SnapshotSkipsPaused == [][(phase = "before" /\ paused /\ phase' = "listing") => 
 PauseStopsRetry == paused => phase # "retry"
 PauseStopsTransfer == paused => phase # "sent"
 LiveTaskNotDuplicated == start = "live" => phase \notin {"retry", "sent"}
-\* A metadata refresh may still have a supervisor (#517). Only an interrupted
-\* transfer must restart automatically, even if its first body never committed.
+SupervisedStartPreserved == start = "refresh" /\ ~paused => row.lifecycle = "admitted"
+\* An interrupted transfer must restart even if its first body never committed.
 InterruptedWorkResumes ==
     (phase = "decide" /\ ~paused /\ start \in {"noCheckpoint", "partial"}) ~> phase = "sent"
 RecoveryFinishes == <>(phase \in {"sent", "idle"})

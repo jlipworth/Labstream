@@ -81,6 +81,7 @@ stateDiagram-v2
   Admitted --> Admitted: Plex optimize preparation
   ServerPrep --> Admitted: prepared source handed off
   Admitted --> Transferring: transfer starts
+  Transferring --> Transferring: bounded range restart or request rebuild
   Transferring --> Finalizing: complete body at the working path
   Finalizing --> Complete: validated and published
   Finalizing --> Unverified: published; probe inconclusive or repeated truncation
@@ -163,8 +164,12 @@ Rules that follow from this:
     finished task does not drop it either. Relaunch leaves an exact-attempt, finished segment
     on a paused row for its pending callback. An aligned, complete first segment on an empty
     file can establish the first validator. Other adopted segments must match the pinned one.
-    If recovery counts a queued first segment as live and the session then rejects it for
-    being short, the row can stay active at zero bytes without requesting a replacement
+    When a redelivered first segment is too short to establish a pin, the session discards
+    it even if it carries an ETag. After confirming an empty checkpoint, a still-active
+    attempt without a replacement requests a new authenticated range from byte zero.
+    The session allows three consecutive rebuilds. The same limit applies when a new
+    attempt waits for admission. Pause and Delete cancel a pending rebuild. Another
+    rejection, or a wake with only time left to save progress, pauses the download and offers Resume
     ([#627](https://github.com/jlipworth/Labstream/issues/627)).
   - The watchdog charges a restart after the verdict commits. Capture reserves the attempt
     before the filesystem move so the watchdog cannot cancel a finished body in that window.
@@ -216,6 +221,8 @@ Blocked-before-transport, activation-in-progress and failed-after-transport rema
 blocked dormant session can release a late handler; an existing healthy transport retains its owned
 holds. Expiry also fences later activation, refill and probing until foreground or a new authorized
 wake. Dirty index work, artifact intents and worker-owned path leases survive a waiter's timeout.
+The checkpoint worker releases the working file after the terminal write and before notifying
+waiters, so the next range can start immediately on that path.
 No AVPlayer validation probe starts while inactive; foreground revalidation remains recoverable.
 These are app-side bounds, not proof of OS scheduling or background continuation on hardware.
 
@@ -297,13 +304,14 @@ fundamentally constrained by the platform, not by the server or the app:
   transfers, but the OS still decides when background work runs and how much network/power budget
   it receives.
 
-Labstream's static byte-range lane is shaped around these limits and follows the simplest
-Apple-standard architecture we can make stable:
+The static byte-range lane queues work ahead of the current checkpoint. Recovery depends
+on whether the session owns the request and can verify the file version.
 
 ```mermaid
 sequenceDiagram
   accTitle: Static segment-train data flow
-  accDescr: The background transfer owner reads one exact-attempt durable checkpoint, asks a pure policy for up to two closed ranges, and enqueues marked URLSession tasks. Completed bodies are stashed by offset, the maximal contiguous run is appended, the checkpoint is persisted, and the queue is refilled.
+  accDescr: The session queues up to two closed ranges. It appends valid contiguous bytes and holds later segments. A confirmed version change retires the old bytes. A rejected first response after relaunch can request an authenticated replacement. Both paths limit retries.
+  participant Manager as DownloadManager
   participant BGS as BackgroundDownloadSession
   participant Store as DownloadStore
   participant Policy as Segment policies
@@ -315,10 +323,22 @@ sequenceDiagram
   BGS->>URL: enqueue background download tasks
   loop each delivered completion
     URL-->>BGS: completed body and segment offset
-    BGS->>Policy: classify stashed bodies at durable offset
-    Policy-->>BGS: append run, hold later bodies, discard invalid bodies
-    BGS->>Store: append contiguous run and persist checkpoint
-    BGS->>Policy: refill from new durable offset
+    BGS->>Policy: check ownership, validator and offset
+    alt Owned response confirms a different version
+      BGS->>BGS: retire old tasks and advance train generation
+      BGS->>Store: discard partial, pin and display watermark
+      BGS->>Manager: refresh progress for the replacement
+      BGS->>Policy: restart at zero or fail with Retry available
+    else Rejected redelivery at byte zero
+      BGS->>Store: discard response and verify empty checkpoint
+      Store-->>BGS: release working path and acknowledge checkpoint
+      opt Current active attempt without replacement work
+        BGS->>Manager: request authenticated rebuild or offer Resume
+      end
+    else Valid segment
+      BGS->>Store: append contiguous bytes or hold later segment
+      BGS->>Policy: refill from durable offset
+    end
   end
 ```
 
@@ -380,9 +400,18 @@ sequenceDiagram
   already on disk are counted once.
   A blob refused for space keeps its resume authority and display watermark; it reports storage
   exhaustion without treating the blob as corrupt or restarting the transfer.
-- **Transient Range retries are bounded by durable progress.** Optimistic URLSession progress does
-  not reset the retry budget. Positive appends, including held-body drains, reset it; explicit user
-  start/Resume resets it too. Transport drops get four retries with delays of 1, 2, 4, and 8 seconds. Delayed retries hold the background completion
+- **A changed file starts at zero.** When segment validators disagree, the session retires the
+  old tasks, partial file, held segments and display watermark. Until the replacement reports
+  progress, its downloaded byte count is zero. Samples carry the attempt and train generation
+  so a delayed callback cannot restore discarded bytes. Progress stays monotonic across
+  segment handoffs and sleep within one train ([#624](https://github.com/jlipworth/Labstream/issues/624)).
+  The session allows three automatic restarts. The fourth change fails the transfer and leaves
+  Retry available. Downloading the same prefix again or rebuilding an authenticated request
+  keeps the charges. A deliberate Retry or Resume starts with a fresh allowance
+  ([#623](https://github.com/jlipworth/Labstream/issues/623)).
+- **Durable progress resets transient retries.** Positive appends, including held-body drains,
+  reset transport and offset retries. Optimistic URLSession progress leaves them unchanged.
+  Transport drops get four retries with delays of 1, 2, 4, and 8 seconds. Delayed retries hold the background completion
   gate through successor registration and check attempt, train epoch, and restart generation.
   Pause/Resume invalidates old timers while preserving already finished bodies.
 - **Stash sweeps respect in-process ownership.** Both temporary and durable held bodies are claimed
@@ -694,11 +723,11 @@ Recovery also:
 - puts a forward-only row back in the admission queue when it has no task, no body and no
   checkpoint: a granted start that the process lost before its task existed waits for a lane
   again, as it would in process, and a row paused before it ever started stays paused (it used
-  to come back as a network failure; Admission-A1, #475). Foreground reconcile skips
-  forward-only rows a granted start may still own. It compares attempt and mutation
-  generation to leave rows changed during the task listing alone. An unchanged static row
-  between admission and task creation can still be failed under its supervisor
-  ([#517](https://github.com/jlipworth/Labstream/issues/517)).
+  to come back as a network failure; Admission-A1, #475).
+- leaves waiting and supervised starts to the admission coordinator during foreground recovery
+  ([#517](https://github.com/jlipworth/Labstream/issues/517)). A static download can still be
+  fetching metadata when the app returns. The absence of a transfer task is expected then.
+  Reconciliation also skips rows whose attempt or mutation generation changed during the task listing.
 - retries interrupted static transfers from their durable checkpoint or from byte zero.
   The manager skips live tasks and checks the current attempt's pause cause before
   admitting a retry. A user pause during the task listing therefore holds even if the

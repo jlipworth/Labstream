@@ -91,7 +91,7 @@ CONSTANTS
     FixB22,             \* the durable held path is claimed before the rename; the sweep honours it
     CheckTrainEpoch,    \* MUTATION SWITCH: FALSE applies a body whose train was torn down
     AdoptedEvidence,    \* validator comparison, or a short head with no saved pin
-    FixRejectedHead,    \* PROPOSED: restore work after rejecting a short empty head
+    FixRejectedHead,    \* restore work after rejecting a short empty head (#627)
     AdoptionMutation,   \* remove one validator check or refuse a valid first pin
     CheckAlignment,     \* MUTATION SWITCH: FALSE appends a body wherever the checkpoint is
     IntervalAwarePlan,  \* MUTATION SWITCH: FALSE plans a fresh full-size grid from the
@@ -505,8 +505,8 @@ Apply(r, b) ==
            /\ plan' = IF b \in adopted[r] THEN plan ELSE replan
            /\ UNCHANGED <<row, manifest, dur, heldFile, renamed, held, retire, fin, ghosts>>
        ELSE IF ~PassesValidator(r, b) THEN
-           \* Rejecting a full empty head already requests a rebuild.
-           \* The proposal also covers a short response at byte zero.
+           \* A short first response cannot establish the validator. Like a
+           \* complete but untrusted head, it still leaves a hole at byte zero.
            /\ stash' = gone
            /\ plan' = IF EmptyHead(r, b) \/ (FixRejectedHead /\ ShortHead(r, b) /\ d = 0)
                       THEN replan ELSE plan

@@ -302,6 +302,29 @@ struct P6PathLeaseTests {
 
 @Suite("P6 session checkpoint responsiveness", .downloadTestFiles, .serialized)
 struct P6SessionCheckpointTests {
+    @Test("The working path is released before a checkpoint wakes the next range start")
+    func checkpointReleasesPathBeforeCompletion() async throws {
+        let fixture = try P6Fixture()
+        let store = fixture.store()
+        let key = try fixture.seed(store)
+        let working = try fixture.working(store, key)
+        // Completion removes the ticket from the live table and wakes its waiters.
+        // Inspect the exact release boundary so the test does not depend on scheduling.
+        let liveAtRelease = P6Acknowledgement<Int>()
+        store.setPathLeaseReleaseHandler { [weak store] lease in
+            guard lease.key == key, lease.purpose == .artifact else { return }
+            liveAtRelease.signal(store?.artifactEntryCountsForP6Testing.live ?? -1)
+        }
+        let submission = store.submitStaticRangeCheckpointReset(for: key, expectedBytes: 10)
+        try #require(await store.resolveStaticCheckpoint(submission, deadline: .after(10)) == .applied(bytes: 3))
+        #expect(await liveAtRelease.wait(seconds: 5) == 1)
+        guard case .acquired(let lease) = store.tryAcquirePathLease(
+            for: key, relativePaths: [working.lastPathComponent], purpose: .append) else {
+            Issue.record("A completed checkpoint still owns the working path"); return
+        }
+        store.releasePathLease(lease)
+    }
+
     @Test("A held checkpoint leaves delivery free, expires its waiter, and rejects a later halt",
           arguments: ["normal", "deadline", "halt"])
     func delegateHeartbeat(action: String) async throws {

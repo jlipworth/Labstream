@@ -17,7 +17,7 @@ public struct DownloadReconcileRowObservation: Sendable, Equatable {
 /// Reconcile runs after an asynchronous task listing. Its caller decides which rows it covers
 /// before that listing, and reconcile reads each row's state after it. At launch nothing
 /// changes a row in between: admission is closed until reconcile has finished. In the
-/// foreground admission is open. The caller leaves out forward-only rows a granted start may
+/// foreground admission is open. The caller leaves out rows a granted start may
 /// own, but that exclusion is as old as the snapshot: a paused row the user resumes during the
 /// listing is granted and becomes `admitted` before its task exists, and reconcile then read
 /// that newer row and requeued it under its supervised start.

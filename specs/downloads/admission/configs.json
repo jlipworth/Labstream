@@ -23,7 +23,7 @@
       "FixReconcileSkipsChanged": "TRUE",
       "AllowRecoveryFailure": "FALSE",
       "FixRecoveryRetry": "FALSE",
-      "FixStaticSnapshot": "FALSE",
+      "FixStaticSnapshot": "TRUE",
       "FixExemptToolbar": "FALSE",
       "FixDeferralFence": "FALSE",
       "BoundEnvironment": "TRUE",
@@ -58,7 +58,7 @@
         "Starts": "{\"refresh\", \"noCheckpoint\", \"partial\", \"live\"}",
         "Mutation": "\"none\""
       },
-      "invariants": ["TypeOK", "PauseStopsRetry", "PauseStopsTransfer", "LiveTaskNotDuplicated"],
+      "invariants": ["TypeOK", "PauseStopsRetry", "PauseStopsTransfer", "LiveTaskNotDuplicated", "SupervisedStartPreserved"],
       "properties": ["SnapshotSkipsPaused", "InterruptedWorkResumes", "RecoveryFinishes"]
     },
     "DownloadsSeasonRefresh": {
@@ -110,7 +110,7 @@
     "Redrive-Faithful-A10-off-PauseDuringListing": {
       "preset": "DownloadsRedrive",
       "expect": "violation PauseStopsTransfer",
-      "constants": { "Starts": "{\"refresh\"}", "Mutation": "\"ignorePause\"" },
+      "constants": { "Starts": "{\"noCheckpoint\"}", "Mutation": "\"ignorePause\"" },
       "invariants_remove": ["PauseStopsRetry"]
     },
     "Redrive-Mutant-NoRetryFromCheckpoint": {
@@ -280,7 +280,7 @@
       "expect": "pass",
       "constants": { "ForegroundReconcile": "TRUE", "EnvBudget": "4" },
       "invariants": ["TypeOK"],
-      "properties": ["RelaunchKeepsUnstartedRow", "ForegroundKeepsSupervisedStart"]
+      "properties": ["RelaunchKeepsUnstartedRow", "ForegroundKeepsSupervisedStart", "ForegroundKeepsStaticStart"]
     },
     "Current-Mixed": {
       "expect": "pass",
@@ -364,17 +364,17 @@
       "invariants": ["TypeOK"],
       "properties": ["OutageDefersFirstStart"]
     },
-    "Finding-A2-StaticSupervision": {
+    "Faithful-A2-StaticSupervision": {
       "expect": "violation ForegroundKeepsStaticStart",
-      "constants": { "Rows": "{r1}", "ForwardRows": "{}", "ForegroundReconcile": "TRUE", "EnvBudget": "1" },
+      "constants": { "Rows": "{r1}", "ForwardRows": "{}", "ForegroundReconcile": "TRUE", "FixStaticSnapshot": "FALSE", "EnvBudget": "1" },
       "invariants": ["TypeOK"],
       "properties": ["ForegroundKeepsStaticStart"]
     },
-    "Proposed-A2-StaticSupervision": {
+    "Current-A2-StaticSupervision": {
       "expect": "pass",
-      "constants": { "ForegroundReconcile": "TRUE", "FixStaticSnapshot": "TRUE", "EnvBudget": "3" },
+      "constants": { "Rows": "{r1}", "ForwardRows": "{}", "ForegroundReconcile": "TRUE", "BoundEnvironment": "FALSE" },
       "invariants": ["TypeOK"],
-      "properties": ["ForegroundKeepsSupervisedStart", "ForegroundKeepsStaticStart"]
+      "properties": ["ForegroundKeepsStaticStart"]
     },
     "Finding-A3-ExemptWait": {
       "expect": "violation ExemptWaitOffersPauseAll",

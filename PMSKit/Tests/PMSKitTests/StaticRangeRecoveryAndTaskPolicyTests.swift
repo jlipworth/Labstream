@@ -180,6 +180,28 @@ struct StaticRangeRetryBudgetTests {
         #expect(!budget.recordValidatorChange(key: key("b")).isExhausted)
     }
 
+    @Test("Only an automatic request rebuild inherits charges, and only new bytes clear offset retries")
+    func requestRebuildPreservesBudgets() {
+        var budget = StaticRangeRetryBudget(maxValidatorChangeRestarts: 1, maxOffsetMismatchRetries: 1)
+        let first = key("row")
+        let second = key("row", attemptID: "second")
+        let third = key("row", attemptID: "third")
+        _ = budget.recordValidatorChange(key: first)
+        _ = budget.recordOffsetMismatch(key: first, segmentOffset: 0)
+        budget.transferForRequestRebuild(from: first, to: key("another-row"))
+        budget.transferForRequestRebuild(from: first, to: first)
+        budget.transferForRequestRebuild(from: first, to: second)
+        budget.transferForRequestRebuild(from: second, to: third)
+
+        #expect(budget.recordOffsetMismatch(key: third, segmentOffset: 0).isExhausted)
+        budget.resetOffsetMismatch(key: third)
+        #expect(!budget.recordOffsetMismatch(key: third, segmentOffset: 0).isExhausted)
+        #expect(budget.recordValidatorChange(key: third).isExhausted)
+        #expect(!budget.recordValidatorChange(key: first).isExhausted)
+        budget.reset(key: third)
+        #expect(!budget.recordValidatorChange(key: third).isExhausted)
+    }
+
     @Test("Resetting one budget does not erase the other row")
     func resetIsScoped() {
         var budget = StaticRangeRetryBudget(maxValidatorChangeRestarts: 1, maxOffsetMismatchRetries: 1)

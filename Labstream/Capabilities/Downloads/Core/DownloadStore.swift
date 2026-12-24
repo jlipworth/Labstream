@@ -4996,25 +4996,35 @@ final class DownloadStore: @unchecked Sendable {
             relativePaths: Set([working, stable, temporary].compactMap { $0 }), purpose: .artifact) else {
             failArtifactLifecycle(ticket, errorType: "pathBusy"); return
         }
-        defer { releasePathLease(lease) }
+        // Resolving the ticket can immediately start the next range on the same path.
+        // Keep the lease through the terminal write, then release it before waking waiters.
+        var failure: DownloadArtifactLifecycleCoordinator.Failure?
+        defer {
+            releasePathLease(lease)
+            switch failure {
+            case .artifact(let type): failArtifactLifecycle(ticket, errorType: type)
+            case .persistence(let result): failArtifactLifecycle(ticket, result)
+            case nil: completeArtifactLifecycle(ticket)
+            }
+        }
         let workingURL = baseDirectory.appendingPathComponent(working)
         if reconstructed, !checkpointFilesystem.exists(workingURL) {
             guard let stable, let temporary else {
-                failArtifactLifecycle(ticket, errorType: "invalidStaticCheckpointLayout"); return
+                failure = .artifact(errorType: "invalidStaticCheckpointLayout"); return
             }
             do {
                 try checkpointFilesystem.durableCopy(
                     baseDirectory.appendingPathComponent(stable), workingURL,
                     baseDirectory.appendingPathComponent(temporary))
             } catch {
-                failArtifactLifecycle(ticket, errorType: String(reflecting: type(of: error))); return
+                failure = .artifact(errorType: String(reflecting: type(of: error))); return
             }
         }
         let durable = checkpointFilesystem.size(workingURL) ?? 0
         lock.lock()
         guard var row = rows[ticket.key.ratingKey], row.attemptID == ticket.key.attemptID,
               row.pendingArtifactIntents.first?.id == intent.id else {
-            lock.unlock(); completeArtifactLifecycle(ticket); return
+            lock.unlock(); return
         }
         let oldBytes = row.bytes
         let oldProgress = row.progress
@@ -5042,7 +5052,7 @@ final class DownloadStore: @unchecked Sendable {
             recordStaticCheckpointOutcomeLocked(
                 .persistenceFailed(bytes: durable, terminalOutcome.result), ticket: ticket)
             lock.unlock()
-            failArtifactLifecycle(ticket, terminalOutcome.result); return
+            failure = .persistence(terminalOutcome.result); return
         }
         lock.withLock {
             artifactRetirementKeys.remove(ticket.key)
@@ -5050,7 +5060,6 @@ final class DownloadStore: @unchecked Sendable {
                 || oldBytes != durable || abs(oldProgress - progress) > 0.000_001)
                 ? .applied(bytes: durable) : .unchanged(bytes: durable), ticket: ticket)
         }
-        completeArtifactLifecycle(ticket)
     }
 
     /// Every local path for which a row still has durable ownership or lifecycle authority.

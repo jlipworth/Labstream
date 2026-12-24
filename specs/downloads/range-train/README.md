@@ -22,16 +22,20 @@ appends first. The tail can disagree once, always, or never. Both responses are 
 with strong validators. The model stops at the decision to finalize or fail. It allows one
 progress callback to cross a restart and clamps live progress below completion as Swift does.
 
-| Check | Counterexample | Proposed behavior |
+| Check | Historical counterexample | Current behavior |
 |---|---|---|
 | `AttemptSettles`, [R5 / #623](https://github.com/jlipworth/Labstream/issues/623) | Appending the same prefix restores the restart allowance. A different validator on each tail can keep the attempt running. | Retain charges when re-fetching that prefix. With a limit of three, the fourth mismatch exhausts the allowance. |
 | `PublishedFromCurrentTrain`, [R6 / #624](https://github.com/jlipworth/Labstream/issues/624) | A single restart leaves the previous live count in the next snapshot. | Discard the old watermark and fence pending updates by train epoch. `Mutant-R6-ClearWithoutEpoch` tests the late callback separately. |
 
-`DownloadRecoveryRaceTests.changedResourceRestart` exercises a server returning a short first
-range and an inconsistent second response. The app's debug argument
-`--vp-probe-range-segment-bytes 65536` also exercises two overlapping requests before the
-first pin. After an isolated change, the file handed to finalization must contain only the
-new version. This uses a local URL protocol stub. It does not measure server behavior.
+`Current-RestartStable`, `Current-RestartOnce` and `Current-RestartChanging` check both
+properties. `Faithful-R5-ReplayedHead` and `Faithful-R6-RestartKeepsOldBytes` reproduce the
+former failures. The model covers one attempt in one session.
+
+`DownloadRecoveryRaceTests.changedResourceRestart` uses a local URL protocol stub and runs
+both a short first response and two simultaneous 64 KiB requests before the first pin.
+It checks the bytes sent to finalization, a queued callback before and after replacement
+progress, exhaustion and a deliberate Retry. A separate test makes the old prefix
+immutable to verify that a failed discard preserves its validator.
 
 ## A short first response after relaunch
 
@@ -40,14 +44,20 @@ Recovery sees an untracked finish queued for disk work, then the validator check
 that body. The first segment returned only one of the two bytes requested. The file is
 still empty, so a scan for positive partials cannot restore work.
 
-- `Finding-R7-ShortHeadStranded` violates `EmptyCheckpointHasWork`. `Current-ShortHead`
+- `Faithful-R7-ShortHeadStranded` reproduces the former violation of `EmptyCheckpointHasWork`. `Current-ShortHead`
   separately checks that the short response cannot advance the checkpoint.
 - `Current-RejectedFullHead` checks that a complete response without a validator requests
-  a rebuild. `Proposed-R7-RebuildAtZero` extends that decision to a rejected short head.
+  a rebuild. `Current-R7-RebuildAtZero` checks the same decision for a rejected short head.
   This check covers restoring work and honoring Pause. It does not bound repeated retries.
 - `DownloadRecoveryRaceTests.rejectedAdoptedHeadLeavesWork` uses a real manager and a
   stubbed 206 response. It drops the in-memory task mapping to model redelivery, holds
   range I/O across foreground recovery and checks the outcome with and without an ETag.
+- `SeasonPlannerIntegrationTests.rejectedHeadsStopAfterAuthenticatedRebuilds` drives
+  Plex metadata refresh and transfer admission with a local transport. It checks three
+  replacements and a pause on the fourth rejection, both immediately and after a wait
+  for admission. `deferredRebuildRespectsRowAction` checks Pause and Delete during that wait.
+  The recovery race tests also cover supersession, a live or pending replacement and a
+  background wake with only time left to persist changes.
 
 ## Key properties
 
@@ -60,7 +70,7 @@ still empty, so a scan for positive partials cannot restore work.
 List all configs with `scripts/check-tla-specs.sh --list --deep specs/downloads/range-train`.
 
 - `Current-*`, `Deep-*`, `Liveness-*`, `Faithful-*`, `Mutant-*`, `Proposed-*`.
-- **Open findings.** R5, R6 and R7 are described above. The larger train model also checks the following cases.
+- **Open findings.** The larger train model also checks the following cases.
   - `Finding-R1-StrandedDrain` (`TrainNeverStranded`): a drain triggered by held-body removal can strand the train without refilling until foreground refresh heals it.
   - `Finding-R2-UndeliveredBodyLost` (`ReconcileKeepsUndeliveredBody`): reconcile can fail a row while the daemon still holds a finished, undelivered task for its attempt.
   - `Finding-R4-HeldBodiesStarveHead` (`TrainNeverWedged`, `SegBytes = 2`): held bodies after a mid-append crash can fill `Depth` and starve the gap at the checkpoint.

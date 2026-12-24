@@ -483,6 +483,9 @@ background-session registration, or migration/recovery work.
       unambiguous backend badges.
 - [ ] Pause/Resume, Pause All/Resume All, Retry, Delete, completed-only deletion, queue pause,
       cellular permission, and storage-limit rejection leave coherent durable rows.
+- [ ] Return to the foreground while a static episode is still fetching metadata. Its original
+      start should issue one transfer, without an intervening failure or automatic retry.
+      Repeat with a partial file and with Pause during the task listing.
 - [ ] Bulk toolbar: mix transferring, server-prep, waiting, paused, failed and completed rows.
       Any running/requested work shows **Pause All** with the pause icon. Tap it: admission stops,
       waiting retries are withdrawn, server preparation (including Emby Convert) parks, and the
@@ -617,6 +620,17 @@ claiming background durability.
       fail, quiesce, or take ownership from the newer attempt.
 - [ ] A changed validator, malformed/misaligned Range response, 416, network loss, and low
       storage fail or retry without marking an incomplete file complete.
+- [ ] Start two ranges before either returns. Finish the first with one strong ETag and the
+      second with a different one. Confirm Downloads returns to zero before new bytes arrive,
+      ignores late progress and finishes with only the replacement file. A normal segment
+      handoff or sleep within that file keeps the displayed progress.
+- [ ] Repeat that disagreement on each request pair. The fourth change stops the transfer.
+      Stabilize the source and confirm Retry downloads it successfully.
+- [ ] Redeliver a short first range during foreground recovery, once with an ETag and once
+      without. It adds no bytes or validator. An active download requests byte zero again
+      and offers Resume after three unsuccessful rebuilds. Repeat with admission delayed
+      during a season download. Pause, Delete and a newer transfer prevent the old response
+      from starting more work.
 - [ ] Long locked/off-head soak loses at most current non-durable work after interruption;
       previously assembled checkpoints remain monotonic.
 
