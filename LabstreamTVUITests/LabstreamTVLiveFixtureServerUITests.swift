@@ -8,29 +8,61 @@ import XCTest
 /// Tests share one server state, so each one that changes something uses its own title.
 @MainActor
 final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
-    private let remote = XCUIRemote.shared
+    let remote = XCUIRemote.shared
 
-    private func launch(_ backend: String) throws -> XCUIApplication {
-        let key = "LABSTREAM_FIXTURE_ARGS_\(backend.uppercased())"
-        guard let arguments = ProcessInfo.processInfo.environment[key], !arguments.isEmpty else {
+    func fixtureValue(_ name: String, _ backend: String) throws -> String {
+        guard let value = ProcessInfo.processInfo.environment["LABSTREAM_FIXTURE_\(name)_\(backend.uppercased())"],
+              !value.isEmpty else {
             throw XCTSkip("Run scripts/fixture-simulator-check.py to test against the fixture servers.")
         }
+        return value
+    }
+
+    func makeApp(_ backend: String) throws -> XCUIApplication {
+        let arguments = try fixtureValue("ARGS", backend)
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
         app.launchArguments = arguments.split(separator: " ").map(String.init)
+        return app
+    }
+
+    private func launch(_ backend: String) throws -> XCUIApplication {
+        try launch(makeApp(backend), backend)
+    }
+
+    func launch(_ app: XCUIApplication, _ backend: String) throws -> XCUIApplication {
         app.launch()
         XCTAssertTrue(app.staticTexts["Continue Watching"].waitForExistence(timeout: 30), "\(backend) reaches Home")
         assertFocus(tab("Home", in: app), in: app, "Launch focuses the Home tab")
         return app
     }
 
-    private func tab(_ name: String, in app: XCUIApplication) -> XCUIElement {
+    func tab(_ name: String, in app: XCUIApplication) -> XCUIElement {
         app.tabBars.buttons[name].firstMatch
     }
 
     private func labelled(_ label: String, in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
+    /// Passing Libraries opens its chooser the first time a simulator uses a server.
+    func openTab(_ name: String, in app: XCUIApplication) throws {
+        let target = tab(name, in: app)
+        let focusedTab = app.tabBars.buttons.matching(NSPredicate(format: "hasFocus == true")).firstMatch
+        for _ in 0..<12 {
+            if let confirm = libraryChooserConfirm(app, timeout: 0.5) {
+                try select(confirm, in: app)
+                XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+            }
+            if target.hasFocus { return }
+            if focusedTab.exists {
+                remote.press(target.frame.midX > focusedTab.frame.midX ? .right : .left)
+            } else {
+                remote.press(.up)
+            }
+        }
+        assertFocus(target, in: app, "The \(name) tab")
     }
 
     /// The page under a player or mini player can hold a second button with the same name.
@@ -42,8 +74,8 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
         }
     }
 
-    private func openLibrary(_ name: String, showing title: String, in app: XCUIApplication) throws {
-        try focus(tab("Libraries", in: app), in: app)
+    func openLibrary(_ name: String, showing title: String, in app: XCUIApplication) throws {
+        try openTab("Libraries", in: app)
         // Shown only the first time a simulator opens Libraries.
         if let confirm = libraryChooserConfirm(app, timeout: 2) { try select(confirm, in: app) }
         try select(button(name, in: app), in: app)
@@ -340,7 +372,7 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
 
     func testSettingsPickersAndLibraryChoiceReturnFocus() throws {
         let app = try launch("jellyfin")
-        try focus(tab("Settings", in: app), in: app)
+        try openTab("Settings", in: app)
         let choose = button("Choose Libraries", in: app)
         // Backend, switch server, then libraries. Let focus settle between steps.
         for _ in 0..<6 where !menuHasFocus(choose, in: app) {
@@ -383,15 +415,18 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
 
     // MARK: Music
 
-    private func track(_ number: Int, in app: XCUIApplication) -> XCUIElement {
+    func track(_ number: Int, in app: XCUIApplication) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", song(number))).firstMatch
     }
 
-    private func song(_ number: Int) -> String { String(format: "Blue Hour Track %02d", number) }
+    func song(_ number: Int) -> String { String(format: "Blue Hour Track %02d", number) }
 
     private func openMusic() throws -> (app: XCUIApplication, album: XCUIElement) {
-        let app = try launch("jellyfin")
-        try focus(tab("Music", in: app), in: app)
+        try openMusic(in: launch("jellyfin"))
+    }
+
+    private func openMusic(in app: XCUIApplication) throws -> (app: XCUIApplication, album: XCUIElement) {
+        try openTab("Music", in: app)
         let album = button("Blue Hour, ", in: app)  // Not one of its songs.
         XCTAssertTrue(album.waitForExistence(timeout: 20))
         try focus(album, in: app)
@@ -400,7 +435,11 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
 
     /// Starts the album's first song and goes back to Music's home, above the mini player.
     private func playBlueHour() throws -> (app: XCUIApplication, album: XCUIElement) {
-        let (app, album) = try openMusic()
+        try playBlueHour(in: launch("jellyfin"))
+    }
+
+    func playBlueHour(in app: XCUIApplication) throws -> (app: XCUIApplication, album: XCUIElement) {
+        let (app, album) = try openMusic(in: app)
         remote.press(.select)
         let first = track(1, in: app)
         try focus(first, in: app)
@@ -417,7 +456,7 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
         return (app, album)
     }
 
-    private func nowPlaying(in app: XCUIApplication) -> XCUIElement { app.buttons["Open Now Playing"] }
+    func nowPlaying(in app: XCUIApplication) -> XCUIElement { app.buttons["Open Now Playing"] }
 
     /// Older songs leave the queue list as it scrolls, so rows keep their queue position as ID.
     private func queued(_ position: Int, in app: XCUIApplication) -> XCUIElement {
@@ -564,6 +603,39 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
         assertFocus(tab("Music", in: app), in: app, "Stopping leaves focus on screen")
     }
 
+    func testStopsFromNowPlayingAndStartsAnotherRecentSong() throws {
+        // Jellyfin lists a song as played once it starts, and Music reads the list when it loads.
+        var (app, _) = try playBlueHour()
+        try select(app.buttons["Next track"], in: app)
+        let changed = expectation(for: NSPredicate(format: "value BEGINSWITH %@", song(2)),
+                                  evaluatedWith: nowPlaying(in: app))
+        XCTAssertEqual(XCTWaiter().wait(for: [changed], timeout: 10), .completed)
+        app.terminate()
+        app = try launch("jellyfin")
+        try openTab("Music", in: app)
+        let latest = button(song(2), in: app), earlier = button(song(1), in: app)
+        try focus(latest, in: app)
+        checkpoint("recently-played")
+        remote.press(.select)
+        XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 15))
+        assertFocus(latest, in: app, "Starting a song keeps its card focused")
+        let now = nowPlaying(in: app)
+        try select(now, in: app)
+        let transport = app.buttons["nowPlaying.transport"]
+        assertFocus(transport, in: app, "Now Playing opens on Pause")
+        try select(app.buttons["Stop Music"], in: app)
+        XCTAssertTrue(transport.waitForNonExistence(timeout: 5))
+        assertFocus(latest, in: app, "Return from the closed player to the song")
+        XCTAssertFalse(now.exists)
+        remote.press(.right)
+        assertFocus(earlier, in: app, "Move to another song")
+        remote.press(.select)
+        XCTAssertTrue(now.waitForExistence(timeout: 15))
+        assertFocus(earlier, in: app, "Starting another song stays on the rail")
+        XCTAssertFalse(transport.exists)
+        XCTAssertTrue((now.value as? String)?.hasPrefix(song(1)) == true)
+    }
+
     func testQueueMovesRemovesAndPlaysSongs() throws {
         let app = try openQueue()
         checkpoint("queue")
@@ -654,8 +726,7 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
 
     func testPlayPauseControlsOnlyTheFilmUntilItCloses() throws {
         let (app, _) = try playBlueHour()
-        for _ in 0..<4 where !tab("Music", in: app).hasFocus { remote.press(.up) }
-        try focus(tab("Home", in: app), in: app)
+        try openTab("Home", in: app)
         let film = button("Drift Harbor", in: app)
         XCTAssertTrue(film.waitForExistence(timeout: 10))
         remote.press(.down)

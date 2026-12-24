@@ -6,7 +6,8 @@
 Uses scripts/fixture-servers.py (run `up` first). Every platform signs in to Jellyfin with the real
 sign-in form, browses the Movies library and plays a film. The rest of each platform's journeys use
 a direct session. Before the tests the servers' watch state is rewound and the app forgets the sort
-and filter it saved for them. The build finishes before the simulator boots, and the simulator is
+and filter it saved for them. A few tests need a failed or slow request; they reach the servers
+through scripts/fault_proxy.py, which this script runs. The build finishes before the simulator boots, and the simulator is
 always shut down after.
 Screenshots land in build/fixture-simulator-check/<platform>/. Playback passing here is not proof of
 a correct picture, so look at them.
@@ -20,8 +21,10 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import ui_checkpoint_driver
+from fault_proxy import FaultProxy
 from xcode_lease import acquire, default_path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -50,6 +53,9 @@ def runner_environment() -> dict[str, str]:
     arguments = {backend: output(SERVERS, "launch-args", backend).split() for backend in ("plex", "jellyfin", "emby")}
     jellyfin = arguments["jellyfin"]
     values = {f"LABSTREAM_FIXTURE_ARGS_{backend.upper()}": " ".join(parts) for backend, parts in arguments.items()}
+    for backend, parts in arguments.items():  # Tests that need a failed or slow request use these addresses.
+        upstream = urlsplit(parts[parts.index("--fixture-server-url") + 1]).port
+        values[f"LABSTREAM_FIXTURE_FAULTS_{backend.upper()}"] = f"http://127.0.0.1:{FaultProxy(upstream).server_port}"
     values |= {"LABSTREAM_LIVE_CATALOG_ALLOWED": "1", "LABSTREAM_LIVE_LIBRARY": "Movies", "LABSTREAM_LIVE_TITLE": "Amber Coast",
                "LABSTREAM_LIVE_AUTH_SERVER": jellyfin[jellyfin.index("--fixture-server-url") + 1],
                "LABSTREAM_LIVE_AUTH_USERNAME": "fixture", "LABSTREAM_LIVE_AUTH_PASSWORD": "fixture-password"}

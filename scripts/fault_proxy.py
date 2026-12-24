@@ -1,0 +1,98 @@
+"""A loopback proxy that fails or delays chosen requests to one fixture server.
+
+A healthy server cannot be asked to time out or return an error, so UI tests that need one point the
+app at this proxy and post rules to /__faults first:
+
+    [{"path": "^/hubs", "fail": 503, "times": 1}, {"path": "/decision", "delay": 6}]
+
+`path` is a regular expression matched against the path and query. `times` limits how many requests a
+rule applies to; without it the rule stays. Posting replaces the earlier rules. The first matching
+rule with uses left applies. Every other request passes through unchanged.
+"""
+from __future__ import annotations
+
+import http.client
+import http.server
+import json
+import re
+import threading
+import time
+
+CONTROL = "/__faults"
+HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "upgrade"}
+
+
+class FaultProxy(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, upstream_port: int):
+        self.upstream, self.lock, self.rules = upstream_port, threading.Lock(), []
+        super().__init__(("127.0.0.1", 0), Relay)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def set_rules(self, rules: list[dict]) -> None:
+        prepared = []
+        for rule in rules:
+            if unknown := set(rule) - {"path", "fail", "delay", "times"}:
+                raise ValueError(f"unknown keys {sorted(unknown)}")
+            prepared.append({**rule, "path": re.compile(rule["path"])})
+        with self.lock:
+            self.rules = prepared
+
+    def take(self, path: str) -> dict:
+        """The rule for this request, using up one of its `times`."""
+        with self.lock:
+            for rule in self.rules:
+                if rule.get("times", 1) > 0 and rule["path"].search(path):
+                    if "times" in rule:
+                        rule["times"] -= 1
+                    return rule
+        return {}
+
+
+class Relay(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server: FaultProxy
+
+    def log_message(self, format, *args) -> None:
+        pass
+
+    def answer(self, status: int, body: bytes = b"") -> None:
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def relay(self) -> None:
+        self.close_connection = True
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)) or None
+        if self.path == CONTROL:
+            try:
+                self.server.set_rules(json.loads(body or b"[]"))
+            except (ValueError, KeyError, TypeError, AttributeError, re.error) as error:
+                return self.answer(400, str(error).encode())
+            return self.answer(204)
+        rule = self.server.take(self.path)
+        time.sleep(rule.get("delay", 0))
+        if "fail" in rule:
+            return self.answer(rule["fail"])
+        headers = {key: value for key, value in self.headers.items() if key.lower() not in HOP_BY_HOP}
+        upstream = http.client.HTTPConnection("127.0.0.1", self.server.upstream, timeout=120)
+        try:
+            upstream.request(self.command, self.path, body, headers)
+            response = upstream.getresponse()
+            self.send_response(response.status)
+            for key, value in response.getheaders():
+                if key.lower() not in HOP_BY_HOP:
+                    self.send_header(key, value)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            while chunk := response.read1(65536):
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The app gave up on this request.
+        finally:
+            upstream.close()
+
+    do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = do_OPTIONS = relay
