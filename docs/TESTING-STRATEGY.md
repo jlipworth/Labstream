@@ -577,8 +577,7 @@ decoder. It is tried twice, never recorded, and says nothing about the codec. Sc
 times and delivered streams stay in the ignored `build/codec-check/` directory.
 
 The check does not listen to the speakers. HDR output, Atmos, other Apple devices and slow networks
-still need their own evidence. Results also depend on the Mac: one that decodes AV1 in hardware may
-not need the conversion recorded here. [The CI job](MACOS-CI.md#codec-playback) runs the same command.
+still need their own evidence. [The CI job](MACOS-CI.md#codec-playback) runs the same command.
 
 ### Benchmarks
 
