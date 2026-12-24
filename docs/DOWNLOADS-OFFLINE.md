@@ -219,6 +219,8 @@ Blocked-before-transport, activation-in-progress and failed-after-transport rema
 blocked dormant session can release a late handler; an existing healthy transport retains its owned
 holds. Expiry also fences later activation, refill and probing until foreground or a new authorized
 wake. Dirty index work, artifact intents and worker-owned path leases survive a waiter's timeout.
+The checkpoint worker releases the working file after the terminal write and before notifying
+waiters, so the next range can start immediately on that path.
 No AVPlayer validation probe starts while inactive; foreground revalidation remains recoverable.
 These are app-side bounds, not proof of OS scheduling or background continuation on hardware.
 
