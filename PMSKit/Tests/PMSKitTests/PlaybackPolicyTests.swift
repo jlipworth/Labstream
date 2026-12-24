@@ -88,22 +88,32 @@ struct PlaybackBufferingPolicyTests {
         #expect(!initialRemoteHLS.usesShortRemoteHLSBuffer)
     }
 
-    /// Emby and Jellyfin video-copy reopens keep automatic stall recovery and every other
-    /// short-buffer setting unchanged from the server-encoded baseline.
+    /// Jellyfin copy and encode share the same seek policy. On Emby the automatic
+    /// recovery exception is still limited to video copy.
     @Test(arguments: [(true, false), (false, true)])
-    func copyReopenKeepsAutomaticRecoveryWithoutChangingOtherSettings(isEmbyVideoCopyHLS: Bool,
-                                                                      isJellyfinVideoCopyHLS: Bool) {
+    func reopenKeepsAutomaticRecoveryWithoutChangingOtherSettings(isEmbyVideoCopyHLS: Bool,
+                                                                  isJellyfinHLS: Bool) {
         let baseline = PlaybackBufferingPolicy.configuration(
             isRemoteServerEncodedHLS: true, preferShortRemoteHLSBuffer: true)
-        let copy = PlaybackBufferingPolicy.configuration(
+        let reopened = PlaybackBufferingPolicy.configuration(
             isRemoteServerEncodedHLS: true, preferShortRemoteHLSBuffer: true,
             isEmbyVideoCopyHLS: isEmbyVideoCopyHLS,
-            isJellyfinVideoCopyHLS: isJellyfinVideoCopyHLS)
-        #expect(copy.automaticallyWaitsToMinimizeStalling)
+            isJellyfinHLS: isJellyfinHLS)
+        #expect(reopened.automaticallyWaitsToMinimizeStalling)
         #expect(!baseline.automaticallyWaitsToMinimizeStalling)
-        #expect(copy.preferredForwardBufferSeconds == baseline.preferredForwardBufferSeconds)
-        #expect(copy.usesShortRemoteHLSBuffer == baseline.usesShortRemoteHLSBuffer)
-        #expect(copy.canUseNetworkResourcesForLiveStreamingWhilePaused == baseline.canUseNetworkResourcesForLiveStreamingWhilePaused)
+        #expect(reopened.preferredForwardBufferSeconds == baseline.preferredForwardBufferSeconds)
+        #expect(reopened.usesShortRemoteHLSBuffer == baseline.usesShortRemoteHLSBuffer)
+        #expect(reopened.canUseNetworkResourcesForLiveStreamingWhilePaused == baseline.canUseNetworkResourcesForLiveStreamingWhilePaused)
+    }
+
+    @Test func jellyfinCopyAndEncodeUseTheSameReopenSettings() {
+        let copy = PlaybackBufferingPolicy.configuration(
+            isRemoteServerEncodedHLS: true, preferShortRemoteHLSBuffer: true,
+            isJellyfinVideoCopyHLS: true)
+        let encoded = PlaybackBufferingPolicy.configuration(
+            isRemoteServerEncodedHLS: true, preferShortRemoteHLSBuffer: true,
+            isJellyfinHLS: true)
+        #expect(copy == encoded)
     }
 
     @Test func recognizesServerEncodedHLSPlaylistURLs() {

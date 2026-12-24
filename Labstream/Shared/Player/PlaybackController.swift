@@ -1753,7 +1753,7 @@ final class PlaybackController {
                 || PlaybackBufferingPolicy.isServerEncodedHLSPlaylist(url: itemStreamURL),
             preferShortRemoteHLSBuffer: preferShortRemoteHLSBuffer,
             isEmbyVideoCopyHLS: mediaBrowserSession?.backend == .emby && mediaBrowserVideoCopyEnforced,
-            isJellyfinVideoCopyHLS: mediaBrowserSession?.backend == .jellyfin && mediaBrowserVideoCopyEnforced)
+            isJellyfinHLS: mediaBrowserSession?.backend == .jellyfin)
         configureAdaptiveBitratePolicy(usesShortRemoteBuffer: bufferingConfig.usesShortRemoteHLSBuffer)
         activeForwardBufferTargetSeconds = bufferingConfig.preferredForwardBufferSeconds
         playerItem.preferredForwardBufferDuration = bufferingConfig.preferredForwardBufferSeconds

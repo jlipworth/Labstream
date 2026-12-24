@@ -521,6 +521,8 @@ each jump. The test requires the clock to advance near the target and the Networ
 to show a positive buffer within the remaining duration. Inspect the frame and Stats captures
 in `build/fixture-app-check/` and compare the burned-in clock with the timeline. The test
 changes the fixture's resume position. Use `--backend` to limit it to one server.
+For Jellyfin, repeat with `--quality 8000` and confirm Stats shows transcoding. Start
+around 2:05 to exercise the reported resume followed by a seek past the initial buffer.
 
 These checks do not replace hardware, HDR, private corpus or remote-network evidence.
 
