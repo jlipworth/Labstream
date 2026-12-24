@@ -77,7 +77,7 @@ woodpecker-cli pipeline create --branch main --var CODEC_SET=all jlipworth/Labst
 The job opens real windows, so it needs more from the runner than a build does:
 
 - Docker, for the servers and for making the clips;
-- the agent running inside a logged-in desktop session, not as a background daemon;
+- the agent running inside a logged-in, unlocked desktop session, not as a background daemon;
 - Accessibility and Screen Recording permission for the agent, granted once by hand;
 - about 10 GB free for the server images, clips and one Mac build.
 

@@ -6,6 +6,7 @@ import math
 import pathlib
 import re
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -136,6 +137,15 @@ class SkipTests(unittest.TestCase):
 
     def test_clock_that_stays_put_is_stuck(self):
         self.assertEqual(self.skip([5] * 30)[0], "stuck")
+
+    def test_player_that_closes_itself_mid_clip_ended_early(self):
+        self.assertEqual(self.skip([15, 16, None], playing=False)[0], "ended early")
+
+    def test_clock_first_seen_as_the_clip_ends_is_not_stuck(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(check.CheckFailed):
+                check.stuck([(30, 29), (31, 29)], pathlib.Path(folder))
+            self.assertEqual(check.stuck([(0, 3), (20, 3)], pathlib.Path(folder))[:5], "stuck")
 
     def test_unreadable_clock_or_ended_clip_is_not_a_playback_failure(self):
         for playing, reason in ((True, "could not be read"), (False, "clip ended")):

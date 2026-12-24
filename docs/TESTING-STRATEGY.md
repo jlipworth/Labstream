@@ -541,7 +541,8 @@ These checks do not replace hardware, HDR, private corpus or remote-network evid
 `scripts/codec-check.py` plays a short clip of each codec found in films, TV and music from real
 Plex, Jellyfin and Emby servers in the real Mac app, and compares the result with
 `scripts/codec-check-expected.json`. It starts its own servers, so it never touches the fixture
-servers above. It needs Docker, and Accessibility and Screen Recording permission for the terminal.
+servers above. It needs Docker, Accessibility and Screen Recording permission for the terminal, and an
+unlocked screen. It keeps the display awake while it runs, and stops if the screen locks.
 
 | Command | Use |
 | --- | --- |
@@ -564,7 +565,8 @@ For each clip the check records:
 - **picture** — the six colour bars in two screenshots, and a white mark whose position gives the time
   of the frame. A black or frozen picture, or one more than 1.5 seconds away from the player's clock,
   fails;
-- **seek** — the same after skipping ten seconds;
+- **seek** — the same after skipping ten seconds. `ended early` means the player closed itself while its
+  clock was still well short of the end;
 - **sound** — the tone in each channel of the delivered bytes, or its level for a public sample.
 
 Songs are played from an album. They have no picture, and the check does not skip through them.

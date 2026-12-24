@@ -30,6 +30,8 @@ import http.server
 import importlib.util
 import json
 import math
+import os
+import plistlib
 import re
 import shutil
 import struct
@@ -52,6 +54,7 @@ SETS = {"core": media.VIDEO + media.AUDIO, "video": media.VIDEO, "audio": media.
 LABEL = "org.labstream.codec-server"
 PLEX_DATA = "/config/Library/Application Support/Plex Media Server"
 NOT_CHECKED = "not checked"  # The script could not drive the app.
+LOCKED = f"{NOT_CHECKED}: the screen is locked"
 
 
 def load_servers():
@@ -381,10 +384,22 @@ def value(lines: list[str], identifier: str) -> str | None:
     return found[0] if found else None
 
 
-def stuck(first: int | None, now: int | None) -> str:
-    if first is None or now is None or now > first:
+def watched(seen: list[tuple[float, int]]) -> bool:
+    """Whether the clock was in sight for long enough to say that it stood still. `seen` is (when, reading)."""
+    return bool(seen) and seen[-1][0] - seen[0][0] >= 5
+
+
+def stuck(seen: list[tuple[float, int]], folder: Path) -> str:
+    (folder / "clock.txt").write_text("".join(f"{when - seen[0][0]:.1f}s {reading}\n" for when, reading in seen))
+    if not watched(seen) or seen[-1][1] > seen[0][1]:
         raise CheckFailed("the player clock could not be read")
     return "stuck: the player clock did not move"
+
+
+def screen_locked() -> bool:
+    """A locked screen takes every window away from the accessibility tools."""
+    root = plistlib.loads(subprocess.run(["ioreg", "-n", "Root", "-d1", "-a"], capture_output=True, check=True).stdout)
+    return any(user.get("CGSSessionScreenIsLocked") for user in root.get("IOConsoleUsers", []))
 
 
 def show_controls(app: App) -> None:
@@ -433,7 +448,7 @@ def play(app: App, name: str, folder: Path) -> dict:
     app.ui("wait", "--label", "Download", "--role", "AXButton", "--first", "--timeout", 15)
     if app.ui("press", "--label", "Resume", "--role", "AXButton", "--first", "--timeout", 1, required=False).get("status") != "passed":
         app.ui("press", "--label", "Play", "--role", "AXButton", "--first", "--timeout", 5)
-    deadline, summary, first, asked = time.monotonic() + 30, None, None, False
+    deadline, summary, seen, asked = time.monotonic() + 30, None, [], False
     while True:
         app.ui("press", "--identifier", "playback.menu.stats", "--timeout", 2, required=False)
         lines = app.lines()
@@ -445,15 +460,16 @@ def play(app: App, name: str, folder: Path) -> dict:
         app.ui("press", "--identifier", "playback.menu.close", "--timeout", 1, required=False)
         lines += app.lines()
         now = player_seconds(lines)
-        first = now if first is None else first
-        if summary and now is not None and first is not None and now >= first + 1:
+        if now is not None:
+            seen.append((time.monotonic(), now))
+        if summary and now is not None and now >= seen[0][1] + 1:
             break
         failed = "refused: playback failed" if any("Playback failed" in line for line in lines) else \
             "blocked: the app says it cannot play this safely" if any("cannot be played safely" in line for line in lines) else None
         if failed or time.monotonic() > deadline:
             app.ui("capture", "--output", folder / "failed.png", required=False)
             (folder / "failed.txt").write_text("\n".join(lines))
-            return {"delivery": failed or stuck(first, now)}
+            return {"delivery": failed or stuck(seen, folder)}
         time.sleep(0.3)
     shot = time.monotonic()  # The clock shows whole seconds, so half a second is the best guess for the rest.
     app.ui("capture", "--output", folder / "first.png")
@@ -461,7 +477,8 @@ def play(app: App, name: str, folder: Path) -> dict:
     clocks = [now + 0.5, now + 0.5 + time.monotonic() - shot]
     app.ui("capture", "--output", folder / "second.png")
     seek, landed = skip_ahead(app, folder)
-    press_control(app, "playback.close")
+    if seek != "ended early":
+        press_control(app, "playback.close")
     deadline = time.monotonic() + 10
     while any("playback.surface" in line for line in app.lines()):
         if time.monotonic() > deadline:
@@ -481,7 +498,7 @@ def play_song(app: App, clip: media.Clip, folder: Path) -> dict:
         app.ui("press", "--label-prefix", "Codec Formats", "--role", "AXButton", "--first", "--timeout", 15)
         press_item(app, f"{number}, {name}", "Song")
     app.ui("press", "--label", "Open Now Playing", "--role", "AXButton", "--first", "--timeout", 10, required=False)
-    deadline, first = time.monotonic() + 25, None
+    deadline, seen = time.monotonic() + 25, []
     while True:
         lines = app.lines()
         now = player_seconds(lines) if any(f"nowPlaying.title AXValue={name}" in line for line in lines) else None
@@ -490,13 +507,13 @@ def play_song(app: App, clip: media.Clip, folder: Path) -> dict:
         refused = any(f"Couldn't play “{name}”" in line for line in lines) or (current and current[0] > number)
         failed = "refused: the app could not play it" if refused else None
         if now is not None and not failed:
-            first = now if first is None else first
-            if now >= first + 3:
+            seen.append((time.monotonic(), now))
+            if now >= seen[0][1] + 3:
                 break
         if failed or time.monotonic() > deadline:
             app.ui("capture", "--output", folder / "failed.png", required=False)
             (folder / "failed.txt").write_text("\n".join(lines))
-            return {"delivery": failed or stuck(first, now)}
+            return {"delivery": failed or stuck(seen, folder)}
         time.sleep(0.5)
     app.ui("capture", "--output", folder / "first.png")
     app.ui("press", "--label", "Stop music", "--role", "AXButton", "--first", "--timeout", 5)
@@ -507,22 +524,26 @@ def skip_ahead(app: App, folder: Path) -> tuple[str, float]:
     """Skip ten seconds, let the clock run on for three, and take the third screenshot."""
     before = player_seconds(app.lines()) or 0
     press_control(app, "playback.skip.10")
-    deadline, landed, seen = time.monotonic() + 15, None, None
+    deadline, landed, seen = time.monotonic() + 15, None, []
     while time.monotonic() < deadline:
         now = player_seconds(lines := app.lines())
         if now is None:
             if not any("playback.surface" in line for line in lines):
+                if seen and seen[-1][1] < media.SECONDS - 5:
+                    return "ended early", seen[-1][1]
                 raise CheckFailed("the clip ended before the skip could be checked")
             show_controls(app)
             continue
-        seen = now
+        seen.append((time.monotonic(), now))
         if now >= before + 9:
-            landed = now if landed is None else landed
+            if landed is None:
+                landed = now
+                app.ui("capture", "--output", folder / "landed.png", required=False)  # Evidence, if the clip then ends early.
             if now >= landed + 3:
                 app.ui("capture", "--output", folder / "seek.png")
                 return "ok", now + 0.5
         time.sleep(0.2)
-    if seen is None:
+    if not watched(seen):
         raise CheckFailed("the player clock could not be read after the skip")
     app.ui("capture", "--output", folder / "seek.png", required=False)
     return "stuck", 0
@@ -549,6 +570,8 @@ def check(app: App, recorder: Recorder, clip: media.Clip, folder: Path, source: 
         shots = [folder / f"{name}.png" for name in ("first", "second", "seek")]
         times = {shot.stem: {"clock": round(clock, 1), "picture": round(mark, 1) if (mark := mark_seconds(bitmap(shot))) is not None else None}
                  for shot, clock in zip(shots, (first, second, landed)) if shot.exists()}
+        if (folder / "landed.png").exists():  # Taken as soon as the skip landed.
+            times["landed"] = {"picture": round(mark, 1) if (mark := mark_seconds(bitmap(folder / "landed.png"))) is not None else None}
         (folder / "times.json").write_text(json.dumps(times) + "\n")
         result["picture"] = picture(folder / "first.png", folder / "second.png", pattern, (first, second))
         if result["seek"] == "ok":
@@ -579,6 +602,9 @@ def main() -> int:
     if args.down:
         down()
         return 0
+    if screen_locked():
+        raise SystemExit("Unlock this Mac's screen first. The check drives the app's windows.")
+    subprocess.Popen(["caffeinate", "-di", "-w", str(os.getpid())])  # Or an idle Mac locks its screen part-way. Ends with this script.
     root, missing = media.ensure()
     for clip, reason in missing.items():
         print(f"NOT BUILT  {clip}: {reason}", flush=True)
@@ -598,6 +624,8 @@ def main() -> int:
             began, tries = time.monotonic(), 0
             if len(results) > 1 and all(r["delivery"].startswith(f"{NOT_CHECKED}: the app") for r in list(results.values())[-2:]):
                 results[clip.id] = {"delivery": f"{NOT_CHECKED}: the app failed twice in a row, so gave up on {backend}"}
+            if LOCKED in [r["delivery"] for r in results.values()]:
+                results[clip.id] = {"delivery": LOCKED}
             while clip.id not in results:
                 tries += 1
                 try:
@@ -608,6 +636,8 @@ def main() -> int:
                     result = check(app, recorder, clip, OUTPUT / backend / clip.id, root / media.library_path(clip))
                 except CheckFailed as error:
                     result = {"delivery": f"{NOT_CHECKED}: {'' if 'Plex' in str(error) else 'the app, '}{error}"}
+                if screen_locked():  # Whatever was just seen may be the lock's doing.
+                    result, tries = {"delivery": LOCKED}, 2
                 if "stream" not in result and app:
                     app.quit()  # Go on from a clean launch.
                     app = None
