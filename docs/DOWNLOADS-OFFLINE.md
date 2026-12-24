@@ -9,8 +9,10 @@ background recovery remains a pre-release acceptance gate rather than a reliabil
 ```mermaid
 flowchart TD
   accTitle: Static and live-forward download routes
-  accDescr: User and recovery requests share admission. Backend inspection selects a static source, server preparation, or live-forward stream. Completion captures and validates the body before publication as complete or unverified. Both local launch surfaces use one exact-attempt factory and event sink.
+  accDescr: User and recovery requests share admission. It opens after launch reconciliation commits. Each waiting request must also commit before it can start. Backend inspection selects a static source, server preparation, or live-forward stream. Completion captures and validates the body before publication as complete or unverified. Both local launch surfaces use one exact-attempt factory and event sink.
   Request[Tap, season, resume or recovery] --> Admission[Shared admission window]
+  Recovery[Committed launch reconciliation] --> Admission
+  Ticket[Committed waiting request] --> Admission
   Admission --> Inspect[Inspect backend media options]
   Inspect --> Prep[Plex optimize or Emby Convert]
   Prep --> Static
@@ -26,7 +28,8 @@ flowchart TD
   Factory --> Player[Local player and event sink]
 ```
 
-The admission window is shared by user actions and recovery. Server preparation hands a completed
+User actions and recovery share an admission window. Launch reconciliation must commit before
+any grant. A waiting row also needs its own request to commit. Server preparation hands a completed
 render to the static lane; live-forward streams cannot claim static byte resume. Finalization
 captures an attempt-owned body, rewrites HEVC tags and validates before publication. Probe-inconclusive
 and repeated-truncation files remain playable as unverified. Detail and Offline use the same local
@@ -860,11 +863,19 @@ available on visionOS, iOS/iPadOS and macOS; tvOS has no Downloads settings.
   behind Pause All is parked even for a row the pause did not stop (a completed row's next
   subtitle stream or trickplay tiles), so **Resume All** unparks the side assets of every row
   that is not itself paused before it runs the completed-row repair (#483).
-- **Barriers.** Admission waits for initial reconciliation to commit and for outstanding
-  season commits to settle. The manager can publish ready before opening admission. A failed
-  launch wait can leave the whole queue closed even after a successful foreground reconciliation
-  ([#612](https://github.com/jlipworth/Labstream/issues/612)). A failed request wait can also
-  strand one row after its revision commits ([#611](https://github.com/jlipworth/Labstream/issues/611)).
+- **Queue recovery.** Downloads can display the saved library before it can start new work.
+  Admission waits for launch reconciliation and outstanding season commits. If the launch
+  wait expires, the manager joins the same worker. If the write fails, the manager retries the
+  index write and lists live tasks again. Foreground events cannot start a second reconciliation
+  during this sequence. Only a successful pass runs the launch cleanup and resume scans and
+  opens the queue. An interrupted transfer keeps its place across those scans unless the user
+  pauses or deletes it, or a new attempt replaces it ([#612](https://github.com/jlipworth/Labstream/issues/612)).
+- **Request recovery.** A failed or expired wait leaves that row ineligible. The manager
+  rechecks its original revision until a successful write covers it. Only the matching attempt,
+  lifecycle history and request ID may claim priority or a queue-pause exemption. Pause, Delete
+  and a newer request invalidate the previous wait ([#611](https://github.com/jlipworth/Labstream/issues/611)).
+  Both recovery paths delay write retries by one second initially and double the delay up to
+  30 seconds. Neither requires another tap when storage recovers.
 - **Lane changes.** A start that turns into server-prep work (a Plex original that failed its
   preflight, an Emby negotiation rerouted to Convert) needs room in that lane first; otherwise it
   ends without work and waits.

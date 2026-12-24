@@ -488,6 +488,11 @@ background-session registration, or migration/recovery work.
       unambiguous backend badges.
 - [ ] Pause/Resume, Pause All/Resume All, Retry, Delete, completed-only deletion, queue pause,
       cellular permission, and storage-limit rejection leave coherent durable rows.
+- [ ] With an index write held or failing, verify that Resume All waits for the request to
+      commit and recovers without a second tap. Pause or delete a waiting row before releasing
+      the write and check that it stays stopped. Repeat during launch repair with several
+      foreground events. Surviving work counts against the limit and each eligible row starts
+      once. Use the hosted `P6ManagerPersistenceTests` for deterministic write failures.
 - [ ] Return to the foreground while a static episode is still fetching metadata. Its original
       start should issue one transfer, without an intervening failure or automatic retry.
       Repeat with a partial file and with Pause during the task listing.
