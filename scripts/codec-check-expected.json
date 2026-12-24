@@ -1,0 +1,1082 @@
+{
+ "emby": {
+  "aac": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "the same streams",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "ac3": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "audio AAC 5.1",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "av1": {
+   "delivery": "Transcoding after asking",
+   "picture": "ok",
+   "receives": "video 720p, HDR \u2014",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, Main, SDR, aac 2ch"
+  },
+  "dts": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "audio AAC 5.1",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "dts-hd-hra": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "audio AAC 5.1",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "dts-hd-ma": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "audio AAC 5.1",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "dts-hd-ma-71": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "audio AAC 5.1",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "dts-x": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "audio AAC 5.1",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "dv5": {
+   "delivery": "blocked: the app says it cannot play this safely",
+   "problem": "The app blocks Dolby Vision 5 from Emby on purpose, because Emby cannot convert its colours. See #196."
+  },
+  "dv7": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "the same streams",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "hevc, Main 10, HDR10, aac 2ch"
+  },
+  "dv7-hdr10plus": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "the same streams",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "hevc, Main 10, HDR10+, aac 2ch"
+  },
+  "dv8": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "the same streams",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "hevc, Main 10, HDR10, aac 2ch"
+  },
+  "dv8-hdr10plus": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "the same streams",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "hevc, Main 10, HDR10+, aac 2ch"
+  },
+  "eac3": {
+   "delivery": "Direct play",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "eac3-atmos": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "audio AAC 5.1",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "flac": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. Sometimes Emby sends only about half of the clip, so the player closes early. It varies between runs. See #658.",
+   "receives": "audio AAC 5.1",
+   "seek": [
+    "ok",
+    "out of step with the player clock",
+    "ended early"
+   ],
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "h264": {
+   "delivery": "Direct play",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "h264-1080i": {
+   "delivery": "Direct play",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "hdr10-4k": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "the same streams",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "hevc, Main 10, HDR10, aac 2ch"
+  },
+  "hdr10plus": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "the same streams",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "hevc, Main 10, HDR10+, aac 2ch"
+  },
+  "he-aac": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "the same streams",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "hevc-10bit": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "the same streams",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "hevc, Main 10, SDR, aac 2ch"
+  },
+  "hevc-hev1": {
+   "delivery": "Direct play",
+   "picture": "black",
+   "problem": "Black picture: the app direct plays HEVC tagged hev1, which Apple's player cannot show. See #658.",
+   "receives": "the same streams",
+   "seek": "black",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "hevc-hvc1": {
+   "delivery": "Direct play",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "hevc-interlaced": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "the same streams",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "hevc, Main, SDR, aac 2ch"
+  },
+  "hlg": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "the same streams",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "hevc, Main 10, HLG, aac 2ch"
+  },
+  "mpeg2i": {
+   "delivery": "Transcoding after asking",
+   "picture": "ok",
+   "receives": "video 576p, HDR \u2014",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, Main, SDR, ac3 2ch"
+  },
+  "music-aac": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-aiff": {
+   "delivery": "refused: the app could not play it",
+   "problem": "The app cannot play the converted stream Emby offers. See #658."
+  },
+  "music-alac": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-flac": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-flac-hires": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-mp3": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-opus": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-vorbis": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-wav": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-wavpack": {
+   "delivery": "refused: the app could not play it",
+   "problem": "The app cannot play the converted stream Emby offers. See #658."
+  },
+  "music-wma": {
+   "delivery": "refused: the app could not play it",
+   "problem": "The app cannot play the converted stream Emby offers. See #658."
+  },
+  "opus": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "audio AAC 5.1",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "pcm": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. Sometimes Emby sends only about half of the clip, so the player closes early. It varies between runs. See #658.",
+   "receives": "audio AAC 5.1",
+   "seek": [
+    "ok",
+    "out of step with the player clock",
+    "ended early"
+   ],
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "truehd": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "audio AAC 5.1",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "truehd-atmos": {
+   "delivery": "Copying video",
+   "picture": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "problem": "Emby: after a skip, or while playing, the picture does not match the player's clock when Emby repackages the video. It varies between runs. See #658.",
+   "receives": "audio AAC 5.1",
+   "seek": [
+    "ok",
+    "out of step with the player clock"
+   ],
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "vc1": {
+   "delivery": "Transcoding after asking",
+   "picture": "ok",
+   "receives": "video 480p, HDR \u2014",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, Main, SDR, aac 2ch"
+  }
+ },
+ "jellyfin": {
+  "aac": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "ac3": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, ac3 6ch"
+  },
+  "av1": {
+   "delivery": "Transcoding after asking",
+   "picture": "ok",
+   "receives": "video 720p, HDR \u2014",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 2ch"
+  },
+  "dts": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "dts-hd-hra": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "dts-hd-ma": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "dts-hd-ma-71": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "dts-x": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "dv5": {
+   "delivery": "Transcoding after asking",
+   "picture": "ok",
+   "receives": "video 720p, HDR \u2014",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 2ch"
+  },
+  "dv7": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main 10, HDR10, aac 2ch"
+  },
+  "dv7-hdr10plus": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main 10, HDR10+, aac 2ch"
+  },
+  "dv8": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main 10, HDR10, aac 2ch"
+  },
+  "dv8-hdr10plus": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main 10, HDR10+, aac 2ch"
+  },
+  "eac3": {
+   "delivery": "Direct play",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "eac3-atmos": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "flac": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "h264": {
+   "delivery": "Direct play",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "h264-1080i": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 2ch"
+  },
+  "hdr10-4k": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main 10, HDR10, aac 2ch"
+  },
+  "hdr10plus": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main 10, HDR10+, aac 2ch"
+  },
+  "he-aac": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "hevc-10bit": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main 10, SDR, aac 2ch"
+  },
+  "hevc-hev1": {
+   "delivery": "Direct play",
+   "picture": "black",
+   "problem": "Black picture: the app direct plays HEVC tagged hev1, which Apple's player cannot show. See #658.",
+   "receives": "the same streams",
+   "seek": "black",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "hevc-hvc1": {
+   "delivery": "Direct play",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "hevc-interlaced": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main, SDR, aac 2ch"
+  },
+  "hlg": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main 10, HLG, aac 2ch"
+  },
+  "mpeg2i": {
+   "delivery": "Transcoding after asking",
+   "picture": "ok",
+   "problem": "Jellyfin: after a skip, playback sometimes fails when Jellyfin restarts its conversion (CoreMedia error -16046). It varies between runs. See #658.",
+   "receives": "video 576p, HDR \u2014",
+   "seek": [
+    "ok",
+    "playback failed"
+   ],
+   "sound": "ok",
+   "stream": "h264, High, SDR, ac3 2ch"
+  },
+  "music-aac": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-aiff": {
+   "delivery": "refused: the app could not play it",
+   "problem": "The app cannot play the converted stream Jellyfin offers. See #658."
+  },
+  "music-alac": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-flac": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-flac-hires": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-mp3": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-opus": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-vorbis": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-wav": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-wavpack": {
+   "delivery": "refused: the app could not play it",
+   "problem": "The app cannot play the converted stream Jellyfin offers. See #658."
+  },
+  "music-wma": {
+   "delivery": "refused: the app could not play it",
+   "problem": "The app cannot play the converted stream Jellyfin offers. See #658."
+  },
+  "opus": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "pcm": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "truehd": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "truehd-atmos": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "vc1": {
+   "delivery": "Transcoding after asking",
+   "picture": "ok",
+   "receives": "video 480p, HDR \u2014",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 2ch"
+  }
+ },
+ "plex": {
+  "aac": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "ac3": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, ac3 6ch"
+  },
+  "av1": {
+   "delivery": "Transcoding after asking",
+   "picture": "ok",
+   "receives": "video 720p, HDR \u2014",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, Main, SDR, aac 2ch"
+  },
+  "dts": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "dts-hd-hra": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "dts-hd-ma": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "dts-hd-ma-71": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "dts-x": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "dv5": {
+   "delivery": "refused: playback failed",
+   "problem": "Plex refuses to convert Dolby Vision 5 for this device. See #658."
+  },
+  "dv7": {
+   "delivery": "refused: playback failed",
+   "problem": "The Mac's player rejects the stream Plex sends, and then the converted one. See #658."
+  },
+  "dv7-hdr10plus": {
+   "delivery": "refused: playback failed",
+   "problem": "The Mac's player rejects the stream Plex sends, and then the converted one. See #658."
+  },
+  "dv8": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main 10, DV 8.1, aac 2ch"
+  },
+  "dv8-hdr10plus": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main 10, DV 8.1 HDR10+, aac 2ch"
+  },
+  "eac3": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "eac3-atmos": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "flac": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "h264": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 2ch"
+  },
+  "h264-1080i": {
+   "delivery": "refused: playback failed",
+   "problem": "The Mac's player rejects the stream Plex sends, and then the converted one. See #658."
+  },
+  "hdr10-4k": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main 10, HDR10, aac 2ch"
+  },
+  "hdr10plus": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main 10, HDR10+, aac 2ch"
+  },
+  "he-aac": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "hevc-10bit": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main 10, SDR, aac 2ch"
+  },
+  "hevc-hev1": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main, SDR, aac 2ch"
+  },
+  "hevc-hvc1": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main, SDR, aac 2ch"
+  },
+  "hevc-interlaced": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main, SDR, aac 2ch"
+  },
+  "hlg": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "the same streams",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "hevc, Main 10, HLG, aac 2ch"
+  },
+  "mpeg2i": {
+   "delivery": "Transcoding after asking",
+   "picture": "ok",
+   "receives": "video 576p, HDR \u2014",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, Main, SDR, ac3 2ch"
+  },
+  "music-aac": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-aiff": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-alac": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-flac": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-flac-hires": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-mp3": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-opus": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-vorbis": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-wav": {
+   "delivery": "Direct play",
+   "sound": "original file",
+   "stream": "original file"
+  },
+  "music-wavpack": {
+   "delivery": "refused: the app could not play it",
+   "problem": "The app asks Plex for the original file, which the Mac cannot play, and never for a conversion. See #658."
+  },
+  "music-wma": {
+   "delivery": "refused: the app could not play it",
+   "problem": "The app asks Plex for the original file, which the Mac cannot play, and never for a conversion. See #658."
+  },
+  "opus": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "pcm": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "truehd": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "truehd-atmos": {
+   "delivery": "Copying video",
+   "picture": "ok",
+   "receives": "audio AAC 5.1",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 6ch"
+  },
+  "vc1": {
+   "delivery": "Transcoding after asking",
+   "picture": "ok",
+   "receives": "video 480p, HDR \u2014",
+   "seek": "ok",
+   "sound": "ok",
+   "stream": "h264, High, SDR, aac 2ch"
+  }
+ }
+}

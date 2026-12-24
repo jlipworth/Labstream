@@ -12,4 +12,5 @@ steps:
       - pip install --break-system-packages uv
       - python3 scripts/validate-macos-pipeline.py .woodpecker/macos.yml --default-branch main
       - python3 scripts/validate-macos-pipeline.py .woodpecker/tla.yml --default-branch main
+      - python3 scripts/validate-macos-pipeline.py .woodpecker/codecs.yml --default-branch main
       - ./scripts/ci-hygiene.sh
