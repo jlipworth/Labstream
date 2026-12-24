@@ -3,6 +3,7 @@
 
     scripts/fixture-servers.py up        generate media, start and provision (idempotent)
     scripts/fixture-servers.py reset     restore the saved state, dropping all watch history
+    scripts/fixture-servers.py rewind    put watched marks and positions back, in a second or two
     scripts/fixture-servers.py status    show servers, item counts and the film guide
     scripts/fixture-servers.py verify    compare the libraries with fixture-servers-manifest.json
     scripts/fixture-servers.py down      delete the servers; media and saved states are kept
@@ -88,14 +89,19 @@ def call(backend: str, path: str, method: str = "GET", body: object = None, head
 
 
 def wait_for(what: str, check, timeout: float = 120, interval: float = 0.25):
-    """Poll `check` until it returns a truthy value. Connection errors and `NotYet` mean not ready."""
+    """Poll `check` until it returns a truthy value. Connection errors and `NotYet` mean not ready.
+
+    Gives up after `timeout` seconds without a change, so a busy computer can take longer to scan.
+    """
     deadline, last = time.monotonic() + timeout, None
     while time.monotonic() < deadline:
         try:
-            if last := check():
-                return last
+            if result := check():
+                return result
         except (OSError, RuntimeError, ValueError) as error:
-            last = error
+            result = error
+        if repr(result) != repr(last):
+            deadline, last = time.monotonic() + timeout, result
         time.sleep(interval)
     raise RuntimeError(f"Timed out waiting for {what}. Last result: {last!r}")
 
@@ -162,14 +168,56 @@ def provision_media_browser(backend: str) -> dict:
         task["State"] == "Running" for task in json.loads(call(backend, "/ScheduledTasks", headers=headers))
         if task.get("Key") == "RefreshLibrary"))
     films = {i["Name"]: i["Id"] for i in items(IncludeItemTypes="Movie", SearchTerm="", Limit=5000)["Items"]}
-    call(backend, f"/Users/{user}/PlayedItems/{films[media.WATCHED]}", "POST", headers=headers)
-    call(backend, f"/Users/{user}/Items/{films[media.IN_PROGRESS]}/UserData", "POST",
-         {"PlaybackPositionTicks": media.RESUME_SECONDS * 10_000_000}, headers)
-    wait_for(f"{backend} watch state", lambda: items(Filters="IsResumable")["TotalRecordCount"] == 1
-             and items(Filters="IsPlayed", IncludeItemTypes="Movie")["TotalRecordCount"] == 1)
-    return {"url": f"http://127.0.0.1:{PORTS[backend][0]}", "token": token, "user": user,
-            "server": session["User"]["ServerId"], "counts": counts,
-            "movies": {movie.title: films[movie.title] for movie in media.MOVIES}}
+    episodes = {f"{i['ParentIndexNumber']}x{i['IndexNumber']}": i["Id"] for i in items(IncludeItemTypes="Episode")["Items"]
+                if i["SeriesName"] == media.SHOWS[0].title}
+    session = {"url": f"http://127.0.0.1:{PORTS[backend][0]}", "token": token, "user": user,
+               "server": session["User"]["ServerId"], "counts": counts, "episodes": episodes,
+               "movies": {movie.title: films[movie.title] for movie in media.MOVIES}}
+    reset_progress(backend, session)
+    return session
+
+
+def progress(session: dict) -> tuple[list[str], list[str]]:
+    """The items that start watched, and the items that start part-way through."""
+    def episode(pair: tuple[int, int]) -> str:
+        return session["episodes"]["{}x{}".format(*pair)]
+    return ([session["movies"][media.WATCHED], *map(episode, media.WATCHED_EPISODES)],
+            [session["movies"][media.IN_PROGRESS], episode(media.EPISODE_IN_PROGRESS)])
+
+
+def reset_progress(backend: str, session: dict) -> None:
+    """Put every film and the first show back to its starting watch state. Playing changes it."""
+    watched, started = progress(session)
+    every = [*session["movies"].values(), *session["episodes"].values()]
+    if backend == "plex":
+        library = {"identifier": "com.plexapp.plugins.library"}
+        for key in every:
+            call("plex", "/:/unscrobble", query=library | {"key": key})
+        for key in watched:
+            call("plex", "/:/scrobble", query=library | {"key": key})
+        for key in started:
+            call("plex", "/:/progress", query=library | {"key": key, "state": "stopped", "time": media.RESUME_SECONDS * 1000})
+
+        def settled() -> bool:
+            videos = [plex_xml(f"/library/metadata/{key}").find("Video") for key in every]
+            return ({v.get("ratingKey") for v in videos if v.get("viewCount")} == set(watched)
+                    and {v.get("ratingKey") for v in videos if v.get("viewOffset")} == set(started))
+    else:
+        headers = media_browser_headers(backend, session["token"])
+        user = f"/Users/{session['user']}"
+        for key in every:
+            call(backend, f"{user}/PlayedItems/{key}", "DELETE", headers=headers)
+        for key in watched:
+            call(backend, f"{user}/PlayedItems/{key}", "POST", headers=headers)
+        for key in started:
+            call(backend, f"{user}/Items/{key}/UserData", "POST",
+                 {"PlaybackPositionTicks": media.RESUME_SECONDS * 10_000_000}, headers)
+
+        def settled() -> bool:
+            data = {key: json.loads(call(backend, f"{user}/Items/{key}", headers=headers))["UserData"] for key in every}
+            return ({key for key in every if data[key]["Played"]} == set(watched)
+                    and {key for key in every if data[key]["PlaybackPositionTicks"]} == set(started))
+    wait_for(f"{backend} watch state", settled)
 
 
 # MARK: Plex
@@ -212,20 +260,22 @@ def provision_plex(root: Path) -> dict:
         # Without its online agent Plex lists the two Copper Lantern files as separate films.
         return expect(counts, {**EXPECTED, "Movies": EXPECTED["Movies"] + 1, "episodes": media.episode_count()})
 
-    # Plex needs about 80 ms per film.
-    counts = wait_for("plex library scan", complete, timeout=300) | {"Movies": EXPECTED["Movies"]}
+    counts = wait_for("plex library scan", complete) | {"Movies": EXPECTED["Movies"]}
     wait_for("plex scanners", lambda: all(d.get("refreshing") == "0" for d in plex_xml("/library/sections").iter("Directory")))
     movies = plex_describe_movies(keys["Movies"], root)
     plex_describe_catalog(keys["Catalog"])
     plex_describe_tracks(keys["Music"])
-    library = {"identifier": "com.plexapp.plugins.library"}
-    call("plex", "/:/scrobble", query=library | {"key": movies[media.WATCHED]})
-    call("plex", "/:/progress", query=library | {"key": movies[media.IN_PROGRESS], "state": "stopped",
-                                                 "time": media.RESUME_SECONDS * 1000})
-    wait_for("plex watch state", lambda: plex_xml(f"/library/metadata/{movies[media.IN_PROGRESS]}").find("Video").get("viewOffset"))
+    films = ",".join(movies[title] for title in media.COLLECTION_FILMS)
+    plex_xml("/library/collections", "POST", type=1, title=media.COLLECTION, smart=0, sectionId=keys["Movies"],
+             uri=f"server://{machine}/com.plexapp.plugins.library/library/metadata/{films}")
+    episodes = {f"{v.get('parentIndex')}x{v.get('index')}": v.get("ratingKey")
+                for v in plex_xml(f"/library/sections/{keys['TV Shows']}/all", type=4).iter("Video")
+                if v.get("grandparentTitle").startswith(media.SHOWS[0].title)}
     shows = {d.get("title"): d.get("ratingKey") for d in plex_xml(f"/library/sections/{keys['TV Shows']}/all").iter("Directory")}
-    return {"url": base_url("plex"), "token": "fixture-token", "server": machine, "sections": keys, "counts": counts,
-            "movies": movies, "shows": shows}
+    session = {"url": base_url("plex"), "token": "fixture-token", "server": machine, "sections": keys, "counts": counts,
+               "movies": movies, "shows": shows, "episodes": episodes}
+    reset_progress("plex", session)
+    return session
 
 
 def plex_edit(section: str, key: str, type_id: int = 1, **fields: object) -> None:
@@ -250,7 +300,7 @@ def plex_describe_catalog(section: str) -> None:
 
 def plex_describe_tracks(section: str) -> None:
     """Plex dates tracks by the year they were scanned, which would differ between machines."""
-    years = {album: year for _, album, year, _, _ in media.ALBUMS}
+    years = {album: year for _, album, year, *_ in media.ALBUMS}
     for track in plex_xml(f"/library/sections/{section}/all", type=10).iter("Track"):
         plex_edit(section, track.get("ratingKey"), type_id=10, year=years[track.get("parentTitle")])
 
@@ -299,7 +349,10 @@ def library_manifest(backend: str, session: dict) -> dict:
 
         episodes = names("TV Shows", 4, "grandparentTitle", "Video")
         songs, catalog = names("Music", 10, "parentTitle", "Track"), names("Catalog", 1, "", "Video")
+        collections = {c.get("title"): sorted(v.get("title") for v in plex_xml(f"/library/collections/{c.get('ratingKey')}/children").iter("Video"))
+                       for c in plex_xml(f"/library/sections/{session['sections']['Movies']}/collections").iter("Directory")}
     else:
+        collections = {}
         def fetch(path: str = "", **query) -> dict:
             return json.loads(call(backend, f"/Users/{session['user']}/Items{path}", query=query,
                                    headers=media_browser_headers(backend, session["token"])))
@@ -323,7 +376,7 @@ def library_manifest(backend: str, session: dict) -> dict:
 
         episodes, songs, catalog = names("Episode", "SeriesName"), names("Audio", "Album"), names("Movie")
     return {"films": [film(session["movies"][movie.title]) for movie in media.MOVIES], "episodes": episodes, "songs": songs,
-            "catalog": {"count": len(catalog), "sha256": hashlib.sha256("\n".join(catalog).encode()).hexdigest()}}
+            "collections": collections, "catalog": {"count": len(catalog), "sha256": hashlib.sha256("\n".join(catalog).encode()).hexdigest()}}
 
 
 def verify(state: dict, update: bool = False) -> int:
@@ -514,7 +567,7 @@ def status() -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["up", "reset", "status", "verify", "down", "launch-args"])
+    parser.add_argument("command", choices=["up", "reset", "rewind", "status", "verify", "down", "launch-args"])
     parser.add_argument("backend", nargs="?", choices=list(IMAGES))
     parser.add_argument("--update", action="store_true", help="verify: rewrite the manifest from the running servers")
     args = parser.parse_args()
@@ -527,6 +580,13 @@ def main() -> int:
         return 0
     if args.command == "status":
         return status()
+    if args.command == "rewind":
+        state = load_state()
+        if not state:
+            raise SystemExit("Run scripts/fixture-servers.py up first.")
+        with concurrent.futures.ThreadPoolExecutor(len(IMAGES)) as pool:
+            list(pool.map(lambda backend: reset_progress(backend, state[backend]), IMAGES))
+        return 0
     if args.command == "verify":
         if not load_state():
             raise SystemExit("Run scripts/fixture-servers.py up first.")

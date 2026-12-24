@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import pathlib
+import plistlib
 import re
 import stat
 import struct
@@ -19,6 +20,7 @@ import fixture_media as media  # noqa: E402
 
 servers = load_script("fixture_servers", SCRIPTS / "fixture-servers.py")
 app_check = load_script("fixture_app_check", SCRIPTS / "fixture-app-check.py")
+simulator_check = load_script("fixture_simulator_check", SCRIPTS / "fixture-simulator-check.py")
 
 STATE = {
     "media": "/media",
@@ -29,6 +31,16 @@ STATE = {
     "emby": {"url": "http://127.0.0.1:18097", "token": "t", "user": "u", "server": "s",
              "movies": {m.title: str(n) for n, m in enumerate(media.MOVIES, 1)}},
 }
+
+
+class SimulatorCheckTests(unittest.TestCase):
+    def test_only_the_fixture_servers_library_choices_are_forgotten(self):
+        with tempfile.TemporaryDirectory() as folder:
+            preferences = pathlib.Path(folder, "app.plist")
+            kept = {"libraryBrowse.jellyfin:sid#00000000000000aa:user#1:jellyfin:2.sort": "titleDescending", "quality": 4}
+            preferences.write_bytes(plistlib.dumps(kept | {f"libraryBrowse.emby:{simulator_check.server_key('fixture')}:user#1:emby:2.filter": "inProgress"}))
+            simulator_check.forget_library_choices(preferences, ["fixture"])
+            self.assertEqual(plistlib.loads(preferences.read_bytes()), kept)
 
 
 class MediaTests(unittest.TestCase):
@@ -146,6 +158,14 @@ class ServerTests(unittest.TestCase):
             self.assertEqual((len(library["episodes"]), len(library["songs"]), library["catalog"]["count"]),
                              (media.episode_count(), media.track_count(), media.CATALOG_COUNT), backend)
 
+    def test_rewind_starts_with_two_films_and_one_part_watched_show(self):
+        episodes = {f"1x{number}": f"e{number}" for number in range(1, 5)}
+        for backend in servers.IMAGES:
+            ids = STATE[backend]["movies"]
+            watched, started = servers.progress(STATE[backend] | {"episodes": episodes})
+            self.assertEqual(watched, [ids[media.WATCHED], "e1", "e2"])
+            self.assertEqual(started, [ids[media.IN_PROGRESS], "e3"])
+
     def test_verify_fails_and_shows_the_difference(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(servers, "MANIFEST", pathlib.Path(folder) / "m.json"), \
                 mock.patch.object(servers, "library_manifest", side_effect=lambda backend, _: {"films": library[backend]}), \
@@ -181,6 +201,11 @@ class ServerTests(unittest.TestCase):
     def test_timeouts_report_progress(self):
         with self.assertRaisesRegex(RuntimeError, "have .*1.*want .*2"):
             servers.wait_for("scan", lambda: servers.expect({"n": 1}, {"n": 2}), timeout=0.02, interval=0.01)
+
+    def test_a_slow_scan_that_keeps_moving_does_not_time_out(self):
+        found = iter(range(1, 9))
+        self.assertEqual(servers.wait_for("scan", lambda: servers.expect({"n": next(found)}, {"n": 8}),
+                                          timeout=0.3, interval=0.06), {"n": 8})
 
 
 if __name__ == "__main__":

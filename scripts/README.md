@@ -357,7 +357,7 @@ and are local evidence, not publication-ready artifacts.
 
 See [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers) for setup and limits.
 
-- `fixture-servers.py` — `up`, `reset`, `status`, `verify`, `down` and `launch-args` for real Plex,
+- `fixture-servers.py` — `up`, `reset`, `rewind`, `status`, `verify`, `down` and `launch-args` for real Plex,
   Jellyfin and Emby servers in Docker. Media comes from `fixture_media.py` and is never committed.
   `fixture-servers-manifest.json` records the library each server must report.
 - `fixture-app-check.py` — plays every film from every server in an isolated Mac build. Limit it with
@@ -367,7 +367,7 @@ See [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers) f
   come from `codec_media.py`. See [Codec check](../docs/TESTING-STRATEGY.md#codec-check).
 - `fixture-benchmark.py` — counts requests and times each step in the optimized Mac app. Use
   `--compare` with an earlier result to see what a change did.
-- `fixture-simulator-check.py` — signs in, browses and plays on one worktree simulator. Needs
+- `fixture-simulator-check.py` — runs the server-backed UI journeys on one worktree simulator. Needs
   `--allow-simulator` and always shuts the simulator down.
 
 ## Opt-in live-server probes

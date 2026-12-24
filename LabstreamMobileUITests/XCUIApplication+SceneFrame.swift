@@ -38,6 +38,19 @@ extension XCUIApplication {
         guard frames.count > 1, union.height > union.width else { return nil }
         return CGRect(x: union.minX - 2, y: window.minY, width: union.width + 4, height: window.height)
     }
+
+    /// Player controls hide by themselves, even between finding one and tapping it, and a missing
+    /// element fails the test. Tap where the control is, or bring the controls back.
+    @MainActor
+    func tapPlayerControl(_ name: String) {
+        if let control = try? buttons[name].firstMatch.snapshot().frame, !control.isEmpty {
+            coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: control.midX - frame.minX, dy: control.midY - frame.minY)).tap()
+        } else {
+            // Above the centered transport controls. `windows.firstMatch` can be zero-size on iPad.
+            coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+        }
+    }
 }
 
 @MainActor
@@ -85,11 +98,11 @@ extension XCTestCase {
 
     /// Fixed season columns can widen the whole show page beyond its scroll viewport.
     @MainActor
-    func assertShowContentFits(in app: XCUIApplication, expectsVerticalBar: Bool = false) {
+    func assertShowContentFits(in app: XCUIApplication, lastSeason: String = "Season 3", expectsVerticalBar: Bool = false) {
         let scene = app.sceneFrame
         let bar = app.verticalTabColumn(in: scene)
         if expectsVerticalBar { XCTAssertNotNil(bar, "expected a vertical tab bar") }
-        let buttons = ["Resume", "Season 1", "Season 3"].map {
+        let buttons = ["Resume", "Season 1", lastSeason].map {
             app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", $0)).firstMatch
         }
         for element in [app.staticTexts["Atlas Station"].firstMatch] + buttons {

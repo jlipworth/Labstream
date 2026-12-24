@@ -65,9 +65,4 @@ final class LabstreamTVStatsTests: XCTestCase {
         }
         XCTAssertTrue(element.hasFocus, "focus should reach \(element.identifier)")
     }
-
-    private func waitForFocus(_ element: XCUIElement, timeout: TimeInterval = 3) -> Bool {
-        let focused = expectation(for: NSPredicate(format: "hasFocus == true"), evaluatedWith: element)
-        return XCTWaiter().wait(for: [focused], timeout: timeout) == .completed
-    }
 }

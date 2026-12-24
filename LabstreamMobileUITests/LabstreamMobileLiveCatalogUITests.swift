@@ -68,20 +68,18 @@ final class LabstreamMobileLiveCatalogUITests: XCTestCase {
         // A playing video never gives the host two identical frames, and the opening seconds are
         // title cards: pause, then skip past the opening so the capture holds a still scene.
         sleep(4)
-        // The reveal tap can land on the centered play/pause control while the chrome is still
-        // on screen (a start from the beginning keeps it up longer than a resume), which pauses
-        // playback itself. Either outcome is fine: pause only if it is still playing.
+        // Paused controls stay up, so the skips below cannot miss. The film page's own Play button
+        // can still exist behind the player, so look for Close without Pause instead.
         let pause = app.buttons["Pause"].firstMatch
-        let paused = app.buttons["Play"].firstMatch
-        if !pause.isHittable, !paused.exists { app.windows.firstMatch.tap() }
-        let deadline = Date().addingTimeInterval(8)
-        while Date() < deadline, !pause.exists, !paused.exists { usleep(250_000) }
-        XCTAssertTrue(pause.exists || paused.exists, "Player chrome has no Pause or Play button")
-        if pause.exists { pause.tap() }
+        for _ in 0..<6 where pause.exists || !chrome.exists {
+            app.tapPlayerControl("Pause")
+            _ = pause.waitForNonExistence(timeout: 2)
+        }
+        XCTAssertTrue(chrome.exists && !pause.exists, "Player did not pause")
         let skip = app.buttons["Skip forward 30 seconds"].firstMatch
         XCTAssertTrue(skip.waitForExistence(timeout: 5), "Player chrome has no skip-forward button")
         for _ in 0..<Self.playbackSkips { skip.tap(); usleep(500_000) }
-        XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 5), "Player did not stay paused")
+        XCTAssertTrue(chrome.exists && !pause.exists, "Player did not stay paused")
         // Let the paused frame decode after the seek.
         sleep(4)
         checkpoint("playback")

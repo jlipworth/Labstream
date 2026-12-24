@@ -42,50 +42,6 @@ final class LabstreamVisionFixtureUITests: XCTestCase {
         XCTAssertTrue(play.isHittable, "returned to the same detail")
     }
 
-    func testJellyfinLibraryCanJumpToTheLastLetter() {
-        let app = launch("--ui-testing-backend", "jellyfin", "--ui-testing-fixture", "browse",
-                         "--ui-testing-open-first-library")
-        let jump = app.buttons["Jump through library"]
-        XCTAssertTrue(jump.waitForExistence(timeout: 15))
-        jump.tap()
-        let last = app.buttons["Jump to Z"]
-        XCTAssertTrue(last.waitForExistence(timeout: 5))
-        checkpoint("alphabet-picker")
-        last.tap()
-        let result = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Zephyr")).firstMatch
-        XCTAssertTrue(result.waitForExistence(timeout: 5) && result.isHittable)
-        checkpoint("alphabet-last-page")
-    }
-
-    func testMusicOrnamentReturnsAfterClosingNowPlaying() {
-        let app = launch("--ui-testing-backend", "jellyfin", "--ui-testing-fixture", "browse",
-                         "--ui-testing-music", "--ui-testing-initial-tab", "music")
-        let album = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Blue Hour")).firstMatch
-        XCTAssertTrue(album.waitForExistence(timeout: 12))
-        album.tap()
-        let song = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Night Shift 01")).firstMatch
-        XCTAssertTrue(song.waitForExistence(timeout: 8))
-        song.tap()
-        let mini = app.buttons["Open Now Playing"].firstMatch
-        XCTAssertTrue(mini.waitForExistence(timeout: 10))
-        XCTAssertTrue((mini.value as? String)?.hasPrefix("Night Shift 01") == true)
-        checkpoint("music-ornament")
-        mini.tap()
-
-        let close = app.buttons["Close"].firstMatch
-        XCTAssertTrue(close.waitForExistence(timeout: 5))
-        XCTAssertTrue(mini.waitForNonExistence(timeout: 5))
-        let next = app.buttons["Next track"].firstMatch
-        XCTAssertTrue(next.waitForExistence(timeout: 5))
-        next.tap()
-        checkpoint("music-now-playing")
-        close.tap()
-        let second = NSPredicate(format: "label == %@ AND value BEGINSWITH %@", "Open Now Playing", "Night Shift 02")
-        XCTAssertTrue(app.buttons.matching(second).firstMatch.waitForExistence(timeout: 5))
-        app.buttons["Stop music"].firstMatch.tap()
-        XCTAssertTrue(mini.waitForNonExistence(timeout: 5))
-    }
-
     func testPlayerClosesAndReopensPaused() {
         let app = launch("--ui-testing-fixture", "player", "--ui-testing-player-paused")
         let play = app.buttons["Play"].firstMatch

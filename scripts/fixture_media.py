@@ -55,15 +55,20 @@ class Show:
 
 WATCHED = "Echo Valley"
 IN_PROGRESS, RESUME_SECONDS = "Drift Harbor", 240
+# One show is part-way through: (season, episode) pairs already watched, then the one in progress.
+WATCHED_EPISODES, EPISODE_IN_PROGRESS = [(1, 1), (1, 2)], (1, 3)
 SHOWS = [Show("Atlas Station", 2021, {0: 1, 1: 4, 2: 3}), Show("Tidewater", 2023, {1: 2})]
 EPISODE_SECONDS = 90
-# Artist, album, year, track count, extension. The MP3 album covers the lossy path.
+LONG_EPISODE_SECONDS = 600  # Jellyfin forgets the position in anything under five minutes.
+COLLECTION, COLLECTION_FILMS = "Movie Night", ["Amber Coast", "Copper Lantern"]  # Plex only.
+# Artist, album, year, track count, extension, seconds per track. The MP3 albums cover the lossy path.
+# Blue Hour is longer than Search's first 20 songs, and its songs outlast a slow UI test.
 ALBUMS = [
-    ("Paper Lanterns", "First Light", 2015, 5, "flac"),
-    ("Paper Lanterns", "Second Wind", 2018, 4, "mp3"),
-    ("The Quiet Engines", "Night Shift", 2020, 6, "flac"),
+    ("Paper Lanterns", "First Light", 2015, 5, "flac", 20),
+    ("Paper Lanterns", "Second Wind", 2018, 4, "mp3", 20),
+    ("The Quiet Engines", "Night Shift", 2020, 6, "flac", 20),
+    ("The Quiet Engines", "Blue Hour", 2022, 25, "mp3", 300),
 ]
-TRACK_SECONDS = 20
 
 
 def episode_count() -> int:
@@ -263,20 +268,23 @@ def _plan(root: Path) -> list[list[str]]:
                 _write(root / f"{stem}.nfo", _nfo("episodedetails", title=f"Episode {code}", season=season,
                                                   episode=number, plot=f"Synthetic fixture {code}.",
                                                   aired=f"{show.year + season}-01-{number:02d}"))
-                jobs.append(_video(f"{show.title} {code}", "1280x720", EPISODE_SECONDS)
-                            + _tone(200 + 30 * number, EPISODE_SECONDS) + H264 + AAC
+                long = index == 0 and (season, number) == EPISODE_IN_PROGRESS
+                seconds = LONG_EPISODE_SECONDS if long else EPISODE_SECONDS
+                jobs.append(_video(f"{show.title} {code}", "1280x720", seconds)
+                            + _tone(200 + 30 * number, seconds) + H264 + AAC
                             + ["-movflags", "+faststart", f"{stem}.mp4"])
 
-    for index, (artist, album, year, tracks, extension) in enumerate(ALBUMS):
+    for index, (artist, album, year, tracks, extension, seconds) in enumerate(ALBUMS):
         folder = f"Music/{artist}/{album}"
         (root / folder).mkdir(parents=True, exist_ok=True)
         jobs.append(_poster(f"{folder}/cover.jpg", album, index + 15, "600x600"))
         for number in range(1, tracks + 1):
-            tags = {"title": f"{album} Track {number}", "artist": artist, "album_artist": artist, "album": album,
+            title = f"{album} Track {number:02d}"
+            tags = {"title": title, "artist": artist, "album_artist": artist, "album": album,
                     "track": f"{number}/{tracks}", "date": year, "genre": "Electronic"}
-            jobs.append(_tone(200 + 50 * index + 25 * number, TRACK_SECONDS)
+            jobs.append(_tone(200 + 50 * index + 25 * number, seconds)
                         + [part for key, value in tags.items() for part in ("-metadata", f"{key}={value}")]
-                        + [f"{folder}/{number:02d} - {album} Track {number}.{extension}"])
+                        + [f"{folder}/{number:02d} - {title}.{extension}"])
 
     jobs.append(_video("Catalog", "320x180", 3) + _tone(440, 3) + H264 + AAC + ["work/clip.mp4"])
     jobs += [_poster(f"work/poster-{n}.jpg", f"No. {n}", n, "400x600") for n in range(CATALOG_POSTERS)]

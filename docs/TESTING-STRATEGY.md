@@ -156,20 +156,15 @@ collects that bundle and its screenshots in a private directory per run.
 | `ipad-ui-full` | `--ipad-sim-id` | Mobile suite with regular-width Settings, upright player and landscape and tabletop layouts |
 | `duo-ui-full` | `--duo-sim-id` | Mobile suite plus folded display, column clearance and both landscape rotations |
 | `tvos-ui-full` | `--tvos-sim-id` | Remote focus through Home, Libraries, Search, Music and Settings, keyboard, streaming-only composition, episode actions, player menus, recovery, Skip Intro and Stats |
-| `visionos-ui-full` | `--visionos-sim-id` | Semantic Home-to-player journey, alphabet jump, music ornament and Now Playing, sign-in, Offline, canceling download deletion, failure actions and paused player reopen |
+| `visionos-ui-full` | `--visionos-sim-id` | Semantic Home-to-player journey, sign-in, Offline, canceling download deletion, failure actions and paused player reopen |
 
-Mobile browse checks use each backend's own library IDs, alphabetical jumps, sort and filter
-changes, Plex collections, season and episode navigation and the empty Music tab of a video-only
-catalog. A [local music library](DEVELOPMENT.md#credential-free-ui-fixtures) exercises album
-playback, the mini-player, the handoff to video, selecting a song beyond the first 20 results,
-Play Next and the route from Now Playing back to the album. Search checks cover typing, replacing and clearing
-a query and keeping View All within the selected library. On a wide iPad the show test rotates into a split view,
-switches seasons beside the episode list, then rotates back and opens an episode in portrait.
+iPhone, iPad and Vision Pro journeys through libraries, search, shows and music run against the
+[local fixture servers](#local-fixture-servers) instead, so they are not part of these lanes. What
+stays here needs no server or a state that a healthy server cannot provide: sign-in forms, the empty
+Music tab of a video-only account, Settings, mixed artwork shapes and player layouts.
 The `offline` fixture checks cold-launch recovery controls. Tests use the `browse` fixture's
 synthetic Downloads rows to verify that the delete prompt names the selected title and Cancel
-leaves the row intact. Movie and episode tests pause a generated clip and check
-the remaining time against the selected title's scaled resume point. Live stream selection,
-decoding of server media and server-side progress remain separate checks.
+leaves the row intact.
 
 `duo-ui-smoke` runs the mobile semantic fixture smoke on this worktree's iPhone Duo simulator
 (`--duo-sim-id`, `.simid-duo`, folded outer display by default), plus player fixture checks:
@@ -486,11 +481,12 @@ library, so app checks need no private server, account or media. It needs Docker
 | Command | Use |
 | --- | --- |
 | `scripts/fixture-servers.py up` | Generate the media, start and set up the servers. The first run on a machine takes several minutes. Later runs restore a saved state in seconds. |
-| `scripts/fixture-servers.py reset` | Go back to the saved state, including watch history. Run it after playback checks. |
+| `scripts/fixture-servers.py reset` | Go back to the saved state in seconds, dropping everything a check changed. |
+| `scripts/fixture-servers.py rewind` | Put only watched marks and resume positions back, in under a second. |
 | `scripts/fixture-servers.py verify` | Compare what the servers report with `scripts/fixture-servers-manifest.json`. |
 | `scripts/live-probe.sh --fixtures` | Run every PMSKit live probe against the servers. |
 | `scripts/fixture-app-check.py` | Play every film from every server in the real Mac app. |
-| `scripts/fixture-simulator-check.py PLATFORM --allow-simulator` | Sign in, browse and play on `iphone`, `ipad`, `tvos` or `visionos`. Needs the simulator lease. |
+| `scripts/fixture-simulator-check.py PLATFORM --allow-simulator` | Run the [server-backed UI journeys](#server-backed-ui-journeys) on one simulator. Needs the simulator lease. |
 | `scripts/fixture-benchmark.py` | Count requests and time each step in the optimized Mac app. See [Benchmarks](#benchmarks). |
 | `scripts/fixture-servers.py down` | Delete the servers. Generated media and saved states stay in the cache. |
 
@@ -535,6 +531,27 @@ virtual disk can fill while the host still has free space. Check whether the ser
 the requested segment before diagnosing the player’s seek or buffer reading.
 
 These checks do not replace hardware, HDR, private corpus or remote-network evidence.
+
+### Server-backed UI journeys
+
+`scripts/fixture-simulator-check.py` accepts `iphone`, `iphone69`, `ipad`, `duo`, `tvos` and
+`visionos`. It builds, takes the simulator lease, rewinds the watch state, runs the journeys and shuts
+the simulator down. Screenshots land in `build/fixture-simulator-check/PLATFORM/screenshots/`.
+
+| Platform | Journeys |
+| --- | --- |
+| All | Jellyfin sign-in, browse and play |
+| iPhone and iPad | Play and close on each server, alphabet jump through 1,500 films, sort and filter, Plex collections, show to resumed episode, search editing and View All, album playback, the handoff between music and video, song search beyond 20 results, Play Next, shuffle and repeat |
+| Apple TV | Siri Remote focus through Home, View All, watched marks, file choice, alphabet jump, collections, sort and filter, episode stepping, typed search, Settings pickers, the mini player, Now Playing and the queue, and the handoff between music and video |
+| Vision Pro | Alphabet picker, music ornament and Now Playing |
+
+A wide iPad also rotates the show test into its split view and back. The tests share one server state,
+so a new test that plays or marks something should use a title that no other test on that server
+depends on. Look titles up by name because item IDs differ between machines. The runner also clears
+the sort and filter the app saved for these servers, so a failed test cannot change the next run.
+
+While writing a test, `--only testName` runs just that method, and `--skip-build` reuses the last
+build. The Emby library has no album covers, so check music artwork on Plex or Jellyfin.
 
 ### Codec check
 
