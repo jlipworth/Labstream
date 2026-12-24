@@ -307,65 +307,6 @@ struct DownloadRecoveryRaceTests {
         #expect(requests.count == 1)
     }
 
-    @MainActor
-    @Test("Rejected first ranges exhaust a single budget across authenticated request replacements")
-    func rejectedHeadRebuildsAreBounded() async throws {
-        let total = min(body.count, StaticRangeTransferConfiguration.segmentBytes)
-        let (manager, store, session, initial, requests, finalizers) = try await startManagedRange(total: total)
-        defer { session.cancel(ratingKey: initial.ratingKey) }
-        let limit = StaticRangeRetryBudget().maxOffsetMismatchRetries
-        let rebuilds = TestLockedBox<[BackgroundDownloadSession.DelayedRangeRetryCurrency]>([])
-        session.onRangeRequestNeeded = { owner, reason, currency in
-            #expect(owner == currency.attemptKey && reason == .requestRebuildNeeded)
-            rebuilds.withValue { $0.append(currency) }
-        }
-        var key = initial
-        for cycle in 0...limit {
-            let sent = await requests.waitForCount(cycle + 1)
-            let request = try #require(sent.last)
-            try #require(sent.count == cycle + 1)
-            try await receiveUntrackedHead(cycle.isMultiple(of: 2) ? .shortWithTag : .shortWithoutTag,
-                                           total: total, session: session, request: request)
-            let reset = P6Acknowledgement<Bool>()
-            session.checkpointDidResolveForTesting = { reset.signal(true) }
-            request.complete()
-            try #require(await reset.wait(seconds: 5) == true)
-            await session.drainRangeIOForTesting()
-            #expect(store.rangeValidator(for: key) == nil)
-            try await requireEmptyCheckpoint(store, for: key)
-            #expect(session.claimedRangeBodiesForTesting().isEmpty)
-            if cycle == limit { break }
-
-            try #require(rebuilds.value.count == cycle + 1)
-            let currency = try #require(rebuilds.value.last)
-            try #require(currency.attemptKey == key)
-            // Use the manager's real ownership handoff. The synthetic request stands
-            // in for a backend rebuilding its authenticated URL.
-            var registration: Task<DownloadAttemptKey, Error>?
-            session.withRangeRequestRebuild(currency) {
-                registration = Task { @MainActor in
-                    var row = try #require(store.record(for: currency.attemptKey))
-                    let handle = try #require(manager.acquireStartAttempt(
-                        ratingKey: row.ratingKey, backend: "Plex", allowReplacingExistingActiveRow: true))
-                    let next = DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: handle.attemptID)
-                    row.attemptID = handle.attemptID
-                    try #require(await manager.persistAttemptSeed(row, for: handle, backend: "Plex"))
-                    try #require(BackgroundDownloadSession.rangeRequestRebuildCurrency?.attemptKey == next)
-                    try session.start(ratingKey: next.ratingKey, from: URL(string: "https://\(host)/rebuilt")!,
-                                      expectedBytes: total, byteRangeCheckpoint: true, resetRangeRestartCounters: false)
-                    return next
-                }
-            }
-            key = try await #require(registration).value
-        }
-        #expect(rebuilds.value.count == limit)
-        #expect(requests.count == limit + 1)
-        #expect(finalizers.count == 0)
-        #expect(store.record(for: key)?.status == .paused)
-        #expect(store.lifecycleState(for: key)?.history.pauseCause == .deferredResume)
-        #expect(!session.ownsInProgressStaticRangeWork(ratingKey: key.ratingKey))
-    }
-
     enum HeadInterruption: CaseIterable { case pause, deletion, supersession }
 
     @MainActor

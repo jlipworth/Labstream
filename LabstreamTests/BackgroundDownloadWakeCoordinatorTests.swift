@@ -55,9 +55,11 @@ struct BackgroundDownloadWakeCoordinatorTests {
         let token = deterministicToken(3)
         coordinator.storeHandler(identifier: "wake", token: token)
 
-        let first = coordinator.beginGrace(for: attempt)
+        let first = coordinator.beginGrace(for: attempt,
+            rebuild: .init(attemptKey: attempt, trainEpoch: 1, generation: 1))
         #expect(first.acquiredHold)
-        let second = coordinator.beginGrace(for: attempt)
+        let second = coordinator.beginGrace(for: attempt,
+            rebuild: .init(attemptKey: attempt, trainEpoch: 1, generation: 2))
         #expect(!second.acquiredHold)
         #expect(first.generation != second.generation)
         #expect(coordinator.snapshot.pendingOperationCount == 1)
@@ -66,10 +68,12 @@ struct BackgroundDownloadWakeCoordinatorTests {
         let stale = coordinator.endGrace(for: attempt, generation: first.generation)
         #expect(!stale.ended)
         #expect(stale.drain == .none)
+        #expect(coordinator.pendingRebuild(for: attempt)?.generation == 2)
         #expect(coordinator.snapshot.pendingOperationCount == 1)
 
         let current = coordinator.endGrace(for: attempt, generation: second.generation)
         #expect(current.ended)
+        #expect(coordinator.pendingRebuild(for: attempt) == nil)
         #expect(prove(current.drain, coordinator).completionBatches == [batch("wake", token)])
         #expect(coordinator.snapshot.pendingOperationCount == 0)
         #expect(!coordinator.endGrace(for: attempt, generation: second.generation).ended)

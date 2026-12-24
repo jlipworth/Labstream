@@ -1940,11 +1940,18 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
 
     private func requestRangeRebuild(for key: DownloadAttemptKey, reason: BackgroundRangeRequestReason,
                                      currency: DelayedRangeRetryCurrency? = nil) {
-        let currency = currency ?? lock.withLock {
-            DelayedRangeRetryCurrency(attemptKey: key, trainEpoch: rangeTrainEpochs[key] ?? 0,
-                                      generation: delayedRetryGenerations[key] ?? 0)
-        }
+        let currency = currency ?? backgroundWakeCoordinator.pendingRebuild(for: key) ?? checkpointCurrency(for: key)
         onRangeRequestNeeded?(key, reason, currency)
+    }
+
+    /// Admission can defer an authenticated rebuild past the original callback's Task.
+    /// Restore its exact generation on the next drain. A normal resume has no grace.
+    func withPendingRangeRequestRebuild(for key: DownloadAttemptKey, perform: () -> Void) {
+        guard let currency = backgroundWakeCoordinator.pendingRebuild(for: key) else {
+            perform()
+            return
+        }
+        withRangeRequestRebuild(currency, perform: perform)
     }
 
     /// Re-check after the main-actor hop; child Tasks inherit this fence through backend awaits.
@@ -2203,7 +2210,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     /// registers for the key, or by timeout when the rebuild fails/defers.
     private func beginRangeRequestRebuildGrace(for key: DownloadAttemptKey) {
         let ratingKey = key.ratingKey
-        let start = backgroundWakeCoordinator.beginGrace(for: key)
+        let start = backgroundWakeCoordinator.beginGrace(for: key, rebuild: checkpointCurrency(for: key))
         if start.acquiredHold {
             DownloadDiagnostics.record("downloads.range_request_rebuild_grace_start", for: ratingKey,
                 fields: ["grace_seconds": .int(Int(backgroundWakeCoordinator.operationTimeout))])

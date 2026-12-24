@@ -2723,10 +2723,16 @@ extension DownloadManager {
         guard startupRecoveryState == .ready else { return }
         let keys = staticRangeRecovery.resumablePendingKeys(isQueuePaused: isQueuePaused)
         guard !keys.isEmpty else { return }
-        for key in keys.sorted() {
-            recordDownloadDiagnostic("downloads.range_auto_resume", for: key,
-                fields: ["reason": .label("backend_ready")])
-            resumeStaticRangeWhenReady(ratingKey: key, reason: "backend_ready")
+        for ratingKey in keys.sorted() {
+            guard let record = store.record(for: ratingKey), let key = attemptKey(for: record) else {
+                staticRangeRecovery.removePendingResume(ratingKey)
+                continue
+            }
+            session.withPendingRangeRequestRebuild(for: key) {
+                recordDownloadDiagnostic("downloads.range_auto_resume", for: ratingKey,
+                    fields: ["reason": .label("backend_ready")])
+                resumeStaticRangeWhenReady(ratingKey: ratingKey, reason: "backend_ready")
+            }
         }
     }
 
@@ -2804,6 +2810,14 @@ extension DownloadManager {
         }
         if deferStaticRangeRetryIfBackendUnavailable(record: record, reason: "retry_backend_not_ready") {
             return nil
+        }
+        // A redelivered range can outlive its URLSession task but still own the manager's
+        // slot. Releasing that slot in the backend retry would clear the token we are
+        // about to mint, losing the authenticated rebuild and its retry budget (#627).
+        if StaticRangeRecoveryPolicy.shouldMarkSystemResumeInactiveBeforeRetry(record),
+           inFlightAttempts.owner(forRatingKey: ratingKey) == currentKey,
+           store.attemptAdmitsWork(currentKey), !session.isTrackingTransfer(ratingKey: ratingKey) {
+            releaseInFlight(for: currentKey)
         }
         // Lens 6 F5: retry continuations are attempt-scoped. Each begin mints a token the async
         // bodies below verify, so a pause→resume (which re-begins) cannot revive THIS chain after

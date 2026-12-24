@@ -634,6 +634,107 @@ struct SeasonPlannerIntegrationTests {
         #expect(h.gate.transferPaths == ["/library/parts/episode-1/file.mp4"])
     }
 
+    /// #627. The manager refreshes Plex metadata and reacquires the task itself. Only
+    /// the HTTP responses and the loss of in-process tracking are simulated.
+    private func rejectRedeliveredHead(_ id: String, in h: Harness, cycle: Int,
+                                       holdAdmission: Bool) async throws -> DownloadAttemptKey {
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        let start = try #require(h.manager.admission.supervised[id])
+        if cycle > 0 { #expect(start.origin == .automatic) }
+        h.gate.releaseMetadata(id: id, failing: false)
+        try #require(await eventually { h.manager.admission.supervised[id] == nil },
+                     "The start after refresh \(cycle) did not finish")
+        try #require(await waitUntil { h.gate.transferPaths.count == cycle + 1 },
+                     "Missing range request after metadata refresh \(cycle)")
+        let request = try #require(h.gate.lastTransfer)
+        let owner = try #require(h.store.record(for: id)?.attemptID)
+        let key = DownloadAttemptKey(ratingKey: id, attemptID: owner)
+        try #require(request.range == "bytes=0-99")
+        let task = try #require(await h.session.healthTasksForTesting().first as? URLSessionDownloadTask)
+        h.session.forgetRangeTaskForTesting(task.taskIdentifier)
+        let checkpoint = P6Acknowledgement<Bool>()
+        h.session.checkpointDidResolveForTesting = { checkpoint.signal(true) }
+        // A concurrent season commit closes admission until the pump's next drain.
+        if holdAdmission {
+            try #require(!h.manager.hasPendingStaticRangeResumes)
+            h.manager.seasonPlanCommitsInFlight = 1
+        }
+        request.finish(status: 206, body: Data(count: 50), headers: [
+            "Content-Range": "bytes 0-49/100", "Content-Length": "50", "ETag": "\"v1\""
+        ])
+        try #require(await checkpoint.wait(seconds: 5) == true)
+        await h.session.drainRangeIOForTesting()
+        #expect(h.store.rangeValidator(for: key) == nil)
+        #expect(h.store.durableStaticRangeCheckpointSize(for: key) == 0)
+        if holdAdmission {
+            try #require(await eventually { h.manager.hasPendingStaticRangeResumes })
+            #expect(h.manager.admission.supervised[id] == nil)
+        }
+        return key
+    }
+
+    @Test(arguments: [false, true])
+    func rejectedHeadsStopAfterAuthenticatedRebuilds(deferred: Bool) async throws {
+        let h = try await makeHarness("redelivered-heads")
+        let id = "episode-1"
+        _ = try await holdFirstRefresh(h, id: id)
+        let limit = StaticRangeRetryBudget().maxOffsetMismatchRetries
+        var owners = Set<DownloadAttemptKey>()
+        for cycle in 0...limit {
+            let delay = deferred && cycle < limit
+            let key = try await rejectRedeliveredHead(id, in: h, cycle: cycle, holdAdmission: delay)
+            #expect(owners.insert(key).inserted)
+            if delay {
+                h.manager.seasonPlanCommitsInFlight = 0
+                h.manager.drainPendingStaticRangeResumes()
+            }
+            if cycle == limit {
+                try #require(h.store.record(for: key)?.status == .paused)
+                #expect(h.store.lifecycleState(for: key)?.history.pauseCause == .deferredResume)
+            }
+        }
+        await h.manager.drainManagerOperationsForTesting()
+        h.manager.refreshRecords()
+        #expect(h.store.record(for: id)?.status == .paused)
+        #expect(h.gate.metadataIDs.count == limit + 1)
+        #expect(h.gate.transferPaths.count == limit + 1)
+        #expect(h.gate.unexpectedPaths.isEmpty)
+        #expect(!h.session.ownsInProgressStaticRangeWork(ratingKey: id))
+    }
+
+    @Test(arguments: [false, true])
+    func deferredRebuildRespectsRowAction(delete: Bool) async throws {
+        let h = try await makeHarness("deferred-rebuild-action")
+        let id = "episode-1"
+        _ = try await holdFirstRefresh(h, id: id)
+        let key = try await rejectRedeliveredHead(id, in: h, cycle: 0, holdAdmission: true)
+        let row = OfflineDownloadRowActionIdentity(ratingKey: id, attemptID: key.attemptID)
+        let pauseCheckpoint = P6Acknowledgement<Bool>()
+        if delete {
+            try #require(h.manager.delete(row))
+            try #require(await waitUntil { h.store.record(for: id) == nil })
+        } else {
+            h.session.checkpointDidResolveForTesting = { pauseCheckpoint.signal(true) }
+            try #require(h.manager.pause(row))
+        }
+        h.manager.seasonPlanCommitsInFlight = 0
+        h.manager.drainPendingStaticRangeResumes()
+        try #require(!h.manager.hasPendingStaticRangeResumes)
+        await h.manager.drainManagerOperationsForTesting()
+        if delete {
+            #expect(h.store.record(for: id) == nil)
+        } else {
+            // A taskless Pause still saves its own checkpoint after querying URLSession.
+            try #require(await pauseCheckpoint.wait(seconds: 5) == true)
+            await h.session.drainRangeIOForTesting()
+            #expect(h.store.lifecycleState(for: key)?.history.pauseCause == .user)
+        }
+        #expect(h.gate.metadataIDs == [id])
+        #expect(h.gate.transferPaths.count == 1)
+        #expect(!h.manager.hasPendingStaticRangeResumes)
+        #expect(!h.session.ownsInProgressStaticRangeWork(ratingKey: id))
+    }
+
     /// #626. Pause the same admitted static row on either side of the manager's
     /// foreground snapshot. The original metadata request is still held.
     @Test(arguments: [false, true])
@@ -1068,22 +1169,23 @@ struct SeasonPlannerIntegrationTests {
 }
 
 /// Holds actual Plex metadata responses at URLSession's transport boundary, one per episode, so
-/// concurrent admissions can be observed and released independently. Transfer requests are
-/// observed but kept pending, so tests never need network or media decoding.
+/// concurrent admissions can be observed and released independently. Transfer requests
+/// stay pending until a test supplies a local response or cancels the task.
 private final class SeasonMetadataGate: @unchecked Sendable {
     private let lock = NSLock()
     private let events: TestEvents
     init(events: TestEvents) { self.events = events }
     private var held: [(id: String, request: TestHeldURLRequest)] = []
     private var metadata: [String] = []
-    private var transfers: [(path: String, range: String?)] = []
+    private var transfers: [TestHeldURLRequest] = []
     private var unexpected: [String] = []
     /// The first still-held metadata request, in arrival order.
     var heldID: String? { lock.withLock { held.first?.id } }
     var heldIDs: [String] { lock.withLock { held.map(\.id) } }
     var metadataIDs: [String] { lock.withLock { metadata } }
-    var transferPaths: [String] { lock.withLock { transfers.map(\.path) } }
+    var transferPaths: [String] { lock.withLock { transfers.compactMap { $0.url?.path } } }
     var firstTransferRange: String? { lock.withLock { transfers.first?.range } }
+    var lastTransfer: TestHeldURLRequest? { lock.withLock { transfers.last } }
     var unexpectedPaths: [String] { lock.withLock { unexpected } }
 
     func receive(_ request: TestHeldURLRequest) {
@@ -1095,7 +1197,7 @@ private final class SeasonMetadataGate: @unchecked Sendable {
                 metadata.append(id)
                 held.append((id, request))
             } else if path.hasPrefix("/library/parts/") {
-                transfers.append((path, request.range))
+                transfers.append(request)
             } else {
                 unexpected.append(path)
             }

@@ -628,8 +628,9 @@ claiming background durability.
       Stabilize the source and confirm Retry downloads it successfully.
 - [ ] Redeliver a short first range during foreground recovery, once with an ETag and once
       without. It adds no bytes or validator. An active download requests byte zero again
-      and offers Resume after three unsuccessful rebuilds. Pause, Delete and a newer
-      transfer prevent the old response from starting more work.
+      and offers Resume after three unsuccessful rebuilds. Repeat with admission delayed
+      during a season download. Pause, Delete and a newer transfer prevent the old response
+      from starting more work.
 - [ ] Long locked/off-head soak loses at most current non-durable work after interruption;
       previously assembled checkpoints remain monotonic.
 

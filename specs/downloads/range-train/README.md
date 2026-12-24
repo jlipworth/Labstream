@@ -52,10 +52,12 @@ still empty, so a scan for positive partials cannot restore work.
 - `DownloadRecoveryRaceTests.rejectedAdoptedHeadLeavesWork` uses a real manager and a
   stubbed 206 response. It drops the in-memory task mapping to model redelivery, holds
   range I/O across foreground recovery and checks the outcome with and without an ETag.
-  `rejectedHeadRebuildsAreBounded` uses the manager's actual attempt commits to carry
-  the retry count across three replacements and checks that the fourth rejection pauses
-  the row. Other tests cover Pause, deletion, supersession, a live or pending replacement
-  and a background wake with only time left to persist changes.
+- `SeasonPlannerIntegrationTests.rejectedHeadsStopAfterAuthenticatedRebuilds` drives
+  Plex metadata refresh and transfer admission with a local transport. It checks three
+  replacements and a pause on the fourth rejection, both immediately and after a wait
+  for admission. `deferredRebuildRespectsRowAction` checks Pause and Delete during that wait.
+  The recovery race tests also cover supersession, a live or pending replacement and a
+  background wake with only time left to persist changes.
 
 ## Key properties
 

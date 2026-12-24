@@ -167,8 +167,9 @@ Rules that follow from this:
     When a redelivered first segment is too short to establish a pin, the session discards
     it even if it carries an ETag. After confirming an empty checkpoint, a still-active
     attempt without a replacement requests a new authenticated range from byte zero.
-    Three consecutive rebuilds are allowed within the session. Another rejection, or a
-    wake with only time left to save progress, pauses the download and offers Resume
+    The session allows three consecutive rebuilds. The same limit applies when a new
+    attempt waits for admission. Pause and Delete cancel a pending rebuild. Another
+    rejection, or a wake with only time left to save progress, pauses the download and offers Resume
     ([#627](https://github.com/jlipworth/Labstream/issues/627)).
   - The watchdog charges a restart after the verdict commits. Capture reserves the attempt
     before the filesystem move so the watchdog cannot cancel a finished body in that window.
