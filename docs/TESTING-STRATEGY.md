@@ -478,6 +478,69 @@ semantic player checks, and separately admitted live scenarios. Start with the f
 only use live probes with explicit admission and existing sign-in. Video encoding needs
 separate approval. Reported controller progress is not visible-frame or hardware evidence.
 
+## Local fixture servers
+
+`scripts/fixture-servers.py` runs real Plex, Jellyfin and Emby servers in Docker with one generated
+library, so app checks need no private server, account or media. It needs Docker and Python 3.9.
+
+| Command | Use |
+| --- | --- |
+| `scripts/fixture-servers.py up` | Generate the media, start and set up the servers. The first run on a machine takes several minutes. Later runs restore a saved state in seconds. |
+| `scripts/fixture-servers.py reset` | Go back to the saved state, including watch history. Run it after playback checks. |
+| `scripts/fixture-servers.py verify` | Compare what the servers report with `scripts/fixture-servers-manifest.json`. |
+| `scripts/live-probe.sh --fixtures` | Run every PMSKit live probe against the servers. |
+| `scripts/fixture-app-check.py` | Play every film from every server in the real Mac app. |
+| `scripts/fixture-simulator-check.py PLATFORM --allow-simulator` | Sign in, browse and play on `iphone`, `ipad`, `tvos` or `visionos`. Needs the simulator lease. |
+| `scripts/fixture-benchmark.py` | Count requests and time each step in the optimized Mac app. See [Benchmarks](#benchmarks). |
+| `scripts/fixture-servers.py down` | Delete the servers. Generated media and saved states stay in the cache. |
+
+`status` prints what each film is for: direct play, HDR remux, multiple versions, forced video
+transcode, AV1, and audio and subtitle selection. Every frame shows the film title and a running
+clock, so a screenshot shows which item is playing and where a seek landed. The Catalog library has
+1,500 titles for paging, search and scrolling.
+
+The repository holds only the recipe (`scripts/fixture_media.py`), the pinned image digests and the
+small manifest. Media, server states and tokens stay in `~/.cache/labstream/fixture-servers`, or
+`LABSTREAM_FIXTURE_CACHE`. Each machine generates its own copy, and `up` fails when a server reports a
+library that differs from the manifest. Item IDs, tokens and exact file bytes can differ between
+machines, so tests must look items up instead of hard-coding IDs. After an intended change to the
+media or an image, run `reset`, review `verify`, then record it with `verify --update`.
+
+Debug and PerformanceAudit builds open a session directly with the arguments from
+`scripts/fixture-servers.py launch-args plex|jellyfin|emby`. The app accepts them only for loopback
+HTTP addresses and keeps the session in memory. Plex runs without an account, so Plex sign-in and
+plex.tv discovery are not covered. The servers listen on loopback only and use at most four CPU
+cores each.
+
+The app check asks for Original quality, and prints how each film was delivered. Pass
+`--quality 8000` to repeat it with the app's default remote limit.
+
+These checks do not replace hardware, HDR, private corpus or remote-network evidence.
+
+### Benchmarks
+
+`scripts/fixture-benchmark.py` launches a PerformanceAudit build and repeats one journey on each
+server: open Home, open the 1,500-title Catalog, search, open a film, play it, then sit idle. Two
+launches per server take about two minutes in total. It is a separate lane and never part of the
+hosted, smoke or affected suites.
+
+```sh
+scripts/fixture-servers.py reset
+scripts/fixture-benchmark.py --name before
+# make the change
+scripts/fixture-servers.py reset
+scripts/fixture-benchmark.py --compare build/fixture-benchmark/before.json
+```
+
+A small proxy between the app and each server adds 40 ms to every request, so extra round trips show
+up as time, and counts the requests. Request and repeat counts barely vary between runs, even on a
+busy Mac, so treat a change in them as real. Times come from the app's existing performance spans.
+Compare them only on the same Mac under similar load. A slow result never fails the command.
+
+Results stay in the ignored `build/fixture-benchmark/` directory, with tokens and session values
+removed from the recorded requests. The numbers describe a Mac on loopback. They do not replace
+device, tvOS, memory or energy measurements.
+
 ## Optional live-server checks
 
 Live probes are opt-in and must stay secret-gated. They validate real Plex/Jellyfin/Emby wire

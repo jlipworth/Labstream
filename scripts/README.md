@@ -353,6 +353,20 @@ not read a token environment file:
 Outputs live under `build/probes/<probe>/<timestamp>/` unless `LABSTREAM_PROBE_OUTPUT_DIR` is set,
 and are local evidence, not publication-ready artifacts.
 
+## Local fixture servers
+
+See [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers) for setup and limits.
+
+- `fixture-servers.py` — `up`, `reset`, `status`, `verify`, `down` and `launch-args` for real Plex,
+  Jellyfin and Emby servers in Docker. Media comes from `fixture_media.py` and is never committed.
+  `fixture-servers-manifest.json` records the library each server must report.
+- `fixture-app-check.py` — plays every film from every server in an isolated Mac build. Limit it with
+  `--backend` and `--film`.
+- `fixture-benchmark.py` — counts requests and times each step in the optimized Mac app. Use
+  `--compare` with an earlier result to see what a change did.
+- `fixture-simulator-check.py` — signs in, browses and plays on one worktree simulator. Needs
+  `--allow-simulator` and always shuts the simulator down.
+
 ## Opt-in live-server probes
 
 Start from `plex-live.env.example`, `emby-live.env.example`, or `jellyfin-live.env.example` where
@@ -362,6 +376,7 @@ unified entrypoint:
 ```sh
 scripts/live-probe.sh --list
 scripts/live-probe.sh <probe-name>
+scripts/live-probe.sh --fixtures [probe-name]   # local fixture servers; every probe by default
 ```
 
 ### Plex decisions, browsing, state, and downloads

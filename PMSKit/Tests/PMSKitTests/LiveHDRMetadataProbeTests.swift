@@ -163,7 +163,9 @@ struct LiveHDRMetadataProbeTests {
             URLQueryItem(name: "Limit", value: "60"),
         ]
         var request = URLRequest(url: components.url!)
+        // Jellyfin 12 rejects the legacy X-Emby-Token header, and Emby needs it.
         request.setValue(token, forHTTPHeaderField: "X-Emby-Token")
+        request.setValue("MediaBrowser Token=\"\(token)\"", forHTTPHeaderField: "Authorization")
         let (data, status) = try await transport.send(request)
         print(">>> LIVE [\(label)] items HTTP \(status), bytes=\(data.count)")
         #expect(status == 200)

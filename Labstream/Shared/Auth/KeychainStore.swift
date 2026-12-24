@@ -36,12 +36,12 @@ import Security
 /// When a synced Plex token is successfully read, any pre-sync device-local Plex token is
 /// deleted so a later synced/global sign-out cannot re-promote stale local credentials.
 final class KeychainStore {
-    #if DEBUG
-    // Explicit UI fixtures live for one app launch, including backend selection
+    #if DEBUG || PERFORMANCE_AUDIT
+    // Explicit fixture launches keep credentials for one app launch, including backend selection
     // and device identity. Never consult Keychain or the simulator file fallback.
     private var fixtureValues: [String: String]?
 
-    static func uiFixture() -> KeychainStore {
+    static func inMemory() -> KeychainStore {
         let store = KeychainStore(synchronizesPlexToken: false)
         store.fixtureValues = [:]
         return store
@@ -129,7 +129,7 @@ final class KeychainStore {
     /// Insert or update the value for `account`.
     @discardableResult
     func save(_ value: String, for account: String) -> Bool {
-        #if DEBUG
+        #if DEBUG || PERFORMANCE_AUDIT
         if fixtureValues != nil {
             fixtureValues?[account] = value
             return true
@@ -171,7 +171,7 @@ final class KeychainStore {
 
     /// Read the value for `account`, or `nil` if absent.
     func read(_ account: String) -> String? {
-        #if DEBUG
+        #if DEBUG || PERFORMANCE_AUDIT
         if let fixtureValues { return fixtureValues[account] }
         #endif
         if usesDevelopmentFileStorage {
@@ -238,7 +238,7 @@ final class KeychainStore {
     /// via iCloud Keychain) and any legacy device-local copy.
     @discardableResult
     func delete(_ account: String) -> Bool {
-        #if DEBUG
+        #if DEBUG || PERFORMANCE_AUDIT
         if fixtureValues != nil {
             fixtureValues?.removeValue(forKey: account)
             return true

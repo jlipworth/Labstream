@@ -62,13 +62,13 @@ struct ArtworkShimmerClockTests {
 @MainActor
 struct DebugUITestLaunchConfigurationTests {
     @Test func fixtureSignInStateIsLocalToOneLaunch() throws {
-        let store = KeychainStore.uiFixture()
+        let store = KeychainStore.inMemory()
         let client = try #require(store.clientIdentifier())
         #expect(store.saveSelectedBackend(.emby))
         #expect(store.selectedBackend == .emby)
         #expect(store.saveToken("fixture-only"))
         #expect(store.clientIdentifier() == client)
-        let nextLaunch = KeychainStore.uiFixture()
+        let nextLaunch = KeychainStore.inMemory()
         #expect(nextLaunch.selectedBackend == .plex)
         #expect(nextLaunch.token == nil)
         #expect(nextLaunch.clientIdentifier() != client)
