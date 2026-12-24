@@ -1,0 +1,30 @@
+# Play the codec clips from real Plex, Jellyfin and Emby servers in the real Mac app (#658).
+#
+# Same trust boundary as macos.yml: local-backend steps run repo code directly on
+# the host, so this stays manual-only and main-only and never gains PR events.
+#
+# Runs only when a manual pipeline sets CODEC_SET to a `--set` name of scripts/codec-check.py.
+# macos.yml and tla.yml skip that pipeline, so the one Mac runner is not held by unrelated work.
+# The runner needs Docker, a logged-in desktop, and permission to control apps and record the
+# screen. See docs/MACOS-CI.md#codec-playback.
+when:
+  event: [manual]
+  branch: main
+  evaluate: 'CODEC_SET != ""'
+
+labels:
+  platform: darwin/arm64
+  backend: local
+  purpose: mac-ci
+
+steps:
+  - name: codec-playback
+    image: bash
+    commands:
+      - python3 scripts/codec-check.py --set "$${CODEC_SET}"
+  - name: stop-servers
+    image: bash
+    commands:
+      - python3 scripts/codec-check.py --down
+    when:
+      - status: [success, failure]

@@ -1,8 +1,9 @@
 # Native macOS CI
 
 Labstream keeps its portable Linux Woodpecker pipelines and adds a separate
-native Apple Silicon lane for Xcode-only validation. The lane is prepared in
-the repository but is not operational until a physical Mac agent is enrolled.
+native Apple Silicon lane for Xcode-only validation. Mac agents with the required
+labels are enrolled. The lane stays manual until the
+[activation checklist](#activation-checklist) is complete.
 
 ## Rollout state and trust boundary
 
@@ -25,7 +26,7 @@ repository trust have been validated on the real machine.
 trigger for the TLA+ model check (`scripts/check-tla-specs.sh` and
 `scripts/check-tla-drift.py`). It needs Homebrew `openjdk` on the runner and
 fails with a message when no JDK is found. `.woodpecker/hygiene.yml` validates
-both files with `scripts/validate-macos-pipeline.py`.
+these files and `.woodpecker/codecs.yml` with `scripts/validate-macos-pipeline.py`.
 
 ## What the job proves
 
@@ -61,6 +62,27 @@ The workflow never requests signing, provisioning, a developer identity,
 physical devices, TestFlight, or App Store access. It also does not boot a
 simulator. Simulator launch smoke, artifact upload behavior, cancellation
 behavior, and cleanup must be validated after the physical runner exists.
+
+## Codec playback
+
+`.woodpecker/codecs.yml` runs the [codec check](TESTING-STRATEGY.md#codec-check): it plays short
+clips of the codecs found in films, TV and music from local Plex, Jellyfin and Emby servers in the
+real Mac app. It has the same labels and trust boundary as the other native jobs. It runs only when
+a manual pipeline on `main` sets `CODEC_SET`, and the build and TLA+ jobs skip that pipeline:
+
+```sh
+woodpecker-cli pipeline create --branch main --var CODEC_SET=all jlipworth/Labstream
+```
+
+The job opens real windows, so it needs more from the runner than a build does:
+
+- Docker, for the servers and for making the clips;
+- the agent running inside a logged-in desktop session, not as a background daemon;
+- Accessibility and Screen Recording permission for the agent, granted once by hand;
+- about 10 GB free for the server images, clips and one Mac build.
+
+Without the permissions the check stops with `Blocked` and never reports a pass. This job has not
+run on an enrolled agent yet. Until it has, run the same command on a development Mac.
 
 ## Runner prerequisites
 

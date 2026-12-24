@@ -536,6 +536,50 @@ the requested segment before diagnosing the player’s seek or buffer reading.
 
 These checks do not replace hardware, HDR, private corpus or remote-network evidence.
 
+### Codec check
+
+`scripts/codec-check.py` plays a short clip of each codec found in films, TV and music from real
+Plex, Jellyfin and Emby servers in the real Mac app, and compares the result with
+`scripts/codec-check-expected.json`. It starts its own servers, so it never touches the fixture
+servers above. It needs Docker, and Accessibility and Screen Recording permission for the terminal.
+
+| Command | Use |
+| --- | --- |
+| `scripts/codec_media.py --list` | List the clips. |
+| `scripts/codec-check.py` | Build the clips and the app, then play every clip on every server, in about ten minutes. |
+| `scripts/codec-check.py --backend emby --clip hevc-hev1 --skip-build` | Repeat part of it with the app already built. |
+| `scripts/codec-check.py --update` | Record the results as the expected ones. Look at the screenshots first. |
+| `scripts/codec-check.py --down` | Delete its servers. The clips stay in the cache. |
+
+The repository holds only the recipe, `scripts/codec_media.py`. It makes the clips on each machine with
+pinned tools, checks each one with ffprobe, and decodes it in full. Formats that free tools cannot
+make come from FFmpeg's public test samples, pinned by checksum. No clip comes from a real film. The
+clips take about 270 MB in the same cache as the fixture media.
+
+For each clip the check records:
+
+- **delivery** — what Stats says the server did, and what this device receives;
+- **stream** — the codec, HDR type and channels in the bytes the server sent, read by a small
+  recording proxy. A direct play is the original file, already checked when it was made;
+- **picture** — the six colour bars in two screenshots, and a white mark whose position gives the time
+  of the frame. A black or frozen picture, or one more than 1.5 seconds away from the player's clock,
+  fails;
+- **seek** — the same after skipping ten seconds;
+- **sound** — the tone in each channel of the delivered bytes, or its level for a public sample.
+
+Songs are played from an album. They have no picture, and the check does not skip through them.
+
+Any difference from the recorded result fails, so a server or app change that starts re-encoding a
+format shows up. An entry with a `problem` note is a known defect. It passes while it stays the same,
+and fails when it changes, including when it is fixed. A problem that comes and goes lists every
+outcome seen. `not checked` means the script could not drive the app or Plex could not download a
+decoder. It is tried twice, never recorded, and says nothing about the codec. Screenshots, measured
+times and delivered streams stay in the ignored `build/codec-check/` directory.
+
+The check does not listen to the speakers. HDR output, Atmos, other Apple devices and slow networks
+still need their own evidence. Results also depend on the Mac: one that decodes AV1 in hardware may
+not need the conversion recorded here. [The CI job](MACOS-CI.md#codec-playback) runs the same command.
+
 ### Benchmarks
 
 `scripts/fixture-benchmark.py` launches a PerformanceAudit build and repeats one journey on each
