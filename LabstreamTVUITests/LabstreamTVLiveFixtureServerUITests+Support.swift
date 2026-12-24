@@ -100,9 +100,11 @@ extension LabstreamTVLiveFixtureServerUITests {
     }
 
     /// `status` is nil when the connection fails.
-    func fetch(_ url: URL, posting body: Data? = nil) -> (status: Int?, body: String) {
+    func fetch(_ url: URL, method: String? = nil, posting body: Data? = nil,
+               headers: [String: String] = [:]) -> (status: Int?, body: String) {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
-        request.httpMethod = body == nil ? "GET" : "POST"
+        request.httpMethod = method ?? (body == nil ? "GET" : "POST")
+        request.allHTTPHeaderFields = headers
         request.httpBody = body
         let done = expectation(description: "fetch \(url.lastPathComponent)")
         nonisolated(unsafe) var result: (status: Int?, body: String) = (nil, "")

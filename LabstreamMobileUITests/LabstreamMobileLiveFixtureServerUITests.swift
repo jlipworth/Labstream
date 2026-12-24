@@ -49,8 +49,10 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
     @MainActor
     private func scroll(to element: XCUIElement, in app: XCUIApplication) {
         // A card that is only partly on screen can be hittable and still ignore a tap at its center.
-        // The iPhone's tab bar covers the bottom of the screen. The iPad's is at the top.
-        let covered: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 0 : 100
+        // The iPhone's tab bar covers the bottom of the screen. The iPad's is at the top and the
+        // Duo's is at the side.
+        let bottomBar = UIDevice.current.userInterfaceIdiom != .pad && app.verticalTabColumn(in: app.sceneFrame) == nil
+        let covered: CGFloat = bottomBar ? 100 : 0
         func inView() -> Bool {
             guard element.exists else { return false }
             // Asking whether an off-screen element is hittable fails the test.
@@ -127,8 +129,10 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
             let app = try launch(backend)
             let header = app.staticTexts[title].firstMatch
             scroll(to: header, in: app)
-            let rail = app.scrollViews.matching(NSPredicate(format: "identifier BEGINSWITH %@", "labstream.home.rail."))
-                .containing(NSPredicate(format: "label BEGINSWITH %@", "Fen Light")).firstMatch
+            // Cards leave the row as it scrolls, so find it by a card once and then keep its own ID.
+            let rail = app.scrollViews[app.scrollViews
+                .matching(NSPredicate(format: "identifier BEGINSWITH %@", "labstream.home.rail."))
+                .containing(NSPredicate(format: "label BEGINSWITH %@", "Fen Light")).firstMatch.identifier]
             func card(_ film: String) -> XCUIElement {
                 rail.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", film)).firstMatch
             }
@@ -139,7 +143,8 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
             XCTAssertEqual(first.minY, second.minY, accuracy: 1)
             XCTAssertLessThanOrEqual(header.frame.maxY, first.minY, "cards start below their own header")
             checkpoint("\(backend)-mixed-artwork")
-            let last = card("Echo Valley")
+            // Jellyfin and Emby leave out Echo Valley because it is already watched.
+            let last = card(backend == "plex" ? "Echo Valley" : "Copper Lantern")
             for _ in 0..<6 where !(last.exists && app.sceneFrame.contains(last.frame) && last.isHittable) {
                 rail.swipeLeft()
             }

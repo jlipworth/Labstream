@@ -586,15 +586,32 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
         assertFocus(tab("Music", in: app), in: app, "Stopping leaves focus on screen")
     }
 
+    /// The app reports music to Plex only, so other servers never list a song it played. Marks songs
+    /// played on the server instead, the last one most recently, and undoes it after the test.
+    private func markPlayedOnJellyfin(_ songs: [String]) throws {
+        let arguments = try fixtureServerApp("jellyfin").launchArguments
+        func value(_ flag: String) throws -> String { arguments[try XCTUnwrap(arguments.firstIndex(of: flag)) + 1] }
+        let user = try value("--fixture-server-url") + "/Users/" + value("--fixture-server-user")
+        let headers = ["Authorization": "MediaBrowser Token=\"\(try value("--fixture-server-token"))\""]
+        struct Page: Decodable {
+            struct Item: Decodable { let Id: String, Name: String }
+            let Items: [Item]
+        }
+        let list = try XCTUnwrap(URL(string: user + "/Items?Recursive=true&IncludeItemTypes=Audio"))
+        let items = try JSONDecoder().decode(Page.self, from: Data(fetch(list, headers: headers).body.utf8)).Items
+        for (index, song) in songs.enumerated() {
+            let id = try XCTUnwrap(items.first { $0.Name == song }?.Id, song)
+            let played = user + "/PlayedItems/" + id
+            let mark = try XCTUnwrap(URL(string: played + "?datePlayed=2026-01-0\(index + 1)T00:00:00Z"))
+            XCTAssertEqual(fetch(mark, method: "POST", headers: headers).status, 200, song)
+            let undo = try XCTUnwrap(URL(string: played))
+            addTeardownBlock { @MainActor in _ = self.fetch(undo, method: "DELETE", headers: headers) }
+        }
+    }
+
     func testStopsFromNowPlayingAndStartsAnotherRecentSong() throws {
-        // Jellyfin lists a song as played once it starts, and Music reads the list when it loads.
-        var (app, _) = try playBlueHour()
-        try select(app.buttons["Next track"], in: app)
-        let changed = expectation(for: NSPredicate(format: "value BEGINSWITH %@", song(2)),
-                                  evaluatedWith: nowPlaying(in: app))
-        XCTAssertEqual(XCTWaiter().wait(for: [changed], timeout: 10), .completed)
-        app.terminate()
-        app = try launch("jellyfin")
+        try markPlayedOnJellyfin([song(1), song(2)])
+        let app = try launch("jellyfin")
         try openTab("Music", in: app)
         let latest = button(song(2), in: app), earlier = button(song(1), in: app)
         // The third row is built only once the page scrolls near it.

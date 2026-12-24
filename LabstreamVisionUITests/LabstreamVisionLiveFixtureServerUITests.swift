@@ -16,11 +16,12 @@ final class LabstreamVisionLiveFixtureServerUITests: XCTestCase {
     func testHomeOpensAFilmPlaysAndReturns() throws {
         let app = try launch("plex")
         XCTAssertTrue(app.buttons["house"].isSelected, "Home tab is selected at launch")
-        let film = titleButton(app, "Amber Coast")
+        // This episode plays without conversion and starts four minutes in.
+        let film = titleButton(app, "Atlas Station")
         XCTAssertTrue(film.waitForExistence(timeout: 20))
         checkpoint("home")
         film.tap()
-        let summary = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Synthetic fixture. H.264")).firstMatch
+        let summary = app.staticTexts.matching(NSPredicate(format: "label == %@", "Synthetic fixture S01E03.")).firstMatch
         XCTAssertTrue(summary.waitForExistence(timeout: 10), "detail page for the tapped film")
         let play = app.buttons.matching(NSPredicate(format: "label IN %@", ["Play", "Resume"])).firstMatch
         XCTAssertTrue(play.waitForExistence(timeout: 10))
@@ -29,6 +30,8 @@ final class LabstreamVisionLiveFixtureServerUITests: XCTestCase {
 
         let pause = app.buttons["Pause"].firstMatch
         XCTAssertTrue(pause.waitForExistence(timeout: 45), "the film started")
+        let clock = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "4:(0[1-9]|[1-5][0-9])")).firstMatch
+        XCTAssertTrue(clock.waitForExistence(timeout: 30), "the clock moves on from the resume point")
         pause.tap()
         XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 5))
         let close = app.buttons["Close"].firstMatch

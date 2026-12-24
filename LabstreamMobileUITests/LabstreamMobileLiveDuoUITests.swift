@@ -64,7 +64,7 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
             album.tap()
             let song = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Blue Hour Track 01")).firstMatch
             XCTAssertTrue(song.waitForExistence(timeout: 10))
-            if !song.isHittable { app.swipeUp(velocity: .slow) }
+            for _ in 0..<4 where !song.isHittable { drag(app, from: 0.7, to: 0.5) }
             song.tap()
             let title = app.buttons["Open Now Playing"].firstMatch
             XCTAssertTrue(title.waitForExistence(timeout: 15))
@@ -110,7 +110,10 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
         XCTAssertTrue(card.isHittable, "first card hittable (\(label))")
         checkpoint("duo-home-\(label)")
         try checkWideRail(in: app, column: column, window: window, label: label)
-        for _ in 0..<6 where !card.isHittable { app.swipeDown(velocity: .slow) }
+        // Lower rails hold other Atlas Station cards, so go all the way back to the first rail.
+        let top = app.staticTexts["Continue Watching"].firstMatch
+        for _ in 0..<12 where !(top.exists && top.isHittable) { drag(app, from: 0.3, to: 0.8) }
+        XCTAssertTrue(top.isHittable && card.isHittable, "back at the top of Home (\(label))")
         // The Settings toolbar item sits in the column, never over a card.
         let settings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.exists && settings.isHittable, "Settings toolbar item (\(label))")
@@ -206,6 +209,15 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
         return app
     }
 
+    /// Scrolls between two heights, as fractions of the screen. A whole swipe can carry a rail past
+    /// the short landscape screen, and `swipeDown` does nothing in landscape-right.
+    @MainActor
+    private func drag(_ app: XCUIApplication, from: CGFloat, to: CGFloat) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: from))
+        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: to)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+    }
+
     /// The film rail is wider than the folded screen, so one card is cut off at the column.
     @MainActor
     private func checkWideRail(in app: XCUIApplication, column: CGRect, window: CGRect, label: String) throws {
@@ -213,9 +225,9 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
         let cards = app.scrollViews.matching(NSPredicate(format: "identifier BEGINSWITH %@", "labstream.home.rail."))
             .containing(NSPredicate(format: "label BEGINSWITH %@", "Fen Light")).firstMatch
             .buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "labstream.home."))
-        for _ in 0..<8 where !(viewAll.exists && viewAll.isHittable && cards.firstMatch.exists
+        for _ in 0..<16 where !(viewAll.exists && viewAll.isHittable && cards.firstMatch.exists
             && cards.firstMatch.frame.maxY <= window.maxY) {
-            app.swipeUp(velocity: .slow)
+            drag(app, from: 0.7, to: 0.5)
         }
         XCTAssertTrue(viewAll.isHittable, "View All (\(label))")
         assertClear(viewAll, of: column, window: window, context: "View All \(label)")
