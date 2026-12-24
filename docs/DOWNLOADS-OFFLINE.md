@@ -163,8 +163,11 @@ Rules that follow from this:
     finished task does not drop it either. Relaunch leaves an exact-attempt, finished segment
     on a paused row for its pending callback. An aligned, complete first segment on an empty
     file can establish the first validator. Other adopted segments must match the pinned one.
-    If recovery counts a queued first segment as live and the session then rejects it for
-    being short, the row can stay active at zero bytes without requesting a replacement
+    When a redelivered first segment is too short to establish a pin, the session discards
+    it even if it carries an ETag. After confirming an empty checkpoint, a still-active
+    attempt without a replacement requests a new authenticated range from byte zero.
+    Three consecutive rebuilds are allowed within the session. Another rejection, or a
+    wake with only time left to save progress, pauses the download and offers Resume
     ([#627](https://github.com/jlipworth/Labstream/issues/627)).
   - The watchdog charges a restart after the verdict commits. Capture reserves the attempt
     before the filesystem move so the watchdog cannot cancel a finished body in that window.

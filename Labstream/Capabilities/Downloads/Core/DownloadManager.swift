@@ -1772,7 +1772,12 @@ extension DownloadManager {
     func startAttemptStillCurrent(_ handle: DownloadStartAttemptHandle,
                                   backend: String,
                                   phase: String) -> Bool {
-        guard session.rangeRequestRebuildIsCurrent(for: handle.ratingKey) else { return false }
+        session.rangeRequestRebuildIsCurrent(for: handle.ratingKey)
+            && startSlotAndRowAreCurrent(handle, backend: backend, phase: phase)
+    }
+
+    private func startSlotAndRowAreCurrent(_ handle: DownloadStartAttemptHandle,
+                                           backend: String, phase: String) -> Bool {
         let row = store.record(for: handle.ratingKey)
         let verdict = DownloadStartGuardPolicy.verdict(
             tokenIsCurrent: startAttempts.isCurrent(handle.ratingKey, id: handle.attemptID),
@@ -1815,13 +1820,12 @@ extension DownloadManager {
             attemptID: handle.attemptID,
             replacing: handle.expectedPreviousOwner
         )
-        guard startAttemptStillCurrent(handle, backend: backend, phase: "persist_seed_resolved") else { return false }
-        switch result {
-        case .committed(let key) where key.attemptID == handle.attemptID:
-            guard startAttemptStillCurrent(handle, backend: backend, phase: "persist_seed_committed") else { return false }
-            guard session.advanceRangeRequestRebuild(to: key, replacing: handle.expectedPreviousOwner) else {
-                return false
-            }
+        // After the compare-and-swap, the predecessor no longer owns the row. Check
+        // the manager's slot and pause/delete guards first, then validate the old
+        // retry generation and transfer it to the committed successor in one step.
+        guard startSlotAndRowAreCurrent(handle, backend: backend, phase: "persist_seed_resolved") else { return false }
+        if case .committed(let key) = result, key.attemptID == handle.attemptID {
+            guard session.advanceRangeRequestRebuild(to: key, replacing: handle.expectedPreviousOwner) else { return false }
             if let previousOwner = handle.expectedPreviousOwner,
                previousOwner != key.attemptID {
                 let previousKey = DownloadAttemptKey(
@@ -1831,6 +1835,11 @@ extension DownloadManager {
             }
             scheduleEarlyPosters(for: [record])
             return true
+        }
+        // A rejected seed did not authorize a handoff. Only the original request may
+        // surface this failure.
+        guard session.rangeRequestRebuildIsCurrent(for: handle.ratingKey) else { return false }
+        switch result {
         case .committed:
             lastError[handle.ratingKey] = .transferFailed(
                 "Download ownership changed before the transfer could start."

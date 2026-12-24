@@ -5201,23 +5201,25 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             return
         }
 
-        // The first exact-attempt segment may establish a validator only on an empty
-        // destination and with a correctly aligned, complete segment response.
-        let alignedEmptyHead = entry.baseOffset == 0 && workingSize == 0
+        // A short redelivery cannot establish a pin, but rejecting it still leaves
+        // the same hole at byte zero as a complete response with no validator (#627).
+        let alignedEmptyHead = entry.baseOffset == 0 && durableBytesBeforeWrite == 0
             && write == .append && contentRangeStart == 0 && contentRangeTotal != nil
             && totalAgreesWithRow && entry.segmentLength != nil
+        let canEstablishPin = alignedEmptyHead && workingSize == 0
             && fileSize(at: stash) == expectedRangeBodyBytes(entry: entry)
         if unowned,
            case .discard(let reason) = StaticRangeTrainIntegrityPolicy.unownedBodyValidatorDecision(
                storedValidator: store.rangeValidator(for: entry.attemptKey),
-               responseValidator: validator, alignedEmptyHead: alignedEmptyHead) {
+               responseValidator: validator, alignedEmptyHead: canEstablishPin) {
             try? fileManager.removeItem(at: stash)
             // No working-path mutation remains; let the checkpoint artifact acquire its lease.
             if let lease = replacementLease { store.releasePathLease(lease); replacementLease = nil }
+            let currency = checkpointCurrency(for: entry.attemptKey)
             withDurableStaticCheckpoint(for: entry.attemptKey, expectedBytes: entry.expectedBytes,
                 context: "unowned_validator") { [self] durableBytes in
-                if alignedEmptyHead && durableBytes == 0 && store.record(for: entry.attemptKey)?.status != .paused {
-                    continueRangeAfterBody(entry: entry, partialSize: durableBytes)
+                if alignedEmptyHead && durableBytes == 0 && currency.trainEpoch == bodyTrainEpoch {
+                    recoverRejectedRangeHead(currency)
                 }
                 DownloadDiagnostics.record("downloads.range_unknown_task_finish", for: entry.ratingKey, fields: [
                     "offset": .int(entry.baseOffset),
@@ -6091,6 +6093,49 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                                                segmentLength: entry.segmentLength)
     }
 
+    /// The checkpoint has been confirmed empty. A redelivered task has no authenticated
+    /// request. Do not displace a live replacement or start behind a pause or deletion.
+    private func recoverRejectedRangeHead(_ currency: DelayedRangeRetryCurrency) {
+        let key = currency.attemptKey
+        guard let lifecycle = store.lifecycleState(for: key)?.lifecycle,
+              lifecycle == .transferring || lifecycle == .admitted,
+              !backgroundWakeCoordinator.hasGrace(for: key) else { return }
+        let retry = lock.withLock { () -> StaticRangeRetryAttempt? in
+            guard isDelayedRetryCurrentLocked(currency),
+                  !rangeInflight.values.contains(where: { $0.attemptKey == key }),
+                  !claimedRangeBodyURLs.values.contains(where: {
+                      $0.key == key && $0.trainEpoch == currency.trainEpoch && $0.offset == 0
+                  }) else { return nil }
+            return staticRangeRetryBudget.recordOffsetMismatch(key: staticRangeRetryKey(for: key), segmentOffset: 0)
+        }
+        guard let retry, isDelayedRetryCurrent(currency) else { return }
+        if !retry.isExhausted && !backgroundWakeCoordinator.isWindingDown {
+            requestRangeContinuation(for: key, partialSize: 0, reason: .requestRebuildNeeded, currency: currency)
+            return
+        }
+        // An unowned body must never terminally fail the row. As on rebuild timeout,
+        // leave an explicit Resume action instead of an active row with no work.
+        let parked = submitLifecycleEvent(.rebuildExpired, for: key, phase: "rejected_head_park")
+        guard case .accepted(.applied, _) = resolveLifecycleSubmission(parked) else { return }
+        DownloadDiagnostics.record("downloads.range_request_rebuild_parked", for: key.ratingKey,
+            fields: ["checkpoint_bytes": .int(0),
+                     "reason": .label(retry.isExhausted ? "rejected_head_exhausted" : "wake_winding_down")])
+        onError?(key, .interruptedResumable)
+    }
+
+    /// Hold the background completion handler until the replacement task registers
+    /// (#212). Persist the continuation first so a second relaunch can recover it.
+    private func requestRangeContinuation(for key: DownloadAttemptKey, partialSize: Int,
+                                          reason: BackgroundRangeRequestReason,
+                                          currency: DelayedRangeRetryCurrency? = nil) {
+        DownloadDiagnostics.record("downloads.range_request_rebuild_needed", for: key.ratingKey,
+            fields: ["bytes": .bytes(partialSize)])
+        beginRangeRequestRebuildGrace(for: key)
+        _ = resolveLifecycleSubmission(submitLifecycleEvent(
+            .transferRebuilding, for: key, phase: "continue_request_needed"))
+        requestRangeRebuild(for: key, reason: reason, currency: currency)
+    }
+
     /// Start a fresh open-ended Range remainder if we still hold the request (same launch);
     /// otherwise persist a system-resume intent so DownloadManager rebuilds the request and
     /// continues from the durable partial (a relaunch-adopted task has no in-memory request — its
@@ -6116,17 +6161,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         case .halted:
             return
         case .requestNeeded(let reason):
-            DownloadDiagnostics.record("downloads.range_request_rebuild_needed", for: entry.ratingKey,
-                fields: ["bytes": .bytes(partialSize)])
-            // Persist active system-resume intent before the in-memory callback. If the app is killed
-            // again before DownloadManager rebuilds the authenticated request, launch reconciliation
-            // can derive that this non-user-paused row should continue from the durable checkpoint.
-            // Hold the background completion handler across the rebuild (#212): without this hold the
-            // gate hits zero the moment the append returns, the handler fires, and the OS suspends
-            // the app before the next task is created — the decisive half of the off-head stall.
-            beginRangeRequestRebuildGrace(for: entry.attemptKey)
-            _ = resolveLifecycleSubmission(submitLifecycleEvent(.transferRebuilding, for: entry.attemptKey, phase: "continue_request_needed"))
-            requestRangeRebuild(for: entry.attemptKey, reason: reason)
+            requestRangeContinuation(for: entry.attemptKey, partialSize: partialSize, reason: reason)
             return
         case .startInSession:
             guard let request = entry.request else { return }

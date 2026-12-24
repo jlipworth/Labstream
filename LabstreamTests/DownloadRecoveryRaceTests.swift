@@ -240,6 +240,30 @@ struct DownloadRecoveryRaceTests {
 
     enum RejectedHead: CaseIterable { case fullWithoutTag, shortWithoutTag, shortWithTag }
 
+    /// The store rejects a file-size read if the row changed during the stat. Retry
+    /// only that inconclusive observation. A nonzero size must fail immediately.
+    @MainActor
+    private func requireEmptyCheckpoint(_ store: DownloadStore, for key: DownloadAttemptKey) async throws {
+        var observed: Int?
+        try #require(await wait {
+            observed = store.durableStaticRangeCheckpointSize(for: key)
+            return observed != nil
+        })
+        try #require(observed == 0)
+    }
+
+    private func receiveUntrackedHead(_ response: RejectedHead, total: Int,
+                                      session: BackgroundDownloadSession, request: TestHeldURLRequest) async throws {
+        let task = try #require(await session.healthTasksForTesting().first as? URLSessionDownloadTask)
+        try #require(request.range == "bytes=0-\(total - 1)")
+        let returned = response == .fullWithoutTag ? total : total / 2
+        var headers = ["Content-Range": "bytes 0-\(returned - 1)/\(total)", "Content-Length": "\(returned)"]
+        if response == .shortWithTag { headers["ETag"] = "\"v1\"" }
+        request.respond(status: 206, body: body.prefix(returned), headers: headers)
+        try #require(await wait { task.countOfBytesReceived == Int64(returned) })
+        session.forgetRangeTaskForTesting(task.taskIdentifier)
+    }
+
     /// The delegate adopts an untracked first response just before a
     /// reconciliation. Its queued work protects the row until the
     /// validator check. A rejected body must leave a way to continue.
@@ -247,25 +271,17 @@ struct DownloadRecoveryRaceTests {
     @Test(arguments: RejectedHead.allCases)
     func rejectedAdoptedHeadLeavesWork(_ response: RejectedHead) async throws {
         let total = min(body.count, StaticRangeTransferConfiguration.segmentBytes)
-        let short = response != .fullWithoutTag
-        let returned = short ? total / 2 : total
         let (manager, store, session, key, requests, _) = try await startManagedRange(total: total)
-        let rebuilt = TestLockedBox(false)
-        session.onRangeRequestNeeded = { owner, reason, _ in
-            rebuilt.withValue { $0 = owner == key && reason == .requestRebuildNeeded }
+        let rebuilds = TestLockedBox<[Bool]>([])
+        session.onRangeRequestNeeded = { owner, reason, currency in
+            rebuilds.withValue { $0.append(owner == key && currency.attemptKey == key && reason == .requestRebuildNeeded) }
         }
         let dropped = P6Acknowledgement<Bool>()
         session.rangeTrackingDroppedForTesting = { dropped.signal($0 == key.ratingKey) }
         let recovered = P6Acknowledgement<Bool>()
         manager.foregroundRecoveryDidResolveForTesting = { recovered.signal($0) }
         let request = try #require(await requests.waitForFirst())
-        let task = try #require(await session.healthTasksForTesting().first as? URLSessionDownloadTask)
-        try #require(request.range == "bytes=0-\(total - 1)")
-        var headers = ["Content-Range": "bytes 0-\(returned - 1)/\(total)", "Content-Length": "\(returned)"]
-        if response == .shortWithTag { headers["ETag"] = "\"v1\"" }
-        request.respond(status: 206, body: body.prefix(returned), headers: headers)
-        try #require(await wait { task.countOfBytesReceived == Int64(returned) })
-        session.forgetRangeTaskForTesting(task.taskIdentifier)
+        try await receiveUntrackedHead(response, total: total, session: session, request: request)
         let reset = P6Acknowledgement<Bool>()
         session.checkpointDidResolveForTesting = { reset.signal(true) }
         session.holdRangeIOForTesting()
@@ -284,14 +300,191 @@ struct DownloadRecoveryRaceTests {
         await manager.drainManagerOperationsForTesting()
         manager.refreshRecords()
         #expect(store.rangeValidator(for: key) == nil)
-        #expect(store.durableStaticRangeCheckpointSize(for: key) == 0)
-        let ownsWork = session.ownsInProgressStaticRangeWork(ratingKey: key.ratingKey)
-        let active = store.record(for: key)?.status.isActiveWork == true
-        let pending = manager.hasPendingStaticRangeResumes || manager.admission.supervised[key.ratingKey] != nil
-        if !short { #expect(rebuilt.value) }
-        withKnownIssue("#627: a short rejected head can leave a download with no work") {
-            #expect(!active || ownsWork || rebuilt.value || pending)
-        } when: { short }
+        try await requireEmptyCheckpoint(store, for: key)
+        #expect(rebuilds.value == [true])
+        #expect(session.ownsInProgressStaticRangeWork(ratingKey: key.ratingKey))
+        #expect(session.claimedRangeBodiesForTesting().isEmpty)
+        #expect(requests.count == 1)
+    }
+
+    @MainActor
+    @Test("Rejected first ranges exhaust a single budget across authenticated request replacements")
+    func rejectedHeadRebuildsAreBounded() async throws {
+        let total = min(body.count, StaticRangeTransferConfiguration.segmentBytes)
+        let (manager, store, session, initial, requests, finalizers) = try await startManagedRange(total: total)
+        defer { session.cancel(ratingKey: initial.ratingKey) }
+        let limit = StaticRangeRetryBudget().maxOffsetMismatchRetries
+        let rebuilds = TestLockedBox<[BackgroundDownloadSession.DelayedRangeRetryCurrency]>([])
+        session.onRangeRequestNeeded = { owner, reason, currency in
+            #expect(owner == currency.attemptKey && reason == .requestRebuildNeeded)
+            rebuilds.withValue { $0.append(currency) }
+        }
+        var key = initial
+        for cycle in 0...limit {
+            let sent = await requests.waitForCount(cycle + 1)
+            let request = try #require(sent.last)
+            try #require(sent.count == cycle + 1)
+            try await receiveUntrackedHead(cycle.isMultiple(of: 2) ? .shortWithTag : .shortWithoutTag,
+                                           total: total, session: session, request: request)
+            let reset = P6Acknowledgement<Bool>()
+            session.checkpointDidResolveForTesting = { reset.signal(true) }
+            request.complete()
+            try #require(await reset.wait(seconds: 5) == true)
+            await session.drainRangeIOForTesting()
+            #expect(store.rangeValidator(for: key) == nil)
+            try await requireEmptyCheckpoint(store, for: key)
+            #expect(session.claimedRangeBodiesForTesting().isEmpty)
+            if cycle == limit { break }
+
+            try #require(rebuilds.value.count == cycle + 1)
+            let currency = try #require(rebuilds.value.last)
+            try #require(currency.attemptKey == key)
+            // Use the manager's real ownership handoff. The synthetic request stands
+            // in for a backend rebuilding its authenticated URL.
+            var registration: Task<DownloadAttemptKey, Error>?
+            session.withRangeRequestRebuild(currency) {
+                registration = Task { @MainActor in
+                    var row = try #require(store.record(for: currency.attemptKey))
+                    let handle = try #require(manager.acquireStartAttempt(
+                        ratingKey: row.ratingKey, backend: "Plex", allowReplacingExistingActiveRow: true))
+                    let next = DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: handle.attemptID)
+                    row.attemptID = handle.attemptID
+                    try #require(await manager.persistAttemptSeed(row, for: handle, backend: "Plex"))
+                    try #require(BackgroundDownloadSession.rangeRequestRebuildCurrency?.attemptKey == next)
+                    try session.start(ratingKey: next.ratingKey, from: URL(string: "https://\(host)/rebuilt")!,
+                                      expectedBytes: total, byteRangeCheckpoint: true, resetRangeRestartCounters: false)
+                    return next
+                }
+            }
+            key = try await #require(registration).value
+        }
+        #expect(rebuilds.value.count == limit)
+        #expect(requests.count == limit + 1)
+        #expect(finalizers.count == 0)
+        #expect(store.record(for: key)?.status == .paused)
+        #expect(store.lifecycleState(for: key)?.history.pauseCause == .deferredResume)
+        #expect(!session.ownsInProgressStaticRangeWork(ratingKey: key.ratingKey))
+    }
+
+    enum HeadInterruption: CaseIterable { case pause, deletion, supersession }
+
+    @MainActor
+    @Test("Queued rejected heads respect the current owner", arguments: HeadInterruption.allCases)
+    func rejectedHeadDoesNotDisplaceWork(_ interruption: HeadInterruption) async throws {
+        let total = min(body.count, StaticRangeTransferConfiguration.segmentBytes)
+        let (_, store, session, key, requests, finalizers) = try await startManagedRange(total: total)
+        let rebuilds = TestLockedBox(0)
+        session.onRangeRequestNeeded = { _, _, _ in rebuilds.withValue { $0 += 1 } }
+        let dropped = P6Acknowledgement<Bool>()
+        session.rangeTrackingDroppedForTesting = { dropped.signal($0 == key.ratingKey) }
+        let reset = P6Acknowledgement<Bool>()
+        session.checkpointDidResolveForTesting = { reset.signal(true) }
+        let request = try #require(await requests.waitForFirst())
+        try await receiveUntrackedHead(.shortWithTag, total: total, session: session, request: request)
+        session.holdRangeIOForTesting()
+        do {
+            defer { session.releaseRangeIOForTesting() }
+            request.complete()
+            try #require(await dropped.wait(seconds: 5) == true)
+            switch interruption {
+            case .pause:
+                _ = store.submitLifecycleEvent(.pause(.user), for: key)
+            case .deletion:
+                try #require(await store.resolveRowDeletion(store.submitRemove(for: key)) == .removed(key))
+            case .supersession:
+                var row = try #require(store.record(for: key))
+                let successor = DownloadAttemptKey(ratingKey: key.ratingKey, attemptID: .init(uuid: UUID()))
+                row.attemptID = successor.attemptID
+                try #require(await store.createAttemptOwnedRecordAsync(row, attemptID: successor.attemptID,
+                                                                       replacing: key.attemptID) == .committed(successor))
+            }
+        }
+        if interruption == .pause {
+            try #require(await reset.wait(seconds: 5) == true)
+        }
+        await session.drainRangeIOForTesting()
+        #expect(rebuilds.value == 0)
+        #expect(finalizers.count == 0)
+        #expect(session.claimedRangeBodiesForTesting().isEmpty)
+        #expect(store.record(for: key.ratingKey)?.metadata?.rangeValidator == nil)
+        switch interruption {
+        case .pause:
+            #expect(store.lifecycleState(for: key)?.history.pauseCause == .user)
+        case .deletion:
+            #expect(store.record(for: key.ratingKey) == nil)
+        case .supersession:
+            #expect(store.record(for: key) == nil)
+            #expect(store.record(for: key.ratingKey)?.status == .downloading)
+        }
+    }
+
+    @MainActor
+    @Test("An untrusted duplicate cannot displace a live task or its pending rebuild", arguments: [false, true])
+    func rejectedHeadKeepsReplacement(rebuildPending: Bool) async throws {
+        let total = min(body.count, StaticRangeTransferConfiguration.segmentBytes)
+        let (_, store, session, key, requests, _) = try await startManagedRange(total: total)
+        let rebuilds = TestLockedBox(0)
+        session.onRangeRequestNeeded = { _, _, _ in rebuilds.withValue { $0 += 1 } }
+        let request = try #require(await requests.waitForFirst())
+        if rebuildPending {
+            try await receiveUntrackedHead(.shortWithoutTag, total: total, session: session, request: request)
+            let reset = P6Acknowledgement<Bool>()
+            session.checkpointDidResolveForTesting = { reset.signal(true) }
+            request.complete()
+            try #require(await reset.wait(seconds: 5) == true)
+            try #require(rebuilds.value == 1)
+        }
+        // The first request (or its replacement grace) already owns the head when
+        // the daemon delivers another untracked body for that exact attempt.
+        let working = try #require(store.attemptWorkingFileURL(for: key))
+        let stash = working.deletingLastPathComponent().appendingPathComponent("duplicate.body")
+        try body.prefix(total / 2).write(to: stash)
+        let reset = P6Acknowledgement<Bool>()
+        session.checkpointDidResolveForTesting = { reset.signal(true) }
+        session.applyFinishedHeldRangeBodyForTesting(
+            attemptKey: key, workingURL: working, expectedBytes: total, baseOffset: 0,
+            segmentLength: total, stash: stash, contentRangeStart: 0, adopted: true,
+            validator: "\"v1\"", contentRangeTotal: total)
+        try #require(await reset.wait(seconds: 5) == true)
+        await session.drainRangeIOForTesting()
+        #expect(!FileManager.default.fileExists(atPath: stash.path))
+        #expect(store.rangeValidator(for: key) == nil)
+        #expect(rebuilds.value == (rebuildPending ? 1 : 0))
+        #expect(session.isTrackingTransfer(ratingKey: key.ratingKey) == !rebuildPending)
+        #expect(session.ownsInProgressStaticRangeWork(ratingKey: key.ratingKey))
+        #expect(requests.count == 1)
+    }
+
+    @Test("A redelivered head rejected during the wake's persistence reserve leaves Resume available")
+    func rejectedHeadDuringWakeWindDown() async throws {
+        let fixture = try P6Fixture()
+        let store = fixture.store()
+        let key = try fixture.seed(store)
+        let clock = P6WakeClock()
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [], wakeClockHooks: clock.hooks,
+                                                releaseBackgroundCompletion: { _ in })
+        defer { clock.advance(to: 25); session.invalidateInjectedSessionForTesting() }
+        try prepare(session, fixture)
+        await activate(session)
+        session.noteBackgroundCompletionHandlerStored(identifier: BackgroundDownloadSession.identifier)
+        try clock.requireWakeTimers()
+        clock.advance(to: 21)
+        let working = try #require(store.attemptWorkingFileURL(for: key))
+        try Data().write(to: working)
+        let stash = fixture.directory.appendingPathComponent("short.body")
+        try Data([1]).write(to: stash)
+        let reset = P6Acknowledgement<Bool>()
+        session.checkpointDidResolveForTesting = { reset.signal(true) }
+        session.onRangeRequestNeeded = { _, _, _ in Issue.record("Started a rebuild while winding down") }
+        session.applyFinishedHeldRangeBodyForTesting(attemptKey: key, workingURL: working, expectedBytes: 2,
+            baseOffset: 0, segmentLength: 2, stash: stash, contentRangeStart: 0,
+            adopted: true, validator: "\"v1\"", contentRangeTotal: 2)
+        try #require(await reset.wait(seconds: 5) == true)
+        await session.drainRangeIOForTesting()
+        #expect(store.rangeValidator(for: key) == nil)
+        #expect(store.record(for: key)?.status == .paused)
+        #expect(store.lifecycleState(for: key)?.history.pauseCause == .deferredResume)
+        #expect(!session.ownsInProgressStaticRangeWork(ratingKey: key.ratingKey))
     }
 
     enum AdoptedSegment: CaseIterable {
@@ -411,7 +604,7 @@ struct DownloadRecoveryRaceTests {
             await session.drainRangeIOForTesting()
             let current = try #require(store.record(for: key))
             try #require(current.bytes == 0)
-            try #require(store.durableStaticRangeCheckpointSize(for: key) == 0)
+            try await requireEmptyCheckpoint(store, for: key)
             try #require(store.rangeValidator(for: key) == nil)
             #expect(current.metadata?.resumeDisplayBytes == nil)
             if cycle < limit { try #require(current.status == .downloading) }

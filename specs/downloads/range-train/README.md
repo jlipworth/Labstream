@@ -44,14 +44,18 @@ Recovery sees an untracked finish queued for disk work, then the validator check
 that body. The first segment returned only one of the two bytes requested. The file is
 still empty, so a scan for positive partials cannot restore work.
 
-- `Finding-R7-ShortHeadStranded` violates `EmptyCheckpointHasWork`. `Current-ShortHead`
+- `Faithful-R7-ShortHeadStranded` reproduces the former violation of `EmptyCheckpointHasWork`. `Current-ShortHead`
   separately checks that the short response cannot advance the checkpoint.
 - `Current-RejectedFullHead` checks that a complete response without a validator requests
-  a rebuild. `Proposed-R7-RebuildAtZero` extends that decision to a rejected short head.
+  a rebuild. `Current-R7-RebuildAtZero` checks the same decision for a rejected short head.
   This check covers restoring work and honoring Pause. It does not bound repeated retries.
 - `DownloadRecoveryRaceTests.rejectedAdoptedHeadLeavesWork` uses a real manager and a
   stubbed 206 response. It drops the in-memory task mapping to model redelivery, holds
   range I/O across foreground recovery and checks the outcome with and without an ETag.
+  `rejectedHeadRebuildsAreBounded` uses the manager's actual attempt commits to carry
+  the retry count across three replacements and checks that the fourth rejection pauses
+  the row. Other tests cover Pause, deletion, supersession, a live or pending replacement
+  and a background wake with only time left to persist changes.
 
 ## Key properties
 
@@ -64,7 +68,7 @@ still empty, so a scan for positive partials cannot restore work.
 List all configs with `scripts/check-tla-specs.sh --list --deep specs/downloads/range-train`.
 
 - `Current-*`, `Deep-*`, `Liveness-*`, `Faithful-*`, `Mutant-*`, `Proposed-*`.
-- **Open findings.** R7 is described above. The larger train model also checks the following cases.
+- **Open findings.** The larger train model also checks the following cases.
   - `Finding-R1-StrandedDrain` (`TrainNeverStranded`): a drain triggered by held-body removal can strand the train without refilling until foreground refresh heals it.
   - `Finding-R2-UndeliveredBodyLost` (`ReconcileKeepsUndeliveredBody`): reconcile can fail a row while the daemon still holds a finished, undelivered task for its attempt.
   - `Finding-R4-HeldBodiesStarveHead` (`TrainNeverWedged`, `SegBytes = 2`): held bodies after a mid-append crash can fill `Depth` and starve the gap at the checkpoint.

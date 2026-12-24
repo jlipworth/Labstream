@@ -255,6 +255,9 @@ final class BackgroundDownloadWakeCoordinator: @unchecked Sendable {
     func hasGrace(forRatingKey ratingKey: String) -> Bool {
         lock.withLock { graceGenerations.keys.contains { $0.ratingKey == ratingKey } }
     }
+    func hasGrace(for key: DownloadAttemptKey) -> Bool {
+        lock.withLock { graceGenerations[key] != nil }
+    }
     func beginGrace(for key: DownloadAttemptKey) -> GraceStart {
         lock.lock()
         nextGraceGeneration &+= 1
