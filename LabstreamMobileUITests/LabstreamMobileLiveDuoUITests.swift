@@ -112,7 +112,8 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
         try checkWideRail(in: app, column: column, window: window, label: label)
         // Lower rails hold other Atlas Station cards, so go all the way back to the first rail.
         let top = app.staticTexts["Continue Watching"].firstMatch
-        for _ in 0..<12 where !(top.exists && top.isHittable) { drag(app, from: 0.3, to: 0.8) }
+        // Short drags: a long one at the top pulls to refresh and empties the rails.
+        for _ in 0..<16 where !(top.exists && top.isHittable && card.isHittable) { drag(app, from: 0.4, to: 0.65) }
         XCTAssertTrue(top.isHittable && card.isHittable, "back at the top of Home (\(label))")
         // The Settings toolbar item sits in the column, never over a card.
         let settings = app.buttons["Settings"].firstMatch

@@ -95,11 +95,11 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         let play = app.buttons.matching(NSPredicate(format: "label IN %@", ["Play", "Resume"])).firstMatch
         XCTAssertTrue(play.waitForExistence(timeout: 20), "\(backend) detail")
         // A typical badge row shows the whole chapter count without horizontal scrolling. Longer formats
-        // and larger text can still scroll.
+        // and larger text can still scroll, and so can the folded Duo, whose side bar narrows the row.
         let chapters = app.staticTexts["5 chapters"].firstMatch
         XCTAssertTrue(chapters.waitForExistence(timeout: 10), "\(backend) chapter count")
         for viewport in app.scrollViews.containing(.staticText, identifier: "5 chapters").allElementsBoundByIndex
-        where viewport.frame.width > 0 {
+        where viewport.frame.width > 0 && app.verticalTabColumn(in: app.sceneFrame) == nil {
             XCTAssertLessThanOrEqual(chapters.frame.maxX, viewport.frame.maxX + 0.5, "\(backend) chapters clipped")
         }
         checkpoint("\(backend)-detail")
@@ -146,9 +146,9 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
             // Jellyfin and Emby leave out Echo Valley because it is already watched.
             let last = card(backend == "plex" ? "Echo Valley" : "Copper Lantern")
             for _ in 0..<6 where !(last.exists && app.sceneFrame.contains(last.frame) && last.isHittable) {
-                rail.swipeLeft()
+                rail.swipeLeft(velocity: .slow) // A fast swipe skips past the card on a narrow screen.
             }
-            XCTAssertTrue(last.isHittable)
+            XCTAssertTrue(last.isHittable, "\(backend) last card")
             XCTAssertEqual(first.height, last.frame.height, accuracy: 1, "later artwork must not resize the rail")
             XCTAssertEqual(first.minY, last.frame.minY, accuracy: 1)
             app.terminate()
