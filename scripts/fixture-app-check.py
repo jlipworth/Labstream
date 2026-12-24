@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Play the synthetic films in the real Mac app against the local fixture servers.
 
+    scripts/fixture-app-check.py --check-seeks
     scripts/fixture-app-check.py [--backend plex] [--film "Fen Light"] [--quality 8000] [--skip-build]
 
 Uses scripts/fixture-servers.py (run `up` first; `reset` for clean watch history) and an isolated
@@ -30,10 +31,68 @@ def delivery(lines: list[str]) -> str | None:
     """How the server delivers the film, from the Stats panel."""
     found = [m.group(1) for line in lines
              if (m := re.search(r"AXIdentifier=playback\.stats\.summary AXDescription=(.+?)(?: \[|$)", line))]
-    return found[0].split(". ")[0] if found else None
+    if found:
+        return found[0].split(". ")[0]
+    # Expanded Stats keeps the path heading but hides the compact signal chain.
+    if any("AXIdentifier=playback.stats.sections" in line for line in lines):
+        for line in lines:
+            if match := re.search(r"AXStaticText AXValue=(Direct play|Copying video|Transcoding)$", line):
+                return match.group(1)
+    return None
 
 
-def check_film(app: App, backend: str, film: media.Movie) -> str:
+def buffer_ahead(lines: list[str]) -> float | None:
+    """Read the buffer row in Network, ignoring other durations."""
+    for line in lines:
+        if match := re.search(r"AXValue=Buffer ahead, (\d+(?:\.\d+)?) s\b", line):
+            return float(match.group(1))
+    return None
+
+
+def check_seek(app: App, picture: Path, chapter: int, duration: int) -> str:
+    """Amber Coast has five two-minute chapters. Verify both playback and the new buffer sample."""
+    minute = 2 * (chapter - 1)
+    target = minute * 60
+    prefix = picture.with_name(f"{picture.stem}-part-{chapter}")
+    reveal = ("action", "--identifier", "playback.surface", "--name", "Show playback controls")
+    app.ui(*reveal)
+    app.ui("press", "--identifier", "playback.menu.chapters")
+    app.ui("press", "--label", f"Part {chapter}, {minute}:00", "--role", "AXButton")
+    app.ui(*reveal)
+    # A held seek can display the requested time before the player actually lands.
+    deadline = time.monotonic() + 30
+    first = None
+    while True:
+        lines = app.lines()
+        now = player_seconds(lines)
+        if now is not None and target <= now < target + 30:
+            # Resume can start inside this same chapter. Discard the pre-seek
+            # reading as soon as the clock jumps back to the chapter boundary.
+            if first is None or now < first:
+                first = now
+            if now >= first + 2:
+                break
+        if time.monotonic() >= deadline or any("Playback failed" in line for line in lines):
+            raise CheckFailed(f"seek to {minute}:00 did not advance (last clock: {now})")
+        if now is None:  # A slow reopen can restart the controls' auto-hide timer.
+            app.ui(*reveal)
+        time.sleep(0.25)
+    app.ui("capture", "--output", prefix.with_suffix(".png"))
+    app.ui("press", "--identifier", "playback.menu.stats")
+    deadline = time.monotonic() + 8
+    while True:
+        ahead = buffer_ahead(app.lines())
+        if ahead is not None and 0 < ahead <= duration - now + 1:
+            break
+        if time.monotonic() >= deadline:
+            raise CheckFailed(f"unexpected buffer after seeking to {minute}:00: {ahead} s")
+        time.sleep(0.5)
+    app.ui("capture", "--output", prefix.with_suffix(".stats.png"))
+    app.ui("press", "--identifier", "playback.menu.close")
+    return f"{minute}:00 reached {now}s with {ahead:g}s buffered"
+
+
+def check_film(app: App, backend: str, film: media.Movie, check_seeks: bool = False) -> str:
     """Leaves the app on the film's page with the player closed."""
     # The sidebar collapses when the window is narrow.
     app.ui("press", "--label", "Show Sidebar", "--role", "AXButton", "--first", "--timeout", 1, required=False)
@@ -70,6 +129,14 @@ def check_film(app: App, backend: str, film: media.Movie) -> str:
             raise CheckFailed("the app reports Playback failed" if failed else f"player clock went from {first} to {now}")
         time.sleep(0.5)
     app.ui("capture", "--output", picture)
+    results = [f"{how}{asked}, {first}s to {now}s"]
+    if check_seeks:
+        try:
+            for chapter in (5, 2):
+                results.append(check_seek(app, picture, chapter, film.seconds))
+        except CheckFailed:
+            app.ui("capture", "--output", picture.with_suffix(".seek-failed.png"), required=False)
+            raise
     # Closing also ends the server's transcode, which would otherwise keep running.
     app.ui("press", "--identifier", "playback.close")
     deadline = time.monotonic() + 10
@@ -77,7 +144,7 @@ def check_film(app: App, backend: str, film: media.Movie) -> str:
         if time.monotonic() > deadline:
             raise CheckFailed("the player did not close")
         time.sleep(0.3)
-    return f"{how}{asked}, {first}s to {now}s"
+    return ", ".join(results)
 
 
 def main() -> int:
@@ -87,7 +154,13 @@ def main() -> int:
     parser.add_argument("--quality", type=int, default=0, metavar="KBPS",
                         help="bitrate cap; 0 (default) asks for Original, 8000 is the app's own remote default")
     parser.add_argument("--skip-build", action="store_true", help="reuse the staged app")
+    parser.add_argument("--check-seeks", action="store_true",
+                        help="play Amber Coast and verify the clock and buffer after forward and backward chapter jumps")
     args = parser.parse_args()
+    if args.check_seeks:
+        if args.film and args.film != ["Amber Coast"]:
+            parser.error("--check-seeks only supports Amber Coast")
+        args.film = ["Amber Coast"]
     if run("scripts/fixture-servers.py", "status").returncode:
         raise SystemExit("Run scripts/fixture-servers.py up first.")
     app_path = build("fixture-check", skip=args.skip_build)
@@ -98,7 +171,8 @@ def main() -> int:
     def check_backend(backend: str) -> int:
         arguments, failures, app = run("scripts/fixture-servers.py", "launch-args", backend).stdout.split(), 0, None
         # Override saved settings, so earlier use of this build cannot change the result.
-        arguments += ["-remoteMaxVideoBitrateKbps", str(args.quality), "-playback.stats.expandedSection", ""]
+        arguments += ["-remoteMaxVideoBitrateKbps", str(args.quality),
+                      "-playback.stats.expandedSection", "network" if args.check_seeks else ""]
         for film in films:
             began = time.monotonic()
             try:
@@ -107,7 +181,7 @@ def main() -> int:
                     app.wait_until_registered()
                     # The first-run library chooser appears shortly after Home, on top of everything.
                     app.ui("press", "--identifier", "performance.library-visibility.done", "--timeout", 6, required=False)
-                outcome = "PASS  " + check_film(app, backend, film)
+                outcome = "PASS  " + check_film(app, backend, film, args.check_seeks)
             except CheckFailed as error:
                 app.quit()  # Start the next film from a clean launch.
                 app = None

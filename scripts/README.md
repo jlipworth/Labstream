@@ -361,7 +361,7 @@ See [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers) f
   Jellyfin and Emby servers in Docker. Media comes from `fixture_media.py` and is never committed.
   `fixture-servers-manifest.json` records the library each server must report.
 - `fixture-app-check.py` — plays every film from every server in an isolated Mac build. Limit it with
-  `--backend` and `--film`.
+  `--backend` and `--film`. Use `--check-seeks` for the Amber Coast chapter and buffer checks.
 - `fixture-benchmark.py` — counts requests and times each step in the optimized Mac app. Use
   `--compare` with an earlier result to see what a change did.
 - `fixture-simulator-check.py` — signs in, browses and plays on one worktree simulator. Needs

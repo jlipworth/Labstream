@@ -18,6 +18,7 @@ sys.path.insert(0, str(SCRIPTS))
 import fixture_media as media  # noqa: E402
 
 servers = load_script("fixture_servers", SCRIPTS / "fixture-servers.py")
+app_check = load_script("fixture_app_check", SCRIPTS / "fixture-app-check.py")
 
 STATE = {
     "media": "/media",
@@ -56,6 +57,48 @@ class MediaTests(unittest.TestCase):
             outputs = [str(job[-1]) for job in media._plan(pathlib.Path(folder))]
         self.assertEqual(len(outputs), len(set(outputs)))
         self.assertFalse([path for path in outputs if path.startswith("/") or ".." in path])
+
+
+class AppSeekTests(unittest.TestCase):
+    def test_expanded_stats_reads_the_path_heading_only_in_stats(self):
+        heading = "    AXStaticText AXValue=Copying video"
+        self.assertIsNone(app_check.delivery([heading]))
+        self.assertEqual(app_check.delivery([heading, "AXRadioGroup AXIdentifier=playback.stats.sections"]),
+                         "Copying video")
+        self.assertEqual(app_check.delivery([
+            "AXUnknown AXIdentifier=playback.stats.summary AXDescription=Direct play. Playing the original file."
+        ]), "Direct play")
+
+    @mock.patch.object(app_check.time, "sleep")
+    def test_jump_waits_for_advancement_and_a_plausible_buffer(self, _sleep):
+        app = mock.Mock()
+        app.lines.side_effect = [
+            ["AXStaticText AXValue=8:15"], ["AXStaticText AXValue=8:00"], ["AXStaticText AXValue=8:00"],
+            ["AXStaticText AXValue=8:02"], ["AXStaticText AXValue=Latency, 1.5 s"],
+            ["AXStaticText AXValue=Buffer ahead, 0.0 s"], ["AXStaticText AXValue=Buffer ahead, 300 s"],
+            ["AXStaticText AXValue=Buffer ahead, 87.4 s"],
+        ]
+        result = app_check.check_seek(app, pathlib.Path("player.png"), 5, 600)
+        self.assertEqual(result, "8:00 reached 482s with 87.4s buffered")
+        app.ui.assert_any_call("press", "--label", "Part 5, 8:00", "--role", "AXButton")
+
+    def test_pinned_seek_target_alone_does_not_prove_playback(self):
+        app = mock.Mock()
+        app.lines.return_value = ["AXStaticText AXValue=8:00"]
+        with mock.patch.object(app_check.time, "monotonic", side_effect=[0, 31]):
+            with self.assertRaisesRegex(app_check.CheckFailed, "seek to 8:00 did not advance"):
+                app_check.check_seek(app, pathlib.Path("player.png"), 5, 600)
+
+    @mock.patch.object(app_check.time, "sleep")
+    def test_stuck_zero_buffer_fails_after_a_backward_seek(self, _sleep):
+        app = mock.Mock()
+        app.lines.side_effect = [
+            ["AXStaticText AXValue=2:00"], ["AXStaticText AXValue=2:02"],
+            ["AXStaticText AXValue=Buffer ahead, 0.0 s"]
+        ]
+        with mock.patch.object(app_check.time, "monotonic", side_effect=[0, 1, 2, 11]):
+            with self.assertRaisesRegex(app_check.CheckFailed, "unexpected buffer after seeking to 2:00"):
+                app_check.check_seek(app, pathlib.Path("player.png"), 2, 600)
 
 
 class ServerTests(unittest.TestCase):

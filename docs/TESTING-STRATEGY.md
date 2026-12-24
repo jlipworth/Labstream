@@ -515,6 +515,13 @@ cores each.
 The app check asks for Original quality, and prints how each film was delivered. Pass
 `--quality 8000` to repeat it with the app's default remote limit.
 
+Run `scripts/fixture-app-check.py --check-seeks` to check discontinuous seeks on all three
+servers. The Mac app opens Amber Coast, jumps to 8:00 and then 2:00, and opens Stats after
+each jump. The test requires the clock to advance near the target and the Network section
+to show a positive buffer within the remaining duration. Inspect the frame and Stats captures
+in `build/fixture-app-check/` and compare the burned-in clock with the timeline. The test
+changes the fixture's resume position. Use `--backend` to limit it to one server.
+
 These checks do not replace hardware, HDR, private corpus or remote-network evidence.
 
 ### Benchmarks
