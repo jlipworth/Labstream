@@ -13,10 +13,9 @@ import XCTest
 ///   DEBUG book override on a folded landscape player is
 ///   `LabstreamMobileFixtureUITests.testBookPoseMovesTheControlGroupIntoTheTrailingHalf`.
 /// - "Nothing under the system column" compares element frames with the vertical bar's measured
-///   frame (the tab buttons' and toolbar items' union), never a hardcoded inset.
+///   frame (the tab buttons' union), never a hardcoded inset.
 final class LabstreamMobileDuoUITests: XCTestCase {
     private static let duoModel = "iPhone19,4"
-    private static let phoneShortSideLimit: CGFloat = 500
 
     override func setUpWithError() throws {
         continueAfterFailure = true
@@ -42,16 +41,66 @@ final class LabstreamMobileDuoUITests: XCTestCase {
     }
 
     @MainActor
+    func testShowGridClearsTheVerticalBarInBothLandscapeDirections() throws {
+        for direction in ["landscape-left", "landscape-right"] {
+            let app = launchBrowse(orientation: direction, item: "plex-atlas")
+            defer { app.terminate() }
+            try waitForWindow(app, landscape: true, context: direction)
+            XCTAssertTrue(app.staticTexts["Seasons"].waitForExistence(timeout: 10))
+            checkpoint("duo-show-\(direction)")
+            assertShowContentFits(in: app, expectsVerticalBar: true)
+        }
+    }
+
+    @MainActor
+    func testFoldedLandscapeMusicControlsClearTheVerticalBar() throws {
+        continueAfterFailure = false
+        for direction in ["landscape-left", "landscape-right"] {
+            let app = XCUIApplication()
+            app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
+            app.launchArguments = ["--ui-testing", "--ui-testing-backend", "jellyfin",
+                                   "--ui-testing-fixture", "browse", "--ui-testing-music",
+                                   "--ui-testing-initial-tab", "music", "--ui-testing-orientation", direction]
+            app.launch()
+            defer { app.terminate() }
+            let window = try waitForWindow(app, landscape: true, context: direction)
+            let recent = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Night Shift 01")).firstMatch
+            XCTAssertTrue(recent.waitForExistence(timeout: 10))
+            if !recent.isHittable { app.swipeUp() }
+            recent.tap()
+            let title = app.buttons["Open Now Playing"].firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 8))
+            XCTAssertTrue((title.value as? String)?.hasPrefix("Night Shift 01") == true)
+
+            app.buttons["Libraries"].firstMatch.tap()
+            XCTAssertTrue(recent.waitForNonExistence(timeout: 5))
+            let column = try XCTUnwrap(app.verticalTabColumn(in: window), direction)
+            for label in ["Open Now Playing", "Pause", "Next track", "Stop music"] {
+                let control = app.buttons[label].firstMatch
+                XCTAssertTrue(control.waitForExistence(timeout: 5) && control.isHittable, label)
+                assertClear(control, of: column, window: window, context: "\(label) \(direction)")
+                XCTAssertTrue(window.contains(control.frame), "\(label) clipped in \(direction)")
+            }
+            checkpoint("duo-music-\(direction)")
+            app.buttons["Next track"].firstMatch.tap()
+            let second = NSPredicate(format: "label == %@ AND value BEGINSWITH %@", "Open Now Playing", "Night Shift 02")
+            XCTAssertTrue(app.buttons.matching(second).firstMatch.waitForExistence(timeout: 5))
+            app.buttons["Stop music"].firstMatch.tap()
+            XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+        }
+    }
+
+    @MainActor
     private func browseDetailPlayback(orientation: String?, expectLandscape: Bool) throws {
+        continueAfterFailure = false
         let label = orientation ?? "portrait"
         let app = launchBrowse(orientation: orientation)
         defer { app.terminate() }
 
         let card = app.buttons["labstream.home.fixture-resume.plex-orbit"]
         XCTAssertTrue(card.waitForExistence(timeout: 15), "Home card (\(label))")
-        try waitForWindow(app, landscape: expectLandscape, context: label)
-        let window = app.sceneFrame
-        let column = try XCTUnwrap(systemColumn(in: app, window: window), "vertical bar (\(label))")
+        let window = try waitForWindow(app, landscape: expectLandscape, context: label)
+        let column = try XCTUnwrap(app.verticalTabColumn(in: window), "vertical bar (\(label))")
         XCTAssertLessThan(column.width, 100, "a vertical column, not a bottom bar (\(label))")
 
         // Home: headers, View All and every whole card stay in the content region.
@@ -92,7 +141,7 @@ final class LabstreamMobileDuoUITests: XCTestCase {
         XCTAssertTrue(column.insetBy(dx: -4, dy: 0).contains(CGPoint(x: settings.frame.midX,
                                                                      y: settings.frame.midY)),
                       "Settings lives in the column (\(label))")
-        attachScreenshot(app, name: "duo-home-\(label)")
+        checkpoint("duo-home-\(label)")
 
         // Detail: one title, the prominent Resume capsule and the circles, clear of the column.
         card.tap()
@@ -103,31 +152,41 @@ final class LabstreamMobileDuoUITests: XCTestCase {
         XCTAssertTrue(resume.isHittable, "Resume hittable (\(label))")
         assertClear(title, of: column, window: window, context: "detail title \(label)")
         assertClear(resume, of: column, window: window, context: "Resume \(label)")
-        attachScreenshot(app, name: "duo-detail-\(label)")
-        app.terminate()
-
-        // Playback: the credential-free player fixture (the browse fixture has no stream).
-        try assertPlaybackAdvances(orientation: orientation, context: label)
+        checkpoint("duo-detail-\(label)")
+        resume.tap()
+        try checkPlaybackAndClose(in: app, context: label)
+        try waitForWindow(app, landscape: expectLandscape, context: "return to detail \(label)")
+        XCTAssertTrue(title.waitForExistence(timeout: 5) && resume.isHittable, "returned to movie (\(label))")
     }
 
     @MainActor
-    private func assertPlaybackAdvances(orientation: String?, context: String) throws {
-        let app = launchPlayer(orientation: orientation, paused: false)
-        defer { app.terminate() }
+    private func checkPlaybackAndClose(in app: XCUIApplication, context: String) throws {
         let surface = app.descendants(matching: .any)["playback.surface"].firstMatch
-        XCTAssertTrue(surface.waitForExistence(timeout: 30), "player surface (\(context))")
-        // The player locks a phone-class scene to landscape.
-        try waitForWindow(app, landscape: true, context: "player \(context)")
-        let first = try remainingSeconds(app, context: context)
-        Thread.sleep(forTimeInterval: 4)
-        let second = try remainingSeconds(app, context: context)
-        XCTAssertLessThan(second, first, "playhead advances (\(context)): \(first)s → \(second)s")
-        let window = app.sceneFrame
-        for element in [app.buttons["Close"], app.sliders["playback.timeline"]] where element.exists {
+        let pause = app.buttons["Pause"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 30) && surface.exists, "playing (\(context))")
+        // Pin the controls before waiting for rotation. Playing controls hide after five seconds.
+        pause.tap()
+        let play = app.buttons["Play"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 5), "paused (\(context))")
+        let window = try waitForWindow(app, landscape: true, context: "player \(context)")
+        let close = app.buttons["Close"].firstMatch
+        for element in [play, close, app.sliders["playback.timeline"]] {
+            XCTAssertTrue(element.exists, "missing \(element) (\(context))")
             XCTAssertTrue(window.contains(element.frame), "\(element.label) inside window (\(context))")
             XCTAssertTrue(element.isHittable, "\(element.label) hittable (\(context))")
         }
-        attachScreenshot(app, name: "duo-player-\(context)")
+        let first = try app.playbackRemainingSeconds()
+        XCTAssertEqual(first, 837, accuracy: 15, "resume The Long Orbit (\(context))")
+        checkpoint("duo-player-\(context)")
+        let time = app.playbackRemainingTime
+        let changed = NSPredicate(format: "exists == true AND label != %@", time.label)
+        play.tap()
+        let tick = XCTNSPredicateExpectation(predicate: changed, object: time)
+        XCTAssertEqual(XCTWaiter().wait(for: [tick], timeout: 5), .completed, "clock moved (\(context))")
+        let second = try app.playbackRemainingSeconds()
+        XCTAssertLessThan(second, first, "playhead advances (\(context)): \(first)s → \(second)s")
+        close.tap()
+        XCTAssertTrue(surface.waitForNonExistence(timeout: 10), "player dismissed (\(context))")
     }
 
     // MARK: - Folded Settings sheet
@@ -146,7 +205,7 @@ final class LabstreamMobileDuoUITests: XCTestCase {
         XCTAssertTrue(backend.waitForExistence(timeout: 10), "Settings sheet")
         let close = app.buttons["Close"].firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 5) && close.isHittable, "sheet close button")
-        let window = app.sceneFrame
+        let window = try waitForWindow(app, landscape: false, context: "folded Settings")
         XCTAssertGreaterThan(close.frame.midX, window.midX, "close button on the trailing side")
         // In a horizontal header the form spans the full sheet width under the close button; in
         // the vertical bar the form ends before the column.
@@ -154,7 +213,7 @@ final class LabstreamMobileDuoUITests: XCTestCase {
         XCTAssertTrue(segment.exists, "backend picker")
         XCTAssertLessThanOrEqual(segment.frame.maxX, close.frame.minX + 0.5,
                                  "form \(segment.frame) clears the sheet's column (close \(close.frame))")
-        attachScreenshot(app, name: "duo-settings-sheet-portrait")
+        checkpoint("duo-settings-sheet-portrait")
         close.tap()
         XCTAssertTrue(app.staticTexts["Continue Watching"].waitForExistence(timeout: 5), "back on Home")
     }
@@ -162,51 +221,14 @@ final class LabstreamMobileDuoUITests: XCTestCase {
     // MARK: - Helpers
 
     @MainActor
-    private func launchBrowse(orientation: String?) -> XCUIApplication {
+    private func launchBrowse(orientation: String?, item: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
         app.launchArguments = ["--ui-testing", "--ui-testing-backend", "plex", "--ui-testing-fixture", "browse"]
             + (orientation.map { ["--ui-testing-orientation", $0] } ?? [])
+            + (item.map { ["--ui-testing-open-item", $0] } ?? [])
         app.launch()
         return app
-    }
-
-    @MainActor
-    private func launchPlayer(orientation: String?, paused: Bool, pose: String? = nil) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
-        if let pose { app.launchEnvironment["LABSTREAM_DEBUG_DUO_POSE"] = pose }
-        app.launchArguments = ["--ui-testing", "--ui-testing-fixture", "player",
-                               "--ui-testing-player-aspect", "16x9", "--ui-testing-player-geometry"]
-            + (paused ? ["--ui-testing-player-paused"] : [])
-            + (orientation.map { ["--ui-testing-orientation", $0] } ?? [])
-        app.launch()
-        return app
-    }
-
-    @MainActor
-    private func waitForWindow(_ app: XCUIApplication, landscape: Bool, context: String) throws {
-        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            let frame = app.sceneFrame
-            return landscape ? frame.width > frame.height : frame.height > frame.width
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: 10), .completed,
-                       "\(landscape ? "landscape" : "portrait") scene (\(context)): \(app.sceneFrame.size)")
-    }
-
-    /// The vertical bar's frame, measured from the tab buttons and the Settings toolbar item,
-    /// extended to the full window height. `nil` when no tab button is found.
-    @MainActor
-    private func systemColumn(in app: XCUIApplication, window: CGRect) -> CGRect? {
-        var union = CGRect.null
-        for name in ["Home", "Libraries", "Music", "Offline", "Search"] {
-            let button = app.buttons.matching(NSPredicate(format: "label == %@", name))
-                .allElementsBoundByIndex.first { $0.frame.width > 0 && $0.frame.width < 120 }
-            if let button { union = union.union(button.frame) }
-        }
-        guard !union.isNull else { return nil }
-        guard union.height > union.width else { return union } // a horizontal bar
-        return CGRect(x: union.minX - 2, y: window.minY, width: union.width + 4, height: window.height)
     }
 
     private func clears(_ frame: CGRect, of column: CGRect, window: CGRect) -> Bool {
@@ -220,26 +242,4 @@ final class LabstreamMobileDuoUITests: XCTestCase {
                       "\(context) \(element.frame) clears the column \(column)")
     }
 
-    /// Seconds remaining from the scrubber's "Remaining m:ss" label, revealing the chrome first.
-    @MainActor
-    private func remainingSeconds(_ app: XCUIApplication, context: String) throws -> Int {
-        let label = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Remaining ")).firstMatch
-        if !label.exists {
-            app.descendants(matching: .any)["playback.surface"].firstMatch
-                .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
-            _ = label.waitForExistence(timeout: 3)
-        }
-        let text = label.label.replacingOccurrences(of: "Remaining ", with: "")
-        let parts = text.split(separator: ":").compactMap { Int($0) }
-        guard !parts.isEmpty else { throw NSError(domain: "duo", code: 1, userInfo: [NSLocalizedDescriptionKey: "no remaining time (\(context)): \(label.label)"]) }
-        return parts.reduce(0) { $0 * 60 + $1 }
-    }
-
-    @MainActor
-    private func attachScreenshot(_ app: XCUIApplication, name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }

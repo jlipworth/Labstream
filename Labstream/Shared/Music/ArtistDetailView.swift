@@ -64,6 +64,7 @@ struct ArtistDetailView: View {
                                      emptyTitle: "No albums",
                                      emptySystemImage: "music.note",
                                      emptyDescription: "Nothing to show for \(artist.title).",
+                                     onRetry: tvBrowseRetry { await load() },
                                      loading: { shelfSkeleton }) {
                     shelves
                 }

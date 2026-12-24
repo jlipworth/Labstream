@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # Bounded credential-free iPhone/iPad/iPhone Duo agent scenario runner.
 #
-# This is the durable repo-side half of the Xcode 27 Device Interaction loop: it proves the exact
-# product can build, install, launch into deterministic fixture state, and emit an evidence bundle.
-# Semantic hierarchy inspection and interaction can then attach to the same fixture launch without
-# depending on a user's backend account. Never run without the repository's simulator lease.
+# Passive launches use simctl. Semantic runs use the requested backend's XCUITest.
+# Never run without the repository's simulator lease.
 set -euo pipefail
 lease_original_args=("$@")
 
@@ -77,14 +75,17 @@ while (($#)); do
   esac
 done
 
-[[ $backend == plex || $backend == jellyfin || $backend == emby ]] || {
-  printf 'Unsupported backend: %s\n' "$backend" >&2; exit 2;
-}
+case "$backend" in
+  plex) detail_test=testFixtureHomeOpensDetailSemantically ;;
+  jellyfin) detail_test=testJellyfinFixtureHomeOpensDetailSemantically ;;
+  emby) detail_test=testEmbyFixtureHomeOpensDetailSemantically ;;
+  *) printf 'Unsupported backend: %s\n' "$backend" >&2; exit 2 ;;
+esac
 [[ $fixture == browse || $fixture == player || $fixture == offline ]] || {
   printf 'Unsupported fixture: %s\n' "$fixture" >&2; exit 2;
 }
 for arg in ${extra_launch_args[@]+"${extra_launch_args[@]}"}; do
-  [[ $arg =~ ^--ui-testing-[a-z0-9-]+$ || $arg =~ ^[A-Za-z0-9._-]+$ ]] || {
+  [[ $arg =~ ^--ui-testing-[a-z0-9-]+$ || $arg =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || {
     printf 'Rejected launch argument: %s\n' "$arg" >&2; exit 2;
   }
   [[ $arg != --ui-testing-backend && $arg != --ui-testing-fixture ]] || {
@@ -95,7 +96,7 @@ done
   printf 'Unsupported --duo-display: %s\n' "$duo_display" >&2; exit 2;
 }
 [[ $duo_display == outer || $platform == duo ]] || {
-  printf '--duo-display inner requires the duo platform.\n' >&2; exit 2;
+  printf '%s\n' '--duo-display inner requires the duo platform.' >&2; exit 2;
 }
 if [[ $scenario == fixture-detail-semantic ]] && {
   [[ $fixture != browse ]] || ((${#extra_launch_args[@]} > 0)) || ((skip_build == 1)) ||
@@ -111,6 +112,8 @@ fi
 
 repo_root=$(git rev-parse --show-toplevel)
 cd "$repo_root"
+# shellcheck source=scripts/agent-simulator-common.sh
+source scripts/agent-simulator-common.sh
 # Hold the same host lease across build/install/UI/teardown, not just compilation.
 if ! python3 "$repo_root/scripts/xcodebuild-lease.py" held; then
   exec python3 "$repo_root/scripts/xcodebuild-lease.py" run --lane agent-mobile-run -- "$repo_root/scripts/agent-mobile-run.sh" "${lease_original_args[@]}"
@@ -120,86 +123,51 @@ simid=$(scripts/worktree-sim.sh --platform "$platform" id) || {
   exit 2
 }
 
-foreign_booted=$(SIMID="$simid" python3 - <<'PY'
-import json, os, subprocess
-data=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","--json"]))
-wanted=os.environ["SIMID"]
-print(" ".join(d["udid"] for devices in data["devices"].values() for d in devices
-               if d.get("state") == "Booted" and d.get("udid") != wanted))
-PY
-)
-[[ -z $foreign_booted ]] || {
-  printf 'Another simulator is booted; lease invariant violated: %s\n' "$foreign_booted" >&2
-  exit 2
-}
+check_simulator_available || exit 2
 
 timestamp=$(date -u +%Y%m%dT%H%M%SZ)
 started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 log_start=$(date '+%Y-%m-%d %H:%M:%S')
-outdir="$artifact_root/$timestamp-$platform-$scenario-$backend"
-mkdir -p "$outdir"
+mkdir -p "$artifact_root"
+outdir=$(mktemp -d "$artifact_root/$timestamp-$platform-$scenario-$backend-XXXXXX")
 outdir=$(cd "$outdir" && pwd -P)
 derived_data="$repo_root/build/DerivedData-agent-$platform"
 video_pid=
+tail_collected=0
+build_started=0
+system_log=simulator.log
 status=failed
 result_code=1
 app_path=
 app_pid=
-test_result=
-test_summary=
-attachments_dir=
+screen_checkpoint=
 
-# iPhone Duo: a plain screenshot targets the inner LCD-1, which is black while folded. The outer
-# display's device name is `primary`; the appResize session renders on `resizable`.
+# The Duo has two primary displays. Choose the folded screen or the appResize window explicitly.
 capture_display=
 if [[ $platform == duo ]]; then
-  # The Resizable display exists only while an appResize session runs, so inner-proxy runs capture
-  # the outer display until the session starts (below) and switch to `resizable` afterwards.
-  capture_display=primary
+  if [[ $duo_display == inner ]]; then capture_display=resizable; else capture_display=primary; fi
 fi
 fixture_launch_args=(--ui-testing --ui-testing-backend "$backend" --ui-testing-fixture "$fixture"
   ${extra_launch_args[@]+"${extra_launch_args[@]}"})
-
-bounded_screenshot() {
-  local destination=$1
-  SIMID="$simid" DESTINATION="$destination" DISPLAY_NAME="$capture_display" python3 - <<'PY'
-import os, subprocess, sys
-display = ["--display=" + os.environ["DISPLAY_NAME"]] if os.environ["DISPLAY_NAME"] else []
-try:
-    result = subprocess.run(
-        ["xcrun", "simctl", "io", os.environ["SIMID"], "screenshot", *display, os.environ["DESTINATION"]],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15,
-    )
-except subprocess.TimeoutExpired as error:
-    output = error.stdout or ""
-    if isinstance(output, bytes):
-        output = output.decode("utf-8", errors="replace")
-    sys.stdout.write(output)
-    print("screenshot timed out after 15 seconds")
-    raise SystemExit(1)
-sys.stdout.write(result.stdout)
-raise SystemExit(result.returncode)
-PY
-}
 
 write_result() {
   OUTDIR="$outdir" PLATFORM="$platform" SCENARIO="$scenario" BACKEND="$backend" \
   STATUS="$status" RESULT_CODE="$result_code" SIMID="$simid" STARTED_AT="$started_at" \
   APP_PATH="$app_path" APP_PID="$app_pid" COMMIT="$(git rev-parse HEAD)" \
-  FIXTURE="$fixture" DUO_DISPLAY="$duo_display" \
+  FIXTURE="$fixture" DUO_DISPLAY="$duo_display" DETAIL_TEST="$detail_test" SCREEN_CHECKPOINT="$screen_checkpoint" \
   LAUNCH_ARGS="$(printf '%s\n' "${fixture_launch_args[@]}")" python3 - <<'PY'
 import json, os
 out=os.environ["OUTDIR"]
 artifacts={
   "screenStart": f"{out}/screen-start.png",
   "screenEnd": f"{out}/screen-end.png",
+  "screenCheckpoint": os.environ["SCREEN_CHECKPOINT"],
   "screenRecording": f"{out}/screen-recording.mp4",
   "appLog": f"{out}/app.log",
   "simulatorLog": f"{out}/simulator.log",
   "buildLog": f"{out}/xcodebuild.log",
   "installLog": f"{out}/install.log",
   "launchLog": f"{out}/launch.log",
-  "terminateLog": f"{out}/terminate.log",
 }
 payload={
   "schemaVersion": 1,
@@ -211,29 +179,35 @@ payload={
   "simulatorUDID": os.environ["SIMID"],
   "commit": os.environ["COMMIT"],
   "startedAt": os.environ["STARTED_AT"],
-  "appPath": os.environ["APP_PATH"],
+  "appPath": os.environ["APP_PATH"] if os.path.isdir(os.environ["APP_PATH"]) else None,
   "appPID": int(os.environ["APP_PID"]) if os.environ["APP_PID"].isdigit() else None,
   "driver": ("xcuitest-accessibility" if os.environ["SCENARIO"] == "fixture-detail-semantic"
              else "simctl-passive-fixture"),
-  "nextSemanticDriver": "xcode-device-interaction",
   "fixture": os.environ["FIXTURE"],
   "launchArguments": os.environ["LAUNCH_ARGS"].splitlines(),
-  "semanticTargets": {
-    "fixtureRoot": "labstream.fixture.browse.root",
-    "firstHomeItem": f"labstream.home.fixture-resume.{os.environ['BACKEND']}-orbit",
-    "detailText": "Some signals should stay distant.",
-  },
-  "artifacts": artifacts,
+  "artifacts": {key: path for key, path in artifacts.items() if os.path.isfile(path)},
 }
+if os.environ["FIXTURE"] == "browse":
+  backend = os.environ["BACKEND"]
+  rail = "fixture-resume" if backend == "plex" else f"{backend}-fixture-resume"
+  payload["semanticTargets"] = {
+    "fixtureRoot": "labstream.fixture.browse.root",
+    "firstHomeItem": f"labstream.home.{rail}.{backend}-orbit",
+    "detailText": "A research crew follows a signal",
+    "detailTextMatch": "beginsWith",
+  }
 if os.environ["PLATFORM"] == "duo":
   payload["duoDisplay"] = os.environ["DUO_DISPLAY"]
 if os.environ["SCENARIO"] == "fixture-detail-semantic":
-  payload["testResult"] = f"{out}/Test.xcresult"
-  payload["testSummary"] = f"{out}/test-summary.json"
-  payload["attachments"] = f"{out}/attachments"
+  payload["testMethod"] = os.environ["DETAIL_TEST"]
+  for key, directory in (("testResult", "Test.xcresult"), ("attachments", "attachments")):
+    path = f"{out}/{directory}"
+    if os.path.isdir(path) and os.listdir(path):
+      payload[key] = path
   try:
-    with open(payload["testSummary"]) as handle:
+    with open(f"{out}/test-summary.json") as handle:
       summary = json.load(handle)
+    payload["testSummary"] = f"{out}/test-summary.json"
     payload["assertions"] = {
       "result": summary.get("result"),
       "passedTests": summary.get("passedTests"),
@@ -249,22 +223,9 @@ PY
 
 cleanup() {
   local ec=$?
-  if [[ -n ${appresize_pid:-} ]] && kill -0 "$appresize_pid" 2>/dev/null; then
-    kill -INT "$appresize_pid" 2>/dev/null || true
-    wait "$appresize_pid" 2>/dev/null || true
-  fi
-  if [[ -n ${video_pid:-} ]] && kill -0 "$video_pid" 2>/dev/null; then
-    kill -INT "$video_pid" 2>/dev/null || true
-    wait "$video_pid" 2>/dev/null || true
-  fi
-  xcrun simctl spawn "$simid" log show --start "$log_start" --style compact \
-    --predicate 'process == "Labstream"' >"$outdir/app.log" 2>&1 || true
-  xcrun simctl spawn "$simid" log show --last 30s --style compact \
-    --predicate 'process == "SpringBoard" OR eventMessage CONTAINS[c] "Labstream"' \
-    >"$outdir/simulator.log" 2>&1 || true
-  if [[ ! -s $outdir/screen-end.png ]]; then
-    bounded_screenshot "$outdir/screen-end.png" >>"$outdir/screenshot.log" 2>&1 || true
-  fi
+  stop_recording || true
+  if ((tail_collected == 0)); then collect_tail_artifacts || true; fi
+  if [[ -n ${appresize_pid:-} ]]; then stop_capture_process "$appresize_pid" || true; fi
   if ((status_bar_overridden == 1)); then
     xcrun simctl status_bar "$simid" clear >/dev/null 2>&1 || true
   fi
@@ -274,8 +235,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-xcrun simctl boot "$simid" >/dev/null 2>&1 || true
-xcrun simctl bootstatus "$simid" -b >/dev/null
+scripts/run-bounded-command.py --timeout 180 --output "$outdir/boot.log" -- \
+  xcrun simctl bootstatus "$simid" -b
 if xcrun simctl status_bar "$simid" override --time 09:41 \
     --dataNetwork wifi --wifiMode active --wifiBars 3 \
     --cellularMode active --cellularBars 4 --operatorName '' \
@@ -284,46 +245,28 @@ if xcrun simctl status_bar "$simid" override --time 09:41 \
 fi
 
 if [[ $scenario == fixture-detail-semantic ]]; then
-  test_result="$outdir/Test.xcresult"
-  test_summary="$outdir/test-summary.json"
-  attachments_dir="$outdir/attachments"
-  bounded_screenshot "$outdir/screen-start.png" >"$outdir/screenshot.log" 2>&1
-  xcrun simctl io "$simid" recordVideo "$outdir/screen-recording.mp4" \
-    >"$outdir/record-video.log" 2>&1 &
-  video_pid=$!
+  rm -rf "$derived_data-ui"
+  capture_screen start "$capture_display"
+  start_recording
   set +e
   scripts/run-bounded-command.py --timeout 300 --output "$outdir/xcodebuild.log" -- \
     scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj -scheme LabstreamMobile \
     -testPlan LabstreamTests -destination "platform=iOS Simulator,id=$simid" \
-    -derivedDataPath "$derived_data-ui" -resultBundlePath "$test_result" \
-    -only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests/testFixtureHomeOpensDetailSemantically \
+    -derivedDataPath "$derived_data-ui" -resultBundlePath "$outdir/Test.xcresult" \
+    "-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests/$detail_test" \
+    -collect-test-diagnostics never -parallel-testing-enabled NO \
     test CODE_SIGNING_ALLOWED=NO -enableCodeCoverage NO
   test_code=$?
   set -e
-  kill -INT "$video_pid" 2>/dev/null || true
-  wait "$video_pid" 2>/dev/null || true
-  video_pid=
-  bounded_screenshot "$outdir/screen-end.png" >>"$outdir/screenshot.log" 2>&1 || true
-  if [[ -d $test_result ]]; then
-    xcrun xcresulttool get test-results summary --path "$test_result" \
-      >"$test_summary" 2>"$outdir/xcresult-summary.log" || true
-    mkdir -p "$attachments_dir"
-    xcrun xcresulttool export attachments --path "$test_result" --output-path "$attachments_dir" \
-      >"$outdir/xcresult-attachments.log" 2>&1 || true
-  fi
+  evidence_code=0
+  finish_recording || evidence_code=$?
+  screen_checkpoint=$(export_test_checkpoint 1 "fixture-detail-$backend") || evidence_code=1
   app_path="$derived_data-ui/Build/Products/Debug-iphonesimulator/Labstream.app"
-  [[ $test_code -eq 0 && -s $test_summary && -s $outdir/screen-recording.mp4 ]] || {
+  [[ $test_code -eq 0 && $evidence_code -eq 0 ]] || {
     result_code=$test_code
     ((result_code != 0)) || result_code=1
     exit "$result_code"
   }
-  TEST_SUMMARY="$test_summary" python3 - <<'PY'
-import json, os
-with open(os.environ["TEST_SUMMARY"]) as handle:
-    summary = json.load(handle)
-if summary.get("result") != "Passed" or summary.get("failedTests") != 0 or summary.get("passedTests") != 1:
-    raise SystemExit(1)
-PY
   status=passed
   result_code=0
   printf 'PASS: %s\n' "$outdir"
@@ -333,56 +276,56 @@ fi
 if ((skip_build == 0)); then
   # Clean DerivedData so the Ld step cannot be skipped (see CLAUDE.md LINK-SKIP TRAP).
   rm -rf "$derived_data"
-  scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj -scheme LabstreamMobile \
+  build_started=$(date +%s)
+  scripts/run-bounded-command.py --timeout 300 --output "$outdir/xcodebuild.log" -- \
+    scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj -scheme LabstreamMobile \
     -configuration Debug -destination "platform=iOS Simulator,id=$simid" \
-    -derivedDataPath "$derived_data" build CODE_SIGNING_ALLOWED=NO \
-    >"$outdir/xcodebuild.log" 2>&1
+    -derivedDataPath "$derived_data" build CODE_SIGNING_ALLOWED=NO
 else
   printf 'skip-build: reusing %s\n' "$derived_data" >"$outdir/xcodebuild.log"
 fi
 
 app_path="$derived_data/Build/Products/Debug-iphonesimulator/Labstream.app"
-[[ -x $app_path/Labstream ]] || { printf 'Built app missing: %s\n' "$app_path" >&2; result_code=2; exit 2; }
-xcrun simctl install "$simid" "$app_path" >"$outdir/install.log" 2>&1
-installed_app=$(xcrun simctl get_app_container "$simid" org.labstream.Labstream app)
-built_uuid=$(xcrun dwarfdump --uuid "$app_path/Labstream" | awk '{print $2}')
-installed_uuid=$(xcrun dwarfdump --uuid "$installed_app/Labstream" | awk '{print $2}')
-[[ -n $built_uuid && $built_uuid == "$installed_uuid" ]] || {
-  printf 'Installed executable does not match built product.\n' >&2; exit 1;
-}
+install_simulator_build "$app_path" "$build_started" || { result_code=$?; exit "$result_code"; }
 
-bounded_screenshot "$outdir/screen-start.png" >"$outdir/screenshot.log" 2>&1
-record_display=(${capture_display:+"--display=$capture_display"})
-xcrun simctl io "$simid" recordVideo ${record_display[@]+"${record_display[@]}"} \
-  "$outdir/screen-recording.mp4" >"$outdir/record-video.log" 2>&1 &
-video_pid=$!
-xcrun simctl terminate "$simid" org.labstream.Labstream >/dev/null 2>&1 || true
-xcrun simctl launch "$simid" org.labstream.Labstream "${fixture_launch_args[@]}" \
-  >"$outdir/launch.log" 2>&1
+# Recording binds to one display for its entire lifetime. The inner display only
+# exists after appResize starts, so recording it at launch would capture the wallpaper.
+if [[ $duo_display != inner ]]; then
+  capture_screen start "$capture_display"
+  start_recording
+fi
+log_start=$(date '+%Y-%m-%d %H:%M:%S')
+scripts/run-bounded-command.py --timeout 60 --output "$outdir/launch.log" -- \
+  xcrun simctl launch --terminate-running-process "$simid" org.labstream.Labstream "${fixture_launch_args[@]}"
 app_pid=$(awk -F': ' '/org\.labstream\.Labstream:/{print $2}' "$outdir/launch.log" | tail -1)
 if [[ $platform == duo && $duo_display == inner ]]; then
-  # Inner-display proxy: 669x951 points at 3x is Apple's 2007x2853 inner screenshot size. The app
-  # must be portrait and frontmost when the session starts, so start it immediately after launch.
+  # The simulator can return a PID before the portrait app is frontmost. Allow
+  # one more attempt only for that specific startup race and the same process.
   sleep 2
-  xcrun devicectl device appResize start --device "$simid" --preferred-size 669x951 \
-    >"$outdir/appresize.log" 2>&1 &
-  appresize_pid=$!
-  sleep 3
-  capture_display=resizable
+  for attempt in 1 2; do
+    xcrun devicectl device appResize start --device "$simid" --preferred-size 669x951 \
+      >"$outdir/appresize.log" 2>&1 &
+    appresize_pid=$!
+    sleep 3
+    if kill -0 "$appresize_pid" 2>/dev/null; then break; fi
+    wait "$appresize_pid" 2>/dev/null || true
+    appresize_pid=
+    if ((attempt == 1)) && grep -Fq 'There is no foreground application' "$outdir/appresize.log"; then
+      verify_simulator_process
+      mv "$outdir/appresize.log" "$outdir/appresize-initial.log"
+      continue
+    fi
+    printf 'The inner-display session exited before capture. See appresize.log.\n' >&2
+    exit 1
+  done
+  capture_screen start "$capture_display"
+  start_recording
 fi
 sleep "$duration"
 [[ $app_pid =~ ^[0-9]+$ ]] || { printf 'Launch did not return an app PID.\n' >&2; exit 1; }
 
-kill -INT "$video_pid" 2>/dev/null || true
-wait "$video_pid" 2>/dev/null || true
-video_pid=
-bounded_screenshot "$outdir/screen-end.png" >>"$outdir/screenshot.log" 2>&1
-[[ -s $outdir/screen-start.png && -s $outdir/screen-end.png && -s $outdir/screen-recording.mp4 ]]
-# `kill` is not an executable in current iOS simulator runtimes, so a `simctl spawn ... kill -0`
-# liveness probe fails with LaunchdSimError 111 even while the app is healthy. A successful exact-
-# bundle termination after capture proves the launched process was still registered without relying
-# on unavailable guest utilities.
-xcrun simctl terminate "$simid" org.labstream.Labstream >"$outdir/terminate.log" 2>&1
+finish_recording
+verify_simulator_process
 
 status=passed
 result_code=0

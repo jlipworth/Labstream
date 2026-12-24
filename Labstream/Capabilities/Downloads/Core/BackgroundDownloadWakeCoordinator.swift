@@ -35,6 +35,12 @@ final class BackgroundDownloadWakeCoordinator: @unchecked Sendable {
         let ended: Bool
         let drain: Drain
     }
+    private struct Grace {
+        let generation: GraceGeneration
+        let operation: DownloadWakeOperation
+        let startedAt: UInt64
+        let rebuild: BackgroundDownloadSession.DelayedRangeRetryCurrency?
+    }
     private struct Wake {
         let generation: DownloadWakeGeneration
         var deadline: UInt64
@@ -56,7 +62,7 @@ final class BackgroundDownloadWakeCoordinator: @unchecked Sendable {
     private var backgroundAuthorizationExpired = false
     private var anonymousOperations: [DownloadWakeOperation] = []
     private var deferredRevalidationKeys: Set<DownloadAttemptKey> = []
-    private var graceGenerations: [DownloadAttemptKey: (GraceGeneration, DownloadWakeOperation, UInt64)] = [:]
+    private var graceGenerations: [DownloadAttemptKey: Grace] = [:]
     private var nextGraceGeneration: UInt64 = 0
     private var effect: (@Sendable (Drain) -> Void)?
 
@@ -172,7 +178,7 @@ final class BackgroundDownloadWakeCoordinator: @unchecked Sendable {
         wake = current
         let generation = current.generation
         let outstanding = operations.values.filter { current.required.contains($0.id) && $0.kind != .grace }
-        let graces = graceGenerations.filter { current.required.contains($0.value.1.id) }
+        let graces = graceGenerations.filter { current.required.contains($0.value.operation.id) }
         lock.unlock()
         if isNew || current.deadline < previousDeadline {
             let reserve = UInt64(max(0, budget.persistenceReserve) * 1_000_000_000)
@@ -186,9 +192,9 @@ final class BackgroundDownloadWakeCoordinator: @unchecked Sendable {
             // Work admitted before a handler remains required, without renewing its start time.
             for operation in outstanding { arm(operation) }
             for (key, grace) in graces {
-                let deadline = min(DownloadWakeBudget.deadline(from: grace.2, after: budget.operation), current.deadline)
+                let deadline = min(DownloadWakeBudget.deadline(from: grace.startedAt, after: budget.operation), current.deadline)
                 register(deadline: deadline, kind: .grace) { [weak self] in
-                    self?.graceExpired(key, generation: grace.0, wake: generation)
+                    self?.graceExpired(key, generation: grace.generation, wake: generation)
                 }
             }
         }
@@ -255,15 +261,22 @@ final class BackgroundDownloadWakeCoordinator: @unchecked Sendable {
     func hasGrace(forRatingKey ratingKey: String) -> Bool {
         lock.withLock { graceGenerations.keys.contains { $0.ratingKey == ratingKey } }
     }
-    func beginGrace(for key: DownloadAttemptKey) -> GraceStart {
+    func hasGrace(for key: DownloadAttemptKey) -> Bool {
+        lock.withLock { graceGenerations[key] != nil }
+    }
+    func pendingRebuild(for key: DownloadAttemptKey) -> BackgroundDownloadSession.DelayedRangeRetryCurrency? {
+        lock.withLock { graceGenerations[key]?.rebuild }
+    }
+    func beginGrace(for key: DownloadAttemptKey,
+                    rebuild: BackgroundDownloadSession.DelayedRangeRetryCurrency? = nil) -> GraceStart {
         lock.lock()
         nextGraceGeneration &+= 1
         let generation = GraceGeneration(value: nextGraceGeneration)
         let previous = graceGenerations[key]
-        let operation = previous?.1 ?? DownloadWakeOperation(
+        let operation = previous?.operation ?? DownloadWakeOperation(
             id: UUID(), wake: wake?.generation, startedAt: clock.now(), kind: .grace)
         operations[operation.id] = operation
-        graceGenerations[key] = (generation, operation, clock.now())
+        graceGenerations[key] = Grace(generation: generation, operation: operation, startedAt: clock.now(), rebuild: rebuild)
         if previous == nil {
             wake?.required.insert(operation.id)
             wake?.epoch &+= 1
@@ -279,13 +292,13 @@ final class BackgroundDownloadWakeCoordinator: @unchecked Sendable {
     }
     func endGrace(for key: DownloadAttemptKey, generation: GraceGeneration? = nil) -> GraceEnd {
         lock.lock()
-        guard let current = graceGenerations[key], generation == nil || current.0 == generation else {
+        guard let current = graceGenerations[key], generation == nil || current.generation == generation else {
             lock.unlock(); return GraceEnd(ended: false, drain: .none)
         }
         graceGenerations.removeValue(forKey: key)
-        operations.removeValue(forKey: current.1.id)
-        expiredOperations.remove(current.1.id)
-        if wake?.required.remove(current.1.id) != nil { wake?.epoch &+= 1 }
+        operations.removeValue(forKey: current.operation.id)
+        expiredOperations.remove(current.operation.id)
+        if wake?.required.remove(current.operation.id) != nil { wake?.epoch &+= 1 }
         let drain = progressLocked()
         lock.unlock()
         if let ack = drain.terminalAcknowledgement { clock.terminalAcknowledged(ack) }
@@ -326,7 +339,7 @@ final class BackgroundDownloadWakeCoordinator: @unchecked Sendable {
     private func graceExpired(_ key: DownloadAttemptKey, generation: GraceGeneration,
                               wake owner: DownloadWakeGeneration?) {
         lock.lock()
-        guard graceGenerations[key]?.0 == generation else { lock.unlock(); return }
+        guard graceGenerations[key]?.generation == generation else { lock.unlock(); return }
         // End OS-wake permission independently of cleanup. The session returns physical grace
         // cleanup to its serial worker; a queued append or stuck syscall cannot delay release.
         var drain: Claim = (.none, nil)

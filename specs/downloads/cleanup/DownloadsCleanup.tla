@@ -73,6 +73,8 @@
 \* MODELS: Labstream/Capabilities/Downloads/Core/DurableJournalCommit.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DurableDownloadCleanupIntent.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/CleanupIntentEligibilityPolicy.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/RevisionedPersistenceWriter.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadRetryPreparationPolicy.swift
 EXTENDS DownloadsReducer, TLC
 
 CONSTANTS
@@ -274,8 +276,9 @@ Init ==
 -----------------------------------------------------------------------------
 (* The index writer                                                        *)
 
-\* RevisionedPersistenceWriter: the newest full snapshot reaches the disk.
-\* One write commits every revision submitted so far.
+\* RevisionedPersistenceWriter.runWorker commits a full snapshot through
+\* its revision. This step covers index persistence only. A caller waiting
+\* for file removal also needs the artifact watermark in flushLifecycleAndPersistence.
 Commit ==
     /\ up /\ CanCommit
     /\ mIdx # dIdx \/ \E r \in Rows : fresh[r]

@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -119,23 +120,105 @@ class NativeTestMatrixTests(unittest.TestCase):
         self.assertIn("platform=iOS Simulator,id={duo_sim_id}", lane["command"])
         blocked = matrix.render_lane(
             "duo-ui-smoke", lane, output_dir=Path("/tmp/out"),
-            iphone_sim_id="IPHONE", tvos_sim_id="TV",
+            simulator_ids={"iphone": "IPHONE", "tvos": "TV"},
         )
         self.assertFalse(blocked["executable"])
         self.assertIn("--duo-sim-id", blocked["reason"])
         ready = matrix.render_lane(
             "duo-ui-smoke", lane, output_dir=Path("/tmp/out"),
-            iphone_sim_id=None, tvos_sim_id=None, duo_sim_id="DUO-1",
+            simulator_ids={"duo": "DUO-1"},
         )
         self.assertTrue(ready["executable"])
         self.assertIn("platform=iOS Simulator,id=DUO-1", ready["command"])
 
-    def test_duo_simulator_execution_reads_the_duo_record(self) -> None:
+    def test_mobile_simulators_each_require_their_own_record(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
-            (repo / ".simid-duo").write_text("DUO-SIM\n")
-            with self.assertRaisesRegex(matrix.MatrixError, "not this worktree's .simid-duo"):
-                matrix.require_worktree_simulator("duo", "OTHER-SIM", repo)
+            for platform in ("iphone", "iphone69", "ipad", "duo"):
+                with self.subTest(platform=platform):
+                    (repo / f".simid-{platform}").write_text(f"{platform}-SIM\n")
+                    with self.assertRaisesRegex(matrix.MatrixError, "not this worktree") as error:
+                        matrix.require_worktree_simulator(platform, "OTHER-SIM", repo)
+                    self.assertIn(f".simid-{platform} simulator", str(error.exception))
+
+    def test_new_mobile_lanes_check_the_exact_simulator_before_running(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            for platform in ("iphone69", "ipad"):
+                with (
+                    self.subTest(platform=platform),
+                    mock.patch.object(matrix, "require_worktree_simulator") as check,
+                    mock.patch.object(matrix.subprocess, "run") as run,
+                ):
+                    run.return_value.returncode = 0
+                    result = matrix.main([
+                        "full", "--run", "--lane", f"{platform}-ui-full", "--allow-simulator",
+                        "--iphone-sim-id", "OTHER", f"--{platform}-sim-id", "OWNED",
+                        "--output-dir", directory,
+                    ])
+                    self.assertEqual(result, 0)
+                    check.assert_called_once_with(platform, "OWNED")
+                    self.assertIn("platform=iOS Simulator,id=OWNED", run.call_args.args[0])
+
+    def test_full_ui_lanes_only_run_their_platform_fixture_classes(self) -> None:
+        mobile = {
+            "LabstreamMobileUITests/LabstreamMobileFixtureUITests",
+            "LabstreamMobileUITests/LabstreamMobileStatsUITests",
+        }
+        suites = {
+            "iphone": mobile,
+            "iphone69": mobile,
+            "ipad": mobile,
+            "duo": mobile | {"LabstreamMobileUITests/LabstreamMobileDuoUITests"},
+            "visionos": {"LabstreamVisionUITests/LabstreamVisionFixtureUITests"},
+            "tvos": {
+                "LabstreamTVUITests/LabstreamTVLaunchTests",
+                "LabstreamTVUITests/LabstreamTVPlayerTests",
+                "LabstreamTVUITests/LabstreamTVStatsTests",
+            },
+        }
+        # A new fixture class can otherwise be missing from every explicit selector.
+        # Live suites are separate opt-ins, including when no server is configured.
+        declared = {
+            f"{target.name}/{name}"
+            for target in ROOT.glob("Labstream*UITests") if target.is_dir()
+            for path in target.rglob("*.swift")
+            for name in re.findall(r"\bclass\s+(\w+)\s*:\s*XCTestCase\b", path.read_text())
+            if "Live" not in name
+        }
+        self.assertEqual(set().union(*suites.values()), declared)
+        flags = [f"--{platform}-sim-id={platform}-SIM" for platform in suites]
+        result = self.run_script("full", "--format", "json", *flags)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lanes = {lane["name"]: lane for lane in json.loads(result.stdout)["lanes"]}
+        for platform, expected in suites.items():
+            with self.subTest(platform=platform):
+                name = f"{platform}-ui-full"
+                lane = lanes[name]
+                self.assertEqual(lane["simulator"], platform)
+                self.assertTrue(lane["executable"])
+                command = lane["command"]
+                destination = command[command.index("-destination") + 1]
+                self.assertTrue(destination.endswith(f",id={platform}-SIM"), destination)
+                self.assertTrue(command[command.index("-derivedDataPath") + 1].endswith(f"/{name}"))
+                selected = {arg.removeprefix("-only-testing:") for arg in command
+                            if arg.startswith("-only-testing:")}
+                self.assertEqual(selected, expected)
+                self.assertNotIn(name, self.manifest["tiers"]["smoke"])
+                for rule in self.manifest["affected_rules"]:
+                    self.assertNotIn(name, rule["lanes"])
+
+    def test_unsigned_mac_host_uses_development_entitlements(self) -> None:
+        command = self.manifest["lanes"]["macos-hosted"]["command"]
+        self.assertIn("CODE_SIGN_ENTITLEMENTS=Config/LabstreamMacDevelopment.entitlements", command)
+
+    def test_ui_lanes_are_serial_and_skip_diagnostic_collection(self) -> None:
+        for name, lane in self.manifest["lanes"].items():
+            if not lane["kind"].startswith("ui-"):
+                continue
+            with self.subTest(lane=name):
+                command = lane["command"]
+                self.assertEqual(command[command.index("-parallel-testing-enabled") + 1], "NO")
+                self.assertEqual(command[command.index("-collect-test-diagnostics") + 1], "never")
 
     def test_download_capability_excludes_tvos_lanes(self) -> None:
         lanes = matrix.affected_lanes(

@@ -28,6 +28,13 @@ struct SearchView: View {
     #endif
     @State private var display = SearchDisplayState()
     @State private var loadState: BrowseLoadState = .idle
+    @State private var retryAttempt = 0
+
+    // Retry belongs to the view task. A changed query or server must still cancel it.
+    private struct SearchAttempt: Equatable {
+        let identity: SearchLoadIdentity
+        let retry: Int
+    }
     /// Drives programmatic focus of the `.searchable` field for ⌘F (RootView).
     @FocusState private var searchFieldFocused: Bool
 
@@ -47,7 +54,7 @@ struct SearchView: View {
         .navigationDestination(for: MediaItem.self) { item in
             // Capture the active backend as the item's origin (#100) so actions resolve
             // against the source backend even after a backend switch.
-            DetailView(item: item, originBackend: appModel.activeBackend)
+            DetailView.destination(for: item, originBackend: appModel.activeBackend)
         }
         .navigationDestination(for: SearchMusicDestination.self) { destination in
             musicDestination(for: destination.item, sectionKey: destination.libraryID)
@@ -72,7 +79,7 @@ struct SearchView: View {
             }
         }
         #endif
-        .task(id: searchTaskID) {
+        .task(id: SearchAttempt(identity: searchTaskID, retry: retryAttempt)) {
             await runSearch()
         }
         // ⌘F focus: runs on mount (arriving from a tab switch) and on every re-press.
@@ -117,9 +124,16 @@ struct SearchView: View {
                     .controlSize(.large)
                     .frame(maxWidth: .infinity, minHeight: 360)
             case .failed(let message):
-                ContentUnavailableView("Search failed",
-                                       systemImage: "exclamationmark.triangle",
-                                       description: Text(message))
+                ContentUnavailableView {
+                    Label("Search failed", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(message)
+                } actions: {
+                    Button("Retry") {
+                        loadState = .loading
+                        retryAttempt += 1
+                    }
+                }
                 .frame(maxWidth: .infinity, minHeight: 300)
             case .loaded:
                 if display.groups.isEmpty {
@@ -132,8 +146,12 @@ struct SearchView: View {
                                                  query: display.identity?.query ?? "",
                                                  backend: appModel.activeBackend,
                                                  sessionIdentity: appModel.activeBrowseSessionKey,
-                                                 isMeasurementMilestone:
-                                                    group.id == display.groups.first?.id)
+                                                 isMeasurementMilestone: group.id == display.groups.first?.id) {
+                                // Keep the query and make room for the list or mini-player.
+                                #if os(iOS)
+                                searchFieldFocused = false
+                                #endif
+                            }
                         }
                     }
                     .padding(.top, Self.resultsTopPadding)
@@ -141,6 +159,9 @@ struct SearchView: View {
                 }
             }
         }
+        #if os(iOS)
+        .scrollDismissesKeyboard(.immediately)
+        #endif
     }
 
     /// Apple TV: the inline keyboard row already separates results from the tab bar, so the
@@ -227,8 +248,14 @@ struct SearchView: View {
                                              currentKey: currentSearchAuthorityKey,
                                              isCancelled: Task.isCancelled) else { return }
         #if DEBUG
-        if let fixture = DebugUIFixtureCatalog.searchResults(query: trimmed,
-                                                             backend: appModel.activeBackend) {
+        if DebugUIFixtureCatalog.isBrowseEnabled {
+            #if os(tvOS)
+            if retryAttempt == 0, ProcessInfo.processInfo.arguments.contains("--ui-testing-fail-first-search") {
+                loadState = .failed("Couldn’t reach the server.")
+                return
+            }
+            #endif
+            let fixture = DebugUIFixtureCatalog.searchResults(query: trimmed, backend: appModel.activeBackend)
             display.publish(fixture, for: searchKey, current: currentSearchAuthorityKey,
                             isCancelled: Task.isCancelled)
             loadState = .loaded
@@ -409,22 +436,25 @@ private struct SearchLibrarySection: View {
     let backend: MediaBackendKind
     let sessionIdentity: String
     let isMeasurementMilestone: Bool
+    let onSongAction: () -> Void
 
     @Environment(\.labstreamCompactWidth) private var compactWidth
 
     var body: some View {
         VStack(alignment: .leading, spacing: sectionSpacing) {
-            Text(group.title)
-                .font(groupTitleFont)
-                .padding(.horizontal, DS.Scroll.railHorizontalMargin(compact: compactWidth))
-                .macSearchResultMeasurementMilestone(isMeasurementMilestone)
+            if !usesRailTitle {
+                Text(group.title)
+                    .font(groupTitleFont)
+                    .padding(.horizontal, DS.Scroll.railHorizontalMargin(compact: compactWidth))
+                    .macSearchResultMeasurementMilestone(isMeasurementMilestone)
+            }
 
             ForEach(group.sections) { section in
                 switch section.kind {
                 case .artists, .albums, .playlists:
                     SearchMusicRail(section: section, libraryID: group.libraryID)
                 case .songs:
-                    SearchSongsSection(tracks: section.items)
+                    SearchSongsSection(tracks: section.items, onSongAction: onSongAction)
                 case .standard:
                     SearchHubSection(section: section,
                                      destination: destination(for: section),
@@ -452,11 +482,20 @@ private struct SearchLibrarySection: View {
         #endif
     }
 
-    /// iPhone/iPad/Apple TV: a hub titled like its library ("Movies" in "Movies") repeats the
-    /// header right above it, so it drops its own title unless that header carries a View All link.
+    /// A sole matching rail already names its library and can keep View All on the same line.
+    private var usesRailTitle: Bool {
+        #if os(macOS)
+        false // The separate library title carries the Mac result-ready measurement.
+        #else
+        guard group.sections.count == 1, let section = group.sections.first else { return false }
+        // The song list uses its own visible heading, even for a server-named hub.
+        return group.title == (section.kind == .songs ? "Songs" : section.title)
+        #endif
+    }
+
     private func showsHeader(for section: SearchPresentationSection) -> Bool {
         #if os(iOS) || os(tvOS)
-        return section.title != group.title || destination(for: section) != nil
+        return usesRailTitle || section.title != group.title || destination(for: section) != nil
         #else
         return true
         #endif
@@ -583,15 +622,14 @@ private struct SearchMusicRail: View {
 
 /// How many song rows show before the "Show all" expander.
 private let songsCollapsedCount = 5
-/// Queue cap when a song is tapped (matches the rail-replay pattern).
-private let songsQueueCap = 20
 
 /// Vertical list of track results on a material card. Tapping a row PLAYS it with
 /// the rest of the song results queued behind it — tracks never navigate. Search
 /// hub rows are skinny (no Media/Part), so a tap re-fetches full metadata for the
-/// queue in one comma-keyed request first (the `MusicTrackRail.play` pattern).
+/// queue in one comma-keyed request first, just like Recently Played.
 private struct SearchSongsSection: View {
     let tracks: [MediaItem]
+    let onSongAction: () -> Void
 
     @Environment(AppModel.self) private var appModel
     @Environment(MusicPlayerController.self) private var player
@@ -601,19 +639,19 @@ private struct SearchSongsSection: View {
     @State private var isStarting = false
     @State private var playError: String?
 
-    private var visibleTracks: [MediaItem] {
-        showAll ? tracks : Array(tracks.prefix(songsCollapsedCount))
-    }
-
     var body: some View {
+        let visibleTracks = tracks.prefix(showAll ? tracks.count : songsCollapsedCount)
         VStack(alignment: .leading, spacing: DS.Space.lg) {
             Text("Songs")
                 .font(DS.railSectionTitleFont(compact: compactWidth))
                 .padding(.horizontal, DS.Scroll.railHorizontalMargin(compact: compactWidth))
 
             VStack(spacing: 0) {
-                ForEach(Array(visibleTracks.enumerated()), id: \.element.id) { index, track in
+                ForEach(visibleTracks.enumerated(), id: \.element.id) { index, track in
                     Button {
+                        guard !isStarting else { return }
+                        isStarting = true
+                        onSongAction()
                         Task { await play(from: track) }
                     } label: {
                         MusicTrackRow(track: track,
@@ -623,7 +661,10 @@ private struct SearchSongsSection: View {
                                       trailingIndicator: .playOrWaveform)
                     }
                     .cardLink(cornerRadius: DS.Radius.chip)
+                    #if !os(tvOS)
+                    // Removing every focus target mid-request strands the remote.
                     .disabled(isStarting)
+                    #endif
                     // Queue actions (#17 Phase 4). Search rows are skinny (no
                     // Media/Part), so each action re-fetches full metadata first.
                     .contextMenu {
@@ -649,6 +690,7 @@ private struct SearchSongsSection: View {
                 if tracks.count > songsCollapsedCount {
                     Divider().padding(.leading, DS.Space.xxl + DS.Space.lg)
                     Button {
+                        onSongAction()
                         withAnimation { showAll.toggle() }
                     } label: {
                         Label(showAll ? "Show fewer" : "Show all \(tracks.count) songs",
@@ -682,6 +724,7 @@ private struct SearchSongsSection: View {
     /// Context-menu queue action: hydrate the skinny search row into a full
     /// track (Media/Part) with one metadata request, then hand it to the player.
     private func enqueue(_ track: MediaItem, _ action: QueueAction) async {
+        onSongAction()
         playError = nil
 
         // MediaBrowser rows are already playable by id — enqueue directly.
@@ -694,10 +737,14 @@ private struct SearchSongsSection: View {
         }
 
         // Plex: hydrate the skinny search row into a full track (Media/Part) first.
-        guard let service = try? PlexBrowseService(appModel: appModel) else { return }
+        let intent = player.beginQueueAddition()
         do {
-            guard let full = try await service.metadataItems(ratingKeys: track.ratingKey)
-                .first(where: { $0.kind == .track }) else {
+            let service = try PlexBrowseService(appModel: appModel)
+            let metadata = try await service.metadataItems(ratingKeys: track.ratingKey)
+            guard player.acceptsQueueAddition(intent) else { return }
+            guard let full = metadata.first(where: {
+                $0.ratingKey == track.ratingKey && MusicStreamResolver.plexPartKey(for: $0) != nil
+            }) else {
                 playError = "Couldn’t load that song."
                 return
             }
@@ -706,45 +753,17 @@ private struct SearchSongsSection: View {
             case .addToQueue: player.addToQueue([full])
             }
         } catch {
+            guard player.acceptsQueueAddition(intent) else { return }
             playError = friendlyMessage(error)
         }
     }
 
     private func play(from tapped: MediaItem) async {
-        isStarting = true
         playError = nil
         defer { isStarting = false }
-
-        // MediaBrowser audio rows are already playable by id (the universal stream
-        // endpoint needs only the item id), so queue them directly.
-        guard appModel.activeBackend == .plex else {
-            let queue = Array(tracks.prefix(songsQueueCap))
-            guard !queue.isEmpty else { return }
-            let index = queue.firstIndex { $0.ratingKey == tapped.ratingKey } ?? 0
-            player.play(tracks: queue, startingAt: index)
-            return
-        }
-
-        // Plex search rows are skinny (no Media/Part) — re-fetch full metadata so the
-        // tracks carry a playable part key.
-        guard let service = try? PlexBrowseService(appModel: appModel) else { return }
-        // Queue = the song results (capped), starting at the tapped one; if the
-        // tapped track somehow falls outside the cap, play it alone.
-        var keys = tracks.prefix(songsQueueCap).map(\.ratingKey)
-        if !keys.contains(tapped.ratingKey) { keys = [tapped.ratingKey] }
-        do {
-            let full = try await service.metadataItems(ratingKeys: keys.joined(separator: ","))
-                .filter { $0.kind == .track }
-            guard !full.isEmpty else {
-                playError = "Couldn’t load that song."
-                return
-            }
-            let index = full.firstIndex { $0.ratingKey == tapped.ratingKey } ?? 0
-            player.play(tracks: full, startingAt: index)
-        } catch {
-            playError = friendlyMessage(error)
-        }
+        playError = await player.playSong(tapped, in: tracks)
     }
+
     private func songSubtitle(for track: MediaItem) -> String? {
         let joined = [track.grandparentTitle, track.parentTitle]
             .compactMap { $0 }

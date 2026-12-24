@@ -24,9 +24,53 @@
       "StallCapFails": "TRUE",
       "FixStallRecheck": "TRUE"
     },
-    "invariants": ["TypeOK"]
+    "invariants": [
+      "TypeOK",
+      "NoPartialSum",
+      "NoUnsharedWindow",
+      "NoInflatedAggregate",
+      "NoInflatedRowRate",
+      "AggregateMatchesBatch",
+      "NoSpuriousReset",
+      "PhaseNoGhostWork",
+      "PhaseNeverIdleWhileTaskRuns",
+      "PhaseBackendHonest",
+      "SidebarHonest",
+      "HealthHonest",
+      "WaitingReadsAsWaiting",
+      "StallRestartsCapped",
+      "NoRestartOfMovingStream"
+    ]
+  },
+  "presets": {
+    "presentation": {
+      "spec": "DownloadsPresentationCheck",
+      "specification": "Spec",
+      "check_deadlock": false,
+      "constants": { "Mutation": "\"none\"" },
+      "invariants": ["PhaseMatches", "QueueMatches"]
+    }
   },
   "configs": {
+    "PresentationCheck-Current-Controls": {
+      "preset": "presentation",
+      "expect": "pass"
+    },
+    "PresentationCheck-Mutant-IgnoresReady": {
+      "preset": "presentation",
+      "expect": "violation PhaseMatches",
+      "constants": { "Mutation": "\"ignoreReady\"" }
+    },
+    "PresentationCheck-Mutant-RawToolbar": {
+      "preset": "presentation",
+      "expect": "violation QueueMatches",
+      "constants": { "Mutation": "\"rawToolbar\"" }
+    },
+    "PresentationCheck-Mutant-IgnoresHold": {
+      "preset": "presentation",
+      "expect": "violation QueueMatches",
+      "constants": { "Mutation": "\"ignoreQueuePause\"" }
+    },
     "Current-Backend": {
       "expect": "pass",
       "constants": {
@@ -34,109 +78,58 @@
         "EnvBudget": "3",
         "Env": "{\"pause\", \"resume\", \"sleep\", \"crash\", \"dropTask\", \"backend\"}"
       },
-      "invariants": [
-        "TypeOK",
-        "NoPartialSum",
-        "NoUnsharedWindow",
-        "NoInflatedAggregate",
-        "NoInflatedRowRate",
-        "AggregateMatchesBatch",
-        "NoSpuriousReset",
-        "PhaseNoGhostWork",
-        "PhaseNeverIdleWhileTaskRuns",
-        "PhaseBackendHonest",
-        "SidebarHonest",
-        "HealthHonest",
-        "WaitingReadsAsWaiting",
-        "StallRestartsCapped",
-        "NoRestartOfMovingStream"
-      ],
       "properties": ["BytesMonotone"]
     },
     "Current-Mixed": {
       "expect": "pass",
       "constants": { "Rows": "{r1, r2}", "ForwardRows": "{r2}", "StallRows": "{r1, r2}", "MaxBytes": "1" },
-      "invariants": [
-        "TypeOK",
-        "NoPartialSum",
-        "NoUnsharedWindow",
-        "NoInflatedAggregate",
-        "AggregateMatchesBatch",
-        "NoSpuriousReset",
-        "PhaseNoGhostWork",
-        "PhaseNeverIdleWhileTaskRuns",
-        "PhaseBackendHonest",
-        "SidebarHonest",
-        "HealthHonest",
-        "WaitingReadsAsWaiting",
-        "StallRestartsCapped",
-        "NoRestartOfMovingStream"
-      ],
-      "properties": ["BytesMonotone"]
+      "overrides": { "SideAssetRows": "StaticRows" },
+      "invariants_remove": ["NoInflatedRowRate"],
+      "properties": ["BytesMonotone", "PublishedBytesAgree", "PublishedBytesMonotone", "RowSampleVisible"]
     },
     "Current-OneForward": {
       "expect": "pass",
       "constants": { "ForwardRows": "{r1}", "StallRows": "{r1}", "EnvBudget": "5" },
-      "invariants": [
-        "TypeOK",
-        "NoPartialSum",
-        "NoUnsharedWindow",
-        "NoInflatedAggregate",
-        "AggregateMatchesBatch",
-        "NoSpuriousReset",
-        "PhaseNoGhostWork",
-        "PhaseNeverIdleWhileTaskRuns",
-        "PhaseBackendHonest",
-        "SidebarHonest",
-        "HealthHonest",
-        "WaitingReadsAsWaiting",
-        "StallRestartsCapped",
-        "NoRestartOfMovingStream"
-      ],
-      "properties": ["BytesMonotone"]
+      "invariants_remove": ["NoInflatedRowRate"],
+      "properties": ["BytesMonotone", "PublishedBytesAgree", "PublishedBytesMonotone", "RowSampleVisible"]
+    },
+    "Mutant-ZeroPublishedBytes": {
+      "expect": "violation PublishedBytesAgree",
+      "constants": { "Mutant": "\"zeroBytes\"", "EnvBudget": "0" },
+      "properties": ["PublishedBytesAgree"]
+    },
+    "Mutant-OmitSideAssetBytes": {
+      "expect": "violation PublishedBytesAgree",
+      "constants": { "Mutant": "\"omitSide\"", "EnvBudget": "0" },
+      "overrides": { "SideAssetRows": "Rows" },
+      "properties": ["PublishedBytesAgree"]
+    },
+    "Mutant-RegressPublishedBytes": {
+      "expect": "violation PublishedBytesMonotone",
+      "constants": { "Mutant": "\"regress\"", "EnvBudget": "0" },
+      "properties": ["PublishedBytesMonotone"]
+    },
+    "Mutant-BlankRow": {
+      "expect": "violation RowSampleVisible",
+      "constants": { "Mutant": "\"blankRow\"", "EnvBudget": "0" },
+      "properties": ["RowSampleVisible"]
+    },
+    "Mutant-BlankFlow": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "note": "FlowShowsRowRate must reject a persistently blank row during continued flow.",
+      "constants": { "Mutant": "\"blankRow\"", "EnvBudget": "0", "MaxBytes": "1", "Endless": "TRUE" },
+      "invariants": ["TypeOK"],
+      "properties": ["FlowShowsRowRate"]
     },
     "Current-OneStatic": {
       "expect": "pass",
       "constants": { "StallRows": "{r1}", "EnvBudget": "5" },
-      "invariants": [
-        "TypeOK",
-        "NoPartialSum",
-        "NoUnsharedWindow",
-        "NoInflatedAggregate",
-        "NoInflatedRowRate",
-        "AggregateMatchesBatch",
-        "NoSpuriousReset",
-        "PhaseNoGhostWork",
-        "PhaseNeverIdleWhileTaskRuns",
-        "PhaseBackendHonest",
-        "SidebarHonest",
-        "HealthHonest",
-        "WaitingReadsAsWaiting",
-        "StallRestartsCapped",
-        "NoRestartOfMovingStream"
-      ],
-      "properties": ["BytesMonotone"]
+      "properties": ["BytesMonotone", "PublishedBytesAgree", "PublishedBytesMonotone", "RowSampleVisible"]
     },
     "Current-Planned": {
       "expect": "pass",
       "constants": { "Rows": "{r1, r2}", "PlannedRows": "{r1}", "MaxBytes": "1", "EnvBudget": "0" },
-      "invariants": [
-        "TypeOK",
-        "NoPartialSum",
-        "NoUnsharedWindow",
-        "NoInflatedAggregate",
-        "NoInflatedRowRate",
-        "AggregateMatchesBatch",
-        "NoSpuriousReset",
-        "PhaseNoGhostWork",
-        "PhaseNeverIdleWhileTaskRuns",
-        "PhaseBackendHonest",
-        "SidebarHonest",
-        "HealthHonest",
-        "WaitingReadsAsWaiting",
-        "StallRestartsCapped",
-        "NoRestartOfMovingStream"
-      ],
       "properties": ["BytesMonotone"]
     },
     "Current-ResumeBlob": {
@@ -161,7 +154,7 @@
         "NoRestartOfMovingStream",
         "ResumedBytesHonest"
       ],
-      "properties": ["BytesMonotone", "PublishedSampleMonotone"]
+      "properties": ["BytesMonotone", "PublishedBytesAgree", "PublishedBytesMonotone", "RowSampleVisible", "PublishedSampleMonotone"]
     },
     "Current-StallFinishing": {
       "expect": "pass",
@@ -191,24 +184,7 @@
       "expect": "pass",
       "symmetry": "RowSymmetry",
       "constants": { "Rows": "{r1, r2}", "MaxBytes": "1" },
-      "invariants": [
-        "TypeOK",
-        "NoPartialSum",
-        "NoUnsharedWindow",
-        "NoInflatedAggregate",
-        "NoInflatedRowRate",
-        "AggregateMatchesBatch",
-        "NoSpuriousReset",
-        "PhaseNoGhostWork",
-        "PhaseNeverIdleWhileTaskRuns",
-        "PhaseBackendHonest",
-        "SidebarHonest",
-        "HealthHonest",
-        "WaitingReadsAsWaiting",
-        "StallRestartsCapped",
-        "NoRestartOfMovingStream"
-      ],
-      "properties": ["BytesMonotone"]
+      "properties": ["BytesMonotone", "PublishedBytesAgree", "PublishedBytesMonotone", "RowSampleVisible"]
     },
     "Deep-LivenessFlow": {
       "expect": "pass",
@@ -221,28 +197,14 @@
         "Endless": "TRUE",
         "Env": "{\"pause\", \"resume\", \"sleep\", \"crash\", \"dropTask\"}"
       },
+      "invariants": ["TypeOK"],
       "properties": ["UpdatingResolves", "EventuallyStable"]
     },
     "Deep-Mixed": {
       "expect": "pass",
       "tier": "deep",
       "constants": { "Rows": "{r1, r2}", "ForwardRows": "{r2}", "StallRows": "{r2}" },
-      "invariants": [
-        "TypeOK",
-        "NoPartialSum",
-        "NoUnsharedWindow",
-        "NoInflatedAggregate",
-        "AggregateMatchesBatch",
-        "NoSpuriousReset",
-        "PhaseNoGhostWork",
-        "PhaseNeverIdleWhileTaskRuns",
-        "PhaseBackendHonest",
-        "SidebarHonest",
-        "HealthHonest",
-        "WaitingReadsAsWaiting",
-        "StallRestartsCapped",
-        "NoRestartOfMovingStream"
-      ],
+      "invariants_remove": ["NoInflatedRowRate"],
       "properties": ["BytesMonotone"]
     },
     "Deep-TwoStatic": {
@@ -250,23 +212,6 @@
       "tier": "deep",
       "symmetry": "RowSymmetry",
       "constants": { "Rows": "{r1, r2}" },
-      "invariants": [
-        "TypeOK",
-        "NoPartialSum",
-        "NoUnsharedWindow",
-        "NoInflatedAggregate",
-        "NoInflatedRowRate",
-        "AggregateMatchesBatch",
-        "NoSpuriousReset",
-        "PhaseNoGhostWork",
-        "PhaseNeverIdleWhileTaskRuns",
-        "PhaseBackendHonest",
-        "SidebarHonest",
-        "HealthHonest",
-        "WaitingReadsAsWaiting",
-        "StallRestartsCapped",
-        "NoRestartOfMovingStream"
-      ],
       "properties": ["BytesMonotone"]
     },
     "Faithful-488-Polling-off": {
@@ -437,6 +382,7 @@
         "Endless": "TRUE",
         "Env": "{\"pause\", \"resume\"}"
       },
+      "invariants": ["TypeOK"],
       "properties": ["UpdatingResolves", "EventuallyStable"]
     },
     "Liveness-FlowOneForward": {
@@ -449,13 +395,15 @@
         "EnvBudget": "2",
         "Endless": "TRUE"
       },
-      "properties": ["UpdatingResolves", "EventuallyStable", "SpeedSettlesAfterStall", "ForwardStallGetsVerdict"]
+      "invariants": ["TypeOK"],
+      "properties": ["UpdatingResolves", "EventuallyStable", "SpeedSettlesAfterStall", "ForwardStallGetsVerdict", "FlowShowsRowRate"]
     },
     "Liveness-FlowOneStatic": {
       "expect": "pass",
       "specification": "FairSpec",
       "constants": { "StallRows": "{r1}", "MaxBytes": "1", "EnvBudget": "3", "Endless": "TRUE" },
-      "properties": ["UpdatingResolves", "EventuallyStable", "SpeedSettlesAfterStall"]
+      "invariants": ["TypeOK"],
+      "properties": ["UpdatingResolves", "EventuallyStable", "SpeedSettlesAfterStall", "FlowShowsRowRate"]
     },
     "Liveness-FlowStall": {
       "expect": "pass",
@@ -468,12 +416,14 @@
         "Endless": "TRUE",
         "Env": "{\"stall\", \"unstall\"}"
       },
+      "invariants": ["TypeOK"],
       "properties": ["UpdatingResolves", "EventuallyStable", "ForwardStallGetsVerdict"]
     },
     "Liveness-Settle": {
       "expect": "pass",
       "specification": "FairSpec",
       "constants": { "ForwardRows": "{r1}", "StallRows": "{r1}", "EnvBudget": "2" },
+      "invariants": ["TypeOK"],
       "properties": ["SpeedSettlesAfterStall", "EventuallyStable", "UpdatingResolves", "ForwardStallGetsVerdict"]
     },
     "Liveness-SilentMember": {
@@ -486,18 +436,21 @@
         "Endless": "TRUE",
         "Env": "{\"stall\", \"unstall\"}"
       },
+      "invariants": ["TypeOK"],
       "properties": ["UpdatingResolves", "EventuallyStable"]
     },
     "Liveness-StaleRowSettles": {
       "expect": "pass",
       "specification": "FairSpec",
       "constants": { "StallRows": "{r1}", "EnvBudget": "3" },
+      "invariants": ["TypeOK"],
       "properties": ["SpeedSettlesAfterStall", "EventuallyStable", "UpdatingResolves", "SilenceStopsRefreshes"]
     },
     "Liveness-StallCap": {
       "expect": "pass",
       "specification": "FairSpec",
       "constants": { "ForwardRows": "{r1}", "StallRows": "{r1}", "EnvBudget": "3" },
+      "invariants": ["TypeOK"],
       "properties": ["ForwardStallGetsVerdict", "SpeedSettlesAfterStall", "EventuallyStable"]
     },
     "Liveness-StallCapFlow": {
@@ -512,12 +465,14 @@
         "MaxStallRestarts": "0",
         "Env": "{\"stall\", \"unstall\"}"
       },
+      "invariants": ["TypeOK"],
       "properties": ["UpdatingResolves", "ForwardStallGetsVerdict"]
     },
     "Liveness-Static": {
       "expect": "pass",
       "specification": "FairSpec",
       "constants": { "EnvBudget": "3" },
+      "invariants": ["TypeOK"],
       "properties": ["SpeedSettlesAfterStall", "EventuallyStable", "UpdatingResolves"]
     },
     "Mutant-I224-NoSettling": {
@@ -564,23 +519,6 @@
         "MaxBytes": "1",
         "ForwardFirstCallbackRebaseline": "TRUE"
       },
-      "invariants": [
-        "TypeOK",
-        "NoPartialSum",
-        "NoUnsharedWindow",
-        "NoInflatedAggregate",
-        "NoInflatedRowRate",
-        "AggregateMatchesBatch",
-        "NoSpuriousReset",
-        "PhaseNoGhostWork",
-        "PhaseNeverIdleWhileTaskRuns",
-        "PhaseBackendHonest",
-        "SidebarHonest",
-        "HealthHonest",
-        "WaitingReadsAsWaiting",
-        "StallRestartsCapped",
-        "NoRestartOfMovingStream"
-      ],
       "properties": ["BytesMonotone"]
     },
     "Proposed-OneForward": {
@@ -591,23 +529,6 @@
         "EnvBudget": "5",
         "ForwardFirstCallbackRebaseline": "TRUE"
       },
-      "invariants": [
-        "TypeOK",
-        "NoPartialSum",
-        "NoUnsharedWindow",
-        "NoInflatedAggregate",
-        "NoInflatedRowRate",
-        "AggregateMatchesBatch",
-        "NoSpuriousReset",
-        "PhaseNoGhostWork",
-        "PhaseNeverIdleWhileTaskRuns",
-        "PhaseBackendHonest",
-        "SidebarHonest",
-        "HealthHonest",
-        "WaitingReadsAsWaiting",
-        "StallRestartsCapped",
-        "NoRestartOfMovingStream"
-      ],
       "properties": ["BytesMonotone"]
     }
   }

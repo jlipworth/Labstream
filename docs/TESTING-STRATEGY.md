@@ -126,19 +126,50 @@ scripts/native-test-matrix.py affected --base main --include-working-tree
 scripts/native-test-matrix.py affected \
   --changed-file Labstream/Platforms/tvOS/App/LabstreamTV.swift
 
-# Full correctness, hosted, and exhaustive-TV plan. Missing simulator IDs and the current
-# visionOS-hosted gap are reported as BLOCKED/PLANNED rather than silently omitted.
+# Full correctness, hosted and fixture plan. Check BLOCKED lanes for missing simulator IDs.
+# The visionOS hosted target remains PLANNED.
 scripts/native-test-matrix.py full
 ```
 
 The driver reads `scripts/native-test-matrix.json`. The current source topology is explicit:
-`Labstream/Shared/` selects all four app builds and every available hosted/UI suite;
+`Labstream/Shared/` selects all four app builds, the available hosted suites and UI smoke tests;
 `Labstream/Capabilities/Downloads/` selects visionOS, mobile, and Mac but not tvOS; and each
 `Labstream/Platforms/<platform>/` root selects only its owning product lanes. A conservative
 fallback still selects all app lanes for an unclassified path under `Labstream/`. Update the
 manifest and its topology tests in the same change whenever target membership or an ownership
 root changes. Git discovery includes deleted paths and both endpoints of renames, including
 working-tree changes when requested; filenames are read with NUL delimiters.
+
+### Server-free UI suites
+
+Use `full` for the complete fixture classes on a device. The `affected` tier keeps the
+shorter smoke tests. Each full lane explicitly selects synthetic suites. Live authentication,
+catalog and download-queue tests require a separate opt-in. The runner disables parallel UI
+destinations and automatic failure diagnostics. Direct matrix runs leave their
+`.xcresult` under `build/native-test-matrix/<lane>/Logs/Test/`. The fixture runner below
+collects that bundle and its screenshots in a private directory per run.
+
+| Full lane | Simulator flag | Coverage |
+| --- | --- | --- |
+| `iphone-ui-full` | `--iphone-sim-id` | Mobile browse, sign-in forms, Settings, Offline, canceling download deletion, player geometry, buffering, Skip Intro, failure actions and Stats |
+| `iphone69-ui-full` | `--iphone69-sim-id` | Same mobile suite on the 6.9-inch Pro Max |
+| `ipad-ui-full` | `--ipad-sim-id` | Mobile suite with regular-width Settings, upright player and landscape and tabletop layouts |
+| `duo-ui-full` | `--duo-sim-id` | Mobile suite plus folded display, column clearance and both landscape rotations |
+| `tvos-ui-full` | `--tvos-sim-id` | Remote focus through Home, Libraries, Search, Music and Settings, keyboard, streaming-only composition, episode actions, player menus, recovery, Skip Intro and Stats |
+| `visionos-ui-full` | `--visionos-sim-id` | Semantic Home-to-player journey, alphabet jump, music ornament and Now Playing, sign-in, Offline, canceling download deletion, failure actions and paused player reopen |
+
+Mobile browse checks use each backend's own library IDs, alphabetical jumps, sort and filter
+changes, Plex collections, season and episode navigation and the empty Music tab of a video-only
+catalog. A [local music library](DEVELOPMENT.md#credential-free-ui-fixtures) exercises album
+playback, the mini-player, the handoff to video, selecting a song beyond the first 20 results,
+Play Next and the route from Now Playing back to the album. Search checks cover typing, replacing and clearing
+a query and keeping View All within the selected library. On a wide iPad the show test rotates into a split view,
+switches seasons beside the episode list, then rotates back and opens an episode in portrait.
+The `offline` fixture checks cold-launch recovery controls. Tests use the `browse` fixture's
+synthetic Downloads rows to verify that the delete prompt names the selected title and Cancel
+leaves the row intact. Movie and episode tests pause a generated clip and check
+the remaining time against the selected title's scaled resume point. Live stream selection,
+decoding of server media and server-side progress remain separate checks.
 
 `duo-ui-smoke` runs the mobile semantic fixture smoke on this worktree's iPhone Duo simulator
 (`--duo-sim-id`, `.simid-duo`, folded outer display by default), plus player fixture checks:
@@ -147,12 +178,17 @@ device orientation), the chrome envelope stays put across reveal and hide, and t
 moves the control group into the trailing half. `LabstreamMobileDuoUITests` adds browse → detail
 → playback in folded portrait and both folded-landscape rotations (the DEBUG
 `--ui-testing-orientation` route, because the Duo simulator ignores `XCUIDevice.orientation`),
-asserting that content clears the measured vertical-bar column and the playhead advances.
-`mobile-ui-smoke` also runs the lock check. Shared and mobile-platform paths select it alongside `mobile-ui-smoke`.
-It proves the posture the simulator booted in only. `scripts/duo-appresize.sh` drives the
+checking that content clears the measured vertical-bar column. The test pauses to check
+the resume point and the Play, Close and timeline controls. It resumes, waits for the clock
+to advance, then closes the player and checks the original movie and window orientation.
+The full Duo lane also checks the show grid in both rotations, plays from Recently Played,
+switches to Libraries, then checks the inset player and advances to the next track.
+Shared and mobile-platform paths also select `mobile-ui-smoke` for Home-to-detail and the lock check.
+The Duo tests prove the posture the simulator booted in only. `scripts/duo-appresize.sh` drives the
 inner-size proxy by hand (`launch [--pose book|tabletop|flat]`, `start`, `set WxH`, `shot`, `stop`):
 `--pose` sets the DEBUG-only `LABSTREAM_DEBUG_DUO_POSE` override so book and tabletop layouts can
-be captured against the pose seam. Those captures prove layout against the seam only. XCUITest
+be captured against the pose seam. During the session `shot PATH` captures the resizable window.
+Use `shot PATH --display primary` to check the folded display separately. XCUITest
 cannot observe an `appResize` session (it keeps reporting the outer-display window), so inner-size
 and resize-during-playback runs are judged from screenshots and `AppDiagnostics`; a real
 fold/unfold, Device Hub and physical-device checks remain open.
@@ -165,22 +201,42 @@ After the matrix builds/tests selected for a runtime change, complete the canoni
 [install/launch/log/screenshot smoke](DEVELOPMENT.md#install-and-observe-a-simulator-smoke) or the
 applicable named evidence runner. A successful matrix lane alone is not runtime evidence.
 
-Execution is deliberately lane-at-a-time. The driver never provisions or boots a simulator, and
-`--run` requires an exact `--lane`. A simulator-hosted lane additionally requires the ID recorded
-for this worktree by `worktree-sim.sh` (`.simid-iphone`, `.simid-duo` or `.simid-tvos`) and
-`--allow-simulator`, which is an assertion that the caller has acquired the repository's
-one-simulator lease. The driver rejects an arbitrary simulator ID even when that simulator is
-Booted. It also fails unless the owned simulator is already Booted **and every other simulator is
-Shutdown**, so `xcodebuild` cannot silently boot an unleased device or run alongside another lane:
+### Run one simulator lane
+
+Coordinate the [simulator turn](DEVELOPMENT.md#simulator-verification-rules) first.
+Provision the [golden simulator](DEVELOPMENT.md#bootstrap-the-first-visionos-simulator)
+before visionOS setup. Use `iphone`, `iphone69`, `ipad`, `duo`, `tvos` or `visionos`
+for one lane. Use `all` to run them in that order.
 
 ```sh
-SIMID=$(scripts/worktree-sim.sh --platform tvos id)
-xcrun simctl boot "$SIMID"
-scripts/native-test-matrix.py affected \
-  --changed-file Labstream/Platforms/tvOS/App/LabstreamTV.swift \
-  --tvos-sim-id "$SIMID" --run --lane tvos-hosted --allow-simulator
-xcrun simctl shutdown "$SIMID"
+scripts/run-ui-fixtures.sh ipad --allow-simulator
+scripts/run-ui-fixtures.sh all --allow-simulator
 ```
+
+Each lane takes the [host lock](DEVELOPMENT.md#shared-xcode-host-lease), refuses an active
+simulator, resolves and boots its worktree device, runs the matching native matrix lane with
+fresh DerivedData and shuts down. The matrix validates the exact UDID and sole booted device.
+The runner writes `0` to the lane's `rc` file only after a successful run with one result
+bundle, matching test counts, a pass in every selected class and saved screenshots. A failed
+lane makes the sweep fail. Other lanes can still run once the device shuts down.
+
+Inspect `summary.json`, `tests.json`, `screens/` and the visionOS host PNGs in the printed
+lane directory. Keep `test.log`, `Test.xcresult` and recordings local.
+
+Each lane checks XCTest results against the zero-argument test methods declared in its
+selected Swift classes and their extensions. An extension missing from the test target
+therefore fails the check even if the rest of the class passes.
+
+After all six lanes succeed, check `build/ui-fixtures/all-<id>/coverage.json`. The sweep
+also fails if a case never passes anywhere. For example, the larger portrait and
+tabletop layouts can skip on a phone when they pass on iPad. Review individual skips
+and screenshots before reporting coverage.
+
+XCTest can time out waiting for animations and still pass a test. The runner warns
+when it finds this diagnostic in a case's log. In `coverage.json`, `animationTimeouts`
+groups those cases by device. Each entry records the warning count and the whole
+test duration in seconds when available. Check the affected interactions before
+attributing a delay to the app. These diagnostics leave the XCTest verdict unchanged.
 
 `pmskit-correctness` explicitly skips `Live.*ProbeTests`; app-hosted lanes skip the Debug Plex
 browse probe. Credentialless probe returns are readiness signals, not hermetic correctness
@@ -290,9 +346,8 @@ long-play behavior, or system search/Shortcuts invocation.
 
 ### tvOS UI and evidence tiers
 
-The affected-platform tier selects only the small deterministic TV UI smoke plan: launch plus the
-fixture-backed Home-to-detail remote journey. Exhaustive focus, keyboard, remote-scrub, auto-hide,
-and player-menu sweeps belong to the full/manual TV lane.
+The affected-platform tier checks launch and the fixture-backed Home-to-detail remote journey.
+Run `tvos-ui-full` for the [extended remote and player checks](TVOS.md#deterministic-fixtures).
 
 The DEBUG-only `UIWindow.sendEvent` evidence swizzle is never installed by default. Only launches
 with `--tv-input-evidence` enable it; the exhaustive player UI fixture opts in explicitly. Ordinary
@@ -306,54 +361,56 @@ boundary for repeatable agent scenarios:
 
 ```sh
 scripts/agent-mobile-run.sh iphone fixture-detail-semantic --allow-simulator
-scripts/agent-mobile-run.sh ipad fixture-detail-semantic --allow-simulator
+scripts/agent-mobile-run.sh ipad fixture-detail-semantic --backend jellyfin --allow-simulator
+scripts/agent-mobile-run.sh duo fixture-home-passive --duo-display inner --allow-simulator
+scripts/agent-mobile-run.sh iphone fixture-home-passive --backend emby --allow-simulator \
+  --launch-arg --ui-testing-music --launch-arg --ui-testing-initial-tab --launch-arg search \
+  --launch-arg --ui-testing-search-query --launch-arg Night
 scripts/agent-tvos-run.sh fixture-home-semantic --allow-simulator
 scripts/agent-tvos-run.sh fixture-player-basic --allow-simulator
 scripts/agent-macos-run.sh fixture-detail
+scripts/agent-macos-run.sh fixture-home-passive --fixture player --settle 5 \
+  --launch-arg --ui-testing-player-consent
 scripts/agent-sim-run.sh launch-fixture-home-passive --allow-simulator
+scripts/agent-sim-run.sh launch-fixture-home-passive --allow-simulator \
+  --fixture player --launch-arg --ui-testing-player-paused
 ```
 
-The mobile, TV, and visionOS simulator runners refuse a foreign booted device and require
-`--allow-simulator` as an explicit lease assertion. Invoke each only after acquiring the same
-repository lease; they resolve the worktree-owned simulator and shut it down by default. The
-platform runners' Xcode invocations have a platform-specific wall-clock bound, including
-result-log finalization. Mobile and TV semantic scenarios retain XCTest attachments and result bundles in
-addition to video, screenshots, logs, and `run.json`. macOS uses semantic Accessibility against an
-isolated development identity. Xcode 27 Device Interaction does not support the visionOS
-simulator, but XCUITest does: see [visionOS XCUITest](#visionos-xcuitest). Gaze, pinch-drag,
-immersive, and hardware-only checks remain human/headset gates. Real backend credentials supplement
-these fixture loops but are never a precondition for platform-loop closure.
+Each simulator runner requires `--allow-simulator`, resolves its worktree device, refuses
+a second booted device and shuts down on exit unless explicitly retained. Passive runs check
+the installed executable and any Debug dylib against the build, then require the launched PID
+to remain registered through capture. Review `run.json`, the screenshots, the video and
+bounded logs. The mobile semantic run uses the selected `--backend plex|jellyfin|emby` in
+the test itself.
+
+Mobile and TV XCUITest runners retain the test result and require the named in-app screenshot.
+Open `artifacts.screenCheckpoint` in `run.json` for the detail page or TV player controls.
+`screenEnd` can show the simulator Home Screen after XCTest closes the app.
+
+On Mac the Accessibility driver targets the new process in an isolated development
+identity. The consent scenario captures the transcode prompt without accepting it. Substitute
+`--ui-testing-player-buffering` or `--ui-testing-player-failed` to review those states.
+
+For the Duo inner-size proxy, the runner starts both screenshots and video on the resizable
+display after the session opens. The folded display can show only wallpaper during this time.
 
 ### visionOS XCUITest
 
-Verified on 2026-11-05 with Xcode 27.1 and the visionOS 27.0 simulator: a `LabstreamVisionUITests`
-UI-test bundle (in the `Labstream` scheme's `LabstreamVisionUITests.xctestplan`) launches
-Labstream, reads the full accessibility tree (window content plus the ornament tab bar, whose
-buttons carry SF Symbol identifiers such as `house` and `rectangle.stack`), finds a Home card by
-its `labstream.home.<rail>.<item>` identifier, taps it with an element query, opens the detail
-page, and taps Resume. The fixture smoke runs as the `visionos-ui-smoke` matrix lane:
+The `LabstreamVisionUITests` plan supports element queries for window content and the ornament
+tab bar. For example, the Home button has identifier `house`. The `visionos-ui-smoke` test
+opens a synthetic Home item, presses Resume, pauses the generated clip, closes playback and
+checks the original detail is still interactive. For the standalone player, the full lane
+also closes and reopens a paused clip.
 
-```sh
-SIMID=$(scripts/worktree-sim.sh --platform visionos id)
-xcrun simctl boot "$SIMID"
-scripts/native-test-matrix.py full --visionos-sim-id "$SIMID" --allow-simulator \
-  --run --lane visionos-ui-smoke
-```
-
-Limits found in the same run:
-
-- `XCUIScreen.main.screenshot()` and `app.screenshot()` return a 1×1 image on the visionOS
-  simulator. Capture the display from the host with `simctl io screenshot` instead. The tests'
-  `checkpoint("name")` helper (`UITestCheckpoint.swift`, one identical copy per UI-test target)
-  writes `name.ready` to the host directory in `LABSTREAM_UI_CHECKPOINT_DIR` and waits for
-  `name.done`. `scripts/ui-test-checkpoints.py` runs a test and captures each checkpoint.
-- There is no visionOS player fixture, and the browse fixture's media URL does not resolve, so the
-  fixture smoke proves that Resume is delivered but not that playback starts. Real playback start
-  is covered by the opt-in live-catalog test below.
-- After a failed test, xcodebuild spends up to 10 minutes collecting simulator diagnostics; pass
-  `-collect-test-diagnostics never` (the matrix lane does).
-- XCUITest synthesizes element taps through the accessibility runtime. It does not exercise gaze
-  hover, pinch-drag, immersive spaces, or Cinema, and coordinate clicking remains banned.
+- Use the [single-lane example](#run-one-simulator-lane) with `visionos`.
+  Both `XCUIScreen.main.screenshot()` and `app.screenshot()` return a 1×1 image there.
+  `checkpoint("name")` writes `name.ready` under `LABSTREAM_UI_CHECKPOINT_DIR` and waits
+  for `name.done`. The host driver captures `name.png` and reports the output directory.
+- Direct Xcode invocations should pass `-collect-test-diagnostics never` to avoid lengthy
+  simulator diagnostic collection after failures. Retain the test result.
+- Use semantic taps only. Xcode Device Interaction is an iOS simulator tool. Gaze hover,
+  pinch-drag, immersive spaces and Cinema require headset review. Server playback needs
+  separate, authorized live evidence.
 
 ### Live-catalog sign-in tests
 
@@ -421,6 +478,69 @@ semantic player checks, and separately admitted live scenarios. Start with the f
 only use live probes with explicit admission and existing sign-in. Video encoding needs
 separate approval. Reported controller progress is not visible-frame or hardware evidence.
 
+## Local fixture servers
+
+`scripts/fixture-servers.py` runs real Plex, Jellyfin and Emby servers in Docker with one generated
+library, so app checks need no private server, account or media. It needs Docker and Python 3.9.
+
+| Command | Use |
+| --- | --- |
+| `scripts/fixture-servers.py up` | Generate the media, start and set up the servers. The first run on a machine takes several minutes. Later runs restore a saved state in seconds. |
+| `scripts/fixture-servers.py reset` | Go back to the saved state, including watch history. Run it after playback checks. |
+| `scripts/fixture-servers.py verify` | Compare what the servers report with `scripts/fixture-servers-manifest.json`. |
+| `scripts/live-probe.sh --fixtures` | Run every PMSKit live probe against the servers. |
+| `scripts/fixture-app-check.py` | Play every film from every server in the real Mac app. |
+| `scripts/fixture-simulator-check.py PLATFORM --allow-simulator` | Sign in, browse and play on `iphone`, `ipad`, `tvos` or `visionos`. Needs the simulator lease. |
+| `scripts/fixture-benchmark.py` | Count requests and time each step in the optimized Mac app. See [Benchmarks](#benchmarks). |
+| `scripts/fixture-servers.py down` | Delete the servers. Generated media and saved states stay in the cache. |
+
+`status` prints what each film is for: direct play, HDR remux, multiple versions, forced video
+transcode, AV1, and audio and subtitle selection. Every frame shows the film title and a running
+clock, so a screenshot shows which item is playing and where a seek landed. The Catalog library has
+1,500 titles for paging, search and scrolling.
+
+The repository holds only the recipe (`scripts/fixture_media.py`), the pinned image digests and the
+small manifest. Media, server states and tokens stay in `~/.cache/labstream/fixture-servers`, or
+`LABSTREAM_FIXTURE_CACHE`. Each machine generates its own copy, and `up` fails when a server reports a
+library that differs from the manifest. Item IDs, tokens and exact file bytes can differ between
+machines, so tests must look items up instead of hard-coding IDs. After an intended change to the
+media or an image, run `reset`, review `verify`, then record it with `verify --update`.
+
+Debug and PerformanceAudit builds open a session directly with the arguments from
+`scripts/fixture-servers.py launch-args plex|jellyfin|emby`. The app accepts them only for loopback
+HTTP addresses and keeps the session in memory. Plex runs without an account, so Plex sign-in and
+plex.tv discovery are not covered. The servers listen on loopback only and use at most four CPU
+cores each.
+
+The app check asks for Original quality, and prints how each film was delivered. Pass
+`--quality 8000` to repeat it with the app's default remote limit.
+
+These checks do not replace hardware, HDR, private corpus or remote-network evidence.
+
+### Benchmarks
+
+`scripts/fixture-benchmark.py` launches a PerformanceAudit build and repeats one journey on each
+server: open Home, open the 1,500-title Catalog, search, open a film, play it, then sit idle. Two
+launches per server take about two minutes in total. It is a separate lane and never part of the
+hosted, smoke or affected suites.
+
+```sh
+scripts/fixture-servers.py reset
+scripts/fixture-benchmark.py --name before
+# make the change
+scripts/fixture-servers.py reset
+scripts/fixture-benchmark.py --compare build/fixture-benchmark/before.json
+```
+
+A small proxy between the app and each server adds 40 ms to every request, so extra round trips show
+up as time, and counts the requests. Request and repeat counts barely vary between runs, even on a
+busy Mac, so treat a change in them as real. Times come from the app's existing performance spans.
+Compare them only on the same Mac under similar load. A slow result never fails the command.
+
+Results stay in the ignored `build/fixture-benchmark/` directory, with tokens and session values
+removed from the recorded requests. The numbers describe a Mac on loopback. They do not replace
+device, tvOS, memory or energy measurements.
+
 ## Optional live-server checks
 
 Live probes are opt-in and must stay secret-gated. They validate real Plex/Jellyfin/Emby wire
@@ -447,16 +567,18 @@ deploy/acceptance path exists. Simulator evidence cannot close them.
 - background, locked, off-head, and cellular download scheduling;
 - audio route/interruption behavior;
 - Spotlight, Shortcuts, and App Intents end-to-end;
-- physical Apple TV remote, HDR/HDMI, and audio-route behavior (blocked until a deploy path exists).
+- [physical Siri Remote navigation](TVOS.md#what-simulator-evidence-cannot-prove), HDR/HDMI and
+  audio routing on an Apple TV running the TestFlight build.
 
 For the Mac target, use a real signed-in host session for keyboard/fullscreen behavior, menu
-commands, system media keys, live playback, and download reconciliation. Keep that evidence labeled
-as pre-release acceptance rather than released-platform support.
+commands, system media keys, live playback, and download reconciliation. Record the exact build
+and whether it came from the local host helper, TestFlight or the App Store.
 
 Semantic macOS Accessibility runs (`scripts/agent-macos-run.sh` / `scripts/agent-macos-ax-driver.swift`)
-require an unlocked interactive foreground Mac session with Accessibility trust granted to the
-invoking process; the driver does not use coordinates, but cannot drive the app from a locked or
-background-only login session.
+require an unlocked interactive Mac session with Accessibility and Screen Recording
+permission for the invoking process. The driver checks both without prompting and reports
+missing permission as blocked. It activates the exact app process through Accessibility and
+captures only its window.
 
 When a headset-only bug is reproduced, collect a bounded bundle with
 `scripts/headset-evidence.sh` before trying ad hoc log collection, then triage it first with

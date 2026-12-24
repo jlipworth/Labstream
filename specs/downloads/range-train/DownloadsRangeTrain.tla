@@ -46,8 +46,9 @@
 (*  - A superseded or pause-swept task is cancelled at once.  A finished   *)
 (*    task the pause sweep supersedes loses its body in the same step (the *)
 (*    code ignores its finish callback later).                             *)
-(*  - Resource validators are not modelled: a changed resource is the      *)
-(*    environment step ResourceChanged, bounded by MaxRestarts.            *)
+(*  - A body adopted at finish carries that restriction to range IO.      *)
+(*    The saved/response validator comparison is sampled at apply time.   *)
+(*    Only an owned body can cause a changed-resource restart.             *)
 (*  - The train epoch is not a counter: when it advances, every queued     *)
 (*    body is marked stale (`staleq`).                                     *)
 (*  - Finalization is one step and always returns `complete`; Delete is    *)
@@ -74,6 +75,7 @@
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/BackgroundTempFileCleanupPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/DownloadRetryPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadReconcileLiveWorkPolicy.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager.swift
 EXTENDS DownloadsReducer, TLC
 
 CONSTANTS
@@ -88,6 +90,9 @@ CONSTANTS
     FixB03,             \* the tmp/ stash sweep rechecks the claim of a queued append
     FixB22,             \* the durable held path is claimed before the rename; the sweep honours it
     CheckTrainEpoch,    \* MUTATION SWITCH: FALSE applies a body whose train was torn down
+    AdoptedEvidence,    \* validator comparison, or a short head with no saved pin
+    FixRejectedHead,    \* restore work after rejecting a short empty head (#627)
+    AdoptionMutation,   \* remove one validator check or refuse a valid first pin
     CheckAlignment,     \* MUTATION SWITCH: FALSE appends a body wherever the checkpoint is
     IntervalAwarePlan,  \* MUTATION SWITCH: FALSE plans a fresh full-size grid from the
                         \* checkpoint and skips a live segment only at an equal offset
@@ -113,6 +118,9 @@ CONSTANTS
     EnvBudget
 
 ASSUME /\ NSeg \in Nat \ {0} /\ SegBytes \in Nat \ {0} /\ Depth \in Nat \ {0}
+       /\ AdoptedEvidence \in {"match", "missing", "different", "noPin", "shortHead"}
+       /\ FixRejectedHead \in BOOLEAN
+       /\ AdoptionMutation \in {"none", "ignoreValidator", "rejectFirst", "pinAhead", "acceptShort"}
        /\ MaxAttempt \in Nat \ {0} /\ MaxRestarts \in Nat /\ EnvBudget \in Nat
 
 Attempts == 1..MaxAttempt
@@ -143,6 +151,7 @@ VARIABLES
     up,          \* BOOLEAN                        the app process is alive
     tracked,     \* [Rows -> SUBSET Bodies]        rangeInflight
     ioq,         \* [Rows -> SUBSET Bodies]        queued applyFinishedRangeBody hops (= tmp claims)
+    adopted,     \* [Rows -> SUBSET Bodies]        subset adopted only at delegate finish
     staleq,      \* [Rows -> SUBSET Bodies]        queued bodies whose train epoch has passed
     renamed,     \* [Rows -> SUBSET Bodies]        held bodies renamed, manifest not yet committed
     held,        \* [Rows -> SUBSET Bodies]        heldRangeSegments
@@ -161,7 +170,8 @@ VARIABLES
 
 rowVars  == <<row, owner, manifest>>
 fileVars == <<dur, published, stash, heldFile>>
-memVars  == <<tracked, ioq, staleq, renamed, held, retire, halt, plan, fin, recon, liveSnap>>
+queueVars == <<ioq, adopted, staleq>>
+memVars  == <<tracked, queueVars, renamed, held, retire, halt, plan, fin, recon, liveSnap>>
 envVars  == <<restarts, budget>>
 ghosts   == <<misaligned, staleUse>>
 vars     == <<rowVars, fileVars, task, up, memVars, envVars, ghosts>>
@@ -195,6 +205,8 @@ TypeOK ==
     /\ up \in BOOLEAN
     /\ tracked \in [Rows -> SUBSET Bodies]
     /\ ioq \in [Rows -> SUBSET Bodies]
+    /\ adopted \in [Rows -> SUBSET Bodies]
+    /\ \A r \in Rows : adopted[r] \subseteq ioq[r]
     /\ staleq \in [Rows -> SUBSET Bodies]
     /\ renamed \in [Rows -> SUBSET Bodies]
     /\ held \in [Rows -> SUBSET Bodies]
@@ -220,6 +232,7 @@ Init ==
     /\ up = TRUE
     /\ tracked = Const(Rows, {})
     /\ ioq = Const(Rows, {})
+    /\ adopted = Const(Rows, {})
     /\ staleq = Const(Rows, {})
     /\ renamed = Const(Rows, {})
     /\ held = Const(Rows, {})
@@ -370,7 +383,7 @@ Plan(r) ==
                      /\ IF new # {} THEN Submit(r, Ev("transferStarted"))
                                     ELSE UNCHANGED row
                      /\ UNCHANGED <<manifest, heldFile, held, fin>>
-    /\ UNCHANGED <<owner, published, stash, up, ioq, staleq, renamed, halt, recon, liveSnap,
+    /\ UNCHANGED <<owner, published, stash, up, queueVars, renamed, halt, recon, liveSnap,
                    envVars, staleUse>>
 
 -----------------------------------------------------------------------------
@@ -402,6 +415,8 @@ DidFinishDownloading(r, b) ==
                    /\ (b \notin tracked[r] => Life(r) \notin {"complete", "failed"})
        IN /\ stash' = IF keep THEN Upd(stash, r, stash[r] \cup {b}) ELSE stash
           /\ ioq' = IF keep THEN Upd(ioq, r, ioq[r] \cup {b}) ELSE ioq
+          /\ adopted' = IF keep /\ b \notin tracked[r]
+                        THEN Upd(adopted, r, adopted[r] \cup {b}) ELSE adopted
     /\ UNCHANGED <<rowVars, dur, published, heldFile, up, staleq, renamed, held, retire,
                    halt, plan, fin, recon, liveSnap, envVars, ghosts>>
 
@@ -434,7 +449,7 @@ DidCompleteWithError(r, b) ==
              /\ UNCHANGED <<row, manifest, heldFile, held, retire, halt, staleq>>
           \/ /\ AllowFailure /\ mine
              /\ TerminalFail(r)
-    /\ UNCHANGED <<owner, dur, published, stash, up, ioq, renamed, fin, recon, liveSnap,
+    /\ UNCHANGED <<owner, dur, published, stash, up, ioq, adopted, renamed, fin, recon, liveSnap,
                    envVars, ghosts>>
 
 -----------------------------------------------------------------------------
@@ -446,10 +461,25 @@ Usable(r, b) ==
     /\ Owns(r, b) /\ halt[r] # "cancel"
     /\ (CheckTrainEpoch => b \notin staleq[r])
 
+\* A first pin requires a complete aligned response at the empty head.
+\* shortHead supplies a validator but returns one byte of the two requested.
+\* A tracked response or a later one-byte gap is otherwise complete.
+ShortHead(r, b) ==
+    AdoptedEvidence = "shortHead" /\ b \in adopted[r] /\ b[2] = 0 /\ b[3] > 1
+EmptyHead(r, b) ==
+    b[2] = 0 /\ dur[r] = 0 /\ (~ShortHead(r, b) \/ AdoptionMutation = "acceptShort")
+PassesValidator(r, b) ==
+    \/ b \notin adopted[r]
+    \/ AdoptionMutation = "ignoreValidator"
+    \/ AdoptedEvidence = "match"
+    \/ /\ AdoptedEvidence \in {"noPin", "shortHead"} /\ AdoptionMutation # "rejectFirst"
+       /\ (EmptyHead(r, b) \/ AdoptionMutation = "pinAhead")
+
 \* applyFinishedRangeBody.  The claim is released when the block ends.
 Apply(r, b) ==
     /\ up /\ b \in ioq[r]
     /\ ioq' = Upd(ioq, r, ioq[r] \ {b})
+    /\ adopted' = Upd(adopted, r, adopted[r] \ {b})
     /\ staleq' = Upd(staleq, r, staleq[r] \ {b})
     /\ LET d == dur[r]
            gone == Upd(stash, r, stash[r] \ {b})
@@ -470,9 +500,16 @@ Apply(r, b) ==
            /\ plan' = replan
            /\ UNCHANGED <<row, manifest, dur, stash, heldFile, renamed, held, retire, fin, ghosts>>
        ELSE IF CheckAlignment /\ b[2] < d THEN
-           \* durable_checkpoint_ahead: the bytes are already there.
+           \* Only an owned stale callback tops up the live train.
            /\ stash' = gone
-           /\ plan' = replan
+           /\ plan' = IF b \in adopted[r] THEN plan ELSE replan
+           /\ UNCHANGED <<row, manifest, dur, heldFile, renamed, held, retire, fin, ghosts>>
+       ELSE IF ~PassesValidator(r, b) THEN
+           \* A short first response cannot establish the validator. Like a
+           \* complete but untrusted head, it still leaves a hole at byte zero.
+           /\ stash' = gone
+           /\ plan' = IF EmptyHead(r, b) \/ (FixRejectedHead /\ ShortHead(r, b) /\ d = 0)
+                      THEN replan ELSE plan
            /\ UNCHANGED <<row, manifest, dur, heldFile, renamed, held, retire, fin, ghosts>>
        ELSE IF CheckAlignment /\ b[2] > d THEN
            \* Ahead of the checkpoint: hold it.  The durable path is claimed,
@@ -486,7 +523,8 @@ Apply(r, b) ==
        ELSE
            \* At the checkpoint: append, then drain what became contiguous.
            /\ stash' = gone
-           /\ LET dp == DrainPass(r, d + b[3], held[r], retire[r])
+           /\ LET delivered == IF ShortHead(r, b) THEN 1 ELSE b[3]
+                  dp == DrainPass(r, d + delivered, held[r], retire[r])
               IN /\ Continue(r, dp.dur, dp.retire)
                  /\ misaligned' = (misaligned \/ b[2] # d \/ dp.bad)
            /\ staleUse' = used
@@ -500,9 +538,11 @@ Apply(r, b) ==
 ResourceChanged(r, b) ==
     /\ up /\ b \in ioq[r] /\ b \in stash[r] /\ Usable(r, b)
     /\ halt[r] = "none" /\ ActiveRow(r)
+    /\ b \notin adopted[r]
     /\ restarts < MaxRestarts
     /\ restarts' = restarts + 1
     /\ ioq' = Upd(ioq, r, ioq[r] \ {b})
+    /\ UNCHANGED adopted
     /\ staleq' = Upd(staleq, r, ioq[r] \ {b})
     /\ stash' = Upd(stash, r, stash[r] \ {b})
     /\ dur' = Upd(dur, r, 0)
@@ -511,7 +551,7 @@ ResourceChanged(r, b) ==
     \* untracked one (a zombie from before a relaunch) carries the old
     \* resource's validator: its body is discarded when it arrives
     \* (unownedBodyValidatorDecision), which the model folds into this step
-    \* because it has no validators.
+    \* for outstanding pre-restart tasks.
     /\ task' = Upd(task, r, Const(Bodies, "none"))
     /\ tracked' = Upd(tracked, r, {})
     /\ plan' = Upd(plan, r, TRUE)
@@ -535,7 +575,7 @@ HoldManifested(r, b) ==
           ELSE /\ heldFile' = Upd(heldFile, r, heldFile[r] \ {b})
                /\ manifest' = Upd(manifest, r, manifest[r] \ {b})
                /\ UNCHANGED <<held, plan>>
-    /\ UNCHANGED <<row, owner, dur, published, stash, task, up, tracked, ioq, staleq, retire,
+    /\ UNCHANGED <<row, owner, dur, published, stash, task, up, tracked, queueVars, retire,
                    halt, fin, recon, liveSnap, envVars, ghosts>>
 
 \* The completion of a held-body removal (removeHeldRangeSegments): the
@@ -565,7 +605,7 @@ RetireDone(r, b) ==
                      /\ plan' = IF FixDrainContinues /\ halt[r] = "none" /\ ActiveRow(r)
                                    THEN Upd(plan, r, TRUE) ELSE plan
                      /\ UNCHANGED <<row, fin>>
-    /\ UNCHANGED <<owner, published, stash, task, up, tracked, ioq, staleq, renamed, halt,
+    /\ UNCHANGED <<owner, published, stash, task, up, tracked, queueVars, renamed, halt,
                    recon, liveSnap, envVars, staleUse>>
 
 -----------------------------------------------------------------------------
@@ -582,7 +622,7 @@ FinalizeOutcome(r) ==
                 /\ row' = Upd(row, r, c.state)
     /\ published' = Upd(published, r, TRUE)
     /\ fin' = Upd(fin, r, FALSE)
-    /\ UNCHANGED <<owner, manifest, dur, stash, heldFile, task, up, tracked, ioq, staleq,
+    /\ UNCHANGED <<owner, manifest, dur, stash, heldFile, task, up, tracked, queueVars,
                    renamed, held, retire, halt, plan, recon, liveSnap, envVars, ghosts>>
 
 -----------------------------------------------------------------------------
@@ -596,7 +636,7 @@ UserPause(r) ==
     /\ Submit(r, EvPause("user"))
     /\ halt' = Upd(halt, r, "pause")
     /\ plan' = Upd(plan, r, FALSE)
-    /\ UNCHANGED <<owner, manifest, fileVars, task, up, tracked, ioq, staleq, renamed, held,
+    /\ UNCHANGED <<owner, manifest, fileVars, task, up, tracked, queueVars, renamed, held,
                    retire, fin, recon, liveSnap, restarts, ghosts>>
 
 \* The pause's getAllTasks completion (pauseRangeTask): every listed segment
@@ -617,7 +657,7 @@ PauseSweep(r) ==
              /\ task' = Upd(task, r, [b \in Bodies |->
                             IF b \in swept THEN "none" ELSE task[r][b]])
              /\ tracked' = Upd(tracked, r, tracked[r] \ swept)
-    /\ UNCHANGED <<rowVars, fileVars, up, ioq, staleq, renamed, held, retire, halt, plan, fin,
+    /\ UNCHANGED <<rowVars, fileVars, up, queueVars, renamed, held, retire, halt, plan, fin,
                    recon, liveSnap, envVars, ghosts>>
 
 \* urlSession(_:downloadTask:didWriteData:...) for a task of a halted attempt.
@@ -637,7 +677,7 @@ HaltedProgress(r) ==
           /\ task[r][b] = "finished"
           /\ task' = [task EXCEPT ![r][b] = "none"]
           /\ tracked' = Upd(tracked, r, tracked[r] \ {b})
-    /\ UNCHANGED <<rowVars, fileVars, up, ioq, staleq, renamed, held, retire, halt, plan, fin,
+    /\ UNCHANGED <<rowVars, fileVars, up, queueVars, renamed, held, retire, halt, plan, fin,
                    recon, liveSnap, envVars, ghosts>>
 
 \* reducer: retry(.staticCheckpoint): same attempt, same checkpoint, same
@@ -657,7 +697,7 @@ UserResume(r) ==
           ELSE /\ Submit(r, EvRetry("freshAttempt"))
                /\ dur' = Upd(dur, r, 0)
                /\ PurgeHeld(r)
-    /\ UNCHANGED <<owner, published, stash, task, up, tracked, ioq, staleq, renamed,
+    /\ UNCHANGED <<owner, published, stash, task, up, tracked, queueVars, renamed,
                    fin, recon, liveSnap, restarts, ghosts>>
 
 \* Retry of a failed row mints a new attempt, which inherits the checkpoint.
@@ -669,7 +709,7 @@ UserRetry(r) ==
     /\ Submit(r, EvRetry(IF dur[r] > 0 THEN "staticCheckpoint" ELSE "freshAttempt"))
     /\ halt' = Upd(halt, r, "none")
     /\ plan' = Upd(plan, r, TRUE)
-    /\ UNCHANGED <<manifest, fileVars, task, up, tracked, ioq, staleq, renamed, held, retire,
+    /\ UNCHANGED <<manifest, fileVars, task, up, tracked, queueVars, renamed, held, retire,
                    fin, recon, liveSnap, restarts, ghosts>>
 
 -----------------------------------------------------------------------------
@@ -679,6 +719,7 @@ CrashEffects ==
     /\ up' = FALSE
     /\ tracked' = Const(Rows, {})
     /\ ioq' = Const(Rows, {})
+    /\ adopted' = Const(Rows, {})
     /\ staleq' = Const(Rows, {})
     /\ renamed' = Const(Rows, {})
     /\ held' = Const(Rows, {})
@@ -704,6 +745,7 @@ Crash ==
 CrashMidAppend(r, b, k) ==
     /\ up /\ k \in 1..(b[3] - 1) /\ b[2] = dur[r]
     /\ \/ /\ b \in ioq[r] /\ b \in stash[r] /\ Usable(r, b) /\ Life(r) # "failed"
+          /\ PassesValidator(r, b)
        \/ /\ b \in Mine(r, held[r]) \ retire[r] /\ halt[r] = "none"
           /\ plan[r] /\ ActiveRow(r) /\ recon[r] # "launchReattach"
           /\ \A x \in Mine(r, held[r]) : x[2] >= dur[r]
@@ -716,7 +758,7 @@ Relaunch ==
     /\ ~up
     /\ up' = TRUE
     /\ recon' = Const(Rows, "launchReattach")
-    /\ UNCHANGED <<rowVars, fileVars, task, tracked, ioq, staleq, renamed, held, retire, halt,
+    /\ UNCHANGED <<rowVars, fileVars, task, tracked, queueVars, renamed, held, retire, halt,
                    plan, fin, liveSnap, envVars, ghosts>>
 
 \* Returning to the foreground runs the same reattach + reconcile in the
@@ -726,7 +768,7 @@ ForegroundReattachBegins ==
     /\ \A r \in Rows : recon[r] = "idle"
     /\ Spend
     /\ recon' = Const(Rows, "needReattach")
-    /\ UNCHANGED <<rowVars, fileVars, task, up, tracked, ioq, staleq, renamed, held, retire,
+    /\ UNCHANGED <<rowVars, fileVars, task, up, tracked, queueVars, renamed, held, retire,
                    halt, plan, fin, liveSnap, restarts, ghosts>>
 
 \* The session owns work for the row (ownsInProgressStaticRangeWork): a live
@@ -770,17 +812,17 @@ Reattach(r) ==
            Adopt(b) == /\ Untracked(b) /\ Owns(r, b) /\ Life(r) \notin Terminal
                        /\ halt[r] = "none" /\ Life(r) # "paused" /\ b[2] >= dur[r]
            Cancel(b) == Untracked(b) /\ halt[r] = "none" /\ ~Adopt(b)
-           adopted == {b \in Bodies : Adopt(b)}
+           reattached == {b \in Bodies : Adopt(b)}
            rebuild == ActiveRow(r) /\ \E b \in Bodies : Cancel(b)
        IN /\ held' = Upd(held, r, H)
           /\ manifest' = Upd(manifest, r, M)
           /\ task' = Upd(task, r, [b \in Bodies |->
                          IF Cancel(b) THEN "none" ELSE task[r][b]])
-          /\ tracked' = Upd(tracked, r, tracked[r] \cup adopted)
-          /\ IF adopted # {} THEN Submit(r, Ev("taskAdopted")) ELSE UNCHANGED row
+          /\ tracked' = Upd(tracked, r, tracked[r] \cup reattached)
+          /\ IF reattached # {} THEN Submit(r, Ev("taskAdopted")) ELSE UNCHANGED row
           /\ plan' = IF rebuild THEN Upd(plan, r, TRUE) ELSE plan
           /\ liveSnap' = Upd(liveSnap, r,
-                \/ (tracked[r] \cup adopted) # {} \/ rebuild
+                \/ (tracked[r] \cup reattached) # {} \/ rebuild
                 \* NOT IN THE CODE and NOT ENOUGH: the snapshot also holds session-owned work.
                 \/ FixSnapshotOwnedWork /\ ActiveRow(r) /\ SessionOwnsWork(r))
           /\ stash' = Upd(stash, r, {b \in stash[r] :
@@ -788,7 +830,7 @@ Reattach(r) ==
           /\ heldFile' = Upd(heldFile, r, {b \in heldFile[r] \ (view \ good) :
                          \/ b \in M \cup retire[r] \cup H
                          \/ FixB22 /\ b \in renamed[r]})
-    /\ UNCHANGED <<owner, dur, published, up, ioq, staleq, renamed, retire,
+    /\ UNCHANGED <<owner, dur, published, up, queueVars, renamed, retire,
                    halt, fin, envVars, ghosts>>
 
 \* The facts reconcile reports for row r (DownloadStore.observeLifecycleFacts):
@@ -816,7 +858,7 @@ RelaunchObserved(r) ==
        IN /\ row' = IF IsApplied(t) THEN Upd(row, r, t.state) ELSE row
           /\ dur' = IF Has(t, "deleteWorkingBody") THEN Upd(dur, r, 0) ELSE dur
           /\ fin' = IF Has(t, "requestFinalization") THEN Upd(fin, r, TRUE) ELSE fin
-    /\ UNCHANGED <<owner, manifest, published, stash, heldFile, task, up, tracked, ioq, staleq,
+    /\ UNCHANGED <<owner, manifest, published, stash, heldFile, task, up, tracked, queueVars,
                    renamed, held, retire, halt, plan, liveSnap, envVars, ghosts>>
 
 \* A row parked `deferredResume` restarts by itself from its checkpoint.
@@ -826,7 +868,7 @@ AutoResume(r) ==
     /\ halt[r] = "none" /\ recon[r] = "idle"
     /\ Submit(r, EvRetry("staticCheckpoint"))
     /\ plan' = Upd(plan, r, TRUE)
-    /\ UNCHANGED <<owner, manifest, fileVars, task, up, tracked, ioq, staleq, renamed, held,
+    /\ UNCHANGED <<owner, manifest, fileVars, task, up, tracked, queueVars, renamed, held,
                    retire, halt, fin, recon, liveSnap, envVars, ghosts>>
 
 \* DownloadManager.refreshRecords' stale-row self-heal
@@ -841,7 +883,7 @@ StaleRowHeal(r) ==
     /\ ~SessionOwnsWork(r)
     /\ FixB00 /\ dur[r] > 0
     /\ plan' = Upd(plan, r, TRUE)
-    /\ UNCHANGED <<rowVars, fileVars, task, up, tracked, ioq, staleq, renamed, held, retire,
+    /\ UNCHANGED <<rowVars, fileVars, task, up, tracked, queueVars, renamed, held, retire,
                    halt, fin, recon, liveSnap, envVars, ghosts>>
 
 -----------------------------------------------------------------------------
@@ -911,6 +953,23 @@ AppendsAligned == ~misaligned
 
 \* A body whose train was torn down is never appended or held.
 StaleTrainBodyInert == ~staleUse
+
+\* Observe the actual IO result. An invalid finish must never write, be
+\* held for a later drain, tear down the train or fail the attempt.
+RejectedFinishIsInert ==
+    [][\A r \in Rows : \A b \in adopted[r] :
+          (/\ up' /\ b \notin ioq'[r]
+           /\ AdoptedEvidence # "match"
+           /\ (AdoptedEvidence \notin {"noPin", "shortHead"} \/ b[2] # 0 \/ dur[r] # 0
+               \/ ShortHead(r, b)))
+          => /\ UNCHANGED <<dur, heldFile, manifest, row, restarts>>
+             /\ b \notin stash'[r]]_vars
+
+FirstValidatorApplies ==
+    [][\A r \in Rows : \A b \in adopted[r] :
+          (/\ up' /\ b \notin ioq'[r] /\ AdoptedEvidence = "noPin"
+           /\ dur[r] = 0 /\ b[2] = 0 /\ b \in stash[r] /\ Usable(r, b) /\ ActiveRow(r))
+          => dur'[r] >= b[3]]_vars
 
 \* B03: a body whose apply is still queued is never unlinked.
 QueuedBodyNotSwept ==
@@ -982,9 +1041,13 @@ PauseKeepsFinishedSegment ==
 InFlight(r) ==
     \/ SessionOwnsWork(r) \/ renamed[r] # {} \/ retire[r] # {}
     \/ \E b \in Bodies : task[r][b] \in {"finished", "failed"}
-TrainNeverStranded ==
-    \A r \in Rows :
-        up /\ ActiveRow(r) /\ halt[r] = "none" /\ recon[r] = "idle" => InFlight(r)
+HasWork(r) ==
+    up /\ ActiveRow(r) /\ halt[r] = "none" /\ recon[r] = "idle" => InFlight(r)
+TrainNeverStranded == \A r \in Rows : HasWork(r)
+
+\* R7. A nonempty partial has a separate foreground repair path.
+\* At zero the manager's stale-row scan cannot restore work.
+EmptyCheckpointHasWork == \A r \in Rows : dur[r] = 0 => HasWork(r)
 
 \* R4: the train is never wedged.  An active, unhalted row with an unfinished
 \* file, no task anywhere, nothing queued and nothing a drain can append can

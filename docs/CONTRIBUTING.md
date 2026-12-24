@@ -6,10 +6,10 @@ Thanks for helping improve Labstream. This project touches private media servers
 
 - Read [Development setup](DEVELOPMENT.md).
 - Skim the [Architecture overview](ARCHITECTURE.md) and [Code map](CODE-MAP.md).
-- For host-Mac work, read the [macOS target guide](MACOS.md); local builds use isolated
-  development identities even though the production target is a release candidate.
-- For tvOS work, read the [tvOS target guide](TVOS.md); `LabstreamTV` is a streaming-only release
-  candidate with the Downloads capability compiled out.
+- For host-Mac work, read the [macOS target guide](MACOS.md). Local builds use isolated
+  development identities to protect the installed App Store or TestFlight app.
+- For tvOS work, read the [tvOS target guide](TVOS.md). `LabstreamTV` is streaming-only,
+  with the Downloads capability compiled out.
 - Check open issues to avoid duplicating work. New issues carry `needs-triage` until the
   maintainer accepts them; automated triage follows the
   [bot policy](https://github.com/jlipworth/Labstream/blob/main/.github/triage/BOT-POLICY.md).
@@ -72,16 +72,17 @@ Classify a document before creating it:
   under `docs/`;
 - approved work with open implementation or acceptance gates belongs in `docs/plans/`;
 - an investigation with unresolved questions belongs in `docs/research/`;
-- immutable, point-in-time audit or profiling observations belong in `docs/evidence/`;
-- completed plans, resolved reviews, and superseded context belong in `docs/archive/`.
+- immutable, point-in-time audit or profiling observations belong in `docs/evidence/`.
 
 The README in each internal lane defines what belongs there, what does not, its filename
 convention, and its lifecycle. New internal documents use `YYYY-MM-DD-<topic>.md`; prefer a
 durable topic name over a redundant `-plan` suffix. Keep published URLs stable unless a rename
 fixes a concrete semantic defect. When work becomes proven, promote the durable behavior or
-procedure into the canonical published topic page; then archive completed plans and resolved
-reviews without rewriting their historical journal. During a move, preserve historical prose but
-repair live Markdown navigation, MkDocs entries, script references, and contributor instructions.
+procedure into the canonical published topic page. Retire completed plans, resolved reviews and
+superseded context to Git history per the
+[archive policy](https://github.com/jlipworth/Labstream/blob/main/docs/archive/README.md).
+During a move, preserve historical prose and repair live Markdown navigation, MkDocs entries,
+script references and contributor instructions.
 
 Mermaid source lives beside the canonical prose it illustrates and changes with the behavior or
 ownership it depicts. Every diagram needs `accTitle` and `accDescr`, complete adjacent prose, and

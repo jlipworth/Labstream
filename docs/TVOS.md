@@ -79,10 +79,12 @@ scripts/native-test-matrix.py affected --base main --include-working-tree
 scripts/native-test-matrix.py full
 ```
 
-Execution is lane-at-a-time and requires the repository's one-simulator lease. The driver reports
-the focused hosted and UI lanes.
+For all server-free tvOS UI tests, coordinate the simulator turn and start with all simulators
+shut down. Run `scripts/run-ui-fixtures.sh tvos --allow-simulator`. The
+[fixture runner](TESTING-STRATEGY.md#run-one-simulator-lane) runs `tvos-ui-full` and saves
+the test results and screenshots.
 
-For complete agent-readable evidence, use the named wrapper after acquiring that lease:
+For a focused recording of Home or the player, use the named wrapper during your turn:
 
 ```sh
 scripts/agent-tvos-run.sh fixture-home-semantic --allow-simulator
@@ -96,49 +98,68 @@ screenshots, bounded logs, an
 `.xcresult`, exported XCTest attachments, `test-summary.json`, and `run.json`, then shut down their
 worktree simulator by default.
 
-On Xcode 27, the local-player XCTest assertions can complete successfully while
-`xcodebuild` remains stuck finalizing the test log. The wrapper caps the `xcodebuild` action at
-90 seconds and reports `blocked` with `xcodebuild-test-log-finalization-timeout` rather than
-misclassifying the completed assertions as a product failure or claiming an incomplete result
-bundle as a pass.
+The named wrapper reports `blocked` with `xcodebuild-test-log-finalization-timeout` if
+`xcodebuild` exceeds 300 seconds. Check `xcodebuild.log` for the last completed step.
+On Xcode 27, the local-player assertions can pass while the test log is still finalizing.
 
 ## Deterministic fixtures
 
-Debug-only launch arguments provide production-isolated signed-out and synthetic browse fixtures.
-They do not read or persist production credentials; the shared `--ui-testing` launch command is in
-[Development setup](DEVELOPMENT.md#build-for-an-apple-tv-simulator).
+See [credential-free UI fixtures](DEVELOPMENT.md#credential-free-ui-fixtures) for Debug
+launch arguments, including how to trigger Home and Search retries locally.
 
 `LabstreamTVUITests.xctestplan` isolates the UI target from hosted test sources that may not belong
 to tvOS's streaming-only compile boundary. The small UI smoke tier covers launch and the
-fixture-backed remote Home-to-detail journey.
-Exhaustive focus, keyboard, player auto-hide/scrubbing, and menu traversal belong to the full TV
-lane. Raw input evidence swizzling remains explicit opt-in and is never part of an ordinary launch
-or Release build.
+fixture-backed remote Home-to-detail journey. The full lane also checks remote focus after
+changing files, toggling watched status locally, sorting and filtering movies, switching episodes and
+dismissing the quality picker in Settings. The support tests walk the actual Settings form
+to Report a problem and Send log to iPhone. They leave diagnostic logging unchanged.
+
+In the music bar, Select on the title opens Now Playing with Play or Pause focused.
+Press Down to reach Close Now Playing and Right from there to reach Stop Music.
+The two buttons beside the progress bar move ten seconds within the song.
+Select changes the position and leaves a paused song paused. The row below has
+Shuffle, Previous, Play or Pause, Next and Repeat. Arrows only move focus.
+Select on Queue starts at the current track. Hold Select on an upcoming song for Move Up,
+Move Down and Remove. Focus follows a moved song. Clear Queue removes all other songs
+and keeps the current song playing and focused. Removing the last playing song leaves
+earlier songs in Up Next. Select a song to resume, or press Back and use the Queue
+shortcut to return. Clear Queue empties this stopped queue. If you started playback
+from Recently Played, Stop Music returns to the original song in that row.
+Back returns to the button you used. While the system song banner is visible, it
+can consume Back. Close Now Playing also works during the banner. A movie takes over
+Play/Pause when it opens. After dismissal the song stays paused until you press Play.
+
+The player tests also cover the keyboard, menus, auto-hide and scrubbing. Raw input recording requires
+[`--tv-input-evidence`](TESTING-STRATEGY.md#tvos-ui-and-evidence-tiers) in Debug.
 
 ## Player focus for on-screen actions
 
-The player chrome keeps one `TVPlayerFocus` state. Besides the menu strip, timeline, and the
-hidden-chrome input owner, it names three priority actions: Skip Intro/Skip Credits
-(`.skipMarker`), Up Next's Play Now (`.upNextPrimary`), and a center dialog's primary button
-(`.statusPrimary`: failure Retry, reconnecting Close, or "Allow Video Transcoding"). Their screen
-positions—trailing-pinned buttons above the chrome and a centered card—are not geometrically
-adjacent to most strip buttons, so the remote must not depend on an exact dpad path:
+The player uses one `TVPlayerFocus` state for the timeline, menu strip, hidden controls
+and on-screen actions. It tracks Allow and Not Now separately from Retry and Close.
+It also distinguishes Play Now from Cancel. This lets remote navigation keep a secondary
+choice focused while SwiftUI finishes presenting a card.
 
-- When one appears (and no submenu is open), focus moves onto it. Priority order is dialog, then
-  Skip, then Up Next. An open timeline scrub draft is not abandoned for Skip or Up Next. The
-  reconnecting card is the exception: its only action, Close, ends playback, so it is reachable
-  but never focused automatically.
+- On entry or when a card appears, the focus order is Allow or Retry, then Skip Intro or
+  Skip Credits, then Play Now. Open submenus retain focus. Skip and Up Next leave an active
+  scrub alone. The reconnecting card's only action is Close, which ends playback, so it
+  remains reachable without taking focus automatically.
 - Each sits in a full-width `focusSection()`, so Up from any strip button enters it. A dead Up off
   the strip falls back to Skip, then Up Next, then the dialog (`tvHandleUnresolvedMove`).
 - Skip and Up Next stay on screen while the chrome is hidden. While one is shown, the full-screen
   hidden-surface owner is not rendered, and auto-hide keeps focus on the action rather than parking
   it on that owner. Revealing the chrome does not move focus off a focused action.
-- The transcode-consent prompt holds the chrome visible on tvOS, like failure and reconnecting.
+- While the server needs permission to transcode, the controls stay visible. Focus stays
+  on Allow Video Transcoding or Not Now. Play/Pause leaves the decision open. Decline and
+  choose Retry to try the original source again. An unsupported source still needs approval.
 
-The `--ui-testing-player-skip-marker` and `--ui-testing-player-failed` player-fixture flags put
-a Skip Intro button or a pinned failure card on screen. `LabstreamTVPlayerTests` uses them in
-`testSkipIntroTakesFocusAndIsReachableFromAnyStripButton` and
-`testFailureCardTakesFocusAndIsReachableFromAnyStripButton`.
+The standalone Debug player has four remote focus scenarios in `LabstreamTVPlayerTests`.
+
+| Additional launch argument | What to check |
+| --- | --- |
+| `--ui-testing-player-skip-marker` | Skip Intro takes focus even with the controls hidden. Up from the menu strip returns to Skip. |
+| `--ui-testing-player-failed` | Retry takes focus. Press Down twice to reach Close and Report a problem, then Up twice to return. Only the focused button should look selected. Back from Stats restores the Stats button. |
+| `--ui-testing-player-up-next` | The clip starts with 25 seconds left. Choose Play Now or move left to Cancel and return to the timeline. The tests enable autoplay and set a 20-second countdown for that launch. |
+| `--ui-testing-player-consent` | Allow starts a generated local clip. Down to Not Now leads to Retry and Close. Retry brings up the same prompt. |
 
 ## What simulator evidence cannot prove
 
@@ -147,10 +168,20 @@ repeat it. The player timeline therefore pairs it with `TVDirectionHoldMonitor`,
 arrow-only long-press recognizers to the window and repeats the scrub step until release;
 `LabstreamTVPlayerTests/testHoldingRightOnTheTimelineKeepsScrubbing` covers it in the simulator.
 
-A green simulator build or UI suite does not establish physical Siri Remote behavior, native
-keyboard/dictation, HDR or Dolby Vision rendering, HDMI/audio routing, interruptions, lifecycle,
-long-play memory/energy/thermal behavior, accessibility, signing, TestFlight, or App Store readiness.
-Run and record those cells on physical Apple TV hardware before making a product or release claim.
+For a physical check, install the [internal TestFlight build](RELEASES.md#current-status) on Apple TV
+and sign in to a library with at least two Continue Watching items. Use only the Siri Remote.
+
+1. From the Home tab, press Down once. The first card should have focus.
+2. Press Select to open its details. Check that one action has visible focus. Press Back and
+   verify that focus returns to the same card.
+3. Press Right to focus the next card, Up to return to the Home tab, then Down. The second card
+   should regain focus.
+4. Start playback, bring up the timeline and hold Right. Check that scrubbing continues during
+   the hold and stops on release.
+
+Record the build and remote model alongside the result. Keyboard and dictation, HDR or Dolby
+Vision rendering, HDMI/audio routing, interruptions, lifecycle, accessibility and long-play
+memory, energy and thermal behavior also require hardware checks.
 
 Use the repository [manual validation checklist](https://github.com/jlipworth/Labstream/blob/main/TESTING-CHECKLIST.md)
 for current platform gates and [Testing strategy](TESTING-STRATEGY.md) for evidence tiers.

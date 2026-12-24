@@ -245,9 +245,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     /// paths that settle a halted lane record the right `DownloadPauseCause`. Guarded by `lock`;
     /// set and cleared alongside `rangeHaltKinds`.
     private var rangeHaltPauseCauses: [DownloadAttemptKey: DownloadPauseCause] = [:]
-    /// Range-specific retry counters that must not be reset by URLSession progress callbacks. They
-    /// bound validator-change restart loops and misaligned `Content-Range` retries until an actual
-    /// durable append proves forward progress.
+    /// A durable append clears transient failures. It can be a replay of the same prefix,
+    /// so it never replenishes the allowance for replacing the entire resource (#623).
     private var staticRangeRetryBudget = StaticRangeRetryBudget()
     /// taskIdentifiers whose expected-size has already been logged once (diagnostics).
     private var loggedExpectation: Set<Int> = []
@@ -312,6 +311,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     private let injectedPlaybackValidator:
         (@Sendable (URL, Double?) async -> PlaybackValidation)?
     private static let rangeProgressDiagnosticByteInterval = 32 * 1_024 * 1_024
+    private let rangeSegmentBytes: Int
     private let rangeRemainderPolicy = StaticRangeRemainderRequestPolicy()
     /// #169: a finished Range response-body append must not run on the (serial) URLSession delegate
     /// queue, or it stalls every other download's progress/completion callbacks for the copy's
@@ -562,12 +562,24 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     var onRangeRequestNeeded: ((_ attemptKey: DownloadAttemptKey, _ reason: BackgroundRangeRequestReason,
                                _ currency: DelayedRangeRetryCurrency) -> Void)?
 
-    /// Ephemeral live byte observations for static Range tasks. The store remains checkpoint-only
-    /// for durable/resumable accounting; DownloadManager uses these samples for active speed/ETA.
-    var onRangeLiveProgress: ((_ ratingKey: String, _ liveBytes: Int, _ expectedBytes: Int?) -> Void)?
+    /// The display and rate observations cross the same actor hop. Both belong to the train
+    /// that owned the task at delegate entry, even if the source changes during the hop.
+    struct RangeProgress: Sendable {
+        let attemptKey: DownloadAttemptKey
+        let trainEpoch: Int
+        let liveBytes: Int
+        let expectedBytes: Int?
+        let rateBytes: Int
+        let time: Date
+    }
+    var onRangeLiveProgress: ((RangeProgress) -> Void)?
 
-    /// Exact-attempt, callback-time watermarks for the shared aggregate speed window.
-    var onTransferRateSample: ((_ key: DownloadAttemptKey, _ bytes: Int, _ time: Date) -> Void)?
+    func isCurrentRangeTrain(for key: DownloadAttemptKey, epoch: Int) -> Bool {
+        lock.withLock { (rangeTrainEpochs[key] ?? 0) == epoch }
+    }
+
+    /// Forward-only tasks have one body per attempt.
+    var onOpaqueRateSample: ((_ key: DownloadAttemptKey, _ bytes: Int, _ time: Date) -> Void)?
 
     /// Finalization is owned by DownloadManager's exact-attempt work registry. This callback only
     /// brokers an already synchronously admitted request; it must either register the request or
@@ -759,6 +771,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     init(
         store: DownloadStore,
         protocolClasses: [AnyClass]? = nil,
+        rangeSegmentBytes: Int = StaticRangeTransferConfiguration.segmentBytes,
         playbackValidator: (@Sendable (URL, Double?) async -> PlaybackValidation)? = nil,
         wakeClockHooks: DownloadWakeClockHooks? = nil,
         wakeBudget: DownloadWakeBudget = .application,
@@ -771,6 +784,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             BackgroundDownloadCompletionRegistry.shared.fireCompletions(in: $0)
         }
     ) {
+        self.rangeSegmentBytes = rangeSegmentBytes
         self.healthPolicy = healthPolicy
         self.healthClock = wakeClockHooks ?? .live
         self.backgroundWakeCoordinator = BackgroundDownloadWakeCoordinator(clockHooks: wakeClockHooks, budget: wakeBudget)
@@ -1254,10 +1268,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             let shouldLog = loggedStaleAttemptCallbackPhases.insert(diagnosticKey).inserted
             lock.unlock()
             if shouldLog {
-                AppDiagnostics.record(.downloads, "downloads.stale_attempt_callback_dropped", fields: [
-                    "download_id": .identifier(key.ratingKey),
-                    "phase": .label(phase),
-                ])
+                DownloadDiagnostics.record("downloads.stale_attempt_callback_dropped", for: key.ratingKey,
+                    fields: ["phase": .label(phase)])
             }
             return false
         }
@@ -1282,17 +1294,12 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         case .applied, .noChange:
             return true
         case .staleOrMissing:
-            AppDiagnostics.record(.downloads, "downloads.stale_attempt_mutation_dropped", fields: [
-                "download_id": .identifier(key.ratingKey),
-                "phase": .label(phase),
-            ])
+            DownloadDiagnostics.record("downloads.stale_attempt_mutation_dropped", for: key.ratingKey,
+                fields: ["phase": .label(phase)])
             return false
         case .persistenceFailed(let persistence):
-            AppDiagnostics.record(.downloads, "downloads.attempt_mutation_persistence_failed", fields: [
-                "download_id": .identifier(key.ratingKey),
-                "phase": .label(phase),
-                "persistence": .label(String(describing: persistence)),
-            ])
+            DownloadDiagnostics.record("downloads.attempt_mutation_persistence_failed", for: key.ratingKey,
+                fields: ["phase": .label(phase), "persistence": .label(String(describing: persistence))])
             return false
         }
     }
@@ -1307,9 +1314,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         switch result {
         case .accepted: return true
         case .staleOrMissing:
-            AppDiagnostics.record(.downloads, "downloads.stale_attempt_mutation_dropped", fields: [
-                "download_id": .identifier(key.ratingKey), "phase": .label(phase),
-            ])
+            DownloadDiagnostics.record("downloads.stale_attempt_mutation_dropped", for: key.ratingKey,
+                fields: ["phase": .label(phase)])
             return false
         }
     }
@@ -1366,8 +1372,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         case .accepted(_, let ticket):
             return .accepted(change: .applied, ticket: ticket)
         case .rejected(let rejection):
-            AppDiagnostics.record(.downloads, "downloads.lifecycle_event_rejected", fields: [
-                "download_id": .identifier(key.ratingKey),
+            DownloadDiagnostics.record("downloads.lifecycle_event_rejected", for: key.ratingKey, fields: [
                 "phase": .label(phase),
                 "rejection": .label(rejection == .replayed ? "replayed" : "illegal"),
                 "lifecycle": .label(store.lifecycleState(for: key)?.lifecycle.rawValue ?? "missing"),
@@ -1468,8 +1473,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             // The row left the lifecycle this verdict was computed for (publishing a body always
             // enters `.finalizing` first, from any non-terminal state). Overwriting it would undo
             // that later decision, so the verdict is dropped and recorded.
-            AppDiagnostics.record(.downloads, "downloads.lifecycle_event_rejected", fields: [
-                "download_id": .identifier(key.ratingKey),
+            DownloadDiagnostics.record("downloads.lifecycle_event_rejected", for: key.ratingKey, fields: [
                 "phase": .label(phase),
                 "verdict": .label(status.rawValue),
                 "lifecycle": .label(store.lifecycleState(for: key)?.lifecycle.rawValue ?? "missing"),
@@ -1835,19 +1839,21 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
 
     private func recordHealth(_ event: String, _ candidate: HealthCandidate, outcome: String, postBytes: Int = 0, postSeconds: Double = 0) {
         let entry = candidate.entry
-        AppDiagnostics.record(.downloads, event, fields: [
-            "download_id": .identifier(entry.ratingKey), "attempt_id": .identifier(entry.attemptID.rawValue),
+        DownloadDiagnostics.record(event, for: entry.ratingKey, fields: [
+            "attempt_id": .identifier(entry.attemptID.rawValue),
             "old_task_id": .int(candidate.task.taskIdentifier), "new_task_id": .int(candidate.newID),
             "creation_context": .label(entry.creationContext), "outcome": .label(outcome),
             "task_state": .int(candidate.task.state.rawValue), "priority": .double(Double(candidate.task.priority)),
             "sample_seconds": .double(candidate.seconds), "delta_bytes": .int(candidate.delta),
-            "pre_rate": .double(Double(candidate.delta) / max(1, candidate.seconds)), "post_rate": .double(postSeconds > 0 ? Double(postBytes) / postSeconds : 0),
+            "pre_rate": .double(Double(candidate.delta) / max(1, candidate.seconds)),
+            "post_rate": .double(postSeconds > 0 ? Double(postBytes) / postSeconds : 0),
             "post_delta_bytes": .int(postBytes), "post_seconds": .double(postSeconds),
             "durable_offset": .int(store.record(for: entry.attemptKey)?.bytes ?? 0),
             "range_length": .int(entry.segmentLength ?? -1), "range_offset": .int(entry.baseOffset),
             "discarded_bytes": .int(candidate.discarded), "body_bytes": .int(healthBytes(candidate.task)),
             "backend": .label(store.record(for: entry.attemptKey).map { DownloadJobSnapshot(record: $0).backend.rawValue } ?? "unknown"),
-            "route": .label("static_range"), "http_status": .int(entry.responseStatus ?? (candidate.task.response as? HTTPURLResponse)?.statusCode ?? -1),
+            "route": .label("static_range"),
+            "http_status": .int(entry.responseStatus ?? (candidate.task.response as? HTTPURLResponse)?.statusCode ?? -1),
             "foreground_generation": .int(Int(candidate.generation)),
             "session_kind": .label(urlSession.configuration.identifier == nil ? "default" : "background"),
             "winding_down": .bool(backgroundWakeCoordinator.isWindingDown),
@@ -1910,8 +1916,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             } ?? { task.resume(); return true }()
             guard resumed else { cancelUnresumed(); return }
             if let entry = lock.withLock({ rangeInflight[task.taskIdentifier] }) {
-                AppDiagnostics.record(.downloads, "downloads.range_resume", fields: [
-                    "download_id": .identifier(key.ratingKey), "attempt_id": .identifier(key.attemptID.rawValue),
+                DownloadDiagnostics.record("downloads.range_resume", for: key.ratingKey, fields: [
+                    "attempt_id": .identifier(key.attemptID.rawValue),
                     "task_id": .int(task.taskIdentifier), "creation_context": .label(entry.creationContext),
                     "session_kind": .label(urlSession.configuration.identifier == nil ? "default" : "background"),
                 ])
@@ -1934,11 +1940,18 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
 
     private func requestRangeRebuild(for key: DownloadAttemptKey, reason: BackgroundRangeRequestReason,
                                      currency: DelayedRangeRetryCurrency? = nil) {
-        let currency = currency ?? lock.withLock {
-            DelayedRangeRetryCurrency(attemptKey: key, trainEpoch: rangeTrainEpochs[key] ?? 0,
-                                      generation: delayedRetryGenerations[key] ?? 0)
-        }
+        let currency = currency ?? backgroundWakeCoordinator.pendingRebuild(for: key) ?? checkpointCurrency(for: key)
         onRangeRequestNeeded?(key, reason, currency)
+    }
+
+    /// Admission can defer an authenticated rebuild past the original callback's Task.
+    /// Restore its exact generation on the next drain. A normal resume has no grace.
+    func withPendingRangeRequestRebuild(for key: DownloadAttemptKey, perform: () -> Void) {
+        guard let currency = backgroundWakeCoordinator.pendingRebuild(for: key) else {
+            perform()
+            return
+        }
+        withRangeRequestRebuild(currency, perform: perform)
     }
 
     /// Re-check after the main-actor hop; child Tasks inherit this fence through backend awaits.
@@ -1959,6 +1972,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             guard predecessor.attemptKey.attemptID == previous,
                   isDelayedRetryCurrentLocked(predecessor), store.attemptAdmitsWork(key),
                   rangeHaltKinds[key] == nil else { return false }
+            staticRangeRetryBudget.transferForRequestRebuild(
+                from: staticRangeRetryKey(for: predecessor.attemptKey), to: staticRangeRetryKey(for: key))
             context.advance(to: DelayedRangeRetryCurrency(attemptKey: key,
                 trainEpoch: rangeTrainEpochs[key] ?? 0, generation: delayedRetryGenerations[key] ?? 0))
             return true
@@ -2019,7 +2034,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 } }
             let upcoming = plansRanges ? StaticRangeSegmentQueuePolicy.segmentsToEnqueue(
                 durableBytes: checkpoint, expectedBytes: expected, liveSegments: coverage,
-                segmentBytes: StaticRangeTransferConfiguration.segmentBytes,
+                segmentBytes: rangeSegmentBytes,
                 maxQueuedSegments: StaticRangeTransferConfiguration.maxQueuedSegments) : []
             let pendingBodySizes = bodies.values.filter { body in
                 guard let offset = body.offset else { return true }
@@ -2048,12 +2063,6 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         if let bytes = availableStorageBytesForTesting { return .init(bytes: bytes, source: .importantUsage) }
         #endif
         return DownloadVolumeFreeSpace.measure(directory: store.directory, fileManager: fileManager)
-    }
-
-    /// Sync accessor for async contexts (`finalizeTransferredFile`): NSLock is unavailable in
-    /// async functions, and a pending handler means the app is background-launched right now.
-    private func hasPendingBackgroundCompletionHandler() -> Bool {
-        backgroundWakeCoordinator.hasPendingHandler
     }
 
     var startupAuthorizationExpired: Bool { backgroundWakeCoordinator.hasExpiredBackgroundAuthorization }
@@ -2201,12 +2210,10 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     /// registers for the key, or by timeout when the rebuild fails/defers.
     private func beginRangeRequestRebuildGrace(for key: DownloadAttemptKey) {
         let ratingKey = key.ratingKey
-        let start = backgroundWakeCoordinator.beginGrace(for: key)
+        let start = backgroundWakeCoordinator.beginGrace(for: key, rebuild: checkpointCurrency(for: key))
         if start.acquiredHold {
-            AppDiagnostics.record(.downloads, "downloads.range_request_rebuild_grace_start", fields: [
-                "download_id": .identifier(ratingKey),
-                "grace_seconds": .int(Int(backgroundWakeCoordinator.operationTimeout)),
-            ])
+            DownloadDiagnostics.record("downloads.range_request_rebuild_grace_start", for: ratingKey,
+                fields: ["grace_seconds": .int(Int(backgroundWakeCoordinator.operationTimeout))])
         }
     }
 
@@ -2217,10 +2224,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let ratingKey = key.ratingKey
         let end = backgroundWakeCoordinator.endGrace(for: key, generation: generation)
         guard end.ended else { return }
-        AppDiagnostics.record(.downloads, "downloads.range_request_rebuild_grace_end", fields: [
-            "download_id": .identifier(ratingKey),
-            "reason": .label(reason),
-        ])
+        DownloadDiagnostics.record("downloads.range_request_rebuild_grace_end", for: ratingKey,
+            fields: ["reason": .label(reason)])
         applyBackgroundWakeDrain(end.drain)
         // P3a: a rebuild intent keeps the row `transferring` (Appendix C.2, `transferRebuilding`),
         // so the expiry reads lifecycle rather than the legacy `.queued` marker. `admitted` covers
@@ -2239,11 +2244,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                       lifecycle == .transferring || lifecycle == .admitted else { return }
                 _ = resolveLifecycleSubmission(
                     submitLifecycleEvent(.rebuildExpired, for: key, phase: "rebuild_grace_expired"))
-                AppDiagnostics.record(.downloads, "downloads.range_request_rebuild_parked", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "checkpoint_bytes": .int(checkpointBytes),
-                    "reason": .label("no_replacement_task"),
-                ])
+                DownloadDiagnostics.record("downloads.range_request_rebuild_parked", for: ratingKey,
+                    fields: ["checkpoint_bytes": .int(checkpointBytes), "reason": .label("no_replacement_task")])
                 onError?(key, .interruptedResumable)
                 onChange?()
             }
@@ -2293,11 +2295,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             guard !self.store.isDeletionPending(for: key) else { continue }
             if case .promoted(_, let bytes, let status) =
                 self.store.recoverPendingValidatedPromotion(for: key) {
-                AppDiagnostics.record(.downloads, "downloads.pending_promotion_recovered", fields: [
-                    "download_id": .identifier(key.ratingKey),
-                    "bytes": .bytes(bytes),
-                    "status": .label(status.rawValue),
-                ])
+                DownloadDiagnostics.record("downloads.pending_promotion_recovered", for: key.ratingKey,
+                    fields: ["bytes": .bytes(bytes), "status": .label(status.rawValue)])
             }
         }
     }
@@ -2365,11 +2364,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     || record.status == .unverified {
                     self.supersededRangeTaskIdentifiers.insert(task.taskIdentifier)
                     rangeTaskIdentifiersToCancel.append(task.taskIdentifier)
-                    AppDiagnostics.record(.downloads, "downloads.terminal_row_task_cancelled", fields: [
-                        "download_id": .identifier(ratingKey),
-                        "task_id": .int(task.taskIdentifier),
-                        "status": .label(record.status.rawValue),
-                    ])
+                    DownloadDiagnostics.record("downloads.terminal_row_task_cancelled", for: ratingKey,
+                        fields: ["task_id": .int(task.taskIdentifier), "status": .label(record.status.rawValue)])
                     continue
                 }
                 // B02: a pause/cancel/supersede in flight still lists its task until the async
@@ -2389,20 +2385,14 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     rowStatus: record?.status, finishedCurrentSegment: finishedCurrentSegment
                 ) {
                 case .leaveAlone:
-                    AppDiagnostics.record(.downloads, "downloads.reattach_task_skipped", fields: [
-                        "download_id": .identifier(ratingKey),
-                        "task_id": .int(task.taskIdentifier),
-                        "reason": .label("teardown_in_flight"),
-                    ])
+                    DownloadDiagnostics.record("downloads.reattach_task_skipped", for: ratingKey,
+                        fields: ["task_id": .int(task.taskIdentifier), "reason": .label("teardown_in_flight")])
                     continue
                 case .cancelForPausedRow:
                     self.supersededRangeTaskIdentifiers.insert(task.taskIdentifier)
                     rangeTaskIdentifiersToCancel.append(task.taskIdentifier)
-                    AppDiagnostics.record(.downloads, "downloads.reattach_task_skipped", fields: [
-                        "download_id": .identifier(ratingKey),
-                        "task_id": .int(task.taskIdentifier),
-                        "reason": .label("row_paused"),
-                    ])
+                    DownloadDiagnostics.record("downloads.reattach_task_skipped", for: ratingKey,
+                        fields: ["task_id": .int(task.taskIdentifier), "reason": .label("row_paused")])
                     continue
                 case .classify:
                     break
@@ -2447,8 +2437,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                         rangeTaskIdentifiersToCancel.append(task.taskIdentifier)
                         rangeRequestRebuildReasons[ratingKey] = .requestRebuildNeeded
                         liveKeys.insert(ratingKey)
-                        AppDiagnostics.record(.downloads, "downloads.range_reattach_attempt_dropped", fields: [
-                            "download_id": .identifier(ratingKey),
+                        DownloadDiagnostics.record("downloads.range_reattach_attempt_dropped", for: ratingKey, fields: [
                             "task_id": .int(task.taskIdentifier),
                             "row_attempt_present": .bool(true),
                             "range_request_shape": .label(rangeRequestShape.rawValue),
@@ -2459,8 +2448,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                         rangeTaskIdentifiersToCancel.append(task.taskIdentifier)
                         rangeRequestRebuildReasons[ratingKey] = .unownedRangeRejected
                         liveKeys.insert(ratingKey)
-                        AppDiagnostics.record(.downloads, "downloads.range_unowned_range_rejected", fields: [
-                            "download_id": .identifier(ratingKey),
+                        DownloadDiagnostics.record("downloads.range_unowned_range_rejected", for: ratingKey, fields: [
                             "task_id": .int(task.taskIdentifier),
                             "requested_offset": .int(requestedOffset ?? -1),
                             "durable_bytes": .int(durableBytes),
@@ -2478,8 +2466,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                         rangeTaskIdentifiersToCancel.append(task.taskIdentifier)
                         rangeRequestRebuildReasons[ratingKey] = .requestRebuildNeeded
                         liveKeys.insert(ratingKey)
-                        AppDiagnostics.record(.downloads, "downloads.range_reattach_offset_dropped", fields: [
-                            "download_id": .identifier(ratingKey),
+                        DownloadDiagnostics.record("downloads.range_reattach_offset_dropped", for: ratingKey, fields: [
                             "task_id": .int(task.taskIdentifier),
                             "requested_offset": .int(requestedOffset),
                             "durable_bytes": .int(durableBytes),
@@ -2508,7 +2495,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                         // Header lost (only the marker survived): derive from the segment grid with
                         // tail truncation against the expected total.
                         let base = reattachPlan.candidateBaseOffset
-                        let segBytes = StaticRangeTransferConfiguration.segmentBytes
+                        let segBytes = self.rangeSegmentBytes
                         if let expected = BackgroundDownloadProgressPolicy.derivedExpectedBytes(record),
                            expected > base {
                             return min(segBytes, expected - base)
@@ -2545,8 +2532,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                         self.supersededRangeTaskIdentifiers.remove(task.taskIdentifier)
                         rangeTaskIdentifiersToCancel.append(contentsOf: superseded)
                         adoptedSegmentCounts[ratingKey, default: 0] += 1
-                        AppDiagnostics.record(.downloads, "downloads.range_duplicate_remainder_replaced", fields: [
-                            "download_id": .identifier(ratingKey),
+                        DownloadDiagnostics.record("downloads.range_duplicate_remainder_replaced", for: ratingKey, fields: [
                             "task_id": .int(task.taskIdentifier),
                             "existing_task_id": .int(existingTaskIdentifier),
                             "superseded_task_count": .int(superseded.count),
@@ -2569,8 +2555,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                         self.supersededRangeTaskIdentifiers.insert(task.taskIdentifier)
                         rangeTaskIdentifiersToCancel.append(task.taskIdentifier)
                         rangeTaskIdentifiersToCancel.append(contentsOf: superseded)
-                        AppDiagnostics.record(.downloads, "downloads.range_duplicate_remainder_suppressed", fields: [
-                            "download_id": .identifier(ratingKey),
+                        DownloadDiagnostics.record("downloads.range_duplicate_remainder_suppressed", for: ratingKey, fields: [
                             "task_id": .int(task.taskIdentifier),
                             "existing_task_id": .int(existingTaskIdentifier),
                             "superseded_task_count": .int(superseded.count + 1),
@@ -2593,11 +2578,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                         taskDescription: task.taskDescription)
                     guard let taskAttemptID, taskAttemptID == rowAttemptID else {
                         rangeTaskIdentifiersToCancel.append(task.taskIdentifier)
-                        AppDiagnostics.record(.downloads, "downloads.opaque_reattach_attempt_dropped", fields: [
-                            "download_id": .identifier(ratingKey),
-                            "task_id": .int(task.taskIdentifier),
-                            "row_attempt_present": .bool(true),
-                        ])
+                        DownloadDiagnostics.record("downloads.opaque_reattach_attempt_dropped", for: ratingKey,
+                            fields: ["task_id": .int(task.taskIdentifier), "row_attempt_present": .bool(true)])
                         continue
                     }
                     self.inflight[task.taskIdentifier] = OpaqueTransfer(
@@ -2648,10 +2630,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     .taskAdopted, for: attemptKey, liveTask: true, phase: "reattach_adopted"))
             }
             for (ratingKey, count) in adoptedSegmentCounts {
-                AppDiagnostics.record(.downloads, "downloads.range_segment_train_adopted", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "adopted_segment_count": .int(count),
-                ])
+                DownloadDiagnostics.record("downloads.range_segment_train_adopted", for: ratingKey,
+                    fields: ["adopted_segment_count": .int(count)])
             }
             // Sweep range-body stashes orphaned by a hard kill between the synchronous stash-rename and
             // `applyFinishedRangeBody` running. Any stash not owned by a still-live task is dead — its
@@ -2765,8 +2745,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 let invalidSnapshot = invalidManifests
                 resolveHeldLifecycle(removal.ticket) { outcome in
                     for invalid in invalidSnapshot {
-                        AppDiagnostics.record(.downloads, "downloads.range_held_manifest_discarded", fields: [
-                            "download_id": .identifier(ratingKey),
+                        DownloadDiagnostics.record("downloads.range_held_manifest_discarded", for: ratingKey, fields: [
                             "base_offset": .int(invalid.offset),
                             "manifest_length": .int(invalid.length),
                             "actual_length": .int(invalid.actualLength ?? -1),
@@ -2940,23 +2919,16 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                                                    plansRanges: byteRangeCheckpoint)
         if let measured = availableStorageMeasurement(), !DownloadStorageAdmissionPolicy.hasPhysicalSpace(
             requiredBytes: required, availableBytes: measured.bytes) {
-            AppDiagnostics.record(.downloads, "downloads.transfer_start_failed", fields: [
-                "download_id": .identifier(ratingKey),
-                "reason": .label("storage_full"),
-                "required_bytes": .bytes(Int(required)),
-                "required_bytes_exact": .int(Int(required)),
-                "free_bytes": .bytes(Int(measured.bytes)),
-                "free_bytes_exact": .int(Int(measured.bytes)),
-                "free_space_source": .label(measured.source.rawValue),
-            ])
+            DownloadDiagnostics.record("downloads.transfer_start_failed", for: ratingKey,
+                fields: DownloadDiagnostics.storageFull(required: required, measured: measured))
             throw DownloadManager.DownloadError.storageFull
         }
         if byteRangeCheckpoint {
             _ = resolveLifecycleSubmission(store.submitSourcePartSizeIfMissing(for: attemptKey, expectedBytes))
         }
-        // A fresh user-initiated start/resume clears any prior cancel/pause halt for this row (a
-        // internal range continuation calls `startRangeRemainder` directly and deliberately does not),
-        // and resets the validator-change restart bound so a user-driven retry starts with a clean count.
+        // Only a fresh user start/resume can replenish the retry allowance. An automatic
+        // rebuild can have a new attempt token while continuing the same recovery.
+        let resetCounters = resetRangeRestartCounters && rebuildCurrency == nil
         lock.lock()
         if let rebuildCurrency {
             guard isDelayedRetryCurrentLocked(rebuildCurrency) else {
@@ -2968,7 +2940,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             rangeHaltKinds.removeValue(forKey: attemptKey)
             rangeHaltPauseCauses.removeValue(forKey: attemptKey)
         }
-        if resetRangeRestartCounters {
+        if resetCounters {
             retryCounts[attemptKey] = 0
             staticRangeRetryBudget.reset(key: staticRangeRetryKey(for: attemptKey))
             rangeHTTPRehydrateCounts.removeValue(forKey: attemptKey)
@@ -2981,7 +2953,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         if byteRangeCheckpoint {
             try startRangeRemainder(ratingKey: ratingKey, with: policyRequest,
                                 expectedBytes: expectedBytes,
-                                resetsRetryCount: resetRangeRestartCounters,
+                                resetsRetryCount: resetCounters,
                                 attemptID: attemptID, retryCurrency: rebuildCurrency)
             return
         }
@@ -2994,7 +2966,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             task.cancel()
             throw CancellationError()
         }
-        if resetRangeRestartCounters { retryCounts[attemptKey] = 0 }
+        if resetCounters { retryCounts[attemptKey] = 0 }
         lastProgressNotify = nil
         loggedProgressMilestones[task.taskIdentifier] = []
         lastRangeProgressDiagnostic.removeValue(forKey: task.taskIdentifier)
@@ -3005,8 +2977,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         lock.unlock()
         let urlShape = DiagnosticRedactor.urlShape(policyRequest.url)
         downloadLog.info("start ratingKey=\(ratingKey, privacy: .public) url_shape=\(urlShape, privacy: .public)")
-        AppDiagnostics.record(.downloads, "downloads.transfer_start", fields: [
-            "download_id": .identifier(ratingKey),
+        DownloadDiagnostics.record("downloads.transfer_start", for: ratingKey, fields: [
             "url_shape": .urlShape(policyRequest.url),
             "allows_cellular": .bool(policyRequest.allowsCellularAccess),
             "expected_bytes": .bytes(expectedBytes),
@@ -3039,10 +3010,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         if let retryCurrency, !isDelayedRetryCurrent(retryCurrency) { throw CancellationError() }
         let destination = workingLayout.workingURL
         guard !isRangeHalted(for: attemptKey) else {
-            AppDiagnostics.record(.downloads, "downloads.range_start_suppressed", fields: [
-                "download_id": .identifier(ratingKey),
-                "phase": .label("preflight_halted"),
-            ])
+            DownloadDiagnostics.record("downloads.range_start_suppressed", for: ratingKey,
+                fields: ["phase": .label("preflight_halted")])
             throw CancellationError()
         }
         var offset = 0
@@ -3083,15 +3052,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             for: attemptKey, expectedBytes: expectedBytes, durableCheckpointBytes: offset)
         if let measured = availableStorageMeasurement(), !DownloadStorageAdmissionPolicy.hasPhysicalSpace(
             requiredBytes: requiredFreeBytes, availableBytes: measured.bytes) {
-            AppDiagnostics.record(.downloads, "downloads.range_start_failed", fields: [
-                "download_id": .identifier(ratingKey),
-                "reason": .label("storage_full"),
-                "required_bytes": .bytes(Int(requiredFreeBytes)),
-                "required_bytes_exact": .int(Int(requiredFreeBytes)),
-                "free_bytes": .bytes(Int(measured.bytes)),
-                "free_bytes_exact": .int(Int(measured.bytes)),
-                "free_space_source": .label(measured.source.rawValue),
-            ])
+            DownloadDiagnostics.record("downloads.range_start_failed", for: ratingKey,
+                fields: DownloadDiagnostics.storageFull(required: requiredFreeBytes, measured: measured))
             throw DownloadManager.DownloadError.storageFull
         }
 
@@ -3109,10 +3071,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         // terminally with a real reason (and a non-empty durable partial against an expected 0 is
         // bogus metadata — the finalize byte checks own that verdict too).
         if let expectedBytes, offset >= expectedBytes, expectedBytes == 0 {
-            AppDiagnostics.record(.downloads, "downloads.range_zero_expected_bytes", fields: [
-                "download_id": .identifier(ratingKey),
-                "durable_bytes": .int(offset),
-            ])
+            DownloadDiagnostics.record("downloads.range_zero_expected_bytes", for: ratingKey,
+                fields: ["durable_bytes": .int(offset)])
         }
         if let expectedBytes, offset >= expectedBytes {
             finalizeRangeWhole(entry: RangeTransfer(
@@ -3165,7 +3125,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             durableBytes: offset,
             expectedBytes: expectedBytes,
             liveSegments: liveSegments,
-            segmentBytes: StaticRangeTransferConfiguration.segmentBytes,
+            segmentBytes: rangeSegmentBytes,
             maxQueuedSegments: StaticRangeTransferConfiguration.maxQueuedSegments)
         // I3: when we are about to enqueue a CLOSED-range train, supersede any live open-ended task
         // for this key first — an adopted `bytes=N-` remainder would otherwise double-fetch the same
@@ -3184,10 +3144,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             lock.unlock()
             for identifier in openEndedIdentifiers {
                 cancelURLSessionTask(identifier: identifier)
-                AppDiagnostics.record(.downloads, "downloads.range_open_ended_superseded_by_train", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "task_id": .int(identifier),
-                ])
+                DownloadDiagnostics.record("downloads.range_open_ended_superseded_by_train", for: ratingKey,
+                    fields: ["task_id": .int(identifier)])
             }
         }
         if plans.isEmpty {
@@ -3266,8 +3224,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 .transferStarted, for: candidate.attemptKey, liveTask: true,
                 phase: "duplicate_start_suppressed"))
             onChange?()
-            AppDiagnostics.record(.downloads, "downloads.range_duplicate_start_suppressed", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.range_duplicate_start_suppressed", for: ratingKey, fields: [
                 "existing_task_id": .int(duplicate.existingTaskIdentifier),
                 "superseded_task_count": .int(superseded.count),
                 "base_offset": .int(candidate.baseOffset),
@@ -3305,11 +3262,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             if retryCurrency != nil { delayedRetryRegistrationRejectedForTesting?() }
             #endif
             task.cancel()
-            AppDiagnostics.record(.downloads, "downloads.range_start_suppressed", fields: [
-                "download_id": .identifier(ratingKey),
-                "phase": .label("register_halted"),
-                "task_id": .int(task.taskIdentifier),
-            ])
+            DownloadDiagnostics.record("downloads.range_start_suppressed", for: ratingKey,
+                fields: ["phase": .label("register_halted"), "task_id": .int(task.taskIdentifier)])
             throw CancellationError()
         }
         if let duplicate = duplicateSegmentDecision(for: candidate) {
@@ -3340,8 +3294,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     .transferStarted, for: candidate.attemptKey, liveTask: true,
                     phase: "duplicate_start_suppressed"))
                 onChange?()
-                AppDiagnostics.record(.downloads, "downloads.range_duplicate_start_suppressed", fields: [
-                    "download_id": .identifier(ratingKey),
+                DownloadDiagnostics.record("downloads.range_duplicate_start_suppressed", for: ratingKey, fields: [
                     "task_id": .int(task.taskIdentifier),
                     "existing_task_id": .int(duplicate.existingTaskIdentifier),
                     "superseded_task_count": .int(superseded.count + 1),
@@ -3367,8 +3320,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             for identifier in existingRangeTasksToCancel {
                 cancelURLSessionTask(identifier: identifier)
             }
-            AppDiagnostics.record(.downloads, "downloads.range_duplicate_start_replaced", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.range_duplicate_start_replaced", for: ratingKey, fields: [
                 "task_id": .int(task.taskIdentifier),
                 "existing_task_id": .int(existingRangeTasksToCancel.first ?? -1),
                 "superseded_task_count": .int(existingRangeTasksToCancel.count),
@@ -3377,8 +3329,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         }
         let urlShape = DiagnosticRedactor.urlShape(ranged.url)
         downloadLog.info("range-remainder-start ratingKey=\(ratingKey, privacy: .public) offset=\(plan.offset, privacy: .public) url_shape=\(urlShape, privacy: .public)")
-        AppDiagnostics.record(.downloads, "downloads.range_start", fields: [
-            "download_id": .identifier(ratingKey),
+        DownloadDiagnostics.record("downloads.range_start", for: ratingKey, fields: [
             "task_id": .int(task.taskIdentifier),
             "remainder_reason": .label(remainderReason),
             "offset_bytes": .bytes(plan.offset),
@@ -3395,8 +3346,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             "url_shape": .urlShape(ranged.url),
             "allows_cellular": .bool(ranged.allowsCellularAccess),
         ])
-        AppDiagnostics.record(.downloads, "downloads.range_remainder_start", fields: [
-            "download_id": .identifier(ratingKey),
+        DownloadDiagnostics.record("downloads.range_remainder_start", for: ratingKey, fields: [
             "task_id": .int(task.taskIdentifier),
             "remainder_reason": .label(remainderReason),
             "offset_bytes": .bytes(plan.offset),
@@ -3419,6 +3369,17 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
 
     private func staticRangeRetryKey(for key: DownloadAttemptKey) -> StaticRangeRetryKey {
         StaticRangeRetryKey(downloadID: key.ratingKey, attemptID: key.attemptID.rawValue)
+    }
+
+    /// Both direct appends and held-body drains can replay an already discarded prefix.
+    /// Clear the transient retry counts but keep the source-change bound for the attempt.
+    private func didAppendRangeBytes(for key: DownloadAttemptKey) {
+        lock.withLock {
+            retryCounts.removeValue(forKey: key)
+            rangeHTTPRehydrateCounts.removeValue(forKey: key)
+            rangeBlobResumeCounts.removeValue(forKey: key)
+            staticRangeRetryBudget.resetOffsetMismatch(key: staticRangeRetryKey(for: key))
+        }
     }
 
     /// Reset the visible range watermark only while the callback still owns the row. A stale
@@ -3486,14 +3447,11 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         case .applied(let bytes), .unchanged(let bytes), .notStatic(let bytes):
             return bytes
         case .staleOrMissing:
-            AppDiagnostics.record(.downloads, "downloads.stale_callback_ignored", fields: [
-                "download_id": .identifier(key.ratingKey),
-                "phase": .label(context),
-            ])
+            DownloadDiagnostics.record("downloads.stale_callback_ignored", for: key.ratingKey,
+                fields: ["phase": .label(context)])
             return nil
         case .persistenceFailed(let bytes, let result):
-            AppDiagnostics.record(.downloads, "downloads.range_checkpoint_reset_failed", fields: [
-                "download_id": .identifier(key.ratingKey),
+            DownloadDiagnostics.record("downloads.range_checkpoint_reset_failed", for: key.ratingKey, fields: [
                 "phase": .label(context),
                 "bytes": .bytes(bytes),
                 "persistence": .label(String(describing: result)),
@@ -3514,12 +3472,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             isHalted: halted,
             isCancellation: error is CancellationError
         ) else { return false }
-        AppDiagnostics.record(.downloads, "downloads.range_start_cancelled", fields: [
-            "download_id": .identifier(ratingKey),
-            "context": .label(context),
-            "halted": .bool(halted),
-            "error": .error(error),
-        ])
+        DownloadDiagnostics.record("downloads.range_start_cancelled", for: ratingKey,
+            fields: ["context": .label(context), "halted": .bool(halted), "error": .error(error)])
         return true
     }
 
@@ -3594,10 +3548,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         )
         lock.unlock()
         downloadLog.info("resume ratingKey=\(ratingKey, privacy: .public) bytes=\(resumeData.count, privacy: .public)")
-        AppDiagnostics.record(.downloads, "downloads.transfer_resume", fields: [
-            "download_id": .identifier(ratingKey),
-            "resume_blob_bytes": .bytes(resumeData.count),
-        ])
+        DownloadDiagnostics.record("downloads.transfer_resume", for: ratingKey,
+            fields: ["resume_blob_bytes": .bytes(resumeData.count)])
         resumeAfterPersistence(task, for: attemptKey, currency: currency)
         return true
     }
@@ -3631,9 +3583,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         guard let attemptID = currentAttemptIdentity(ratingKey: ratingKey) else { return }
         let attemptKey = DownloadAttemptKey(ratingKey: ratingKey, attemptID: attemptID)
         guard store.ownsAttempt(attemptKey) else { return }
-        AppDiagnostics.record(.downloads, "downloads.pause_requested", fields: [
-            "download_id": .identifier(ratingKey),
-        ])
+        DownloadDiagnostics.record("downloads.pause_requested", for: ratingKey)
 
         lock.lock()
         let ids = Set(inflight.filter { $0.value.ratingKey == ratingKey }.map(\.key))
@@ -3695,8 +3645,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                         downloadTask.cancel { resumeData in
                             let resumeBytes = resumeData?.count ?? 0
                             let supportsResume = self.supportsPersistedResumeData(for: attemptKey)
-                            AppDiagnostics.record(.downloads, "downloads.pause_resume_data", fields: [
-                                "download_id": .identifier(ratingKey),
+                            DownloadDiagnostics.record("downloads.pause_resume_data", for: ratingKey, fields: [
                                 "resume_data_present": .bool(resumeBytes > 0),
                                 "resume_blob_bytes": .bytes(resumeBytes),
                                 "supports_resume": .bool(supportsResume),
@@ -3722,11 +3671,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 let expectedBytes = removedRangeEntries.first?.expectedBytes
                 self.withDurableStaticCheckpoint(for: attemptKey, expectedBytes: expectedBytes,
                                                  context: "user_pause_no_task") { [self] _ in
-                    AppDiagnostics.record(.downloads, "downloads.pause_no_matching_task", fields: [
-                        "download_id": .identifier(ratingKey),
-                        "background_task_ids": .int(ids.count),
-                        "range_task_ids": .int(rangeIds.count),
-                    ])
+                    DownloadDiagnostics.record("downloads.pause_no_matching_task", for: ratingKey,
+                        fields: ["background_task_ids": .int(ids.count), "range_task_ids": .int(rangeIds.count)])
                     if self.pauseStillApplies(for: attemptKey) {
                         self.resolveLifecycleSubmission(self.submitLifecycleEvent(
                             .pause(.user), for: attemptKey, phase: "user_pause_no_task"))
@@ -3759,8 +3705,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         lock.lock()
         if sweep == .leaveForFinishCallback, let finished = rangeInflight[task.taskIdentifier] {
             lock.unlock()
-            AppDiagnostics.record(.downloads, "downloads.range_pause_finished_task_kept", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.range_pause_finished_task_kept", for: ratingKey, fields: [
                 "task_id": .int(task.taskIdentifier),
                 "base_offset": .int(finished.baseOffset),
                 "task_completed": .bool(task.state == .completed),
@@ -3813,8 +3758,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                    let resumeData {
                     self.resolveLifecycleSubmission(self.store.submitResumeData(for: key, resumeData, displayBytes: rangeResumeDisplayBytes))
                 }
-                AppDiagnostics.record(.downloads, "downloads.range_pause_resume_data", fields: [
-                    "download_id": .identifier(ratingKey),
+                DownloadDiagnostics.record("downloads.range_pause_resume_data", for: ratingKey, fields: [
                     "resume_data_present": .bool(hasBlob),
                     "resume_blob_bytes": .bytes(resumeData?.count ?? 0),
                     "base_offset": .int(entry?.baseOffset ?? -1),
@@ -3827,8 +3771,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         // Plain-cancel every closed train segment. No resume data is authoritative for a bounded
         // request, so recovery restarts exactly from the app-owned durable checkpoint.
         if context.isTrain, isSegment {
-            AppDiagnostics.record(.downloads, "downloads.range_segment_pause_dropped", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.range_segment_pause_dropped", for: ratingKey, fields: [
                 "base_offset": .int(entry?.baseOffset ?? -1),
                 "body_bytes": .int(entry?.bodyBytesWritten ?? -1),
             ])
@@ -3842,8 +3785,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let partialFilePresent = entry.map { fileManager.fileExists(atPath: $0.workingURL.path) } ?? false
         withDurableStaticCheckpoint(for: key, expectedBytes: entry?.expectedBytes, context: "pause") { [self] bytes in
             guard pauseStillApplies(for: key) else { return }
-            AppDiagnostics.record(.downloads, "downloads.range_paused", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.range_paused", for: ratingKey, fields: [
                 "bytes": .bytes(bytes),
                 "expected_bytes": .bytes(entry?.expectedBytes),
                 "partial_file_present": .bool(partialFilePresent),
@@ -3917,9 +3859,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     private func halt(attemptKey: DownloadAttemptKey, preserveHeldRangeSegments: Bool,
                       cancelMarkedTasks: Bool) {
         let ratingKey = attemptKey.ratingKey
-        AppDiagnostics.record(.downloads, "downloads.cancel_requested", fields: [
-            "download_id": .identifier(ratingKey),
-        ])
+        DownloadDiagnostics.record("downloads.cancel_requested", for: ratingKey)
         lock.lock()
         let ids = Set(inflight.filter { $0.value.attemptKey == attemptKey }.map(\.key))
         let rangeIds = Set(rangeInflight.filter { $0.value.attemptKey == attemptKey }.map(\.key))
@@ -4000,6 +3940,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         guard !rejectTaskCallback(downloadTask) else { return }
         lock.lock()
         let rangeEntry = rangeInflight[downloadTask.taskIdentifier]
+        let trainEpoch = rangeEntry.flatMap { rangeTrainEpochs[$0.attemptKey] } ?? 0
         let entry = rangeEntry == nil ? inflight[downloadTask.taskIdentifier] : nil
         let firstCallback = (rangeEntry != nil || entry != nil)
             && loggedExpectation.insert(downloadTask.taskIdentifier).inserted
@@ -4041,18 +3982,17 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             }
             lock.unlock()
             if haltedDisposition == .leaveForFinishCallback {
-                AppDiagnostics.record(.downloads, "downloads.range_halted_progress_finished_task_kept", fields: [
-                    "download_id": .identifier(rangeEntry.ratingKey),
-                    "task_id": .int(downloadTask.taskIdentifier),
-                    "base_offset": .int(rangeEntry.baseOffset),
-                    "body_bytes": .int(bodyBytesWritten),
-                ])
+                DownloadDiagnostics.record("downloads.range_halted_progress_finished_task_kept", for: rangeEntry.ratingKey,
+                    fields: [
+                        "task_id": .int(downloadTask.taskIdentifier),
+                        "base_offset": .int(rangeEntry.baseOffset),
+                        "body_bytes": .int(bodyBytesWritten),
+                    ])
                 return
             }
             if halted {
                 downloadTask.cancel()
-                AppDiagnostics.record(.downloads, "downloads.range_halted_progress_ignored", fields: [
-                    "download_id": .identifier(rangeEntry.ratingKey),
+                DownloadDiagnostics.record("downloads.range_halted_progress_ignored", for: rangeEntry.ratingKey, fields: [
                     "task_id": .int(downloadTask.taskIdentifier),
                     "base_offset": .int(rangeEntry.baseOffset),
                     "body_bytes": .int(bodyBytesWritten),
@@ -4079,8 +4019,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     context: "closed_range_oversized") { [self] _ in
                     beginRangeRequestRebuildGrace(for: rangeEntry.attemptKey)
                     _ = resolveLifecycleSubmission(submitLifecycleEvent(.transferRebuilding, for: rangeEntry.attemptKey, phase: "closed_range_oversized"))
-                    AppDiagnostics.record(.downloads, "downloads.range_closed_body_oversized", fields: [
-                        "download_id": .identifier(rangeEntry.ratingKey),
+                    DownloadDiagnostics.record("downloads.range_closed_body_oversized", for: rangeEntry.ratingKey, fields: [
                         "task_id": .int(downloadTask.taskIdentifier),
                         "base_offset": .int(rangeEntry.baseOffset),
                         "segment_length": .int(segmentLength),
@@ -4100,8 +4039,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 lastRangeProgressDiagnostic.removeValue(forKey: downloadTask.taskIdentifier)
                 lock.unlock()
                 downloadTask.cancel()
-                AppDiagnostics.record(.downloads, "downloads.range_stale_progress_ignored", fields: [
-                    "download_id": .identifier(rangeEntry.ratingKey),
+                DownloadDiagnostics.record("downloads.range_stale_progress_ignored", for: rangeEntry.ratingKey, fields: [
                     "task_id": .int(downloadTask.taskIdentifier),
                     "base_offset": .int(rangeEntry.baseOffset),
                     "durable_bytes": .int(durableBytes),
@@ -4140,8 +4078,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     // (#212): releasing it here lets the OS suspend us before the next task exists.
                     beginRangeRequestRebuildGrace(for: rangeEntry.attemptKey)
                     _ = resolveLifecycleSubmission(submitLifecycleEvent(.transferRebuilding, for: rangeEntry.attemptKey, phase: "counter_reset_rebuild"))
-                    AppDiagnostics.record(.downloads, "downloads.range_counter_reset_rebuild", fields: [
-                        "download_id": .identifier(rangeEntry.ratingKey),
+                    DownloadDiagnostics.record("downloads.range_counter_reset_rebuild", for: rangeEntry.ratingKey, fields: [
                         "task_id": .int(downloadTask.taskIdentifier),
                         "base_offset": .int(rangeEntry.baseOffset),
                         "previous_body_bytes": .int(rangeEntry.bodyBytesWritten),
@@ -4165,8 +4102,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 lastRangeProgressDiagnostic.removeValue(forKey: downloadTask.taskIdentifier)
                 lock.unlock()
                 downloadTask.cancel()
-                AppDiagnostics.record(.downloads, "downloads.range_stale_progress_ignored", fields: [
-                    "download_id": .identifier(rangeEntry.ratingKey),
+                DownloadDiagnostics.record("downloads.range_stale_progress_ignored", for: rangeEntry.ratingKey, fields: [
                     "task_id": .int(downloadTask.taskIdentifier),
                     "newer_task_id": .int(newerTaskIdentifier),
                     "base_offset": .int(rangeEntry.baseOffset),
@@ -4184,23 +4120,25 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             // fresh bytes, then read the full set for the row under the same lock discipline the rest
             // of this delegate uses for cross-queue `rangeInflight` reads.
             lock.lock()
-            if var live = rangeInflight[downloadTask.taskIdentifier] {
-                live.bodyBytesWritten = accountedBodyBytes
-                rangeInflight[downloadTask.taskIdentifier] = live
+            guard var live = rangeInflight[downloadTask.taskIdentifier],
+                  (rangeTrainEpochs[rangeEntry.attemptKey] ?? 0) == trainEpoch else {
+                lock.unlock()
+                return
             }
+            live.bodyBytesWritten = accountedBodyBytes
+            rangeInflight[downloadTask.taskIdentifier] = live
             let liveSegmentBodyBytes = rangeInflight.values
-                .filter { $0.ratingKey == rangeEntry.ratingKey }
+                .filter { $0.attemptKey == rangeEntry.attemptKey }
                 .map(\.bodyBytesWritten)
             let heldSegmentBodyBytes = heldRangeSegments[rangeEntry.attemptKey]?.values.map(\.length) ?? []
-            let rateTrainEpoch = rangeTrainEpochs[rangeEntry.attemptKey] ?? 0
             // Finished current-train bodies not yet in the durable file or the held sum above.
             let heldURLs = Set(heldRangeSegments[rangeEntry.attemptKey]?.values.map(\.url.standardizedFileURL) ?? [])
             let unaccountedClaimBytes = claimedRangeBodyURLs
-                .filter { $0.value.key == rangeEntry.attemptKey && $0.value.trainEpoch == rateTrainEpoch
+                .filter { $0.value.key == rangeEntry.attemptKey && $0.value.trainEpoch == trainEpoch
                     && !heldURLs.contains($0.key) }
                 .reduce(0) { $0 + $1.value.bytes }
             let previousRateSample = rangeRateSamples[rangeEntry.attemptKey]
-                .flatMap { $0.trainEpoch == rateTrainEpoch ? $0.bytes : nil }
+                .flatMap { $0.trainEpoch == trainEpoch ? $0.bytes : nil }
             lock.unlock()
             // An append that finished after `durableBytes` was read released its claim before the
             // snapshot above; the file already holds those bytes, so re-reading accounts for them.
@@ -4237,12 +4175,12 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     .insert(rangeEntry.ratingKey).inserted
                 lock.unlock()
                 if firstRebase {
-                    AppDiagnostics.record(.downloads, "downloads.range_blob_resume_display_rebased", fields: [
-                        "download_id": .identifier(rangeEntry.ratingKey),
-                        "task_bytes": .bytes(aggregatedLiveBytes),
-                        "resume_display_bytes": .bytes(resumeWatermark),
-                        "display_bytes": .bytes(displayTotal),
-                    ])
+                    DownloadDiagnostics.record("downloads.range_blob_resume_display_rebased", for: rangeEntry.ratingKey,
+                        fields: [
+                            "task_bytes": .bytes(aggregatedLiveBytes),
+                            "resume_display_bytes": .bytes(resumeWatermark),
+                            "display_bytes": .bytes(displayTotal),
+                        ])
                 }
             }
             let responseExpectedBytes = RangeTransferHTTPPolicy.contentRangeTotal(from: downloadTask.response as? HTTPURLResponse)
@@ -4252,64 +4190,56 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             let authoritativeExpectedBytes = responseExpectedBytes != nil
                 && StaticRangeTrainIntegrityPolicy.adoptedFinishRestriction(
                     remainderReason: rangeEntry.remainderReason) == .unrestricted
-            // Gate store metadata submission on first callback or changed/newly-authoritative size
-            // (#605) so repeated identical `didWriteData` callbacks do not re-enter `submitMetadata`.
-            let shouldSubmitExpectedBytes: Bool = {
-                guard let size = effectiveExpectedBytes, size > 0 else { return false }
-                return lock.withLock {
-                    guard var live = rangeInflight[downloadTask.taskIdentifier] else { return firstCallback }
-                    if live.persistedExpectedBytes == size {
-                        if !firstCallback && (!authoritativeExpectedBytes || live.persistedExpectedBytesAuthoritative) {
-                            return false
-                        }
-                        live.persistedExpectedBytesAuthoritative =
-                            live.persistedExpectedBytesAuthoritative || authoritativeExpectedBytes
-                    } else {
-                        live.persistedExpectedBytes = size
-                        live.persistedExpectedBytesAuthoritative = authoritativeExpectedBytes
-                    }
-                    rangeInflight[downloadTask.taskIdentifier] = live
-                    return true
-                }
-            }()
-            if shouldSubmitExpectedBytes {
-                if authoritativeExpectedBytes {
-                    resolveLifecycleSubmission(store.submitSourcePartSize(for: rangeEntry.attemptKey, effectiveExpectedBytes))
-                } else {
-                    resolveLifecycleSubmission(store.submitSourcePartSizeIfMissing(for: rangeEntry.attemptKey, effectiveExpectedBytes))
-                }
-            }
             // Never publish a live sample past the known total — a transient overlap between a
             // just-superseded segment and its replacement must not flash the row past 100%.
             displayTotal = DownloadLiveRangeProgressPolicy.activeDisplayBytes(
                 optimisticBytes: displayTotal,
                 expectedBytes: effectiveExpectedBytes,
                 durableBytes: durableBytes)
-            // A Range task's in-flight bytes live in an OS temp file until
-            // `didFinishDownloadingTo` lets us append them to the durable partial. Keep the visible
-            // row/aggregate "downloaded" total pinned to the last real checkpoint; detailed
-            // diagnostics still report optimistic `total_bytes`. This prevents Pause/Pause All from
-            // appearing to lose bytes that were never actually resumable.
+            // The store records only the durable checkpoint. Optimistic bytes remain in memory.
             let checkpointBytes = durableBytes
             let progress = (effectiveExpectedBytes ?? 0) > 0
                 ? min(1, Double(checkpointBytes) / Double(effectiveExpectedBytes!))
                 : 0
-            _ = resolveLifecycleSubmission(store.submitProgress(for: rangeEntry.attemptKey,
-                                     bytes: checkpointBytes, progress: progress))
-            onRangeLiveProgress?(rangeEntry.ratingKey, displayTotal, effectiveExpectedBytes)
             let rateBytes = DownloadLiveRangeProgressPolicy.rateSampleBytes(
                 reportedBytes: displayTotal,
                 previous: previousRateSample,
                 bytesAwaitingAppend: unaccountedClaimBytes + appendedDuringCallback)
-            lock.withLock {
-                let retained = DownloadLiveRangeProgressPolicy.retainedRateSampleKeys(
-                    inflight: Set(rangeInflight.values.map(\.attemptKey)),
-                    claims: claimedRangeBodyURLs.values.map { ($0.key, $0.trainEpoch) },
-                    trainEpochs: rangeTrainEpochs)
-                rangeRateSamples = rangeRateSamples.filter { retained.contains($0.key) }
-                rangeRateSamples[rangeEntry.attemptKey] = (rateBytes, rateTrainEpoch)
+            // Serialize the in-memory submissions with a resource change. An old callback
+            // must not write its checkpoint back after the restart has zeroed it (#624).
+            lock.lock()
+            guard var current = rangeInflight[downloadTask.taskIdentifier],
+                  (rangeTrainEpochs[rangeEntry.attemptKey] ?? 0) == trainEpoch else {
+                lock.unlock()
+                return
             }
-            onTransferRateSample?(rangeEntry.attemptKey, rateBytes, Date())
+            // #605: avoid re-entering submitMetadata on each identical callback.
+            var sizeSubmission: DownloadStore.AttemptMutationSubmission?
+            if let size = effectiveExpectedBytes, size > 0,
+               firstCallback || current.persistedExpectedBytes != size
+                || (authoritativeExpectedBytes && !current.persistedExpectedBytesAuthoritative) {
+                current.persistedExpectedBytesAuthoritative = authoritativeExpectedBytes
+                    || (current.persistedExpectedBytes == size && current.persistedExpectedBytesAuthoritative)
+                current.persistedExpectedBytes = size
+                rangeInflight[downloadTask.taskIdentifier] = current
+                sizeSubmission = authoritativeExpectedBytes
+                    ? store.submitSourcePartSize(for: rangeEntry.attemptKey, size)
+                    : store.submitSourcePartSizeIfMissing(for: rangeEntry.attemptKey, size)
+            }
+            let progressSubmission = store.submitProgress(for: rangeEntry.attemptKey,
+                                                          bytes: checkpointBytes, progress: progress)
+            let retained = DownloadLiveRangeProgressPolicy.retainedRateSampleKeys(
+                inflight: Set(rangeInflight.values.map(\.attemptKey)),
+                claims: claimedRangeBodyURLs.values.map { ($0.key, $0.trainEpoch) },
+                trainEpochs: rangeTrainEpochs)
+            rangeRateSamples = rangeRateSamples.filter { retained.contains($0.key) }
+            rangeRateSamples[rangeEntry.attemptKey] = (rateBytes, trainEpoch)
+            lock.unlock()
+            if let sizeSubmission { resolveLifecycleSubmission(sizeSubmission) }
+            resolveLifecycleSubmission(progressSubmission)
+            onRangeLiveProgress?(RangeProgress(attemptKey: rangeEntry.attemptKey, trainEpoch: trainEpoch,
+                                               liveBytes: displayTotal, expectedBytes: effectiveExpectedBytes,
+                                               rateBytes: rateBytes, time: Date()))
             recordRangeProgressIfNeeded(taskIdentifier: downloadTask.taskIdentifier,
                                         entry: rangeEntry,
                                         bodyBytes: Int(totalBytesWritten),
@@ -4328,8 +4258,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         // streamed without a Content-Length (so we estimate progress in the UI instead).
         if firstCallback {
             downloadLog.info("first-progress ratingKey=\(entry.ratingKey, privacy: .public) expectedBytes=\(totalBytesExpectedToWrite, privacy: .public)")
-            AppDiagnostics.record(.downloads, "downloads.progress_first", fields: [
-                "download_id": .identifier(entry.ratingKey),
+            DownloadDiagnostics.record("downloads.progress_first", for: entry.ratingKey, fields: [
                 "expected_bytes": .bytes(totalBytesExpectedToWrite > 0 ? Int(totalBytesExpectedToWrite) : nil),
                 "has_expected_bytes": .bool(totalBytesExpectedToWrite > 0),
             ])
@@ -4349,17 +4278,14 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             loggedProgressMilestones[downloadTask.taskIdentifier] = logged
             lock.unlock()
             for milestone in reached {
-                AppDiagnostics.record(.downloads, "downloads.progress_milestone", fields: [
-                    "download_id": .identifier(entry.ratingKey),
-                    "percent": .int(milestone),
-                    "bytes_written": .bytes(Int(totalBytesWritten)),
-                ])
+                DownloadDiagnostics.record("downloads.progress_milestone", for: entry.ratingKey,
+                    fields: ["percent": .int(milestone), "bytes_written": .bytes(Int(totalBytesWritten))])
             }
         }
         _ = resolveLifecycleSubmission(store.submitProgress(for: entry.attemptKey,
                                  bytes: Int(totalBytesWritten),
                                  progress: progress))
-        onTransferRateSample?(entry.attemptKey, Int(totalBytesWritten), Date())
+        onOpaqueRateSample?(entry.attemptKey, Int(totalBytesWritten), Date())
         notifyProgressChangeIfNeeded(ratingKey: entry.ratingKey, progress: progress)
     }
 
@@ -4387,8 +4313,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         lock.unlock()
         if let rangeEntry, let newerTaskIdentifier {
             try? fileManager.removeItem(at: location)
-            AppDiagnostics.record(.downloads, "downloads.range_stale_finish_ignored", fields: [
-                "download_id": .identifier(rangeEntry.ratingKey),
+            DownloadDiagnostics.record("downloads.range_stale_finish_ignored", for: rangeEntry.ratingKey, fields: [
                 "task_id": .int(downloadTask.taskIdentifier),
                 "newer_task_id": .int(newerTaskIdentifier),
                 "base_offset": .int(rangeEntry.baseOffset),
@@ -4462,10 +4387,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         // attempt's body. (A `tmp/` stash is named by its task, so its claim always succeeds.)
         guard opaquePublications.claim(stash.standardizedFileURL) else {
             try? fileManager.removeItem(at: location)
-            AppDiagnostics.record(.downloads, "downloads.opaque_duplicate_finish_ignored", fields: [
-                "download_id": .identifier(entry.ratingKey),
-                "task_id": .int(downloadTask.taskIdentifier),
-            ])
+            DownloadDiagnostics.record("downloads.opaque_duplicate_finish_ignored", for: entry.ratingKey,
+                fields: ["task_id": .int(downloadTask.taskIdentifier)])
             return
         }
         if capturePath != nil, !store.beginForwardOnlyCapture(for: entry.attemptKey) {
@@ -4493,11 +4416,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         } catch {
             releaseOpaqueBodyClaims(stash: stash)
             let outOfSpace = DownloadDiskSpacePolicy.isOutOfSpace(error)
-            AppDiagnostics.record(.downloads, "downloads.move_failed", fields: [
-                "download_id": .identifier(entry.ratingKey),
-                "error": .error(error),
-                "storage_full": .bool(outOfSpace),
-            ])
+            DownloadDiagnostics.record("downloads.move_failed", for: entry.ratingKey,
+                fields: ["error": .error(error), "storage_full": .bool(outOfSpace)])
             setFailedPurgingHeldSegments(for: entry.attemptKey, reason: outOfSpace ? .storage : .internalError)
             onError?(entry.attemptKey, outOfSpace ? .storageFull : .transferFailed(
                 DiagnosticRedactor.safeUserFacingErrorMessage(error, operation: "Transfer")))
@@ -4580,9 +4500,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             bodyExistsAtCapturePath: fileManager.fileExists(atPath: stash.path),
             workingBodyBytes: fileSize(at: entry.workingURL) ?? 0)
         if publicationStep == .alreadyPublished {
-            AppDiagnostics.record(.downloads, "downloads.opaque_publication_already_done", fields: [
-                "download_id": .identifier(entry.ratingKey),
-            ])
+            DownloadDiagnostics.record("downloads.opaque_publication_already_done", for: entry.ratingKey)
             return
         }
         // F3 (#474): the transfer is finished, so a pause that raced it has nothing left to
@@ -4599,10 +4517,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         // delete the bad file so a retry starts clean.
         func fail(_ reason: String, failure: DownloadFailureReason) {
             downloadLog.error("invalid-download ratingKey=\(entry.ratingKey, privacy: .public) reason=\(reason, privacy: .public)")
-            AppDiagnostics.record(.downloads, "downloads.validation_failed", fields: [
-                "download_id": .identifier(entry.ratingKey),
-                "reason": .text(reason),
-            ])
+            DownloadDiagnostics.record("downloads.validation_failed", for: entry.ratingKey,
+                fields: ["reason": .text(reason)])
             try? fileManager.removeItem(at: entry.workingURL)
             clearRetryCount(for: entry.attemptKey)
             setFailedPurgingHeldSegments(for: entry.attemptKey, reason: failure)
@@ -4613,8 +4529,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let httpStatus = (response as? HTTPURLResponse)?.statusCode ?? -1
         let mime = (response as? HTTPURLResponse)?.mimeType ?? "nil"
         downloadLog.info("finished-transfer ratingKey=\(entry.ratingKey, privacy: .public) http=\(httpStatus, privacy: .public) mime=\(mime, privacy: .public)")
-        AppDiagnostics.record(.downloads, "downloads.transfer_finished", fields: [
-            "download_id": .identifier(entry.ratingKey),
+        DownloadDiagnostics.record("downloads.transfer_finished", for: entry.ratingKey, fields: [
             "http_status": .int(httpStatus),
             "http_status_class": .label(httpStatus > 0 ? "\(httpStatus / 100)xx" : "unknown"),
             "mime": .label(mime),
@@ -4659,11 +4574,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         } catch {
             // B26: a full volume is storage-full, with the same reason the range lane surfaces.
             let outOfSpace = DownloadDiskSpacePolicy.isOutOfSpace(error)
-            AppDiagnostics.record(.downloads, "downloads.move_failed", fields: [
-                "download_id": .identifier(entry.ratingKey),
-                "error": .error(error),
-                "storage_full": .bool(outOfSpace),
-            ])
+            DownloadDiagnostics.record("downloads.move_failed", for: entry.ratingKey,
+                fields: ["error": .error(error), "storage_full": .bool(outOfSpace)])
             // All rename errors leave the source intact. Reconcile retries an exact-attempt
             // capture after storage or permission issues clear.
             if publicationStep == .bodyMissing || store.forwardOnlyCapturedBodyURL(for: entry.attemptKey) != stash {
@@ -4682,10 +4594,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let bytes = (try? fileManager.attributesOfItem(atPath: entry.workingURL.path)[.size] as? Int)
             .flatMap { $0 } ?? 0
         if bytes < 1_000_000 {
-            AppDiagnostics.record(.downloads, "downloads.small_file_validation", fields: [
-                "download_id": .identifier(entry.ratingKey),
-                "bytes": .bytes(bytes),
-            ])
+            DownloadDiagnostics.record("downloads.small_file_validation", for: entry.ratingKey,
+                fields: ["bytes": .bytes(bytes)])
         }
 
         // 4. Playability probe — confirm AVFoundation can actually open the file,
@@ -4737,10 +4647,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             return true
         }
         claimRangeBody(captured, for: attemptKey, bytes: bytes)
-        AppDiagnostics.record(.downloads, "downloads.opaque_captured_body_requeued", fields: [
-            "download_id": .identifier(attemptKey.ratingKey),
-            "bytes": .bytes(bytes),
-        ])
+        DownloadDiagnostics.record("downloads.opaque_captured_body_requeued", for: attemptKey.ratingKey,
+            fields: ["bytes": .bytes(bytes)])
         let currency = checkpointCurrency(for: attemptKey)
         let entry = OpaqueTransfer(attemptKey: attemptKey, destination: destination)
         beginPendingStaticRangeWork(ratingKey: attemptKey.ratingKey)
@@ -4786,9 +4694,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             let stash = publication.stash
             guard opaquePublications.park(stash.standardizedFileURL, waitingFor: path,
                                           work: publication) else { return }
-            AppDiagnostics.record(.downloads, "downloads.opaque_publication_parked", fields: [
-                "download_id": .identifier(key.ratingKey),
-            ])
+            DownloadDiagnostics.record("downloads.opaque_publication_parked", for: key.ratingKey)
             let backstop = parkedOpaquePublicationBackstop
             rangeIOQueue.asyncAfter(deadline: .now() + backstop) { [weak self] in
                 self?.resumeParkedOpaquePublication(at: stash)
@@ -4841,18 +4747,14 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let taskAttemptID = DownloadAttemptMarker.attemptIdentity(fromTaskDescription: task.taskDescription)
         guard let taskAttemptID,
               taskAttemptID == record.attemptID else {
-            AppDiagnostics.record(.downloads, "downloads.opaque_dead_finish_rejected", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.opaque_dead_finish_rejected", for: ratingKey, fields: [
                 "task_id": .int(task.taskIdentifier),
                 "reason": .label(taskAttemptID == nil ? "unstamped_task" : "attempt_mismatch"),
             ])
             return nil
         }
-        AppDiagnostics.record(.downloads, "downloads.opaque_dead_finish_adopted", fields: [
-            "download_id": .identifier(ratingKey),
-            "task_id": .int(task.taskIdentifier),
-            "status": .label(record.status.rawValue),
-        ])
+        DownloadDiagnostics.record("downloads.opaque_dead_finish_adopted", for: ratingKey,
+            fields: ["task_id": .int(task.taskIdentifier), "status": .label(record.status.rawValue)])
         let attemptKey = DownloadAttemptKey(ratingKey: ratingKey, attemptID: taskAttemptID)
         guard let workingURL = store.attemptWorkingFileURL(for: attemptKey) else { return nil }
         return OpaqueTransfer(attemptKey: attemptKey, destination: workingURL)
@@ -4874,8 +4776,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let knownKeys = store.allRatingKeys
         let resolvedKey = Self.ratingKey(for: task, knownKeys: knownKeys)
         func reject(_ reason: String) {
-            AppDiagnostics.record(.downloads, "downloads.range_unknown_task_finish", fields: [
-                "download_id": .identifier(resolvedKey ?? "unknown"),
+            DownloadDiagnostics.record("downloads.range_unknown_task_finish", for: resolvedKey ?? "unknown", fields: [
                 "task_id": .int(task.taskIdentifier),
                 "offset": .int(markedOffset ?? -1),
                 "reason": .label(reason),
@@ -4916,7 +4817,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             if let end = RangeTransferHTTPPolicy.rangeRequestEnd(rangeHeader), end >= start {
                 return end - start + 1
             }
-            let segBytes = StaticRangeTransferConfiguration.segmentBytes
+            let segBytes = rangeSegmentBytes
             if let expected = BackgroundDownloadProgressPolicy.derivedExpectedBytes(record),
                expected > baseOffset {
                 return min(segBytes, expected - baseOffset)
@@ -4935,8 +4836,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 installPauseHaltLocked(for: attemptKey, cause: state.history.pauseCause ?? .user)
             }
         }
-        AppDiagnostics.record(.downloads, "downloads.range_dead_finish_adopted", fields: [
-            "download_id": .identifier(ratingKey),
+        DownloadDiagnostics.record("downloads.range_dead_finish_adopted", for: ratingKey, fields: [
             "task_id": .int(task.taskIdentifier),
             "base_offset": .int(baseOffset),
             "segment_length": .int(segmentLength ?? -1),
@@ -5004,10 +4904,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         // The halt KIND recorded at the halt site drives this — the persisted `.paused` status only
         // lands at the end of the async pause chain, far too late for a body finishing mid-pause.
         if StaticRangeFinishedBodyPolicy.shouldDiscardBeforeStash(haltKind: haltKind) {
-            AppDiagnostics.record(.downloads, "downloads.range_remainder_halted", fields: [
-                "download_id": .identifier(entry.ratingKey),
-                "offset_bytes": .bytes(entry.baseOffset),
-            ])
+            DownloadDiagnostics.record("downloads.range_remainder_halted", for: entry.ratingKey,
+                fields: ["offset_bytes": .bytes(entry.baseOffset)])
             markPausedIfHaltStrandedRow(ratingKey: entry.ratingKey)
             return
         }
@@ -5020,8 +4918,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             try fileManager.moveItem(at: location, to: stash)
         } catch {
             let statusForDiagnostics = (response as? HTTPURLResponse)?.statusCode ?? -1
-            AppDiagnostics.record(.downloads, "downloads.range_stash_move_failed", fields: [
-                "download_id": .identifier(entry.ratingKey),
+            DownloadDiagnostics.record("downloads.range_stash_move_failed", for: entry.ratingKey, fields: [
                 "task_id": .int(taskIdentifier),
                 "http_status": .int(statusForDiagnostics),
                 "base_offset": .int(entry.baseOffset),
@@ -5036,8 +4933,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
 
         let http = response as? HTTPURLResponse
         let status = http?.statusCode ?? -1
-        AppDiagnostics.record(.downloads, "downloads.range_remainder_finished", fields: [
-            "download_id": .identifier(entry.ratingKey),
+        DownloadDiagnostics.record("downloads.range_remainder_finished", for: entry.ratingKey, fields: [
             "http_status": .int(status),
             "offset_bytes": .bytes(entry.baseOffset),
             "remainder_reason": .label(entry.remainderReason ?? "unknown"),
@@ -5057,8 +4953,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             if adoptedRestriction == .discardAndResetOnly {
                 withDurableStaticCheckpoint(for: entry.attemptKey, expectedBytes: entry.expectedBytes,
                 context: "unowned_http_failure") { [self] durableBytes in
-                    AppDiagnostics.record(.downloads, "downloads.range_unowned_finish_discarded", fields: [
-                        "download_id": .identifier(entry.ratingKey),
+                    DownloadDiagnostics.record("downloads.range_unowned_finish_discarded", for: entry.ratingKey, fields: [
                         "http_status": .int(code),
                         "base_offset": .int(entry.baseOffset),
                         "durable_bytes": .int(durableBytes),
@@ -5090,20 +4985,14 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 // (which runs the normal purge+supersede+`.failed` teardown, budget intact) on real failure.
                 // Do NOT clear the budget here: that reset is intentional only for the deferral path.
                 if PostLogoutDownloadFailurePolicy.isDeferrableAuthStatus(code), let onRangeAuthHTTPFailure {
-                    AppDiagnostics.record(.downloads, "downloads.range_auth_failure_handoff", fields: [
-                        "download_id": .identifier(entry.ratingKey),
-                        "status_code": .int(code),
-                        "bytes": .bytes(durableBytes),
-                    ])
+                    DownloadDiagnostics.record("downloads.range_auth_failure_handoff", for: entry.ratingKey,
+                        fields: ["status_code": .int(code), "bytes": .bytes(durableBytes)])
                     onRangeAuthHTTPFailure(entry.ratingKey, code, entry.attemptKey)
                     onChange?()
                     return
                 }
-                AppDiagnostics.record(.downloads, "downloads.range_failed", fields: [
-                    "download_id": .identifier(entry.ratingKey),
-                    "status_code": .int(code),
-                    "bytes": .bytes(durableBytes),
-                ])
+                DownloadDiagnostics.record("downloads.range_failed", for: entry.ratingKey,
+                    fields: ["status_code": .int(code), "bytes": .bytes(durableBytes)])
                 setFailedPurgingHeldSegments(for: entry.attemptKey, reason: Self.failureReason(httpStatus: code))
                 onError?(entry.attemptKey, .transferFailed("Server returned HTTP \(code)."))
                 onChange?()
@@ -5117,8 +5006,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             if adoptedRestriction == .discardAndResetOnly {
                 withDurableStaticCheckpoint(for: entry.attemptKey, expectedBytes: entry.expectedBytes,
                 context: "unowned_already_complete") { [self] durableBytes in
-                    AppDiagnostics.record(.downloads, "downloads.range_unowned_finish_discarded", fields: [
-                        "download_id": .identifier(entry.ratingKey),
+                    DownloadDiagnostics.record("downloads.range_unowned_finish_discarded", for: entry.ratingKey, fields: [
                         "http_status": .int(status),
                         "base_offset": .int(entry.baseOffset),
                         "durable_bytes": .int(durableBytes),
@@ -5144,8 +5032,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 ?? store.sourceExactBytes(for: entry.attemptKey)
             let effectiveEntry = entry.replacingExpectedBytes(knownTotal ?? entry.expectedBytes)
             if let knownTotal, durableBytes != knownTotal {
-                AppDiagnostics.record(.downloads, "downloads.range_416_mismatch", fields: [
-                    "download_id": .identifier(entry.ratingKey),
+                DownloadDiagnostics.record("downloads.range_416_mismatch", for: entry.ratingKey, fields: [
                     "durable_bytes": .bytes(durableBytes),
                     "server_total_bytes": .bytes(knownTotal),
                     "total_source": .label(contentRangeTotal != nil ? "content_range" : "expected_bytes"),
@@ -5267,8 +5154,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         if !StaticRangeTrainIntegrityPolicy.shouldProcessFinishedBody(
             bodyTrainEpoch: bodyTrainEpoch, currentTrainEpoch: currentTrainEpoch) {
             try? fileManager.removeItem(at: stash)
-            AppDiagnostics.record(.downloads, "downloads.range_stale_train_body_ignored", fields: [
-                "download_id": .identifier(entry.ratingKey),
+            DownloadDiagnostics.record("downloads.range_stale_train_body_ignored", for: entry.ratingKey, fields: [
                 "base_offset": .int(entry.baseOffset),
                 "body_epoch": .int(bodyTrainEpoch),
                 "train_epoch": .int(currentTrainEpoch),
@@ -5296,11 +5182,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         if finishedBodyDisposition == .discardTemp {
             let stashBytes = fileSize(at: stash)
             try? fileManager.removeItem(at: stash)
-            AppDiagnostics.record(.downloads, "downloads.range_halted_remainder_discarded", fields: [
-                "download_id": .identifier(entry.ratingKey),
-                "base_offset": .int(entry.baseOffset),
-                "body_bytes": .int(stashBytes ?? -1),
-            ])
+            DownloadDiagnostics.record("downloads.range_halted_remainder_discarded", for: entry.ratingKey,
+                fields: ["base_offset": .int(entry.baseOffset), "body_bytes": .int(stashBytes ?? -1)])
             markPausedIfHaltStrandedRow(ratingKey: entry.ratingKey)
             return
         }
@@ -5309,8 +5192,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         if durableBytesBeforeWrite > entry.baseOffset {
             let stashBytes = fileSize(at: stash)
             try? fileManager.removeItem(at: stash)
-            AppDiagnostics.record(.downloads, "downloads.range_stale_remainder_ignored", fields: [
-                "download_id": .identifier(entry.ratingKey),
+            DownloadDiagnostics.record("downloads.range_stale_remainder_ignored", for: entry.ratingKey, fields: [
                 "base_offset": .int(entry.baseOffset),
                 "durable_bytes": .int(durableBytesBeforeWrite),
                 "body_bytes": .int(stashBytes ?? -1),
@@ -5326,26 +5208,27 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             return
         }
 
-        // The first exact-attempt segment may establish a validator only on an empty
-        // destination and with a correctly aligned, complete segment response.
-        let alignedEmptyHead = entry.baseOffset == 0 && workingSize == 0
+        // A short redelivery cannot establish a pin, but rejecting it still leaves
+        // the same hole at byte zero as a complete response with no validator (#627).
+        let alignedEmptyHead = entry.baseOffset == 0 && durableBytesBeforeWrite == 0
             && write == .append && contentRangeStart == 0 && contentRangeTotal != nil
             && totalAgreesWithRow && entry.segmentLength != nil
+        let canEstablishPin = alignedEmptyHead && workingSize == 0
             && fileSize(at: stash) == expectedRangeBodyBytes(entry: entry)
         if unowned,
            case .discard(let reason) = StaticRangeTrainIntegrityPolicy.unownedBodyValidatorDecision(
                storedValidator: store.rangeValidator(for: entry.attemptKey),
-               responseValidator: validator, alignedEmptyHead: alignedEmptyHead) {
+               responseValidator: validator, alignedEmptyHead: canEstablishPin) {
             try? fileManager.removeItem(at: stash)
             // No working-path mutation remains; let the checkpoint artifact acquire its lease.
             if let lease = replacementLease { store.releasePathLease(lease); replacementLease = nil }
+            let currency = checkpointCurrency(for: entry.attemptKey)
             withDurableStaticCheckpoint(for: entry.attemptKey, expectedBytes: entry.expectedBytes,
                 context: "unowned_validator") { [self] durableBytes in
-                if alignedEmptyHead && durableBytes == 0 && store.record(for: entry.attemptKey)?.status != .paused {
-                    continueRangeAfterBody(entry: entry, partialSize: durableBytes)
+                if alignedEmptyHead && durableBytes == 0 && currency.trainEpoch == bodyTrainEpoch {
+                    recoverRejectedRangeHead(currency)
                 }
-                AppDiagnostics.record(.downloads, "downloads.range_unknown_task_finish", fields: [
-                    "download_id": .identifier(entry.ratingKey),
+                DownloadDiagnostics.record("downloads.range_unknown_task_finish", for: entry.ratingKey, fields: [
                     "offset": .int(entry.baseOffset),
                     "reason": .label(reason),
                     "durable_bytes": .int(durableBytes),
@@ -5374,8 +5257,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 if let lease = replacementLease { store.releasePathLease(lease); replacementLease = nil }
                 withDurableStaticCheckpoint(for: entry.attemptKey, expectedBytes: entry.expectedBytes,
                                             context: "replace_whole_size") { [self] durableBytes in
-                    AppDiagnostics.record(.downloads, "downloads.range_200_size_mismatch", fields: [
-                        "download_id": .identifier(entry.ratingKey),
+                    DownloadDiagnostics.record("downloads.range_200_size_mismatch", for: entry.ratingKey, fields: [
                         "body_bytes": .int(stashBytes ?? -1),
                         "expected_bytes": .int(entry.expectedBytes ?? -1),
                         "durable_bytes": .int(durableBytes),
@@ -5423,8 +5305,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 cancelURLSessionTask(identifier: identifier)
             }
             if !supersededSiblings.isEmpty {
-                AppDiagnostics.record(.downloads, "downloads.range_train_superseded", fields: [
-                    "download_id": .identifier(entry.ratingKey),
+                DownloadDiagnostics.record("downloads.range_train_superseded", for: entry.ratingKey, fields: [
                     "superseded_task_count": .int(supersededSiblings.count),
                     "reason": .label("replace_whole_adopted"),
                 ])
@@ -5435,8 +5316,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                                      bytes: bytes,
                                      progress: (entry.expectedBytes ?? 0) > 0
                                         ? min(1, Double(bytes) / Double(entry.expectedBytes!)) : 0))
-                AppDiagnostics.record(.downloads, "downloads.range_halted_remainder_preserved", fields: [
-                    "download_id": .identifier(entry.ratingKey),
+                DownloadDiagnostics.record("downloads.range_halted_remainder_preserved", for: entry.ratingKey, fields: [
                     "base_offset": .int(entry.baseOffset),
                     "partial_bytes": .int(bytes),
                     "write": .label("replaceWhole"),
@@ -5490,31 +5370,19 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                            stashBytes: heldStashBytes,
                            expectedBodyBytes: expectedRangeBodyBytes(entry: entry)
                        ) {
-                        AppDiagnostics.record(.downloads, "downloads.range_internal_resume_adopted", fields: [
-                            "download_id": .identifier(entry.ratingKey),
-                            "expected_offset": .bytes(entry.baseOffset),
-                            "expected_offset_exact": .int(entry.baseOffset),
-                            "server_offset": .bytes(contentRangeStart),
-                            "server_offset_exact": .int(contentRangeStart ?? -1),
-                            "stash_bytes": .bytes(heldStashBytes),
-                            "stash_bytes_exact": .int(heldStashBytes ?? -1),
-                            "expected_body_bytes": .int(expectedRangeBodyBytes(entry: entry) ?? -1),
-                            "held": .bool(true),
-                        ])
+                        DownloadDiagnostics.record("downloads.range_internal_resume_adopted", for: entry.ratingKey,
+                            fields: DownloadDiagnostics.resumedRange(
+                                expected: entry.baseOffset, server: contentRangeStart,
+                                stashBytes: heldStashBytes,
+                                expectedBodyBytes: expectedRangeBodyBytes(entry: entry), held: true))
                     } else if contentRangeStart != entry.baseOffset {
                         try? fileManager.removeItem(at: stash)
                         withDurableStaticCheckpoint(for: entry.attemptKey, expectedBytes: entry.expectedBytes,
                 context: "held_offset_mismatch") { [self] durableBytes in
-                            AppDiagnostics.record(.downloads, "downloads.range_offset_mismatch", fields: [
-                                "download_id": .identifier(entry.ratingKey),
-                                "expected_offset": .bytes(entry.baseOffset),
-                                "expected_offset_exact": .int(entry.baseOffset),
-                                "server_offset": .bytes(contentRangeStart),
-                                "server_offset_exact": .int(contentRangeStart ?? -1),
-                                "bytes": .bytes(durableBytes),
-                                "bytes_exact": .int(durableBytes),
-                                "held": .bool(true),
-                            ])
+                            DownloadDiagnostics.record("downloads.range_offset_mismatch", for: entry.ratingKey,
+                                fields: DownloadDiagnostics.offsetMismatch(
+                                    expected: entry.baseOffset, server: contentRangeStart,
+                                    durableBytes: durableBytes, held: true))
                             if retryRangeOffsetMismatch(entry: entry, durableBytes: durableBytes, serverOffset: contentRangeStart) {
                                 return
                             }
@@ -5531,11 +5399,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     let stashLen = fileSize(at: stash) ?? 0
                     if stashLen <= 0 {
                         try? fileManager.removeItem(at: stash)
-                        AppDiagnostics.record(.downloads, "downloads.range_segment_held_discarded", fields: [
-                            "download_id": .identifier(entry.ratingKey),
-                            "base_offset": .int(entry.baseOffset),
-                            "reason": .label("empty_stash"),
-                        ])
+                        DownloadDiagnostics.record("downloads.range_segment_held_discarded", for: entry.ratingKey,
+                            fields: ["base_offset": .int(entry.baseOffset), "reason": .label("empty_stash")])
                         onChange?()
                         continueRangeAfterBody(entry: entry, partialSize: durableBytesBeforeAppend)
                         return
@@ -5556,8 +5421,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     } catch {
                         releaseRangeBodyClaim(durableStash)
                         try? fileManager.removeItem(at: stash)
-                        AppDiagnostics.record(.downloads, "downloads.range_held_persist_failed", fields: [
-                            "download_id": .identifier(entry.ratingKey),
+                        DownloadDiagnostics.record("downloads.range_held_persist_failed", for: entry.ratingKey, fields: [
                             "base_offset": .int(entry.baseOffset),
                             "stage": .label("durable_move"),
                             "error": .error(error),
@@ -5590,8 +5454,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     guard case .accepted(let accepted) = submission else {
                         try? fileManager.removeItem(at: durableStash)
                         releaseRangeBodyClaim(durableStash)
-                        AppDiagnostics.record(.downloads, "downloads.range_held_persist_failed", fields: [
-                            "download_id": .identifier(entry.ratingKey),
+                        DownloadDiagnostics.record("downloads.range_held_persist_failed", for: entry.ratingKey, fields: [
                             "base_offset": .int(entry.baseOffset),
                             "stage": .label("manifest_submission"),
                         ])
@@ -5632,8 +5495,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                                 key: self.staticRangeRetryKey(for: entry.attemptKey),
                                 segmentOffset: entry.baseOffset)
                             self.lock.unlock()
-                            AppDiagnostics.record(.downloads, "downloads.range_segment_held", fields: [
-                                "download_id": .identifier(entry.ratingKey),
+                            DownloadDiagnostics.record("downloads.range_segment_held", for: entry.ratingKey, fields: [
                                 "base_offset": .int(entry.baseOffset),
                                 "durable_bytes": .int(durableBytesBeforeAppend),
                                 "body_bytes": .int(stashLen),
@@ -5643,8 +5505,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                             self.continueRangeAfterBody(
                                 entry: entry, partialSize: durableBytesBeforeAppend)
                         case .failed, .timedOut:
-                            AppDiagnostics.record(.downloads, "downloads.range_held_persist_failed", fields: [
-                                "download_id": .identifier(entry.ratingKey),
+                            DownloadDiagnostics.record("downloads.range_held_persist_failed", for: entry.ratingKey, fields: [
                                 "base_offset": .int(entry.baseOffset),
                                 "stage": .label("manifest_lifecycle"),
                             ])
@@ -5659,8 +5520,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     return
                 }
                 try? fileManager.removeItem(at: stash)
-                AppDiagnostics.record(.downloads, "downloads.range_durable_offset_gap", fields: [
-                    "download_id": .identifier(entry.ratingKey),
+                DownloadDiagnostics.record("downloads.range_durable_offset_gap", for: entry.ratingKey, fields: [
                     "base_offset": .int(entry.baseOffset),
                     "durable_bytes": .int(durableBytesBeforeAppend),
                     "server_offset": .int(contentRangeStart ?? -1),
@@ -5714,29 +5574,18 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 stashBytes: stashBytesBeforeAppend,
                 expectedBodyBytes: expectedRangeBodyBytes(entry: entry)
             ) {
-                AppDiagnostics.record(.downloads, "downloads.range_internal_resume_adopted", fields: [
-                    "download_id": .identifier(entry.ratingKey),
-                    "expected_offset": .bytes(entry.baseOffset),
-                    "expected_offset_exact": .int(entry.baseOffset),
-                    "server_offset": .bytes(contentRangeStart),
-                    "server_offset_exact": .int(contentRangeStart ?? -1),
-                    "stash_bytes": .bytes(stashBytesBeforeAppend),
-                    "stash_bytes_exact": .int(stashBytesBeforeAppend ?? -1),
-                    "expected_body_bytes": .int(expectedRangeBodyBytes(entry: entry) ?? -1),
-                ])
+                DownloadDiagnostics.record("downloads.range_internal_resume_adopted", for: entry.ratingKey,
+                    fields: DownloadDiagnostics.resumedRange(
+                        expected: entry.baseOffset, server: contentRangeStart,
+                        stashBytes: stashBytesBeforeAppend,
+                        expectedBodyBytes: expectedRangeBodyBytes(entry: entry)))
             } else if misaligned {
                 try? fileManager.removeItem(at: stash)
                 withDurableStaticCheckpoint(for: entry.attemptKey, expectedBytes: entry.expectedBytes,
                 context: "offset_mismatch") { [self] durableBytes in
-                    AppDiagnostics.record(.downloads, "downloads.range_offset_mismatch", fields: [
-                        "download_id": .identifier(entry.ratingKey),
-                        "expected_offset": .bytes(entry.baseOffset),
-                        "expected_offset_exact": .int(entry.baseOffset),
-                        "server_offset": .bytes(contentRangeStart),
-                        "server_offset_exact": .int(contentRangeStart ?? -1),
-                        "bytes": .bytes(durableBytes),
-                        "bytes_exact": .int(durableBytes),
-                    ])
+                    DownloadDiagnostics.record("downloads.range_offset_mismatch", for: entry.ratingKey,
+                        fields: DownloadDiagnostics.offsetMismatch(
+                            expected: entry.baseOffset, server: contentRangeStart, durableBytes: durableBytes))
                     if retryRangeOffsetMismatch(entry: entry, durableBytes: durableBytes, serverOffset: contentRangeStart) {
                         return
                     }
@@ -5768,8 +5617,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 break
             case .discardStaleTrain:
                 try? fileManager.removeItem(at: stash)
-                AppDiagnostics.record(.downloads, "downloads.range_stale_train_body_ignored", fields: [
-                    "download_id": .identifier(entry.ratingKey),
+                DownloadDiagnostics.record("downloads.range_stale_train_body_ignored", for: entry.ratingKey, fields: [
                     "base_offset": .int(entry.baseOffset),
                     "body_epoch": .int(bodyTrainEpoch),
                     "train_epoch": .int(epochAtAppend),
@@ -5781,11 +5629,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     "range pre-append drift: durable=\(durableBytesAtAppend) "
                     + "baseOffset=\(entry.baseOffset) — durable bytes moved within a train generation")
                 try? fileManager.removeItem(at: stash)
-                AppDiagnostics.record(.downloads, "downloads.range_pre_append_drift", fields: [
-                    "download_id": .identifier(entry.ratingKey),
-                    "base_offset": .int(entry.baseOffset),
-                    "durable_bytes": .int(durableBytesAtAppend),
-                ])
+                DownloadDiagnostics.record("downloads.range_pre_append_drift", for: entry.ratingKey,
+                    fields: ["base_offset": .int(entry.baseOffset), "durable_bytes": .int(durableBytesAtAppend)])
                 continueRangeAfterBody(entry: entry, partialSize: durableBytesAtAppend)
                 return
             }
@@ -5802,16 +5647,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             #if DEBUG
             rangeBodyDidConsumeForTesting?(stash)
             #endif
-            // Forward progress: this response body's validator matched, so the resource is stable again — clear
-            // the consecutive validator-change restart counter (#169 HIGH 1 livelock bound).
-            if bodyBytes > 0 {
-                lock.lock()
-                retryCounts.removeValue(forKey: entry.attemptKey)
-                staticRangeRetryBudget.reset(key: staticRangeRetryKey(for: entry.attemptKey))
-                rangeHTTPRehydrateCounts.removeValue(forKey: entry.attemptKey)
-                rangeBlobResumeCounts.removeValue(forKey: entry.attemptKey)
-                lock.unlock()
-            }
+            if bodyBytes > 0 { didAppendRangeBytes(for: entry.attemptKey) }
             // The FIRST body carrying a validator already pinned it above (arrivingBodyDecision),
             // so later requests send `If-Range`. Only the never-pinned case is left to record.
             if validator == nil, entry.baseOffset == 0,
@@ -5819,9 +5655,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 // No usable strong validator: subsequent requests can't send `If-Range`, so a resource
                 // that changes mid-download would be appended unprotected. Record it so the
                 // unprotected case is observable rather than silent (#169 MEDIUM 1).
-                AppDiagnostics.record(.downloads, "downloads.range_validator_absent", fields: [
-                    "download_id": .identifier(entry.ratingKey),
-                ])
+                DownloadDiagnostics.record("downloads.range_validator_absent", for: entry.ratingKey)
             }
             let partialSize = fileSize(at: entry.workingURL) ?? (entry.baseOffset + bodyBytes)
             _ = resolveLifecycleSubmission(store.submitProgress(for: entry.attemptKey,
@@ -5833,8 +5667,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 destination: entry.workingURL,
                 expectedBytes: entry.expectedBytes)
             let partialSizeAfterDrain = max(partialSize, drainedPartial)
-            AppDiagnostics.record(.downloads, "downloads.range_remainder_appended", fields: [
-                "download_id": .identifier(entry.ratingKey),
+            DownloadDiagnostics.record("downloads.range_remainder_appended", for: entry.ratingKey, fields: [
                 "base_offset": .int(entry.baseOffset),
                 "body_bytes": .int(bodyBytes),
                 "partial_bytes": .int(partialSize),
@@ -5842,8 +5675,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             ])
 
             if finishedBodyDisposition == .writeThenPause {
-                AppDiagnostics.record(.downloads, "downloads.range_halted_remainder_preserved", fields: [
-                    "download_id": .identifier(entry.ratingKey),
+                DownloadDiagnostics.record("downloads.range_halted_remainder_preserved", for: entry.ratingKey, fields: [
                     "base_offset": .int(entry.baseOffset),
                     "body_bytes": .int(bodyBytes),
                     "partial_bytes": .int(partialSize),
@@ -5863,11 +5695,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             case .complete:
                 finalizeRangeWhole(entry: entry)
             case .stalled:
-                AppDiagnostics.record(.downloads, "downloads.range_incomplete", fields: [
-                    "download_id": .identifier(entry.ratingKey),
-                    "bytes": .bytes(partialSize),
-                    "expected_bytes": .bytes(entry.expectedBytes),
-                ])
+                DownloadDiagnostics.record("downloads.range_incomplete", for: entry.ratingKey,
+                    fields: ["bytes": .bytes(partialSize), "expected_bytes": .bytes(entry.expectedBytes)])
                 setFailedPurgingHeldSegments(for: entry.attemptKey, reason: .stalled)
                 onError?(entry.attemptKey, .transferFailed("Download stalled with no progress."))
                 onChange?()
@@ -6030,18 +5859,14 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     for: key,
                     segments: [(offset: next.offset, fallbackURL: entry.url)]
                 ) else {
-                    AppDiagnostics.record(.downloads, "downloads.range_segment_discard_deferred", fields: [
-                        "download_id": .identifier(ratingKey),
+                    DownloadDiagnostics.record("downloads.range_segment_discard_deferred", for: ratingKey, fields: [
                         "base_offset": .int(next.offset),
                         "reason": .label("manifest_persistence_failed"),
                     ])
                     break
                 }
-                AppDiagnostics.record(.downloads, "downloads.range_segment_held_discarded", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "base_offset": .int(next.offset),
-                    "reason": .label("validator_mismatch_at_drain"),
-                ])
+                DownloadDiagnostics.record("downloads.range_segment_held_discarded", for: ratingKey,
+                    fields: ["base_offset": .int(next.offset), "reason": .label("validator_mismatch_at_drain")])
                 continue
             }
             // Re-verify on-disk alignment before appending.
@@ -6070,14 +5895,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             do {
                 let appended = try appendFile(at: entry.url, onto: destination, for: key)
                 durable = onDisk + appended
-                if appended > 0 {
-                    lock.withLock {
-                        retryCounts.removeValue(forKey: key)
-                        rangeBlobResumeCounts.removeValue(forKey: key)
-                        rangeHTTPRehydrateCounts.removeValue(forKey: key)
-                        staticRangeRetryBudget.reset(key: staticRangeRetryKey(for: key))
-                    }
-                }
+                if appended > 0 { didAppendRangeBytes(for: key) }
             } catch {
                 // M1: an append failure for one held segment must not wedge the drain forever. Drop the
                 // failing entry (and its stash), record it, and keep draining the rest of the run.
@@ -6085,15 +5903,13 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     for: key,
                     segments: [(offset: next.offset, fallbackURL: entry.url)]
                 ) else {
-                    AppDiagnostics.record(.downloads, "downloads.range_segment_assemble_deferred", fields: [
-                        "download_id": .identifier(ratingKey),
+                    DownloadDiagnostics.record("downloads.range_segment_assemble_deferred", for: ratingKey, fields: [
                         "base_offset": .int(next.offset),
                         "reason": .label("manifest_persistence_failed"),
                     ])
                     break
                 }
-                AppDiagnostics.record(.downloads, "downloads.range_segment_assemble_failed", fields: [
-                    "download_id": .identifier(ratingKey),
+                DownloadDiagnostics.record("downloads.range_segment_assemble_failed", for: ratingKey, fields: [
                     "base_offset": .int(next.offset),
                     "durable_bytes": .int(durable),
                     "error": .error(error),
@@ -6102,11 +5918,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             }
             removeHeldRangeSegment(for: key, offset: next.offset,
                                    fallbackURL: entry.url)
-            AppDiagnostics.record(.downloads, "downloads.range_segment_assembled", fields: [
-                "download_id": .identifier(ratingKey),
-                "base_offset": .int(next.offset),
-                "partial_bytes": .int(durable),
-            ])
+            DownloadDiagnostics.record("downloads.range_segment_assembled", for: ratingKey,
+                fields: ["base_offset": .int(next.offset), "partial_bytes": .int(durable)])
             // If pause raced the append itself, the append is now a valid durable checkpoint and
             // must be published, but it must not promote the row back to Downloading or allow the
             // rest of the held run to drain. Cancel/delete must not resurrect a removed row.
@@ -6149,11 +5962,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         }
         guard acceptedAttemptSubmission(resolveLifecycleSubmission(submitLifecycleEvent(.pause(haltPauseCause(for: key)), for: key, phase: "held_drain_halt_pause")),
                                       key: key, phase: "held_drain_halt_status") else { return }
-        AppDiagnostics.record(.downloads, "downloads.range_held_drain_halted", fields: [
-            "download_id": .identifier(ratingKey),
-            "partial_bytes": .int(durableBytes),
-            "published_append": .bool(publishProgress),
-        ])
+        DownloadDiagnostics.record("downloads.range_held_drain_halted", for: ratingKey,
+            fields: ["partial_bytes": .int(durableBytes), "published_append": .bool(publishProgress)])
         onChange?()
     }
 
@@ -6182,6 +5992,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let teardown = StaticRangeTrainIntegrityPolicy.terminalFailureTeardown()
         var superseded: [Int] = []
         lock.lock()
+        staticRangeRetryBudget.reset(key: staticRangeRetryKey(for: key))
         if teardown.insertHalt { rangeHaltKinds[key] = .cancel }
         if teardown.supersedeLiveTasks {
             superseded = supersedeRangeTasksLocked(ratingKey: ratingKey)
@@ -6194,11 +6005,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             cancelURLSessionTask(identifier: identifier)
         }
         if !superseded.isEmpty {
-            AppDiagnostics.record(.downloads, "downloads.range_train_superseded", fields: [
-                "download_id": .identifier(ratingKey),
-                "superseded_task_count": .int(superseded.count),
-                "reason": .label("terminal_failed"),
-            ])
+            DownloadDiagnostics.record("downloads.range_train_superseded", for: ratingKey,
+                fields: ["superseded_task_count": .int(superseded.count), "reason": .label("terminal_failed")])
         }
         _ = acceptedAttemptSubmission(
             resolveLifecycleSubmission(submitLifecycleEvent(
@@ -6248,8 +6056,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             cancelURLSessionTask(identifier: identifier)
         }
         if !superseded.isEmpty {
-            AppDiagnostics.record(.downloads, "downloads.range_train_superseded", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.range_train_superseded", for: ratingKey, fields: [
                 "superseded_task_count": .int(superseded.count),
                 "reason": .label("deferred_awaiting_session"),
             ])
@@ -6282,10 +6089,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             self.heldRangeSegments.removeValue(forKey: key)
             self.heldRangeRetainedPredecessorURLs.removeValue(forKey: key)
             self.lock.unlock()
-            AppDiagnostics.record(.downloads, "downloads.range_held_segments_purged", fields: [
-                "download_id": .identifier(ratingKey),
-                "purged_count": .int(take.removed.count),
-            ])
+            DownloadDiagnostics.record("downloads.range_held_segments_purged", for: ratingKey,
+                fields: ["purged_count": .int(take.removed.count)])
         }
     }
 
@@ -6293,6 +6098,49 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         rangeRemainderPolicy.expectedBodyBytes(offset: entry.baseOffset,
                                                expectedBytes: entry.expectedBytes,
                                                segmentLength: entry.segmentLength)
+    }
+
+    /// The checkpoint has been confirmed empty. A redelivered task has no authenticated
+    /// request. Do not displace a live replacement or start behind a pause or deletion.
+    private func recoverRejectedRangeHead(_ currency: DelayedRangeRetryCurrency) {
+        let key = currency.attemptKey
+        guard let lifecycle = store.lifecycleState(for: key)?.lifecycle,
+              lifecycle == .transferring || lifecycle == .admitted,
+              !backgroundWakeCoordinator.hasGrace(for: key) else { return }
+        let retry = lock.withLock { () -> StaticRangeRetryAttempt? in
+            guard isDelayedRetryCurrentLocked(currency),
+                  !rangeInflight.values.contains(where: { $0.attemptKey == key }),
+                  !claimedRangeBodyURLs.values.contains(where: {
+                      $0.key == key && $0.trainEpoch == currency.trainEpoch && $0.offset == 0
+                  }) else { return nil }
+            return staticRangeRetryBudget.recordOffsetMismatch(key: staticRangeRetryKey(for: key), segmentOffset: 0)
+        }
+        guard let retry, isDelayedRetryCurrent(currency) else { return }
+        if !retry.isExhausted && !backgroundWakeCoordinator.isWindingDown {
+            requestRangeContinuation(for: key, partialSize: 0, reason: .requestRebuildNeeded, currency: currency)
+            return
+        }
+        // An unowned body must never terminally fail the row. As on rebuild timeout,
+        // leave an explicit Resume action instead of an active row with no work.
+        let parked = submitLifecycleEvent(.rebuildExpired, for: key, phase: "rejected_head_park")
+        guard case .accepted(.applied, _) = resolveLifecycleSubmission(parked) else { return }
+        DownloadDiagnostics.record("downloads.range_request_rebuild_parked", for: key.ratingKey,
+            fields: ["checkpoint_bytes": .int(0),
+                     "reason": .label(retry.isExhausted ? "rejected_head_exhausted" : "wake_winding_down")])
+        onError?(key, .interruptedResumable)
+    }
+
+    /// Hold the background completion handler until the replacement task registers
+    /// (#212). Persist the continuation first so a second relaunch can recover it.
+    private func requestRangeContinuation(for key: DownloadAttemptKey, partialSize: Int,
+                                          reason: BackgroundRangeRequestReason,
+                                          currency: DelayedRangeRetryCurrency? = nil) {
+        DownloadDiagnostics.record("downloads.range_request_rebuild_needed", for: key.ratingKey,
+            fields: ["bytes": .bytes(partialSize)])
+        beginRangeRequestRebuildGrace(for: key)
+        _ = resolveLifecycleSubmission(submitLifecycleEvent(
+            .transferRebuilding, for: key, phase: "continue_request_needed"))
+        requestRangeRebuild(for: key, reason: reason, currency: currency)
     }
 
     /// Start a fresh open-ended Range remainder if we still hold the request (same launch);
@@ -6320,19 +6168,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         case .halted:
             return
         case .requestNeeded(let reason):
-            AppDiagnostics.record(.downloads, "downloads.range_request_rebuild_needed", fields: [
-                "download_id": .identifier(entry.ratingKey),
-                "bytes": .bytes(partialSize),
-            ])
-            // Persist active system-resume intent before the in-memory callback. If the app is killed
-            // again before DownloadManager rebuilds the authenticated request, launch reconciliation
-            // can derive that this non-user-paused row should continue from the durable checkpoint.
-            // Hold the background completion handler across the rebuild (#212): without this hold the
-            // gate hits zero the moment the append returns, the handler fires, and the OS suspends
-            // the app before the next task is created — the decisive half of the off-head stall.
-            beginRangeRequestRebuildGrace(for: entry.attemptKey)
-            _ = resolveLifecycleSubmission(submitLifecycleEvent(.transferRebuilding, for: entry.attemptKey, phase: "continue_request_needed"))
-            requestRangeRebuild(for: entry.attemptKey, reason: reason)
+            requestRangeContinuation(for: entry.attemptKey, partialSize: partialSize, reason: reason)
             return
         case .startInSession:
             guard let request = entry.request else { return }
@@ -6390,28 +6226,16 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 key: staticRangeRetryKey(for: entry.attemptKey),
                 segmentOffset: entry.baseOffset)
             lock.unlock()
-            AppDiagnostics.record(.downloads, "downloads.range_offset_retry_exhausted", fields: [
-                "download_id": .identifier(entry.ratingKey),
-                "attempt": .int(retryAttempt.attempt - 1),
-                "expected_offset": .bytes(entry.baseOffset),
-                "expected_offset_exact": .int(entry.baseOffset),
-                "server_offset": .bytes(serverOffset),
-                "server_offset_exact": .int(serverOffset ?? -1),
-                "bytes": .bytes(durableBytes),
-                "bytes_exact": .int(durableBytes),
-            ])
+            DownloadDiagnostics.record("downloads.range_offset_retry_exhausted", for: entry.ratingKey,
+                fields: DownloadDiagnostics.offsetMismatch(
+                    expected: entry.baseOffset, server: serverOffset, durableBytes: durableBytes,
+                    attempt: retryAttempt.attempt - 1))
             return false
         case .requestNeeded(let reason):
-            AppDiagnostics.record(.downloads, "downloads.range_offset_retry", fields: [
-                "download_id": .identifier(entry.ratingKey),
-                "attempt": .int(retryAttempt.attempt),
-                "expected_offset": .bytes(entry.baseOffset),
-                "expected_offset_exact": .int(entry.baseOffset),
-                "server_offset": .bytes(serverOffset),
-                "server_offset_exact": .int(serverOffset ?? -1),
-                "bytes": .bytes(durableBytes),
-                "bytes_exact": .int(durableBytes),
-            ])
+            DownloadDiagnostics.record("downloads.range_offset_retry", for: entry.ratingKey,
+                fields: DownloadDiagnostics.offsetMismatch(
+                    expected: entry.baseOffset, server: serverOffset, durableBytes: durableBytes,
+                    attempt: retryAttempt.attempt))
             // Relaunch-adopted range task: the bad temp is gone and the durable partial remains the
             // checkpoint, but this object lacks auth headers. Persist an active continuation intent
             // so DownloadManager rebuilds the backend-owned request and resumes automatically.
@@ -6423,16 +6247,10 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             onChange?()
             return true
         case .startInSession:
-            AppDiagnostics.record(.downloads, "downloads.range_offset_retry", fields: [
-                "download_id": .identifier(entry.ratingKey),
-                "attempt": .int(retryAttempt.attempt),
-                "expected_offset": .bytes(entry.baseOffset),
-                "expected_offset_exact": .int(entry.baseOffset),
-                "server_offset": .bytes(serverOffset),
-                "server_offset_exact": .int(serverOffset ?? -1),
-                "bytes": .bytes(durableBytes),
-                "bytes_exact": .int(durableBytes),
-            ])
+            DownloadDiagnostics.record("downloads.range_offset_retry", for: entry.ratingKey,
+                fields: DownloadDiagnostics.offsetMismatch(
+                    expected: entry.baseOffset, server: serverOffset, durableBytes: durableBytes,
+                    attempt: retryAttempt.attempt))
             guard let request = entry.request else { return false }
             do {
                 try startRangeRemainder(ratingKey: entry.ratingKey,
@@ -6454,11 +6272,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                                                context: "offset_retry") {
                     return true
                 }
-                AppDiagnostics.record(.downloads, "downloads.range_offset_retry_failed", fields: [
-                    "download_id": .identifier(entry.ratingKey),
-                    "attempt": .int(retryAttempt.attempt),
-                    "error": .error(error),
-                ])
+                DownloadDiagnostics.record("downloads.range_offset_retry_failed", for: entry.ratingKey,
+                    fields: ["attempt": .int(retryAttempt.attempt), "error": .error(error)])
                 return false
             }
         }
@@ -6538,20 +6353,28 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             cancelURLSessionTask(identifier: identifier)
         }
         if !supersededSiblings.isEmpty {
-            AppDiagnostics.record(.downloads, "downloads.range_train_superseded", fields: [
-                "download_id": .identifier(entry.ratingKey),
+            DownloadDiagnostics.record("downloads.range_train_superseded", for: entry.ratingKey, fields: [
                 "superseded_task_count": .int(supersededSiblings.count),
                 "reason": .label("changed_resource_restart"),
             ])
         }
-        AppDiagnostics.record(.downloads, "downloads.range_validator_changed", fields: [
-            "download_id": .identifier(entry.ratingKey),
-            "bytes": .bytes(entry.baseOffset),
-            "restart_count": .int(retryAttempt.attempt),
-        ])
-        try? fileManager.removeItem(at: entry.workingURL)
+        DownloadDiagnostics.record("downloads.range_validator_changed", for: entry.ratingKey,
+            fields: ["bytes": .bytes(entry.baseOffset), "restart_count": .int(retryAttempt.attempt)])
+        do {
+            try fileManager.removeItem(at: entry.workingURL)
+        } catch CocoaError.fileNoSuchFile {
+            // The old prefix was already absent.
+        } catch {
+            // Never clear the pin and reuse a file that still contains the old prefix.
+            store.releasePathLease(lease)
+            failRangeMoveWithoutRecovery(entry: entry, error: error, stage: "discard_changed_resource")
+            return
+        }
         store.releasePathLease(lease)
-        resolveLifecycleSubmission(store.submitRangeValidator(for: entry.attemptKey, nil))
+        resolveLifecycleSubmission(store.submitMetadata(for: entry.attemptKey) {
+            $0.rangeValidator = nil
+            $0.resumeDisplayBytes = nil
+        })
         _ = resolveLifecycleSubmission(store.submitProgress(for: entry.attemptKey, bytes: 0, progress: 0))
         // C2: the durable partial (offset 0..) is being rebuilt against the CURRENT resource; any held
         // segments belong to the stale resource and must be dropped, not appended after the restart.
@@ -6565,17 +6388,9 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         case .halted:
             return
         case .failExhausted:
-            // Bound the loop: a validator that keeps changing per-response (mechanism certain, e.g. a
-            // PlexOptimize Part still being written, or a load-balanced/proxied ETag) would otherwise spin
-            // forever re-downloading from 0 with zero forward progress. After N consecutive restarts with
-            // no successful append, fail clearly instead of livelocking.
-            lock.lock()
-            staticRangeRetryBudget.reset(key: staticRangeRetryKey(for: entry.attemptKey))
-            lock.unlock()
-            AppDiagnostics.record(.downloads, "downloads.range_validator_unstable", fields: [
-                "download_id": .identifier(entry.ratingKey),
-                "restart_count": .int(retryAttempt.attempt),
-            ])
+            // A replayed prefix cannot authorize another restart. A user Retry gets a fresh budget.
+            DownloadDiagnostics.record("downloads.range_validator_unstable", for: entry.ratingKey,
+                fields: ["restart_count": .int(retryAttempt.attempt)])
             setFailedPurgingHeldSegments(for: entry.attemptKey, reason: .server)
             onError?(entry.attemptKey, .transferFailed("The source file kept changing during download."))
             onChange?()
@@ -6588,6 +6403,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             beginRangeRequestRebuildGrace(for: entry.attemptKey)
             _ = resolveLifecycleSubmission(submitLifecycleEvent(.resourceChanged, for: entry.attemptKey, phase: "changed_resource_rebuild"))
             requestRangeRebuild(for: entry.attemptKey, reason: reason)
+            onChange?()
         case .startInSession:
             guard let request = entry.request else { return }
             do {
@@ -6596,6 +6412,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 try startRangeRemainder(ratingKey: entry.ratingKey, with: request,
                                     expectedBytes: entry.expectedBytes, resetsRetryCount: false,
                                     attemptID: entry.attemptID)
+                onChange?()
             } catch {
                 if shouldSuppressRangeStartFailure(for: entry.attemptKey,
                                                    error: error,
@@ -6654,11 +6471,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             return true
         }
         guard admitted else {
-            AppDiagnostics.record(.downloads, "downloads.finalize_duplicate_ignored", fields: [
-                "download_id": .identifier(attemptKey.ratingKey),
-                "bytes": .bytes(bytes),
-                "validation": .label(validationLabel),
-            ])
+            DownloadDiagnostics.record("downloads.finalize_duplicate_ignored", for: attemptKey.ratingKey,
+                fields: DownloadDiagnostics.validation(bytes: bytes, label: validationLabel))
             return .alreadyFinalizing
         }
         let backgroundOperation = holdsBackgroundCompletion
@@ -6737,11 +6551,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let bytes = fileSize(at: destination) ?? record.bytes
         guard bytes > 0 else { return false }
 
-        AppDiagnostics.record(.downloads, "downloads.range_finalize_recovered", fields: [
-            "download_id": .identifier(ratingKey),
-            "bytes": .bytes(bytes),
-            "validation": .label(validationLabel),
-        ])
+        DownloadDiagnostics.record("downloads.range_finalize_recovered", for: ratingKey,
+            fields: DownloadDiagnostics.validation(bytes: bytes, label: validationLabel))
         guard publishTransferFinalizing(for: attemptKey, bytes: bytes) else { return false }
         let expectedExactBytes = store.sourceExactBytes(for: attemptKey)
         return requestFinalization(
@@ -6771,8 +6582,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let destination = record.localURL
         let bytes = fileSize(at: destination) ?? 0
         guard bytes > 0 else {
-            AppDiagnostics.record(.downloads, "downloads.validation_failed", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.validation_failed", for: ratingKey, fields: [
                 "reason": .label("empty_file"),
                 "bytes": .bytes(bytes),
                 "preserved": .bool(false),
@@ -6803,8 +6613,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         if let expectedExactBytes = store.sourceExactBytes(for: key),
            DownloadCompletionValidation.isIncomplete(downloadedBytes: bytes,
                                                      expectedExactBytes: expectedExactBytes) {
-            AppDiagnostics.record(.downloads, "downloads.validation_failed", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.validation_failed", for: ratingKey, fields: [
                 "reason": .label("incomplete_bytes"),
                 "bytes": .bytes(bytes),
                 "expected_bytes": .bytes(expectedExactBytes),
@@ -6831,16 +6640,11 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             }
             return .unavailable
         }
-        AppDiagnostics.record(.downloads, "downloads.unverified_revalidate", fields: [
-            "download_id": .identifier(ratingKey),
-            "bytes": .bytes(bytes),
-            "validation": .label(validationLabel),
-        ])
+        DownloadDiagnostics.record("downloads.unverified_revalidate", for: ratingKey,
+            fields: DownloadDiagnostics.validation(bytes: bytes, label: validationLabel))
         guard store.attemptAdmitsWork(key) else {
-            AppDiagnostics.record(.downloads, "downloads.finalize_owner_missing", fields: [
-                "download_id": .identifier(ratingKey),
-                "validation": .label(validationLabel),
-            ])
+            DownloadDiagnostics.record("downloads.finalize_owner_missing", for: ratingKey,
+                fields: ["validation": .label(validationLabel)])
             return .unavailable
         }
         switch requestFinalizationAdmission(
@@ -6863,6 +6667,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         purgeHeldRangeSegments(for: entry.attemptKey)
         let bytes = fileSize(at: entry.workingURL) ?? entry.totalBytes
         guard publishTransferFinalizing(for: entry.attemptKey, bytes: bytes) else { return }
+        lock.withLock { staticRangeRetryBudget.reset(key: staticRangeRetryKey(for: entry.attemptKey)) }
         let destination = entry.workingURL
         // The range lane knows the source's exact size; the finalize byte-completeness guard
         // depends on it (headset evidence: a 416'd legacy bounded response finalized a truncated
@@ -6898,10 +6703,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             // Anything else (notably a condemned body) stops before probing or publication.
             let lifecycle = store.lifecycleState(for: key)?.lifecycle
             guard lifecycle == .complete || lifecycle == .unverified else {
-                AppDiagnostics.record(.downloads, "downloads.finalize_refused", fields: [
-                    "download_id": .identifier(key.ratingKey),
-                    "lifecycle": .label(lifecycle?.rawValue ?? "missing"),
-                ])
+                DownloadDiagnostics.record("downloads.finalize_refused", for: key.ratingKey,
+                    fields: ["lifecycle": .label(lifecycle?.rawValue ?? "missing")])
                 return false
             }
         case .accepted(_, let ticket):
@@ -6921,8 +6724,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         if DownloadDiskSpacePolicy.isOutOfSpace(error) {
             withDurableStaticCheckpoint(for: entry.attemptKey, expectedBytes: entry.expectedBytes,
                 context: "move_storage_full") { [self] durableBytes in
-                AppDiagnostics.record(.downloads, "downloads.move_failed", fields: [
-                    "download_id": .identifier(entry.ratingKey),
+                DownloadDiagnostics.record("downloads.move_failed", for: entry.ratingKey, fields: [
                     "stage": .label(stage),
                     "reason": .label("storage_full"),
                     "error": .error(error),
@@ -6944,12 +6746,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     private func failRangeMoveWithoutRecovery(entry: RangeTransfer, error: Error, stage: String) {
         withDurableStaticCheckpoint(for: entry.attemptKey, expectedBytes: entry.expectedBytes,
                 context: "move_failure") { [self] durableBytes in
-            AppDiagnostics.record(.downloads, "downloads.move_failed", fields: [
-                "download_id": .identifier(entry.ratingKey),
-                "stage": .label(stage),
-                "error": .error(error),
-                "bytes": .bytes(durableBytes),
-            ])
+            DownloadDiagnostics.record("downloads.move_failed", for: entry.ratingKey,
+                fields: ["stage": .label(stage), "error": .error(error), "bytes": .bytes(durableBytes)])
             setFailedPurgingHeldSegments(for: entry.attemptKey, reason: .internalError)
             onError?(entry.attemptKey, .transferFailed(
                 DiagnosticRedactor.safeUserFacingErrorMessage(error, operation: "Transfer")))
@@ -6995,8 +6793,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             if case .reject(.missingRangeRequest) = decision,
                nsError.domain == NSCocoaErrorDomain,
                nsError.code == CocoaError.fileNoSuchFile.rawValue {
-                AppDiagnostics.record(.downloads, "downloads.range_move_rehydrate", fields: [
-                    "download_id": .identifier(entry.ratingKey),
+                DownloadDiagnostics.record("downloads.range_move_rehydrate", for: entry.ratingKey, fields: [
                     "stage": .label(stage),
                     "error": .error(error),
                     "bytes": .bytes(durableBytes),
@@ -7015,8 +6812,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
 
         guard let request = entry.request else { return false }
         let delay = rangeHTTPRetryDelay(nextAttempt: nextAttempt)
-        AppDiagnostics.record(.downloads, "downloads.range_move_retry", fields: [
-            "download_id": .identifier(entry.ratingKey),
+        DownloadDiagnostics.record("downloads.range_move_retry", for: entry.ratingKey, fields: [
             "stage": .label(stage),
             "attempt": .int(nextAttempt),
             "max_attempts": .int(BackgroundDownloadTransientRetryPolicy.defaultMaxRangeMoveRetries),
@@ -7046,11 +6842,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                                                context: "move_retry") {
                     return
                 }
-                AppDiagnostics.record(.downloads, "downloads.range_move_retry_failed", fields: [
-                    "download_id": .identifier(entry.ratingKey),
-                    "attempt": .int(nextAttempt),
-                    "error": .error(error),
-                ])
+                DownloadDiagnostics.record("downloads.range_move_retry_failed", for: entry.ratingKey,
+                    fields: ["attempt": .int(nextAttempt), "error": .error(error)])
                 setFailedPurgingHeldSegments(for: entry.attemptKey, reason: .internalError)
                 onError?(entry.attemptKey, .transferFailed("Retry after a missing download range body failed."))
                 onChange?()
@@ -7153,11 +6946,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         // a stale `.truncated` verdict would DELETE the new transfer's partial, or a stale
         // `.complete` would stamp a barely-started replacement row complete.
         let finalizeStarted = Date()
-        AppDiagnostics.record(.downloads, "downloads.finalize_start", fields: [
-            "download_id": .identifier(ratingKey),
-            "bytes": .bytes(bytes),
-            "validation": .label(validationLabel),
-        ])
+        DownloadDiagnostics.record("downloads.finalize_start", for: ratingKey,
+            fields: DownloadDiagnostics.validation(bytes: bytes, label: validationLabel))
 
         guard !Task.isCancelled else { return }
 
@@ -7181,17 +6971,13 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                       (try? fileManager.attributesOfItem(atPath: destination.path)[.systemFileNumber] as? NSNumber) == identity else { return }
                 let count = try HEVCTagFixup.rewriteFile(at: destination)
                 if count > 0 {
-                    AppDiagnostics.record(.downloads, "downloads.hevc_tag_fixup", fields: [
-                        "download_id": .identifier(ratingKey),
-                        "entries": .int(count),
-                    ])
+                    DownloadDiagnostics.record("downloads.hevc_tag_fixup", for: ratingKey,
+                        fields: ["entries": .int(count)])
                 }
             } catch {
                 // A fixup failure is not fatal — let the probe decide. Never log the file path.
-                AppDiagnostics.record(.downloads, "downloads.hevc_tag_fixup_failed", fields: [
-                    "download_id": .identifier(ratingKey),
-                    "error": .error(error),
-                ])
+                DownloadDiagnostics.record("downloads.hevc_tag_fixup_failed", for: ratingKey,
+                    fields: ["error": .error(error)])
             }
         }
         guard !Task.isCancelled else { return }
@@ -7213,11 +6999,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 }
                 if let requestID { onRevalidationProbeDeferred?(attemptKey, requestID) }
             }
-            AppDiagnostics.record(.downloads, "downloads.finalize_probe_deferred", fields: [
-                "download_id": .identifier(ratingKey),
-                "bytes": .bytes(bytes),
-                "validation": .label(validationLabel),
-            ])
+            DownloadDiagnostics.record("downloads.finalize_probe_deferred", for: ratingKey,
+                fields: DownloadDiagnostics.validation(bytes: bytes, label: validationLabel))
             validation = (played: false, reason: "bg_probe_deferred", durationMs: nil, detail: nil)
         } else {
             // GH #98: the post-download playability probe is an INTERMITTENT false-negative — on a
@@ -7261,8 +7044,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         // the row now belong to a DIFFERENT transfer — deleting the file or stamping a status here
         // would corrupt the replacement. Drop the verdict; the live attempt finalizes itself.
         guard finalizeRecord?.attemptID == attemptKey.attemptID else {
-            AppDiagnostics.record(.downloads, "downloads.finalize_stale_attempt_dropped", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.finalize_stale_attempt_dropped", for: ratingKey, fields: [
                 "bytes": .bytes(bytes),
                 "validation": .label(validationLabel),
                 "row_present": .bool(finalizeRecord != nil),
@@ -7308,9 +7090,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             let store = self.store
             Task.detached(priority: .utility) {
                 if await !store.deleteCondemnedBody(at: condemned, afterCommitOf: ticket) {
-                    AppDiagnostics.record(.downloads, "downloads.truncated_verdict_unproven", fields: [
-                        "download_id": .identifier(attemptKey.ratingKey),
-                    ])
+                    DownloadDiagnostics.record("downloads.truncated_verdict_unproven", for: attemptKey.ratingKey)
                 }
             }
         }
@@ -7362,8 +7142,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         switch outcome {
         case .emptyFile:
             downloadLog.error("empty-download ratingKey=\(ratingKey, privacy: .public) bytes=\(bytes, privacy: .public)")
-            AppDiagnostics.record(.downloads, "downloads.validation_failed", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.validation_failed", for: ratingKey, fields: [
                 "reason": .label(finalizationResult.validationFailureReason ?? "empty_file"),
                 "bytes": .bytes(bytes),
                 "preserved": .bool(false),
@@ -7392,8 +7171,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                                    bytes: bytes)
         case .incompleteBytes(let actualBytes, let expectedTotalBytes):
             downloadLog.error("incomplete-download ratingKey=\(ratingKey, privacy: .public) bytes=\(actualBytes, privacy: .public) expected=\(expectedTotalBytes, privacy: .public)")
-            AppDiagnostics.record(.downloads, "downloads.validation_failed", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.validation_failed", for: ratingKey, fields: [
                 "reason": .label(finalizationResult.validationFailureReason ?? "incomplete_bytes"),
                 "bytes": .bytes(actualBytes),
                 "expected_bytes": .bytes(expectedTotalBytes),
@@ -7427,8 +7205,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                                    bytes: bytes)
         case .truncated(let actualDurationMs, let expectedMs):
             downloadLog.error("truncated-download ratingKey=\(ratingKey, privacy: .public) expectedMs=\(expectedMs, privacy: .public) actualMs=\(actualDurationMs, privacy: .public) attempt=\(truncationFailures, privacy: .public)")
-            AppDiagnostics.record(.downloads, "downloads.validation_failed", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.validation_failed", for: ratingKey, fields: [
                 "reason": .label(finalizationResult.validationFailureReason ?? "truncated_duration"),
                 "expected_duration_ms": .int(expectedMs),
                 "actual_duration_ms": .int(actualDurationMs),
@@ -7466,11 +7243,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         case .complete:
             // Validated: mark explicitly complete (D2) so a relaunch trusts it.
             downloadLog.info("complete ratingKey=\(ratingKey, privacy: .public) bytes=\(bytes, privacy: .public)")
-            AppDiagnostics.record(.downloads, "downloads.complete", fields: [
-                "download_id": .identifier(ratingKey),
-                "bytes": .bytes(bytes),
-                "validation": .label(validationLabel),
-            ])
+            DownloadDiagnostics.record("downloads.complete", for: ratingKey,
+                fields: DownloadDiagnostics.validation(bytes: bytes, label: validationLabel))
             guard !Task.isCancelled else { return }
             clearRetryCount(for: attemptKey)
             if publishesWorkingFile {
@@ -7502,8 +7276,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             // re-download and discards good bytes. Keep the row playable but explicitly unverified.
             // (H3: the range pipeline used to condemn this identical condition to `.failed`.)
             downloadLog.error("invalid-download ratingKey=\(ratingKey, privacy: .public) reason=\(reason, privacy: .public) detail=\(validation.detail ?? "nil", privacy: .public) bytes=\(bytes, privacy: .public) preserved=true")
-            AppDiagnostics.record(.downloads, "downloads.validation_failed", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.validation_failed", for: ratingKey, fields: [
                 "reason": .label(reason),
                 "detail": .label(validation.detail ?? "none"),
                 "bytes": .bytes(bytes),
@@ -7547,36 +7320,36 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             return true
         case .staleOrMissingOwner:
             shouldSurfaceFailure = false
-            AppDiagnostics.record(.downloads, "downloads.stale_attempt_mutation_dropped", fields: [
-                "download_id": .identifier(key.ratingKey), "phase": .label(phase)])
+            DownloadDiagnostics.record("downloads.stale_attempt_mutation_dropped", for: key.ratingKey,
+                fields: ["phase": .label(phase)])
         case .resetPending:
-            AppDiagnostics.record(.downloads, "downloads.finalize_promotion_rejected", fields: [
-                "download_id": .identifier(key.ratingKey), "phase": .label(phase),
-                "reason": .label("reset_pending")])
+            DownloadDiagnostics.record("downloads.finalize_promotion_rejected", for: key.ratingKey,
+                fields: ["phase": .label(phase), "reason": .label("reset_pending")])
         case .invalidWorkingLayout:
-            AppDiagnostics.record(.downloads, "downloads.finalize_promotion_rejected", fields: [
-                "download_id": .identifier(key.ratingKey), "phase": .label(phase),
-                "reason": .label("invalid_working_layout")])
+            DownloadDiagnostics.record("downloads.finalize_promotion_rejected", for: key.ratingKey,
+                fields: ["phase": .label(phase), "reason": .label("invalid_working_layout")])
         case .sourceMissing:
-            AppDiagnostics.record(.downloads, "downloads.finalize_promotion_rejected", fields: [
-                "download_id": .identifier(key.ratingKey), "phase": .label(phase),
-                "reason": .label("source_missing")])
+            DownloadDiagnostics.record("downloads.finalize_promotion_rejected", for: key.ratingKey,
+                fields: ["phase": .label(phase), "reason": .label("source_missing")])
         case .invalidTerminalStatus:
             shouldSurfaceFailure = false
             assertionFailure("Only complete/unverified may publish a validated attempt")
         case .renameFailed(let errorType):
-            AppDiagnostics.record(.downloads, "downloads.finalize_promotion_failed", fields: [
-                "download_id": .identifier(key.ratingKey), "phase": .label(phase),
-                "reason": .label("rename_failed"), "error_type": .label(errorType)])
+            DownloadDiagnostics.record("downloads.finalize_promotion_failed", for: key.ratingKey, fields: [
+                "phase": .label(phase),
+                "reason": .label("rename_failed"),
+                "error_type": .label(errorType),
+            ])
         case .persistenceFailed(_, let persistence):
             // A committed pending-promotion intent may already own recovery after relaunch. Do not
             // overwrite it with `.failed`; surface the problem now and let exact intent recovery
             // finish the publication safely.
             shouldMarkFailed = false
-            AppDiagnostics.record(.downloads, "downloads.finalize_promotion_failed", fields: [
-                "download_id": .identifier(key.ratingKey), "phase": .label(phase),
+            DownloadDiagnostics.record("downloads.finalize_promotion_failed", for: key.ratingKey, fields: [
+                "phase": .label(phase),
                 "reason": .label("persistence_failed"),
-                "persistence": .label(String(describing: persistence))])
+                "persistence": .label(String(describing: persistence)),
+            ])
         }
         if shouldSurfaceFailure {
             if shouldMarkFailed {
@@ -7600,8 +7373,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                                         validationLabel: String,
                                         durationMs: Int,
                                         bytes: Int) {
-        AppDiagnostics.record(.downloads, "downloads.finalize_finished", fields: [
-            "download_id": .identifier(ratingKey),
+        DownloadDiagnostics.record("downloads.finalize_finished", for: ratingKey, fields: [
             "result": .label(result),
             "validation": .label(validationLabel),
             "duration_ms": .int(durationMs),
@@ -7845,8 +7617,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 }
                 withDurableStaticCheckpoint(for: rangeEntry.attemptKey, expectedBytes: rangeEntry.expectedBytes,
                     context: "system_cancel_park") { [self] durableBytes in
-                    AppDiagnostics.record(.downloads, "downloads.range_system_cancel_parked", fields: [
-                        "download_id": .identifier(rangeEntry.ratingKey),
+                    DownloadDiagnostics.record("downloads.range_system_cancel_parked", for: rangeEntry.ratingKey, fields: [
                         "cancel_reason": .int(
                             (nsError.userInfo[NSURLErrorBackgroundTaskCancelledReasonKey] as? Int) ?? -1),
                         "bytes": .bytes(durableBytes),
@@ -7860,10 +7631,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             }
             if case .cancelled = rangeDisposition {
                 downloadLog.info("range-cancelled ratingKey=\(rangeEntry.ratingKey, privacy: .public) bytes=\(rangeEntry.totalBytes, privacy: .public)")
-                AppDiagnostics.record(.downloads, "downloads.range_cancelled", fields: [
-                    "download_id": .identifier(rangeEntry.ratingKey),
-                    "bytes": .bytes(rangeEntry.totalBytes),
-                ])
+                DownloadDiagnostics.record("downloads.range_cancelled", for: rangeEntry.ratingKey,
+                    fields: ["bytes": .bytes(rangeEntry.totalBytes)])
                 return
             }
             // Disk full surfaces from URLSession as a wrapped ENOSPC/Cocoa-640 failure and cannot
@@ -7950,8 +7719,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             withDurableStaticCheckpoint(for: rangeEntry.attemptKey, expectedBytes: rangeEntry.expectedBytes,
                 context: "completion_pause") { [self] durableBytes in
                 downloadLog.error("range-paused ratingKey=\(rangeEntry.ratingKey, privacy: .public) error=\(summary, privacy: .public) bytes=\(durableBytes, privacy: .public)")
-                AppDiagnostics.record(.downloads, "downloads.range_paused", fields: [
-                    "download_id": .identifier(rangeEntry.ratingKey),
+                DownloadDiagnostics.record("downloads.range_paused", for: rangeEntry.ratingKey, fields: [
                     "error": .error(error),
                     "base_offset": .int(rangeEntry.baseOffset),
                     "optimistic_temp_bytes": .bytes(rangeEntry.bodyBytesWritten),
@@ -7996,9 +7764,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         case .cancelled:
             clearRetryCount(for: entry.attemptKey)
             downloadLog.info("cancelled ratingKey=\(entry.ratingKey, privacy: .public)")
-            AppDiagnostics.record(.downloads, "downloads.cancelled", fields: [
-                "download_id": .identifier(entry.ratingKey),
-            ])
+            DownloadDiagnostics.record("downloads.cancelled", for: entry.ratingKey)
         case .failStorageFull:
             var fields: [String: DiagnosticFieldValue] = [
                 "download_id": .identifier(entry.ratingKey),
@@ -8017,8 +7783,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         case .failSystemInterrupted:
             // B09: the system stopped a forward-only transfer. Fail retryable with the real reason
             // instead of a silent cancel that leaves the row `.downloading` with no task.
-            AppDiagnostics.record(.downloads, "downloads.transfer_system_cancelled", fields: [
-                "download_id": .identifier(entry.ratingKey),
+            DownloadDiagnostics.record("downloads.transfer_system_cancelled", for: entry.ratingKey, fields: [
                 "cancel_reason": .int(
                     (nsError.userInfo[NSURLErrorBackgroundTaskCancelledReasonKey] as? Int) ?? -1),
                 "bytes_received": .bytes(Int(task.countOfBytesReceived)),
@@ -8040,8 +7805,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             if case .failNonResumableStream = opaqueDisposition {
                 let summary = DiagnosticRedactor.safeErrorSummary(error)
                 downloadLog.error("transfer-nonresumable ratingKey=\(entry.ratingKey, privacy: .public) error=\(summary, privacy: .public) bytesReceived=\(task.countOfBytesReceived, privacy: .public) resumeData=true")
-                AppDiagnostics.record(.downloads, "downloads.transfer_nonresumable", fields: [
-                    "download_id": .identifier(entry.ratingKey),
+                DownloadDiagnostics.record("downloads.transfer_nonresumable", for: entry.ratingKey, fields: [
                     "error": .error(error),
                     "bytes_received": .bytes(Int(task.countOfBytesReceived)),
                     "resume_data_present": .bool(true),
@@ -8056,11 +7820,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 let displayBytes = Int(max(task.countOfBytesReceived, 0))
                 let summary = DiagnosticRedactor.safeErrorSummary(error)
                 downloadLog.error("transfer-paused ratingKey=\(entry.ratingKey, privacy: .public) error=\(summary, privacy: .public) bytesReceived=\(task.countOfBytesReceived, privacy: .public)")
-                AppDiagnostics.record(.downloads, "downloads.transfer_paused", fields: [
-                    "download_id": .identifier(entry.ratingKey),
-                    "error": .error(error),
-                    "bytes_received": .bytes(Int(task.countOfBytesReceived)),
-                ])
+                DownloadDiagnostics.record("downloads.transfer_paused", for: entry.ratingKey,
+                    fields: ["error": .error(error), "bytes_received": .bytes(Int(task.countOfBytesReceived))])
                 resolveLifecycleSubmission(store.submitResumeData(for: entry.attemptKey, resumeData, displayBytes: displayBytes))
                 clearRetryCount(for: entry.attemptKey)
                 _ = resolveLifecycleSubmission(submitLifecycleEvent(.transferInterrupted(.network), for: entry.attemptKey, phase: "opaque_interrupted_blob"))
@@ -8070,11 +7831,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             }
             let summary = DiagnosticRedactor.safeErrorSummary(error)
             downloadLog.error("transfer-failed ratingKey=\(entry.ratingKey, privacy: .public) error=\(summary, privacy: .public) bytesReceived=\(task.countOfBytesReceived, privacy: .public)")
-            AppDiagnostics.record(.downloads, "downloads.transfer_failed", fields: [
-                "download_id": .identifier(entry.ratingKey),
-                "error": .error(error),
-                "bytes_received": .bytes(Int(task.countOfBytesReceived)),
-            ])
+            DownloadDiagnostics.record("downloads.transfer_failed", for: entry.ratingKey,
+                fields: ["error": .error(error), "bytes_received": .bytes(Int(task.countOfBytesReceived))])
             clearRetryCount(for: entry.attemptKey)
             setFailedPurgingHeldSegments(for: entry.attemptKey, reason: .network)
             onError?(entry.attemptKey, .transferFailed(
@@ -8117,8 +7875,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         lock.unlock()
 
         guard shouldRecord else { return }
-        AppDiagnostics.record(.downloads, "downloads.range_progress", fields: [
-            "download_id": .identifier(entry.ratingKey),
+        DownloadDiagnostics.record("downloads.range_progress", for: entry.ratingKey, fields: [
             "task_id": .int(taskIdentifier),
             // Per-TASK facts: `base_offset` is this segment's file position, `body_bytes` its own temp
             // body, and `total_bytes` == base_offset + body_bytes (this task's file position, NOT the
@@ -8217,8 +7974,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         loggedProgressMilestones[retryTask.taskIdentifier] = []
         lock.unlock()
         downloadLog.error("transfer-retry ratingKey=\(entry.ratingKey, privacy: .public) attempt=\(nextAttempt, privacy: .public) code=\(error.code, privacy: .public) bytesReceived=\(task.countOfBytesReceived, privacy: .public)")
-        AppDiagnostics.record(.downloads, "downloads.transfer_retry", fields: [
-            "download_id": .identifier(entry.ratingKey),
+        DownloadDiagnostics.record("downloads.transfer_retry", for: entry.ratingKey, fields: [
             "attempt": .int(nextAttempt),
             "error": .error(error),
             "bytes_received": .bytes(Int(task.countOfBytesReceived)),
@@ -8261,12 +8017,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         withDurableStaticCheckpoint(for: entry.attemptKey, expectedBytes: entry.expectedBytes,
                 context: "transient_retry") { [self] durableBytes in
             downloadLog.error("range-retry ratingKey=\(entry.ratingKey, privacy: .public) attempt=\(nextAttempt, privacy: .public) code=\(error.code, privacy: .public) bytes=\(durableBytes, privacy: .public)")
-            AppDiagnostics.record(.downloads, "downloads.range_retry", fields: [
-                "download_id": .identifier(entry.ratingKey),
-                "attempt": .int(nextAttempt),
-                "error": .error(error),
-                "bytes": .bytes(durableBytes),
-            ])
+            DownloadDiagnostics.record("downloads.range_retry", for: entry.ratingKey,
+                fields: ["attempt": .int(nextAttempt), "error": .error(error), "bytes": .bytes(durableBytes)])
 
             scheduleRangeRetry(currency: schedulingCurrency, delay: BackgroundDownloadTransientRetryPolicy.rangeRetryDelay(nextAttempt: nextAttempt)) { [self] currency in
                 do {
@@ -8289,11 +8041,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                                                    context: "transient_retry") {
                         return
                     }
-                    AppDiagnostics.record(.downloads, "downloads.range_retry_failed", fields: [
-                        "download_id": .identifier(entry.ratingKey),
-                        "attempt": .int(nextAttempt),
-                        "error": .error(error),
-                    ])
+                    DownloadDiagnostics.record("downloads.range_retry_failed", for: entry.ratingKey,
+                        fields: ["attempt": .int(nextAttempt), "error": .error(error)])
                     _ = resolveLifecycleSubmission(submitLifecycleEvent(.transferInterrupted(.network), for: entry.attemptKey, phase: "transient_retry_failed"))
                     onError?(entry.attemptKey, .interruptedResumable)
                     onChange?()
@@ -8372,8 +8121,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     }
 
     private func restartRangeFromDurableCheckpointAfterResumeDataFailureAfterCheckpoint(entry: RangeTransfer, error: NSError, reason: StaticRangeResumeDataPolicy.DurableFallbackReason, durableBytes: Int) -> Bool {
-        AppDiagnostics.record(.downloads, "downloads.range_resume_data_fallback", fields: [
-            "download_id": .identifier(entry.ratingKey),
+        DownloadDiagnostics.record("downloads.range_resume_data_fallback", for: entry.ratingKey, fields: [
             "reason": .label(reason.rawValue),
             "error": .error(error),
             "base_offset": .int(entry.baseOffset),
@@ -8413,8 +8161,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                                            context: "resume_data_fallback") {
                 return true
             }
-            AppDiagnostics.record(.downloads, "downloads.range_resume_data_fallback_failed", fields: [
-                "download_id": .identifier(entry.ratingKey),
+            DownloadDiagnostics.record("downloads.range_resume_data_fallback_failed", for: entry.ratingKey, fields: [
                 "reason": .label(reason.rawValue),
                 "error": .error(error),
                 "checkpoint_bytes": .bytes(durableBytes),
@@ -8483,8 +8230,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         ) {
             task.cancel()
             _ = resolveLifecycleSubmission(store.submitClearResumeData(for: attemptKey))
-            AppDiagnostics.record(.downloads, "downloads.range_closed_blob_refused", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.range_closed_blob_refused", for: ratingKey, fields: [
                 "blob_offset": .int(blobOffset ?? -1),
                 "durable_bytes": .int(durableBytes),
                 "reason": .label(remainderReason),
@@ -8500,8 +8246,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             // AND its display watermark in the same breath, or the paused/queued row keeps claiming a
             // byte position the transfer no longer holds (the "resuming from another point" leak).
             _ = resolveLifecycleSubmission(store.submitClearResumeData(for: attemptKey))
-            AppDiagnostics.record(.downloads, "downloads.range_blob_resume_stale", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.range_blob_resume_stale", for: ratingKey, fields: [
                 "blob_offset": .int(blobOffset ?? -1),
                 "durable_bytes": .int(durableBytes),
                 "reason": .label(remainderReason),
@@ -8550,8 +8295,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 return .unusableOrStaleBlob
             }
             let clear = store.submitClearResumeData(for: attemptKey, clearDisplayBytes: false)
-            AppDiagnostics.record(.downloads, "downloads.range_blob_resume", fields: [
-                "download_id": .identifier(ratingKey),
+            DownloadDiagnostics.record("downloads.range_blob_resume", for: ratingKey, fields: [
                 "task_id": .int(task.taskIdentifier),
                 "base_offset": .int(baseOffset),
                 "resume_blob_bytes": .bytes(resumeData.count),
@@ -8599,14 +8343,12 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             delayedRetryGenerations[attemptKey, default: 0] += 1
             rangeHaltKinds.removeValue(forKey: attemptKey)
             rangeHaltPauseCauses.removeValue(forKey: attemptKey)
+            // A manual blob Resume gets the same fresh allowance as a plain Retry.
+            rangeBlobResumeCounts.removeValue(forKey: attemptKey)
+            staticRangeRetryBudget.reset(key: staticRangeRetryKey(for: attemptKey))
+            rangeHTTPRehydrateCounts.removeValue(forKey: attemptKey)
+            retryCounts[attemptKey] = 0
         }
-        // Mirror `start()`'s user-initiated reset: a manual Resume clears ALL restart budgets,
-        // not just the blob counter — otherwise a row resumed via persisted blob keeps the prior
-        // attempt's rehydrate/validator budgets while a plain Retry would have cleared them.
-        rangeBlobResumeCounts.removeValue(forKey: attemptKey)
-        staticRangeRetryBudget.reset(key: staticRangeRetryKey(for: attemptKey))
-        rangeHTTPRehydrateCounts.removeValue(forKey: attemptKey)
-        retryCounts[attemptKey] = 0
         lock.unlock()
         return adoptBlobResumedRangeTask(attemptKey: attemptKey,
                                          resumeData: resumeData,
@@ -8643,8 +8385,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
 
         downloadLog.error("range-http-rehydrate ratingKey=\(entry.ratingKey, privacy: .public) attempt=\(nextAttempt, privacy: .public) status=\(statusCode, privacy: .public) bytes=\(durableBytes, privacy: .public)")
         let delay = rangeHTTPRetryDelay(nextAttempt: nextAttempt)
-        AppDiagnostics.record(.downloads, "downloads.range_http_rehydrate", fields: [
-            "download_id": .identifier(entry.ratingKey),
+        DownloadDiagnostics.record("downloads.range_http_rehydrate", for: entry.ratingKey, fields: [
             "attempt": .int(nextAttempt),
             "max_attempts": .int(BackgroundDownloadTransientRetryPolicy.defaultMaxRangeRehydrations),
             "status_code": .int(statusCode),
@@ -8694,8 +8435,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
 
         let delay = rangeHTTPRetryDelay(nextAttempt: nextAttempt)
         downloadLog.error("range-http-retry ratingKey=\(entry.ratingKey, privacy: .public) attempt=\(nextAttempt, privacy: .public) status=\(statusCode, privacy: .public) bytes=\(durableBytes, privacy: .public) delay=\(delay, privacy: .public)")
-        AppDiagnostics.record(.downloads, "downloads.range_http_retry", fields: [
-            "download_id": .identifier(entry.ratingKey),
+        DownloadDiagnostics.record("downloads.range_http_retry", for: entry.ratingKey, fields: [
             "attempt": .int(nextAttempt),
             "max_attempts": .int(BackgroundDownloadTransientRetryPolicy.defaultMaxRetries),
             "status_code": .int(statusCode),
@@ -8724,8 +8464,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                                                context: "http_retry") {
                     return
                 }
-                AppDiagnostics.record(.downloads, "downloads.range_http_retry_failed", fields: [
-                    "download_id": .identifier(entry.ratingKey),
+                DownloadDiagnostics.record("downloads.range_http_retry_failed", for: entry.ratingKey, fields: [
                     "attempt": .int(nextAttempt),
                     "status_code": .int(statusCode),
                     "error": .error(error),
@@ -8817,8 +8556,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let hasRangeRequest = RangeTransferHTTPPolicy.rangeRequestStart(from: task.originalRequest) != nil
             || RangeTransferHTTPPolicy.rangeRequestStart(from: task.currentRequest) != nil
         let transactions = metrics.transactionMetrics
-        AppDiagnostics.record(.downloads, "downloads.task_network_metrics", fields: [
-            "download_id": .identifier(ratingKey),
+        DownloadDiagnostics.record("downloads.task_network_metrics", for: ratingKey, fields: [
             "task_id": .int(task.taskIdentifier),
             "task_type": .label(rangeEntry != nil || hasRangeRequest
                 ? "rangeDownloadTask" : "downloadTask"),
@@ -8849,12 +8587,12 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         healthWaiting.insert(task.taskIdentifier)
         healthInvalidSamples.insert(task.taskIdentifier)
         lock.unlock()
-        AppDiagnostics.record(.downloads, "downloads.task_waiting_for_connectivity", fields: [
-            "download_id": .identifier(rangeEntry?.ratingKey ?? entry?.ratingKey),
-            "task_id": .int(task.taskIdentifier),
-            "task_type": .label(rangeEntry == nil ? "downloadTask" : "rangeDownloadTask"),
-            "bytes_received": .int(Int(task.countOfBytesReceived)),
-        ])
+        DownloadDiagnostics.record("downloads.task_waiting_for_connectivity", for: rangeEntry?.ratingKey ?? entry?.ratingKey,
+            fields: [
+                "task_id": .int(task.taskIdentifier),
+                "task_type": .label(rangeEntry == nil ? "downloadTask" : "rangeDownloadTask"),
+                "bytes_received": .int(Int(task.countOfBytesReceived)),
+            ])
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

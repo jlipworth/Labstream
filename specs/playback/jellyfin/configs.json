@@ -35,9 +35,26 @@
       "FixTracksDeferredStop": "FALSE",
       "FixConsentStopFenced": "FALSE"
     },
-    "invariants": ["TypeOK", "StopNeverKillsSuccessor"]
+    "invariants": [
+      "TypeOK",
+      "OneEncoder",
+      "StopNeverKillsSuccessor",
+      "NoOrphans",
+      "GenerationsSuffice",
+      "IdsSuffice"
+    ]
   },
   "configs": {
+    "Mutant-TooFewGenerations": {
+      "expect": "violation GenerationsSuffice",
+      "constants": { "MaxGeneration": "3" },
+      "invariants": ["GenerationsSuffice"]
+    },
+    "Mutant-TooFewIds": {
+      "expect": "violation IdsSuffice",
+      "constants": { "SessionIds": "{s1}", "IdReuse": "\"never\"" },
+      "invariants": ["IdsSuffice"]
+    },
     "Current-Consent": {
       "expect": "pass",
       "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE" },
@@ -46,19 +63,11 @@
     "Current-LateFail": {
       "expect": "pass",
       "constants": { "StopsCanBeLate": "TRUE" },
-      "invariants": ["TypeOK", "OneEncoder", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+      "invariants_remove": ["StopNeverKillsSuccessor"]
     },
     "Current-LateRetry": {
       "expect": "pass",
-      "constants": { "RestartFromFailure": "FALSE", "StopsCanBeLate": "TRUE" },
-      "invariants": [
-        "TypeOK",
-        "OneEncoder",
-        "StopNeverKillsSuccessor",
-        "NoOrphans",
-        "GenerationsSuffice",
-        "IdsSuffice"
-      ]
+      "constants": { "RestartFromFailure": "FALSE", "StopsCanBeLate": "TRUE" }
     },
     "Current-LateStops": {
       "expect": "pass",
@@ -70,7 +79,7 @@
         "RestartFromFailure": "FALSE",
         "StopsCanBeLate": "TRUE"
       },
-      "invariants": ["TypeOK", "OneEncoder", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+      "invariants_remove": ["StopNeverKillsSuccessor"]
     },
     "Current-OverlayRetryReusedId": {
       "expect": "pass",
@@ -79,7 +88,8 @@
         "QuickRetry": "TRUE",
         "IdReuse": "\"latest\"",
         "ReusedIdReplacesJob": "TRUE"
-      }
+      },
+      "invariants": ["TypeOK", "StopNeverKillsSuccessor"]
     },
     "Current-QuickReopen": {
       "expect": "pass",
@@ -89,21 +99,21 @@
     "Current-QuickRetry": {
       "expect": "pass",
       "constants": { "QuickRetry": "TRUE" },
-      "invariants": ["TypeOK", "OneEncoder", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+      "invariants_remove": ["StopNeverKillsSuccessor"]
     },
     "Current-Reopen": {
       "expect": "pass",
       "constants": { "SessionIds": "{s1, s2, s3, s4}", "MaxGeneration": "15", "MaxUserActions": "3" },
-      "invariants": ["TypeOK", "OneEncoder", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+      "invariants_remove": ["StopNeverKillsSuccessor"]
     },
     "Current-ReopenSmall": {
       "expect": "pass",
-      "invariants": ["TypeOK", "OneEncoder", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+      "invariants_remove": ["StopNeverKillsSuccessor"]
     },
     "Current-RestartFromFailure": {
       "expect": "pass",
       "constants": { "MaxUserActions": "1", "QuickReopen": "TRUE" },
-      "invariants": ["TypeOK", "OneEncoder", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+      "invariants_remove": ["StopNeverKillsSuccessor"]
     },
     "Current-RestartFromFailure-ReusedId": {
       "expect": "pass",
@@ -114,7 +124,7 @@
         "IdReuse": "\"latest\"",
         "ReusedIdReplacesJob": "TRUE"
       },
-      "invariants_add": ["NoOrphans"]
+      "invariants": ["TypeOK", "StopNeverKillsSuccessor", "NoOrphans"]
     },
     "Current-ReusedId": {
       "expect": "pass",
@@ -124,15 +134,7 @@
         "QuickRetry": "TRUE",
         "IdReuse": "\"latest\"",
         "ReusedIdReplacesJob": "TRUE"
-      },
-      "invariants": [
-        "TypeOK",
-        "OneEncoder",
-        "StopNeverKillsSuccessor",
-        "NoOrphans",
-        "GenerationsSuffice",
-        "IdsSuffice"
-      ]
+      }
     },
     "Deep-BackToBack": {
       "expect": "pass",
@@ -147,15 +149,7 @@
         "MaxUserActions": "1",
         "RestartFromFailure": "FALSE",
         "IdReuse": "\"stopped\""
-      },
-      "invariants": [
-        "TypeOK",
-        "OneEncoder",
-        "StopNeverKillsSuccessor",
-        "NoOrphans",
-        "GenerationsSuffice",
-        "IdsSuffice"
-      ]
+      }
     },
     "Faithful-JellyfinReusedIdStop-off": {
       "expect": "violation StopNeverKillsSuccessor",
@@ -166,7 +160,8 @@
         "IdReuse": "\"latest\"",
         "ReusedIdReplacesJob": "TRUE",
         "SkipsReusedIdStop": "FALSE"
-      }
+      },
+      "invariants": ["TypeOK", "StopNeverKillsSuccessor"]
     },
     "Faithful-OverlayRetryKillsReplacement-off": {
       "expect": "violation StopNeverKillsSuccessor",
@@ -176,7 +171,8 @@
         "IdReuse": "\"latest\"",
         "ReusedIdReplacesJob": "TRUE"
       },
-      "overrides": { "KeepOverlayErrorDuringRestart": "HistoricalOverlayError" }
+      "overrides": { "KeepOverlayErrorDuringRestart": "HistoricalOverlayError" },
+      "invariants": ["TypeOK", "StopNeverKillsSuccessor"]
     },
     "Faithful-RestartFromFailureOverlap-off": {
       "expect": "violation OneEncoder",
@@ -191,7 +187,8 @@
         "IdReuse": "\"latest\"",
         "ReusedIdReplacesJob": "TRUE",
         "FailureRestartJoinsPendingStops": "FALSE"
-      }
+      },
+      "invariants": ["TypeOK", "StopNeverKillsSuccessor"]
     },
     "Faithful-RetryAfterTimedOutStop-ReusedId-off": {
       "expect": "violation StopNeverKillsSuccessor",
@@ -203,15 +200,7 @@
         "IdReuse": "\"latest\"",
         "ReusedIdReplacesJob": "TRUE",
         "RetryNeedsConfirmedStop": "FALSE"
-      },
-      "invariants": [
-        "TypeOK",
-        "OneEncoder",
-        "StopNeverKillsSuccessor",
-        "NoOrphans",
-        "GenerationsSuffice",
-        "IdsSuffice"
-      ]
+      }
     },
     "Faithful-RetryAfterTimedOutStop-off": {
       "expect": "violation OneEncoder",
@@ -219,15 +208,7 @@
         "RestartFromFailure": "FALSE",
         "StopsCanBeLate": "TRUE",
         "RetryNeedsConfirmedStop": "FALSE"
-      },
-      "invariants": [
-        "TypeOK",
-        "OneEncoder",
-        "StopNeverKillsSuccessor",
-        "NoOrphans",
-        "GenerationsSuffice",
-        "IdsSuffice"
-      ]
+      }
     },
     "Finding-BackToBackStaleStop": {
       "expect": "violation StopNeverKillsSuccessor",
@@ -240,7 +221,8 @@
         "RestartFromFailure": "FALSE",
         "IdReuse": "\"latest\"",
         "ReusedIdReplacesJob": "TRUE"
-      }
+      },
+      "invariants": ["TypeOK", "StopNeverKillsSuccessor"]
     },
     "Finding-ConsentClobbersDidStop": {
       "expect": "violation NoOrphans",
@@ -267,7 +249,8 @@
         "QuickReopen": "TRUE",
         "IdReuse": "\"live\"",
         "ReusedIdReplacesJob": "TRUE"
-      }
+      },
+      "invariants": ["TypeOK", "StopNeverKillsSuccessor"]
     },
     "Finding-DeferredStopUnfenced-Retry": {
       "expect": "violation StopNeverKillsSuccessor",
@@ -278,7 +261,8 @@
         "QuickRetry": "TRUE",
         "IdReuse": "\"live\"",
         "ReusedIdReplacesJob": "TRUE"
-      }
+      },
+      "invariants": ["TypeOK", "StopNeverKillsSuccessor"]
     },
     "Finding-RejectedStopKillsReusedId": {
       "expect": "violation StopNeverKillsSuccessor",
@@ -288,7 +272,8 @@
         "QuickReopen": "TRUE",
         "IdReuse": "\"latest\"",
         "ReusedIdReplacesJob": "TRUE"
-      }
+      },
+      "invariants": ["TypeOK", "StopNeverKillsSuccessor"]
     },
     "Finding-RetryAfterTimedOutRejectStop-ReusedId": {
       "expect": "violation StopNeverKillsSuccessor",
@@ -299,15 +284,7 @@
         "QuickRetry": "TRUE",
         "IdReuse": "\"latest\"",
         "ReusedIdReplacesJob": "TRUE"
-      },
-      "invariants": [
-        "TypeOK",
-        "OneEncoder",
-        "StopNeverKillsSuccessor",
-        "NoOrphans",
-        "GenerationsSuffice",
-        "IdsSuffice"
-      ]
+      }
     },
     "Finding-RetryRestopDoesNotFence-ReusedId": {
       "expect": "violation StopNeverKillsSuccessor",
@@ -319,15 +296,7 @@
         "QuickRetry": "TRUE",
         "IdReuse": "\"latest\"",
         "ReusedIdReplacesJob": "TRUE"
-      },
-      "invariants": [
-        "TypeOK",
-        "OneEncoder",
-        "StopNeverKillsSuccessor",
-        "NoOrphans",
-        "GenerationsSuffice",
-        "IdsSuffice"
-      ]
+      }
     },
     "Finding-RetryRestopKillsOtherPlayback": {
       "expect": "violation StopNeverKillsSuccessor",
@@ -340,15 +309,7 @@
         "MaxUserActions": "1",
         "RestartFromFailure": "FALSE",
         "IdReuse": "\"stopped\""
-      },
-      "invariants": [
-        "TypeOK",
-        "OneEncoder",
-        "StopNeverKillsSuccessor",
-        "NoOrphans",
-        "GenerationsSuffice",
-        "IdsSuffice"
-      ]
+      }
     },
     "Finding-SameIdSkipLeavesPrior": {
       "expect": "violation OneEncoder",
@@ -433,7 +394,8 @@
         "IdReuse": "\"latest\"",
         "ReusedIdReplacesJob": "TRUE",
         "RetryJoinsPendingStops": "FALSE"
-      }
+      },
+      "invariants": ["TypeOK", "StopNeverKillsSuccessor"]
     },
     "Mutant-RetrySkipsJoin-Overlap": {
       "expect": "violation OneEncoder",
@@ -492,7 +454,14 @@
         "ReusedIdReplacesJob": "TRUE",
         "FixTracksDeferredStop": "TRUE"
       },
-      "invariants_add": ["GenerationsSuffice", "IdsSuffice"]
+      "invariants": ["TypeOK", "StopNeverKillsSuccessor", "GenerationsSuffice", "IdsSuffice"]
+    },
+    "Witness-Overlap": {
+      "expect": "violation NoOwnedOverlap",
+      "constants": {
+        "MaxUserActions": "1"
+      },
+      "invariants": ["TypeOK", "NoOwnedOverlap"]
     }
   }
 }

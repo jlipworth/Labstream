@@ -234,6 +234,60 @@ struct DownloadStoreAttemptStagingTests {
         }
     }
 
+    /// DownloadsCleanup.UnlinkOrder compares the actual recipe, including a name
+    /// that sorts before the generated staging path (the B27 mutant).
+    @Test(arguments: ["123.mp4", "Abc.mp4", "_x.mp4", "-123.mp4"])
+    func removalFollowsTheStoredPathOrder(stableName: String) async throws {
+        try await withStoreAsync { _, directory in
+            let recorder = PromotionDurabilityRecorder()
+            let live = DownloadArtifactFilesystem.live
+            let store = DownloadTestFiles.store(baseDirectory: directory, artifactFilesystem: .init(
+                writeAuthArtifact: live.writeAuthArtifact,
+                removeItem: { url, fm in
+                    try recorder.run(url.lastPathComponent) { try live.removeItem(url, fm) }
+                }, fileExists: live.fileExists))
+            let owner = key("plex:delete-order", "attempt-a")
+            let stable = directory.appendingPathComponent(stableName)
+            let record = stagedRecord(key: owner, stable: stable)
+            try #require(await store.createAttemptOwnedRecordAsync(record, attemptID: owner.attemptID) == .committed(owner))
+            let staging = try #require(store.attemptWorkingFileURL(for: owner))
+            try Data([1]).write(to: stable)
+            try Data([2]).write(to: staging)
+            try #require(await store.resolveRowDeletion(store.submitRemove(for: owner)) == .removed(owner))
+            let expected = stableName.hasPrefix("-") ? [stableName, staging.lastPathComponent]
+                : [staging.lastPathComponent, stableName]
+            #expect(recorder.events == expected)
+            #expect(!FileManager.default.fileExists(atPath: staging.path))
+            #expect(!FileManager.default.fileExists(atPath: stable.path))
+        }
+    }
+
+    /// B27. Legacy builds could leave a validated promotion in the index even
+    /// when neither body survived. Try both the local and journaled Delete paths.
+    @Test(arguments: [false, true])
+    func missingLegacyBodyDoesNotBlockDelete(needsServerCleanup: Bool) async throws {
+        try await withStoreAsync { initial, directory in
+            let owner = key("emby:legacy-missing", "attempt-a")
+            let record = stagedRecord(key: owner, stable: directory.appendingPathComponent("movie.mp4"))
+            try #require(await initial.createAttemptOwnedRecordAsync(record, attemptID: owner.attemptID) == .committed(owner))
+            try markLegacyPromotion(in: directory)
+            let store = DownloadTestFiles.store(baseDirectory: directory)
+            try #require(store.recoverPendingValidatedPromotion(for: owner) == .sourceMissing)
+            try #require(store.record(for: owner) != nil)
+            let server = try #require(DurableDownloadCleanupIntent.ServerIdentity(
+                baseURL: URL(string: "https://emby.example")!, serverID: "test", userID: "user"))
+            let cleanup = try #require(DurableDownloadCleanupIntent(
+                attemptKey: owner, backend: .emby, server: server,
+                operation: .activeEncoding(playSessionID: "session")))
+            let result = needsServerCleanup
+                ? store.markDeletionPending(for: owner, cleanupIntents: [cleanup])
+                : store.remove(for: owner)
+            withKnownIssue("B27 (#392) missing legacy bodies leave Delete wedged") {
+                #expect(result == .applied)
+            }
+        }
+    }
+
     @Test func legacyPendingPromotionRecoveryUsesDurableFilesystemOrdering() throws {
         try withStore { initial, directory in
             let owner = key("plex:legacy-promotion-recovery", "attempt-a")
@@ -241,13 +295,7 @@ struct DownloadStoreAttemptStagingTests {
             #expect(created(initial, key: owner, stable: stable))
             let working = try #require(initial.attemptWorkingFileURL(for: owner))
             try Data("validated".utf8).write(to: working)
-            let indexURL = directory.appendingPathComponent("index.json")
-            var object = try #require(
-                JSONSerialization.jsonObject(with: Data(contentsOf: indexURL)) as? [String: Any])
-            var rows = try #require(object["rows"] as? [[String: Any]])
-            rows[0]["pendingValidatedPromotionStatus"] = "complete"
-            object["rows"] = rows
-            try JSONSerialization.data(withJSONObject: object).write(to: indexURL, options: .atomic)
+            try markLegacyPromotion(in: directory)
 
             let recorder = PromotionDurabilityRecorder()
             let live = DownloadPromotionFilesystem.live
@@ -520,17 +568,31 @@ struct DownloadStoreAttemptStagingTests {
         #expect(store.record(for: owner)?.status == .complete)
     }
 
+    private func markLegacyPromotion(in directory: URL) throws {
+        let indexURL = directory.appendingPathComponent("index.json")
+        var object = try #require(
+            JSONSerialization.jsonObject(with: Data(contentsOf: indexURL)) as? [String: Any])
+        var rows = try #require(object["rows"] as? [[String: Any]])
+        try #require(rows.count == 1)
+        rows[0]["pendingValidatedPromotionStatus"] = "complete"
+        object["rows"] = rows
+        try JSONSerialization.data(withJSONObject: object).write(to: indexURL, options: .atomic)
+    }
+
     private func key(_ ratingKey: String, _ attempt: String) -> DownloadAttemptKey {
         DownloadAttemptKey(ratingKey: ratingKey,
                            attemptID: DownloadAttemptID(rawValue: attempt)!)
     }
 
+    private func stagedRecord(key: DownloadAttemptKey, stable: URL) -> DownloadRecord {
+        DownloadRecord(ratingKey: key.ratingKey, attemptID: key.attemptID,
+                       title: "Item", localURL: stable, status: .queued,
+                       metadata: OfflineMetadata(ratingKey: key.ratingKey, title: "Item", type: "movie"))
+    }
+
     private func created(_ store: DownloadStore, key: DownloadAttemptKey, stable: URL,
                          replacing: DownloadAttemptID? = nil) -> Bool {
-        let record = DownloadRecord(ratingKey: key.ratingKey, attemptID: key.attemptID,
-                                    title: "Item", localURL: stable, status: .queued,
-                                    metadata: OfflineMetadata(
-                                        ratingKey: key.ratingKey, title: "Item", type: "movie"))
+        let record = stagedRecord(key: key, stable: stable)
         if case .committed(let actual) = store.createAttemptOwnedRecord(
             record, attemptID: key.attemptID, replacing: replacing) {
             return actual == key

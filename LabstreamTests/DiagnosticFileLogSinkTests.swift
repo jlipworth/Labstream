@@ -493,16 +493,46 @@ final class AppDiagnosticsLazinessTests: XCTestCase {
                     downloadEvaluations += 1
                     return ["count": .int(downloadEvaluations)]
                 }
+                var keyEvaluations = 0
+                func makeKey() -> String {
+                    keyEvaluations += 1
+                    return "fixture-row"
+                }
 
                 AppDiagnostics.setEnabled(false)
                 manager.recordDownloadDiagnostic("laziness.download", fields: makeDownloadFields())
+                manager.recordDownloadDiagnostic("laziness.row", for: makeKey(), fields: makeDownloadFields())
                 XCTAssertEqual(downloadEvaluations, 0)
+                XCTAssertEqual(keyEvaluations, 0)
 
                 AppDiagnostics.setEnabled(true)
                 manager.recordDownloadDiagnostic("laziness.download", fields: makeDownloadFields())
-                XCTAssertEqual(downloadEvaluations, 1)
+                manager.recordDownloadDiagnostic("laziness.row", for: makeKey(), fields: makeDownloadFields())
+                XCTAssertEqual(downloadEvaluations, 2)
+                XCTAssertEqual(keyEvaluations, 1)
+                let event = try XCTUnwrap(AppDiagnostics.events().last { $0.name == "laziness.row" })
+                XCTAssertEqual(event.category, .downloads)
+                XCTAssertEqual(event.fields["download_id"], .identifier("fixture-row"))
+                XCTAssertEqual(event.fields["count"], .int(2))
             }
         }
         #endif
     }
+
+    #if !os(tvOS)
+    func testDownloadRangeDiagnosticsKeepExactValuesAndOnlyIncludeApplicableFields() {
+        XCTAssertEqual(DownloadDiagnostics.offsetMismatch(expected: 1024, server: nil, durableBytes: 700, attempt: 0), [
+            "expected_offset": .bytes(1024), "expected_offset_exact": .int(1024),
+            "server_offset": .bytes(nil), "server_offset_exact": .int(-1),
+            "bytes": .bytes(700), "bytes_exact": .int(700), "attempt": .int(0),
+        ])
+        XCTAssertEqual(DownloadDiagnostics.resumedRange(
+            expected: 1024, server: 1025, stashBytes: nil, expectedBodyBytes: nil, held: true), [
+            "expected_offset": .bytes(1024), "expected_offset_exact": .int(1024),
+            "server_offset": .bytes(1025), "server_offset_exact": .int(1025),
+            "stash_bytes": .bytes(nil), "stash_bytes_exact": .int(-1),
+            "expected_body_bytes": .int(-1), "held": .bool(true),
+        ])
+    }
+    #endif
 }

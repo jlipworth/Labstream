@@ -41,10 +41,12 @@ struct LibrarySectionCard: View {
                 Text(title)
                     .font(titleFont)
                     .lineLimit(1)
-                Text(kind.subtitle)
-                    .font(subtitleFont)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if title.localizedCaseInsensitiveCompare(kind.subtitle) != .orderedSame {
+                    Text(kind.subtitle)
+                        .font(subtitleFont)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
 
             Spacer(minLength: 0)

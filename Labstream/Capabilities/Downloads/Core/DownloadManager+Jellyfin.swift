@@ -180,8 +180,7 @@ extension DownloadManager {
                 mintedPlaySessionId = sourcePlan.playSessionID
                 expectedBytes = sourcePlan.expectedBytes
                 transferRoute = sourcePlan.route
-                recordDownloadDiagnostic("downloads.jellyfin_transcode_decision", fields: [
-                    "download_id": .identifier(ratingKey),
+                recordDownloadDiagnostic("downloads.jellyfin_transcode_decision", for: ratingKey, fields: [
                     "route": .label(transferRoute.diagnosticLabel),
                     "container": .label(decision.container ?? "unknown"),
                     "source_video_codec": .label(decision.videoCodec ?? "unknown"),
@@ -218,8 +217,7 @@ extension DownloadManager {
                 resolvedJellyfinMediaSourceID = sourcePlan.mediaSourceID
                 transferRoute = sourcePlan.route
                 expectedBytes = sourcePlan.expectedBytes
-                recordDownloadDiagnostic("downloads.jellyfin_decision", fields: [
-                    "download_id": .identifier(ratingKey),
+                recordDownloadDiagnostic("downloads.jellyfin_decision", for: ratingKey, fields: [
                     "negotiated_direct_play": .bool(decision.supportsDirectPlay),
                     "negotiated_direct_stream": .bool(decision.supportsDirectStream),
                     "container": .label(decision.container ?? "unknown"),
@@ -282,11 +280,8 @@ extension DownloadManager {
                                                   backendSession: backendSession)
                 return
             }
-            recordDownloadDiagnostic("downloads.start_failed", fields: [
-                "download_id": .identifier(ratingKey),
-                "backend": .label("Jellyfin"),
-                "error": .error(error),
-            ])
+            recordDownloadDiagnostic("downloads.start_failed", for: ratingKey,
+                fields: ["backend": .label("Jellyfin"), "error": .error(error)])
             let failure: DownloadFailureReason
             if case JellyfinPlaybackError.preferredMediaSourceUnavailable = error {
                 // B59: the persisted version vanished from PlaybackInfo. Fail the row (retryable)
@@ -419,10 +414,8 @@ extension DownloadManager {
         case .applied, .noChange:
             return true
         case .staleOrMissing, .persistenceFailed:
-            recordDownloadDiagnostic("downloads.jellyfin_attempt_mutation_rejected", fields: [
-                "download_id": .identifier(key.ratingKey),
-                "phase": .label(phase),
-            ])
+            recordDownloadDiagnostic("downloads.jellyfin_attempt_mutation_rejected", for: key.ratingKey,
+                fields: ["phase": .label(phase)])
             return false
         }
     }

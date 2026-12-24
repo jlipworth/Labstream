@@ -26,19 +26,73 @@
       "BoundEnvironment": "FALSE",
       "EnvBudget": "0"
     },
-    "invariants": ["TypeOK"]
+    "invariants": [
+      "TypeOK",
+      "NoOrphanFile",
+      "JobAccountable",
+      "JobKeptWhileNeeded"
+    ]
+  },
+  "presets": {
+    "selection": {
+      "spec": "DownloadsDeleteSelection",
+      "specification": "FairSpec",
+      "constants": { "Mutation": "\"none\"" },
+      "check_deadlock": false,
+      "invariants": ["TypeOK", "ExactOwner", "OtherRowKeepsFile", "LastOwnerReclaims"]
+    }
   },
   "configs": {
+    "DeleteSelection-Current-Confirm": {
+      "preset": "selection",
+      "expect": "pass",
+      "properties": ["CancelIsFinal", "DeletionFinishes"]
+    },
+    "DeleteSelection-Mutant-LateConfirm": {
+      "preset": "selection",
+      "expect": "violation CancelIsFinal",
+      "constants": { "Mutation": "\"lateConfirm\"" },
+      "properties": ["CancelIsFinal"]
+    },
+    "DeleteSelection-Mutant-SkipFinish": {
+      "preset": "selection",
+      "expect": "violation TEMPORAL",
+      "constants": { "Mutation": "\"skipFinish\"" },
+      "properties": ["DeletionFinishes"]
+    },
+    "DeleteSelection-Mutant-ByKey": {
+      "preset": "selection",
+      "expect": "violation ExactOwner",
+      "constants": { "Mutation": "\"byKey\"" }
+    },
+    "DeleteSelection-Mutant-ReplacePending": {
+      "preset": "selection",
+      "expect": "violation ExactOwner",
+      "constants": { "Mutation": "\"replacePending\"" }
+    },
+    "DeleteSelection-Mutant-IgnoreOtherRow": {
+      "preset": "selection",
+      "expect": "violation OtherRowKeepsFile",
+      "constants": { "Mutation": "\"ignoreOther\"" }
+    },
+    "DeleteSelection-Mutant-NoReservation": {
+      "preset": "selection",
+      "expect": "violation OtherRowKeepsFile",
+      "constants": { "Mutation": "\"noReservation\"" }
+    },
+    "DeleteSelection-Mutant-KeepAll": {
+      "preset": "selection",
+      "expect": "violation LastOwnerReclaims",
+      "constants": { "Mutation": "\"keepAll\"" }
+    },
     "Current-OneRow": {
       "expect": "pass",
-      "constants": { "DiskFrees": "TRUE" },
-      "invariants_add": ["NoOrphanFile", "JobAccountable", "JobKeptWhileNeeded"]
+      "constants": { "DiskFrees": "TRUE" }
     },
     "Current-TwoRows": {
       "expect": "pass",
       "symmetry": "RowSymmetry",
-      "constants": { "Rows": "{r1, r2}", "DiskFrees": "TRUE" },
-      "invariants_add": ["NoOrphanFile", "JobAccountable", "JobKeptWhileNeeded"]
+      "constants": { "Rows": "{r1, r2}", "DiskFrees": "TRUE" }
     },
     "Faithful-B18-off": {
       "expect": "violation JobAccountable",
@@ -51,8 +105,7 @@
         "ExplicitRecovery": "FALSE",
         "DiskFills": "FALSE",
         "PromoFails": "FALSE"
-      },
-      "invariants_add": ["NoOrphanFile", "JobAccountable", "JobKeptWhileNeeded"]
+      }
     },
     "Faithful-B28-off": {
       "expect": "violation JobKeptWhileNeeded",
@@ -65,8 +118,7 @@
         "ExplicitRecovery": "FALSE",
         "DiskFills": "FALSE",
         "PromoFails": "FALSE"
-      },
-      "invariants_add": ["NoOrphanFile", "JobAccountable", "JobKeptWhileNeeded"]
+      }
     },
     "Faithful-B44-off": {
       "expect": "violation JobKeptWhileNeeded",
@@ -79,8 +131,7 @@
         "ExplicitRecovery": "FALSE",
         "DiskFills": "FALSE",
         "PromoFails": "FALSE"
-      },
-      "invariants_add": ["NoOrphanFile", "JobAccountable", "JobKeptWhileNeeded"]
+      }
     },
     "Finding-B27-LegacyPromotionWedgesDelete": {
       "expect": "violation TEMPORAL",
@@ -95,6 +146,7 @@
         "BoundEnvironment": "TRUE",
         "EnvBudget": "3"
       },
+      "invariants": ["TypeOK"],
       "properties": ["DeleteNotWedgedBehindPromotion"]
     },
     "Finding-B30-FullVolumeDelete": {
@@ -109,6 +161,7 @@
         "BoundEnvironment": "TRUE",
         "EnvBudget": "3"
       },
+      "invariants": ["TypeOK"],
       "properties": ["DeleteReclaimsOnFullVolume"]
     },
     "Finding-C1-UnlinkBeforeDurableIntent": {
@@ -120,14 +173,7 @@
         "SyncFails": "FALSE",
         "PromoFails": "FALSE"
       },
-      "invariants": [
-        "TypeOK",
-        "NoOrphanFile",
-        "JobAccountable",
-        "JobKeptWhileNeeded",
-        "DeletionIntentDurableBeforeUnlink",
-        "DurablePlayableHasBody"
-      ]
+      "invariants_add": ["DeletionIntentDurableBeforeUnlink", "DurablePlayableHasBody"]
     },
     "Liveness-OneRow": {
       "expect": "pass",
@@ -138,6 +184,7 @@
         "BoundEnvironment": "TRUE",
         "EnvBudget": "4"
       },
+      "invariants": ["TypeOK"],
       "properties": ["DeleteReclaims", "DeletedRowJobCancelled"]
     },
     "Mutant-B27-PreemptWithoutFence": {
@@ -152,8 +199,7 @@
         "ExplicitRecovery": "FALSE",
         "DiskFills": "FALSE",
         "PromoFails": "FALSE"
-      },
-      "invariants_add": ["NoOrphanFile", "JobAccountable", "JobKeptWhileNeeded"]
+      }
     },
     "Mutant-B30-ReserveTooSmall": {
       "expect": "violation TEMPORAL",
@@ -168,6 +214,7 @@
         "BoundEnvironment": "TRUE",
         "EnvBudget": "4"
       },
+      "invariants": ["TypeOK"],
       "properties": ["DeleteReclaims"]
     },
     "Mutant-B30-RetapNeedsFreshWrite": {
@@ -182,6 +229,7 @@
         "BoundEnvironment": "TRUE",
         "EnvBudget": "4"
       },
+      "invariants": ["TypeOK"],
       "properties": ["DeleteReclaims"]
     },
     "Proposed-B27-GeneratedPathsNoFence": {
@@ -194,14 +242,7 @@
         "FixB30Reuse": "TRUE",
         "DiskFrees": "TRUE"
       },
-      "invariants": [
-        "TypeOK",
-        "NoOrphanFile",
-        "JobAccountable",
-        "JobKeptWhileNeeded",
-        "DeletionIntentDurableBeforeUnlink",
-        "DurablePlayableHasBody"
-      ]
+      "invariants_add": ["DeletionIntentDurableBeforeUnlink", "DurablePlayableHasBody"]
     },
     "Proposed-B27-GeneratedPathsNoFenceLiveness": {
       "expect": "pass",
@@ -216,6 +257,7 @@
         "BoundEnvironment": "TRUE",
         "EnvBudget": "4"
       },
+      "invariants": ["TypeOK"],
       "properties": ["DeleteReclaims", "DeletedRowJobCancelled"]
     },
     "Proposed-Liveness": {
@@ -231,6 +273,7 @@
         "BoundEnvironment": "TRUE",
         "EnvBudget": "4"
       },
+      "invariants": ["TypeOK"],
       "properties": ["DeleteReclaims", "DeletedRowJobCancelled"]
     },
     "Proposed-Safety": {
@@ -244,14 +287,7 @@
         "FixB30Reuse": "TRUE",
         "DiskFrees": "TRUE"
       },
-      "invariants": [
-        "TypeOK",
-        "NoOrphanFile",
-        "JobAccountable",
-        "JobKeptWhileNeeded",
-        "DeletionIntentDurableBeforeUnlink",
-        "DurablePlayableHasBody"
-      ]
+      "invariants_add": ["DeletionIntentDurableBeforeUnlink", "DurablePlayableHasBody"]
     }
   }
 }

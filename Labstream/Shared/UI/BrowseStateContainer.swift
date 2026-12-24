@@ -1,5 +1,16 @@
 import SwiftUI
 
+/// Apple TV has no pull-to-refresh gesture. Give the remote a button that retries the
+/// failed load in place, using the callback owned by that specific screen.
+@MainActor
+func tvBrowseRetry(_ reload: @escaping @MainActor () async -> Void) -> (() -> Void)? {
+    #if os(tvOS)
+    return { Task { await reload() } }
+    #else
+    return nil
+    #endif
+}
+
 /// Shared loading / failed / empty / loaded scaffold for browse screens backed by `BrowseLoadState`.
 struct BrowseStateContainer<Loading: View, Empty: View, Content: View>: View {
     let state: BrowseLoadState

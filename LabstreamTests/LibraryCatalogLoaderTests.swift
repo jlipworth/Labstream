@@ -65,31 +65,32 @@ struct LibraryCatalogLoaderTests {
                                                   collectionType: "homevideos"),
             backend: .emby)
 
-        let roots = [plex, jellyfin, emby].map(LibraryRootItem.init(catalog:))
+        let roots = [plex, jellyfin, emby]
+        let sources = roots.map(LibraryGridSource.init(catalog:))
         #expect(roots.map(\.id) == ["plex:p", "jellyfin:j", "emby:e"])
         #expect(roots.map(\.kind) == [.movies, .tvShows, .homeVideos])
-        if case .plex(let section) = roots[0].destination {
+        if case .plex(let section) = sources[0] {
             #expect(section.key == "p")
             #expect(section.type == "movie")
         } else {
             Issue.record("Plex descriptor must retain the Plex destination")
         }
-        if case .jellyfin(let view) = roots[1].destination {
+        if case .jellyfin(let view) = sources[1] {
             #expect(view.id == "j")
             #expect(view.collectionType == "tvshows")
         } else {
             Issue.record("Jellyfin descriptor must retain the Jellyfin destination")
         }
-        if case .emby(let view) = roots[2].destination {
+        if case .emby(let view) = sources[2] {
             #expect(view.id == "e")
             #expect(view.collectionType == "homevideos")
         } else {
             Issue.record("Emby descriptor must retain the Emby destination")
         }
 
-        #expect(LibraryGridSource(catalog: plex).capabilityIdentity == "plex:p")
-        #expect(LibraryGridSource(catalog: jellyfin).capabilityIdentity == "jellyfin:j")
-        #expect(LibraryGridSource(catalog: emby).capabilityIdentity == "emby:e")
+        #expect(sources[0].capabilityIdentity == "plex:p")
+        #expect(sources[1].capabilityIdentity == "jellyfin:j")
+        #expect(sources[2].capabilityIdentity == "emby:e")
     }
 
     @Test func musicPolicyFiltersOutsideRepositoryAndPreservesNativeCatalogOrder() {

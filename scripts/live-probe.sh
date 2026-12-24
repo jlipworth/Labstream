@@ -7,7 +7,10 @@
 #
 # Usage:
 #   scripts/live-probe.sh --list
-#   scripts/live-probe.sh <probe-name>
+#   scripts/live-probe.sh [--fixtures] <probe-name>
+#   scripts/live-probe.sh --fixtures          # every probe, in one test run
+#
+# --fixtures uses the local Docker servers from scripts/fixture-servers.py instead of private ones.
 #
 # Probes:
 #   decision, download, download-status, offline-playback-decision, optimize,
@@ -37,12 +40,36 @@ ALL_PROBES=(
 
 usage() {
   cat <<'EOF'
-Usage: scripts/live-probe.sh [--list | <probe-name>]
+Usage: scripts/live-probe.sh [--list | [--fixtures] <probe-name> | --fixtures]
 
 Run an opt-in live-server PMSKit probe using its gitignored *-live.env file.
+With --fixtures, use the local servers from scripts/fixture-servers.py. Without a
+probe name, --fixtures runs every probe.
 Use --list to print every supported probe name.
 EOF
 }
+
+fixtures=0
+fixture_cache="${LABSTREAM_FIXTURE_CACHE:-$HOME/.cache/labstream/fixture-servers}"
+if [[ "${1:-}" == "--fixtures" ]]; then
+  fixtures=1
+  shift
+  if ! "$(dirname "$0")/fixture-servers.py" status >/dev/null; then
+    echo "ERROR: fixture servers are not up. Run scripts/fixture-servers.py up." >&2
+    exit 1
+  fi
+  if [[ $# -eq 0 ]]; then
+    set -a
+    for backend in plex jellyfin emby; do
+      # shellcheck disable=SC1090
+      source "$fixture_cache/$backend-live.env"
+    done
+    set +a
+    cd "$(dirname "$0")/../PMSKit"
+    # The Plex probes share one client identity, so parallel runs would end each other's sessions.
+    exec swift test --no-parallel --filter 'Live.*Probe'
+  fi
+fi
 
 if [[ $# -ne 1 ]]; then
   usage >&2
@@ -162,6 +189,7 @@ case "$probe" in
 esac
 
 env_file="${!env_var:-$default_env}"
+if ((fixtures)); then env_file="$fixture_cache/$(basename "$default_env")"; fi
 if [[ ! -f "$env_file" ]]; then
   if [[ "$missing_behavior" == "skip" ]]; then
     echo ">>> $skip_label VERDICT: SKIP — $env_file is absent; copy $example_env and fill in the required values."

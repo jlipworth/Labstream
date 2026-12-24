@@ -2,59 +2,17 @@ import Foundation
 import Testing
 @testable import PMSKit
 
-/// Orderings the TLA+ model of optional side assets found on the current design
-/// (`specs/downloads/side-assets/DownloadsSideAssets.tla`, `specs/downloads/side-assets/Finding-*.cfg`,
-/// `specs/downloads/side-assets/README.md`).
-///
-/// Each finding test states the behaviour the design wants and is wrapped in `withKnownIssue`, so
-/// the suite stays green while the finding is open. When a fix lands the expectation holds, no
-/// issue is recorded, and `withKnownIssue` fails the test: delete the wrapper then, and flip the
-/// matching `side-assets/Finding-*.cfg` to `EXPECT: pass`.
-///
-/// The side-asset coordinator, the work registry, the store and the pause, resume and repair
-/// entry points are app code with no PMSKit policy in front of them, so these tests pin the shape
-/// of that source, as the F3 test does. S7 is the exception: its decision is a PMSKit policy and
-/// is pinned by behaviour. A fix that takes another shape must update the pin with it. The behavioural
-/// pins belong in `LabstreamTests` (`P7SideAssetOrderingTests`) with the fix.
+/// Swift policy checks and the remaining integration assumptions of
+/// `DownloadsSideAssets.tla`. The app tests in `P7SideAssetOrderingTests`
+/// and `SideAssetRefreshReviewTests` exercise the coordinator, real store,
+/// launch repair and publication races.
 @Suite("Downloads formal-model side assets")
 struct DownloadsFormalModelSideAssetsTests {
-    private static let coordinatorPath = "Labstream/Shared/Player/SideAssetFetchCoordinator.swift"
     private static let managerPath = "Labstream/Capabilities/Downloads/Core/DownloadManager.swift"
-    private static let servicePath = "Labstream/Capabilities/Downloads/Core/DownloadSideAssetService.swift"
     private static let sideCachePath = "Labstream/Capabilities/Downloads/Core/DownloadManager+SideCache.swift"
     private static let plexPath = "Labstream/Capabilities/Downloads/Core/DownloadManager+Plex.swift"
     private static let storePath = "Labstream/Capabilities/Downloads/Core/DownloadStore.swift"
     private static let contentViewPath = "Labstream/Shared/App/ContentView.swift"
-
-    /// S1 (#482, fixed). `releaseInFlight` in its default mode cancels both coordinator owners of
-    /// an attempt: the attempt's and the poster's. Several callers keep the row and its attempt
-    /// afterwards (a Plex prep poller that finds no session, for one). A cancelled owner is
-    /// reopened only by a fetch-entry command. The poster fetch used to be the one fetch that sent
-    /// none, so every later poster fetch for that attempt threw `CancellationError` before it was
-    /// charged, for the rest of the launch. It now registers with an unpark, like every other kind.
-    @Test("S1: a poster fetch reopens its cancelled coordinator owner")
-    func posterFetchReopensItsCancelledOwner() throws {
-        let fetch = try #require(Self.appSource(
-            from: "    func fetchOptionalSideAsset(", to: "\n    /// Hooks can delay",
-            in: Self.coordinatorPath))
-        let cancel = try #require(Self.appSource(
-            from: "    func cancelOptionalSideAssetHydration(", to: "\n}",
-            in: Self.coordinatorPath))
-        let apply = try #require(Self.appSource(
-            from: "    func applyDownloadControl(", to: "\n    typealias FetchOperation",
-            in: Self.coordinatorPath))
-
-        // What the model relies on: a cancel ends both owners, and only a fetch entry
-        // (`registration`) reopens one.
-        #expect(cancel.contains("Self.posterSideAssetOwner(for: key)"))
-        #expect(apply.contains("if registration { cancelledDownloadOwners.remove(owner) }"))
-
-        let posterBranch = try #require(Self.slice(fetch, from: "if kind == .poster {", to: "} else {"))
-        #expect(posterBranch.contains("deliverOptionalSideAssetControl(.park(false)"),
-                "the poster fetch never reopens the owner that a kept-attempt cancel closed")
-        #expect(posterBranch.contains("fetchEntry: true"),
-                "only a fetch-entry (registration) command reopens a cancelled owner")
-    }
 
     /// F3 (#474) on this model (`Faithful-F3-finish-off-Chapters.cfg`). A user pause parks the
     /// attempt's owner and keeps its tasks registered. A forward-only transfer that finishes as
@@ -62,7 +20,7 @@ struct DownloadsFormalModelSideAssetsTests {
     /// repair pass starts nothing for a registered kind, so nothing unparked the owner until
     /// relaunch. The publishing finalizer's admission now does.
     @Test("F3: a body that finishes behind a user pause unparks its side assets")
-    func finishedBodyUnparksSideAssets() throws {
+    func finishedBodyUnparksSideAssets() {
         #expect(DownloadSideAssetParkPolicy.finishedBodyUnparks(
             isQueuePaused: false, isExemptFromQueuePause: false))
         #expect(DownloadSideAssetParkPolicy.finishedBodyUnparks(
@@ -76,55 +34,7 @@ struct DownloadsFormalModelSideAssetsTests {
         #expect(DownloadLifecycleReducer.reduce(
             paused, .bodyCaptured, facts: DownloadRowFacts(route: .forwardOnly))
             .state?.lifecycle == .finalizing)
-
-        let broker = try #require(Self.appSource(
-            from: "        self.session.onFinalizerRequest = {",
-            to: "\n        self.session.onRevalidationProbeDeferred", in: Self.managerPath))
-        let unpark = try #require(broker.range(
-            of: "self.unparkOptionalSideAssetsForFinishedBody(request.attemptKey)"))
-        let start = try #require(broker.range(of: "self.downloadWorkRegistry.startIfAbsent("))
-        #expect(unpark.lowerBound < start.lowerBound)
-        let helper = try #require(Self.appSource(
-            from: "    func unparkOptionalSideAssetsForFinishedBody(", to: "\n    }\n",
-            in: Self.managerPath))
-        #expect(helper.contains("DownloadSideAssetParkPolicy.finishedBodyUnparks("))
-        #expect(helper.contains("setOptionalSideAssetHydrationParked(false, for: key)"))
     }
-
-    /// S2 (#483, fixed). Behind Pause All every non-poster fetch entry parks the attempt's
-    /// coordinator owner, whatever the row's lifecycle. Pause All sends a completed (or
-    /// finalizing) row no command, but its side-asset tasks keep running, and the next fetch entry
-    /// of one of them (the next subtitle stream, trickplay tiles) parks the owner and everything
-    /// queued under it. Resume All re-admits paused and failed rows only, and the repair pass it
-    /// runs starts a kind only when the registry holds no task of that kind, so nothing entered a
-    /// new fetch and nothing unparked the owner until relaunch. Resume All now unparks every row
-    /// that is not itself paused.
-    @Test("S2: Resume All unparks the side assets of a completed row")
-    func resumeAllUnparksCompletedRows() throws {
-        // The pure half: Resume All does not re-admit a row that is already playable.
-        #expect(!DownloadQueueToolbarPolicy.shouldRetryWhenResumingQueue(.complete))
-        #expect(!DownloadQueueToolbarPolicy.shouldRetryWhenResumingQueue(.unverified))
-
-        let fetch = try #require(Self.appSource(
-            from: "    func fetchOptionalSideAsset(", to: "\n    /// Hooks can delay",
-            in: Self.coordinatorPath))
-        let resumeQueue = try #require(Self.appSource(
-            from: "    public func resumeQueue() {", to: "\n    /// Auth restore",
-            in: Self.managerPath))
-        #expect(resumeQueue.contains("rehydrateMissingOptionalSideAssetsForCompletedRows"))
-
-        let entryParksAnyLifecycle = fetch.contains(
-            "|| (isQueuePaused && !admission.isExempt(key.ratingKey))")
-        let resumeAllUnparks = resumeQueue.contains("setOptionalSideAssetHydrationParked(false")
-            || resumeQueue.contains("deliverOptionalSideAssetControl(")
-        #expect(resumeAllUnparks || !entryParksAnyLifecycle,
-                "a completed row parked behind Pause All is never unparked by Resume All")
-        // The model's fix unparks every row that is not paused (a completed row included) and
-        // leaves a paused row to its own resume.
-        #expect(resumeQueue.contains("where record.lifecycle != .paused"))
-    }
-
-    // S5 runs the three repair-pass interleavings in SideAssetRefreshReviewTests.
 
     /// S6 (#494, fixed). Launch restores the selected backend's session, then used to hydrate
     /// only the other backends that own active work or journaled server cleanup. A completed row
@@ -193,22 +103,13 @@ struct DownloadsFormalModelSideAssetsTests {
             Media(id: 1, part: [part(10, "sd"), part(11, nil)]),
         ])
 
-        // What the model relies on: both call sites pass the chosen media and part index, the
-        // same indexes the transfer and the subtitle repair use.
+        // Check which Part the initial transfer selects. The native manager test
+        // completedRepairDispatchesOnlyForTheSavedPart observes the actual repair URLs.
         let initial = try #require(Self.appSource(
             from: "        cachePlexBIF(for: attemptKey, item: item, mediaIndex: mediaIndex,",
             to: "\n        let initialRoute", in: Self.plexPath))
         #expect(initial.contains("partIndex: partIndex, sourcePartID: chosenMedia?.part[safe: partIndex]?.id"))
         #expect(initial.contains("let staticPart = chosenMedia?.part[safe: partIndex]"))
-        let repair = try #require(Self.appSource(
-            from: "                    self.cachePlexBIF(for: attemptKey, item: currentItem, mediaIndex: mediaIndex,",
-            to: "\n                }", in: Self.sideCachePath))
-        #expect(repair.contains("partIndex: partIndex, sourcePartID: sourcePartID,"))
-        let cache = try #require(Self.appSource(
-            from: "    func cachePlexBIF(for attemptKey:", to: "\n        guard let sourceIdentity",
-            in: Self.sideCachePath))
-        #expect(cache.contains("from: item, mediaIndex: mediaIndex, partIndex: partIndex,"))
-        #expect(cache.contains("sourcePartID: sourcePartID)"))
 
         #expect(DownloadSideAssetPolicy.selectedPlexBIFPart(from: onlyChosenHasBIF, mediaIndex: 0, partIndex: 1)?.id == 11,
                 "the downloaded part's BIF is requested")
@@ -226,7 +127,7 @@ struct DownloadsFormalModelSideAssetsTests {
     /// the refreshed item no longer has selects nothing
     /// (`side-assets/Current-503-RepairByPartID`; `Faithful-503-off-*` keep the old behaviour).
     @Test("#503: the Plex repair resolves the downloaded part by its persisted ID")
-    func plexRepairResolvesThePartByItsPersistedID() throws {
+    func plexRepairResolvesThePartByItsPersistedID() {
         func part(_ id: Int, _ indexes: String?) -> Part {
             Part(id: id, key: "/library/parts/\(id)", indexes: indexes)
         }
@@ -250,15 +151,11 @@ struct DownloadsFormalModelSideAssetsTests {
         #expect(DownloadSideAssetPolicy.selectedPlexBIFPart(
             from: gone, mediaIndex: 0, partIndex: 0, sourcePartID: 10) == nil)
 
-        // What the model relies on: the repair passes the persisted ID to both lookups and no
-        // longer indexes the refreshed item itself.
-        let repair = try #require(Self.appSource(
-            from: "            let sourcePartID = metadata.sourcePartID",
-            to: "\n        case .jellyfin:", in: Self.sideCachePath))
-        #expect(repair.contains("partIndex: partIndex, sourcePartID: sourcePartID,"))
-        #expect(repair.contains("DownloadSideAssetPolicy.plexRepairPart("))
-        #expect(!repair.contains("currentItem.media?[safe: mediaIndex]"),
-                "the subtitle repair looks the part up by index")
+        // Legacy metadata still has valid indices. They cannot prove identity.
+        #expect(DownloadSideAssetPolicy.plexRepairPart(
+            from: reordered, mediaIndex: 0, partIndex: 0, sourcePartID: nil) == nil)
+        #expect(DownloadSideAssetPolicy.selectedPlexBIFPart(
+            from: reordered, mediaIndex: 0, partIndex: 0, sourcePartID: nil) == nil)
     }
 
     /// #504 case 1 (fixed). The completed-row inventory is derived from the saved chapters, so a
@@ -307,42 +204,9 @@ struct DownloadsFormalModelSideAssetsTests {
     /// which asks the same selector, omitted the poster. An empty or blank field is now absent
     /// (`side-assets/Current-504-EmptyThumb`; `Faithful-504-off-EmptyThumb`).
     @Test("#504: an empty artwork field falls back to the next valid one")
-    func emptyArtworkFieldFallsBack() throws {
+    func emptyArtworkFieldFallsBack() {
         #expect(DownloadSideAssetPolicy.offlinePosterRef(for: MediaItem(
             ratingKey: "m", title: "Movie", type: "movie", thumb: "", art: "/art")) == "/art")
-        // The inventory and the poster fetches all ask this selector.
-        let inventory = try #require(Self.appSource(
-            from: "    static func missingKinds(record:", to: "\n        switch backend {",
-            in: Self.servicePath))
-        #expect(inventory.contains("DownloadSideAssetPolicy.offlinePosterRef(for: item)"))
-    }
-
-    /// S8. A side-asset promotion snapshots the row's mutation generation, then checks it again
-    /// just before the rename and gives up if any writer touched the row in between: a lifecycle
-    /// or progress write of the transfer, or another side asset of the same row being confirmed.
-    /// The row is still live and still the same attempt and source. No caller retries: the fetched
-    /// payload is dropped, the dispatch stays charged, and the asset waits for the next repair
-    /// edge.
-    @Test("S8: a promotion survives an unrelated write to its row")
-    func promotionSurvivesAnUnrelatedRowWrite() throws {
-        let promote = try #require(Self.appSource(
-            from: "    private func promoteAttemptStagingFile(", to: "\n    /// Retire an obsolete private side-cache staging",
-            in: Self.storePath))
-        let tail = try #require(Self.appSource(
-            from: "    nonisolated static func promoteSideAsset(", to: "\n}", in: Self.sideCachePath))
-
-        // What the model relies on: every row write advances the generation, and the caller
-        // maps anything but `.promoted` to failure.
-        let store = try #require(Self.appSource(
-            from: "    private func setRowLocked(", to: "\n    private var rows", in: Self.storePath))
-        #expect(store.contains("rowMutationGenerations[ratingKey, default: 0] &+= 1"))
-        #expect(tail.contains("stagingURL: stagingURL, to: stableURL) == .promoted"))
-
-        withKnownIssue("TLA+ finding S8 (#496): a concurrent write to the row makes a side-asset promotion give up") {
-            #expect(!promote.contains(
-                        "guard lock.withLock({ rowMutationGenerations[key.ratingKey, default: 0] == snapshot.0 }) else { return .staleOrMissingOwner }"),
-                    "the pre-rename check fails on any row write, and nothing retries")
-        }
     }
 
     /// The store facts the model's Delete relies on: the deletion intent lists the paths a rename
@@ -386,12 +250,6 @@ struct DownloadsFormalModelSideAssetsTests {
         #expect(trickplay.contains("guard !tileRelatives.isEmpty else { return }"))
         #expect(trickplay.contains("jellyfinPlaylist: playlistURL.lastPathComponent)"))
 
-        let resources = try #require(Self.appSource(
-            from: "    static func retryResources(for kind:", to: "\n        case .textSubtitles:",
-            in: Self.servicePath))
-        #expect(resources.contains("case .jellyfinTrickPlay:"))
-        #expect(resources.contains("return [\"playlist\"]"))
-
         // A tile that failed keeps a line in the local playlist, so the inventory still sees it.
         let sanitized = JellyfinTrickPlayOfflineCachePlanner.sanitizedPlaylist(
             "#EXTM3U\n0.jpg?ApiKey=secret\n1.jpg?ApiKey=secret",
@@ -399,23 +257,7 @@ struct DownloadsFormalModelSideAssetsTests {
         #expect(sanitized == "#EXTM3U\nlocal.tile.0.jpg\n1.jpg")
     }
 
-    /// The model's bounds stand for these values: `MaxDispatch` for the per-launch retry budget
-    /// and `MaxConcurrent` for the per-origin request cap. The configs use smaller numbers.
-    @Test("The retry budget and the request cap the model abstracts")
-    func modelBoundsNameTheShippingLimits() throws {
-        let service = try #require(Self.appSource(
-            from: "struct DownloadSideAssetRetryBudget {", to: "\n}", in: Self.servicePath))
-        #expect(service.contains("static let defaultMaximumDispatches = 5"))
-        let policy = try #require(Self.appSource(
-            from: "struct SideAssetRequestPolicy:", to: "\n    init(", in: Self.coordinatorPath))
-        #expect(policy.contains("maximumConcurrentRequests: 2"))
-    }
-
     private static func appSource(from start: String, to end: String, in relativePath: String) -> String? {
         RepositorySourceReader.slice(from: start, to: end, in: relativePath)
-    }
-
-    private static func slice(_ text: String, from start: String, to end: String) -> String? {
-        RepositorySourceReader.slice(text, from: start, to: end)
     }
 }

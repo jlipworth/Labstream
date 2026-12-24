@@ -293,6 +293,18 @@ final class MacSidebarModel {
             guard snapshot.isCurrent(in: appModel),
                   appModel.activeBrowseSessionKey == capturedSession,
                   !Task.isCancelled else { return }
+            #if DEBUG
+            if DebugUIFixtureCatalog.isBrowseEnabled {
+                // Fixtures have no persisted user. Never read their visibility or open
+                // a first-run picker over a requested screenshot.
+                catalog = MacSidebarDestinationPolicy.catalog(serverIdentity: "fixture:\(snapshot.backend.rawValue)",
+                                                              candidates: candidates, hiddenIDs: [],
+                                                              supportsPlaylists: supportsPlaylists)
+                librarySources = sources
+                loadError = nil
+                return
+            }
+            #endif
             appModel.migrateLibraryVisibilityKeysIfNeeded(store: visibilityStore)
             let hidden = visibilityStore.hiddenIDs(forBackendKey: stableIdentity)
             let nextCatalog = MacSidebarDestinationPolicy.catalog(serverIdentity: stableIdentity,

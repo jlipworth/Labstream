@@ -63,9 +63,8 @@ struct CustomPlayerChrome: View {
     @State var mobileDisplayStatusTask: Task<Void, Never>?
     #if os(tvOS)
     @FocusState var tvPlayerFocus: TVPlayerFocus?
-    /// Scrub-stride acceleration bookkeeping for the remote timeline (see tvTimelineMove).
-    @State var tvScrubLastStepAt: Date = .distantPast
-    @State var tvScrubStreak: Int = 0
+    @State var tvFocusRequest: Task<Void, Never>?
+    @State var tvScrubSteps = TVScrubSteps()
     /// When `tvPlayerFocus` last changed — the "engine already resolved this press" guard in
     /// `tvHandleUnresolvedMove` (see ordering evidence there).
     @State var tvPlayerFocusChangedAt: Date = .distantPast
@@ -176,22 +175,27 @@ struct CustomPlayerChrome: View {
             // circles), placed from `MobilePlayerArrangement` (MobilePlayerChrome.swift).
             mobileChromeLayers
             #else
-            if shouldShowChrome, !tvSubmenuHidesTopChrome {
+            if shouldShowChrome, !tvSubmenuHidesChrome {
                 topChrome
+                    #if os(tvOS)
+                    .disabled(tvChromeHeldByPrompt)
+                    #endif
                     .transition(.opacity)
             }
 
-            transientStatusOverlay
-                #if os(tvOS)
-                // A full-width (card-height) section routes Up from ANY bottom-row button into
-                // the card, not just from buttons whose vertical projection overlaps it.
-                .frame(maxWidth: .infinity)
-                .focusSection()
-                #endif
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                .padding(.top, statusOverlayTopClearance)
-                .padding(.bottom, statusOverlayBottomClearance)
-                .padding(.horizontal, statusOverlayMargin)
+            if !tvSubmenuHidesChrome {
+                transientStatusOverlay
+                    #if os(tvOS)
+                    // A full-width (card-height) section routes Up from ANY bottom-row button into
+                    // the card, not just from buttons whose vertical projection overlaps it.
+                    .frame(maxWidth: .infinity)
+                    .focusSection()
+                    #endif
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    .padding(.top, statusOverlayTopClearance)
+                    .padding(.bottom, statusOverlayBottomClearance)
+                    .padding(.horizontal, statusOverlayMargin)
+            }
 
             offlineSubtitleOverlay
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -246,6 +250,11 @@ struct CustomPlayerChrome: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            #if os(tvOS)
+            // The server cannot start the stream until the viewer answers.
+            // Keep the transport visible, but out of the remote focus graph.
+            .disabled(tvChromeHeldByPrompt)
+            #endif
 
             if let selectedMenu {
                 GeometryReader { geo in
@@ -294,6 +303,9 @@ struct CustomPlayerChrome: View {
         .background(MacPlayerWindowReader(bridge: macWindowBridge))
         #endif
         #if os(tvOS)
+        // On a cold launch the full-screen presentation may become focusable
+        // after onAppear. Give the focus engine the same target as the command handler.
+        .defaultFocus($tvPlayerFocus, tvDefaultChromeFocus)
         // onMoveCommand fires once per press; a held Left/Right arrives here as repeats.
         .background(TVDirectionHoldMonitor { tvTimelineHoldRepeat($0) })
         .onMoveCommand { direction in
@@ -319,6 +331,7 @@ struct CustomPlayerChrome: View {
         }
         .onPlayPauseCommand {
             tvEvidenceLog("onPlayPauseCommand chromeVisible=\(shouldShowChrome)")
+            guard !tvChromeHeldByPrompt else { return }
             revealChrome()
             controller.togglePlayback()
             scheduleChromeHideIfNeeded()
@@ -364,6 +377,9 @@ struct CustomPlayerChrome: View {
             hideTask?.cancel()
             endHoverPreview()
             mobileDisplayStatusTask?.cancel()
+            #if os(tvOS)
+            tvFocusRequest?.cancel()
+            #endif
             #if os(macOS)
             removeMacKeyMonitor()
             #endif
@@ -449,10 +465,9 @@ struct CustomPlayerChrome: View {
         #endif
     }
 
-    /// tvOS treats an open submenu as modal: the top Close button leaves the hierarchy so remote
-    /// focus must live inside the popover, which is what routes Menu/Back to `closeMenu()`
-    /// (via the popover's `onExitCommand`) instead of dismissing the whole player presentation.
-    var tvSubmenuHidesTopChrome: Bool {
+    /// An open tvOS submenu owns focus. Hide the top Close button and center actions until
+    /// the menu closes so Back reaches the popover and restores its originating button.
+    var tvSubmenuHidesChrome: Bool {
         #if os(tvOS)
         selectedMenu != nil
         #else
@@ -476,7 +491,7 @@ struct CustomPlayerChrome: View {
     /// With chrome visible the status centers between the top bar and the bottom controls;
     /// with chrome hidden it centers in the (safe-area) frame the chrome is laid out in.
     var statusOverlayTopClearance: CGFloat {
-        let chrome = shouldShowChrome && !tvSubmenuHidesTopChrome ? topChromeOccupiedHeight : 0
+        let chrome = shouldShowChrome && !tvSubmenuHidesChrome ? topChromeOccupiedHeight : 0
         return chrome + statusOverlayMargin
     }
 
@@ -585,14 +600,23 @@ struct CustomPlayerChrome: View {
                 Button("Allow Video Transcoding") { controller.approveVideoTranscoding(generation: consentGeneration) }
                     .accessibilityIdentifier("playback.allowVideoTranscoding")
                     #if os(tvOS)
-                    .focused($tvPlayerFocus, equals: .statusPrimary)
+                    .focused($tvPlayerFocus, equals: .transcodeAllow)
                     #endif
                 Button("Not Now") { controller.declineVideoTranscoding(generation: consentGeneration) }
                     .accessibilityIdentifier("playback.declineVideoTranscoding")
+                    #if os(tvOS)
+                    .focused($tvPlayerFocus, equals: .transcodeDecline)
+                    #endif
             }
             .padding(24)
+            #if os(tvOS)
+            .frame(width: transportStatusLayout.cardWidth)
+            .multilineTextAlignment(.center)
+            .labstreamOverlayPlatter(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            #else
             .frame(maxWidth: 460)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+            #endif
         } else if let status = controller.transportStatus.activeStatus {
             CustomTransportStatusOverlay(status: status,
                                          stage: controller.transportStatus.stage,
@@ -829,6 +853,9 @@ struct CustomPlayerChrome: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .shadow(radius: 16)
         .allowsHitTesting(false)
+        #if os(tvOS)
+        .accessibilityElement(children: .ignore)
+        #endif
         .accessibilityLabel("Scrub preview")
     }
 
@@ -918,6 +945,10 @@ struct CustomPlayerChrome: View {
                 controller.cancelUpNext()
             }
             .buttonStyle(.bordered)
+            #if os(tvOS)
+            .focused($tvPlayerFocus, equals: .upNextCancel)
+            .accessibilityIdentifier("playback.upNext.cancel")
+            #endif
             Button("Play Now") {
                 revealChrome()
                 controller.playNextNow()
@@ -1250,6 +1281,7 @@ struct CustomPlayerChrome: View {
         revealChrome(keepVisible: true)
         selectedMenu = menu
         #if os(tvOS)
+        tvFocusRequest?.cancel()
         tvPlayerFocus = nil
         #endif
     }

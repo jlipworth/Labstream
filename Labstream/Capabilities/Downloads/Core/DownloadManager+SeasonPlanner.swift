@@ -223,9 +223,7 @@ extension DownloadManager {
                     context: "season_plan_source_missing")
                 return
             }
-            recordDownloadDiagnostic("downloads.admission_refresh_unavailable", fields: [
-                "download_id": .identifier(record.ratingKey),
-            ])
+            recordDownloadDiagnostic("downloads.admission_refresh_unavailable", for: record.ratingKey)
             return
         }
         // Refresh suspends before a start-attempt exists. Deletion/replacement must

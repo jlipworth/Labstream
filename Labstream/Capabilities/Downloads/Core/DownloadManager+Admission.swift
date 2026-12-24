@@ -15,18 +15,12 @@ extension DownloadManager {
             && record.admissionIntent == .retryRequested
     }
 
-    /// Forward-only rows a granted start may own while admission is open: a supervised start, or
-    /// a waiting row the pump may grant before reconcile reads it. Relaunch requeues an admitted
-    /// forward-only row with no task (Admission-A1, #475), which is right at startup, where no
-    /// start runs yet; foreground reconcile leaves these rows to `finishAdmittedStart` instead.
-    func forwardOnlyRowsAdmissionMayOwn() -> Set<String> {
-        store.allRatingKeys.filter { ratingKey in
-            guard let record = store.record(for: ratingKey),
-                  record.metadata?.resolvedResumeMode(ratingKey: ratingKey) == .liveForwardOnly else {
-                return false
-            }
-            return admission.supervised[ratingKey] != nil || isWaitingForAdmission(record)
-        }
+    /// A granted start may still be preparing its first task on either route. A waiting row
+    /// can receive a grant while foreground recovery is listing tasks (#475, #517).
+    func admissionMayOwnRow(_ ratingKey: String) -> Bool {
+        if admission.supervised[ratingKey] != nil { return true }
+        guard let record = store.record(for: ratingKey) else { return false }
+        return isWaitingForAdmission(record)
     }
 
     func admissionLane(for record: DownloadRecord) -> DownloadAdmissionLane {
@@ -191,11 +185,8 @@ extension DownloadManager {
         let generation = admission.beginSupervision(id, lane: lane, origin: origin)
         let firstStart = record.lifecycle == .planned
             && record.admissionIntent != .retryRequested
-        recordDownloadDiagnostic("downloads.admission_granted", fields: [
-            "download_id": .identifier(id),
-            "lane": .label(lane.rawValue),
-            "path": .label(firstStart ? "first_start" : "retry"),
-        ])
+        recordDownloadDiagnostic("downloads.admission_granted", for: id,
+            fields: ["lane": .label(lane.rawValue), "path": .label(firstStart ? "first_start" : "retry")])
         // A granted retry runs its synchronous part now (a row Resume reacts in the same turn),
         // then supervision waits for the retry's spawned work.
         let retryWork = firstStart
@@ -322,10 +313,7 @@ extension DownloadManager {
 
     private func noteAdmissionDeferral(_ id: String, reason: String) {
         admission.recordDeferral(id)
-        recordDownloadDiagnostic("downloads.admission_deferred", fields: [
-            "download_id": .identifier(id),
-            "reason": .label(reason),
-        ])
+        recordDownloadDiagnostic("downloads.admission_deferred", for: id, fields: ["reason": .label(reason)])
     }
 
     // MARK: - Requests
@@ -419,11 +407,8 @@ extension DownloadManager {
         guard startupRecoveryState == .ready else {
             lastError[id] = .transferFailed(
                 "Downloads are paused while recovery is completed. Retry recovery first.")
-            recordDownloadDiagnostic("downloads.start_blocked", fields: [
-                "download_id": .identifier(id),
-                "backend": .label(backend.rawValue),
-                "reason": .label("startup_admission_closed"),
-            ])
+            recordDownloadDiagnostic("downloads.start_blocked", for: id,
+                fields: DownloadDiagnostics.backend(backend.rawValue, reason: "startup_admission_closed"))
             refreshRecords()
             return
         }
@@ -449,9 +434,7 @@ extension DownloadManager {
                 mediaSourceIDOverride: mediaSourceIDOverride, estimatedBytes: nil, shouldStart: true)
             guard let seed = plannedSeedRecord(for: plan),
                   case .applied = await persistPlannedSeeds([seed]) else {
-                recordDownloadDiagnostic("downloads.admission_wait_save_failed", fields: [
-                    "download_id": .identifier(id),
-                ])
+                recordDownloadDiagnostic("downloads.admission_wait_save_failed", for: id)
                 lastError[id] = .transferFailed(
                     "The download could not be queued. Check available storage and try again.")
                 refreshRecords()
@@ -492,10 +475,8 @@ extension DownloadManager {
         guard DownloadAdmissionPolicy.mayEnter(
             lane, id: ratingKey, server: admissionServerKey(forID: ratingKey),
             occupants: admissionOccupants(store.records), limits: admission.limits) else {
-            recordDownloadDiagnostic("downloads.admission_lane_full", fields: [
-                "download_id": .identifier(ratingKey),
-                "lane": .label(lane.rawValue),
-            ])
+            recordDownloadDiagnostic("downloads.admission_lane_full", for: ratingKey,
+                fields: ["lane": .label(lane.rawValue)])
             return false
         }
         if let supervision = admission.supervised[ratingKey] {
@@ -592,8 +573,7 @@ extension DownloadManager {
                 id: id, occupants: admissionOccupants(store.records), limits: admission.limits) {
                 staticHandoffReservations[id] = token
                 if waiting {
-                    recordDownloadDiagnostic("downloads.handoff_granted", fields: [
-                        "download_id": .identifier(id),
+                    recordDownloadDiagnostic("downloads.handoff_granted", for: id, fields: [
                         "backend": .label(backend),
                         "waited_seconds": .int(Int(admission.now() - startedAt)),
                     ])
@@ -605,10 +585,7 @@ extension DownloadManager {
                 staticHandoffSequence += 1
                 staticHandoffWaiters[id] = (token, staticHandoffSequence)
                 optimizeState[id] = DownloadRowStatusCaptionPolicy.serverPrepReadyState
-                recordDownloadDiagnostic("downloads.handoff_waiting", fields: [
-                    "download_id": .identifier(id),
-                    "backend": .label(backend),
-                ])
+                recordDownloadDiagnostic("downloads.handoff_waiting", for: id, fields: ["backend": .label(backend)])
                 refreshRecords()
             }
             #if DEBUG

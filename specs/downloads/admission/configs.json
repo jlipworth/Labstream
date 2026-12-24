@@ -21,46 +21,242 @@
       "FixRelaunchKeepsUnstarted": "TRUE",
       "ForegroundReconcile": "FALSE",
       "FixReconcileSkipsChanged": "TRUE",
+      "AllowRecoveryFailure": "FALSE",
+      "FixRecoveryRetry": "FALSE",
+      "FixStaticSnapshot": "TRUE",
+      "FixExemptToolbar": "FALSE",
+      "FixDeferralFence": "FALSE",
       "BoundEnvironment": "TRUE",
       "EnvBudget": "0"
     },
-    "invariants": ["TypeOK"]
+    "invariants": [
+      "TypeOK",
+      "LaneCapRespected",
+      "LiveTasksWithinCap",
+      "OccupancyBoundedByHistory",
+      "DaemonTasksBounded",
+      "ActiveRowHasOwner",
+      "NothingGrantedBeforeRecovery",
+      "QueuePauseHolds",
+      "ExemptOnlyWhilePaused",
+      "UserPauseHolds"
+    ],
+    "properties": [
+      "GrantRespectsObservedOccupancy",
+      "FirstStartGoesThroughWindow",
+      "PauseKeepsFirstStart",
+      "OutageDefersFirstStart",
+      "RelaunchKeepsUnstartedRow"
+    ]
+  },
+  "presets": {
+    "DownloadsRedrive": {
+      "spec": "DownloadsRedrive",
+      "specification": "FairSpec",
+      "check_deadlock": false,
+      "constants": {
+        "Starts": "{\"refresh\", \"noCheckpoint\", \"partial\", \"live\"}",
+        "Mutation": "\"none\""
+      },
+      "invariants": ["TypeOK", "PauseStopsRetry", "PauseStopsTransfer", "LiveTaskNotDuplicated", "SupervisedStartPreserved"],
+      "properties": ["SnapshotSkipsPaused", "InterruptedWorkResumes", "RecoveryFinishes"]
+    },
+    "DownloadsSeasonRefresh": {
+      "spec": "DownloadsSeasonRefresh",
+      "specification": "FairSpec",
+      "check_deadlock": false,
+      "constants": { "AllowResume": "FALSE", "FixRefreshFence": "FALSE", "Mutation": "\"none\"" },
+      "invariants": ["TypeOK"],
+      "properties": ["OnlyCurrentRefreshDecides"]
+    },
+    "DownloadsSeasonQueue": {
+      "spec": "DownloadsSeasonQueue",
+      "specification": "FairSpec",
+      "check_deadlock": false,
+      "constants": {
+        "Count": "4",
+        "Prep": "FALSE",
+        "RetryFirst": "FALSE",
+        "FixRetryOrder": "FALSE",
+        "FixSpacing": "FALSE",
+        "Mutation": "\"none\""
+      },
+      "invariants": ["TypeOK", "GrantsNeedProof"],
+      "properties": ["GrantsRespectBarrier", "PassBound", "ConfirmedWorkProgresses"]
+    },
+    "DownloadsAdmissionProof": {
+      "spec": "DownloadsAdmissionProof",
+      "specification": "FairSpec",
+      "check_deadlock": false,
+      "constants": { "MaxRequests": "2", "CanFail": "TRUE", "FixRecheck": "FALSE", "Mutation": "\"none\"" },
+      "invariants": ["TypeOK", "GrantRequiresCommit", "PauseFencesProof"]
+    }
   },
   "configs": {
+    "Redrive-Current-A10-RespectPause": {
+      "preset": "DownloadsRedrive",
+      "expect": "pass"
+    },
+    "Redrive-Mutant-IncludePaused": {
+      "preset": "DownloadsRedrive",
+      "expect": "violation SnapshotSkipsPaused",
+      "constants": { "Mutation": "\"includePaused\"" }
+    },
+    "Redrive-Faithful-A10-off": {
+      "preset": "DownloadsRedrive",
+      "expect": "violation PauseStopsRetry",
+      "constants": { "Mutation": "\"ignorePause\"" }
+    },
+    "Redrive-Faithful-A10-off-PauseDuringListing": {
+      "preset": "DownloadsRedrive",
+      "expect": "violation PauseStopsTransfer",
+      "constants": { "Starts": "{\"noCheckpoint\"}", "Mutation": "\"ignorePause\"" },
+      "invariants_remove": ["PauseStopsRetry"]
+    },
+    "Redrive-Mutant-NoRetryFromCheckpoint": {
+      "preset": "DownloadsRedrive",
+      "expect": "violation TEMPORAL InterruptedWorkResumes",
+      "constants": { "Starts": "{\"partial\"}", "Mutation": "\"skipRetry\"" }
+    },
+    "Redrive-Mutant-NoRetryFromZero": {
+      "preset": "DownloadsRedrive",
+      "expect": "violation TEMPORAL InterruptedWorkResumes",
+      "constants": { "Starts": "{\"noCheckpoint\"}", "Mutation": "\"skipRetry\"" }
+    },
+    "Redrive-Mutant-NoDispatch": {
+      "preset": "DownloadsRedrive",
+      "expect": "violation TEMPORAL",
+      "constants": { "Mutation": "\"skipDispatch\"" },
+      "properties": ["RecoveryFinishes"]
+    },
+    "SeasonRefresh-Current-PauseOrReplace": {
+      "preset": "DownloadsSeasonRefresh",
+      "expect": "pass"
+    },
+    "SeasonRefresh-Mutant-IgnoreID": {
+      "preset": "DownloadsSeasonRefresh",
+      "expect": "violation OnlyCurrentRefreshDecides",
+      "constants": { "Mutation": "\"ignoreID\"" }
+    },
+    "SeasonRefresh-Mutant-IgnoreStatus": {
+      "preset": "DownloadsSeasonRefresh",
+      "expect": "violation OnlyCurrentRefreshDecides",
+      "constants": { "Mutation": "\"ignoreStatus\"" }
+    },
+    "SeasonRefresh-Finding-A9-Readmitted": {
+      "preset": "DownloadsSeasonRefresh",
+      "expect": "violation OnlyCurrentRefreshDecides",
+      "constants": { "AllowResume": "TRUE" }
+    },
+    "SeasonRefresh-Proposed-A9-CheckGeneration": {
+      "preset": "DownloadsSeasonRefresh",
+      "expect": "pass",
+      "constants": { "AllowResume": "TRUE", "FixRefreshFence": "TRUE" },
+      "properties": ["OnlyCurrentRefreshDecides", "RetryResolves"]
+    },
+    "SeasonRefresh-Mutant-DropRetry": {
+      "preset": "DownloadsSeasonRefresh",
+      "expect": "violation TEMPORAL RetryResolves",
+      "constants": { "AllowResume": "TRUE", "FixRefreshFence": "TRUE", "Mutation": "\"dropRetry\"" },
+      "properties": ["OnlyCurrentRefreshDecides", "RetryResolves"]
+    },
+    "SeasonQueue-Liveness-Static": {
+      "preset": "DownloadsSeasonQueue",
+      "expect": "pass",
+      "constants": { "RetryFirst": "TRUE" }
+    },
+    "SeasonQueue-Liveness-Prep": {
+      "preset": "DownloadsSeasonQueue",
+      "expect": "pass",
+      "constants": { "Prep": "TRUE" },
+      "invariants_add": ["PlanOrder"]
+    },
+    "SeasonQueue-Finding-A6-RetryOrder": {
+      "preset": "DownloadsSeasonQueue",
+      "expect": "violation PlanOrder",
+      "specification": "Spec",
+      "constants": { "Count": "2", "RetryFirst": "TRUE" },
+      "invariants_add": ["PlanOrder"],
+      "properties": []
+    },
+    "SeasonQueue-Proposed-A6-NoteRetries": {
+      "preset": "DownloadsSeasonQueue",
+      "expect": "pass",
+      "constants": { "RetryFirst": "TRUE", "FixRetryOrder": "TRUE" },
+      "invariants_add": ["PlanOrder"]
+    },
+    "SeasonQueue-Finding-A7-EarlyPump": {
+      "preset": "DownloadsSeasonQueue",
+      "expect": "violation SpacingBound",
+      "specification": "Spec",
+      "constants": { "Count": "3", "Prep": "TRUE" },
+      "invariants_add": ["SpacingBound"],
+      "properties": []
+    },
+    "SeasonQueue-Proposed-A7-RememberWindow": {
+      "preset": "DownloadsSeasonQueue",
+      "expect": "pass",
+      "constants": { "Count": "6", "Prep": "TRUE", "FixSpacing": "TRUE" },
+      "invariants_add": ["PlanOrder", "SpacingBound"]
+    },
+    "SeasonQueue-Mutant-EarlyGrant": {
+      "preset": "DownloadsSeasonQueue",
+      "expect": "violation GrantsNeedProof",
+      "specification": "Spec",
+      "constants": { "Prep": "TRUE", "Mutation": "\"early\"" },
+      "properties": []
+    },
+    "SeasonQueue-Mutant-NoSpacingWake": {
+      "preset": "DownloadsSeasonQueue",
+      "expect": "violation TEMPORAL",
+      "constants": { "Prep": "TRUE", "Mutation": "\"noWake\"" },
+      "properties": ["ConfirmedWorkProgresses"]
+    },
+    "AdmissionProof-Current-Fence": {
+      "preset": "DownloadsAdmissionProof",
+      "expect": "pass",
+      "specification": "Spec"
+    },
+    "AdmissionProof-Liveness-NoFailure": {
+      "preset": "DownloadsAdmissionProof",
+      "expect": "pass",
+      "constants": { "CanFail": "FALSE" },
+      "properties": ["DurableRequestServed"]
+    },
+    "AdmissionProof-Finding-A4-LateCommit": {
+      "preset": "DownloadsAdmissionProof",
+      "expect": "violation TEMPORAL",
+      "note": "DurableRequestServed fails after the waiter returns and the dirty request later commits.",
+      "constants": { "MaxRequests": "1" },
+      "properties": ["DurableRequestServed"]
+    },
+    "AdmissionProof-Proposed-A4-Recheck": {
+      "preset": "DownloadsAdmissionProof",
+      "expect": "pass",
+      "constants": { "FixRecheck": "TRUE" },
+      "properties": ["DurableRequestServed"]
+    },
+    "AdmissionProof-Mutant-IgnoreProof": {
+      "preset": "DownloadsAdmissionProof",
+      "expect": "violation GrantRequiresCommit",
+      "specification": "Spec",
+      "constants": { "Mutation": "\"ignoreProof\"" }
+    },
+    "AdmissionProof-Mutant-IgnoreID": {
+      "preset": "DownloadsAdmissionProof",
+      "expect": "violation GrantRequiresCommit",
+      "specification": "Spec",
+      "constants": { "Mutation": "\"ignoreID\"" }
+    },
     "Current-CapLowered": {
       "expect": "pass",
       "constants": { "CapChoices": "{1, 2}", "AsyncCancel": "TRUE", "EnvBudget": "3" },
-      "invariants": [
-        "TypeOK",
-        "OccupancyBoundedByHistory",
-        "DaemonTasksBounded",
-        "ActiveRowHasOwner",
-        "NothingGrantedBeforeRecovery",
-        "QueuePauseHolds",
-        "ExemptOnlyWhilePaused",
-        "UserPauseHolds"
-      ],
-      "properties": [
-        "GrantRespectsObservedOccupancy",
-        "FirstStartGoesThroughWindow",
-        "PauseKeepsFirstStart",
-        "OutageDefersFirstStart",
-        "RelaunchKeepsUnstartedRow"
-      ]
+      "invariants_remove": ["LaneCapRespected", "LiveTasksWithinCap"]
     },
     "Current-EmbyReuse": {
       "expect": "pass",
       "constants": { "Rows": "{r1, r2, r3}", "ForwardRows": "{}", "ReuseRows": "{r3}", "EnvBudget": "3" },
-      "invariants": [
-        "TypeOK",
-        "OccupancyBoundedByHistory",
-        "DaemonTasksBounded",
-        "ActiveRowHasOwner",
-        "NothingGrantedBeforeRecovery",
-        "QueuePauseHolds",
-        "ExemptOnlyWhilePaused",
-        "UserPauseHolds"
-      ],
+      "invariants_remove": ["LaneCapRespected", "LiveTasksWithinCap"],
       "properties": [
         "GrantRespectsObservedOccupancy",
         "FirstStartGoesThroughWindow",
@@ -71,18 +267,6 @@
     "Current-Foreground": {
       "expect": "pass",
       "constants": { "Rows": "{r1}", "ForegroundReconcile": "TRUE", "BoundEnvironment": "FALSE" },
-      "invariants": [
-        "TypeOK",
-        "LaneCapRespected",
-        "LiveTasksWithinCap",
-        "OccupancyBoundedByHistory",
-        "DaemonTasksBounded",
-        "ActiveRowHasOwner",
-        "NothingGrantedBeforeRecovery",
-        "QueuePauseHolds",
-        "ExemptOnlyWhilePaused",
-        "UserPauseHolds"
-      ],
       "properties": [
         "GrantRespectsObservedOccupancy",
         "FirstStartGoesThroughWindow",
@@ -95,78 +279,22 @@
     "Current-ForegroundMixed": {
       "expect": "pass",
       "constants": { "ForegroundReconcile": "TRUE", "EnvBudget": "4" },
-      "properties": ["RelaunchKeepsUnstartedRow", "ForegroundKeepsSupervisedStart"]
+      "invariants": ["TypeOK"],
+      "properties": ["RelaunchKeepsUnstartedRow", "ForegroundKeepsSupervisedStart", "ForegroundKeepsStaticStart"]
     },
     "Current-Mixed": {
       "expect": "pass",
-      "constants": { "MaxTotal": "1", "BoundEnvironment": "FALSE" },
-      "invariants": [
-        "TypeOK",
-        "LaneCapRespected",
-        "LiveTasksWithinCap",
-        "OccupancyBoundedByHistory",
-        "DaemonTasksBounded",
-        "ActiveRowHasOwner",
-        "NothingGrantedBeforeRecovery",
-        "QueuePauseHolds",
-        "ExemptOnlyWhilePaused",
-        "UserPauseHolds"
-      ],
-      "properties": [
-        "GrantRespectsObservedOccupancy",
-        "FirstStartGoesThroughWindow",
-        "PauseKeepsFirstStart",
-        "OutageDefersFirstStart",
-        "RelaunchKeepsUnstartedRow"
-      ]
+      "constants": { "MaxTotal": "1", "BoundEnvironment": "FALSE" }
     },
     "Current-ThreeRows": {
       "expect": "pass",
       "symmetry": "RowSymmetry",
-      "constants": { "Rows": "{r1, r2, r3}", "ForwardRows": "{r1, r2}", "EnvBudget": "3" },
-      "invariants": [
-        "TypeOK",
-        "LaneCapRespected",
-        "LiveTasksWithinCap",
-        "OccupancyBoundedByHistory",
-        "DaemonTasksBounded",
-        "ActiveRowHasOwner",
-        "NothingGrantedBeforeRecovery",
-        "QueuePauseHolds",
-        "ExemptOnlyWhilePaused",
-        "UserPauseHolds"
-      ],
-      "properties": [
-        "GrantRespectsObservedOccupancy",
-        "FirstStartGoesThroughWindow",
-        "PauseKeepsFirstStart",
-        "OutageDefersFirstStart",
-        "RelaunchKeepsUnstartedRow"
-      ]
+      "constants": { "Rows": "{r1, r2, r3}", "ForwardRows": "{r1, r2}", "EnvBudget": "3" }
     },
     "Current-TwoForward": {
       "expect": "pass",
       "symmetry": "RowSymmetry",
-      "constants": { "ForwardRows": "{r1, r2}", "BoundEnvironment": "FALSE" },
-      "invariants": [
-        "TypeOK",
-        "LaneCapRespected",
-        "LiveTasksWithinCap",
-        "OccupancyBoundedByHistory",
-        "DaemonTasksBounded",
-        "ActiveRowHasOwner",
-        "NothingGrantedBeforeRecovery",
-        "QueuePauseHolds",
-        "ExemptOnlyWhilePaused",
-        "UserPauseHolds"
-      ],
-      "properties": [
-        "GrantRespectsObservedOccupancy",
-        "FirstStartGoesThroughWindow",
-        "PauseKeepsFirstStart",
-        "OutageDefersFirstStart",
-        "RelaunchKeepsUnstartedRow"
-      ]
+      "constants": { "ForwardRows": "{r1, r2}", "BoundEnvironment": "FALSE" }
     },
     "Deep-CapLowered": {
       "expect": "pass",
@@ -178,52 +306,18 @@
         "AsyncCancel": "TRUE",
         "EnvBudget": "3"
       },
-      "invariants": [
-        "TypeOK",
-        "OccupancyBoundedByHistory",
-        "DaemonTasksBounded",
-        "ActiveRowHasOwner",
-        "NothingGrantedBeforeRecovery",
-        "QueuePauseHolds",
-        "ExemptOnlyWhilePaused",
-        "UserPauseHolds"
-      ],
-      "properties": [
-        "GrantRespectsObservedOccupancy",
-        "FirstStartGoesThroughWindow",
-        "PauseKeepsFirstStart",
-        "OutageDefersFirstStart",
-        "RelaunchKeepsUnstartedRow"
-      ]
+      "invariants_remove": ["LaneCapRespected", "LiveTasksWithinCap"]
     },
     "Deep-ThreeRows": {
       "expect": "pass",
       "tier": "deep",
       "symmetry": "RowSymmetry",
-      "constants": { "Rows": "{r1, r2, r3}", "ForwardRows": "{r1, r2}", "EnvBudget": "4" },
-      "invariants": [
-        "TypeOK",
-        "LaneCapRespected",
-        "LiveTasksWithinCap",
-        "OccupancyBoundedByHistory",
-        "DaemonTasksBounded",
-        "ActiveRowHasOwner",
-        "NothingGrantedBeforeRecovery",
-        "QueuePauseHolds",
-        "ExemptOnlyWhilePaused",
-        "UserPauseHolds"
-      ],
-      "properties": [
-        "GrantRespectsObservedOccupancy",
-        "FirstStartGoesThroughWindow",
-        "PauseKeepsFirstStart",
-        "OutageDefersFirstStart",
-        "RelaunchKeepsUnstartedRow"
-      ]
+      "constants": { "Rows": "{r1, r2, r3}", "ForwardRows": "{r1, r2}", "EnvBudget": "4" }
     },
     "Faithful-A1-off": {
       "expect": "violation RelaunchKeepsUnstartedRow",
       "constants": { "Rows": "{r1}", "FixRelaunchKeepsUnstarted": "FALSE", "BoundEnvironment": "FALSE" },
+      "invariants": ["TypeOK"],
       "properties": ["RelaunchKeepsUnstartedRow"]
     },
     "Faithful-A1-off-StaleSnapshot": {
@@ -241,58 +335,150 @@
       "expect": "violation GrantRespectsObservedOccupancy",
       "symmetry": "RowSymmetry",
       "constants": { "ForwardRows": "{r1, r2}", "FixB63": "FALSE", "BoundEnvironment": "FALSE" },
+      "invariants": ["TypeOK"],
       "properties": ["GrantRespectsObservedOccupancy"]
     },
     "Faithful-B65-off": {
       "expect": "violation FirstStartGoesThroughWindow",
       "symmetry": "RowSymmetry",
       "constants": { "ForwardRows": "{r1, r2}", "FixB65": "FALSE", "BoundEnvironment": "FALSE" },
+      "invariants": ["TypeOK"],
       "properties": ["FirstStartGoesThroughWindow"]
     },
     "Faithful-B65-off-Cap": {
       "expect": "violation GrantRespectsObservedOccupancy",
       "symmetry": "RowSymmetry",
       "constants": { "ForwardRows": "{r1, r2}", "FixB65": "FALSE", "BoundEnvironment": "FALSE" },
+      "invariants": ["TypeOK"],
       "properties": ["GrantRespectsObservedOccupancy"]
     },
     "Faithful-B66-off": {
       "expect": "violation ActiveRowHasOwner",
       "constants": { "Rows": "{r1}", "FixB66": "FALSE", "BoundEnvironment": "FALSE" },
-      "invariants_add": ["ActiveRowHasOwner"]
+      "invariants": ["TypeOK", "ActiveRowHasOwner"],
+      "properties": []
     },
     "Faithful-B67-off": {
       "expect": "violation OutageDefersFirstStart",
       "constants": { "Rows": "{r1}", "FixB67": "FALSE", "BoundEnvironment": "FALSE" },
+      "invariants": ["TypeOK"],
       "properties": ["OutageDefersFirstStart"]
+    },
+    "Faithful-A2-StaticSupervision": {
+      "expect": "violation ForegroundKeepsStaticStart",
+      "constants": { "Rows": "{r1}", "ForwardRows": "{}", "ForegroundReconcile": "TRUE", "FixStaticSnapshot": "FALSE", "EnvBudget": "1" },
+      "invariants": ["TypeOK"],
+      "properties": ["ForegroundKeepsStaticStart"]
+    },
+    "Current-A2-StaticSupervision": {
+      "expect": "pass",
+      "constants": { "Rows": "{r1}", "ForwardRows": "{}", "ForegroundReconcile": "TRUE", "BoundEnvironment": "FALSE" },
+      "invariants": ["TypeOK"],
+      "properties": ["ForegroundKeepsStaticStart"]
+    },
+    "Finding-A3-ExemptWait": {
+      "expect": "violation ExemptWaitOffersPauseAll",
+      "constants": { "Rows": "{r1}", "EnvBudget": "3" },
+      "invariants": ["TypeOK", "ExemptWaitOffersPauseAll"],
+      "properties": []
+    },
+    "Proposed-A3-ExemptWait": {
+      "expect": "pass",
+      "constants": { "FixExemptToolbar": "TRUE", "EnvBudget": "4" },
+      "invariants": ["TypeOK", "ExemptWaitOffersPauseAll", "QueuePauseHolds", "UserPauseHolds"],
+      "properties": []
+    },
+    "Finding-A5-LaunchProof": {
+      "expect": "violation TEMPORAL",
+      "note": "WaitingRowIsServed fails after the initial reconcile proof is lost.",
+      "specification": "FairSpec",
+      "constants": {
+        "Rows": "{r1}",
+        "ForwardRows": "{}",
+        "ForegroundReconcile": "TRUE",
+        "AllowRecoveryFailure": "TRUE",
+        "EnvBudget": "3"
+      },
+      "invariants": ["TypeOK", "NothingGrantedBeforeRecovery"],
+      "properties": ["WaitingRowIsServed"]
+    },
+    "Proposed-A5-LaunchRetry": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": {
+        "ForegroundReconcile": "TRUE",
+        "AllowRecoveryFailure": "TRUE",
+        "FixRecoveryRetry": "TRUE",
+        "EnvBudget": "3"
+      },
+      "invariants": ["TypeOK", "NothingGrantedBeforeRecovery"],
+      "properties": ["WaitingRowIsServed", "SupervisedStartEnds", "RecoveryCompletes"]
+    },
+    "Finding-A8-BackoffWrite": {
+      "expect": "violation GrantWaitsForBackoff",
+      "specification": "DeferralSpec",
+      "constants": { "Rows": "{r1}", "ForwardRows": "{}", "EnvBudget": "1" },
+      "invariants": ["TypeOK"],
+      "properties": ["GrantWaitsForBackoff"]
+    },
+    "Proposed-A8-KeepSupervision": {
+      "expect": "pass",
+      "specification": "DeferralFairSpec",
+      "constants": { "FixDeferralFence": "TRUE", "EnvBudget": "1" },
+      "properties": ["GrantWaitsForBackoff", "DeferralsDrain"]
+    },
+    "Mutant-A8-NoWake": {
+      "expect": "violation TEMPORAL DeferralsDrain",
+      "specification": "DeferralFairSpec",
+      "constants": {
+        "Rows": "{r1}",
+        "ForwardRows": "{}",
+        "FixDeferralFence": "TRUE",
+        "WakeAfterBackoff": "FALSE",
+        "EnvBudget": "1"
+      },
+      "properties": ["DeferralsDrain"]
+    },
+    "Liveness-Foreground": {
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "Rows": "{r1}", "ForwardRows": "{}", "ForegroundReconcile": "TRUE", "EnvBudget": "3" },
+      "invariants": ["TypeOK", "NothingGrantedBeforeRecovery"],
+      "properties": ["WaitingRowIsServed", "SupervisedStartEnds", "RecoveryCompletes"]
     },
     "Liveness-CapLowered": {
       "expect": "pass",
       "specification": "FairSpec",
       "constants": { "ForwardRows": "{}", "MaxTotal": "3", "CapChoices": "{1, 3}", "EnvBudget": "3" },
+      "invariants": ["TypeOK"],
       "properties": ["WaitingRowIsServed", "SupervisedStartEnds"]
     },
     "Liveness-OneForward": {
       "expect": "pass",
       "specification": "FairSpec",
       "constants": { "Rows": "{r1}", "EnvBudget": "5" },
+      "invariants": ["TypeOK"],
       "properties": ["WaitingRowIsServed", "SupervisedStartEnds"]
     },
     "Liveness-TwoForward": {
       "expect": "pass",
       "specification": "FairSpec",
       "constants": { "ForwardRows": "{r1, r2}", "EnvBudget": "3" },
+      "invariants": ["TypeOK"],
       "properties": ["WaitingRowIsServed", "SupervisedStartEnds"]
     },
     "Mutant-NoBackoffWake": {
       "expect": "violation TEMPORAL",
       "specification": "FairSpec",
       "constants": { "Rows": "{r1}", "WakeAfterBackoff": "FALSE", "EnvBudget": "2" },
+      "invariants": ["TypeOK"],
       "properties": ["WaitingRowIsServed"]
     },
     "Mutant-PauseErasesFirstStart": {
       "expect": "violation PauseKeepsFirstStart",
       "symmetry": "RowSymmetry",
       "constants": { "ForwardRows": "{r1, r2}", "MutantPauseErasesIntent": "TRUE", "BoundEnvironment": "FALSE" },
+      "invariants": ["TypeOK"],
       "properties": ["PauseKeepsFirstStart"]
     },
     "Mutant-StaleCap": {
@@ -304,6 +490,7 @@
         "MutantStaleCap": "TRUE",
         "EnvBudget": "3"
       },
+      "invariants": ["TypeOK"],
       "properties": ["GrantRespectsObservedOccupancy"]
     }
   }

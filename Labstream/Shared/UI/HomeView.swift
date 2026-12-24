@@ -10,7 +10,8 @@ struct HomeView: View {
     @Environment(\.labstreamCompactWidth) private var compactWidth
     @Environment(\.labstreamHomeUsesDenseSectionSpacing) private var denseSectionSpacing
 
-    @State private var hubs: [Hub] = []
+    /// Project Plex hubs once per load so empty state, focus and rendering see the same rails.
+    @State private var visibleHubs: [Hub] = []
     @State private var mediaBrowserLibraries: [MediaBrowserHomeLibraryLink] = []
     @State private var mediaBrowserRails: [MediaBrowserHomeRail] = []
     @State private var loadState: BrowseLoadState = .idle
@@ -39,27 +40,25 @@ struct HomeView: View {
         ScrollView {
             BrowseStateContainer(state: loadState,
                                  errorTitle: "Couldn’t load Home",
+                                 onRetry: tvBrowseRetry { await load(force: true) },
                                  loading: { SkeletonRails() }) {
                 if appModel.activeBackend.isMediaBrowser {
                     mediaBrowserHome
-                } else if hubs.isEmpty {
+                } else if visibleHubs.isEmpty {
                     BrowseUnavailablePlaceholder(title: "Nothing here yet",
                                                  systemImage: "house",
-                                                 description: "No hubs returned by the server.",
+                                                 description: "Browse your libraries to find something to watch or listen to.",
                                                  minHeight: 360)
                 } else {
                     LazyVStack(alignment: .leading,
                                spacing: HomeLayoutMetrics.sectionSpacing(compact: compactWidth,
                                                                         denseSections: denseSectionSpacing)) {
-                        // Music un-hidden (#17 Phase 7): artists/albums stay in the
-                        // hubs; only TRACK items drop (rail cells have no play
-                        // affordance — v2, MUSIC-DESIGN §3.1).
-                        ForEach(hubs.hidingMusicTracks) { hub in
+                        ForEach(visibleHubs) { hub in
                             HubRail(hub: hub,
                                     destination: RailViewAllEligibility.plexRecentlyAdded(
                                         hub: hub, sessionIdentity: appModel.activeBrowseSessionKey),
                                     tvDefaultFocusNamespace:
-                                        hub.id == hubs.hidingMusicTracks.first?.id
+                                        hub.id == visibleHubs.first?.id
                                             ? homeFocusNamespace : nil,
                                     tvFocusBinding: $tvRailFocus)
                         }
@@ -117,7 +116,7 @@ struct HomeView: View {
                 // Capture the active backend as the item's origin (#100) so Play / watched /
                 // download resolve against the backend the item came from even if the user
                 // switches backends while this detail is still on the stack.
-                DetailView(item: item, originBackend: appModel.activeBackend)
+                DetailView.destination(for: item, originBackend: appModel.activeBackend)
             }
         }
         .navigationDestination(for: RailViewAllDestination.self) { destination in
@@ -170,14 +169,14 @@ struct HomeView: View {
         if appModel.activeBackend.isMediaBrowser {
             return mediaBrowserRails.first.map { "\(appModel.activeBackend.rawValue)-\($0.id)" }
         }
-        return hubs.hidingMusicTracks.first?.id
+        return visibleHubs.first?.id
     }
 
     private var tvFirstRailItemIDs: [String] {
         if appModel.activeBackend.isMediaBrowser {
             return mediaBrowserRails.first?.items.map(\.id) ?? []
         }
-        return hubs.hidingMusicTracks.first?.metadata.map(\.id) ?? []
+        return visibleHubs.first?.metadata.map(\.id) ?? []
     }
 
     @ViewBuilder
@@ -224,8 +223,15 @@ struct HomeView: View {
         let generation = loadGeneration
 
         #if DEBUG
-        if let fixture = DebugUIFixtureCatalog.homeContent(for: appModel.activeBackend) {
-            hubs = fixture.hubs
+        if let fixture = DebugUIFixtureCatalog.homeContent(for: appModel.activeBackend,
+                                                           sessionIdentity: appModel.activeBrowseSessionKey) {
+            #if os(tvOS)
+            if generation == 1, ProcessInfo.processInfo.arguments.contains("--ui-testing-fail-first-home") {
+                loadState = .failed("Couldn’t reach the server.")
+                return
+            }
+            #endif
+            visibleHubs = fixture.hubs.hidingMusicTracks
             mediaBrowserLibraries = fixture.mediaBrowserLibraries
             mediaBrowserRails = fixture.mediaBrowserRails
             loadedIdentity = activeIdentity
@@ -363,30 +369,30 @@ struct HomeView: View {
                 span.end(result: Task.isCancelled ? "cancelled" : "superseded")
                 return
             }
-            hubs = loadedHubs
+            visibleHubs = loadedHubs.hidingMusicTracks
             loadedIdentity = activeIdentity
             loadState = .loaded
             #if DEBUG || PERFORMANCE_AUDIT
             publicationCount = 1
-            let itemCount = hubs.reduce(0) { $0 + $1.metadata.count }
+            let itemCount = visibleHubs.reduce(0) { $0 + $1.metadata.count }
             firstContentSpan.end(
                 result: BrowsePerformanceMeasurementPolicy.firstContentResult(itemCount: itemCount),
                 fields: [
                 "content_present": itemCount > 0 ? 1 : 0,
-                "rail_count": hubs.count,
+                "rail_count": visibleHubs.count,
                 "item_count": itemCount,
                 "publication_count": publicationCount,
             ])
             span.end(fields: [
-                "hub_count": hubs.count,
-                "item_count": hubs.reduce(0) { $0 + $1.metadata.count },
+                "hub_count": loadedHubs.count,
+                "item_count": loadedHubs.reduce(0) { $0 + $1.metadata.count },
                 "publication_count": publicationCount,
             ])
             #endif
             // System integration (#24): make the just-browsed items findable in
             // Spotlight, and refresh the "Play <title> on Labstream" Siri phrase
             // vocabulary (drawn from the entity query's suggestions).
-            SpotlightIndexer.index(hubs.flatMap(\.metadata), server: service.session.baseURL)
+            SpotlightIndexer.index(loadedHubs.flatMap(\.metadata), server: service.session.baseURL)
             LabstreamShortcuts.updateAppShortcutParameters()
         } catch {
             guard generation == loadGeneration,
@@ -443,10 +449,10 @@ private struct HubRail: View {
     /// Non-nil on the screen's FIRST rail (tvOS): its leading card becomes the scope's
     /// default focus, so entering the content from the tab bar lands on card 1 instead of
     /// whichever card happens to sit geometrically beneath the focused tab button.
-    var tvDefaultFocusNamespace: Namespace.ID? = nil
+    let tvDefaultFocusNamespace: Namespace.ID?
     /// Shared per-card focus tracker for the WHOLE grid (tvOS): every rail reports, so
     /// a nil→card transition provably means focus entered from outside the grid.
-    var tvFocusBinding: FocusState<TVHomeFocusTarget?>.Binding? = nil
+    let tvFocusBinding: FocusState<TVHomeFocusTarget?>.Binding
 
     @Environment(\.labstreamCompactWidth) private var compactWidth
     @Environment(\.labstreamHomeUsesDenseSectionSpacing) private var denseSectionSpacing
@@ -460,12 +466,22 @@ private struct HubRail: View {
     @ScaledMetric(relativeTo: .headline) private var shelfLabelHeight: CGFloat = 46
     #endif
 
-    private var presentation: HomeRailArtworkPolicy.Presentation? {
-        HomeShelfPresentationPolicy.presentation(for: hub)
-    }
+    // Both policies inspect sibling items. Compute them once for the entire rail.
+    private let presentation: HomeRailArtworkPolicy.Presentation?
+    private let captionKind: HomeShelfCaptionPolicy.Kind
 
-    private var captionKind: HomeShelfCaptionPolicy.Kind {
-        HomeShelfCaptionPolicy.kind(for: hub.metadata, shelfIdentifier: hub.id)
+    init(hub: Hub, destination: RailViewAllDestination?,
+         tvDefaultFocusNamespace: Namespace.ID?, tvFocusBinding: FocusState<TVHomeFocusTarget?>.Binding) {
+        self.hub = hub
+        self.destination = destination
+        self.tvDefaultFocusNamespace = tvDefaultFocusNamespace
+        self.tvFocusBinding = tvFocusBinding
+        presentation = HomeShelfPresentationPolicy.presentation(for: hub)
+        #if os(iOS)
+        captionKind = HomeShelfCaptionPolicy.kind(for: hub.metadata, shelfIdentifier: hub.id)
+        #else
+        captionKind = .none
+        #endif
     }
 
     private func shelfWidth(viewportWidth: CGFloat?) -> CGFloat {
@@ -1007,6 +1023,8 @@ extension Array where Element == Hub {
     /// (MUSIC-DESIGN §3.1, v2).
     var hidingMusicTracks: [Hub] {
         compactMap { hub in
+            guard !hub.metadata.isEmpty else { return nil }
+            guard hub.metadata.contains(where: { $0.kind == .track }) else { return hub }
             let kept = hub.metadata.filter { $0.kind != .track }
             guard !kept.isEmpty else { return nil }
             return Hub(hubKey: hub.hubKey, key: hub.key, title: hub.title, type: hub.type,

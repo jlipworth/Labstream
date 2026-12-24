@@ -61,7 +61,8 @@ struct PlaybackStatsView: View {
                 compact(summary)
             }
         }
-        .animation(.smooth(duration: 0.2), value: storedSection)
+        // Only animate expansion. Cross-fading entire tables on a tab change superimposes their text.
+        .animation(.smooth(duration: 0.2), value: section != nil)
         .onAppear { diagnostics.setStatsPanelVisible(true) }
         .onDisappear { diagnostics.setStatsPanelVisible(false) }
         #if os(iOS)
@@ -257,6 +258,10 @@ struct PlaybackStatsView: View {
             }
         }
         .statsCell()
+        #if os(tvOS)
+        // Three health tiles share one row. Keep "Downloaded" and "On this device" legible.
+        .minimumScaleFactor(0.8)
+        #endif
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(tile.label)
         .accessibilityValue("\(tile.value), \(tile.accessibilityContext ?? tile.context)")
@@ -290,7 +295,7 @@ struct PlaybackStatsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(group.title).statsLabel().padding(.leading, 2)
                 VStack(spacing: 0) {
-                    ForEach(Array(group.rows.enumerated()), id: \.offset) { index, row in
+                    ForEach(group.rows.enumerated(), id: \.offset) { index, row in
                         if index > 0 { Divider().opacity(0.5) }
                         rowView(row)
                     }

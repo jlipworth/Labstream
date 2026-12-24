@@ -90,10 +90,18 @@ find_java() {
   printf '%s\n' "$candidate"
 }
 
-sha256_of() { shasum -a 256 "$1" | awk '{print $1}'; }
+# Alpine provides sha256sum through BusyBox. Older macOS has only shasum.
+# Read stdin so the digest is independent of filename escaping in either tool.
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum
+  else
+    shasum -a 256
+  fi | awk '{print $1}'
+}
 
 ensure_jar() {
-  if [[ -f "$JAR" && "$(sha256_of "$JAR")" == "$TLA_JAR_SHA256" ]]; then
+  if [[ -f "$JAR" && "$(sha256_of <"$JAR")" == "$TLA_JAR_SHA256" ]]; then
     return
   fi
   mkdir -p "$CACHE_DIR"
@@ -102,7 +110,7 @@ ensure_jar() {
   curl --fail --silent --show-error --location --output "$tmp" "$TLA_JAR_URL" \
     || { rm -f "$tmp"; die "download failed: $TLA_JAR_URL"; }
   local actual
-  actual="$(sha256_of "$tmp")"
+  actual="$(sha256_of <"$tmp")"
   if [[ "$actual" != "$TLA_JAR_SHA256" ]]; then
     rm -f "$tmp"
     die "SHA-256 mismatch for tla2tools.jar $TLA_VERSION: expected $TLA_JAR_SHA256, got $actual"
@@ -128,40 +136,31 @@ cfg_header() {
 }
 
 GENERATED_DIR="$CACHE_DIR/generated"
-REDUCER_TABLE_SHA="$SPECS_DIR/downloads/base/DownloadsReducerTable.sha256"
-REDUCER_TABLE_GEN="$GENERATED_DIR/DownloadsReducerTable.tla"
-NEEDS_REDUCER_TABLE=0
+NEEDS_TABLES=0
 
-# Materialize build/tla/generated/DownloadsReducerTable.tla on demand from the Swift
-# reducer generator when any selected module depends on DownloadsReducerTable.
-ensure_reducer_table() {
-  [[ -f "$REDUCER_TABLE_SHA" ]] || return 0
-  local mod
-  while IFS= read -r mod; do
-    [[ -f "$mod" ]] || continue
-    if grep -qE '\bDownloadsReducerTable\b' "$mod"; then
-      NEEDS_REDUCER_TABLE=1
-      break
-    fi
-  done <<<"$MODULE_LIST"
-  [[ "$NEEDS_REDUCER_TABLE" -eq 1 ]] || return 0
-
-  local expected
-  expected="$(tr -d '[:space:]' <"$REDUCER_TABLE_SHA")"
-  if [[ -f "$REDUCER_TABLE_GEN" && "$(sha256_of "$REDUCER_TABLE_GEN")" == "$expected" ]]; then
+# Build only tables imported by the selected checks. The Swift suite also verifies each digest
+# independently of TLC, including when a matching table is cached here.
+ensure_table() {
+  local relative="$1" test="$2" env_name="$3" name expected actual
+  local sha="$SPECS_DIR/downloads/$relative.sha256"
+  name="${relative##*/}"
+  local generated="$GENERATED_DIR/$name.tla"
+  grep -Fxq "$name" <<<"$IMPORTED_MODULES" || return 0
+  [[ -f "$sha" ]] || die "missing digest for $name.tla: $sha"
+  NEEDS_TABLES=1
+  expected="$(tr -d '[:space:]' <"$sha")"
+  if [[ -f "$generated" && "$(sha256_of <"$generated")" == "$expected" ]]; then
     return 0
   fi
   mkdir -p "$GENERATED_DIR"
-  printf 'check-tla-specs: generating %s from PMSKit reducer\n' "${REDUCER_TABLE_GEN#"$ROOT"/}" >&2
-  LABSTREAM_WRITE_REDUCER_TABLE_PATH="$REDUCER_TABLE_GEN" \
-    swift test --package-path "$ROOT/PMSKit" --no-parallel \
-      --filter DownloadsFormalModelReducerTests.checkedInTableMatchesTheReducer >/dev/null \
-    || die "failed to generate DownloadsReducerTable.tla from PMSKit"
-  local actual
-  actual="$(sha256_of "$REDUCER_TABLE_GEN")"
+  printf 'check-tla-specs: generating %s from PMSKit\n' "${generated#"$ROOT"/}" >&2
+  env "$env_name=$generated" swift test --package-path "$ROOT/PMSKit" --no-parallel \
+    --filter "$test" >/dev/null || die "failed to generate $name.tla from PMSKit"
+  [[ -f "$generated" ]] || die "$test did not generate $name.tla"
+  actual="$(sha256_of <"$generated")"
   if [[ "$actual" != "$expected" ]]; then
-    rm -f "$REDUCER_TABLE_GEN"
-    die "generated DownloadsReducerTable.tla SHA-256 mismatch: expected $expected, got $actual"
+    rm -f "$generated"
+    die "generated $name.tla SHA-256 mismatch: expected $expected, got $actual"
   fi
 }
 
@@ -174,12 +173,12 @@ library_dir() {
 }
 
 # Colon-separated -DTLA-Library path for SANY/TLC, including build/tla/generated only when
-# this run materialized DownloadsReducerTable.tla.
+# this run needs a Swift conformance table.
 tla_library_path() {
   local base parts=()
   base="$(library_dir "$1")"
   if [[ -n "$base" ]]; then parts+=("$base"); fi
-  if [[ "$NEEDS_REDUCER_TABLE" -eq 1 && -f "$REDUCER_TABLE_GEN" ]]; then parts+=("$GENERATED_DIR"); fi
+  if [[ "$NEEDS_TABLES" -eq 1 ]]; then parts+=("$GENERATED_DIR"); fi
   if [[ ${#parts[@]} -gt 0 ]]; then
     local IFS=":"
     printf '%s\n' "${parts[*]}"
@@ -193,7 +192,7 @@ output_path() {
   case "$file" in
     *"/.."*|*"/../"*|".."*) die "refusing unsafe output path: $1" ;;
     "$SPECS_DIR"/*) printf '%s\n' "$CACHE_DIR/${file#"$SPECS_DIR"/}" ;;
-    *) printf '%s\n' "$WORK/$(printf '%s' "$file" | shasum | cut -c 1-12)-$(basename "$file")" ;;
+    *) printf '%s\n' "$WORK/$(printf '%s' "$file" | sha256_of | cut -c 1-12)-$(basename "$file")" ;;
   esac
 }
 
@@ -251,10 +250,12 @@ fi
 RESOLVED="$(python3 "$TLA_CONFIGS_PY" resolve "${RESOLVE_ARGS[@]}" "${TARGETS[@]}")" || exit $?
 
 MODULE_LIST=""
+IMPORTED_MODULES=""
 CONFIG_RECORDS=""
 SKIPPED_RECORDS=""
 while IFS=$'\t' read -r kind f1 f2 f3 f4; do
   case "$kind" in
+    IMPORT) IMPORTED_MODULES+="$f1"$'\n' ;;
     MOD) MODULE_LIST+="$f1"$'\n' ;;
     CFG) CONFIG_RECORDS+="${f1}"$'\t'"${f2}"$'\t'"${f3}"$'\t'"${f4}"$'\n' ;;
     SKIP) SKIPPED_RECORDS+="${f1}"$'\t'"${f2}"$'\n' ;;
@@ -272,13 +273,20 @@ fi
 
 JAVA_BIN="$(find_java)"
 ensure_jar
-ensure_reducer_table
+ensure_table base/DownloadsReducerTable DownloadsFormalModelReducerTests.checkedInTableMatchesTheReducer \
+  LABSTREAM_WRITE_REDUCER_TABLE_PATH
+ensure_table status/DownloadsPresentationTable DownloadsFormalModelStatusTests.presentationMatchesModel \
+  LABSTREAM_WRITE_PRESENTATION_TABLE_PATH
 
 FAILURES=0
 FAILED_MODULES=""
 SUMMARY=()
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/check-tla-specs.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
+
+# The tools extract standard modules such as TLC.tla into java.io.tmpdir
+# and delete them on exit. Isolate concurrent runs in separate worktrees.
+JAVA_CMD=("$JAVA_BIN" "-Djava.io.tmpdir=$(cd "$WORK" && pwd -P)")
 
 # --- SANY: every module must parse and pass semantic analysis. ---
 while IFS= read -r module; do
@@ -288,7 +296,7 @@ while IFS= read -r module; do
   mkdir -p "$(dirname "$log")"
   lib="$(tla_library_path "$(dirname "$module")")"
   if (cd "$(dirname "$module")" \
-        && "$JAVA_BIN" ${lib:+"-DTLA-Library=$lib"} -cp "$JAR" tla2sany.SANY \
+        && "${JAVA_CMD[@]}" ${lib:+"-DTLA-Library=$lib"} -cp "$JAR" tla2sany.SANY \
             "$(basename "$module")") >"$log" 2>&1 \
       && ! grep -Eq '(\*\*\* Errors|Parsing or semantic analysis failed|Fatal errors|Could not find module)' "$log"; then
     SUMMARY+=("ok    parse  ${module#"$ROOT"/}")
@@ -309,7 +317,7 @@ run_tlc() {
   mkdir -p "$meta"
   set +e
   # TLC finds $spec.tla in this folder, or through TLA-Library when it is a shared module.
-  (cd "$dir" && "$JAVA_BIN" "-Xmx$HEAP" -XX:+UseParallelGC ${lib:+"-DTLA-Library=$lib"} \
+  (cd "$dir" && "${JAVA_CMD[@]}" "-Xmx$HEAP" -XX:+UseParallelGC ${lib:+"-DTLA-Library=$lib"} \
       -cp "$JAR" tlc2.TLC -workers "$WORKERS" -metadir "$meta" -config "$1" \
       "$spec.tla") >"$2" 2>&1
   TLC_STATUS=$?

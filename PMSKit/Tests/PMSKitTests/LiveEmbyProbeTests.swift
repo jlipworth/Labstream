@@ -141,26 +141,29 @@ struct LiveEmbyProbeTests {
         // that SubtitleStreamIndex (mirrors `PlaybackController.selectSubtitle`'s Emby path), and
         // confirm the server returns a usable stream that fetches 200. Emby 4.9.3 does not embed
         // subtitle renditions in its HLS, so the only way to render a subtitle is server burn-in,
-        // which forces a transcode. Skips gracefully when the item carries no subtitle streams.
+        // which forces a transcode. Uses an image-based track, because Emby can hand a text track
+        // over as a separate file and keep playing directly. Skips when the item has none.
+        // EMBY_LIVE_SUBTITLE_ITEM_ID names another item for this check.
         do {
+            let itemId = ProcessInfo.processInfo.environment["EMBY_LIVE_SUBTITLE_ITEM_ID"] ?? cfg.itemId
             // Discover a subtitle index from a no-subtitle PlaybackInfo.
             let discoverReq = try EmbyPlayback.playbackInfoRequest(
                 server: cfg.server,
                 token: cfg.token,
                 identity: cfg.embyIdentity,
                 userId: cfg.userId,
-                itemId: cfg.itemId,
+                itemId: itemId,
                 maxStreamingBitrate: cfg.maxStreamingBitrate)
             let (discoverData, discoverStatus) = try await transport.send(discoverReq)
             #expect(discoverStatus == 200, "discover playbackInfo expected HTTP 200, got \(discoverStatus)")
             let discover = try EmbyPlaybackInfoResponse.decode(from: discoverData)
             let subtitleIndices = discover.mediaSources
                 .flatMap { $0.mediaStreams }
-                .filter { $0.type == "Subtitle" }
+                .filter { $0.type == "Subtitle" && $0.isTextSubtitleStream == false }
                 .compactMap { $0.index }
-            print(">>> LIVE [subtitle] discovered subtitle stream indices=\(subtitleIndices)")
+            print(">>> LIVE [subtitle] discovered image subtitle stream indices=\(subtitleIndices)")
             guard let subtitleIndex = subtitleIndices.first else {
-                print(">>> LIVE [subtitle] item has no subtitle streams — skipping burn-in check.")
+                print(">>> LIVE [subtitle] item has no image subtitle streams — skipping burn-in check.")
                 return
             }
 
@@ -169,7 +172,7 @@ struct LiveEmbyProbeTests {
                 token: cfg.token,
                 identity: cfg.embyIdentity,
                 userId: cfg.userId,
-                itemId: cfg.itemId,
+                itemId: itemId,
                 maxStreamingBitrate: cfg.maxStreamingBitrate,
                 subtitleStreamIndex: subtitleIndex)
             let (subData, subStatus) = try await transport.send(subReq)
@@ -183,7 +186,7 @@ struct LiveEmbyProbeTests {
                 identity: cfg.embyIdentity,
                 token: cfg.token,
                 userId: cfg.userId,
-                itemId: cfg.itemId)
+                itemId: itemId)
             print(">>> LIVE [subtitle] resolved playMethod=\(resolvedSub.playMethod) usesServerEncoding=\(resolvedSub.usesServerEncoding)")
             // Burning a subtitle into the picture requires re-encoding the video → transcode.
             #expect(resolvedSub.playMethod == .transcode,

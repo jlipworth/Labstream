@@ -37,12 +37,17 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from xcode_lease import acquire, default_path, inherited  # noqa: E402
+
 SPEC_PATH = ROOT / "scripts" / "app-store-screenshot-specs.json"
 BUNDLE_ID = "org.labstream.Labstream"
 TARGET_ORDER = ("visionos", "iphone", "iphone69", "ipad", "duo-outer", "duo-inner", "tvos", "macos")
@@ -65,10 +70,17 @@ MOBILE_ROUTES: dict[str, dict[str, Any] | None] = {
     "library": {"fixture": "browse", "args": ["--ui-testing-open-first-library"]},
     "detail": {"fixture": "browse", "args": ["--ui-testing-open-item", "plex-orbit"]},
     "playback": {"fixture": "player", "args": ["--ui-testing-player-paused"]},
-    "downloads": {"fixture": "browse", "args": ["--ui-testing-initial-tab", "offline"]},
+    "downloads": {"fixture": "browse", "args": ["--ui-testing-initial-tab", "offline", "--ui-testing-download-rows"]},
 }
 FIXTURE_ROUTES: dict[str, dict[str, dict[str, Any] | None]] = {
-    **{target: MOBILE_ROUTES for target in MOBILE_TARGETS - {"duo-inner"}},
+    **{target: MOBILE_ROUTES for target in MOBILE_TARGETS - {"duo-inner", "duo-outer"}},
+    # The folded simulator can inherit the last player or appResize orientation.
+    # Keep browse exports upright and leave the player's own landscape lock alone.
+    "duo-outer": {
+        scene: {**route, "args": [*route["args"], "--ui-testing-orientation", "portrait"]}
+        if route and route["fixture"] == "browse" else route
+        for scene, route in MOBILE_ROUTES.items()
+    },
     "duo-inner": {
         **MOBILE_ROUTES,
         # appResize can only start while the app is portrait and frontmost, so the player waits
@@ -76,31 +88,19 @@ FIXTURE_ROUTES: dict[str, dict[str, dict[str, Any] | None]] = {
         "playback": {"fixture": "player",
                      "args": ["--ui-testing-player-paused", "--ui-testing-player-present-delay", "8"]},
     },
-    "visionos": {
-        **MOBILE_ROUTES,
-        # The visionOS player is spatial and has no Debug player fixture, so playback is a live
-        # capture (`live drive`) or a human/headset one.
-        "playback": None,
-    },
+    "visionos": MOBILE_ROUTES,
     "tvos": {
         "home": MOBILE_ROUTES["home"],
         "library": MOBILE_ROUTES["library"],
         "detail": MOBILE_ROUTES["detail"],
         "playback": {"fixture": "player", "args": ["--ui-testing-player-paused"]},
     },
-    "macos": {
-        **MOBILE_ROUTES,
-        # The Mac sidebar lists libraries from the live catalog repository, which has no
-        # synthetic data, so the library scene is a live capture on Mac.
-        "library": None,
-        "playback": {"fixture": "player", "args": []},
-    },
+    "macos": MOBILE_ROUTES,
 }
 # Seconds to let each scene settle before capture; the player fixture must finish preparing its clip.
 SCENE_SETTLE_SECONDS = {"home": 4, "library": 4, "detail": 4, "playback": 16, "downloads": 4}
 SOURCE_NAMES = {target: "screen-end.png" for target in SIMULATOR_TARGETS} | {"macos": "screen-before.png"}
-# Live capture display names (simctl io --display). The Duo's plain screenshot targets the inner
-# LCD, which is black while folded; outer is `primary`, the real unfolded inner is `primary-1`.
+# Live capture display names (simctl io --display). Explicitly select the folded or unfolded screen.
 LIVE_DISPLAYS = {"duo-outer": "primary", "duo-inner": "primary-1"}
 
 
@@ -181,8 +181,11 @@ def _run(command: list[str], *, output: Path | None = None) -> str:
     if output is None:
         result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True)
     else:
+        # The fixture export may hold the host lease across several launches on one device.
+        lease_fd = inherited(default_path())
         with output.open("w") as handle:
-            result = subprocess.run(command, cwd=ROOT, stdout=handle, stderr=subprocess.STDOUT)
+            result = subprocess.run(command, cwd=ROOT, stdout=handle, stderr=subprocess.STDOUT,
+                                    pass_fds=() if lease_fd is None else (lease_fd,))
     if result.returncode:
         detail = (result.stderr or result.stdout or "").strip() if output is None else ""
         suffix = f": {detail}" if detail else ""
@@ -201,10 +204,8 @@ def _runner_command(target: str, scene: str, evidence_root: Path, *, first: bool
         launch += ["--launch-arg", arg]
     keep = [] if last else ["--keep-booted"]
     if target == "visionos":
-        if route["fixture"] != "browse":
-            raise ScreenshotError("the visionOS runner only supports the browse fixture")
         return ["scripts/agent-sim-run.sh", "launch-fixture-home-passive", "--allow-simulator",
-                "--duration", str(SCENE_SETTLE_SECONDS[scene]), *([] if first else ["--skip-build"]), *keep, *launch, *common]
+                "--fixture", route["fixture"], "--duration", str(SCENE_SETTLE_SECONDS[scene]), *([] if first else ["--skip-build"]), *keep, *launch, *common]
     if target in MOBILE_TARGETS:
         platform = specs_platform(target)
         duo = ["--duo-display", "inner"] if target == "duo-inner" else []
@@ -425,14 +426,23 @@ def _git_dirty() -> bool:
     ).strip())
 
 
-def _shutdown_target_simulator(target: str) -> None:
+@contextmanager
+def _fixture_target(target: str) -> Iterator[None]:
+    """Keep the host lease while a sequence of scenes shares a booted simulator."""
     if target not in SIMULATOR_TARGETS:
+        yield
         return
-    result = subprocess.run(["scripts/worktree-sim.sh", "--platform", specs_platform(target), "id"],
-                            cwd=ROOT, text=True, capture_output=True)
-    udid = result.stdout.strip()
-    if result.returncode == 0 and udid:
-        subprocess.run(["xcrun", "simctl", "shutdown", udid], cwd=ROOT, capture_output=True)
+    with acquire(default_path(), f"fixture-capture-{target}", 900):
+        if _booted_udids():
+            raise ScreenshotError("a simulator is already booted; wait for its owner to shut it down")
+        udid = _simulator_udid(target)
+        try:
+            yield
+        finally:
+            # The final runner normally shuts down. A failed intermediate --keep-booted run
+            # may still own the simulator, so clean up that exact ID before dropping the lock.
+            if udid in _booted_udids():
+                _run(["xcrun", "simctl", "shutdown", udid])
 
 
 def capture(targets: tuple[str, ...], artifact_root: Path, *, allow_simulator: bool,
@@ -458,7 +468,9 @@ def capture(targets: tuple[str, ...], artifact_root: Path, *, allow_simulator: b
                      "reason": "no credential-free fixture route; live/human capture"}
                     for scene in requested
                     if scene in FIXTURE_ROUTES[target] and FIXTURE_ROUTES[target][scene] is None]
-        try:
+        if not wanted:
+            continue
+        with _fixture_target(target):
             for index, scene in enumerate(wanted):
                 evidence_root = root / "runner-evidence" / target / scene
                 command = _runner_command(target, scene, evidence_root, first=index == 0,
@@ -491,8 +503,6 @@ def capture(targets: tuple[str, ...], artifact_root: Path, *, allow_simulator: b
                           route["fixture"], *route["args"]]
                 entries.append(_entry(specs, target, scene, destination, mode="fixture",
                                       launch_arguments=launch))
-        finally:
-            _shutdown_target_simulator(target)
     _write_manifest(export_dir, specs, entries, mode="fixture", dirty=dirty,
                     extra={"skippedScenes": skipped})
     validate_export(export_dir, specs)
@@ -820,7 +830,6 @@ def load_live_config(path: Path = LIVE_CONFIG_PATH,
 def live_drive(session: Path, xctestrun: Path, *, config_path: Path = LIVE_CONFIG_PATH,
                keep_result: bool = False, landscape: bool = False) -> list[str]:
     """Run the live-catalog UI test against the session's process and shoot each scene."""
-    sys.path.insert(0, str(ROOT / "scripts"))
     import ui_checkpoint_driver as driver
 
     state = _session_state(session)

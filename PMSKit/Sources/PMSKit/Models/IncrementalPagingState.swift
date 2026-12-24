@@ -10,12 +10,14 @@ public struct IncrementalPagingState: Equatable, Sendable {
     public private(set) var identity: String
     public private(set) var generation: Int = 0
     public private(set) var loadedIDs: [String] = []
+    // Membership is incremental. Rehashing the entire rail for each new page is quadratic.
+    private var knownIDs: Set<String> = []
     public private(set) var nextOffset: Int = 0
     public private(set) var inFlightOffset: Int?
     public private(set) var failedOffset: Int?
     public private(set) var reportedTotal: Int?
     public private(set) var isTerminal = false
-    public let pageSize: Int
+    public private(set) var pageSize: Int
 
     public init(identity: String, pageSize: Int) {
         self.identity = identity
@@ -44,8 +46,7 @@ public struct IncrementalPagingState: Equatable, Sendable {
         failedOffset = nil
         self.reportedTotal = reportedTotal
 
-        var known = Set(loadedIDs)
-        for id in ids where known.insert(id).inserted {
+        for id in ids where knownIDs.insert(id).inserted {
             loadedIDs.append(id)
         }
         nextOffset = token.offset + ids.count
@@ -53,6 +54,9 @@ public struct IncrementalPagingState: Equatable, Sendable {
         if let reportedTotal {
             isTerminal = isTerminal || nextOffset >= max(reportedTotal, 0)
         }
+        // No further page can be admitted until refresh. Keep the ordered IDs
+        // for display and release the membership index while the list stays open.
+        if isTerminal { knownIDs = [] }
         return true
     }
 
@@ -84,10 +88,12 @@ public struct IncrementalPagingState: Equatable, Sendable {
         return true
     }
 
-    public mutating func refresh(identity: String) {
+    public mutating func refresh(identity: String, pageSize: Int? = nil) {
         self.identity = identity
+        if let pageSize { self.pageSize = max(1, pageSize) }
         generation &+= 1
         loadedIDs = []
+        knownIDs = []
         nextOffset = 0
         inFlightOffset = nil
         failedOffset = nil

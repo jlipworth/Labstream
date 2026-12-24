@@ -89,6 +89,10 @@
 \* MODELS: Labstream/Shared/Player/SideAssetFetchCoordinator.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadSideAssetPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/DownloadSideAssetParkPolicy.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadStore.swift
+\* MODELS: Labstream/Shared/App/ContentView.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/BackendSession.swift
 EXTENDS DownloadsReducer, TLC
 
 CONSTANTS
@@ -146,10 +150,11 @@ Discovered == {"bif", "subs"}
 Grouped == {"chapters", "tiles"}
 \* Injected bugs:
 \*   noDiscovery          the refresh never starts the kinds it discovers
+\*   allCredentials       one signed-out backend blocks the entire pass
 \*   payloadsFail         no asset request ever returns a payload
 \*   windowChaptersOnly   the #394 window covers chapter images and not tiles
 \*   confirmUnfenced      a rename that lost its row keeps its file
-Mutations == {"none", "noDiscovery", "payloadsFail", "windowChaptersOnly", "confirmUnfenced"}
+Mutations == {"none", "noDiscovery", "allCredentials", "payloadsFail", "windowChaptersOnly", "confirmUnfenced"}
 \* Drift of the server's item (#503, #504):
 \*   reordered       Plex reordered the item's media after the download; the part now at the
 \*                   downloaded part's index advertises the discovered kinds the downloaded
@@ -157,7 +162,10 @@ Mutations == {"none", "noDiscovery", "payloadsFail", "windowChaptersOnly", "conf
 \*   reorderedBare   the same, and the part now at that index advertises nothing
 \*   lateChapters    the row was saved before the server had chapter thumbnails
 \*   emptyThumb      the item's primary artwork field is "" and the next one is valid
-Drifts == {"none", "reordered", "reorderedBare", "lateChapters", "emptyThumb"}
+\*   legacyPart      the saved Plex row has no sourcePartID
+\*   removedPart     the saved ID is absent from the refreshed media
+Drifts == {"none", "reordered", "reorderedBare", "lateChapters", "emptyThumb",
+           "legacyPart", "removedPart"}
 
 ASSUME /\ Kinds \subseteq AllKinds /\ Kinds # {}
        /\ ServerHas \subseteq AllKinds
@@ -217,14 +225,26 @@ Advertised(k) == IF k = "bif" THEN BifAdvertised ELSE k \in ServerHas
 \* FixRepairByPartID (DownloadSideAssetPolicy.plexRepairPart and
 \* selectedPlexBIFPart(sourcePartID:)).  The initial pass uses the item
 \* the transfer starts from, which is right either way.
-Reordered == Drift \in {"reordered", "reorderedBare"}
-RepairHitsOther == Reordered /\ ~FixRepairByPartID
-\* What the part the repair looks at advertises for a discovered kind.
+SavedPartID == IF Drift = "legacyPart" THEN "none" ELSE "downloaded"
+RefreshedParts == IF Drift = "removedPart" THEN {"other"} ELSE {"other", "downloaded"}
+AtSavedIndex ==
+    IF Drift \in {"reordered", "reorderedBare", "legacyPart", "removedPart"}
+    THEN "other" ELSE "downloaded"
+RepairPart ==
+    IF ~FixRepairByPartID THEN AtSavedIndex
+    ELSE IF SavedPartID \in RefreshedParts THEN SavedPartID ELSE "none"
+RepairHitsOther == RepairPart = "other"
 RepairAdvertised(k) ==
-    IF RepairHitsOther THEN Drift = "reordered" /\ k \in ServerHas ELSE Advertised(k)
+    CASE RepairHitsOther -> Drift # "reorderedBare" /\ k \in ServerHas
+      [] RepairPart = "none" -> FALSE
+      [] OTHER -> Advertised(k)
 
-\* The server holds this asset for the source the row downloaded.
-Served(it) == KindOf(it) \in ServerHas
+\* A repair obligation requires both server data and a way to address
+\* the source. A row without an attempt ID is a separate case.
+IdentifiablePart == Drift \notin {"legacyPart", "removedPart"}
+Repairable(it) ==
+    /\ KindOf(it) \in ServerHas
+    /\ KindOf(it) \in Discovered => IdentifiablePart
 
 \* idle      not part of a running task, or a later step of a task
 \* entering  its fetch-entry command is issued and not yet delivered
@@ -478,9 +498,10 @@ OwedForSideAssets(b) ==
 \* A pass started now would start something.
 EdgeUseful == \E r \in Candidates : Sess(r) /\ RepairOffers(r) # {}
 
-\* An edge reaches rehydrateMissingOptionalSideAssetsForCompletedRows.  It
-\* starts a pass, or is dropped because one is running.  The caller has
-\* checked the Pause All gate.
+\* An edge reaches rehydrateMissingOptionalSideAssetsForCompletedRows after
+\* the Pause All gate. ContentView.mainBody supplies the launch, backend-ready
+\* and backend-switch triggers. A standalone Debug player fixture bypasses
+\* those observers and cannot supply a repair edge.
 EdgeArrives ==
     /\ IF pass = "idle" /\ Candidates # {}
           THEN /\ pass' = "running" /\ passRows' = Candidates /\ passStale' = {}
@@ -490,10 +511,10 @@ EdgeArrives ==
     /\ owedEdge' = IF TrackEdges THEN owedEdge \cup Candidates ELSE owedEdge
 
 -----------------------------------------------------------------------------
-Init ==
+InitialRows(launch) ==
     /\ present = Const(Rows, TRUE)
-    /\ st = [r \in Rows |-> IF r \in UnownedRows THEN InitialState("complete")
-                                                 ELSE InitialState("admitted")]
+    /\ st = [r \in Rows |-> IF launch \/ r \in UnownedRows
+                           THEN InitialState("complete") ELSE InitialState("admitted")]
     /\ attempt = [r \in Rows |-> IF r \in UnownedRows THEN 0 ELSE 1]
     \* An unowned row's cached bundle was retired when the index was loaded.
     /\ recorded = Const(Rows, {})
@@ -502,10 +523,12 @@ Init ==
     /\ file = Const(Rows, {})
     /\ queuePaused = FALSE
     /\ selected = "a"
-    /\ creds = Const(Backends, TRUE)
+    \* In the focused cold launch the selected backend is signed in.
+    \* A second backend, when present, has no saved credentials.
+    /\ creds = [b \in Backends |-> ~launch \/ b = "a"]
     /\ serverUp = TRUE
-    /\ up = TRUE
-    /\ session = Const(Backends, TRUE)
+    /\ up = ~launch
+    /\ session = Const(Backends, ~launch)
     /\ reg = Const(Rows, {})
     /\ req = Const(Rows, IdleReqs)
     /\ parked = Const(Rows, BothOwners(FALSE))
@@ -530,6 +553,8 @@ Init ==
     /\ seedChapters = Const(Rows, Drift # "lateChapters")
     /\ misaddr = Const(Rows, {})
     /\ foreign = Const(Rows, {})
+
+Init == InitialRows(FALSE)
 
 -----------------------------------------------------------------------------
 (* The main transfer, abstract                                             *)
@@ -859,7 +884,9 @@ Edge ==
 PassApply ==
     /\ up /\ pass = "running"
     /\ LET scanned == {r \in passRows \ passStale : Live(r) /\ Life(r) \in Playable}
-           W(r) == IF r \in scanned /\ ~queuePaused /\ Sess(r) THEN RepairOffers(r) ELSE {}
+           allowed == Mutation # "allCredentials" \/ \A b \in Backends : creds[b]
+           W(r) == IF allowed /\ r \in scanned /\ ~queuePaused /\ Sess(r)
+                   THEN RepairOffers(r) ELSE {}
        IN /\ reg' = [r \in Rows |-> reg[r] \cup W(r)]
           /\ req' = [r \in Rows |-> ReqAfterStart(r, W(r))]
           /\ sent' = [r \in Rows |-> SentAfterStart(r, W(r))]
@@ -1319,6 +1346,13 @@ SystemFair ==
 \* For CachedThisLaunch: the app stays alive and repair edges keep coming.
 FairSpec == Spec /\ SystemFair /\ WF_vars(Edge)
 
+\* Already complete on disk, with no cached assets. One launch edge,
+\* no future quit or refresh edge, and at most EnvBudget timeouts.
+LaunchSpec ==
+    /\ InitialRows(TRUE)
+    /\ [][Relaunch \/ SystemNext \/ PassTimeout]_vars
+    /\ SystemFair
+
 \* For NeverForgotten: no edge is assumed beyond the one each launch fires,
 \* and launches keep coming (configs set AllowQuit).
 DurableFairSpec == Spec /\ SystemFair /\ SF_vars(Quit)
@@ -1439,7 +1473,7 @@ OfferFor(r, it) ==
     IF KindOf(it) \in Discovered \/ ~InInventory(r, KindOf(it)) THEN "refresh" ELSE KindOf(it)
 RetryReaches(r, it) ==
     /\ KindOf(it) = "bif" => AsksChosenPart
-    /\ KindOf(it) \in Discovered => ~RepairHitsOther
+    /\ KindOf(it) \in Discovered => IdentifiablePart /\ ~RepairHitsOther
     /\ ~InInventory(r, KindOf(it)) => RefreshLearns(KindOf(it))
 DurablyOwed(r, it) ==
     /\ Owned(r)
@@ -1449,33 +1483,35 @@ DurablyOwed(r, it) ==
 PlayableRows(S) == {r \in S : Live(r) /\ Life(r) \in Playable}
 OwnedRows == {r \in Rows : Owned(r)}
 
-\* Every asset the server holds for a playable row is cached, or durably owed.
+\* Every addressable asset for a playable row is cached, or durably owed.
 MissingIsDurablyOwnedIn(S) ==
     \A r \in PlayableRows(S), it \in AssetItems :
-        Served(it) => Correct(r, it) \/ DurablyOwed(r, it)
+        Repairable(it) => Correct(r, it) \/ DurablyOwed(r, it)
 MissingIsDurablyOwed == MissingIsDurablyOwnedIn(OwnedRows)
 MissingIsDurablyOwedAnyRow == MissingIsDurablyOwnedIn(Rows)
 
-AllServedCachedIn(S) ==
-    \A r \in PlayableRows(S), it \in AssetItems : Served(it) => Correct(r, it)
+\* Observe the handoff after successful metadata discovery, independently
+\* of the offer and per-resource transport budget. For each advertised kind
+\* require a new worker and a fetch entry, or no worker for an unknown part.
+DiscoveryDispatch ==
+    [][\A r \in Candidates :
+          (/\ HasDiscovery /\ RefreshDone(r) /\ req[r][RefreshItem] = "ready") =>
+          \A k \in Kinds \cap Discovered :
+            (k \notin reg[r] /\ Missing(r, k) # {}) =>
+            IF IdentifiablePart /\ k \in ServerHas
+            THEN /\ k \in reg'[r]
+                 /\ \E it \in Missing(r, k) : req'[r][it] = "entering"
+            ELSE k \notin reg'[r]]_vars
 
-\* Nothing durable or outside the process stands in the way of a fetch: the
-\* server answers, the queue is not paused, and every row's own server and
-\* user has a saved session.  It says nothing about the process, the budget
-\* or how many environment steps are left.
-Quiet ==
-    /\ serverUp /\ ~queuePaused
-    /\ \A r \in Rows : present[r] => creds[BackendOf(r)]
+\* Missing credentials on a different backend cannot excuse this row.
+\* The launch checks use saved credentials so a missed hydration cannot
+\* discharge the obligation. Repeated-edge checks require a live session.
+Cached(r) == \A it \in AssetItems : Repairable(it) => Correct(r, it)
+Quiet(r) == r \in Candidates /\ serverUp /\ ~queuePaused /\ creds[BackendOf(r)]
+Calm(r) == up /\ Quiet(r) /\ Sess(r)
 
-\* Never forgotten.  While it stays quiet, every asset the server holds for
-\* a complete or unverified row ends cached.  Checked under DurableFairSpec:
-\* the retry budget is spent and restored launch by launch, so only a
-\* durable record can keep an asset coming back.  An exhausted budget, a
-\* cancelled or parked owner and a dropped pass do not satisfy it.
-NeverForgotten == Quiet ~> (AllServedCachedIn(OwnedRows) \/ ~Quiet)
-
-\* The same, and the process stays alive with every session hydrated.
-Calm == up /\ Quiet /\ \A r \in Rows : present[r] => Sess(r)
+\* DurableFairSpec allows repeated launches. LaunchSpec only permits one.
+NeverForgotten == \A r \in Rows : Quiet(r) ~> (Cached(r) \/ ~Quiet(r))
 
 \* #494 review: a launch under Pause All restores only the sessions it needs
 \* for something other than side assets (the selected backend, a backend
@@ -1490,5 +1526,5 @@ PausedLaunchHydratesNoSideAssetBackend ==
 
 \* The stronger reading, checked under FairSpec: an asset the server holds
 \* is cached without a relaunch, as long as repair edges keep coming.
-CachedThisLaunch == Calm ~> (AllServedCachedIn(OwnedRows) \/ ~Calm)
+CachedThisLaunch == \A r \in Rows : Calm(r) ~> (Cached(r) \/ ~Calm(r))
 =============================================================================

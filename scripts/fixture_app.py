@@ -1,0 +1,77 @@
+"""Build and drive the real Mac app for scripts/fixture-app-check.py and scripts/fixture-benchmark.py."""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+DRIVER = REPO / "build/agent-macos-ax-driver"
+
+
+class CheckFailed(Exception):
+    pass
+
+
+def run(*command: object, timeout: float = 60) -> subprocess.CompletedProcess:
+    return subprocess.run([str(part) for part in command], cwd=REPO, capture_output=True, text=True, timeout=timeout)
+
+
+class App:
+    """One launch of the staged app. Only ever signals the process this object started."""
+
+    def __init__(self, app: Path, arguments: list[str]):
+        # Run the executable directly, so the process ID is ours and not a guess. Launched this way,
+        # macOS would restore the last run's window as hidden, so turn restoration off.
+        self.process = subprocess.Popen([app / "Contents/MacOS/Labstream", *arguments, "-ApplePersistenceIgnoreState", "YES"],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def wait_until_registered(self) -> None:
+        # macOS registers the app a moment after the process starts. The driver rejects it until then.
+        deadline = time.monotonic() + 10
+        while self.ui("dump", required=False).get("errorCode") == "process_unavailable":
+            if self.process.poll() is not None or time.monotonic() > deadline:
+                raise CheckFailed("the app exited or never registered with macOS")
+            time.sleep(0.2)
+
+    def quit(self) -> None:
+        self.process.terminate()
+        try:
+            self.process.wait(10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+
+    def ui(self, operation: str, *arguments: object, required: bool = True) -> dict:
+        result = run(DRIVER, "live", operation, "--pid", self.process.pid, *arguments)
+        payload = json.loads(result.stdout or "{}")
+        if result.returncode == 2:
+            raise SystemExit(f"Blocked: {payload.get('errorCode')}. Grant this terminal Accessibility and Screen Recording.")
+        if required and result.returncode:
+            raise CheckFailed(f"{operation} {' '.join(map(str, arguments))}: {payload.get('errorCode', 'failed')}")
+        return payload
+
+    def lines(self) -> list[str]:
+        return self.ui("dump").get("lines", [])
+
+
+def player_seconds(lines: list[str]) -> int | None:
+    """The elapsed time: the smallest clock on screen (the other one is the duration)."""
+    clocks = [m.group(1) for line in lines if (m := re.search(r"AXValue=(\d+(?::\d\d)+)\b", line))]
+    values = [sum(int(part) * 60 ** n for n, part in enumerate(reversed(clock.split(":")))) for clock in clocks]
+    return min(values) if values else None
+
+
+def build(suffix: str, configuration: str = "Debug", skip: bool = False) -> Path:
+    """Stage the app under its own bundle ID and return its path. `skip` reuses the staged app."""
+    result = run("scripts/deploy-macos-to-host.sh", "--bundle-id-suffix", suffix, "--configuration", configuration,
+                 *(["--no-build"] if skip else []), timeout=1800)
+    if result.returncode:
+        raise SystemExit(result.stdout[-2000:] + result.stderr[-2000:])
+    source = REPO / "scripts/agent-macos-ax-driver.swift"
+    if not DRIVER.exists() or DRIVER.stat().st_mtime < source.stat().st_mtime:
+        compiled = run("xcrun", "swiftc", source, "-o", DRIVER, timeout=300)
+        if compiled.returncode:
+            raise SystemExit(compiled.stderr[-2000:])
+    return next(Path(line.split(None, 1)[1]) for line in result.stdout.splitlines() if line.startswith("app:"))

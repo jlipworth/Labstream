@@ -816,10 +816,18 @@ What the models check, across the backends:
 - a stop for a superseded session never ends its successor, including with reused session ids
   and late acknowledgements (`StopNeverKillsSuccessor`);
 - at most one live proxy listener, none after Close, and no upstream fetch after the proxy stops;
-- stale seek completions and stale replacements never win over newer intent; restarts without a
-  user action are bounded, including the session-expiry reopen, which stays one-shot until
-  sustained playback re-arms it; pause intent survives resume-seeks and Retry; Close detaches the item
-  before server stops go out.
+- stale seek completions and stale replacements never win over newer intent. Pause intent
+  survives resume-seeks and Retry. Close detaches the item before server stops go out.
+- The active scrubber releases an unlanded target at the first poll at or after 12 seconds.
+  Dispatching a newer target starts its own timer. The model checks missed completions
+  and the poll at exactly 12 seconds.
+- The Plex checks follow manual quality changes and automatic bitrate decisions through
+  the two-second stop wait. The overlap check observes the replacement request even
+  when the server has yet to start the new job.
+- Restarts without a user action are bounded. The Plex expiry cases distinguish a play request
+  from a `.playing` observation on the current item. A silent reopen requires that observation
+  and a fresh allowance. Three healthy heartbeat callbacks restore a spent allowance. A load
+  resets the observation and retains the controller's heartbeat count.
 
 Each model also has `Faithful-*-off` configs that reproduce historical bugs with their fix turned
 off, among them the Emby reopen overlap of the 2026-10-04 audit (`emby/Faithful-EmbyOverlap-off`)

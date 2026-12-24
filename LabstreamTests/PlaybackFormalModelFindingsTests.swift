@@ -185,17 +185,33 @@ struct PlaybackFormalModelFindingsTests {
     /// unresolved after 2 s; `stopPreviousTranscode` gives up and the replacement goes out under
     /// the same session id beside the unstopped job (`plex/Finding-LateStopPilesUp.cfg`,
     /// `OneEncoder`). The conditional "late stop kills the replacement" half is not pinned.
-    @Test("#529: the replacement does not start under the session while its own stop is unresolved")
-    func replacementIsNotStartedUnderTheSessionWhileItsOwnStopIsUnresolved() async throws {
+    /// Both an explicit quality change and an automatic downshift take this path.
+    /// Inject an eligible decision so the adaptive case needs no player stall or clocks.
+    @Test("#529: the replacement does not start under the session while its own stop is unresolved",
+          arguments: [PlaybackRestartIntent.qualityChange, .adaptiveBitrate])
+    func replacementIsNotStartedUnderTheSessionWhileItsOwnStopIsUnresolved(
+        intent: PlaybackRestartIntent
+    ) async throws {
         let route = PlexFixtureRoute(videoDecision: "transcode")
         let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
         controller.stopPreviousTranscodeTimeout = .milliseconds(100)
         defer { route.hold([]); route.releaseHeld(); controller.stop() }
         controller.start()
-        try #require(await eventually { route.count(.decision, .began) == 1 })
+        try #require(await eventually { controller.player.currentItem != nil }, "the initial stream never attached")
+        try #require(route.count(.decision, .began) == 1)
+        try #require(!controller.isSeeking)
         route.hold([.stop])
-        controller.reload(bitrateKbps: 2000)
+        if intent == .adaptiveBitrate {
+            let downshift = controller.adaptiveBitratePolicy.recordStall(
+                now: ProcessInfo.processInfo.systemUptime,
+                currentKbps: 4000, userSelectedMaximumKbps: 4000)
+            let decision = try #require(downshift)
+            try #require(controller.applyAdaptiveBitrateDecision(decision, baseFields: [:]))
+        } else {
+            controller.reload(bitrateKbps: 2000)
+        }
         try #require(await eventually { route.count(.stop, .began) == 1 }, "restart sent no stop-previous")
+        #expect(!controller.isSeeking, "a Plex bitrate change started an unrelated seek hold")
         let heldStopSession = try #require(route.events.value.last { $0.kind == .stop }?.session)
         let replacementSent = await eventually(within: 1) { route.count(.decision, .began) >= 2 }
         let stopResolved = route.count(.stop, .answered) > 0

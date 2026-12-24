@@ -1,31 +1,138 @@
-# DownloadsAdmission: the admission window
+# Downloads admission and recovery
 
-`DownloadsAdmission.tla` models how downloads acquire transfer lanes: waiting rows, the admission pump, supervised starts, Pause All / Resume All, foreground reconciliation, and process death. It extends `DownloadsReducer` and transitions lifecycles exclusively via `Reduce`.
+The manager makes two decisions before a transfer starts. Is a request safe to grant, and is
+there room for it? Check the folder to run all four models, including the expected counterexamples.
 
 ```sh
-TLC_WORKERS=2 TLC_HEAP=2g scripts/check-tla-specs.sh specs/downloads/admission/DownloadsAdmission.tla
+TLC_WORKERS=2 TLC_HEAP=2g scripts/check-tla-specs.sh specs/downloads/admission
+scripts/check-tla-specs.sh --list --deep specs/downloads/admission
 swift test --package-path PMSKit --no-parallel --filter DownloadsFormalModelAdmissionTests
 ```
 
-## What is modelled
+## Queue and startup
 
-- **Actors:** User (`UserPause`, `UserResume`, `PauseAll`, `ResumeAll`, `SetCap`), Coordinator (`Pump`, `BackoffElapsed`), Start supervisor (`StartApply`, `StartSucceeds`, `StartNoWork`, `StartFails`, `Finish`), Transfer (`TransferCompletes`, `TransferFails`), Backend (`OutageBegins`, `OutageEnds`), Crash/Relaunch/Recover, and Foreground reconcile (`ForegroundBegins`, `ForegroundReconciles`, guarded by `DownloadReconcileSnapshotPolicy`).
-- **Supported ways past a cap:** runtime cap lowering (`SetCap` leaves running work untouched), Emby Convert source reuse (`ReuseRows`, `waitsForTransferSlot: false`), and async pause-cancel lag (`AsyncCancel`).
-- **Bounds:** `liveForward` (cap 1) + `staticFile` (cap `max(1, cap - 1)`) under total `cap`; 2–3 rows, `MaxDeferrals = 1`, `RowSymmetry` on safety runs.
+`DownloadsAdmission.tla` runs the lifecycle reducer and the [shared queue operators](../base/DownloadsQueue.tla).
+A fresh snapshot determines which row and bulk actions a user can tap. A planned first start
+waits for a slot. A paused or failed retry waits only while it carries `retryRequested`.
+A manually resumed row can still ask for a slot during Pause All. Crashing loses that exemption.
 
-## Key properties
+| Swift decision | Model | What TLC checks |
+|---|---|---|
+| `pumpAdmission`, `admissionHasRoom` | `PumpPass`, `HasRoom` | New grants fit the current limits, even after a cap change. Existing occupants can remain over the new limit. |
+| `admitRowAction`, `pauseQueue`, `resumeQueue` | `UserResume`, `UserPause`, `PauseAll`, `ResumeAll` | A user pause withdraws a retry and preserves a first start's route. Only exempt rows can start during Pause All. |
+| `launchAdmittedStart`, `finishAdmittedStart` | `StartApply`, negotiation, `Finish` | A start that returns without work reaches its supervisor. Refresh outages put first starts back in the queue. |
+| `performInitialStartupReattachIfNeeded` | `Relaunch`, `Recover`, `LoseReconcileProof` | Controls can be ready before admission opens. Grants must wait for the launch scan. |
+| `recoverStaticRangeTransfersAfterForeground` | `ForegroundBegins`, `ForegroundReconciles` | The snapshot excludes waiting and supervised starts on both routes. A subsequent change to the attempt or mutation generation also protects a row. |
 
-- **Safety & action:** `GrantRespectsObservedOccupancy`, `OccupancyBoundedByHistory`, `DaemonTasksBounded`, `LaneCapRespected` (fixed cap, no reuse), `FirstStartGoesThroughWindow`, `ActiveRowHasOwner`, `NothingGrantedBeforeRecovery`, `QueuePauseHolds`, `ExemptOnlyWhilePaused`, `UserPauseHolds`, `PauseKeepsFirstStart`, `OutageDefersFirstStart`, `RelaunchKeepsUnstartedRow` (#475), `ForegroundKeepsSupervisedStart`.
-- **Liveness (`FairSpec`):** `WaitingRowIsServed`, `SupervisedStartEnds`.
+Safety cases use one to three rows, one live-forward slot and `max(1, total - 1)` static slots.
+The pump can grant any maximal eligible set. Separate cases cover a lower cap, an Emby
+conversion reused without waiting for a slot, and the lag between cancelling and actual task exit.
+`SeasonPlannerIntegrationTests` changes the live limit and reopens an out-of-key-order queue.
+`ServerPrepRunnerIntegrationTests` checks start-time reuse with every static slot reserved.
+`P6OpaqueResumeTests` checks the immediate loss of opaque task tracking on pause. The model
+counts cancelling rows, collapsing multiple outstanding cancellations of the same row.
+`FairSpec` bounds user actions, faults and crashes and lets continuously enabled internal steps
+run. It checks `WaitingRowIsServed` and `SupervisedStartEnds`. `Liveness-Foreground` also checks
+`RecoveryCompletes` with successful writes. One backoff stands for repeated deferrals.
 
-## Configs
+`DeferralSpec` separates the release of supervision and publication of `admissionDeferred`
+from the later call to `recordDeferral`. A records refresh can run the pump at either point.
+One outage can interrupt metadata refresh. The counterexample stops at the first early grant.
+The proposed case keeps supervision until the delay is recorded, then requires that both
+a static and a forward-only row reach transfer under fair writes, wakes and backend recovery.
+Disabling the wake must break this progress check.
 
-List all configs with `scripts/check-tla-specs.sh --list --deep specs/downloads/admission`.
+## Waiting for a write
 
-- `Current-*` / `Deep-*` / `Liveness-*`: verify fixed-cap, lowered-cap, Emby reuse, and foreground reconcile scenarios.
-- `Faithful-*` / `Mutant-*`: reproduce historical fixes (B63, B65, B66, B67, A1/#475, stale foreground snapshot) and injected mutations.
+`DownloadsAdmissionProof.tla` isolates `requestAdmission` on one parked attempt with a free
+lane. Each Resume All accepts a new store revision and installs a proof ID. A full snapshot
+can commit later, including after a failed wait. A second request on the same key can produce
+the same lifecycle and history. The first waiter's completion must leave the second proof alone.
 
-## Scope limits
+`GrantRequiresCommit` and `PauseFencesProof` check safety. `DurableRequestServed` requires
+progress once a request actually commits. There is no fairness assumption on disk writes or
+user actions. The two-request bound exercises pause, re-request and stale completion. Mutants
+that skip either the proof or the ID comparison must grant too early.
 
-- Server-preparation lane caps and submission order are modelled in [`DownloadsPrepLane`](../prep-lane/README.md) and `DownloadsServerPrep`; storage caps in `DownloadsStorage`.
-- Atomic per-action index writes (no persistence proof timeout/failure), no row deletion/addition mid-run, and foreground reconcile exclusions cover forward-only rows only.
+## Season plans and batch timing
+
+`DownloadsSeasonQueue.tla` follows one server through an in-memory publication, its off-lock
+persistence wait and the next pump passes. A successful plan records user order. Compensation
+withdraws unproven rows. An indeterminate result blocks further grants. The static case holds
+the only slot while two plans are confirmed. The prep case has spare capacity, with two
+grants allowed per pass. When grants change the occupancy signature, a refresh can schedule
+another pass before the spacing wake. An unchanged refresh cannot keep waking the pump.
+
+`GrantsNeedProof`, `GrantsRespectBarrier` and `PassBound` check every pass. Under weak
+fairness, confirmed work must progress unless the queue enters blocked recovery. Mutants
+grant from the visible candidate too early or forget the wake for withheld work. The model
+uses two to six rows. It abstracts the byte comparisons and rollback worker into their final
+outcome, assumes all request timestamps are eligible and measures grants between wakes,
+without making claims about actual server request times.
+
+## Metadata after Pause and Resume
+
+`DownloadsSeasonRefresh.tla` follows one granted Plex episode up to backend dispatch or
+rejection. The first response contains the saved Part. A second lookup can return the same
+Part or report it missing. The model distinguishes replacing an attempt from resuming that
+same attempt under a new supervisor. The checks cover both reply orders.
+
+`OnlyCurrentRefreshDecides` requires the response that decides the start to belong to the
+current supervisor. `RetryResolves` requires a valid retry to start and a missing Part to
+fail the row when replies are delivered. Separate mutations remove the attempt or status
+check, or suppress a valid retry. There is one free slot and no crash during the lookup.
+
+## Foreground recovery after a row pause
+
+`DownloadsRedrive.tla` separates the store's reconciliation from the manager's
+later automatic retry. It follows one static row, with the queue open, the backend
+available and a free lane. It distinguishes an outstanding metadata request,
+interrupted transfers with and without a checkpoint, and a live task. The user can pause before
+the snapshot or during enumeration. There is no Resume, replacement, deletion or
+old metadata response in this run.
+
+The store skips rows whose generation changed during enumeration. The manager also
+checks the current attempt's pause cause before retrying a key from the earlier snapshot
+(A10, [#626](https://github.com/jlipworth/Labstream/issues/626)). `Redrive-Current-A10-RespectPause`
+checks that a user pause prevents both admission and transfer. Under weak fairness,
+interrupted transfers must resume and the pass must finish. A live task must not be
+duplicated. The two `NoRetry` cases suppress the retry for each checkpoint condition
+separately. Each must violate `InterruptedWorkResumes`.
+
+An outstanding metadata request still belongs to its supervisor
+(A2, [#517](https://github.com/jlipworth/Labstream/issues/517)). The foreground pass leaves
+that start alone. `Faithful-A2-StaticSupervision` restores the old exclusion for forward-only
+rows and fails `ForegroundKeepsStaticStart`. In Swift, `foregroundReconcileKeepsSupervisedStaticStart`
+covers both checkpoint sizes and `foregroundRecoveryKeepsTheOriginalStart` releases the
+pending metadata response and checks that exactly one transfer starts.
+
+`Redrive-Faithful-A10-off` removes the cause check and catches the unwanted retry.
+`Redrive-Faithful-A10-off-PauseDuringListing` lets that retry proceed to the media request.
+`SeasonPlannerIntegrationTests.foregroundRecoveryRespectsPause` covers both pause timings
+in Swift. `foregroundRecoveryResumesInterruptedStaticTransfer` checks the requested byte
+offset with and without a checkpoint, then repeats recovery with the task still live.
+
+## Reproducible findings
+
+Each `Finding` uses the current behavior. The paired `Proposed` case changes only the modeled
+policy under test and may explore a wider bound. The Swift tests keep the failing expectation
+inside `withKnownIssue` so a change in behavior requires review.
+
+| Case | Short trace and proposed rule | Swift reproduction |
+|---|---|---|
+| A3 [#610](https://github.com/jlipworth/Labstream/issues/610) | Manually resume during Pause All, then defer the start. The row offers Pause while the toolbar offers Resume All. Count an exempt waiter as requested work. | `DownloadsFormalModelAdmissionTests.exemptWaitOffersPauseAll` and `SeasonPlannerIntegrationTests.aRefreshOutageDefersAPlannedRowInsteadOfFailingIt` |
+| A4 [#611](https://github.com/jlipworth/Labstream/issues/611) | A retry wait fails, the same revision commits, and a stale proof prevents a grant. Recheck durability against the current request ID. | `P6ManagerPersistenceTests.admissionCommitFence` |
+| A5 [#612](https://github.com/jlipworth/Labstream/issues/612) | The launch repair loses its acknowledgement. A later commit and a successful foreground pass leave the whole queue closed. Re-arm launch recovery after the worker settles. | `P6ManagerPersistenceTests.launchReconcileCanRecover` |
+| A6 [#615](https://github.com/jlipworth/Labstream/issues/615) | Confirm a retry, then a later plan. Only new rows get user order, so the retry can be overtaken. Save confirmed retries with user priority too. | `SeasonPlannerIntegrationTests.seasonRetryKeepsItsPlaceAheadOfALaterPlan` |
+| A7 [#616](https://github.com/jlipworth/Labstream/issues/616) | Grant two prep starts. An occupancy refresh grants a third before the timer. Retain the per-server budget across passes. | `SeasonPlannerIntegrationTests.prepSpacingSurvivesAnOccupancyRefresh` |
+| A8 [#621](https://github.com/jlipworth/Labstream/issues/621) | A refresh grants the same episode while its deferral write is pending. Keep the row ineligible through the backoff update. | `SeasonPlannerIntegrationTests.deferralWriteKeepsTheNextGrantBehindBackoff` |
+| A9 [#622](https://github.com/jlipworth/Labstream/issues/622) | Pause a first start while metadata is in flight, then resume the same attempt. The older reply can start a transfer before the newer one reports the Part missing. Recheck the supervisor across the lookup. | `SeasonPlannerIntegrationTests.supersededSeasonRefreshCannotStartAfterResume` |
+
+## Limits
+
+The queue model combines a row request and its commit into one step. A5 combines an unsuccessful
+launch wait and eventual durable repair into one step. The proposed recovery pass assumes the next
+write succeeds. The proof model covers individual retry revisions separately. Neither checks
+arbitrary I/O failures, replacement or deletion mid-start, or delayed UI snapshots.
+[Prep lane](../prep-lane/README.md) covers server buckets, request order and handoff.
+[Status](../status/README.md) compares row and toolbar decisions with Swift.

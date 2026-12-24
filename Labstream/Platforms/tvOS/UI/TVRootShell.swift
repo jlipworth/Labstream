@@ -5,12 +5,26 @@ import SwiftUI
 struct PlatformRootShell: View {
   let runtime: AppRuntime
   @Bindable var navigation: RootNavigationCoordinator
+  @State private var settingsPath: [SettingsRoute] = []
 
   private var appModel: AppModel { runtime.appModel }
   private var authManager: AuthManager { runtime.authManager }
   private var musicPlayer: MusicPlayerController { runtime.musicPlayer }
 
   var body: some View {
+    // An inset on TabView draws over the last rail on tvOS. Give the bar
+    // its own row so a focused song's title stays above the controls.
+    VStack(spacing: 0) {
+      tabs
+      if !musicPlayer.queue.isEmpty {
+        MiniPlayerBar(presentation: $navigation.nowPlayingPresentation)
+      }
+    }
+    // A full-screen movie or Now Playing handles its own presses.
+    .onPlayPauseCommand(perform: musicPlayer.current == nil ? nil : { musicPlayer.togglePlayPause() })
+  }
+
+  private var tabs: some View {
     TabView(selection: $navigation.selection) {
       Tab("Home", systemImage: "house", value: AppDestination.home) {
         browseStack(.home, path: $navigation.homePath) {
@@ -36,35 +50,25 @@ struct PlatformRootShell: View {
         }
       }
       Tab("Settings", systemImage: "gearshape", value: AppDestination.settings) {
-        NavigationStack {
+        NavigationStack(path: $settingsPath) {
           SettingsView(
             authManager: authManager,
             catalogRepository: runtime.libraryCatalogRepository)
         }
       }
     }
-    #if DEBUG
-    // UI tests: open Settings directly for the feedback screen instead of walking the tab
-    // bar and the long, lazy Settings form with the remote.
-    .task {
-      if DebugUITestLaunchConfiguration.isEnabled,
-        ProcessInfo.processInfo.arguments.contains("--ui-testing-present-feedback")
-          || ProcessInfo.processInfo.arguments.contains("--ui-testing-present-log-share")
-      {
-        navigation.selection = .settings
-      }
-    }
-    #endif
     // Select on the tab that is already showing returns to that tab's root. tvOS reports
     // nothing for this press on its own.
     .background {
-      TVTabReselectMonitor { navigation.tabReselected() }
-    }
-    .safeAreaInset(edge: .bottom) {
-      if musicPlayer.current != nil {
-        MiniPlayerBar(presentation: $navigation.nowPlayingPresentation)
+      TVTabReselectMonitor {
+        if navigation.selection == .settings {
+          settingsPath.removeAll()
+        } else {
+          navigation.tabReselected()
+        }
       }
     }
+    .onChange(of: appModel.activeBrowseSessionKey) { _, _ in settingsPath.removeAll() }
     // At a lifted-stack root the handler must be nil so Settings can pop itself and the
     // system can move focus to the tab bar / leave the app normally.
     .onExitCommand(

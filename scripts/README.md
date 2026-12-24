@@ -51,9 +51,9 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   `specs/<area>/<module>/` (layout in `specs/README.md`) from per-folder `configs.json` manifests
   materialized through `tla_configs.py` (standalone `.cfg` files are also supported); pass
   `configs.json`, logical `.cfg` or `.tla` paths, a module folder, or any directory to run a
-  subset, or `--list` to print the configs that would run. When checking downloads specs that
-  extend `DownloadsReducerTable`, it generates `build/tla/generated/DownloadsReducerTable.tla` on
-  demand and verifies its SHA-256 against the pinned table digest. SANY and TLC run inside each
+  subset, or `--list` to print the configs that would run. The runner uses the PMSKit tests to
+  generate `DownloadsReducerTable` and `DownloadsPresentationTable` on demand, then checks
+  each SHA-256 against its pinned digest. SANY and TLC run inside each
   folder with `-DTLA-Library` set to the area's `base/` folder (plus `build/tla/generated` when
   applicable), so shared modules resolve from any module folder. Each config's TLC log is kept at
   `build/tla/<area>/<module>/<cfg>/tlc.log`. It downloads the
@@ -80,10 +80,10 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
 - `check-tla-drift.py` — fails when a Swift file that a spec models changed and the spec did not.
   Each module under `specs/` lists the files it models on `\* MODELS: <repo-relative path>` lines.
   For a commit range (default `origin/main...HEAD`; also `BASE..HEAD` or a bare base) a changed
-  modelled file passes when, for every module that models it, some file in that module's folder
-  changed in the range (in a shared `base/` folder: the module itself or one of its configs), or
-  when every commit that touches the file carries a `Spec-Unaffected: <reason>`
-  trailer. It reads specs and modelled files from the range's head commit (never the checkout),
+  modelled file needs an update for each owner. The declaring module, an imported helper
+  (`EXTENDS` or `INSTANCE`), or a config that runs the module counts. A README or a config
+  for a neighboring module does not. Alternatively, every commit that touches the file can
+  carry a `Spec-Unaffected: <reason>` trailer. It reads specs and modelled files from the range's head commit (never the checkout),
   requires a trailer or a spec change for a merge commit's own edits (git 2.36 or later), and
   counts a removed or moved config for the module it ran. It also fails on a `MODELS:` line that
   names a missing file. `--list` prints the model map (from `HEAD`). Exit 2 means the range could not be read (for example `origin/main` is not fetched); that
@@ -148,20 +148,25 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
 - `ci-macos-apple-platforms.sh` — native-runner preflight, isolated unsigned
   visionOS/iOS/iPadOS builds, PMSKit tests, evidence, and cleanup. See
   [`docs/MACOS-CI.md`](../docs/MACOS-CI.md).
-- `native-test-matrix.py` + `native-test-matrix.json` — side-effect-free compile/package smoke,
-  affected-platform, and full native validation planning, with explicitly gated
-  lane-at-a-time execution. Simulator-hosted lanes require the exact ID owned by the current
-  worktree, sole-booted state, and an explicit lease assertion; generic simulator build lanes do
-  not. `--run --lane macos-hosted` runs deterministic download/store/player pin suites without
-  a simulator; retain normal test parallelism and serialize Xcode lanes for the final gate. See
-  [Testing strategy](../docs/TESTING-STRATEGY.md#native-apple-matrix-driver). The matrix includes
-  the iPhone Duo simulator (`--duo-sim-id`) and the `duo-ui-smoke` lane; see
-  [Development](../docs/DEVELOPMENT.md). The visionOS simulator (`--visionos-sim-id`, the
-  worktree's `.simid`) runs the `visionos-ui-smoke` XCUITest lane.
-- `ui-test-checkpoints.py` + `ui_checkpoint_driver.py` — run a UI test and capture the simulator
-  display from the host at each `checkpoint("name")` the test reaches (needed on visionOS, where
-  in-process XCUITest screenshots are 1×1). Test output goes to a private, redacted log. See
-  [visionOS XCUITest](../docs/TESTING-STRATEGY.md#visionos-xcuitest).
+- `native-test-matrix.py` + `native-test-matrix.json` — plan smoke, affected and full
+  validation without running tests. Use `--include-working-tree` for uncommitted changes.
+  [Run one lane](../docs/TESTING-STRATEGY.md#run-one-simulator-lane) at a time. Each full
+  fixture lane (`iphone-ui-full`, `iphone69-ui-full`, `ipad-ui-full`, `duo-ui-full`,
+  `tvos-ui-full` and `visionos-ui-full`) requires its worktree simulator, its
+  `--<platform>-sim-id` flag and `--allow-simulator`. The Mac hosted lane runs natively
+  under development entitlements. Keep normal hosted test parallelism for the final gate.
+- `run-ui-fixtures.sh PLATFORM --allow-simulator` — run one full fixture lane or specify
+  `all` for six sequential simulator runs. The runner holds the host lease through shutdown,
+  uses fresh DerivedData and saves test results and screenshots to `build/ui-fixtures/`.
+  The `ui_fixture_results.py` helper checks each export against the selected Swift
+  test classes and their extensions. A full sweep also writes
+  `all-<id>/coverage.json` with each test's outcome by device. Check
+  `animationTimeouts` for delays that XCTest reported even when assertions passed.
+  See [simulator setup and results](../docs/TESTING-STRATEGY.md#run-one-simulator-lane).
+- `ui-test-checkpoints.py` + `ui_checkpoint_driver.py` — capture the simulator display
+  from the host at each named checkpoint. The driver forwards a held Xcode lease to nested
+  commands. Keep the log private. Only values explicitly supplied for redaction by a calling
+  script are scrubbed. See [visionOS XCUITest](../docs/TESTING-STRATEGY.md#visionos-xcuitest).
 - `live-download-queue-check.py` — runs the opt-in `LabstreamMobileLiveDownloadQueueUITests`
   against the review catalog on this worktree's booted iPhone simulator (`--allow-simulator`),
   saving a screenshot per checkpoint under the gitignored `artifacts/live-download-queue/`. It
@@ -256,18 +261,20 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   target `booted`.
 - `duo-appresize.sh launch [--pose book|tabletop|flat] [-- ARGS]`, `start [--size WxH]`,
   `set WxH`, `stop`, `shot PATH` — headless iPhone Duo inner-display proxy for this worktree's Duo
-  simulator: a `devicectl device appResize` session at the inner-display size plus the app's
-  DEBUG-only `LABSTREAM_DEBUG_DUO_POSE` override. Captures prove layout against the pose seam only;
-  real Device Hub and hardware folds remain open gates. See
+  simulator. It combines a `devicectl device appResize` session with the app's DEBUG-only
+  `LABSTREAM_DEBUG_DUO_POSE` override. Screenshots default to the resizable window. Append
+  `--display primary` for the folded display or `--display primary-1` for the unfolded display.
+  Real Device Hub and hardware folds remain open gates. See
   [iOS/iPadOS](../docs/MOBILE-IOS.md).
-- `run-bounded-command.py` — wall-clock timeout wrapper used by the mobile and tvOS agent
-  runners so a hung `xcodebuild` or simctl step cannot run unbounded.
-- `bounded_process.py` — internal process-group termination helper shared by bounded runners;
-  it is a library module, not a standalone command.
-- `agent-sim-run.sh` — bounded visionOS agent scenarios with build/install/launch, screenshots,
-  video, logs, and a machine-readable run result. Prefer `launch-fixture-home-passive` for a
-  credential-free browse surface; pass `--allow-simulator` only after acquiring the one-simulator
-  lease.
+- `run-bounded-command.py` and `bounded_process.py` — bound the lifetime of a command
+  and its process group, including nested builds using an inherited Xcode lease.
+- `agent-simulator-common.sh` — helpers shared by the three simulator runners. The runners
+  check simulator ownership and availability, collect screenshots, video and bounded logs,
+  and write `run.json`. Passive launches compare the installed executable and Debug dylib
+  byte for byte and check that the same process survived the capture. Supply
+  `--allow-simulator` after coordinating the simulator turn. The default is to shut down.
+- `agent-sim-run.sh` — visionOS passive launch. Use `launch-fixture-home-passive` with
+  `--fixture browse|player|offline` for a synthetic session. The default fixture is browse.
 - `agent-playback-run.py` — bounded synthetic hosted-controller consent/stop lifecycle check. It
   runs exactly the four named `PlaybackAgentEvidenceTests` fixture tests and passes only when all
   selected cases pass with none failed or skipped. It has no credentials or live admission and
@@ -275,13 +282,18 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
 - `playback-evidence.py` — offline, allowlisted progress-evidence validator. A passing result
   proves only sustained sampled playhead progress; it does not prove visible frames, hardware
   decode, server cleanup, or video-copy negotiation.
-- `agent-mobile-run.sh` — credential-free iPhone (`iphone`, `iphone69`), iPad, and iPhone Duo
-  fixture launch and evidence bundle. It requires `--allow-simulator` as the caller's one-simulator
-  lease assertion and publishes the stable semantic targets that Xcode 27 Device Interaction should
-  use for the next action step. The passive scenario accepts `--fixture`, repeatable
-  `--launch-arg` (`--ui-testing-*` capture routes only), `--skip-build`, and, on Duo,
-  `--duo-display outer|inner`.
-- `agent-tvos-run.sh` — credential-free tvOS semantic Home-to-detail and deterministic local-player evidence; it requires `--allow-simulator` as the lease assertion. Its passive scenario accepts `--fixture browse|player`, `--launch-arg` capture routes, and `--skip-build`. `agent-sim-run.sh` (visionOS) and `agent-macos-run.sh` accept the same `--launch-arg` routes for their passive fixture scenarios; the Mac runner also accepts `--fixture`.
+- `agent-mobile-run.sh` — iPhone (`iphone`, `iphone69`), iPad and Duo.
+  `--backend plex|jellyfin|emby` selects the synthetic session for both `fixture-home-passive`
+  and `fixture-detail-semantic`. The latter verifies the selected backend's Home card,
+  overview and Resume control. Passive runs support `--fixture browse|player|offline` and
+  Duo `--duo-display outer|inner`. Inner screenshots and video use the appResize display.
+  The runner retries once if appResize reports no foreground app and the launched PID is still active.
+- `agent-tvos-run.sh` — `fixture-home-semantic`, `fixture-player-basic`, or
+  `fixture-home-passive` with `--fixture browse|player`. The simulator runners accept
+  repeatable `--launch-arg` fixture switches and plain values in passive fixture mode.
+  For mobile and TV XCUITest runs, `artifacts.screenCheckpoint` in `run.json` links to
+  the required in-app screenshot. Use `--skip-build` only while reusing an unchanged product.
+  See [named scenarios](../docs/TESTING-STRATEGY.md#named-agent-evidence-runners).
 - `agent-macos-run.sh` / `agent-macos-ax-driver.swift` — isolated credential-free macOS fixture
   run using semantic Accessibility actions and Labstream-window-only screenshots. The driver's
   `live <operation> --pid N` mode gives `app-store-screenshots.py` one-shot primitives for the Mac
@@ -341,6 +353,20 @@ not read a token environment file:
 Outputs live under `build/probes/<probe>/<timestamp>/` unless `LABSTREAM_PROBE_OUTPUT_DIR` is set,
 and are local evidence, not publication-ready artifacts.
 
+## Local fixture servers
+
+See [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers) for setup and limits.
+
+- `fixture-servers.py` — `up`, `reset`, `status`, `verify`, `down` and `launch-args` for real Plex,
+  Jellyfin and Emby servers in Docker. Media comes from `fixture_media.py` and is never committed.
+  `fixture-servers-manifest.json` records the library each server must report.
+- `fixture-app-check.py` — plays every film from every server in an isolated Mac build. Limit it with
+  `--backend` and `--film`.
+- `fixture-benchmark.py` — counts requests and times each step in the optimized Mac app. Use
+  `--compare` with an earlier result to see what a change did.
+- `fixture-simulator-check.py` — signs in, browses and plays on one worktree simulator. Needs
+  `--allow-simulator` and always shuts the simulator down.
+
 ## Opt-in live-server probes
 
 Start from `plex-live.env.example`, `emby-live.env.example`, or `jellyfin-live.env.example` where
@@ -350,6 +376,7 @@ unified entrypoint:
 ```sh
 scripts/live-probe.sh --list
 scripts/live-probe.sh <probe-name>
+scripts/live-probe.sh --fixtures [probe-name]   # local fixture servers; every probe by default
 ```
 
 ### Plex decisions, browsing, state, and downloads

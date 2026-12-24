@@ -3,6 +3,9 @@
 \* MODELS: Labstream/Shared/Networking/PlexClient.swift
 \* MODELS: PMSKit/Sources/PMSKit/PlexSessionConfiguration.swift
 \* MODELS: PMSKit/Sources/PMSKit/Transcode/TranscodeRequest.swift
+\* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
+\* MODELS: Labstream/Shared/Player/PlaybackController+Recovery.swift
+\* MODELS: Labstream/Shared/Player/PlaybackRestartIntent.swift
 (***************************************************************************)
 (* The Plex replacement order.  A PlaybackController mints one sessionID   *)
 (* and every transcode it starts runs under it.  An in-place restart       *)
@@ -24,7 +27,8 @@
 (* Each MainActor run between two awaits is one action.                    *)
 (*                                                                         *)
 (*   User      UserQuality, Retry, Close, Approve, Decline                 *)
-(*   Player    Fail, WarmRetry (the startup-deadline retry, which sends    *)
+(*   Player    Fail, AbrSwitch (a capped stream changes bitrate),         *)
+(*             WarmRetry (the startup-deadline retry, which sends         *)
 (*             no stop), PlayerNeedsConsent (the copy lane fails and the   *)
 (*             rebuild asks for consent to encode)                         *)
 (*   Timers    RetryProceeds, RetryRestops, RetryRestopConfirmed,           *)
@@ -53,7 +57,8 @@ EXTENDS PlaybackControllerOps, TLC
 
 CONSTANTS
     \* Bound.
-    MaxUserActions,   \* quality changes and Retry taps
+    MaxUserActions,   \* user changes, Approve and Retry taps
+    MaxAdaptations,   \* automatic decisions from AdaptiveBitratePolicy
 
     \* What the run includes.
     EnvFails,         \* a start request or the player may fail
@@ -105,6 +110,7 @@ CONSTANTS
         \* code as it stands; FALSE is the old latch.
 
 ASSUME /\ MaxUserActions \in Nat
+       /\ MaxAdaptations \in Nat
        /\ MaxGeneration >= 3
        /\ Cardinality(SessionIds) >= Cardinality(Controllers)
        /\ \A b \in {EnvFails, RestartFromFailure, WarmRetries, StopsCanFail,
@@ -182,7 +188,7 @@ IsPTask(t) ==
 StRecords ==
     [life : {"new", "open", "closed"}, failed : BOOLEAN, latch : BOOLEAN,
      retryGen : Gens, retryKind : {"retry", "restart"},
-     warmArmed : BOOLEAN, userLeft : 0..MaxUserActions,
+     warmArmed : BOOLEAN, userLeft : 0..MaxUserActions, abrLeft : 0..MaxAdaptations,
      consent : Gens, approved : BOOLEAN,
      failStop : StopIds \cup {NoStop}, restop : StopIds \cup {NoStop}]
 
@@ -239,7 +245,7 @@ Init ==
     /\ st = [c \in Controllers |->
                 [life |-> "new", failed |-> FALSE, latch |-> FALSE,
                  retryGen |-> 0, retryKind |-> "retry", warmArmed |-> TRUE,
-                 userLeft |-> MaxUserActions, consent |-> 0,
+                 userLeft |-> MaxUserActions, abrLeft |-> MaxAdaptations, consent |-> 0,
                  approved |-> FALSE, failStop |-> NoStop, restop |-> NoStop]]
     /\ wire = [c \in Controllers |-> {}]
     /\ ghost = [c \in Controllers |->
@@ -252,8 +258,6 @@ Init ==
 
 -----------------------------------------------------------------------------
 (* Reading the controller                                                  *)
-
-Detached(c) == IF item[c] = "attached" THEN "detached" ELSE item[c]
 
 \* The incarnation a stop sent now is recorded as aimed at.  A Plex stop
 \* carries the session id and nothing else (TranscodeRequest.stop), so
@@ -268,7 +272,9 @@ Aim(c) == IF ghost[c].landed = 0 THEN Blank ELSE ghost[c].landed
 \* The stop a controller would send now, its id and its ticket.
 NewStop(c) == NextStopReq(c, Sid(c), Aim(c))
 NewStopId(c) == <<NewStop(c).gen, NewStop(c).n>>
-SendStop(c) == SendStopFor(c, Sid(c), Aim(c))
+SendStop(c) ==
+    IF Aim(c) = Blank THEN RecordStop(c, Sid(c), Blank)
+    ELSE SendStopFor(c, Sid(c), Aim(c))
 LoggedStop(c) == [id |-> NewStopId(c), at |-> ghost[c].issued]
 
 \* The request behind a stop id.
@@ -279,8 +285,7 @@ StopReq(c, id) ==
 \* passed.
 StopWaitOver(c, id) ==
     \/ ~WaitsForPreviousStop
-    \/ \A r \in StopReq(c, id) :
-          r.status # "inFlight" \/ (BoundedStopWait /\ r.late)
+    \/ StopAnswered(c, Sid(c), id[1], id[2], BoundedStopWait)
 
 \* A detached stop (a pendingStopTasks entry) ends when its request is
 \* answered or its URLSession request timeout passes: `late` on such a
@@ -289,12 +294,7 @@ DetachedStop(r) == ServerStopTicket(r) \in pendingStops[r.c]
 TimedOut(r) == r.late /\ DetachedStop(r)
 
 \* waitForPendingStopRequests would return now.
-Joined(c) ==
-    \A k \in pendingStops[c] :
-        IF k.kind = "serverStop"
-        THEN \A r \in StopsFor(c, k.sid, k.gen) :
-                r.n = k.n => (r.status # "inFlight" \/ r.late)
-        ELSE TicketDone(c, k)
+Joined(c) == JoinedWithTimeout(c, TRUE)
 
 \* A rejected HTTP stop or a transport failure is unconfirmed. A lost reply
 \* can leave the request on the wire after its local deadline (r.late).
@@ -329,7 +329,7 @@ RestartCore(c, stopping, warm, ask) ==
     /\ gen[c] + 2 <= MaxGeneration
     /\ ghost[c].issued + 1 < MaxGeneration
     /\ gen' = Upd(gen, c, gen[c] + 1)
-    /\ unwinding' = Upd(unwinding, c, UnwindingAfterCancel(c))
+    /\ unwinding' = Upd(unwinding, c, Running(c))
     /\ task' = Upd(task, c, PTask(gen[c] + 1, stopping, warm, ask))
     /\ wire' = Upd(wire, c, WireAfterCancel(c))
     /\ item' = Upd(item, c, IF warm THEN Detached(c) ELSE item[c])
@@ -347,7 +347,7 @@ Terminal(c, inTask, join, send) ==
     /\ gen' = Upd(gen, c, gen[c] + 1)
     /\ unwinding' =
            IF inTask THEN unwinding
-           ELSE Upd(unwinding, c, UnwindingAfterCancel(c))
+           ELSE Upd(unwinding, c, Running(c))
     /\ task' = Upd(task, c, NoTask)
     /\ wire' = Upd(wire, c, WireAfterCancel(c))
     /\ item' = Upd(item, c, Detached(c))
@@ -384,6 +384,25 @@ Start(c) ==
     /\ UNCHANGED <<serverVars, itemGen, item, unwinding, pendingStops,
                    idleVars, wire, ghost>>
 
+\* PlaybackRestartIntent gives manual and adaptive changes the same
+\* stop-before-start order. Only reload clears the approval bit.
+BeginChange(c, isReload, automatic) ==
+    /\ RestartCore(c, TRUE, FALSE, FALSE)
+    /\ st' = [st EXCEPT
+           ![c].userLeft = IF automatic THEN @ ELSE @ - 1,
+           ![c].abrLeft = IF automatic THEN @ - 1 ELSE @,
+           ![c].retryGen = 0, ![c].warmArmed = TRUE, ![c].restop = NoStop,
+           ![c].latch = IF FixRestartResetsStopLatch THEN FALSE ELSE @,
+           ![c].consent = 0, ![c].approved = @ /\ ~isReload]
+
+\* applyAdaptiveBitrateDecision on an attached capped stream. The policy's
+\* cooldown and ladder are abstracted by a bound on eligible decisions.
+AbrSwitch(c) ==
+    /\ st[c].abrLeft > 0
+    /\ st[c].life = "open" /\ ~st[c].failed
+    /\ item[c] = "attached" /\ task[c] = NoTask
+    /\ BeginChange(c, FALSE, TRUE)
+
 \* reload(bitrateKbps:) and the audio and subtitle track changes:
 \* restartAtCurrentPosition with an intent other than explicitRetry.
 \* beginStreaming clears sentTranscodeStop (#527; before it only retry()
@@ -406,12 +425,7 @@ UserQuality(c) ==
                    ![c].restop = NoStop,
                    ![c].consent = 0, ![c].approved = @ /\ ~isReload]
              /\ UNCHANGED <<serverVars, ctlVars, wire, ghost>>
-        ELSE /\ RestartCore(c, TRUE, FALSE, FALSE)
-             /\ st' = [st EXCEPT
-                   ![c].userLeft = @ - 1, ![c].retryGen = 0,
-                   ![c].warmArmed = TRUE, ![c].restop = NoStop,
-                   ![c].latch = IF FixRestartResetsStopLatch THEN FALSE ELSE @,
-                   ![c].consent = 0, ![c].approved = @ /\ ~isReload]
+        ELSE BeginChange(c, isReload, FALSE)
 
 \* The failureRetryTask's join: Retry's under RetryJoinsPendingStops, a
 \* restart's (#530) always.
@@ -734,10 +748,7 @@ StartLands(c, w) ==
        ELSE UNCHANGED task
     /\ UNCHANGED <<gen, itemGen, item, unwinding, pendingStops, idleVars, st>>
 
-\* The stop request a base server action just changed, and the jobs it
-\* ended.  Read after ServerAck, ServerFail or ServerDelay in the same
-\* step.
-TouchedReq == CHOOSE r \in stopReqs : r \notin stopReqs'
+\* Jobs ended by the server action that changed TouchedReq.
 Ended(s) ==
     {g \in Incarnations :
         /\ server[s][g].state \in LiveStates
@@ -789,7 +800,7 @@ Next ==
           \/ Start(c) \/ UserQuality(c) \/ Retry(c) \/ RetryProceeds(c)
           \/ RetryRestops(c) \/ RetryRestopConfirmed(c) \/ RetryRefused(c)
           \/ Close(c) \/ Fail(c) \/ StartFails(c) \/ WarmRetry(c)
-          \/ PlayerNeedsConsent(c) \/ Approve(c) \/ Decline(c)
+          \/ AbrSwitch(c) \/ PlayerNeedsConsent(c) \/ Approve(c) \/ Decline(c)
           \/ TaskStep(c)
           \/ ServerStarts(c)
 
@@ -823,6 +834,21 @@ ClockFairSpec == Spec /\ ClientFairness /\ WF_vars(ClockTicks)
 
 -----------------------------------------------------------------------------
 (* Properties                                                              *)
+
+\* Check the outgoing request itself (#529). The earlier job may no
+\* longer be running by the time the server acts on the replacement.
+StartWaitsForLateStop ==
+    [][\A c \in Controllers :
+          (\E r \in InFlightFrom(c, Sid(c)) : r.late)
+          => ghost'[c].issued = ghost[c].issued]_vars
+
+\* Negative witness. With only an adaptive change enabled, require an
+\* attachment after the initial job's stop missed its 2 s deadline and
+\* then received a real acknowledgement.
+NoReplacementAfterLateAck ==
+    \A c \in Controllers : item[c] = "attached" =>
+        ~\E r \in StopsFor(c, Sid(c), 1) :
+             r.late /\ r.status = "acked" /\ ghost[c].itemSeq > SentAt(r)
 
 \* The incarnations the server holds that c's requests created.
 JobsOf(c) == {g \in Incarnations : server[Sid(c)][g].owner = c}

@@ -221,6 +221,12 @@ final class SystemEntryRouter {
     /// grace (e.g. the system launched us in the background for Shortcuts parameter
     /// resolution, where the scene may not be connected), kick one restore directly.
     func ensureBrowseReady(timeout: Duration = .seconds(12)) async -> Bool {
+        #if DEBUG
+        // The system can request suggested entities even while the sign-in form is open.
+        // Its fallback restore would replace the fixture backend with the saved selection.
+        // Synthetic browse sessions also must never supply real system suggestions.
+        if DebugUITestLaunchConfiguration.isEnabled { return false }
+        #endif
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: timeout)
         let graceUntil = clock.now.advanced(by: .seconds(2))

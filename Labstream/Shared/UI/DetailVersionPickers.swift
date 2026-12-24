@@ -50,6 +50,9 @@ struct DetailMovieVersionPicker: View {
             .menuStyle(.button)
             .buttonStyle(.bordered)
             .controlSize(.regular)
+            .accessibilityIdentifier("detail.edition")
+            .accessibilityLabel("Choose Edition")
+            .accessibilityValue(label(for: currentVersion, index: currentVersionIndex))
             #else
             .menuStyle(.borderlessButton)
             #if os(iOS)
@@ -128,6 +131,9 @@ struct DetailMediaVersionPicker: View {
             .menuStyle(.button)
             .buttonStyle(.bordered)
             .controlSize(.regular)
+            .accessibilityIdentifier("detail.file")
+            .accessibilityLabel("Choose File")
+            .accessibilityValue(MediaVersionLabel.versionLabel(for: media[safe: selectedMediaIndex] ?? media[0]))
             #else
             .menuStyle(.borderlessButton)
             #if os(iOS)

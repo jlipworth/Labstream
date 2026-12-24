@@ -3529,13 +3529,6 @@ final class DownloadStore: @unchecked Sendable {
         }
     }
 
-    /// Compatibility wrapper for callers that only create new rows.
-    func createSeasonPlannedRecordsAtomically(_ records: [DownloadRecord]) -> Bool {
-        guard case .applied = applySeasonPlanAtomically(
-            newRecords: records, retryAttempts: []) else { return false }
-        return true
-    }
-
     /// Create (or retry persistence of) a row owned by one exact attempt. A different existing
     /// owner is never overwritten. `.failed` means the in-memory full snapshot remains dirty, but
     /// the caller must not create/register URLSession work until a later call returns `.committed`.
@@ -3865,20 +3858,6 @@ final class DownloadStore: @unchecked Sendable {
             meta.localPlaybackPositionMs = OfflinePlaybackPositionPolicy.standard
                 .persistedPositionMs(currentMs: positionMs, durationMs: effectiveDuration)
         }
-    }
-    #endif
-
-    /// #84: persist the server-minted `PlaySessionId` for a transcoded JF/Emby (or Plex optimize)
-    /// job so a hard app kill can still tear the encoder down on next launch. Status-change-grade:
-    /// persists immediately (not throttled). No-op if the row/metadata is gone.
-    #if DEBUG
-    @discardableResult
-    func setPlaySessionID(
-        for key: DownloadAttemptKey,
-        _ playSessionID: String
-    ) -> AttemptMutationResult {
-        guard !playSessionID.isEmpty else { return .noChange }
-        return updateMetadataOnWorker(for: key) { $0.playSessionID = playSessionID }
     }
     #endif
 
@@ -5017,25 +4996,35 @@ final class DownloadStore: @unchecked Sendable {
             relativePaths: Set([working, stable, temporary].compactMap { $0 }), purpose: .artifact) else {
             failArtifactLifecycle(ticket, errorType: "pathBusy"); return
         }
-        defer { releasePathLease(lease) }
+        // Resolving the ticket can immediately start the next range on the same path.
+        // Keep the lease through the terminal write, then release it before waking waiters.
+        var failure: DownloadArtifactLifecycleCoordinator.Failure?
+        defer {
+            releasePathLease(lease)
+            switch failure {
+            case .artifact(let type): failArtifactLifecycle(ticket, errorType: type)
+            case .persistence(let result): failArtifactLifecycle(ticket, result)
+            case nil: completeArtifactLifecycle(ticket)
+            }
+        }
         let workingURL = baseDirectory.appendingPathComponent(working)
         if reconstructed, !checkpointFilesystem.exists(workingURL) {
             guard let stable, let temporary else {
-                failArtifactLifecycle(ticket, errorType: "invalidStaticCheckpointLayout"); return
+                failure = .artifact(errorType: "invalidStaticCheckpointLayout"); return
             }
             do {
                 try checkpointFilesystem.durableCopy(
                     baseDirectory.appendingPathComponent(stable), workingURL,
                     baseDirectory.appendingPathComponent(temporary))
             } catch {
-                failArtifactLifecycle(ticket, errorType: String(reflecting: type(of: error))); return
+                failure = .artifact(errorType: String(reflecting: type(of: error))); return
             }
         }
         let durable = checkpointFilesystem.size(workingURL) ?? 0
         lock.lock()
         guard var row = rows[ticket.key.ratingKey], row.attemptID == ticket.key.attemptID,
               row.pendingArtifactIntents.first?.id == intent.id else {
-            lock.unlock(); completeArtifactLifecycle(ticket); return
+            lock.unlock(); return
         }
         let oldBytes = row.bytes
         let oldProgress = row.progress
@@ -5063,7 +5052,7 @@ final class DownloadStore: @unchecked Sendable {
             recordStaticCheckpointOutcomeLocked(
                 .persistenceFailed(bytes: durable, terminalOutcome.result), ticket: ticket)
             lock.unlock()
-            failArtifactLifecycle(ticket, terminalOutcome.result); return
+            failure = .persistence(terminalOutcome.result); return
         }
         lock.withLock {
             artifactRetirementKeys.remove(ticket.key)
@@ -5071,7 +5060,6 @@ final class DownloadStore: @unchecked Sendable {
                 || oldBytes != durable || abs(oldProgress - progress) > 0.000_001)
                 ? .applied(bytes: durable) : .unchanged(bytes: durable), ticket: ticket)
         }
-        completeArtifactLifecycle(ticket)
     }
 
     /// Every local path for which a row still has durable ownership or lifecycle authority.

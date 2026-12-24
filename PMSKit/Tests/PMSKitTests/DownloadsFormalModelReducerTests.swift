@@ -42,41 +42,11 @@ import Testing
 struct DownloadsFormalModelReducerTests {
     private typealias Table = DownloadsReducerTableGenerator
 
-    private static var digestURL: URL {
-        // PMSKit/Tests/PMSKitTests/<this file> -> repository root.
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("specs/downloads/base/DownloadsReducerTable.sha256")
-    }
-
     @Test("The checked-in TLA+ reducer table digest matches what the Swift reducer produces")
     func checkedInTableMatchesTheReducer() throws {
-        let rendered = Table.render()
-        let digest = PortableSHA256.hexDigest(Data(rendered.utf8))
-        if let outputPath = ProcessInfo.processInfo.environment["LABSTREAM_WRITE_REDUCER_TABLE_PATH"],
-           !outputPath.isEmpty {
-            let outputURL = URL(fileURLWithPath: outputPath)
-            try FileManager.default.createDirectory(
-                at: outputURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try rendered.write(to: outputURL, atomically: true, encoding: .utf8)
-        }
-        if ProcessInfo.processInfo.environment["LABSTREAM_WRITE_REDUCER_TABLE"] == "1" {
-            try (digest + "\n").write(to: Self.digestURL, atomically: true, encoding: .utf8)
-            return
-        }
-        let checkedIn = try String(contentsOf: Self.digestURL, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        #expect(
-            checkedIn == digest,
-            """
-            specs/downloads/base/DownloadsReducerTable.sha256 is stale: the reducer or the table's \
-            inputs changed (expected \(checkedIn), got \(digest)). Regenerate it with \
-            LABSTREAM_WRITE_REDUCER_TABLE=1 (see this file's header), then update \
-            specs/downloads/base/DownloadsReducer.tla to match.
-            """)
+        try DownloadsFormalModelTable.check(Table.render(),
+            digestPath: "specs/downloads/base/DownloadsReducerTable.sha256",
+            writeFlag: "LABSTREAM_WRITE_REDUCER_TABLE")
     }
 
     @Test("The table's inputs cover every lifecycle, every event case and the whole fact space")

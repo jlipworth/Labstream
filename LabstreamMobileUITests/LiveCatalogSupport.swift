@@ -18,7 +18,9 @@ struct LiveCatalogConfig {
               let password = environment["LABSTREAM_LIVE_AUTH_PASSWORD"] else {
             throw XCTSkip("Live catalog tests need the private scripts/app-review-live.env configuration.")
         }
-        guard let url = URL(string: server), url.scheme == "https", url.host != nil,
+        // Plain HTTP only for the local fixture servers (scripts/fixture-servers.py).
+        guard let url = URL(string: server), let host = url.host,
+              url.scheme == "https" || (url.scheme == "http" && host == "127.0.0.1"),
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
             throw XCTSkip("LABSTREAM_LIVE_AUTH_SERVER must be an HTTPS origin without credentials or query.")
         }

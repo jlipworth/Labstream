@@ -68,12 +68,8 @@ extension DownloadManager {
         // below would create a zombie prep row that the server-prep refresh kick reattaches a
         // poller to and REANIMATES as a full optimize job for a download nobody wants anymore.
         guard activeJobs.contains(ratingKey) else {
-            recordDownloadDiagnostic("downloads.start_superseded_after_await", fields: [
-                "download_id": .identifier(ratingKey),
-                "backend": .label("Plex"),
-                "phase": .label("optimize_seed"),
-                "reason": .label("slot_released"),
-            ])
+            recordDownloadDiagnostic("downloads.start_superseded_after_await", for: ratingKey,
+                fields: DownloadDiagnostics.backend("Plex", phase: "optimize_seed", reason: "slot_released"))
             return
         }
         let queueTitle = metadata.optimizeQueueTitle
@@ -91,10 +87,7 @@ extension DownloadManager {
         // optimize lane/resume class before the first upsert so the whole window is server-prep.
         optimizeMetadata.downloadLane = .optimize
         optimizeMetadata.resumeMode = .serverPrepThenStatic
-        recordDownloadDiagnostic("downloads.optimize_start", fields: [
-            "download_id": .identifier(ratingKey),
-            "target": .label(targetName),
-        ])
+        recordDownloadDiagnostic("downloads.optimize_start", for: ratingKey, fields: ["target": .label(targetName)])
         // Seed a 0% record so the UI shows the job immediately while we set up the optimize.
         do {
             try await replacePlexOptimizeRecord(
@@ -220,10 +213,8 @@ extension DownloadManager {
                                            server: live.baseURL,
                                            token: live.token)
         } catch DownloadLifecycleCancellation.staleOptimizeAttempt {
-            recordDownloadDiagnostic("downloads.optimize_stale", fields: [
-                "download_id": .identifier(ratingKey),
-                "target": .label(targetName),
-            ])
+            recordDownloadDiagnostic("downloads.optimize_stale", for: ratingKey,
+                fields: ["target": .label(targetName)])
             // Lens 6 F3: if THIS attempt's freshly-seeded 0% `.queued` row outlived the attempt
             // (the slot was released mid-chain and nothing newer owns the row), remove it —
             // otherwise the server-prep refresh kick sees an unattached queued prep row and
@@ -241,11 +232,8 @@ extension DownloadManager {
         } catch let error as DownloadError {
             guard resumeOptimizePollerIsCurrent(for: attemptKey, pollerID: pollerID,
                                                 phase: "start_error") else { return }
-            recordDownloadDiagnostic("downloads.optimize_failed", fields: [
-                "download_id": .identifier(ratingKey),
-                "target": .label(targetName),
-                "error": .error(error),
-            ])
+            recordDownloadDiagnostic("downloads.optimize_failed", for: ratingKey,
+                fields: ["target": .label(targetName), "error": .error(error)])
             lastError[ratingKey] = error
             let failureFence = managerActionGenerations[attemptKey.ratingKey, default: 0]
             _ = await applyServerPrepFailure(Self.lifecycleFailureReason(for: error),
@@ -265,11 +253,8 @@ extension DownloadManager {
         } catch {
             guard resumeOptimizePollerIsCurrent(for: attemptKey, pollerID: pollerID,
                                                 phase: "start_error") else { return }
-            recordDownloadDiagnostic("downloads.optimize_failed", fields: [
-                "download_id": .identifier(ratingKey),
-                "target": .label(targetName),
-                "error": .error(error),
-            ])
+            recordDownloadDiagnostic("downloads.optimize_failed", for: ratingKey,
+                fields: ["target": .label(targetName), "error": .error(error)])
             lastError[ratingKey] = .transferFailed(
                 DiagnosticRedactor.safeUserFacingErrorMessage(error, operation: "Transfer"))
             let failureFence = managerActionGenerations[attemptKey.ratingKey, default: 0]
@@ -392,20 +377,16 @@ extension DownloadManager {
                 create: metadata.plexOptimizeCreateConfirmed == true ? .confirmed : .unresolved,
                 provenance: .abandonment(originAttempt: attemptKey)),
               await journalCleanupAbandonments([intent], reason: "server_prep_seed_abandoned") else {
-            recordDownloadDiagnostic("downloads.server_prep_seed_kept", fields: [
-                "download_id": .identifier(ratingKey),
-                "reason": .label("cleanup_not_durable"),
-            ])
+            recordDownloadDiagnostic("downloads.server_prep_seed_kept", for: ratingKey,
+                fields: ["reason": .label("cleanup_not_durable")])
             return
         }
         guard !Task.isCancelled, !activeJobs.contains(ratingKey),
               let current = store.record(for: attemptKey), current.status == .queued,
               current.bytes == 0, current.progress == 0, current.metadata == metadata,
               let live = appModel.backendSession(for: .plex), intent.matches(session: live) else { return }
-        recordDownloadDiagnostic("downloads.server_prep_seed_removed", fields: [
-            "download_id": .identifier(ratingKey),
-            "target": .label(targetName),
-        ])
+        recordDownloadDiagnostic("downloads.server_prep_seed_removed", for: ratingKey,
+            fields: ["target": .label(targetName)])
         let submission = store.submitRemove(for: attemptKey)
         if case .accepted = submission {
             _ = downloadWorkRegistry.cancelCancellableWork(for: attemptKey)
@@ -588,11 +569,8 @@ extension DownloadManager {
     private func prioritizeConversionIfEnabled(ratingKey: String, server: URL, token: String,
                                                identity: ClientIdentity) async {
         guard PlaybackPreferences.prioritizeQuickDownloads() else {
-            recordDownloadDiagnostic("downloads.conversion_prioritized", fields: [
-                "download_id": .identifier(ratingKey),
-                "moved": .bool(false),
-                "reason": .label("disabled"),
-            ])
+            recordDownloadDiagnostic("downloads.conversion_prioritized", for: ratingKey,
+                fields: ["moved": .bool(false), "reason": .label("disabled")])
             return
         }
 
@@ -600,11 +578,8 @@ extension DownloadManager {
         guard let queue = try? await appModel.client.send(
             BackgroundQueueRequest.conversionQueueRequest(server: server, token: token, identity: identity),
             as: ConversionQueue.self) else {
-            recordDownloadDiagnostic("downloads.conversion_prioritized", fields: [
-                "download_id": .identifier(ratingKey),
-                "moved": .bool(false),
-                "reason": .label("queue_fetch_failed"),
-            ])
+            recordDownloadDiagnostic("downloads.conversion_prioritized", for: ratingKey,
+                fields: ["moved": .bool(false), "reason": .label("queue_fetch_failed")])
             return
         }
 
@@ -614,8 +589,7 @@ extension DownloadManager {
         // Locate OUR item by ratingKey. Gate hard: only ever reorder this one.
         guard let mine = queue.items.first(where: { $0.ratingKey == ratingKey }),
               let mineItemID = mine.playQueueItemID else {
-            recordDownloadDiagnostic("downloads.conversion_prioritized", fields: [
-                "download_id": .identifier(ratingKey),
+            recordDownloadDiagnostic("downloads.conversion_prioritized", for: ratingKey, fields: [
                 "moved": .bool(false),
                 "was_active_present": .bool(wasActivePresent),
                 "queue_count": .int(queue.count),
@@ -626,8 +600,7 @@ extension DownloadManager {
 
         // If our item IS the active conversion, there is nothing to do — never preempt/restart it.
         if active?.playQueueItemID == mineItemID {
-            recordDownloadDiagnostic("downloads.conversion_prioritized", fields: [
-                "download_id": .identifier(ratingKey),
+            recordDownloadDiagnostic("downloads.conversion_prioritized", for: ratingKey, fields: [
                 "moved": .bool(false),
                 "was_active_present": .bool(wasActivePresent),
                 "queue_count": .int(queue.count),
@@ -644,8 +617,7 @@ extension DownloadManager {
                 server: server, token: token, identity: identity,
                 playQueueItemID: mineItemID, afterItemID: afterItemID))) != nil
 
-        recordDownloadDiagnostic("downloads.conversion_prioritized", fields: [
-            "download_id": .identifier(ratingKey),
+        recordDownloadDiagnostic("downloads.conversion_prioritized", for: ratingKey, fields: [
             "moved": .bool(ok),
             "was_active_present": .bool(wasActivePresent),
             "queue_count": .int(queue.count),

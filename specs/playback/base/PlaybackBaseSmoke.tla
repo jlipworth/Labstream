@@ -85,7 +85,7 @@ SmokeStart(c, s) ==
     /\ started' = Upd(started, c, started[c] \cup {<<s, NextIncarnation(s)>>})
     /\ gen' = Upd(gen, c, gen[c] + 1)
     /\ task' = Upd(task, c, Task(gen[c] + 1, "starting", s))
-    /\ unwinding' = Upd(unwinding, c, UnwindingAfterCancel(c))
+    /\ unwinding' = Upd(unwinding, c, Running(c))
     /\ proxy' = Upd(proxy, c, [slot |-> gen[c] + 1,
                                live |-> proxy[c].live \cup {gen[c] + 1}])
     /\ pendingStops' = Tickets(c, TaskTicket(c) \cup ProxyTicket(c))
@@ -107,7 +107,7 @@ SmokeSeek(c) ==
     /\ seekHold[c].gen < MaxGeneration
     /\ budget[c] > 0
     /\ seekHold' = Upd(seekHold, c, [gen |-> seekHold[c].gen + 1,
-                                     held |-> TRUE])
+                                     held |-> TRUE, elapsed |-> 0])
     /\ budget' = Upd(budget, c, budget[c] - 1)
     /\ \E p \in BOOLEAN : paused' = Upd(paused, c, p)
     /\ UNCHANGED <<serverVars, gen, itemGen, item, task, unwinding, proxy,
@@ -122,7 +122,7 @@ SmokeStop(c, s) ==
     /\ SendStopFor(c, s, NewestStarted(c, s))
     /\ item' = Upd(item, c, IF item[c] = "none" THEN "none" ELSE "detached")
     /\ task' = Upd(task, c, NoTask)
-    /\ unwinding' = Upd(unwinding, c, UnwindingAfterCancel(c))
+    /\ unwinding' = Upd(unwinding, c, Running(c))
     /\ proxy' = Upd(proxy, c, [proxy[c] EXCEPT !.slot = 0])
     /\ pendingStops' =
            Tickets(c, {ServerStopTicket(
@@ -154,9 +154,8 @@ SmokeWindowCloses(c) ==
 
 \* A cancelled task returns.
 SmokeUnwinds(c) ==
-    /\ \E t \in unwinding[c] :
-           unwinding' = Upd(unwinding, c, unwinding[c] \ {t})
-    /\ UNCHANGED <<serverVars, gen, itemGen, item, task, seekHold, budget,
+    /\ \E t \in unwinding[c] : EndTask(c, t)
+    /\ UNCHANGED <<serverVars, gen, itemGen, item, seekHold, budget,
                    paused, proxy, pendingStops, jellyfinWindow,
                    started>>
 
@@ -187,7 +186,20 @@ Spec == Init /\ [][Next]_vars
 -----------------------------------------------------------------------------
 (* Properties                                                              *)
 
-TypeOK == BaseTypeOK
+TypeOK == BaseTypeOK /\ budget \in [Controllers -> 0..1]
+
+\* The next request number is still unsent, even after an earlier
+\* request for the same job has an answer.
+UnsentTicketWaits ==
+    \A c \in Controllers, s \in SessionIds, g \in Incarnations :
+       ~TicketDone(c, ServerStopTicket(NextStopReq(c, s, g)))
+
+\* A targeted stop needs an actual job. Plex's stop before any start
+\* is explicitly untargeted.
+NoFutureStop ==
+    \A c \in Controllers, s \in SessionIds :
+        NextIncarnation(s) \in Incarnations =>
+            ~ENABLED SendStopFor(c, s, NextIncarnation(s))
 
 \* When the pending stops are joined, no cleanup this controller started is
 \* still running.  It holds only because every cleanup has a ticket.
@@ -197,4 +209,10 @@ JoinCoversCleanup ==
             /\ \A r \in stopReqs : r.c = c => r.status # "inFlight"
             /\ UnslottedListeners(c) = {}
             /\ unwinding[c] = {}
+
+\* Negative reachability check. Reuse a previously stopped session ID.
+NoReuseAfterAck ==
+    \A c \in Controllers, s \in SessionIds :
+        StopAckedFor(c, s, 1) => Latest(s) <= 1
+
 =============================================================================

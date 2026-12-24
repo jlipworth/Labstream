@@ -7,11 +7,60 @@ TLC_WORKERS=2 TLC_HEAP=2g scripts/check-tla-specs.sh specs/downloads/status
 swift test --package-path PMSKit --no-parallel --filter DownloadsFormalModelStatusTests
 ```
 
+## Checking the Downloads controls against Swift
+
+`DownloadsFormalModelStatusTests.presentationMatchesModel` exercises the Swift policies and
+`OfflineLibrarySnapshotBuilder`. The model checker compares two finite input grids with the
+operators used by the live-status and admission models.
+
+| Grid | Inputs | Checked result |
+|---|---|---|
+| Phase (13,824) | 9 lifecycles, zero bytes, completed progress, active work, 3 resume modes or none, backend availability, 4 prep states, 3 prep progress classes, queue title | Phase and active-work flag |
+| Queue (1,296) | Lifecycle, admission intent, Pause All, row exemption, retry overlay, completed progress, optional paused or active companion | Stored status, waiting flag and reason, ordered row actions and bulk action |
+
+Each observation is one TLC initial state. Missing inputs and conflicting results fail the
+coverage check. The grid deliberately includes contradictory signals to test precedence.
+The Swift test also checks numeric representatives and the action's attempt identity.
+The time-dependent speed checks use the same phase operator without live server-prep signals.
+
+The runner caches `DownloadsPresentationTable.tla` under `build/tla/generated/`. After reviewing
+an intentional change to the inputs or Swift results, update only the digest and rerun TLC.
+
+```sh
+LABSTREAM_WRITE_PRESENTATION_TABLE=1 swift test --package-path PMSKit --no-parallel \
+    --filter DownloadsFormalModelStatusTests.presentationMatchesModel
+scripts/check-tla-specs.sh specs/downloads/status/DownloadsPresentationCheck.tla
+```
+
+The three `PresentationCheck-Mutant-*` cases drop the ready state, pass raw storage status to
+the toolbar, or ignore the pause gate. Each must disagree with Swift. The separate
+[admission checks](../admission/README.md) ask whether reachable controls meet the intended
+behavior, including [#610](https://github.com/jlipworth/Labstream/issues/610).
+
 ## What is modelled
 
 - **Swift coverage:** `DownloadAggregateRateEstimator`, `OfflineDownloadAggregateStats`, `DownloadRateEstimator`, `DownloadWatchdogPolicy`, `DownloadStallRecoveryPolicy`, `DownloadForwardOnlyStallTracker`, `DownloadLiveRangeProgressPolicy`, `DownloadRowStatusCaptionPolicy`, `DownloadProgressDisplay`, `OfflineSidebarStatusPolicy`, `DownloadHealthSnapshotPolicy`, and `DownloadLifecycleReducer`.
 - **Timing assumptions:** A1 (post-wake catch-up within 4 s; lifted by `LateCatchUp`), A2 (refresh between callbacks doesn't zero a flowing rate), A3 (scheduled refresh runs before next tap), A4 (flowing row calls back within 3.5 s; lifted by `SlowRows`).
 - **Bounds:** 1–2 rows, byte counters `0..2`, restart cap 2, bounded `EnvBudget` over pause/resume/stall/sleep/crash/backend faults.
+
+## Published values
+
+`PublishedBytesAgree` checks the effective media count at refresh against the record, active
+live bytes and eligible resume watermark. The aggregate also includes side assets and inactive
+rows. `Current-Mixed` gives one static row a side asset. For paused and queued rows the blob
+cases assume positive evidence for the current attempt, path and artifact generation. A
+downloading row can use the watermark without that lookup. `DownloadRowIOPerformanceTests`
+covers the actual asynchronous lookup, replacement and invalidation.
+
+`PublishedBytesMonotone` compares successive publications during a continuous transfer.
+A pause, relaunch or change of the underlying file needs a different comparison.
+The [range restart checks](../range-train/README.md#a-changed-resource)
+cover discarding a prior file’s optimistic bytes after the server changes its validator.
+
+`RowSampleVisible` requires a speed when the row has a baseline, new bytes and no suppression.
+`FlowShowsRowRate` rejects an indefinitely blank row during sustained flow. These checks use
+speed categories. `DownloadsFormalModelStatusTests` exercises numeric estimator behavior and
+`OfflineLibrarySnapshotBuilderTests` checks the published totals with real byte counts.
 
 ## Key properties
 

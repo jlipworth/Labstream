@@ -1,3 +1,4 @@
+import PMSKit
 import SwiftUI
 import XCTest
 @testable import Labstream
@@ -36,49 +37,45 @@ final class HotMetricLayoutTests: XCTestCase {
     }
 
     #if !os(tvOS)
-    // The streaming-only TV target intentionally excludes the downloads capability and its
-    // OfflineMetricToken/OfflineMetricFlowLayout presentation helpers.
-    func testRealisticActiveDownloadCaptionProducesIntentionalAtomicFields() {
-        let caption = "Downloading transcode • ~9% • roughly 1h 8m left"
-            + " • 12.4 GB media • 86.2 MB extras • 10.0 MB/s server-paced"
-        let tokens = OfflineMetricToken.tokenize(caption)
-
-        XCTAssertEqual(tokens.map(\.text), [
-            "Downloading transcode",
-            "~9%",
-            "roughly 1h 8m left",
-            "12.4 GB media",
-            "86.2 MB extras",
-            "10.0 MB/s server-paced",
-        ])
-        XCTAssertEqual(tokens.map(\.envelope), [
-            nil, .percent, .duration, .bytes, .bytes, .annotatedRate,
-        ])
+    func testCompactDownloadStatusKeepsTransferDetailsForAccessibility() {
+        let caption = "9% • roughly 1h 8m left • 12.4 GB media • 86.2 MB extras • 10.0 MB/s"
+        let row = transfer(progress: 0.09, caption: caption)
+        XCTAssertEqual(row.compactStatusText, "Downloading 9%")
+        XCTAssertEqual(row.accessibleStatus, "Downloading. \(caption)")
+        XCTAssertEqual(transfer(progress: 0.998, caption: "Almost done").compactStatusText, "Downloading 99%")
     }
 
-    func testCompactPortraitMetricFlowWrapsWholeFieldsInsteadOfClipping() throws {
-        let tokens = OfflineMetricToken.tokenize(
-            "Downloading original • 99% • ~12 min left • 12.4 GB • 10.0 MB/s"
-        )
-        let content = OfflineMetricFlowLayout(horizontalSpacing: 8, verticalSpacing: 3) {
-            ForEach(Array(tokens.enumerated()), id: \.offset) { _, token in
-                if let envelope = token.envelope {
-                    Text(token.text)
-                        .font(.caption)
-                        .stableHotMetric(envelope, alignment: .leading)
-                        .lineLimit(1)
-                } else {
-                    Text(token.text).font(.caption).lineLimit(1)
-                }
-            }
+    func testNarrowDownloadRowKeepsItsHeightAcrossTransferUpdates() throws {
+        func height(_ progress: Double, _ caption: String, size: DynamicTypeSize = .medium) throws -> Int {
+            let renderer = ImageRenderer(content:
+                DownloadRowContent(presentation: transfer(progress: progress, caption: caption))
+                    .frame(width: 180, alignment: .leading)
+                    .environment(\.dynamicTypeSize, size)
+            )
+            renderer.scale = 1
+            let image = try XCTUnwrap(renderer.cgImage)
+            XCTAssertEqual(image.width, 180)
+            XCTAssertGreaterThan(image.height, 0)
+            return image.height
         }
-        .frame(width: 180, alignment: .leading)
 
-        let renderer = ImageRenderer(content: content)
-        renderer.scale = 1
-        let image = try XCTUnwrap(renderer.cgImage)
-        XCTAssertEqual(image.width, 180)
-        XCTAssertGreaterThan(image.height, 40, "representative portrait metrics should stack")
+        let caption = "99% • ~12 min left • 12.4 GB • 10.0 MB/s"
+        let normal = try height(0.09, "9%")
+        XCTAssertEqual(try height(0.99, caption), normal)
+        #if os(iOS)
+        let larger = try height(0.09, "9%", size: .accessibility3)
+        XCTAssertGreaterThan(larger, normal)
+        XCTAssertEqual(try height(0.99, caption, size: .accessibility3), larger)
+        #endif
+    }
+
+    private func transfer(progress: Double, caption: String) -> DownloadRowPresentation {
+        DownloadRowPresentation(row: OfflineDownloadRowSnapshot(
+            id: "test-transfer", attemptID: nil, title: "Atlas Station", subtitle: "2026 · 1h 59m",
+            qualityText: "Original", status: .downloading, routeBadge: .original, artwork: nil,
+            showBackendBadge: false, backendName: "Plex", errorMessage: nil, displayProgress: progress,
+            statusCaption: caption, isRetrying: false
+        ))
     }
     #endif
 
