@@ -27,7 +27,9 @@ final class LabstreamTVLiveCatalogUITests: XCTestCase {
         let homeTab = app.buttons["Home"].firstMatch
         XCTAssertTrue(homeTab.waitForExistence(timeout: 60), "Sign-in did not reach the browse UI.")
         let title = titleButton(app, config.title)
-        XCTAssertTrue(title.waitForExistence(timeout: 30),
+        // Rows below the screen do not exist yet, and a server can list other libraries first.
+        for _ in 0..<5 where !title.waitForExistence(timeout: 10) { remote.press(.down) }
+        XCTAssertTrue(title.waitForExistence(timeout: 10),
                       "Home does not show \(config.title); is the app signed in to the review catalog?")
         settle(app)
         checkpoint("home")
@@ -98,30 +100,5 @@ final class LabstreamTVLiveCatalogUITests: XCTestCase {
         app.typeText(value)
         remote.press(.menu)
         sleep(1)
-    }
-
-    private func select(_ element: XCUIElement, in app: XCUIApplication) throws {
-        try focus(element, in: app)
-        remote.press(.select)
-    }
-
-    /// Move focus toward `element` one press at a time, choosing the direction from the currently
-    /// focused element's frame. Bounded; fails rather than wandering.
-    private func focus(_ element: XCUIElement, in app: XCUIApplication, limit: Int = 30) throws {
-        XCTAssertTrue(element.waitForExistence(timeout: 15), "\(element) never appeared")
-        for _ in 0..<limit {
-            if element.hasFocus { return }
-            let focused = app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true")).firstMatch
-            guard focused.exists else { remote.press(.down); continue }
-            let from = focused.frame, to = element.frame
-            let dx = to.midX - from.midX, dy = to.midY - from.midY
-            if abs(dy) > from.height / 2, abs(dy) >= abs(dx) / 3 {
-                remote.press(dy > 0 ? .down : .up)
-            } else {
-                remote.press(dx > 0 ? .right : .left)
-            }
-            usleep(300_000)
-        }
-        XCTAssertTrue(element.hasFocus, "Could not move focus to \(element)")
     }
 }

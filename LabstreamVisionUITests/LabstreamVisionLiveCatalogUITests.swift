@@ -28,7 +28,9 @@ final class LabstreamVisionLiveCatalogUITests: XCTestCase {
         XCTAssertTrue(homeTab.waitForExistence(timeout: 60), "Sign-in did not reach the browse UI.")
         homeTab.tap()
         let title = titleButton(app, config.title)
-        XCTAssertTrue(title.waitForExistence(timeout: 30),
+        // Rows below the window do not exist yet, and a server can list other libraries first.
+        for _ in 0..<3 where !title.waitForExistence(timeout: 10) { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(title.waitForExistence(timeout: 10),
                       "Home does not show \(config.title); is the app signed in to the review catalog?")
         settle(app)
         checkpoint("home")

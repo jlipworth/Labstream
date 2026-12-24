@@ -62,7 +62,7 @@ def run(command: list[str], *, checkpoint_dir: Path, on_checkpoint: Callable[[st
     full_env = {**os.environ, **(env or {})}
     log_path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + timeout
-    with log_path.open("w") as log, selectors.DefaultSelector() as selector:
+    with log_path.open("w", buffering=1) as log, selectors.DefaultSelector() as selector:
         # A nested versioned xcodebuild must inherit the lease held by the checkpoint runner.
         lease_fd = inherited(default_path())
         # As in xcode_lease, defer cancellation until the new process group has

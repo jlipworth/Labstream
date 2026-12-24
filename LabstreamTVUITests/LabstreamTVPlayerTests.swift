@@ -494,12 +494,4 @@ final class LabstreamTVPlayerTests: XCTestCase {
                                  evaluatedWith: timeline)
         wait(for: [hidden], timeout: 12)
     }
-
-    /// Focus settles asynchronously after an XCUIRemote press; poll instead of reading
-    /// `hasFocus` immediately.
-    private func waitForFocus(_ element: XCUIElement, timeout: TimeInterval = 3) -> Bool {
-        let focused = expectation(for: NSPredicate(format: "hasFocus == true"),
-                                  evaluatedWith: element)
-        return XCTWaiter().wait(for: [focused], timeout: timeout) == .completed
-    }
 }

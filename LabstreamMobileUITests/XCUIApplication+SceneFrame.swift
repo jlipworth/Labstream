@@ -85,11 +85,11 @@ extension XCTestCase {
 
     /// Fixed season columns can widen the whole show page beyond its scroll viewport.
     @MainActor
-    func assertShowContentFits(in app: XCUIApplication, expectsVerticalBar: Bool = false) {
+    func assertShowContentFits(in app: XCUIApplication, lastSeason: String = "Season 3", expectsVerticalBar: Bool = false) {
         let scene = app.sceneFrame
         let bar = app.verticalTabColumn(in: scene)
         if expectsVerticalBar { XCTAssertNotNil(bar, "expected a vertical tab bar") }
-        let buttons = ["Resume", "Season 1", "Season 3"].map {
+        let buttons = ["Resume", "Season 1", lastSeason].map {
             app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", $0)).firstMatch
         }
         for element in [app.staticTexts["Atlas Station"].firstMatch] + buttons {

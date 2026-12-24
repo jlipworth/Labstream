@@ -25,19 +25,6 @@ final class LabstreamTVLaunchTests: XCTestCase {
                        "the download subsystem must never be constructed by tvOS composition")
     }
 
-    func testSeasonSurfaceHasNoDownloadAction() throws {
-        let app = makeApp(backend: "plex", fixture: "season")
-        app.launch()
-
-        XCTAssertTrue(app.staticTexts["container.episode.title.tv-season-surface-e1"]
-            .waitForExistence(timeout: 5),
-                      "the real season browser must load before checking its available actions")
-        XCTAssertFalse(app.buttons["Download Season"].exists,
-                       "tvOS season browsing is streaming-only and must not offer an unusable planner")
-        XCTAssertFalse(app.staticTexts["Download Season"].exists,
-                       "the season download planner must not be present on tvOS")
-    }
-
     func testRemoteChoosesEveryBackendSignInSurface() throws {
         let app = makeApp()
         app.launch()
@@ -109,135 +96,6 @@ final class LabstreamTVLaunchTests: XCTestCase {
             XCUIRemote.shared.press(.down)
         }
         XCTAssertTrue(waitForFocus(resume), "the primary action should be directly reachable")
-    }
-
-    func testRemoteResumesMovieAndRestoresDetailFocus() {
-        let (app, _) = openFixtureMovie()
-        let resume = app.buttons["Resume"]
-        XCTAssertTrue(waitForFocus(resume), "the first Select on detail should resume the movie")
-        XCUIRemote.shared.press(.select)
-        let timeline = app.buttons["tv.player.timeline"]
-        XCTAssertTrue(timeline.waitForExistence(timeout: 25))
-        attachScreen(named: "TV resumed movie", app: app)
-        XCTAssertTrue(timeline.waitForNonExistence(timeout: 12))
-        XCUIRemote.shared.press(.menu)
-        XCTAssertTrue(waitForFocus(resume), "closing playback should restore the selected action")
-        XCTAssertTrue(app.staticTexts["Some signals should stay distant."].exists)
-    }
-
-    func testRemoteOpensRecentlyAddedViewAllAndReturnsThroughTheGrid() throws {
-        let app = makeApp(backend: "plex", fixture: "browse")
-        app.launch()
-
-        let first = app.buttons["labstream.home.fixture-resume.plex-orbit"]
-        XCTAssertTrue(first.waitForExistence(timeout: 5))
-        XCUIRemote.shared.press(.down)
-        XCTAssertTrue(waitForFocus(first))
-        XCUIRemote.shared.press(.down)
-        XCTAssertTrue(waitForFocus(app.buttons["labstream.home.fixture-latest.plex-orbit"]))
-
-        let viewAll = app.buttons["View all Recently Added"]
-        for _ in 0..<8 {
-            if viewAll.exists && viewAll.hasFocus { break }
-            XCUIRemote.shared.press(.right)
-        }
-        XCTAssertTrue(waitForFocus(viewAll), "the trailing View All card must be reachable")
-        XCUIRemote.shared.press(.select)
-
-        let header = app.descendants(matching: .any)["tv.page.header"].firstMatch
-        XCTAssertTrue(header.waitForExistence(timeout: 5))
-        XCTAssertEqual(header.label, "Recently Added")
-        let movie = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "The Long Orbit")).firstMatch
-        XCTAssertTrue(movie.waitForExistence(timeout: 5), "View All should load the fixture grid")
-        XCTAssertTrue(waitForFocus(movie), "the first grid item should take focus")
-        attachScreen(named: "Recently Added grid", app: app)
-        XCUIRemote.shared.press(.select)
-        let detail = app.staticTexts["Some signals should stay distant."]
-        XCTAssertTrue(detail.waitForExistence(timeout: 5), "the selected grid item should open its detail")
-
-        XCUIRemote.shared.press(.menu)
-        XCTAssertTrue(header.waitForExistence(timeout: 5), "Back should return to the grid")
-        XCTAssertTrue(waitForFocus(movie))
-        XCUIRemote.shared.press(.menu)
-        XCTAssertTrue(waitForFocus(viewAll), "a second Back should restore the originating rail card")
-    }
-
-    /// Found on a physical Apple TV, 2026-11-15: from a result's detail page, going back up to the
-    /// tab bar and pressing Select on Search dropped focus onto the detail's Play button instead
-    /// of returning to Search.
-    func testSelectingSearchTabFromAPushedResultReturnsToSearch() throws {
-        let app = makeApp(backend: "plex", fixture: "browse")
-        app.launchArguments += ["--ui-testing-search-query", "Orbit"]
-        app.launch()
-        XCTAssertTrue(app.staticTexts["The Long Orbit"].waitForExistence(timeout: 5))
-
-        XCUIRemote.shared.press(.right)
-        XCUIRemote.shared.press(.right)
-        let field = app.searchFields.firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 5), "Search shows the system search field")
-        let result = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "The Long Orbit")).firstMatch
-        XCTAssertTrue(result.waitForExistence(timeout: 8), "fixture search should return the film")
-        attachScreen(named: "search with results", app: app)
-
-        // Tab bar → keyboard row → results.
-        for _ in 0..<5 where !result.hasFocus {
-            XCUIRemote.shared.press(.down)
-            usleep(600_000)
-        }
-        XCTAssertTrue(result.hasFocus, "Down should reach the first result")
-        XCUIRemote.shared.press(.select)
-        let detail = app.staticTexts["Some signals should stay distant."]
-        XCTAssertTrue(detail.waitForExistence(timeout: 5))
-
-        let searchTab = app.tabBars.buttons["Search"].firstMatch
-        for _ in 0..<6 where !searchTab.hasFocus {
-            XCUIRemote.shared.press(.up)
-            usleep(600_000)
-        }
-        XCTAssertTrue(searchTab.hasFocus, "Up should reach the Search tab")
-        XCUIRemote.shared.press(.select)
-
-        let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: detail)
-        let outcome = XCTWaiter().wait(for: [gone], timeout: 5)
-        attachScreen(named: "after selecting search tab", app: app)
-        XCTAssertEqual(outcome, .completed, "Select on the Search tab should leave the detail page")
-        XCTAssertTrue(field.waitForExistence(timeout: 5), "the search field should be back on screen")
-        XCTAssertTrue(result.exists, "the query and its results should still be there")
-    }
-
-    /// Regression for the 2026-07-21 manual-session crash: SwiftUI DynamicContainer fatal
-    /// error (lazy-container item removal) fired on a Down row change while browsing Home.
-    /// Replays that session's shape — sweep right along a rail, back left, then repeated
-    /// row changes — and requires the process to survive with both rails intact.
-    func testRemoteRowAndRailTraversalSurvivesLazyContainerUpdates() throws {
-        let app = makeApp(backend: "plex", fixture: "browse")
-        app.launch()
-        XCTAssertTrue(app.staticTexts["The Long Orbit"].waitForExistence(timeout: 5))
-
-        XCUIRemote.shared.press(.down)
-        for _ in 0..<6 { XCUIRemote.shared.press(.right) }
-        for _ in 0..<3 { XCUIRemote.shared.press(.left) }
-        XCUIRemote.shared.press(.down)
-        for _ in 0..<8 { XCUIRemote.shared.press(.right) }
-        XCTAssertTrue(app.buttons["View all Recently Added"].waitForExistence(timeout: 3),
-                      "the trailing View All card should terminate the Recently Added rail")
-        for _ in 0..<8 { XCUIRemote.shared.press(.left) }
-
-        // Deep vertical sweep through the fixture shelves and back: forces the Home
-        // LazyVStack to derealize scrolled-away rows (where the crash's item removal
-        // runs), with horizontal movement in between so rail focus state is live too.
-        for _ in 0..<7 {
-            XCUIRemote.shared.press(.down)
-            XCUIRemote.shared.press(.right)
-            XCUIRemote.shared.press(.left)
-        }
-        for _ in 0..<8 { XCUIRemote.shared.press(.up) }
-        XCUIRemote.shared.press(.down)
-        XCUIRemote.shared.press(.up)
-
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 2),
-                      "row/rail traversal must not crash the app")
-        XCTAssertTrue(app.staticTexts["Continue Watching"].waitForExistence(timeout: 3))
     }
 
     /// Apple TV has no browser, clipboard or share sheet, so Report a problem is a full-screen
@@ -326,12 +184,6 @@ final class LabstreamTVLaunchTests: XCTestCase {
         }.resume()
         wait(for: [done], timeout: 10)
         return result
-    }
-
-    func waitForFocus(_ element: XCUIElement) -> Bool {
-        let focused = expectation(for: NSPredicate(format: "exists == true AND hasFocus == true"),
-                                  evaluatedWith: element)
-        return XCTWaiter().wait(for: [focused], timeout: 5) == .completed
     }
 
     func makeApp(backend: String? = nil, fixture: String? = nil) -> XCUIApplication {

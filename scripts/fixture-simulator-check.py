@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Run server-backed UI tests on this worktree's simulator against the local fixture servers.
 
-    scripts/fixture-simulator-check.py iphone|ipad|tvos|visionos --allow-simulator [--skip-build]
+    scripts/fixture-simulator-check.py iphone|iphone69|ipad|duo|tvos|visionos --allow-simulator [--skip-build] [--only TEST]
 
 Uses scripts/fixture-servers.py (run `up` first). Every platform signs in to Jellyfin with the real
-sign-in form, browses the Movies library and plays a film. iPhone and iPad also play from Plex and
-Emby. The build finishes before the simulator boots, and the simulator is always shut down after.
+sign-in form, browses the Movies library and plays a film. The rest of each platform's journeys use
+a direct session. Before the tests the servers' watch state is rewound and the app forgets the sort
+and filter it saved for them. The build finishes before the simulator boots, and the simulator is
+always shut down after.
 Screenshots land in build/fixture-simulator-check/<platform>/. Playback passing here is not proof of
 a correct picture, so look at them.
 """
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -26,9 +29,11 @@ SERVERS = REPO / "scripts/fixture-servers.py"
 LEASE_WAIT_SECONDS = 3600
 MOBILE = ("LabstreamMobile", "LabstreamTests", ["LabstreamMobileUITests/LabstreamMobileLiveCatalogUITests",
                                                 "LabstreamMobileUITests/LabstreamMobileLiveFixtureServerUITests"])
-PLATFORMS = {"iphone": MOBILE, "ipad": MOBILE,
-             "tvos": ("LabstreamTV", "LabstreamTVUITests", ["LabstreamTVUITests/LabstreamTVLiveCatalogUITests"]),
-             "visionos": ("Labstream", "LabstreamVisionUITests", ["LabstreamVisionUITests/LabstreamVisionLiveCatalogUITests"])}
+PLATFORMS = {"iphone": MOBILE, "iphone69": MOBILE, "ipad": MOBILE, "duo": MOBILE,
+             "tvos": ("LabstreamTV", "LabstreamTVUITests", ["LabstreamTVUITests/LabstreamTVLiveCatalogUITests",
+                                                    "LabstreamTVUITests/LabstreamTVLiveFixtureServerUITests"]),
+             "visionos": ("Labstream", "LabstreamVisionUITests", ["LabstreamVisionUITests/LabstreamVisionLiveCatalogUITests",
+                                                              "LabstreamVisionUITests/LabstreamVisionLiveFixtureServerUITests"])}
 
 
 def output(*command: object) -> str:
@@ -51,11 +56,32 @@ def runner_environment() -> dict[str, str]:
     return ui_checkpoint_driver.runner_environment(values)
 
 
+def server_key(server_id: str) -> str:
+    """The app's saved key for a server: FNV-1a, as in PMSKit's SessionIdentity."""
+    value = 14695981039346656037
+    for byte in f"sid:{server_id}".encode():
+        value = ((value ^ byte) * 1099511628211) % 2**64
+    return f"sid#{value:016x}"
+
+
+def forget_library_choices(preferences: Path, server_ids: list[str]) -> None:
+    """Drop saved sort and filter choices for the fixture servers only.
+
+    The app remembers them per library, so a test that stopped halfway would change the next run.
+    """
+    values = plistlib.loads(preferences.read_bytes())
+    kept = {key: value for key, value in values.items()
+            if not (key.startswith("libraryBrowse.") and any(server_key(server) in key for server in server_ids))}
+    if kept != values:
+        preferences.write_bytes(plistlib.dumps(kept, fmt=plistlib.FMT_BINARY))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("platform", choices=PLATFORMS)
     parser.add_argument("--allow-simulator", action="store_true", help="confirm this run holds the one-simulator lease")
     parser.add_argument("--skip-build", action="store_true", help="reuse the last build; only while sources are unchanged")
+    parser.add_argument("--only", action="append", metavar="TEST", help="run just this test method; repeatable")
     args = parser.parse_args()
     if not args.allow_simulator:
         parser.error("this boots a simulator; pass --allow-simulator once you hold the lease")
@@ -65,6 +91,8 @@ def main() -> int:
     simulator = output("scripts/worktree-sim.sh", "--platform", args.platform, "id").split()[-1]
     derived = REPO / f"build/DerivedData-fixture-{args.platform}"
     results = REPO / f"build/fixture-simulator-check/{args.platform}"
+    if args.only:  # Server journeys live in each platform's last class.
+        tests = [f"{tests[-1]}/{name}" for name in args.only]
     common = ["scripts/xcodebuild-versioned.sh", "-project", "Labstream.xcodeproj", "-scheme", scheme, "-testPlan", plan,
               "-destination", f"id={simulator}", "-derivedDataPath", str(derived), "CODE_SIGNING_ALLOWED=NO",
               "-parallel-testing-enabled", "NO", "-collect-test-diagnostics", "never",
@@ -90,7 +118,12 @@ def main() -> int:
     with acquire(default_path(), lane, LEASE_WAIT_SECONDS):
         if active := active_simulators():
             raise SystemExit(f"{', '.join(active)} is active. Wait for its owner, then rerun with --skip-build.")
+        output(SERVERS, "rewind")
         environment = runner_environment()
+        arguments = [environment[f"TEST_RUNNER_LABSTREAM_FIXTURE_ARGS_{name}"].split() for name in ("PLEX", "JELLYFIN", "EMBY")]
+        containers = Path.home() / f"Library/Developer/CoreSimulator/Devices/{simulator}/data/Containers/Data/Application"
+        for preferences in containers.glob("*/Library/Preferences/org.labstream.Labstream.plist"):  # Safe while shut down.
+            forget_library_choices(preferences, [parts[parts.index("--fixture-server-id") + 1] for parts in arguments])
         if args.platform == "visionos":  # Screenshots taken inside a visionOS test are black.
             environment |= ui_checkpoint_driver.runner_environment({ui_checkpoint_driver.CHECKPOINT_ENV: str(checkpoints)})
         try:
