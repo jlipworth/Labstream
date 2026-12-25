@@ -47,6 +47,10 @@ public struct TranscodeRequest: Sendable, Equatable {
     /// GH #196 spike (a): advertise Dolby Vision MP4 direct-play in the profile Extra.
     /// Experimental, default false; the base profile name stays "Generic" either way.
     public let advertiseDolbyVision: Bool
+    /// Asks for MPEG-TS segments while PMS copies the video; ignored when `forceTranscode` is set.
+    /// Set it only for an H.264 source: PMS would convert HEVC. PMS copies video in 10-second
+    /// segments, and AVPlayer needs one more whole segment before it plays fMP4 than TS (#675).
+    public let prefersTransportStream: Bool
 
     public init(server: URL,
                 token: String,
@@ -61,7 +65,8 @@ public struct TranscodeRequest: Sendable, Equatable {
                 burnSubtitleStreamID: Int? = nil,
                 startOffsetSeconds: Int? = nil,
                 forceTranscode: Bool = false,
-                advertiseDolbyVision: Bool = false) {
+                advertiseDolbyVision: Bool = false,
+                prefersTransportStream: Bool = false) {
         self.server = server
         self.token = token
         self.identity = identity
@@ -76,6 +81,7 @@ public struct TranscodeRequest: Sendable, Equatable {
         self.startOffsetSeconds = startOffsetSeconds
         self.forceTranscode = forceTranscode
         self.advertiseDolbyVision = advertiseDolbyVision
+        self.prefersTransportStream = prefersTransportStream
     }
 
     /// Returns the same logical session with only its Direct Stream policy changed.
@@ -97,14 +103,16 @@ public struct TranscodeRequest: Sendable, Equatable {
              burnSubtitleStreamID: burnSubtitleStreamID,
              startOffsetSeconds: startOffsetSeconds,
              forceTranscode: forceTranscode,
-             advertiseDolbyVision: advertiseDolbyVision)
+             advertiseDolbyVision: advertiseDolbyVision,
+             prefersTransportStream: prefersTransportStream)
     }
 
     /// The device profile advertised to PMS for this request.
     public var deviceProfile: DeviceProfile {
         DeviceProfile.streaming(maxVideoBitrateKbps: maxVideoBitrateKbps,
                                 maxAudioBitrateKbps: maxAudioBitrateKbps,
-                                advertiseDolbyVision: advertiseDolbyVision)
+                                advertiseDolbyVision: advertiseDolbyVision,
+                                prefersTransportStream: prefersTransportStream && !forceTranscode)
     }
 
     public static func resolutionCap(forBitrateKbps kbps: Int) -> String? {

@@ -738,6 +738,14 @@ Where a current topic page owns the invariant, the bullet points there instead o
   segments autonomously while scrubbing, so client restraint alone cannot prevent stacked
   encoders. One starved-scrub session stacked 21 jobs in about a minute and exhausted server
   memory. This is why out-of-buffer seeks are debounced and budgeted.
+- **PMS copies video in 10-second segments, and AVPlayer needs one more of them for fMP4 than for
+  MPEG-TS.** On a 20 Mbps connection, a 12 Mbps H.264 film started in about 7 seconds as TS and 13 as
+  fMP4 (#675). `Generic` plus a first transcode target of `container=mpegts` gives TS. `container=ts`
+  also does, but lists an fMP4 `header` in the playlist. PMS uses the first target it can produce, so
+  a TS target ahead of fMP4 converts HEVC to H.264: ask for it only when the source is H.264.
+  Asking for shorter segments (`secondsPerSegment=2`) is honored but unsafe: PMS can cut copied
+  video only at keyframes, while the playlist still lists exact 2-second segments. With uneven
+  keyframes, the segment listed at 24 seconds held the picture from about 53 seconds.
 - **PMS HLS media playlists cover the full timeline with absolute-time segment names and PTS.**
   Segment `0NNNNN.ts` is absolute second NNNNN in every session. A session primed at an offset
   serves real MPEG-TS only from that offset forward; earlier segments are 188-byte PAT-only stubs,
