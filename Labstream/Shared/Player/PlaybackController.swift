@@ -331,6 +331,8 @@ final class PlaybackController {
     var activeForwardBufferTargetSeconds: Double = 0
     var playbackStartupSpan: PerformanceSpan?
     var playbackItemLoadSpan: PerformanceSpan?
+    /// Times the latest seek or quality change in Debug and PerformanceAudit builds.
+    var interactionTimingTask: Task<Void, Never>?
     var playbackTask: Task<Void, Never>?
     var upNextTask: Task<Void, Never>?
     var playbackGeneration = 0
@@ -1202,6 +1204,8 @@ final class PlaybackController {
         playbackItemLoadSpan = nil
         playbackStartupSpan?.end(result: "cancelled", fields: ["path_mode": performancePathMode])
         playbackStartupSpan = nil
+        interactionTimingTask?.cancel()
+        interactionTimingTask = nil
         playbackTask?.cancel()
         playbackTask = nil
         setSeeking(false)
@@ -1614,6 +1618,7 @@ final class PlaybackController {
               snapshot.pending.map { String($0.positionMs) } ?? "nil",
               snapshot.lastTrustworthy.map { String($0.positionMs) } ?? "nil",
               snapshot.suppressedTransientZero ? "true" : "false")
+        timeQualityChange(atMs: snapshot.positionMs)
         maxVideoBitrateKbps = bitrateKbps
         // A reload is explicit user intent: reset the final-target rebuild budget.
         // (the scrobble latch is intentionally NOT reset — the same content shouldn't re-scrobble.)
