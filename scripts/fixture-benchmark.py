@@ -6,10 +6,12 @@
     scripts/fixture-benchmark.py --compare build/fixture-benchmark/before.json
 
 Each run launches a PerformanceAudit build and does the same things in the same order. The browse
-part opens the 1,500-title Catalog, then searches. The playback part opens a film and times five
-waits: the start, a 30-second skip, a jump to 8:00, a change to 4 Mbps, and a jump back to 2:00 while
-the server converts. Home comes first and idle comes last in both. Backends run one after another,
-so they do not compete.
+part opens the 1,500-title Catalog, opens a title and goes back, then searches. The playback part
+opens a film and times five waits: the start, a 30-second skip, a jump to 8:00, a change to 4 Mbps,
+and a jump back to 2:00 while the server converts. In between it plays and then stays paused for ten
+seconds each, to measure what that costs. The resume part continues a partly watched film, then plays
+an episode to its end and starts the next one. Home comes first and idle comes last in all of them.
+Backends run one after another, so they do not compete.
 
 The app reaches each server through a small proxy that adds --latency to every request and counts
 requests. Read the two kinds of result differently:
@@ -18,8 +20,12 @@ requests. Read the two kinds of result differently:
              here is a real change. "repeated" counts identical requests made again in the same run.
   chain      The most requests in a step that ran strictly one after another. Each one costs a full
              round trip, so this shows what a step costs on a distant server.
-  times      Medians from the app's own performance spans. Compare them only with runs on the same
-             machine under similar load. The load average is recorded with each result.
+  times      Medians from the app's own performance spans. "wait" is the app's own span. "whole" runs
+             from the press, or from the launch, to the end of the last span the viewer waits for.
+             Compare times only with runs on the same machine under similar load. The load average is
+             recorded with each result, and the JSON keeps every run's value.
+  usage      The app's own CPU, wakeups and disk writes per second of playing and of being paused.
+             Decoding in macOS's helper processes is not included.
 
 Results are saved as JSON in build/fixture-benchmark/. Nothing here fails on a slow result.
 """
@@ -27,6 +33,8 @@ from __future__ import annotations
 
 import argparse
 import collections
+import ctypes
+import datetime
 import http.client
 import http.server
 import json
@@ -47,9 +55,13 @@ OUTPUT = REPO / "build/fixture-benchmark"
 BACKENDS = ["plex", "jellyfin", "emby"]
 # The playback waits, in order, with the app's span that times each one.
 WAITS = {"start": "playback.startup", "skip": "playback.seek", "jump": "playback.seek",
-         "quality": "playback.quality_change", "jump_converted": "playback.seek"}
-STEPS = ["home", "library", "search", "detail", *WAITS, "idle"]
-PARTS = {"browse": ["library", "search"], "playback": ["detail", *WAITS]}
+         "quality": "playback.quality_change", "jump_converted": "playback.seek",
+         "resume": "playback.startup", "next_episode": "playback.startup"}
+STEADY = {"playing": 10, "paused": 10, "idle": 5}  # Seconds to measure each one for.
+PARTS = {"browse": ["library", "open", "back", "search"],
+         "playback": ["detail", "start", "playing", "paused", "skip", "jump", "quality", "jump_converted"],
+         "resume": ["resume", "next_episode"]}
+STEPS = ["home", *(step for steps in PARTS.values() for step in steps), "idle"]
 COUNTS = ("api", "image", "media", "chain", "repeated", "failed", "kilobytes", "network_ms")
 LOWER_QUALITY = 4000
 # Query values that differ between runs, or that must not be written to disk.
@@ -58,9 +70,12 @@ HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", 
 
 
 class Proxy:
-    """Forwards to one server, adding a delay to each request and recording it."""
+    """Forwards to one server, adding a delay to each request and recording it.
 
-    def __init__(self, port: int, latency: float):
+    With `mbps`, all responses together get no more than that, like a slow connection."""
+
+    def __init__(self, port: int, latency: float, mbps: float = 0):
+        self.free_at, self.seconds_per_byte = 0.0, 8 / (mbps * 1e6) if mbps else 0
         self.lock, self.active, self.last_activity = threading.Lock(), 0, time.monotonic()
         self.requests: list[dict] = []
         self.step = "home"
@@ -100,8 +115,9 @@ class Proxy:
                 if chunked:
                     self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
-                while not empty and (data := response.read1(65536)):
+                while not empty and (data := response.read1(16384 if mbps else 65536)):
                     record["bytes"] += len(data)
+                    proxy.limit(len(data))
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
                 if chunked:
                     self.wfile.write(b"0\r\n\r\n")
@@ -121,6 +137,14 @@ class Proxy:
         self.server = Server(("127.0.0.1", 0), Handler)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def limit(self, size: int) -> None:
+        """Wait until the shared connection would have carried this many bytes."""
+        if self.seconds_per_byte:
+            with self.lock:
+                self.free_at = max(self.free_at, time.monotonic()) + size * self.seconds_per_byte
+                pause = self.free_at - time.monotonic()
+            time.sleep(max(0, pause))
 
     def settle(self, quiet: float = 1.0, timeout: float = 30) -> None:
         """Wait until nothing has been in flight for `quiet` seconds."""
@@ -191,11 +215,26 @@ def summarize_requests(requests: list[dict]) -> dict:
     return summary
 
 
-def process_usage(pid: int) -> tuple[float, int]:
-    """CPU seconds used so far, and resident megabytes."""
-    clock, resident = run("/bin/ps", "-o", "time=,rss=", "-p", pid).stdout.split()
-    seconds = sum(float(part) * 60 ** n for n, part in enumerate(reversed(clock.split(":"))))
-    return seconds, int(resident) // 1024
+class Usage:
+    """What a process has used so far, from the kernel's rusage_info_v4."""
+    SYSTEM = ctypes.CDLL(None)
+
+    def __init__(self, pid: int):
+        self.at, values, timebase = time.monotonic(), (ctypes.c_uint64 * 64)(), (ctypes.c_uint32 * 2)()
+        if self.SYSTEM.proc_pid_rusage(pid, 4, ctypes.byref(values)):
+            raise CheckFailed("the app exited")
+        self.SYSTEM.mach_timebase_info(ctypes.byref(timebase))
+        # A 16-byte UUID comes first. CPU time is in clock ticks.
+        user, system, _, wakeups, _, _, resident = values[2:9]
+        self.cpu_seconds = (user + system) * timebase[0] / timebase[1] / 1e9
+        self.wakeups, self.resident_mb = wakeups, resident // 2 ** 20
+        self.written_kb = values[19] / 1024
+
+    def since(self, before: "Usage") -> dict[str, float]:
+        seconds = self.at - before.at
+        return {"cpu_percent": round((self.cpu_seconds - before.cpu_seconds) / seconds * 100, 1),
+                "wakeups_per_second": round((self.wakeups - before.wakeups) / seconds, 1),
+                "written_kb_per_second": round((self.written_kb - before.written_kb) / seconds, 1)}
 
 
 class Spans:
@@ -210,19 +249,20 @@ class Spans:
             stdout=self.path.open("w"), stderr=subprocess.DEVNULL)
         time.sleep(1.5)  # Lines logged before the stream attaches are lost.
 
-    def ended(self, pid: int) -> list[tuple[str, str, int]]:
-        """Every finished span as (phase, result, milliseconds)."""
+    def ended(self, pid: int) -> list[tuple[str, str, int, float]]:
+        """Every finished span as (phase, result, milliseconds, time it ended)."""
         found = []
         for line in self.path.read_text().splitlines(keepends=True):
             # The last line can be half written.
             if line.startswith("{") and line.endswith("\n") and (event := json.loads(line)).get("processID") == pid:
                 if match := self.LINE.search(event["eventMessage"]):
-                    found.append((match[1], match[2], int(match[3])))
+                    ended = datetime.datetime.strptime(event["timestamp"], "%Y-%m-%d %H:%M:%S.%f%z").timestamp()
+                    found.append((match[1], match[2], int(match[3]), ended))
         return found
 
     def of(self, pid: int) -> dict[str, list[int]]:
         found = collections.defaultdict(list)
-        for phase, result, milliseconds in self.ended(pid):
+        for phase, result, milliseconds, _ in self.ended(pid):
             if result == "success" and phase not in WAITS.values():  # Waits are reported by name.
                 found[phase].append(milliseconds)
         return found
@@ -232,11 +272,28 @@ class Spans:
 
 
 def journey(app: App, proxy: Proxy, spans: Spans, parts: list[str]) -> dict:
-    """Returns the playback waits in milliseconds, and the app's resource use at the end."""
-    pid, waits = app.process.pid, {}
+    """Returns the waits in milliseconds, and what the app used while it was in a steady state."""
+    pid, waits, usage = app.process.pid, {}, {}
 
-    def sidebar(name: str) -> None:
-        app.ui("press", "--identifier", "performance.mac.sidebar.library", "--label", name, "--first", "--timeout", 20)
+    def whole(name: str, phase: str, since: float) -> None:
+        """Record the time from `since` to the end of the last such span after it."""
+        time.sleep(0.3)  # Let the span reach the log stream.
+        if ends := [end for found, result, _, end in spans.ended(pid) if (found, result) == (phase, "success") and end > since]:
+            waits[f"whole: {name}"] = round((max(ends) - since) * 1000)
+
+    def steady(step: str) -> None:
+        """Measure what the app costs while nothing changes."""
+        proxy.step = step
+        before = Usage(pid)
+        time.sleep(STEADY[step])
+        usage[step] = Usage(pid).since(before)
+        proxy.step = "navigation"
+
+    def sidebar(name: str) -> float:
+        return app.ui("press", "--identifier", "performance.mac.sidebar.library", "--label", name, "--first", "--timeout", 20)["pressedAt"]
+
+    def back() -> float:
+        return app.ui("press", "--label", "Back", "--role", "AXButton", "--first")["pressedAt"]
 
     def home() -> None:
         app.ui("press", "--identifier", "performance.mac.sidebar.home", "--first", "--timeout", 20)
@@ -247,9 +304,9 @@ def journey(app: App, proxy: Proxy, spans: Spans, parts: list[str]) -> dict:
     def wait(step: str, *button: object) -> None:
         """Press the button and count the requests until the app reports that the wait is over."""
         phase = WAITS[step]
-        before = sum(name == phase for name, _, _ in spans.ended(pid))
+        before = sum(span[0] == phase for span in spans.ended(pid))
         proxy.step = step
-        app.ui("press", *button)
+        pressed = app.ui("press", *button)["pressedAt"]
         deadline = time.monotonic() + 45
         while len(done := [span for span in spans.ended(pid) if span[0] == phase]) <= before:
             if time.monotonic() > deadline:
@@ -258,7 +315,8 @@ def journey(app: App, proxy: Proxy, spans: Spans, parts: list[str]) -> dict:
         proxy.step = "navigation"
         if done[before][1] != "success":
             raise CheckFailed(f"{step}: {phase} ended with {done[before][1]}")
-        waits[step] = done[before][2]
+        waits[f"wait: {step}"] = done[before][2]
+        waits[f"whole: {step}"] = round((done[before][3] - pressed) * 1000)
         time.sleep(1)  # Let playback run a little before the next request.
 
     def chapter(step: str, number: int) -> None:
@@ -270,11 +328,24 @@ def journey(app: App, proxy: Proxy, spans: Spans, parts: list[str]) -> dict:
     app.ui("wait", "--label-prefix", "Drift Harbor", "--first", "--timeout", 30)  # In Continue Watching.
     app.ui("press", "--identifier", "performance.library-visibility.done", "--timeout", 2, required=False)
     proxy.settle()
+    whole("launch", "home.first_content", app.started_at)
+    whole("launch posters", "artwork.load", app.started_at)
     if "browse" in parts:
         proxy.step = "library"
-        sidebar("Catalog")
+        pressed = sidebar("Catalog")
         app.ui("wait", "--label-prefix", "Arbor 0000", "--first", "--timeout", 30)
         proxy.settle()
+        whole("library posters", "artwork.load", pressed)
+        proxy.step = "open"
+        pressed = app.ui("press", "--label-prefix", "Arbor 0000", "--role", "AXButton", "--first")["pressedAt"]
+        app.ui("wait", "--label", "Play", "--role", "AXButton", "--first", "--timeout", 20)
+        proxy.settle()
+        whole("open", "detail.metadata", pressed)
+        proxy.step = "back"
+        pressed = back()
+        app.ui("wait", "--label-prefix", "Arbor 0000", "--first", "--timeout", 30)
+        proxy.settle()
+        whole("back posters", "artwork.load", pressed)
         proxy.step = "search"
         app.ui("set-value", "--role", "AXTextField", "--env", "LABSTREAM_BENCHMARK_SEARCH", "--timeout", 10)
         app.ui("press", "--label", "Search", "--role", "AXButton", "--first")
@@ -292,6 +363,13 @@ def journey(app: App, proxy: Proxy, spans: Spans, parts: list[str]) -> dict:
         app.ui("wait", "--label", "Play", "--role", "AXButton", "--first", "--timeout", 20)
         proxy.settle()
         wait("start", "--label", "Play", "--role", "AXButton", "--first")
+        time.sleep(2)  # Let the first buffering finish.
+        steady("playing")
+        app.ui("press", "--label", "Play or pause")
+        time.sleep(1)
+        steady("paused")
+        app.ui("press", "--label", "Play or pause")
+        time.sleep(1)
         show_controls()
         wait("skip", "--identifier", "playback.skip.30")
         chapter("jump", 5)
@@ -306,21 +384,18 @@ def journey(app: App, proxy: Proxy, spans: Spans, parts: list[str]) -> dict:
         app.ui("press", "--identifier", "playback.close", "--timeout", 5)
         home()
     proxy.settle(quiet=2)
-    proxy.step = "idle"
-    before, _ = process_usage(pid)
-    time.sleep(5)
-    after, resident = process_usage(pid)
-    return {"waits": waits, "usage": {"idle_cpu_percent": round((after - before) / 5 * 100, 1), "resident_mb": resident}}
+    steady("idle")
+    return {"waits": waits, "usage": usage | {"memory": {"resident_mb": Usage(pid).resident_mb}}}
 
 
-def measure(app_path: Path, backend: str, latency: float, spans: Spans, parts: list[str], quality: int) -> dict:
+def measure(app_path: Path, backend: str, latency: float, mbps: float, spans: Spans, parts: list[str], quality: int) -> dict:
     # The film is partly watched after each run. Put the watch state back so every run starts the same.
     if (rewound := run("scripts/fixture-servers.py", "rewind", timeout=120)).returncode:
         raise CheckFailed(f"rewind: {rewound.stderr[-300:]}")
     arguments = run("scripts/fixture-servers.py", "launch-args", backend).stdout.split()
     position = arguments.index("--fixture-server-url") + 1
     url = urllib.parse.urlsplit(arguments[position])
-    proxy = Proxy(url.port, latency)
+    proxy = Proxy(url.port, latency, mbps)
     arguments[position] = f"http://127.0.0.1:{proxy.port}{url.path}"
     # Override saved settings, so every launch starts on Home and plays at --quality. The proxy's
     # port is new each time, so the app's HTTP cache never holds this launch's images.
@@ -331,7 +406,7 @@ def measure(app_path: Path, backend: str, latency: float, spans: Spans, parts: l
     finally:
         app.quit()
         proxy.close()
-    waits = {f"wait: {step}": [milliseconds] for step, milliseconds in result["waits"].items()}
+    waits = {name: [milliseconds] for name, milliseconds in result["waits"].items()}
     return {"spans": waits | spans.of(app.process.pid), "requests": summarize_requests(proxy.requests), "usage": result["usage"]}
 
 
@@ -340,12 +415,13 @@ def combine(runs: list[dict]) -> dict:
     phases = sorted({phase for r in runs for phase in r["spans"]})
     times = {phase: [statistics.median(r["spans"][phase]) for r in runs if r["spans"].get(phase)] for phase in phases}
     return {
-        "times": {phase: {"median": statistics.median(v), "min": min(v), "max": max(v)} for phase, v in times.items()},
+        "times": {phase: {"median": statistics.median(v), "min": min(v), "max": max(v), "values": v} for phase, v in times.items()},
         "requests": {step: {key: statistics.median_high([r["requests"][step][key] for r in runs])
                             for key in COUNTS} for step in STEPS},
         "traces": {step: runs[0]["requests"][step]["trace"] for step in WAITS if runs[0]["requests"][step]["trace"]},
         "repeated_requests": sorted({name for r in runs for step in STEPS for name in r["requests"][step]["repeated_requests"]}),
-        "usage": {key: statistics.median([r["usage"][key] for r in runs]) for key in runs[0]["usage"]},
+        "usage": {state: {key: statistics.median([r["usage"][state][key] for r in runs]) for key in values}
+                  for state, values in runs[0]["usage"].items()},
     }
 
 
@@ -368,9 +444,9 @@ def report(results: dict, before: dict | None, traces: bool = False) -> None:
                 print(f"  {step:<15}" + "".join(f"{text:>{width}}" for text, width in zip(cells, widths)))
         for phase, row in result["times"].items():
             print(f"  {phase:<34}{cell(row['median'], backend, 'times', phase, 'median'):>16} ms   ({row['min']:g} to {row['max']:g})")
-        usage = result["usage"]
-        print(f"  idle CPU {cell(usage['idle_cpu_percent'], backend, 'usage', 'idle_cpu_percent')}%, "
-              f"memory {cell(usage['resident_mb'], backend, 'usage', 'resident_mb')} MB")
+        for state, values in result["usage"].items():
+            print(f"  {state:<10}" + ", ".join(f"{key.replace('_', ' ')} {cell(value, backend, 'usage', state, key)}"
+                                              for key, value in values.items()))
         for step, rows in result["traces"].items() if traces else ():
             print(f"\n  {step}, first run")
             for row in rows:
@@ -387,6 +463,7 @@ def main() -> int:
     parser.add_argument("--trace", action="store_true", help="also list each playback wait's requests in order")
     parser.add_argument("--runs", type=int, default=2, help="launches per backend (default 2)")
     parser.add_argument("--latency", type=int, default=40, metavar="MS", help="added to every request (default 40)")
+    parser.add_argument("--mbps", type=float, default=0, help="limit the connection to this speed (default no limit)")
     parser.add_argument("--compare", type=Path, help="an earlier result to show differences from")
     parser.add_argument("--name", default=time.strftime("%Y%m%d-%H%M%S"), help="name of the saved result")
     parser.add_argument("--skip-build", action="store_true", help="reuse the staged app; only while sources are unchanged")
@@ -400,17 +477,18 @@ def main() -> int:
     OUTPUT.mkdir(parents=True, exist_ok=True)
     os.environ["LABSTREAM_BENCHMARK_SEARCH"] = "Quarry 00"  # The driver reads text to type from the environment.
     parts = [args.part] if args.part else list(PARTS)
-    results = {"latency_ms": args.latency, "quality_kbps": args.quality, "parts": parts, "runs": args.runs, "commit": run("git", "rev-parse", "--short", "HEAD").stdout.strip(),
+    results = {"latency_ms": args.latency, "mbps": args.mbps, "quality_kbps": args.quality, "parts": parts, "runs": args.runs, "commit": run("git", "rev-parse", "--short", "HEAD").stdout.strip(),
                "load_average": round(os.getloadavg()[0], 1), "cpus": os.cpu_count(), "backends": {}}
-    if before and (before["latency_ms"], before.get("quality_kbps")) != (args.latency, args.quality):
-        raise SystemExit(f"The earlier result used --latency {before['latency_ms']} --quality {before.get('quality_kbps', 'unknown')}.")
+    if before and (before["latency_ms"], before.get("mbps", 0), before.get("quality_kbps")) != (args.latency, args.mbps, args.quality):
+        raise SystemExit(f"The earlier result used --latency {before['latency_ms']} --mbps {before.get('mbps', 0)} "
+                         f"--quality {before.get('quality_kbps', 'unknown')}.")
     spans, failed = Spans(), False
     try:
         for backend in args.backend or BACKENDS:
             runs = []
             for number in range(1, args.runs + 1):
                 try:
-                    runs.append(measure(app_path, backend, args.latency / 1000, spans, parts, args.quality))
+                    runs.append(measure(app_path, backend, args.latency / 1000, args.mbps, spans, parts, args.quality))
                 except CheckFailed as error:
                     failed = True
                     print(f"{backend} run {number} failed: {error}", file=sys.stderr)

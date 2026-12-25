@@ -43,6 +43,7 @@ class App:
         require_unlocked_screen()
         # Run the executable directly, so the process ID is ours and not a guess. Launched this way,
         # macOS would restore the last run's window as hidden, so turn restoration off.
+        self.started_at = time.time()
         self.process = subprocess.Popen([app / "Contents/MacOS/Labstream", *arguments, "-ApplePersistenceIgnoreState", "YES"],
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
