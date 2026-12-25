@@ -1,9 +1,11 @@
 import http.client
 import http.server
+import os
 import pathlib
 import plistlib
 import sys
 import threading
+import time
 import unittest
 
 from _script_loader import load_script
@@ -72,6 +74,18 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual([r["bytes"] for r in self.proxy.requests], [16, 11, 7, 0, 10])
         self.assertTrue(all(r["end"] - r["start"] >= 0.02 for r in self.proxy.requests))
 
+    def test_a_speed_limit_is_shared_by_all_connections(self):
+        self.proxy.seconds_per_byte = 8 / 20e6
+        started = time.monotonic()
+        threads = [threading.Thread(target=lambda: [self.proxy.limit(16384) for _ in range(50)]) for _ in range(3)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        ideal = 150 * 16384 * 8 / 20e6
+        self.assertGreaterEqual(time.monotonic() - started, ideal - 0.06)
+        self.assertLess(time.monotonic() - started, ideal * 1.2)
+
     def test_settle_gives_up_while_requests_keep_running(self):
         with self.proxy.lock:
             self.proxy.active = 1
@@ -82,6 +96,16 @@ class ProxyTests(unittest.TestCase):
 class SummaryTests(unittest.TestCase):
     def request(self, path, step="home", status=200):
         return {"step": step, "method": "GET", "path": path, "start": 1.0, "end": 1.5, "bytes": 2048, "status": status}
+
+    @unittest.skipUnless(sys.platform == "darwin", "reads the macOS kernel's process usage")
+    def test_usage_counts_this_process(self):
+        before = benchmark.Usage(os.getpid())
+        while time.process_time() < before.cpu_seconds + 0.2:
+            pass
+        after = benchmark.Usage(os.getpid())
+        self.assertAlmostEqual(after.cpu_seconds, time.process_time(), delta=0.05)
+        self.assertGreater(after.since(before)["cpu_percent"], 10)
+        self.assertGreater(after.resident_mb, 5)
 
     def test_kinds(self):
         self.assertEqual(benchmark.kind("/Items/1/Images/Primary?tag=x"), "image")

@@ -624,11 +624,17 @@ still need their own evidence. [The CI job](MACOS-CI.md#codec-playback) runs the
 ### Benchmarks
 
 `scripts/fixture-benchmark.py` launches a PerformanceAudit build and repeats one journey on each
-server. The browse part opens Home and the 1,500-title Catalog, then searches. The playback part opens
-a film and times five waits: the start, a 30-second skip, a jump to 8:00, a change to 4 Mbps, and a
-jump back to 2:00 while the server converts. Use `--part browse` or `--part playback` for one of them,
-and `--quality 8000` to start playback converted. It is a separate lane and never part of the hosted,
-smoke or affected suites.
+server. Use `--part` to run one part of it:
+
+- **`browse`** opens Home and the 1,500-title Catalog, opens a title and goes back, then searches.
+- **`playback`** opens a film and times five waits: the start, a 30-second skip, a jump to 8:00, a
+  change to 4 Mbps, and a jump back to 2:00 while the server converts. Before the skip it plays for ten
+  seconds and stays paused for ten seconds, to measure what each costs.
+- **`resume`** continues a partly watched episode. On Plex it then skips to the end and starts the
+  next one, because the app offers Up Next only there.
+
+`--quality 8000` starts playback converted. `--mbps 20` limits the connection to 20 Mbps, shared by all
+requests. It is a separate lane and never part of the hosted, smoke or affected suites.
 
 The Mac must stay unlocked. This script, `fixture-app-check.py` and `codec-check.py` click through the
 real app, and macOS hides windows from them while the screen is locked. They stop with a message if it
@@ -649,8 +655,14 @@ one after another. Each costs a full round trip, so a long chain is what makes a
 slow. `--trace` lists the requests of each playback wait in order.
 
 Times come from the app's own performance spans. A seek or quality change ends when the player's clock
-moves on at the new position, not when it first shows it. Compare times only on the same Mac under
-similar load. A slow result never fails the command.
+moves on at the new position, not when it first shows it. Times that start with `whole` run from the
+app's launch or the press to the end of the last span the viewer waits for, so they include work that
+no single span covers. Compare times only on the same Mac under similar load. A slow result never fails
+the command. The saved JSON keeps the value of every run.
+
+The `playing`, `paused` and `idle` lines show the app's own CPU, wakeups and disk writes. macOS decodes
+video in helper processes, which are not counted. `seconds stalled` is how far the player's clock fell
+behind, read in whole seconds.
 
 Results stay in the ignored `build/fixture-benchmark/` directory, with tokens and session values
 removed from the recorded requests. The numbers describe a Mac on loopback. They do not replace

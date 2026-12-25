@@ -427,10 +427,11 @@ private final class LiveDriver {
         let target = try required(query, first: first) {
             self.actions(of: $0).contains(kAXPressAction as String)
         }
+        let pressedAt = Date().timeIntervalSince1970  // Benchmarks time the wait from here.
         guard AXUIElementPerformAction(target, kAXPressAction as CFString) == .success else {
             throw LiveFailure(code: DriverError.actionFailed.rawValue, blocked: false)
         }
-        return [:]
+        return ["pressedAt": pressedAt]
     }
 
     /// Selects the source-list row that contains the matched element (native List selection).

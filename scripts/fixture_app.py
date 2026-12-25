@@ -43,6 +43,7 @@ class App:
         require_unlocked_screen()
         # Run the executable directly, so the process ID is ours and not a guess. Launched this way,
         # macOS would restore the last run's window as hidden, so turn restoration off.
+        self.started_at = time.time()
         self.process = subprocess.Popen([app / "Contents/MacOS/Labstream", *arguments, "-ApplePersistenceIgnoreState", "YES"],
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -61,7 +62,19 @@ class App:
         except subprocess.TimeoutExpired:
             self.process.kill()
 
+    def show_sidebar(self) -> None:
+        """A narrow window hides the sidebar, for example when a window manager tiles it."""
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:  # Neither is there while the player closes.
+            if self.ui("count", "--identifier", "performance.mac.sidebar.home").get("matches"):
+                return
+            if self.ui("count", "--label", "Show Sidebar").get("matches"):
+                self.ui("press", "--label", "Show Sidebar", "--first")
+            time.sleep(0.2)
+
     def ui(self, operation: str, *arguments: object, required: bool = True) -> dict:
+        if operation == "press" and any(str(part).startswith("performance.mac.sidebar.") for part in arguments):
+            self.show_sidebar()
         result = run(DRIVER, "live", operation, "--pid", self.process.pid, *arguments)
         payload = json.loads(result.stdout or "{}")
         if result.returncode == 2:
