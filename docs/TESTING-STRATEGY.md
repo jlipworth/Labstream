@@ -632,6 +632,10 @@ server. Use `--part` to run one part of it:
   seconds and stays paused for ten seconds, to measure what each costs.
 - **`resume`** continues a partly watched episode. On Plex it then skips to the end and starts the
   next one, because the app offers Up Next only there.
+- **`films`** starts an HDR, an AV1 and an MPEG-2 film at Original quality and skips 30 seconds ahead in
+  each. It resumes the MPEG-2 one. Servers copy or convert these in ways the H.264 film never needs. When
+  the app asks whether to convert the video, the wait for that question is its own `ask` step, and the
+  start is timed from the answer.
 
 `--quality 8000` starts playback converted. `--mbps 20` limits the connection to 20 Mbps, shared by all
 requests. It is a separate lane and never part of the hosted, smoke or affected suites.
