@@ -22,6 +22,7 @@
       "ReusedIdReplacesJob": "FALSE",
       "SkipsReusedIdStop": "TRUE",
       "DefersPriorStop": "TRUE",
+      "StopsPriorAtOnce": "TRUE",
       "RejectedIsStopped": "TRUE",
       "ConsentStopsSession": "TRUE",
       "ConsentRejectsNegotiated": "TRUE",

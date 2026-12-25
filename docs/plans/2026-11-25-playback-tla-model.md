@@ -229,7 +229,7 @@ history); this section records the program-level outcome.
 | #529 | Plex: a timed-out stop lets the replacement start beside the old transcode | unconditional (pile-up), conditional (kill) | open, pile-up pinned |
 | #530 | A restart from the error overlay skips Retry's pending-stop join | unconditional | **fixed** |
 | #531 | Jellyfin: a consent request marks a newer session stopped | unconditional | open, pinned |
-| #532 | Jellyfin: two quick reopens leave three encoders | unconditional | open, pinned |
+| #532 | Jellyfin: two quick reopens leave three encoders | unconditional | narrowed by #683 to stops the server has not answered yet, open |
 | #533 | Proxy handlers keep fetching after the proxy stops | unconditional | open, pinned |
 | #534 | The proxy never invalidates its upstream URLSession | unconditional | open, pinned |
 | #535 | A reopen while the consent choice shows leaves it undismissable | needs repro | open, pinned |

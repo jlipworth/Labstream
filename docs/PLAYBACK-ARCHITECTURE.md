@@ -414,9 +414,11 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   reload, Retry, or final-target rebuild) stops the old job first with a bounded wait before
   requesting the replacement under the reused session id.
 - Jellyfin replacement is deliberately ordered differently: detach the old `AVPlayerItem`,
-  negotiate and attach the replacement item, then defer the prior active-encoding stop. If the
-  backend reused the same play-session id, skip that prior stop so it cannot tear down the new
-  stream.
+  negotiate the replacement, then stop the prior encoding as the new item attaches. A server that
+  runs both conversions sends the first segment much later. A request for the old stream that is
+  still on its way can make Jellyfin start the old conversion again, so the same stop is repeated
+  two seconds later. If the backend reused the same play-session id, skip both stops so they
+  cannot tear down the new stream.
 - Emby detaches the old item, then awaits an acknowledged exact-session stop of the prior session
   before negotiating the replacement. An unacknowledged stop keeps cleanup authority and fails
   with `priorSessionStopUnconfirmed` (LS-PB-008) instead of starting a new encoder.
@@ -755,7 +757,7 @@ reintroduce an AVKit-only control surface.
 ```mermaid
 sequenceDiagram
   accTitle: Backend replacement and cleanup ordering
-  accDescr: A Plex in-place restart first bounds and awaits the superseded transcode stop, detaches its now-dead item, starts the replacement session, and attaches the new item. Emby detaches the old item and awaits acknowledged prior-session cleanup before negotiating its replacement; unconfirmed cleanup blocks replacement. Jellyfin detaches, replaces, then defers prior cleanup.
+  accDescr: A Plex in-place restart first bounds and awaits the superseded transcode stop, detaches its now-dead item, starts the replacement session, and attaches the new item. Emby detaches the old item and awaits acknowledged prior-session cleanup before negotiating its replacement; unconfirmed cleanup blocks replacement. Jellyfin detaches, negotiates the replacement, stops the prior session as the new item attaches, then repeats that stop two seconds later.
   participant PC as PlaybackController
   participant AV as AVPlayer
   participant Backend
@@ -783,9 +785,10 @@ sequenceDiagram
     PC->>Backend: request replacement at target
     Backend->>Server: authenticated PlaybackInfo request
     Backend-->>PC: replacement stream and cleanup callback
+    PC->>Backend: stop prior session without waiting
+    Backend->>Server: active-encoding cleanup
     PC->>AV: attach replacement item
-    PC->>Backend: schedule deferred prior-session cleanup
-    Backend->>Server: progress stop and active-encoding cleanup as applicable
+    PC->>Backend: repeat prior-session stop after two seconds
   end
 ```
 
@@ -797,7 +800,8 @@ sequenceDiagram
   before replacement. Emby detaches the old item, awaits its exact-session stop acknowledgement,
   and serializes replacement negotiation through superseded-result cleanup. A failed stop retains
   retry authority and blocks a new encoder; terminal cleanup has only one bounded retry.
-  Jellyfin continues to attach the replacement before deferring prior active-encoding cleanup.
+  Jellyfin negotiates the replacement first, then stops the prior encoding as the new item
+  attaches and once more two seconds later.
   This Emby ordering addresses a reproduced [overlapping-session failure](https://github.com/jlipworth/Labstream/blob/main/docs/evidence/audits/2026-10-04-emby-reopen-session-overlap.md);
   acknowledgement is not proof of encoder-process exit.
 - Surfaced failure also ends the current attempt: invalidate callbacks, cancel preparation,
@@ -866,7 +870,7 @@ records the design, the review rounds and every finding.
 | `restart/` | The backend-agnostic controller core: generations, the current and cancelled-but-running tasks, seek hold, restart budgets, `PlaybackRestartIntent`, the Plex session-expiry one-shot reopen, the proxy slot, Close, failure and Retry. |
 | `plex/` | The in-place order: stop the superseded transcode with a bounded wait, detach, start under the reused session id, attach; the consent boundary. |
 | `emby/` | Detach, the acknowledged exact-session stop barrier, then negotiate; `priorSessionStopUnconfirmed`; the consent boundary. |
-| `jellyfin/` | Replace first, then the deferred prior stop and its reused-id skip; the documented overlap window. |
+| `jellyfin/` | Replace first, then the immediate and deferred prior stops and their reused-id skip; the documented overlap window. |
 | `proxy/` | The PMSKit loopback proxy: listener stand-up and stop across actor hops, request handlers, upstream fetches and the upstream `URLSession`. |
 
 What the models check, across the backends:

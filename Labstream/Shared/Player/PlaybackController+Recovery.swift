@@ -1571,10 +1571,16 @@ extension PlaybackController {
                 self.mediaBrowserSession?.onStopAcknowledged = reopened.onStopAcknowledged
                 self.didStopRemoteSession = false
                 self.preferShortRemoteHLSBufferForNextLoad = preferShortRemoteHLSBuffer
-                self.loadRemoteStream(playableURL, headers: reopened.headers, resumeOffsetMs: offsetMs)
-                switch RemoteStreamLifecyclePolicy.priorSessionStopDecision(
+                let priorStopDecision = RemoteStreamLifecyclePolicy.priorSessionStopDecision(
                     priorPlaySessionID: priorPlaySessionId,
-                    reopenedPlaySessionID: reopened.playSessionId) {
+                    reopenedPlaySessionID: reopened.playSessionId)
+                // Free the server before it converts the new position. With both conversions running,
+                // Jellyfin took over twice as long to send the first segment (#683). A request for the
+                // old stream that is still on its way can restart the old conversion, so the delayed
+                // stop below stays.
+                if case .deferStop = priorStopDecision { priorStop?() }
+                self.loadRemoteStream(playableURL, headers: reopened.headers, resumeOffsetMs: offsetMs)
+                switch priorStopDecision {
                 case .skip(let reason):
                     self.recordPlaybackDiagnostic("playback.remote_stop_skipped", fields: [
                         "reason": .label(reason),
