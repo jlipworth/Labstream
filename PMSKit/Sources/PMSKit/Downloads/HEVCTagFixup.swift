@@ -22,7 +22,7 @@ public enum HEVCTagFixup {
     private static let fileChunkSize = 1024 * 1024
     internal static let defaultMetadataScanWindowSize: UInt64 = 64 * 1024 * 1024
 
-    private static func hasConfigBox(in bytes: [UInt8], near start: Int, window: Int) -> Bool {
+    private static func hasConfigBox(in bytes: UnsafeBufferPointer<UInt8>, near start: Int, window: Int) -> Bool {
         var j = start
         let limit = min(bytes.count - 4, start + window)
         while j <= limit {
@@ -37,9 +37,8 @@ public enum HEVCTagFixup {
 
     /// Apply the fixup to a completed download file on disk. MP4 sample descriptions live in the
     /// `moov` metadata, not in the multi-GB `mdat` media payload. To keep headset finalization
-    /// bounded, scan the first and last 64 MiB windows, then walk top-level box headers and scan
-    /// every `moov` in small chunks. This also covers metadata in the middle of a large file, even
-    /// when a window already found another sample entry, without scanning the media payload.
+    /// bounded, scan the union of the first and last 64 MiB windows and every top-level
+    /// `moov` payload. Skip the header walk when the windows already cover the whole file.
     /// Returns the number of entries rewritten; 0 when nothing matched. Throws only on I/O.
     @discardableResult
     public static func rewriteFile(at url: URL) throws -> Int {
@@ -54,14 +53,28 @@ public enum HEVCTagFixup {
         let fileSize = try handle.seekToEnd()
         guard fileSize > 0 else { return 0 }
 
+        let window = min(metadataScanWindowSize, fileSize)
+        let tailStart = fileSize - window
+        var buffer = [UInt8](repeating: 0, count: fileChunkSize + carrySize)
         var rewritten = 0
-        var rewrittenOffsets = Set<UInt64>()
-        for range in metadataScanRanges(fileSize: fileSize, windowSize: metadataScanWindowSize) {
-            rewritten += try scanAndRewrite(handle: handle, range: range, rewrittenOffsets: &rewrittenOffsets)
+        var pending = UInt64(0)..<window
+
+        // The box walk yields payloads in file order. Flush only when a gap is certain.
+        func include(_ range: Range<UInt64>) throws {
+            guard !range.isEmpty else { return }
+            if range.lowerBound <= pending.upperBound {
+                pending = pending.lowerBound..<max(pending.upperBound, range.upperBound)
+            } else {
+                rewritten += try scanAndRewrite(handle: handle, range: pending, buffer: &buffer)
+                pending = range
+            }
         }
-        for range in try movieBoxRanges(handle: handle, fileSize: fileSize) {
-            rewritten += try scanAndRewrite(handle: handle, range: range, rewrittenOffsets: &rewrittenOffsets)
+
+        if window < tailStart {
+            try visitMovieBoxes(handle: handle, fileSize: fileSize, before: tailStart, visit: include)
         }
+        try include(tailStart..<fileSize)
+        rewritten += try scanAndRewrite(handle: handle, range: pending, buffer: &buffer)
         if rewritten > 0 {
             try handle.synchronize()
         }
@@ -70,10 +83,10 @@ public enum HEVCTagFixup {
 
     /// Read only headers while skipping media. Extended lengths and final size-zero boxes are
     /// valid; every malformed/truncated length stops the walk before seeking outside the file.
-    private static func movieBoxRanges(handle: FileHandle, fileSize: UInt64) throws -> [Range<UInt64>] {
+    private static func visitMovieBoxes(handle: FileHandle, fileSize: UInt64, before tailStart: UInt64,
+                                        visit: (Range<UInt64>) throws -> Void) throws {
         var offset: UInt64 = 0
-        var ranges: [Range<UInt64>] = []
-        while offset < fileSize {
+        while offset < tailStart {
             guard fileSize - offset >= 8 else { break }
             try handle.seek(toOffset: offset)
             let header = [UInt8](try handle.read(upToCount: 8) ?? Data())
@@ -92,66 +105,51 @@ public enum HEVCTagFixup {
             }
             guard size >= headerSize, size <= fileSize - offset else { break }
             let end = offset + size // bounded by subtraction above; strictly advances
-            if header[4..<8].elementsEqual("moov".utf8) {
-                ranges.append((offset + headerSize)..<end)
+            if offset + headerSize < tailStart, header[4..<8].elementsEqual("moov".utf8) {
+                try visit((offset + headerSize)..<end)
             }
             offset = end
         }
-        return ranges
     }
 
-    private static func metadataScanRanges(fileSize: UInt64, windowSize: UInt64) -> [Range<UInt64>] {
-        let window = min(windowSize, fileSize)
-        let front: Range<UInt64> = 0..<window
-        let tailStart = fileSize - window
-        let tail: Range<UInt64> = tailStart..<fileSize
-        if front.overlaps(tail) || front.upperBound == tail.lowerBound {
-            return [0..<fileSize]
-        }
-        return [front, tail]
-    }
+    // A candidate needs both FourCCs and up to 256 intervening bytes. Defer incomplete
+    // candidates until the next read so each marker is considered exactly once.
+    private static let carrySize = 4 + searchWindow + 4 - 1
 
-    private static func scanAndRewrite(handle: FileHandle,
-                                       range: Range<UInt64>,
-                                       rewrittenOffsets: inout Set<UInt64>) throws -> Int {
-        try handle.seek(toOffset: range.lowerBound)
-
+    private static func scanAndRewrite(handle: FileHandle, range: Range<UInt64>,
+                                       buffer: inout [UInt8]) throws -> Int {
         var rewritten = 0
-        var overlap = [UInt8]()
-        var chunkStart = range.lowerBound
-
-        while chunkStart < range.upperBound {
-            let remaining = range.upperBound - chunkStart
-            let readSize = min(fileChunkSize, Int(remaining))
-            let chunkData = try handle.read(upToCount: readSize) ?? Data()
-            if chunkData.isEmpty { break }
-
-            let chunkBytes = [UInt8](chunkData)
-            let baseOffset = chunkStart - UInt64(overlap.count)
-            let scanBytes = overlap + chunkBytes
-            var i = 0
-            while i + 4 <= scanBytes.count {
-                if scanBytes[i] == hev1[0], scanBytes[i + 1] == hev1[1],
-                   scanBytes[i + 2] == hev1[2], scanBytes[i + 3] == hev1[3],
-                   hasConfigBox(in: scanBytes, near: i + 4, window: searchWindow) {
-                    let absoluteOffset = baseOffset + UInt64(i)
-                    if !rewrittenOffsets.contains(absoluteOffset) {
-                        try handle.seek(toOffset: absoluteOffset)
+        var offset = range.lowerBound
+        var carried = 0
+        while offset < range.upperBound {
+            let size = Int(min(UInt64(fileChunkSize), range.upperBound - offset))
+            let base = offset - UInt64(carried)
+            // Positional reads are independent of the header walk and in-place writes.
+            try buffer.withUnsafeMutableBufferPointer { storage in
+                let start = storage.baseAddress!
+                let count = pread(handle.fileDescriptor, start + carried, size, off_t(offset))
+                if count < 0 {
+                    if errno == EINTR { return }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                guard count > 0 else { throw CocoaError(.fileReadUnknown) }
+                offset += UInt64(count)
+                let bytes = UnsafeBufferPointer(start: start, count: carried + count)
+                carried = offset == range.upperBound ? 0 : min(carrySize, bytes.count)
+                let limit = bytes.count - carried
+                for i in 0..<limit where i + 4 <= bytes.count {
+                    if bytes[i] == hev1[0], bytes[i + 1] == hev1[1],
+                       bytes[i + 2] == hev1[2], bytes[i + 3] == hev1[3],
+                       hasConfigBox(in: bytes, near: i + 4, window: searchWindow) {
+                        try handle.seek(toOffset: base + UInt64(i))
                         try handle.write(contentsOf: Data(hvc1))
-                        rewrittenOffsets.insert(absoluteOffset)
                         rewritten += 1
-                        // Resume sequential scanning after the in-place write.
-                        try handle.seek(toOffset: chunkStart + UInt64(chunkBytes.count))
                     }
-                    i += 4
-                } else {
-                    i += 1
+                }
+                if carried > 0 {
+                    memmove(start, start + limit, carried)
                 }
             }
-
-            let keep = min(searchWindow + 4, scanBytes.count)
-            overlap = Array(scanBytes.suffix(keep))
-            chunkStart += UInt64(chunkBytes.count)
         }
         return rewritten
     }

@@ -111,6 +111,42 @@ struct HEVCTagFixupTests {
         #expect(contains(rewritten, "hvc1") == true)
         #expect(contains(rewritten, "hev1") == false)
     }
+
+    @Test("A split hvcC starts at or just beyond the inclusive lookahead", arguments: [256, 257])
+    func splitConfigAtWindowLimit(gap: Int) throws {
+        var data = Data(count: 1024 * 1024 - 3 - gap - 4)
+        let marker = data.count
+        data += Data("hev1".utf8) + Data(count: gap) + Data("hvcC".utf8)
+        var expected = data
+        if gap == 256 {
+            expected.replaceSubrange(marker..<(marker + 4), with: "hvc1".utf8)
+        }
+        try withTempFile(contents: data) { url throws in
+            let count = try HEVCTagFixup.rewriteFile(at: url)
+            #expect(count == (gap == 256 ? 1 : 0))
+            #expect(try HEVCTagFixup.rewriteFile(at: url) == 0)
+            #expect(try Data(contentsOf: url) == expected)
+        }
+    }
+
+    @Test func sizeZeroMoovOverlapsBothWindows() throws {
+        let entry = sampleEntry(fourcc: "hev1", gap: 8)
+        let data = boxHeader(size: 0, type: "moov") + entry + entry + entry
+        try withTempFile(contents: data) { url throws in
+            #expect(try HEVCTagFixup.rewriteFile(at: url, metadataScanWindowSize: 56) == 3)
+            #expect(try HEVCTagFixup.rewriteFile(at: url, metadataScanWindowSize: 56) == 0)
+        }
+    }
+
+    @Test func doesNotJoinMarkersAcrossSkippedMedia() throws {
+        let data = boxHeader(size: 0, type: "mdat") + Data("hev1".utf8)
+            + Data(count: 16) + Data("hvcC........".utf8)
+        try withTempFile(contents: data) { url throws in
+            #expect(try HEVCTagFixup.rewriteFile(at: url, metadataScanWindowSize: 12) == 0)
+            #expect(try Data(contentsOf: url) == data)
+        }
+    }
+
     @Test("A middle moov is scanned even after a window match, past an extended-size predecessor")
     func scansWholeMiddleMoovAfterWindowMatch() throws {
         #expect(HEVCTagFixup.defaultMetadataScanWindowSize == 64 * 1024 * 1024)
