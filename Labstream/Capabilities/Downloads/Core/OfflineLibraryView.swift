@@ -88,10 +88,10 @@ public struct OfflineLibraryView: View {
             }
     }
 
-    /// The manager's snapshot, or in DEBUG browse-fixture runs the synthetic capture rows.
+    /// The manager's snapshot, or in DEBUG fixture runs the synthetic capture rows.
     private var currentSnapshot: OfflineLibrarySnapshot {
         #if DEBUG
-        if let fixture = DebugUIFixtureCatalog.downloadRowsSnapshot { return fixture }
+        if let fixture = DebugDownloadRowsFixture.snapshot { return fixture }
         #endif
         return manager.offlineLibrarySnapshot
     }

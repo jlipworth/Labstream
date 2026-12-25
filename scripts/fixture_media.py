@@ -200,7 +200,9 @@ def _plan(root: Path) -> list[list[str]]:
         _write(root / folder / "movie.nfo", _nfo("movie", title=movie.title, year=movie.year, genre=movie.genre,
                                                   plot=f"Synthetic fixture. {movie.proves}.", mpaa="PG",
                                                   rating=6 + index * 0.5, premiered=f"{movie.year}-06-01"))
-        jobs.append(_poster(f"{folder}/poster.jpg", movie.title, index))
+        # Real libraries mix poster shapes. One landscape poster per rail shows a card that changes size.
+        shape = "900x600" if movie.title == "Drift Harbor" else "600x900"
+        jobs.append(_poster(f"{folder}/poster.jpg", movie.title, index, shape))
         jobs.append(_poster(f"{folder}/fanart.jpg", movie.title, index + 3, "1280x720"))
 
     def target(title: str, suffix: str) -> str:

@@ -222,24 +222,6 @@ struct HomeView: View {
         loadGeneration += 1
         let generation = loadGeneration
 
-        #if DEBUG
-        if let fixture = DebugUIFixtureCatalog.homeContent(for: appModel.activeBackend,
-                                                           sessionIdentity: appModel.activeBrowseSessionKey) {
-            #if os(tvOS)
-            if generation == 1, ProcessInfo.processInfo.arguments.contains("--ui-testing-fail-first-home") {
-                loadState = .failed("Couldn’t reach the server.")
-                return
-            }
-            #endif
-            visibleHubs = fixture.hubs.hidingMusicTracks
-            mediaBrowserLibraries = fixture.mediaBrowserLibraries
-            mediaBrowserRails = fixture.mediaBrowserRails
-            loadedIdentity = activeIdentity
-            loadState = .loaded
-            return
-        }
-        #endif
-
         let span = PerformanceInstrumentation.begin(.homeLoad,
                                                      backend: appModel.activeBackend.performanceLabel,
                                                      fields: ["force": force ? 1 : 0])

@@ -14,34 +14,6 @@ final class LabstreamVisionFixtureUITests: XCTestCase {
         return app
     }
 
-    func testFixtureHomeOpensDetailAndPlay() {
-        let app = launch("--ui-testing-backend", "plex", "--ui-testing-fixture", "browse")
-        let item = app.buttons["labstream.home.fixture-resume.plex-orbit"]
-        XCTAssertTrue(item.waitForExistence(timeout: 20))
-        XCTAssertTrue(app.buttons["house"].isSelected, "Home tab is selected at launch")
-        checkpoint("1-home")
-        item.tap()
-
-        XCTAssertTrue(app.staticTexts["Some signals should stay distant."].waitForExistence(timeout: 10),
-                      "detail page for the tapped item")
-        let play = app.buttons.matching(NSPredicate(format: "label IN %@", ["Play", "Resume"])).firstMatch
-        XCTAssertTrue(play.waitForExistence(timeout: 10))
-        checkpoint("2-detail")
-        play.tap()
-
-        let pause = app.buttons["Pause"].firstMatch
-        XCTAssertTrue(pause.waitForExistence(timeout: 30), "the generated clip started")
-        pause.tap()
-        XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 5))
-        let close = app.buttons["Close"].firstMatch
-        XCTAssertTrue(close.waitForExistence(timeout: 5))
-        checkpoint("3-after-play")
-        close.tap()
-        XCTAssertTrue(close.waitForNonExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Some signals should stay distant."].waitForExistence(timeout: 10))
-        XCTAssertTrue(play.isHittable, "returned to the same detail")
-    }
-
     func testPlayerClosesAndReopensPaused() {
         let app = launch("--ui-testing-fixture", "player", "--ui-testing-player-paused")
         let play = app.buttons["Play"].firstMatch
@@ -67,8 +39,7 @@ final class LabstreamVisionFixtureUITests: XCTestCase {
     }
 
     func testDownloadRowOffersInlineActionsAndCancelsRemoval() {
-        let app = launch("--ui-testing-backend", "plex", "--ui-testing-fixture", "browse",
-                         "--ui-testing-initial-tab", "offline", "--ui-testing-download-rows")
+        let app = launch("--ui-testing-fixture", "offline", "--ui-testing-download-rows")
         let pause = app.buttons["Pause download: Atlas Station"]
         let remove = app.buttons["Delete download: Atlas Station"]
         XCTAssertTrue(pause.waitForExistence(timeout: 15) && pause.isHittable)

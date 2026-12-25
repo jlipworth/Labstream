@@ -158,15 +158,6 @@ struct LibrariesView: View {
         let generation = loadGeneration
         loadState = .loading
 
-        #if DEBUG
-        if DebugUIFixtureCatalog.isBrowseEnabled {
-            rootItems = DebugUIFixtureCatalog.libraries(for: appModel.activeBackend)
-            loadedIdentity = activeIdentity
-            loadState = .loaded
-            return
-        }
-        #endif
-
         let span = PerformanceInstrumentation.begin(.librariesLoad,
                                                      backend: appModel.activeBackend.performanceLabel,
                                                      fields: ["force": force ? 1 : 0])
@@ -865,12 +856,6 @@ struct LibraryGridView: View {
 
     private func loadPreferences() {
         let identity = preferenceIdentity
-        #if DEBUG
-        if DebugUIFixtureCatalog.isBrowseEnabled {
-            loadedPreferenceIdentity = identity
-            return
-        }
-        #endif
         let query = LibraryBrowsePreferenceStore().query(for: identity)
         sort = query.sort
         filter = query.filter
@@ -901,9 +886,6 @@ struct LibraryGridView: View {
 
     private func savePreferences(_ query: LibraryBrowseQuery) {
         guard loadedPreferenceIdentity == preferenceIdentity else { return }
-        #if DEBUG
-        if DebugUIFixtureCatalog.isBrowseEnabled { return }
-        #endif
         LibraryBrowsePreferenceStore().save(query, for: preferenceIdentity)
     }
 
@@ -916,13 +898,6 @@ struct LibraryGridView: View {
         // chosen sort/filter and force a full grid reload. Load once per identity.
         guard force || loadedCapabilityIdentity != capabilityIdentity else { return }
         let activeIdentity = capabilityIdentity
-        #if DEBUG
-        if DebugUIFixtureCatalog.isBrowseEnabled {
-            loadedCapabilityIdentity = activeIdentity
-            capabilityState = .loaded(.videoMVP)
-            return
-        }
-        #endif
         capabilityState = .loading
         guard let server = appModel.serverBaseURL, let token = appModel.serverToken else {
             guard capabilityIdentity == activeIdentity, !Task.isCancelled else { return }

@@ -115,17 +115,17 @@ class NativeTestMatrixTests(unittest.TestCase):
         self.assertIn("duo-ui-smoke", lanes)
 
     def test_duo_lane_targets_the_duo_simulator_placeholder(self) -> None:
-        lane = self.manifest["lanes"]["duo-ui-smoke"]
+        lane = self.manifest["lanes"]["duo-ui-full"]
         self.assertEqual(lane["simulator"], "duo")
         self.assertIn("platform=iOS Simulator,id={duo_sim_id}", lane["command"])
         blocked = matrix.render_lane(
-            "duo-ui-smoke", lane, output_dir=Path("/tmp/out"),
+            "duo-ui-full", lane, output_dir=Path("/tmp/out"),
             simulator_ids={"iphone": "IPHONE", "tvos": "TV"},
         )
         self.assertFalse(blocked["executable"])
         self.assertIn("--duo-sim-id", blocked["reason"])
         ready = matrix.render_lane(
-            "duo-ui-smoke", lane, output_dir=Path("/tmp/out"),
+            "duo-ui-full", lane, output_dir=Path("/tmp/out"),
             simulator_ids={"duo": "DUO-1"},
         )
         self.assertTrue(ready["executable"])
@@ -168,7 +168,7 @@ class NativeTestMatrixTests(unittest.TestCase):
             "iphone": mobile,
             "iphone69": mobile,
             "ipad": mobile,
-            "duo": mobile | {"LabstreamMobileUITests/LabstreamMobileDuoUITests"},
+            "duo": mobile,
             "visionos": {"LabstreamVisionUITests/LabstreamVisionFixtureUITests"},
             "tvos": {
                 "LabstreamTVUITests/LabstreamTVLaunchTests",
@@ -213,12 +213,28 @@ class NativeTestMatrixTests(unittest.TestCase):
 
     def test_ui_lanes_are_serial_and_skip_diagnostic_collection(self) -> None:
         for name, lane in self.manifest["lanes"].items():
-            if not lane["kind"].startswith("ui-"):
+            if lane["kind"] != "ui-full-manual":
                 continue
             with self.subTest(lane=name):
                 command = lane["command"]
                 self.assertEqual(command[command.index("-parallel-testing-enabled") + 1], "NO")
                 self.assertEqual(command[command.index("-collect-test-diagnostics") + 1], "never")
+
+    def test_ui_smoke_lanes_name_real_tests_on_the_fixture_servers(self) -> None:
+        sources = "\n".join(path.read_text() for path in ROOT.glob("Labstream*UITests/*.swift"))
+        for name, lane in self.manifest["lanes"].items():
+            if lane["kind"] != "ui-smoke":
+                continue
+            with self.subTest(lane=name):
+                script, platform, allow, *tests = lane["command"]
+                self.assertEqual([script, platform, allow],
+                                 ["scripts/fixture-simulator-check.py", lane["simulator"], "--allow-simulator"])
+                self.assertEqual(set(tests[::2]), {"--only"})
+                for test in tests[1::2]:
+                    *owner, method = test.split("/")
+                    self.assertRegex(sources, rf"func {method}\(\)")
+                    for name_of_class in owner:
+                        self.assertRegex(sources, rf"class {name_of_class}\b")
 
     def test_download_capability_excludes_tvos_lanes(self) -> None:
         lanes = matrix.affected_lanes(
@@ -247,11 +263,10 @@ class NativeTestMatrixTests(unittest.TestCase):
         self.assertNotIn('arguments.contains("--no-tv-input-evidence")', source)
         self.assertIn('"--tv-input-evidence"', player_tests)
 
-    def test_tv_ui_lanes_use_the_ui_only_test_plan(self) -> None:
-        for lane in ("tvos-ui-smoke", "tvos-ui-full"):
-            command = self.manifest["lanes"][lane]["command"]
-            self.assertIn("-testPlan", command)
-            self.assertIn("LabstreamTVUITests", command)
+    def test_tv_ui_lane_uses_the_ui_only_test_plan(self) -> None:
+        command = self.manifest["lanes"]["tvos-ui-full"]["command"]
+        self.assertIn("-testPlan", command)
+        self.assertIn("LabstreamTVUITests", command)
 
     def test_affected_json_reports_simulator_lane_as_blocked_without_id(self) -> None:
         result = self.run_script(

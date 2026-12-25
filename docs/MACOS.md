@@ -170,15 +170,15 @@ scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj \
   CODE_SIGN_ENTITLEMENTS=Config/LabstreamMacDevelopment.entitlements
 ```
 
-For the credential-free semantic app loop itself, run:
+To capture the app's Home from the [local fixture servers](TESTING-STRATEGY.md#local-fixture-servers), run:
 
 ```sh
-scripts/agent-macos-run.sh fixture-detail
+scripts/agent-macos-run.sh fixture-home-passive
 ```
 
-That runner stages an isolated development identity, launches the shared synthetic browse fixture,
-uses Accessibility to activate the stable Home item, asserts the detail text, and records
-window-scoped before/after screenshots, bounded logs, `driver.json`, and `run.json`. It terminates
+That runner stages an isolated development identity, opens the Plex fixture server's library and
+records window-scoped screenshots, bounded logs, `driver.json` and `run.json`. To open and play films
+through Accessibility, run `scripts/fixture-app-check.py`. The capture runner terminates
 the exact staged process it launched and does not read or mutate the production Labstream
 container.
 Evidence is written beneath ignored `artifacts/agent-platform-runs/`. Exit code `2` means a host

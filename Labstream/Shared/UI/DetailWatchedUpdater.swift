@@ -33,10 +33,6 @@ enum DetailWatchedUpdater {
                           backend: MediaBackendKind,
                           appModel: AppModel,
                           played: Bool) async throws {
-        #if DEBUG
-        // The card's optimistic state is the full mutation for a local browse fixture.
-        if DebugUIFixtureCatalog.isBrowseEnabled { return }
-        #endif
         switch backend {
         case .plex:
             guard let service = try? PlexBrowseService(appModel: appModel) else {

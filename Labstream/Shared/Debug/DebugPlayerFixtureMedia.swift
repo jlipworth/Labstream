@@ -62,20 +62,6 @@ enum DebugPlayerFixtureMedia {
         }
     }
 
-    /// Keep the tapped title and scale its resume point to the generated clip. A catalog
-    /// offset (e.g. 36 minutes) can otherwise seek past the end of the 20-minute file.
-    static func browseItem(_ subject: MediaItem) -> MediaItem {
-        let duration = max(1, subject.duration ?? durationMs)
-        let offset = subject.viewOffset.map {
-            let progress = Double(max($0, 0)) / Double(duration)
-            return min(Int(min(progress, 1) * Double(durationMs)), durationMs - 1)
-        }
-        return MediaItem(ratingKey: subject.ratingKey, title: subject.title, type: subject.type,
-                         duration: durationMs, viewOffset: offset, year: subject.year,
-                         grandparentTitle: subject.grandparentTitle, parentTitle: subject.parentTitle,
-                         parentIndex: subject.parentIndex, index: subject.index)
-    }
-
     static var item: MediaItem {
         MediaItem(ratingKey: "tv-player-fixture", title: "Player Fixture", type: "movie",
                   duration: durationMs, year: 2026,

@@ -102,10 +102,6 @@ struct SettingsView: View {
         }
         .modifier(SettingsNavigationTitle(category: category))
         .onAppear {
-            #if DEBUG
-            // A synthetic browse session must leave the installed user's quality keys alone.
-            if DebugUIFixtureCatalog.isBrowseEnabled { return }
-            #endif
             PlaybackPreferences.migrateLegacyQualityIfNeeded()
             homeMaxVideoBitrateKbps = PlaybackPreferences.qualityKbps(forDefaultsKey: PlaybackPreferences.Keys.homeQualityKbps)
             remoteMaxVideoBitrateKbps = PlaybackPreferences.qualityKbps(forDefaultsKey: PlaybackPreferences.Keys.remoteQualityKbps)
@@ -560,11 +556,6 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(rediscovering || selectingPlexServerID != nil || checkingPlexServers)
-                #if DEBUG
-                // Rediscovery contacts the Plex account service independently of
-                // the local fixture server URL.
-                .disabled(DebugUIFixtureCatalog.isBrowseEnabled)
-                #endif
             case .jellyfin, .emby:
                 let backend = appModel.activeBackend
                 if let url = appModel.mediaBrowserServerBaseURL(for: backend) {

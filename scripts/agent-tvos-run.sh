@@ -8,16 +8,17 @@ usage() {
 Usage: scripts/agent-tvos-run.sh <scenario> --allow-simulator [options]
 
 Scenarios:
-  fixture-home-passive   Build/install/launch the synthetic Home and capture it without input.
-  fixture-home-semantic  Launch and drive the synthetic Home-to-detail journey.
+  fixture-home-passive   Build/install/launch the app and capture it without input.
   fixture-player-basic   Exercise deterministic local playback chrome and Back behavior.
+For server-backed tests that use the remote, see scripts/fixture-simulator-check.py tvos.
 
 Options:
   --artifact-root PATH  Default: artifacts/agent-platform-runs.
   --keep-booted         Leave the leased simulator booted after the run.
   --allow-simulator     Required assertion that the caller owns the one-simulator lease.
   fixture-home-passive only:
-  --fixture browse|player  Debug fixture kind. Default: browse.
+  --fixture browse|player  Default: browse, the library of the local fixture servers
+                        (run scripts/fixture-servers.py up first). player needs no server.
   --launch-arg ARG      Extra --ui-testing-* capture-route argument or plain value (repeatable).
   --skip-build          Reuse the last passive build (still installs and verifies the executable).
   --duration SECONDS    Settle time after launch before the capture. Default: 5.
@@ -28,7 +29,7 @@ USAGE
 
 scenario=${1:-}
 if [[ -z $scenario || $scenario == -h || $scenario == --help ]]; then usage; exit 0; fi
-[[ $scenario == fixture-home-passive || $scenario == fixture-home-semantic || $scenario == fixture-player-basic ]] || {
+[[ $scenario == fixture-home-passive || $scenario == fixture-player-basic ]] || {
   usage >&2; exit 2;
 }
 shift
@@ -62,14 +63,9 @@ if [[ $scenario != fixture-home-passive ]] && { [[ $fixture != browse ]] ||
   printf -- '--fixture, --launch-arg and --skip-build apply to fixture-home-passive only.\n' >&2
   exit 2
 fi
-for arg in ${extra_launch_args[@]+"${extra_launch_args[@]}"}; do
-  [[ $arg =~ ^--ui-testing-[a-z0-9-]+$ || $arg =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || {
-    printf 'Rejected launch argument: %s\n' "$arg" >&2; exit 2;
-  }
-  [[ $arg != --ui-testing-backend && $arg != --ui-testing-fixture ]] || {
-    printf 'Use --fixture instead of %s.\n' "$arg" >&2; exit 2;
-  }
-done
+# shellcheck source=scripts/agent-fixture-args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/agent-fixture-args.sh"
+check_launch_args ${extra_launch_args[@]+"${extra_launch_args[@]}"} || exit 2
 ((allow_simulator == 1)) || {
   printf 'Refusing to boot a simulator without --allow-simulator (lease assertion).\n' >&2
   exit 2
@@ -88,6 +84,9 @@ simid=$(scripts/worktree-sim.sh --platform tvos id) || {
   exit 2
 }
 check_simulator_available || exit 2
+if [[ $scenario == fixture-home-passive ]]; then
+  set_fixture_launch_args plex "$fixture" ${extra_launch_args[@]+"${extra_launch_args[@]}"} || exit 2
+fi
 
 timestamp=$(date -u +%Y%m%dT%H%M%SZ)
 started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -158,6 +157,9 @@ payload = {
 if passive:
     payload["fixture"] = os.environ["FIXTURE"]
     payload["backend"] = "plex"
+    if "launchArguments" in payload["artifacts"]:
+        with open(payload["artifacts"]["launchArguments"]) as handle:
+            payload["launchArguments"] = handle.read().splitlines()
     payload["appPID"] = int(os.environ["APP_PID"]) if os.environ["APP_PID"].isdigit() else None
 with open(f"{out}/run.json", "w") as handle:
     json.dump(payload, handle, indent=2, sort_keys=True)
@@ -194,9 +196,7 @@ if [[ $scenario == fixture-home-passive ]]; then
   install_simulator_build "$app_path" "$build_started" || { result_code=$?; exit "$result_code"; }
   capture_screen start "$capture_display"
   start_recording
-  launch_args=(--ui-testing --ui-testing-backend plex --ui-testing-fixture "$fixture"
-    ${extra_launch_args[@]+"${extra_launch_args[@]}"})
-  printf '%s\n' "${launch_args[@]}" >"$outdir/launch-args.txt"
+  printf '%s\n' "${recorded_args[@]}" >"$outdir/launch-args.txt"
   log_start=$(date '+%Y-%m-%d %H:%M:%S')
   scripts/run-bounded-command.py --timeout 60 --output "$outdir/launch.log" -- \
     xcrun simctl launch --terminate-running-process "$simid" org.labstream.Labstream "${launch_args[@]}"
@@ -210,22 +210,6 @@ if [[ $scenario == fixture-home-passive ]]; then
   exit 0
 fi
 
-selectors=()
-expected_passes=2
-if [[ $scenario == fixture-home-semantic ]]; then
-  checkpoint_label="TV leaf detail"
-  selectors+=(
-    -only-testing:LabstreamTVUITests/LabstreamTVLaunchTests/testAppLaunches
-    -only-testing:LabstreamTVUITests/LabstreamTVLaunchTests/testRemoteBrowsesFromFixtureHomeIntoDetailAndBack
-  )
-else
-  checkpoint_label="basic playback chrome revealed"
-  selectors+=(
-    -only-testing:LabstreamTVUITests/LabstreamTVPlayerTests/testBasicPlaybackRevealAndExit
-  )
-  expected_passes=1
-fi
-
 rm -rf "$derived_data"
 capture_screen start "$capture_display"
 start_recording
@@ -234,13 +218,14 @@ scripts/run-bounded-command.py --timeout 300 --output "$outdir/xcodebuild.log" -
   scripts/xcodebuild-versioned.sh -project Labstream.xcodeproj -scheme LabstreamTV \
   -testPlan LabstreamTVUITests -destination "platform=tvOS Simulator,id=$simid" \
   -derivedDataPath "$derived_data" -resultBundlePath "$outdir/Test.xcresult" \
-  "${selectors[@]}" -collect-test-diagnostics never -parallel-testing-enabled NO test CODE_SIGNING_ALLOWED=NO -enableCodeCoverage NO
+  -only-testing:LabstreamTVUITests/LabstreamTVPlayerTests/testBasicPlaybackRevealAndExit \
+  -collect-test-diagnostics never -parallel-testing-enabled NO test CODE_SIGNING_ALLOWED=NO -enableCodeCoverage NO
 test_code=$?
 set -e
 evidence_code=0
 finish_recording || evidence_code=$?
 
-screen_checkpoint=$(export_test_checkpoint "$expected_passes" "$checkpoint_label") || evidence_code=1
+screen_checkpoint=$(export_test_checkpoint 1 "basic playback chrome revealed") || evidence_code=1
 [[ $test_code -eq 0 && $evidence_code -eq 0 ]] || {
   if [[ $test_code -eq 124 ]]; then
     status=blocked

@@ -9,7 +9,7 @@ Usage: scripts/agent-sim-run.sh <scenario> [options]
 Scenarios:
   launch-home-passive        Build/install/launch visionOS app, capture video/screenshots/logs/run.json.
   launch-fixture-home-passive
-                             Same evidence loop with a credential-free synthetic fixture.
+                             Same evidence loop with fixture content and no personal account.
 
 Options:
   --skip-build               Reuse this worktree's last visionOS agent build.
@@ -17,7 +17,8 @@ Options:
   --artifact-root PATH       Artifact root. Default: artifacts/agent-sim-runs.
   --keep-booted              Do not shut down the visionOS worktree simulator after the run.
   --allow-simulator          Required assertion that the caller owns the simulator lease.
-  --fixture browse|player|offline  Fixture scenario only. Default: browse.
+  --fixture browse|player|offline  Fixture scenario only. Default: browse, the library of the local
+                             fixture servers (run scripts/fixture-servers.py up first).
   --launch-arg ARG           launch-fixture-home-passive only: extra --ui-testing-* capture-route
                              argument or plain value (repeatable), e.g. --ui-testing-initial-tab.
 
@@ -71,14 +72,9 @@ if [[ $scenario == launch-fixture-home-passive ]]; then
 elif [[ -n $fixture ]] || ((${#extra_launch_args[@]} > 0)); then
   echo "--fixture and --launch-arg require launch-fixture-home-passive" >&2; exit 2
 fi
-for arg in ${extra_launch_args[@]+"${extra_launch_args[@]}"}; do
-  [[ $arg =~ ^--ui-testing-[a-z0-9-]+$ || $arg =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || {
-    printf 'Rejected launch argument: %s\n' "$arg" >&2; exit 2;
-  }
-  [[ $arg != --ui-testing-backend && $arg != --ui-testing-fixture ]] || {
-    printf 'The visionOS fixture runner sets %s itself.\n' "$arg" >&2; exit 2;
-  }
-done
+# shellcheck source=scripts/agent-fixture-args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/agent-fixture-args.sh"
+check_launch_args ${extra_launch_args[@]+"${extra_launch_args[@]}"} || exit 2
 [ "$allow_simulator" -eq 1 ] || {
   echo "Refusing to boot a simulator without --allow-simulator (lease assertion)." >&2
   exit 2
@@ -95,6 +91,10 @@ fi
 derived_data="$repo_root/build/DerivedData-agent-visionos"
 
 simid=$(scripts/worktree-sim.sh --platform visionos id) || { echo "failed to resolve visionOS worktree simulator" >&2; exit 2; }
+launch_args=()
+if [[ $scenario == launch-fixture-home-passive ]]; then
+  set_fixture_launch_args plex "$fixture" ${extra_launch_args[@]+"${extra_launch_args[@]}"} || exit 2
+fi
 commit=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 timestamp=$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$artifact_root"
@@ -229,11 +229,8 @@ install_simulator_build "$app" "$build_started" || {
 }
 
 log_note "Launching Labstream..."
-launch_args=()
 if [ "$scenario" = "launch-fixture-home-passive" ]; then
-  launch_args=(--ui-testing --ui-testing-backend plex --ui-testing-fixture "$fixture"
-    ${extra_launch_args[@]+"${extra_launch_args[@]}"})
-  printf '%s\n' "${launch_args[@]}" >"$outdir/launch-args.txt"
+  printf '%s\n' "${recorded_args[@]}" >"$outdir/launch-args.txt"
 fi
 log_start=$(date '+%Y-%m-%d %H:%M:%S')
 launch_exit_code=0

@@ -6,12 +6,6 @@ extension LibraryPagingSource {
     init(gridSource source: LibraryGridSource,
          query: LibraryBrowseQuery = .default,
          appModel: AppModel) {
-        #if DEBUG
-        if DebugUIFixtureCatalog.isBrowseEnabled {
-            self = DebugUIFixtureCatalog.gridSource(source, query: query)
-            return
-        }
-        #endif
         switch source {
         case .plex(let section):
             self = .plex(section: section, query: query, appModel: appModel)

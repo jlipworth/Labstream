@@ -6,8 +6,9 @@
 Uses scripts/fixture-servers.py (run `up` first). Every platform signs in to Jellyfin with the real
 sign-in form, browses the Movies library and plays a film. The rest of each platform's journeys use
 a direct session. Before the tests the servers' watch state is rewound and the app forgets the sort
-and filter it saved for them. The build finishes before the simulator boots, and the simulator is
-always shut down after.
+and filter it saved for them. A few tests need a failed or slow request; they reach the servers
+through scripts/fault_proxy.py, which this script runs. The build finishes before the simulator
+boots, and the simulator is always shut down after.
 Screenshots land in build/fixture-simulator-check/<platform>/. Playback passing here is not proof of
 a correct picture, so look at them.
 """
@@ -20,8 +21,10 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import ui_checkpoint_driver
+from fault_proxy import FaultProxy
 from xcode_lease import acquire, default_path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -29,7 +32,8 @@ SERVERS = REPO / "scripts/fixture-servers.py"
 LEASE_WAIT_SECONDS = 3600
 MOBILE = ("LabstreamMobile", "LabstreamTests", ["LabstreamMobileUITests/LabstreamMobileLiveCatalogUITests",
                                                 "LabstreamMobileUITests/LabstreamMobileLiveFixtureServerUITests"])
-PLATFORMS = {"iphone": MOBILE, "iphone69": MOBILE, "ipad": MOBILE, "duo": MOBILE,
+DUO = (*MOBILE[:2], ["LabstreamMobileUITests/LabstreamMobileLiveDuoUITests", *MOBILE[2]])
+PLATFORMS = {"iphone": MOBILE, "iphone69": MOBILE, "ipad": MOBILE, "duo": DUO,
              "tvos": ("LabstreamTV", "LabstreamTVUITests", ["LabstreamTVUITests/LabstreamTVLiveCatalogUITests",
                                                     "LabstreamTVUITests/LabstreamTVLiveFixtureServerUITests"]),
              "visionos": ("Labstream", "LabstreamVisionUITests", ["LabstreamVisionUITests/LabstreamVisionLiveCatalogUITests",
@@ -40,9 +44,10 @@ def output(*command: object) -> str:
     return subprocess.run([str(part) for part in command], cwd=REPO, check=True, capture_output=True, text=True).stdout
 
 
-def active_simulators() -> list[str]:
+def active_simulators() -> dict[str, str]:
+    """Names of the simulators that are not shut down, by UDID."""
     runtimes = json.loads(output("xcrun", "simctl", "list", "devices", "--json"))["devices"].values()
-    return [device["name"] for devices in runtimes for device in devices if device["state"] != "Shutdown"]
+    return {device["udid"]: device["name"] for devices in runtimes for device in devices if device["state"] != "Shutdown"}
 
 
 def runner_environment() -> dict[str, str]:
@@ -50,6 +55,9 @@ def runner_environment() -> dict[str, str]:
     arguments = {backend: output(SERVERS, "launch-args", backend).split() for backend in ("plex", "jellyfin", "emby")}
     jellyfin = arguments["jellyfin"]
     values = {f"LABSTREAM_FIXTURE_ARGS_{backend.upper()}": " ".join(parts) for backend, parts in arguments.items()}
+    for backend, parts in arguments.items():  # Tests that need a failed or slow request use these addresses.
+        upstream = urlsplit(parts[parts.index("--fixture-server-url") + 1]).port
+        values[f"LABSTREAM_FIXTURE_FAULTS_{backend.upper()}"] = f"http://127.0.0.1:{FaultProxy(upstream).server_port}"
     values |= {"LABSTREAM_LIVE_CATALOG_ALLOWED": "1", "LABSTREAM_LIVE_LIBRARY": "Movies", "LABSTREAM_LIVE_TITLE": "Amber Coast",
                "LABSTREAM_LIVE_AUTH_SERVER": jellyfin[jellyfin.index("--fixture-server-url") + 1],
                "LABSTREAM_LIVE_AUTH_USERNAME": "fixture", "LABSTREAM_LIVE_AUTH_PASSWORD": "fixture-password"}
@@ -81,7 +89,7 @@ def main() -> int:
     parser.add_argument("platform", choices=PLATFORMS)
     parser.add_argument("--allow-simulator", action="store_true", help="confirm this run holds the one-simulator lease")
     parser.add_argument("--skip-build", action="store_true", help="reuse the last build; only while sources are unchanged")
-    parser.add_argument("--only", action="append", metavar="TEST", help="run just this test method; repeatable")
+    parser.add_argument("--only", action="append", metavar="TEST", help="run just this test method, or Class/method for another class; repeatable")
     args = parser.parse_args()
     if not args.allow_simulator:
         parser.error("this boots a simulator; pass --allow-simulator once you hold the lease")
@@ -92,7 +100,8 @@ def main() -> int:
     derived = REPO / f"build/DerivedData-fixture-{args.platform}"
     results = REPO / f"build/fixture-simulator-check/{args.platform}"
     if args.only:  # Server journeys live in each platform's last class.
-        tests = [f"{tests[-1]}/{name}" for name in args.only]
+        target, _ = tests[-1].split("/")
+        tests = [f"{target}/{name}" if "/" in name else f"{tests[-1]}/{name}" for name in args.only]
     common = ["scripts/xcodebuild-versioned.sh", "-project", "Labstream.xcodeproj", "-scheme", scheme, "-testPlan", plan,
               "-destination", f"id={simulator}", "-derivedDataPath", str(derived), "CODE_SIGNING_ALLOWED=NO",
               "-parallel-testing-enabled", "NO", "-collect-test-diagnostics", "never",
@@ -116,8 +125,11 @@ def main() -> int:
                     raise SystemExit(f"Build failed. See {log.name}")
     # Look for other simulators while holding the lease, so none can start in between.
     with acquire(default_path(), lane, LEASE_WAIT_SECONDS):
-        if active := active_simulators():
-            raise SystemExit(f"{', '.join(active)} is active. Wait for its owner, then rerun with --skip-build.")
+        active = active_simulators()
+        if active.pop(simulator, None):  # Left on by an earlier step in this worktree.
+            output("xcrun", "simctl", "shutdown", simulator)
+        if active:
+            raise SystemExit(f"{', '.join(active.values())} is active. Wait for its owner, then rerun with --skip-build.")
         output(SERVERS, "rewind")
         environment = runner_environment()
         arguments = [environment[f"TEST_RUNNER_LABSTREAM_FIXTURE_ARGS_{name}"].split() for name in ("PLEX", "JELLYFIN", "EMBY")]

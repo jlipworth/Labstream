@@ -68,4 +68,26 @@ extension XCTestCase {
         let confirm = app.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "Save Selection"])).firstMatch
         return confirm.waitForExistence(timeout: 5) ? confirm : nil
     }
+
+    /// The app, signed in to one of the local servers from `scripts/fixture-servers.py`, through its
+    /// normal session, networking and player code. `scripts/fixture-simulator-check.py` supplies the
+    /// arguments; without them the test skips. `route` takes capture routes such as
+    /// `--ui-testing-open-item`.
+    @MainActor
+    func fixtureServerApp(_ backend: String, _ route: [String] = []) throws -> XCUIApplication {
+        let arguments = try fixtureServerValue("ARGS", backend).split(separator: " ").map(String.init)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
+        app.launchArguments = arguments + route
+        return app
+    }
+
+    func fixtureServerValue(_ name: String, _ backend: String) throws -> String {
+        guard let value = ProcessInfo.processInfo.environment["LABSTREAM_FIXTURE_\(name)_\(backend.uppercased())"],
+              !value.isEmpty else {
+            throw XCTSkip("Run scripts/fixture-simulator-check.py to test against the fixture servers.")
+        }
+        return value
+    }
 }

@@ -12,11 +12,6 @@ enum DetailRelatedContentLoader {
     static func similar(to item: MediaItem,
                         backend: MediaBackendKind,
                         appModel: AppModel) async -> [MediaItem] {
-        #if DEBUG
-        if DebugUIFixtureCatalog.isBrowseEnabled {
-            return DebugUIFixtureCatalog.similarItems(for: item, backend: backend)
-        }
-        #endif
         switch backend {
         case .plex:
             guard let service = try? PlexBrowseService(appModel: appModel) else { return [] }
@@ -31,9 +26,6 @@ enum DetailRelatedContentLoader {
     static func episodes(ofShow show: MediaItem,
                          backend: MediaBackendKind,
                          appModel: AppModel) async -> [MediaItem] {
-        #if DEBUG
-        if let fixture = DebugUIFixtureCatalog.showEpisodes(for: show) { return fixture }
-        #endif
         switch backend {
         case .plex:
             guard let service = try? PlexBrowseService(appModel: appModel) else { return [] }

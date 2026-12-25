@@ -8,15 +8,8 @@ import XCTest
 /// Tests share one server state, so each one that plays something uses its own title.
 final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
     @MainActor
-    private func launch(_ backend: String) throws -> XCUIApplication {
-        let key = "LABSTREAM_FIXTURE_ARGS_\(backend.uppercased())"
-        guard let arguments = ProcessInfo.processInfo.environment[key], !arguments.isEmpty else {
-            throw XCTSkip("Run scripts/fixture-simulator-check.py to test against the fixture servers.")
-        }
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
-        app.launchArguments = arguments.split(separator: " ").map(String.init)
+    private func launch(_ backend: String, _ route: String...) throws -> XCUIApplication {
+        let app = try fixtureServerApp(backend, route)
         app.launch()
         XCTAssertTrue(tab("Home", in: app).waitForExistence(timeout: 30), "\(backend) reaches the browse UI")
         return app
@@ -56,8 +49,10 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
     @MainActor
     private func scroll(to element: XCUIElement, in app: XCUIApplication) {
         // A card that is only partly on screen can be hittable and still ignore a tap at its center.
-        // The iPhone's tab bar covers the bottom of the screen. The iPad's is at the top.
-        let covered: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 0 : 100
+        // The iPhone's tab bar covers the bottom of the screen. The iPad's is at the top and the
+        // Duo's is at the side.
+        let bottomBar = UIDevice.current.userInterfaceIdiom != .pad && app.verticalTabColumn(in: app.sceneFrame) == nil
+        let covered: CGFloat = bottomBar ? 100 : 0
         func inView() -> Bool {
             guard element.exists else { return false }
             // Asking whether an off-screen element is hittable fails the test.
@@ -99,6 +94,15 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         film.tap()
         let play = app.buttons.matching(NSPredicate(format: "label IN %@", ["Play", "Resume"])).firstMatch
         XCTAssertTrue(play.waitForExistence(timeout: 20), "\(backend) detail")
+        // A typical badge row shows the whole chapter count without horizontal scrolling. Longer formats
+        // and larger text can still scroll, and so can the folded Duo, whose side bar narrows the row.
+        let chapters = app.staticTexts["5 chapters"].firstMatch
+        XCTAssertTrue(chapters.waitForExistence(timeout: 10), "\(backend) chapter count")
+        for viewport in app.scrollViews.containing(.staticText, identifier: "5 chapters").allElementsBoundByIndex
+        where viewport.frame.width > 0 && app.verticalTabColumn(in: app.sceneFrame) == nil {
+            XCTAssertLessThanOrEqual(chapters.frame.maxX, viewport.frame.maxX + 0.5, "\(backend) chapters clipped")
+        }
+        checkpoint("\(backend)-detail")
         play.tap()
 
         let timeline = app.descendants(matching: .any)["playback.timeline"].firstMatch
@@ -114,6 +118,98 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         guard backend != "plex" else { return } // An offline Plex server suggests nothing similar.
         scroll(to: app.staticTexts["More Like This"], in: app)
         checkpoint("\(backend)-similar")
+    }
+
+    /// #360: Drift Harbor's poster is landscape and leads the rail. Every card must still have the
+    /// same height, including those that only appear after scrolling sideways.
+    @MainActor
+    func testHomeRailsKeepTheirHeightWithMixedArtwork() throws {
+        for (backend, title) in [("plex", "Recently Added Videos"), ("jellyfin", "Recently Added Movies"),
+                                 ("emby", "Recently Added Movies")] {
+            let app = try launch(backend)
+            let header = app.staticTexts[title].firstMatch
+            scroll(to: header, in: app)
+            // Cards leave the row as it scrolls, so find it by a card once and then keep its own ID.
+            let rail = app.scrollViews[app.scrollViews
+                .matching(NSPredicate(format: "identifier BEGINSWITH %@", "labstream.home.rail."))
+                .containing(NSPredicate(format: "label BEGINSWITH %@", "Fen Light")).firstMatch.identifier]
+            func card(_ film: String) -> XCUIElement {
+                rail.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", film)).firstMatch
+            }
+            scroll(to: card("Drift Harbor"), in: app)
+            let first = card("Drift Harbor").frame, second = card("Fen Light").frame
+            XCTAssertGreaterThan(first.height, 0)
+            XCTAssertEqual(first.height, second.height, accuracy: 1, "\(backend) mixed artwork")
+            XCTAssertEqual(first.minY, second.minY, accuracy: 1)
+            XCTAssertLessThanOrEqual(header.frame.maxY, first.minY, "cards start below their own header")
+            checkpoint("\(backend)-mixed-artwork")
+            // Jellyfin and Emby leave out Echo Valley because it is already watched.
+            let last = card(backend == "plex" ? "Echo Valley" : "Copper Lantern")
+            for _ in 0..<6 where !(last.exists && app.sceneFrame.contains(last.frame) && last.isHittable) {
+                rail.swipeLeft(velocity: .slow) // A fast swipe skips past the card on a narrow screen.
+            }
+            XCTAssertTrue(last.isHittable, "\(backend) last card")
+            XCTAssertEqual(first.height, last.frame.height, accuracy: 1, "later artwork must not resize the rail")
+            XCTAssertEqual(first.minY, last.frame.minY, accuracy: 1)
+            app.terminate()
+        }
+    }
+
+    // MARK: Settings
+
+    /// Regular-width Settings (iPad, unfolded iPhone Duo) is two columns: categories on the left,
+    /// the selected category's form on the right, with the selection marked on the row.
+    /// A compact Settings sheet must actually open and dismiss before taking that branch.
+    @MainActor
+    func testRegularWidthSettingsShowsCategoriesBesideTheDetail() throws {
+        let app = try launch("plex", "--ui-testing-initial-tab", "settings")
+        XCTAssertTrue(app.staticTexts["Backend"].waitForExistence(timeout: 10), "Account & Server detail")
+        let accountRow = app.buttons["labstream.settings.category.accountServer"]
+        let close = app.buttons["Close"].firstMatch
+        if close.exists && close.isHittable {
+            XCTAssertFalse(accountRow.exists, "compact Settings uses a single form")
+            checkpoint("settings-compact")
+            close.tap()
+            XCTAssertTrue(app.staticTexts["Continue Watching"].waitForExistence(timeout: 15))
+            return
+        }
+        XCTAssertTrue(accountRow.waitForExistence(timeout: 5), "missing regular-width category list")
+        XCTAssertTrue(accountRow.isSelected, "the first category is selected by default")
+
+        let playbackRow = app.buttons["labstream.settings.category.playback"]
+        playbackRow.tap()
+        let quality = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Home / Local Quality")).firstMatch
+        XCTAssertTrue(quality.waitForExistence(timeout: 5), "Playback detail")
+        XCTAssertTrue(playbackRow.isSelected, "the tapped category is selected")
+        XCTAssertFalse(accountRow.isSelected, "one selected category")
+        XCTAssertFalse(app.staticTexts["Backend"].exists, "the detail shows only the selected category")
+        XCTAssertGreaterThan(quality.frame.minX, playbackRow.frame.maxX, "detail sits right of the list")
+        checkpoint("settings-two-columns")
+    }
+
+    /// Report a problem opens from Settings with the note field, the GitHub handoff and a report
+    /// that names the device.
+    @MainActor
+    func testReportAProblemOpensFromSettings() throws {
+        let app = try launch("plex", "--ui-testing-initial-tab", "settings")
+        // Regular width shows Settings in two columns; open the category that holds the row.
+        XCTAssertTrue(app.staticTexts["Backend"].waitForExistence(timeout: 10))
+        let about = app.buttons["labstream.settings.category.about"]
+        if about.exists { about.tap() }
+        let report = app.buttons["Report a problem"].firstMatch
+        for _ in 0..<12 where !(report.exists && report.isHittable) { app.swipeUp() }
+        XCTAssertTrue(report.exists && report.isHittable, "Settings has no reachable Report a problem row")
+        report.tap()
+
+        XCTAssertTrue(app.buttons["feedback.openIssue"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["feedback.note"].exists)
+        let model = NSPredicate(format: "label CONTAINS %@", "- Device model: ")
+        XCTAssertTrue(app.staticTexts.containing(model).firstMatch.waitForExistence(timeout: 5),
+                      "the previewed report names the device model")
+        checkpoint("report-a-problem")
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["feedback.openIssue"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(report.isHittable, "Cancel returns to the same Settings row")
     }
 
     // MARK: Libraries

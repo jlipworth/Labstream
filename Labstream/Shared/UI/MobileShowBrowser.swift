@@ -283,9 +283,6 @@ struct MobileShowBrowser: View {
 
     /// The list/hub payload often lacks art, rating and summary; hydrate the header.
     private func hydrateShow() async -> MediaItem? {
-        #if DEBUG
-        if DebugUIFixtureCatalog.isBrowseEnabled { return nil }
-        #endif
         let result = await DetailMetadataLoader.load(ratingKey: show.ratingKey,
                                                      backend: appModel.activeBackend,
                                                      appModel: appModel,

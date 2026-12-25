@@ -130,47 +130,6 @@ final class LabstreamTVPlayerTests: XCTestCase {
         attachScreen(named: "after hidden-chrome press sweep", app: app)
     }
 
-    /// TVUI-004 regression guard: drives the real Search tab (the browse fixture hosts the
-    /// production RootView/SearchView) with remote presses only: move down onto the system
-    /// search keyboard, Select a letter, and require the letter to land in the query.
-    func testLiveSearchTabSystemKeyboardInsertsLetter() throws {
-        let app = makeBrowseApp()
-        app.launch()
-        XCTAssertTrue(app.staticTexts["The Long Orbit"].waitForExistence(timeout: 5))
-
-        // Launch focus starts in the tab bar; walking Right moves Home → Libraries → Search
-        // (tvOS tab bars switch selection on focus).
-        XCUIRemote.shared.press(.right)
-        XCUIRemote.shared.press(.right)
-        let field = app.searchFields.firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 5),
-                      "focusing the Search tab should mount the system search field")
-
-        // tvOS reports focus on the keyboard as a whole, not on the highlighted key.
-        let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
-        for _ in 0..<3 where !keyboard.hasFocus {
-            XCUIRemote.shared.press(.down)
-            usleep(600_000)
-        }
-        XCTAssertTrue(keyboard.hasFocus, "Down should reach the keyboard row")
-        attachScreen(named: "live search keyboard", app: app)
-
-        XCUIRemote.shared.press(.select)
-        let inserted = expectation(for: NSPredicate(format: "value.length > 0 AND value != %@",
-                                                    "Movies, shows, music…"),
-                                   evaluatedWith: field)
-        if XCTWaiter().wait(for: [inserted], timeout: 4) != .completed {
-            let dump = XCTAttachment(string: app.debugDescription)
-            dump.name = "live search hierarchy at failure"
-            dump.lifetime = .keepAlways
-            add(dump)
-            attachScreen(named: "live search after letter select", app: app)
-            XCTFail("keyboard Select should insert a letter into the live search field; "
-                    + "value is '\(String(describing: field.value))'")
-        }
-    }
-
     /// The Chapters menu must open with the remote on the current chapter, not on whichever
     /// card is leftmost (found on a physical Apple TV, 2026-11-14). Jump to the last fixture
     /// chapter, reopen the menu, and require that card to hold focus.
@@ -464,14 +423,6 @@ final class LabstreamTVPlayerTests: XCTestCase {
         XCTAssertTrue(chapters.hasFocus, "menu strip focus should reach Chapters")
         XCUIRemote.shared.press(.select)
         XCTAssertTrue(app.buttons["Close menu"].waitForExistence(timeout: 3), "Chapters menu should open")
-    }
-
-    private func makeBrowseApp() -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--ui-testing-backend", "plex",
-                               "--ui-testing-fixture", "browse"]
-        app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
-        return app
     }
 
     private func launchPlayerFixture(extraArguments: [String] = []) -> XCUIApplication {

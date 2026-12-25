@@ -319,13 +319,6 @@ struct ContainerBrowserView: View {
             cacheEmptyFirstPage: true,
             supportsAlphabetRail: false,
             fetchPage: { start, limit in
-                #if DEBUG
-                if DebugUIFixtureCatalog.isBrowseEnabled {
-                    let items = DebugUIFixtureCatalog.collectionItems(for: container)
-                    return LibraryPagingPage(items: Array(items.dropFirst(start).prefix(limit)),
-                                             reportedTotal: items.count)
-                }
-                #endif
                 switch backend {
                 case .plex:
                     guard let server = appModel.serverBaseURL,
@@ -392,11 +385,6 @@ struct ContainerBrowserView: View {
     /// `container.children` diagnostics. Shared by the iPhone/iPad show and season pages.
     static func fetchChildren(of container: MediaItem, appModel: AppModel) async throws -> [MediaItem] {
         let childrenAreEpisodes = container.kind == .season
-        #if DEBUG
-        if let fixtureChildren = DebugUIFixtureCatalog.containerChildren(for: container) {
-            return fixtureChildren.normalizedForContainerBrowser(childrenAreEpisodes: childrenAreEpisodes)
-        }
-        #endif
         let loaded: [MediaItem]
         let backendLabel: String
         switch appModel.activeBackend {

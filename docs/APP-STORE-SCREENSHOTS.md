@@ -3,10 +3,10 @@
 `scripts/app-store-screenshots.py` has two capture modes that share one export format and
 validator:
 
-- **Fixture mode** (`capture`) drives the real native shells with the Debug-only synthetic browse
-  catalog and launch routes. It does not authenticate, contact a media server, or read persisted
-  accounts. Its images are **layout evidence only**: every manifest says so, and none may be
-  uploaded.
+- **Fixture mode** (`capture`) opens the Debug app on set screens of the
+  [local fixture servers](TESTING-STRATEGY.md)' generated library. Run `scripts/fixture-servers.py up`
+  first. It uses no personal account or outside server. Its images are **layout evidence only**:
+  every manifest says so, and none may be uploaded.
 - **Live-catalog mode** (`live start|shot|drive|finish`) captures an ordinary signed-in session
   against the controlled licensed review catalog. The exporter launches the installed app with no
   arguments at all, a person (or `live drive`) signs in and navigates normally, and each shot
@@ -77,19 +77,21 @@ These rules and unknowns are machine-readable in `scripts/app-store-screenshot-s
 
 Each target captures named scenes, exported as `<target>-<NN>-<scene>-<W>x<H>.jpg` so the number
 gives the upload order. Fixture mode reaches each scene through Debug-only launch routes, so no
-simulator taps are needed:
+simulator taps are needed. Every scene except playback shows the
+[local fixture servers](TESTING-STRATEGY.md#local-fixture-servers), so run
+`scripts/fixture-servers.py up` first:
 
 | Scene | Fixture route | Targets |
 | --- | --- | --- |
-| home | `--ui-testing-fixture browse` | all |
-| library | `--ui-testing-open-first-library` | All targets. Mac selects the first sidebar library. |
-| detail | `--ui-testing-open-item plex-orbit` | all |
+| home | none | all |
+| library | `--ui-testing-open-library Movies` | all |
+| detail | `--ui-testing-open-item "Amber Coast"` | all |
 | playback | `--ui-testing-fixture player --ui-testing-player-paused` (Duo inner adds `--ui-testing-player-present-delay 8` so the appResize session starts first) | All targets. The [visionOS UI test](TESTING-STRATEGY.md#visionos-xcuitest) also reaches the player from Detail. |
 | downloads | `--ui-testing-initial-tab offline --ui-testing-download-rows` | All except tvOS. The synthetic list includes ready, downloading, queued and failed rows. |
 
-`RootView` applies the shared tab, first-library and open-item routes through
-`DebugUITestLaunchConfiguration.applySharedCaptureRoute`. On Mac the first library is the
-root of its own stack, so `MacRootShell` selects it once the sidebar catalog loads.
+`RootView` applies the shared tab, library and open-item routes through
+`DebugUITestLaunchConfiguration.applySharedCaptureRoute`. On Mac a library is the root of its own
+stack, so `MacRootShell` selects it once the sidebar catalog loads.
 Settings routing stays in the mobile shell. The platform runners pass routes through
 `--launch-arg`, which accepts only `--ui-testing-*` flags and plain values.
 
@@ -323,11 +325,10 @@ fixture export can never satisfy coverage.
 
 ## Determinism and privacy boundary
 
-Fixture captures use `--ui-testing --ui-testing-backend plex --ui-testing-fixture browse|player`
-plus routes. The fixture contains invented titles, people, studio names, summaries, IDs, and a
-non-resolving `fixture.invalid` URL. Fixture artwork paths render locally generated images
-without contacting a server. Mobile captures override the status bar to 9:41 with full Wi-Fi and
-battery and clear it during cleanup. Release builds do not compile the catalog or routes.
+Fixture captures show the generated media of the local fixture servers, or the generated player clip.
+Titles, people, summaries and artwork are invented, and nothing leaves the machine. The manifest
+records the routes but not the server address or token. Mobile captures override the status bar to 9:41 with full Wi-Fi and
+battery and clear it during cleanup. Release builds do not compile the routes.
 
 Exports exclude runner logs, video, `.xcresult` data, app paths, simulator IDs, host paths, server
 addresses, accounts, and launch manifests. Keep the generated `artifacts/` tree untracked.

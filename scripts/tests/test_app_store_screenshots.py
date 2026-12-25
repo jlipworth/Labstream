@@ -407,7 +407,7 @@ class AppStoreScreenshotTests(unittest.TestCase):
         self.assertEqual(first[:3], ["scripts/agent-mobile-run.sh", "iphone69", "fixture-home-passive"])
         self.assertIn("--keep-booted", first)
         self.assertNotIn("--skip-build", first)
-        self.assertIn("plex-orbit", first)
+        self.assertIn("Amber Coast", first)
         last = screenshots._runner_command("iphone69", "playback", Path("e"), first=False, last=True)
         self.assertIn("--skip-build", last)
         self.assertNotIn("--keep-booted", last)
@@ -552,7 +552,7 @@ class AppStoreScreenshotTests(unittest.TestCase):
                 entries: int = 1) -> Path:
         image = root / "iphone.jpg"
         image.write_bytes(b"synthetic-jpeg")
-        default_launch = (["--ui-testing", "--ui-testing-fixture", "browse"]
+        default_launch = (["--ui-testing-capture"]
                           if mode == "fixture" else [])
         payload = {
             "schemaVersion": 2,
@@ -942,15 +942,7 @@ class AppStoreScreenshotTests(unittest.TestCase):
         for runner in ("agent-mobile-run.sh", "agent-tvos-run.sh", "agent-sim-run.sh",
                        "agent-macos-run.sh"):
             text = (ROOT / "scripts" / runner).read_text()
-            self.assertIn("Rejected launch argument", text, runner)
-            self.assertIn("^--ui-testing-[a-z0-9-]+$", text, runner)
-
-    def test_visible_fixture_catalog_uses_store_safe_merchandising_copy(self) -> None:
-        catalog = (ROOT / "Labstream" / "Shared" / "Debug" / "DebugUIFixtureCatalog.swift").read_text()
-        self.assertNotIn('title: "Fixture Shelf', catalog)
-        self.assertNotIn('title: "Shelf \\(shelf)', catalog)
-        self.assertIn('"Recommended For You"', catalog)
-        self.assertIn('"Glass Horizon"', catalog)
+            self.assertIn("check_launch_args", text, runner)
 
 
 if __name__ == "__main__":

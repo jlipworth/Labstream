@@ -27,10 +27,9 @@ class AgentPlatformRunnerTests(unittest.TestCase):
 
     def test_platform_runner_help_advertises_scenarios(self) -> None:
         for script, tokens in (
-            ("agent-mobile-run.sh", ("fixture-home-passive", "fixture-detail-semantic")),
-            ("agent-macos-run.sh", ("fixture-home-passive", "fixture-detail")),
-            ("agent-tvos-run.sh",
-             ("fixture-home-passive", "fixture-home-semantic", "fixture-player-basic")),
+            ("agent-mobile-run.sh", ("fixture-home-passive",)),
+            ("agent-macos-run.sh", ("fixture-home-passive",)),
+            ("agent-tvos-run.sh", ("fixture-home-passive", "fixture-player-basic")),
         ):
             with self.subTest(name=script):
                 result = self.run_script(script, "--help")
@@ -41,8 +40,8 @@ class AgentPlatformRunnerTests(unittest.TestCase):
     def test_simulator_runners_require_explicit_lease_assertion(self) -> None:
         for name, arguments in (
             ("agent-sim-run.sh", ("launch-fixture-home-passive",)),
-            ("agent-mobile-run.sh", ("iphone", "fixture-detail-semantic")),
-            ("agent-tvos-run.sh", ("fixture-home-semantic",)),
+            ("agent-mobile-run.sh", ("iphone", "fixture-home-passive")),
+            ("agent-tvos-run.sh", ("fixture-player-basic",)),
         ):
             with self.subTest(name=name):
                 result = self.run_script(name, *arguments)
@@ -56,7 +55,7 @@ class AgentPlatformRunnerTests(unittest.TestCase):
             ("agent-sim-run.sh", ("launch-fixture-home-passive",)),
             ("agent-macos-run.sh", ("fixture-home-passive",)),
         ):
-            for switch in ("--vp-probe-backend", "-NonFixtureSetting"):
+            for switch in ("--vp-probe-backend", "-NonFixtureSetting", "--fixture-server-url", "a;b", "a "):
                 with self.subTest(script=script, switch=switch):
                     result = self.run_script(script, *args, "--launch-arg", switch)
                     self.assertEqual(result.returncode, 2)
@@ -64,7 +63,7 @@ class AgentPlatformRunnerTests(unittest.TestCase):
 
     def run_fixture(self, script: str, *arguments: str, running_pid: int = 1234, expected_exit: int = 0,
                     mismatched_dylib: bool = False, fatal: bool = False, resize_error: str = "",
-                    checkpoint: str = "valid") -> dict:
+                    checkpoint: str = "valid", servers: str = "up") -> dict:
         """Exercise argument handling, test selection and receipts with no Apple tools or devices."""
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -73,6 +72,10 @@ class AgentPlatformRunnerTests(unittest.TestCase):
         scripts.mkdir()
         common = "agent-simulator-common.sh"
         (scripts / common).symlink_to(ROOT / "scripts" / common)
+        stub(scripts / "fixture-servers.py", r"""
+            if [[ $1 == launch-args ]]; then printf '%s\n' --fixture-server-backend "$2" --fixture-server-token SECRET; fi
+            [[ $SERVERS == up ]]
+        """)
 
         stub(scripts / "git", 'if [[ $2 == --show-toplevel ]]; then pwd; else echo stub; fi')
         stub(scripts / "worktree-sim.sh", "echo STUB-SIM")
@@ -135,20 +138,13 @@ class AgentPlatformRunnerTests(unittest.TestCase):
                     else
                         echo stub
                     fi ;;
-                "simctl launch") echo "org.labstream.Labstream: 1234" ;;
+                "simctl launch") printf '%s\n' "$@" > launched; echo "org.labstream.Labstream: 1234" ;;
                 "simctl get_app_container") echo "$PWD/installed" ;;
                 "xcresulttool get")
                     printf '{"result":"Passed","passedTests":%s,"failedTests":0}' "$(grep -c '^-only-testing:' invocation)" ;;
                 "xcresulttool export")
                     [[ $CHECKPOINT != missing ]] || exit 1
-                    case $(grep '^-only-testing:' invocation | tail -1) in
-                        */testJellyfinFixture*) label=fixture-detail-jellyfin ;;
-                        */testEmbyFixture*) label=fixture-detail-emby ;;
-                        */testFixtureHome*) label=fixture-detail-plex ;;
-                        */testRemoteBrowses*) label="TV leaf detail" ;;
-                        */testBasicPlayback*) label="basic playback chrome revealed" ;;
-                        *) exit 1 ;;
-                    esac
+                    label="basic playback chrome revealed"
                     if [[ $CHECKPOINT == wrong ]]; then label='other screen'; fi
                     printf '[{"attachments":[{"suggestedHumanReadableName":"%s_0_id.png","exportedFileName":"shot.png"}]}]' \
                         "$label" > "$7/manifest.json"
@@ -171,7 +167,7 @@ class AgentPlatformRunnerTests(unittest.TestCase):
             [str(ROOT / "scripts" / script), *arguments, "--allow-simulator"],
             cwd=root, env=dict(os.environ, PATH=f"{scripts}{os.pathsep}{os.environ['PATH']}",
                                RUNNING_PID=str(running_pid), SIMULATE_FATAL=str(int(fatal)),
-                               RESIZE_ERROR=resize_error, CHECKPOINT=checkpoint),
+                               RESIZE_ERROR=resize_error, CHECKPOINT=checkpoint, SERVERS=servers),
             capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(result.returncode, expected_exit, result.stdout + result.stderr)
@@ -184,6 +180,8 @@ class AgentPlatformRunnerTests(unittest.TestCase):
             self.assertEqual(command[command.index("-collect-test-diagnostics") + 1], "never")
             self.assertEqual(command[command.index("-parallel-testing-enabled") + 1], "NO")
             receipt["selectors"] = [arg for arg in command if arg.startswith("-only-testing:")]
+        if (root / "launched").exists():
+            receipt["launched"] = (root / "launched").read_text().splitlines()
         if (root / "displays").exists():
             receipt["displays"] = (root / "displays").read_text().splitlines()
         if (root / "resize-attempts").exists():
@@ -297,24 +295,26 @@ class AgentPlatformRunnerTests(unittest.TestCase):
                         self.assertEqual(call.stdout.strip(),
                                          f"simctl io STUB-SIM screenshot --display={display} test.png")
 
-    def test_semantic_mobile_selects_the_requested_backend_and_records_its_card(self) -> None:
-        for backend, prefix in (("plex", ""), ("jellyfin", "Jellyfin"), ("emby", "Emby")):
-            with self.subTest(backend=backend):
-                receipt = self.run_fixture("agent-mobile-run.sh", "iphone", "fixture-detail-semantic",
-                                           "--backend", backend)
-                method = f"test{prefix}FixtureHomeOpensDetailSemantically"
-                selector = f"-only-testing:LabstreamMobileUITests/LabstreamMobileFixtureUITests/{method}"
-                self.assertEqual(receipt["selectors"], [selector])
-                self.assertEqual(receipt["testMethod"], method)
-                rail = f"{backend}-fixture-resume" if prefix else "fixture-resume"
-                self.assertEqual(receipt["semanticTargets"]["firstHomeItem"],
-                                 f"labstream.home.{rail}.{backend}-orbit")
-                self.assertEqual(receipt["semanticTargets"]["detailText"], "A research crew follows a signal")
-                self.assertNotIn("installLog", receipt["artifacts"])
-                self.assertEqual(Path(receipt["artifacts"]["screenCheckpoint"]), Path(receipt["attachments"]) / "shot.png")
-                self.assertTrue(Path(receipt["testSummary"]).is_file())
+    def test_browse_opens_the_fixture_server_and_keeps_its_token_out_of_the_receipt(self) -> None:
+        route = ("--launch-arg", "--ui-testing-open-item", "--launch-arg", "Amber Coast")
+        for script, args, backend in (
+            ("agent-mobile-run.sh", ("iphone", "fixture-home-passive", "--backend", "emby"), "emby"),
+            ("agent-tvos-run.sh", ("fixture-home-passive",), "plex"),
+            ("agent-sim-run.sh", ("launch-fixture-home-passive",), "plex"),
+        ):
+            with self.subTest(script=script):
+                receipt = self.run_fixture(script, *args, *route, "--skip-build", "--duration", "1")
+                recorded = ["--ui-testing-capture", "--ui-testing-open-item", "Amber Coast"]
+                self.assertEqual(receipt["launchArguments"], recorded)
+                self.assertEqual(receipt["launched"][-7:],
+                                 ["--fixture-server-backend", backend, "--fixture-server-token", "SECRET", *recorded])
+                self.assertEqual(receipt["fixture"], "browse")
 
-    def test_passive_evidence_omits_test_results_and_browse_targets_for_player(self) -> None:
+    def test_browse_stops_before_booting_when_the_fixture_servers_are_down(self) -> None:
+        with self.assertRaises(StopIteration):  # No receipt, because nothing ran.
+            self.run_fixture("agent-tvos-run.sh", "fixture-home-passive", servers="down", expected_exit=2)
+
+    def test_passive_evidence_omits_test_results(self) -> None:
         for script, args in (("agent-mobile-run.sh", ("iphone",)), ("agent-tvos-run.sh", ())):
             with self.subTest(script=script):
                 receipt = self.run_fixture(script, *args, "fixture-home-passive", "--skip-build",
@@ -322,31 +322,26 @@ class AgentPlatformRunnerTests(unittest.TestCase):
                 self.assertEqual(receipt["driver"], "simctl-passive-fixture")
                 self.assertEqual(receipt["appPID"], 1234)
                 self.assertEqual(receipt["fixture"], "player")
-                self.assertNotIn("semanticTargets", receipt)
                 self.assertIn("launchLog", receipt["artifacts"])
                 self.assertTrue({"testResult", "testSummary", "attachments", "screenCheckpoint"}.isdisjoint(receipt["artifacts"]))
 
     def test_semantic_tv_records_actual_test_artifacts(self) -> None:
-        for scenario in ("fixture-home-semantic", "fixture-player-basic"):
-            with self.subTest(scenario=scenario):
-                receipt = self.run_fixture("agent-tvos-run.sh", scenario)
-                self.assertEqual(receipt["driver"], "xcuitest-xcuiremote")
-                artifacts = receipt["artifacts"]
-                self.assertIn("testResult", artifacts)
-                self.assertIn("testSummary", artifacts)
-                self.assertEqual(Path(artifacts["screenCheckpoint"]), Path(artifacts["attachments"]) / "shot.png")
-                self.assertNotIn("launchLog", artifacts)
+        receipt = self.run_fixture("agent-tvos-run.sh", "fixture-player-basic")
+        self.assertEqual(receipt["driver"], "xcuitest-xcuiremote")
+        artifacts = receipt["artifacts"]
+        self.assertIn("testResult", artifacts)
+        self.assertIn("testSummary", artifacts)
+        self.assertEqual(Path(artifacts["screenCheckpoint"]), Path(artifacts["attachments"]) / "shot.png")
+        self.assertNotIn("launchLog", artifacts)
 
     def test_semantic_run_requires_its_own_screenshot_after_the_app_exits(self) -> None:
-        for args in (("agent-mobile-run.sh", "ipad", "fixture-detail-semantic"),
-                     ("agent-tvos-run.sh", "fixture-home-semantic")):
-            for fault in ("wrong", "missing", "empty"):
-                with self.subTest(script=args[0], fault=fault):
-                    receipt = self.run_fixture(*args, checkpoint=fault, expected_exit=1)
-                    self.assertEqual(receipt["status"], "failed")
-                    self.assertEqual(receipt["assertions"]["result"], "Passed")
-                    self.assertIn("screenEnd", receipt["artifacts"])
-                    self.assertNotIn("screenCheckpoint", receipt["artifacts"])
+        for fault in ("wrong", "missing", "empty"):
+            with self.subTest(fault=fault):
+                receipt = self.run_fixture("agent-tvos-run.sh", "fixture-player-basic", checkpoint=fault, expected_exit=1)
+                self.assertEqual(receipt["status"], "failed")
+                self.assertEqual(receipt["assertions"]["result"], "Passed")
+                self.assertIn("screenEnd", receipt["artifacts"])
+                self.assertNotIn("screenCheckpoint", receipt["artifacts"])
 
     def test_vision_fixture_requires_the_same_running_pid_after_capture(self) -> None:
         args = ("agent-sim-run.sh", "launch-fixture-home-passive", "--skip-build", "--duration", "1",
@@ -366,26 +361,10 @@ class AgentPlatformRunnerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("require launch-fixture-home-passive", result.stderr)
 
-    def test_semantic_runners_preserve_xcresult_and_machine_summary(self) -> None:
-        mobile = (ROOT / "scripts" / "agent-mobile-run.sh").read_text()
-        tv = (ROOT / "scripts" / "agent-tvos-run.sh").read_text()
-        for source in (mobile, tv):
-            self.assertIn("export_test_checkpoint", source)
-            self.assertIn("test-summary.json", source)
-            self.assertIn("run.json", source)
-            self.assertIn("log_start=$(date '+%Y-%m-%d %H:%M:%S')", source)
-        common = (ROOT / "scripts" / "agent-simulator-common.sh").read_text()
-        self.assertIn("xcresulttool get test-results summary", common)
-        self.assertIn("xcresulttool export attachments", common)
-        self.assertIn('log show --start "$log_start"', common)
-
     def test_semantic_evidence_failure_preserves_the_xcode_result(self) -> None:
-        for args in (("agent-mobile-run.sh", "iphone", "fixture-detail-semantic"),
-                     ("agent-tvos-run.sh", "fixture-player-basic")):
-            with self.subTest(script=args[0]):
-                receipt = self.run_fixture(*args, fatal=True, expected_exit=1)
-                self.assertEqual(receipt["status"], "failed")
-                self.assertEqual(receipt["assertions"]["result"], "Passed")
+        receipt = self.run_fixture("agent-tvos-run.sh", "fixture-player-basic", fatal=True, expected_exit=1)
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(receipt["assertions"]["result"], "Passed")
 
     def test_wrong_pid_stale_debug_code_and_fatal_logs_cannot_pass(self) -> None:
         for args, fault in (

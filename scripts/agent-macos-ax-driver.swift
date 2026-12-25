@@ -15,7 +15,6 @@ private enum DriverError: String, Error {
     case targetNotFound = "target_not_found"
     case targetAmbiguous = "target_ambiguous"
     case actionFailed = "action_failed"
-    case assertionFailed = "assertion_failed"
     case outputFailed = "output_failed"
 }
 
@@ -25,7 +24,6 @@ private struct Arguments {
     let screenshotBefore: URL
     let screenshotAfter: URL
     let timeout: TimeInterval
-    let captureOnly: Bool
 }
 
 private struct DriverResult: Codable {
@@ -34,24 +32,17 @@ private struct DriverResult: Codable {
     let pid: pid_t
     let scenario: String
     let completedStage: String
-    let actionCount: Int
     let windowID: UInt32?
     let errorCode: String?
 }
 
 private func parseArguments() throws -> Arguments {
     let arguments = Array(CommandLine.arguments.dropFirst())
-    guard arguments.count == 10 || arguments.count == 11 else { throw DriverError.invalidArguments }
+    guard arguments.count == 10 else { throw DriverError.invalidArguments }
     var values: [String: String] = [:]
-    var captureOnly = false
     var index = 0
     while index < arguments.count {
         let flag = arguments[index]
-        if flag == "--capture-only", !captureOnly {
-            captureOnly = true
-            index += 1
-            continue
-        }
         guard ["--pid", "--output", "--screenshot-before", "--screenshot-after", "--timeout"]
                 .contains(flag),
               values[flag] == nil, index + 1 < arguments.count else {
@@ -68,8 +59,7 @@ private func parseArguments() throws -> Arguments {
           (1...60).contains(timeout) else { throw DriverError.invalidArguments }
     return Arguments(pid: pid, output: URL(fileURLWithPath: rawOutput),
                      screenshotBefore: URL(fileURLWithPath: rawBefore),
-                     screenshotAfter: URL(fileURLWithPath: rawAfter), timeout: timeout,
-                     captureOnly: captureOnly)
+                     screenshotAfter: URL(fileURLWithPath: rawAfter), timeout: timeout)
 }
 
 private func write(_ result: DriverResult, to output: URL) throws {
@@ -89,7 +79,6 @@ private final class FixtureDriver {
     private let root: AXUIElement
     private let timeout: TimeInterval
     private(set) var completedStage = "attached"
-    private(set) var actionCount = 0
 
     init(pid: pid_t, timeout: TimeInterval) throws {
         guard kill(pid, 0) == 0,
@@ -134,25 +123,10 @@ private final class FixtureDriver {
         self.timeout = timeout
     }
 
-    func run(screenshotBefore: URL, screenshotAfter: URL, captureOnly: Bool) throws {
+    func run(screenshotBefore: URL, screenshotAfter: URL) throws {
         try captureWindow(to: screenshotBefore)
-        if captureOnly {
-            try captureWindow(to: screenshotAfter)
-            completedStage = "home_captured"
-            return
-        }
-        let target = try waitForUniquePressable(identifier: "labstream.home.fixture-resume.plex-orbit")
-        completedStage = "fixture_item_found"
-        guard AXUIElementPerformAction(target, kAXPressAction as CFString) == .success else {
-            throw DriverError.actionFailed
-        }
-        actionCount = 1
-        completedStage = "fixture_item_opened"
-        guard try waitForText("Some signals should stay distant.") else {
-            throw DriverError.assertionFailed
-        }
-        completedStage = "detail_asserted"
         try captureWindow(to: screenshotAfter)
+        completedStage = "home_captured"
     }
 
     private func captureWindow(to output: URL) throws {
@@ -172,75 +146,6 @@ private final class FixtureDriver {
         guard process.terminationStatus == 0, (fileSize ?? 0) > 0 else {
             throw DriverError.actionFailed
         }
-    }
-
-    private func waitForUniquePressable(identifier: String) throws -> AXUIElement {
-        let deadline = Date().addingTimeInterval(timeout)
-        repeat {
-            let matches = try elements { element in
-                self.stringAttribute("AXIdentifier", element: element) == identifier
-                    && self.supportsPress(element)
-            }
-            if matches.count == 1 { return matches[0] }
-            if matches.count > 1 { throw DriverError.targetAmbiguous }
-            usleep(50_000)
-        } while Date() < deadline && kill(pid, 0) == 0
-        throw DriverError.targetNotFound
-    }
-
-    private func waitForText(_ expected: String) throws -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        repeat {
-            let matches = try elements { element in
-                ["AXValue", "AXTitle", "AXDescription"].contains { attribute in
-                    self.stringAttribute(attribute, element: element) == expected
-                }
-            }
-            if matches.count == 1 { return true }
-            if matches.count > 1 { throw DriverError.targetAmbiguous }
-            usleep(50_000)
-        } while Date() < deadline && kill(pid, 0) == 0
-        return false
-    }
-
-    private func elements(matching predicate: (AXUIElement) -> Bool) throws -> [AXUIElement] {
-        var queue: [(AXUIElement, Int)] = [(root, 0)]
-        var offset = 0
-        var visited = Set<CFHashCode>()
-        var result: [AXUIElement] = []
-        while offset < queue.count {
-            guard queue.count <= 10_000 else { throw DriverError.targetNotFound }
-            let (element, depth) = queue[offset]
-            offset += 1
-            guard visited.insert(CFHash(element)).inserted else { continue }
-            if predicate(element) { result.append(element) }
-            guard depth < 40 else { continue }
-            var rawChildren: CFTypeRef?
-            let error = AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString,
-                                                      &rawChildren)
-            if error == .success, let children = rawChildren as? [AXUIElement] {
-                queue.append(contentsOf: children.map { ($0, depth + 1) })
-            } else if ![.attributeUnsupported, .noValue, .cannotComplete, .invalidUIElement]
-                        .contains(error) {
-                throw DriverError.targetNotFound
-            }
-        }
-        return result
-    }
-
-    private func stringAttribute(_ attribute: String, element: AXUIElement) -> String? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else {
-            return nil
-        }
-        return value as? String
-    }
-
-    private func supportsPress(_ element: AXUIElement) -> Bool {
-        var actions: CFArray?
-        guard AXUIElementCopyActionNames(element, &actions) == .success,
-              let names = actions as? [String] else { return false }
-        return names.contains(kAXPressAction as String)
     }
 }
 
@@ -775,31 +680,26 @@ if CommandLine.arguments.dropFirst().first == "live" {
 
 var outputURL: URL?
 var resultPID: pid_t = 0
-var scenario = "fixture-detail"
+let scenario = "fixture-home-passive"
 var completedStage = "preflight"
-var actionCount = 0
 
 do {
     let arguments = try parseArguments()
     outputURL = arguments.output
     resultPID = arguments.pid
-    scenario = arguments.captureOnly ? "fixture-home-passive" : "fixture-detail"
     let driver = try FixtureDriver(pid: arguments.pid, timeout: arguments.timeout)
     do {
         try driver.run(screenshotBefore: arguments.screenshotBefore,
-                       screenshotAfter: arguments.screenshotAfter,
-                       captureOnly: arguments.captureOnly)
+                       screenshotAfter: arguments.screenshotAfter)
         completedStage = driver.completedStage
-        actionCount = driver.actionCount
     } catch {
         completedStage = driver.completedStage
-        actionCount = driver.actionCount
         throw error
     }
     try write(DriverResult(schemaVersion: 1, status: "passed", pid: resultPID,
                            scenario: scenario,
                            completedStage: completedStage,
-                           actionCount: actionCount, windowID: largestWindowID(for: resultPID),
+                           windowID: largestWindowID(for: resultPID),
                            errorCode: nil), to: arguments.output)
 } catch {
     let code = (error as? DriverError) ?? .actionFailed
@@ -807,7 +707,7 @@ do {
     if let outputURL {
         try? write(DriverResult(schemaVersion: 1, status: blocked ? "blocked" : "failed", pid: resultPID,
                                 scenario: scenario, completedStage: completedStage,
-                                actionCount: actionCount, windowID: largestWindowID(for: resultPID),
+                                windowID: largestWindowID(for: resultPID),
                                 errorCode: code.rawValue), to: outputURL)
     }
     fputs("agent-macos-ax-driver: failed code=\(code.rawValue)\n", stderr)

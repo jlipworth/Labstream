@@ -247,21 +247,6 @@ struct SearchView: View {
         guard SearchRequestAuthority.accepts(capturedKey: searchKey,
                                              currentKey: currentSearchAuthorityKey,
                                              isCancelled: Task.isCancelled) else { return }
-        #if DEBUG
-        if DebugUIFixtureCatalog.isBrowseEnabled {
-            #if os(tvOS)
-            if retryAttempt == 0, ProcessInfo.processInfo.arguments.contains("--ui-testing-fail-first-search") {
-                loadState = .failed("Couldn’t reach the server.")
-                return
-            }
-            #endif
-            let fixture = DebugUIFixtureCatalog.searchResults(query: trimmed, backend: appModel.activeBackend)
-            display.publish(fixture, for: searchKey, current: currentSearchAuthorityKey,
-                            isCancelled: Task.isCancelled)
-            loadState = .loaded
-            return
-        }
-        #endif
         let span = PerformanceInstrumentation.begin(.searchLoad,
                                                      backend: appModel.activeBackend.performanceLabel)
 

@@ -127,15 +127,6 @@ struct TVDiagnosticLogShareScreen: View {
         // Opaque: the cover is otherwise translucent and Settings shows through the text.
         .background(Color.black.ignoresSafeArea())
         .task {
-            #if DEBUG
-            // Exercise the share screen without enabling logging or serving the device's log.
-            if DebugUITestLaunchConfiguration.isEnabled {
-                eventCount = 1
-                model.start(payload: .init(reportText: "Labstream Diagnostic Report\nUI fixture\n",
-                                           eventLog: Data("{\"event\":\"fixture\"}\n".utf8)))
-                return
-            }
-            #endif
             let eventLog = AppDiagnostics.eventLogSnapshot()
             eventCount = eventLog.reduce(into: 0) { count, byte in
                 if byte == UInt8(ascii: "\n") { count += 1 }
@@ -150,9 +141,6 @@ struct TVDiagnosticLogShareScreen: View {
     }
 
     private var status: String {
-        #if DEBUG
-        if DebugUITestLaunchConfiguration.isEnabled { return "1 sample event." }
-        #endif
         if eventCount == 0 {
             return AppDiagnostics.isEnabled
                 ? "No events recorded yet. Reproduce the problem, then open this screen again."

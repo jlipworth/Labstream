@@ -88,22 +88,30 @@ struct DebugUITestLaunchConfigurationTests {
 
     @Test func disabledArgumentsDoNotSelectFixtureState() {
         let arguments = ["Labstream", "--ui-testing-backend", "emby",
-                         "--ui-testing-fixture", "browse"]
+                         "--ui-testing-fixture", "player"]
 
         #expect(!DebugUITestLaunchConfiguration.isEnabled(in: arguments))
         #expect(DebugUITestLaunchConfiguration.initialBackend(in: arguments) == nil)
         #expect(DebugUITestLaunchConfiguration.fixtureKind(in: arguments) == nil)
     }
 
-    @Test func browseFixtureParsesForEveryBackend() {
+    @Test func signInFixtureParsesForEveryBackend() {
         for backend in MediaBackendKind.allCases {
-            let arguments = ["Labstream", "--ui-testing", "--ui-testing-backend",
-                             backend.rawValue, "--ui-testing-fixture", "browse"]
-
-            #expect(DebugUITestLaunchConfiguration.isEnabled(in: arguments))
+            let arguments = ["Labstream", "--ui-testing", "--ui-testing-backend", backend.rawValue]
             #expect(DebugUITestLaunchConfiguration.initialBackend(in: arguments) == backend)
-            #expect(DebugUITestLaunchConfiguration.fixtureKind(in: arguments) == .browse)
+            #expect(DebugUITestLaunchConfiguration.fixtureKind(in: arguments) == nil)
         }
+    }
+
+    @Test func captureRoutesNeedAFixtureLaunch() {
+        let route = ["--ui-testing-open-item", "Amber Coast"]
+        let server = ["--fixture-server-backend", "plex", "--fixture-server-url", "http://127.0.0.1:18098",
+                      "--fixture-server-token", "token", "--fixture-server-id", "server"]
+        func item(_ arguments: [String]) -> String? {
+            DebugUITestLaunchConfiguration.argumentValue(DebugUITestLaunchConfiguration.openItemFlag, in: arguments)
+        }
+        #expect(item(["Labstream"] + route) == nil)
+        #expect(item(["Labstream"] + server + route) == "Amber Coast")
     }
 
     @Test func enabledArgumentsUseSafeDefaultsForMissingOrUnknownValues() {
@@ -124,7 +132,7 @@ struct DebugUITestLaunchConfigurationTests {
         #expect(DebugUITestLaunchConfiguration.playerFixtureAspect(
             in: base + ["--ui-testing-player-aspect", "bogus"]) == .widescreen)
         #expect(DebugUITestLaunchConfiguration.playerFixtureAspect(
-            in: ["Labstream", "--ui-testing", "--ui-testing-fixture", "browse",
+            in: ["Labstream", "--ui-testing", "--ui-testing-fixture", "offline",
                  "--ui-testing-player-aspect", "4x3"]) == .widescreen)
         for aspect in DebugUITestLaunchConfiguration.PlayerFixtureAspect.allCases {
             let size = aspect.encodedSize
@@ -184,98 +192,6 @@ struct PlexHomeProjectionTests {
         #expect(destination?.query == .plexRecentlyAdded(path: path, type: nil))
     }
 }
-
-// MARK: - BrowseFixtureTests
-
-#if DEBUG
-@Suite("Server-free browse fixtures")
-@MainActor
-struct BrowseFixtureTests {
-    @Test(arguments: MediaBackendKind.allCases)
-    func moviePagingAndAlphabetAgree(_ backend: MediaBackendKind) async throws {
-        let libraries = DebugUIFixtureCatalog.libraries(for: backend)
-        #expect(libraries.map(\.sourceID) == (backend == .plex ? ["1", "2"] : ["movies", "shows"]))
-        #expect(libraries.allSatisfy { $0.backend == backend })
-        let movies = try #require(libraries.first)
-        let source = LibraryGridSource(catalog: movies)
-        let grid = DebugUIFixtureCatalog.gridSource(source, query: .default)
-        let counts = await grid.fetchAlphabetCounts()
-        let last = try #require(counts.last)
-        #expect(last.display == "Z")
-        let offset = counts.dropLast().reduce(0) { $0 + $1.count }
-        let page = try await grid.fetchPage(offset, 10)
-        #expect(page.total == offset + last.count)
-        #expect(page.items.map(\.title) == ["Zephyr", "Zephyr 2", "Zephyr 3"])
-        #expect(page.items.allSatisfy { $0.ratingKey.hasPrefix(backend.rawValue + "-") })
-        #expect(grid.collapsesMovieVersions == backend.isMediaBrowser)
-
-        let filtered = DebugUIFixtureCatalog.gridSource(source, query: .init(sort: .titleDescending,
-                                                                             filter: .inProgress))
-        #expect(filtered.identity != grid.identity)
-        #expect(!filtered.supportsAlphabetRail)
-        let filteredCounts = await filtered.fetchAlphabetCounts()
-        #expect(filteredCounts.isEmpty)
-        let started = try await filtered.fetchPage(0, 3)
-        #expect(started.items.map(\.title) == ["Zephyr 2", "Yarrow 2", "Xenon 2"])
-        let recent = DebugUIFixtureCatalog.gridSource(source, query: .init(sort: .recentlyAdded))
-        let imported = try await recent.fetchPage(0, 2)
-        #expect(imported.items.map(\.title) == ["Atlas 3", "Beacon 3"])
-    }
-
-    @Test(arguments: [MediaBackendKind.jellyfin, .emby])
-    func viewAllPreservesTheQueryAndNativeLibrary(_ backend: MediaBackendKind) throws {
-        let results = DebugUIFixtureCatalog.searchResults(query: "aTlAs", backend: backend)
-        let shows = try #require(results.groups.first)
-        #expect(results.groups.count == 1)
-        #expect(shows.libraryID == "shows")
-        func matches(parentID: String) -> [String] {
-            let destination = RailViewAllDestination(title: "TV Shows", backend: backend,
-                sessionIdentity: "fixture", query: .mediaBrowserSearch(text: "Atlas",
-                parentID: parentID, itemTypes: "Series"))
-            return DebugUIFixtureCatalog.railItems(for: destination).map(\.ratingKey)
-        }
-        #expect(matches(parentID: "shows") == ["\(backend.rawValue)-atlas"])
-        #expect(matches(parentID: "movies").isEmpty)
-        #expect(DebugUIFixtureCatalog.searchResults(query: "unknown name", backend: backend).groups.isEmpty)
-    }
-
-    @Test func collectionAndLocalResumeUseTheSelectedItem() async throws {
-        let library = try #require(DebugUIFixtureCatalog.libraries(for: .plex).first?.plexSection)
-        let grid = DebugUIFixtureCatalog.gridSource(.plexCollections(library), query: .default)
-        #expect(!grid.supportsAlphabetRail)
-        let page = try await grid.fetchPage(0, 1)
-        let collection = try #require(page.items.first)
-        let movies = DebugUIFixtureCatalog.collectionItems(for: collection)
-        #expect(movies.allSatisfy { $0.kind == .movie })
-        let movie = try #require(movies.first)
-        let clip = DebugPlayerFixtureMedia.browseItem(movie)
-        #expect(clip.ratingKey == movie.ratingKey)
-        #expect(clip.title == movie.title)
-        let duration = try #require(clip.duration)
-        let offset = try #require(clip.viewOffset)
-        #expect(offset > 0 && offset < duration)
-        #expect(offset == duration * 36 / 119)
-        let unstarted = try #require(movies.last)
-        #expect(DebugPlayerFixtureMedia.browseItem(unstarted).viewOffset == nil)
-    }
-
-    @Test("Every backend exercises landscape-first posters and mixed episode artwork")
-    func mixedSources() throws {
-        for backend in [MediaBackendKind.plex, .jellyfin, .emby] {
-            let hubs = DebugUIFixtureCatalog.mixedShapeHubs(backend: backend)
-            #expect(hubs.count == 3)
-            for hub in hubs {
-                #expect(hub.metadata.count == 8)
-                #expect(hub.metadata.first?.primaryImageAspectRatio == 16.0 / 9.0)
-                #expect(hub.metadata[1].primaryImageAspectRatio == 2.0 / 3.0)
-                #expect(hub.metadata[1].year == nil)
-                #expect(hub.metadata[0].year != nil)
-                #expect(HomeShelfPresentationPolicy.presentation(for: hub) == .poster)
-            }
-        }
-    }
-}
-#endif
 
 // MARK: - LabstreamLinksTests
 

@@ -177,11 +177,10 @@ struct PlatformRootShell: View {
   private var usesCompactTabSet: Bool { horizontalSizeClass == .compact }
 
   #if DEBUG
-  /// Mobile-only browse-fixture capture routes (`DebugUITestLaunchConfiguration`), applied once at
-  /// launch. Tab, first-library and open-item routes are shared by `RootView` on every product;
+  /// Mobile-only capture route (`DebugUITestLaunchConfiguration`), applied once at launch. Tab,
+  /// library and item routes are shared by `RootView` on every product;
   /// Settings stays here because compact width presents it as a sheet rather than a tab.
   private func applyDebugCaptureRoute() {
-    guard DebugUITestLaunchConfiguration.usesBrowseFixture else { return }
     if DebugUITestLaunchConfiguration.initialTab == "\(AppDestination.settings)" {
       if usesCompactTabSet {
         // Compact width has no Settings tab: the toolbar gear's sheet is the Settings surface.

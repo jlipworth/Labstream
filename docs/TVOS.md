@@ -84,18 +84,20 @@ shut down. Run `scripts/run-ui-fixtures.sh tvos --allow-simulator`. The
 [fixture runner](TESTING-STRATEGY.md#run-one-simulator-lane) runs `tvos-ui-full` and saves
 the test results and screenshots.
 
-For a focused recording of Home or the player, use the named wrapper during your turn:
+For the browse, music and Settings journeys with the remote, start the
+[local fixture servers](TESTING-STRATEGY.md#local-fixture-servers) and run
+`scripts/fixture-simulator-check.py tvos --allow-simulator`.
+
+For a focused recording of the player, use the named wrapper during your turn:
 
 ```sh
-scripts/agent-tvos-run.sh fixture-home-semantic --allow-simulator
 scripts/agent-tvos-run.sh fixture-player-basic --allow-simulator
 ```
 
-The first scenario uses semantic XCTest targets and `XCUIRemote` for Home-to-detail navigation.
-The second uses the deterministic local-file player fixture, so it reveals playback chrome and then
-closes the media session within one test without backend credentials. Both preserve video,
+It uses the deterministic local-file player fixture, so it reveals playback chrome and then
+closes the media session within one test without backend credentials. It preserves video,
 screenshots, bounded logs, an
-`.xcresult`, exported XCTest attachments, `test-summary.json`, and `run.json`, then shut down their
+`.xcresult`, exported XCTest attachments, `test-summary.json`, and `run.json`, then shuts down the
 worktree simulator by default.
 
 The named wrapper reports `blocked` with `xcodebuild-test-log-finalization-timeout` if
@@ -105,14 +107,15 @@ On Xcode 27, the local-player assertions can pass while the test log is still fi
 ## Deterministic fixtures
 
 See [credential-free UI fixtures](DEVELOPMENT.md#credential-free-ui-fixtures) for Debug
-launch arguments, including how to trigger Home and Search retries locally.
+launch arguments, and [failed and slow requests](TESTING-STRATEGY.md#failed-and-slow-requests) for
+how the tests trigger Home and Search retries.
 
 `LabstreamTVUITests.xctestplan` isolates the UI target from hosted test sources that may not belong
-to tvOS's streaming-only compile boundary. The small UI smoke tier covers launch and the
-fixture-backed remote Home-to-detail journey. The full lane also checks remote focus after
-changing files, toggling watched status locally, sorting and filtering movies, switching episodes and
-dismissing the quality picker in Settings. The support tests walk the actual Settings form
-to Report a problem and Send log to iPhone. They leave diagnostic logging unchanged.
+to tvOS's streaming-only compile boundary. The small UI smoke tier covers launch and resuming a film
+from Home. The [server-backed journeys](TESTING-STRATEGY.md#server-backed-ui-journeys) check remote
+focus after changing files, toggling watched status, sorting and filtering movies, switching episodes
+and dismissing the quality picker in Settings. They also walk the Settings form to Report a problem
+and Send log to iPhone, and leave diagnostic logging unchanged.
 
 In the music bar, Select on the title opens Now Playing with Play or Pause focused.
 Press Down to reach Close Now Playing and Right from there to reach Stop Music.
@@ -129,7 +132,7 @@ Back returns to the button you used. While the system song banner is visible, it
 can consume Back. Close Now Playing also works during the banner. A movie takes over
 Play/Pause when it opens. After dismissal the song stays paused until you press Play.
 
-The player tests also cover the keyboard, menus, auto-hide and scrubbing. Raw input recording requires
+The player tests also cover menus, auto-hide and scrubbing. Raw input recording requires
 [`--tv-input-evidence`](TESTING-STRATEGY.md#tvos-ui-and-evidence-tiers) in Debug.
 
 ## Player focus for on-screen actions

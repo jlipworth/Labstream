@@ -5,19 +5,42 @@ import XCTest
 /// the launch arguments. Without them every test skips.
 @MainActor
 final class LabstreamVisionLiveFixtureServerUITests: XCTestCase {
-    private func launch(_ backend: String) throws -> XCUIApplication {
-        let key = "LABSTREAM_FIXTURE_ARGS_\(backend.uppercased())"
-        guard let arguments = ProcessInfo.processInfo.environment[key], !arguments.isEmpty else {
-            throw XCTSkip("Run scripts/fixture-simulator-check.py to test against the fixture servers.")
-        }
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
-        app.launchArguments = arguments.split(separator: " ").map(String.init)
+    private func launch(_ backend: String, _ route: String...) throws -> XCUIApplication {
+        let app = try fixtureServerApp(backend, route)
         app.launch()
         // The ornament's tab buttons carry their SF Symbol names as identifiers.
         XCTAssertTrue(app.buttons["house"].firstMatch.waitForExistence(timeout: 30), "\(backend) reaches the browse UI")
         return app
+    }
+
+    func testHomeOpensAFilmPlaysAndReturns() throws {
+        let app = try launch("plex")
+        XCTAssertTrue(app.buttons["house"].isSelected, "Home tab is selected at launch")
+        // This episode plays without conversion and starts four minutes in.
+        let film = titleButton(app, "Atlas Station")
+        XCTAssertTrue(film.waitForExistence(timeout: 20))
+        checkpoint("home")
+        film.tap()
+        let episode = app.staticTexts["S1E3"].firstMatch
+        XCTAssertTrue(episode.waitForExistence(timeout: 10), "detail page for the tapped film")
+        let play = app.buttons.matching(NSPredicate(format: "label IN %@", ["Play", "Resume"])).firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 10))
+        checkpoint("detail")
+        play.tap()
+
+        let pause = app.buttons["Pause"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 45), "the film started")
+        let clock = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "4:(0[1-9]|[1-5][0-9])")).firstMatch
+        XCTAssertTrue(clock.waitForExistence(timeout: 30), "the clock moves on from the resume point")
+        pause.tap()
+        XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 5))
+        let close = app.buttons["Close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        checkpoint("paused-film")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(episode.waitForExistence(timeout: 10))
+        XCTAssertTrue(play.isHittable, "returned to the same film")
     }
 
     func testAlphabetPickerJumpsAcrossALargeLibrary() throws {

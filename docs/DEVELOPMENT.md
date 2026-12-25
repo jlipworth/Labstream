@@ -283,9 +283,10 @@ Set `PLATFORM` to `iphone`, `iphone69`, `ipad`, `duo`, `tvos` or `visionos`. Und
 [single simulator lease](#simulator-verification-rules), provision the device with
 `scripts/worktree-sim.sh --platform "$PLATFORM" setup`.
 
-- For a quick capture or a focused Home-to-detail test, use a
-  [named runner](TESTING-STRATEGY.md#named-agent-evidence-runners). For mobile browse runs
-  select a synthetic backend with `--backend plex`, `--backend jellyfin` or `--backend emby`.
+- To browse, search, play from a detail page or play music, use the
+  [local fixture servers](TESTING-STRATEGY.md#local-fixture-servers). The app has no built-in
+  library. For a quick capture use a
+  [named runner](TESTING-STRATEGY.md#named-agent-evidence-runners).
   Simulator runners require `--allow-simulator`, boot the owned device and shut it down by
   default. Inspect screenshots, logs and `run.json` in `artifacts/agent-sim-runs/` for visionOS or
   `artifacts/agent-platform-runs/` for mobile and tvOS.
@@ -298,57 +299,47 @@ Set `PLATFORM` to `iphone`, `iphone69`, `ipad`, `duo`, `tvos` or `visionos`. Und
 
 For a manual Debug launch, substitute this command for the launch line in the
 [smoke check](#install-and-observe-a-simulator-smoke). The app uses an isolated test session.
-Omit `--ui-testing-fixture browse` to start signed out. Use `--ui-testing-backend` to select
+Without a fixture it starts signed out. Use `--ui-testing-backend` to select
 the Plex, Jellyfin or Emby authentication surface. With `--ui-testing`, the sign-in screen
 uses a per-launch credential store. The picker and form validation work, while authentication
 requests and Spotlight indexing or deletion are disabled. Live auth tests omit this flag.
 
 ```sh
 xcrun simctl launch "$SIMID" org.labstream.Labstream \
-  --ui-testing --ui-testing-backend plex --ui-testing-fixture browse
+  --ui-testing --ui-testing-backend plex --ui-testing-fixture player
 ```
 
 | Debug fixture | Platforms | What it exercises |
 | --- | --- | --- |
-| `browse` | All | Backend-specific libraries, alphabet and paging data, Search, Home and Detail in the real views. The first Plex card is `labstream.home.fixture-resume.plex-orbit`. |
-| `season` | tvOS | A season with episode rows and no download action. |
 | `player` | All simulators and Mac development identities | Player controls over a generated local clip, with optional paused launch on the simulators. |
 | `offline` | All except tvOS | Restricted cold launch without a server, showing completed downloads or the empty state and the Reconnect, Sign In and Settings controls. |
 
-The browse fixture supports `--ui-testing-open-first-library` and
-`--ui-testing-open-item <backend>-orbit` on the simulator. Play or Resume from a
-detail page opens the local clip in the real player. The selected title and proportional
-resume position carry over. The standalone `player` fixture also supports
-`--ui-testing-player-paused` on the simulators and Mac host. Use the [test matrix](TESTING-STRATEGY.md#server-free-ui-suites)
-for sign-in, layout, interaction and recovery coverage by platform.
+The `player` fixture also supports `--ui-testing-player-paused` on the simulators and Mac host.
+Use the [test matrix](TESTING-STRATEGY.md#server-free-ui-suites) for sign-in, layout, interaction
+and recovery coverage by platform. These options add more player states:
 
-On tvOS, add `--ui-testing-fail-first-home` to a browse launch to check **Retry**.
-For Search, use `--ui-testing-search-query Orbit --ui-testing-fail-first-search` and
-move to the Search tab. Select **Retry** and check that the query is still there and
-the result opens. Both errors are local. In Settings, **Send log to iPhone** serves
-a synthetic report and one sample event while the UI test has the screen open.
-
-For slower remote interactions, use these Debug options with the indicated fixture.
-
-| Fixture | Option | Remote check |
+| Fixture | Option | Check |
 | --- | --- | --- |
-| Plex `browse` | `--ui-testing-delay-grid-page` | In Movies, jump to Z and move left to Filter before the second page loads. Filter keeps focus. Pick Z again to focus Zephyr. |
-| Jellyfin `browse` with `--ui-testing-music` | `--ui-testing-delay-video-open` | Start a song and resume a movie from Home. Back during the six-second delay leaves music playing. |
 | tvOS `player` | `--ui-testing-player-all-menus` | Open all six playback menus with the remote. Back returns to the invoking button after each one. |
 | tvOS `player` | `--ui-testing-player-up-next` | Exercise [Play Now and Cancel](TVOS.md#player-focus-for-on-screen-actions) near the end of the clip. |
 | tvOS or isolated Mac `player` | `--ui-testing-player-consent` | Approve or decline a synthetic request for video transcoding. Playback after approval uses the local clip. |
 
-Use `offline` for cold-launch recovery. For the standard Downloads list with synthetic rows,
-use `browse` with `--ui-testing-initial-tab offline --ui-testing-download-rows`. These rows
-support checking presentation and menus without transferring files.
+Add `--ui-testing-download-rows` to `offline` to fill Downloads with ready, downloading, queued and
+failed rows. They support checking presentation and menus without transferring files.
 
-For a populated Music tab, add `--ui-testing-music --ui-testing-initial-tab music` to a
-Jellyfin or Emby browse launch. The local album has 25 tracks that play a minute of generated
-silence each. To check the handoff to video, start a track, return to Home and resume a movie.
-Close the movie. The same track should be paused until you press Play.
-For expanded search, use
-`--ui-testing-music --ui-testing-initial-tab search --ui-testing-search-query "Night Shift"`,
-then choose **Show all 25 songs**. Omit `--ui-testing-music` to check the video-only catalog.
+A launch that uses the arguments from `scripts/fixture-servers.py launch-args BACKEND` can also open
+a specific screen:
+
+| Option | Opens |
+| --- | --- |
+| `--ui-testing-initial-tab TAB` | `home`, `libraries`, `search`, `music`, `offline`, or `settings` on iPhone and iPad |
+| `--ui-testing-open-library TITLE` | The library with that exact title |
+| `--ui-testing-open-item TITLE` | The film or show with that exact title |
+| `--ui-testing-search-query TEXT` | Search with that text already entered |
+| `--ui-testing-capture` | The app without the first-run library picker |
+
+To check what the app does when a request fails or takes too long, see
+[failed and slow requests](TESTING-STRATEGY.md#failed-and-slow-requests).
 For real-server checks follow the
 [opt-in live workflow](TESTING-STRATEGY.md#live-catalog-sign-in-tests).
 
@@ -948,7 +939,7 @@ coordination; commands bypassing these wrappers do not participate.
 
 ```sh
 python3 scripts/xcodebuild-lease.py status
-python3 scripts/xcodebuild-lease.py run --lane manual-verification --wait-timeout 300 -- scripts/agent-macos-run.sh fixture-detail
+python3 scripts/xcodebuild-lease.py run --lane manual-verification --wait-timeout 300 -- scripts/agent-macos-run.sh fixture-home-passive
 ```
 
 The default lock is per-user at `~/.cache/labstream/xcode.lease`, shared by all worktrees.
