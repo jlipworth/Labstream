@@ -38,7 +38,7 @@ requests. Read the two kinds of result differently:
 
 --part dropout plays a film converted at 8 Mbps and blocks the connection for --outage seconds, first
 after a normal start and again after a jump. It reports how much was buffered, how long the film froze,
-and whether it went on by itself. Backends run side by side, because nothing in it is timed closely.
+and whether it went on by itself, and saves a picture. Backends run side by side, because nothing in it is timed closely.
 
 Results are saved as JSON in build/fixture-benchmark/. Nothing here fails on a slow result.
 """
@@ -494,7 +494,7 @@ def journey(app: App, backend: str, proxy: Proxy, spans: Spans, parts: list[str]
     return {"waits": waits, "usage": usage | {"memory": {"footprint_mb": last.footprint_mb, "resident_mb": last.resident_mb}}}
 
 
-def dropout(app: App, proxy: Proxy, outage: int) -> dict:
+def dropout(app: App, proxy: Proxy, outage: int, picture: Path) -> dict:
     """What happens to a converted film when the connection drops, before and after a jump."""
     def controls() -> None:
         app.ui("action", "--identifier", "playback.surface", "--name", "Show playback controls")
@@ -527,7 +527,9 @@ def dropout(app: App, proxy: Proxy, outage: int) -> dict:
         frozen = time.monotonic() - began - (clock() - start)
         before = clock()
         time.sleep(3)
-        return {"buffered_seconds": ahead, "frozen_seconds": max(0, round(frozen)), "went_on_by_itself": clock() > before,
+        after = clock()
+        app.ui("capture", "--output", picture.with_name(f"{picture.name}-{before}s.png"))
+        return {"buffered_seconds": ahead, "frozen_seconds": max(0, round(frozen)), "went_on_by_itself": after > before,
                 "failed": any("Playback failed" in line for line in app.lines())}
 
     app.wait_until_registered()
@@ -556,7 +558,7 @@ def check_dropouts(app_path: Path, backends: list[str], quality: int, outage: in
     def check(backend: str) -> dict:
         app, proxy = launch(app_path, backend, 0.04, 0, quality, "-playback.stats.expandedSection", "network")
         try:
-            return dropout(app, proxy, outage)
+            return dropout(app, proxy, outage, OUTPUT / f"dropout-{backend}")
         except CheckFailed as error:
             return {"error": str(error)}
         finally:
