@@ -630,7 +630,8 @@ server. Use `--part` to run one part of it:
 - **`playback`** opens a film and times five waits: the start, a 30-second skip, a jump to 8:00, a
   change to 4 Mbps, and a jump back to 2:00 while the server converts. Before the skip it plays for ten
   seconds and stays paused for ten seconds, to measure what each costs.
-- **`resume`** continues a partly watched episode, skips to its end and starts the next one.
+- **`resume`** continues a partly watched episode. On Plex it then skips to the end and starts the
+  next one, because the app offers Up Next only there.
 
 `--quality 8000` starts playback converted. `--mbps 20` limits the connection to 20 Mbps, shared by all
 requests. It is a separate lane and never part of the hosted, smoke or affected suites.

@@ -9,9 +9,9 @@ Each run launches a PerformanceAudit build and does the same things in the same 
 part opens the 1,500-title Catalog, opens a title and goes back, then searches. The playback part
 opens a film and times five waits: the start, a 30-second skip, a jump to 8:00, a change to 4 Mbps,
 and a jump back to 2:00 while the server converts. In between it plays and then stays paused for ten
-seconds each, to measure what that costs. The resume part continues a partly watched film, then plays
-an episode to its end and starts the next one. Home comes first and idle comes last in all of them.
-Backends run one after another, so they do not compete.
+seconds each, to measure what that costs. The resume part continues a partly watched episode. On Plex
+it then skips to the end and starts the next one, which the app offers only there. Home comes first
+and idle comes last in all of them. Backends run one after another, so they do not compete.
 
 The app reaches each server through a small proxy that adds --latency to every request and counts
 requests. Read the two kinds of result differently:
@@ -272,7 +272,7 @@ class Spans:
         self.process.terminate()
 
 
-def journey(app: App, proxy: Proxy, spans: Spans, parts: list[str]) -> dict:
+def journey(app: App, backend: str, proxy: Proxy, spans: Spans, parts: list[str]) -> dict:
     """Returns the waits in milliseconds, and what the app used while it was in a steady state."""
     pid, waits, usage = app.process.pid, {}, {}
 
@@ -406,19 +406,21 @@ def journey(app: App, proxy: Proxy, spans: Spans, parts: list[str]) -> dict:
         app.ui("wait", "--label", "Resume", "--role", "AXButton", "--first", "--timeout", 20)
         proxy.settle()
         wait("resume", "--label", "Resume", "--role", "AXButton", "--first")
-        # The next episode is offered in the last 30 seconds of this 10-minute one.
-        for _ in range(20):
-            if app.ui("count", "--label", "Play Now").get("matches"):
-                break
+        if backend == "plex":
+            # The app offers the next episode only on Plex, in the last 30 seconds of this 10-minute one.
+            for _ in range(20):
+                if app.ui("count", "--label", "Play Now").get("matches"):
+                    break
+                show_controls()
+                app.ui("press", "--identifier", "playback.skip.30")
+                time.sleep(0.7)
+            proxy.settle()
+            wait("next_episode", "--label", "Play Now", "--role", "AXButton")
             show_controls()
-            app.ui("press", "--identifier", "playback.skip.30")
-            time.sleep(0.7)
-        proxy.settle()
-        wait("next_episode", "--label", "Play Now", "--role", "AXButton")
+            seconds = player_seconds(app.lines())
+            if seconds is None or seconds >= 30:
+                raise CheckFailed(f"the next episode should be just starting, not at {seconds} seconds")
         show_controls()
-        seconds = player_seconds(app.lines())
-        if seconds is None or seconds >= 30:
-            raise CheckFailed(f"the next episode should be just starting, not at {seconds} seconds")
         app.ui("press", "--identifier", "playback.close", "--timeout", 5)
         home()
     proxy.settle(quiet=2)
@@ -439,7 +441,7 @@ def measure(app_path: Path, backend: str, latency: float, mbps: float, spans: Sp
     # port is new each time, so the app's HTTP cache never holds this launch's images.
     app = App(app_path, [*arguments, *quality_arguments(quality), "-macSidebarSelection.v1", ""])
     try:
-        result = journey(app, proxy, spans, parts)
+        result = journey(app, backend, proxy, spans, parts)
         time.sleep(0.5)  # Let the last spans reach the log stream.
     finally:
         app.quit()
@@ -476,6 +478,7 @@ def report(results: dict, before: dict | None, traces: bool = False) -> None:
         widths = (10, 10, 10, 10, 11, 9, 16, 16)
         print(f"  {'step':<15}" + "".join(f"{name:>{width}}" for name, width in zip((*COUNTS[:-2], "KB", "network ms"), widths)))
         skipped = [step for part, steps in PARTS.items() if part not in results["parts"] for step in steps]
+        skipped += [step for step in WAITS if f"wait: {step}" not in result["times"]]
         for step, row in result["requests"].items():
             if step not in skipped:
                 cells = [cell(row[key], backend, "requests", step, key) for key in COUNTS]
