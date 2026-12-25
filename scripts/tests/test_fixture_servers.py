@@ -209,6 +209,9 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(set(manifest), set(servers.IMAGES))
         for backend, library in manifest.items():
             self.assertEqual([film["title"] for film in library["films"]], [movie.title for movie in media.MOVIES], backend)
+            self.assertEqual([film["added"] for film in library["films"]],
+                             [f"{media.added(movie.title):%Y-%m-%d}" for movie in media.MOVIES],
+                             f"{backend} must not date films by when they were encoded")
             self.assertEqual((len(library["episodes"]), len(library["songs"]), library["catalog"]["count"]),
                              (media.episode_count(), media.track_count(), media.CATALOG_COUNT), backend)
 

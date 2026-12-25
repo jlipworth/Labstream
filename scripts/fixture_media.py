@@ -5,6 +5,7 @@ and a running clock, so a captured frame shows which item is playing and where a
 """
 from __future__ import annotations
 
+import datetime
 import hashlib
 import inspect
 import json
@@ -36,7 +37,7 @@ class Movie:
 
 
 # One film per playback path. `proves` is documentation and is printed by `status`. UI tests expect
-# Fen Light to stay last, both by title and by date added.
+# Fen Light to stay last by title.
 MOVIES = [
     Movie("Amber Coast", 2020, 600, "H.264/AAC MP4 with chapters and a sidecar SRT: direct play, resume"),
     Movie("Basalt Ridge", 2021, 150, "HEVC Main10 HDR10 with E-AC-3 5.1 in MKV: remux and HDR", "Adventure"),
@@ -46,6 +47,15 @@ MOVIES = [
     Movie("Echo Valley", 2022, 150, "AV1 with AAC in MP4. Starts watched", "Science Fiction"),
     Movie("Fen Light", 2017, 150, "Two audio languages with SRT, ASS and PGS subtitles", "Mystery"),
 ]
+
+
+# Oldest first, one day apart. Without fixed dates the servers use the files' own, which follow the order
+# they finished encoding in, so Recently Added would differ between machines. UI tests rely on this order.
+ADDED = ["Dusk Meridian", "Echo Valley", "Copper Lantern", "Amber Coast", "Basalt Ridge", "Fen Light", "Drift Harbor"]
+
+
+def added(title: str) -> datetime.datetime:
+    return datetime.datetime(2024, 1, 1 + ADDED.index(title), 12, tzinfo=datetime.timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -71,6 +81,10 @@ ALBUMS = [
     ("The Quiet Engines", "Night Shift", 2020, 6, "flac", 20),
     ("The Quiet Engines", "Blue Hour", 2022, 25, "mp3", 300),
 ]
+
+
+def aired(show: Show, season: int, episode: int) -> str:
+    return f"{show.year + season}-01-{episode:02d}"
 
 
 def episode_count() -> int:
@@ -206,7 +220,8 @@ def _plan(root: Path) -> list[list[str]]:
         folder = f"Movies/{movie.title} ({movie.year})"
         _write(root / folder / "movie.nfo", _nfo("movie", title=movie.title, year=movie.year, genre=movie.genre,
                                                   plot=f"Synthetic fixture. {movie.proves}.", mpaa="PG",
-                                                  rating=6 + index * 0.5, premiered=f"{movie.year}-06-01"))
+                                                  rating=6 + index * 0.5, premiered=f"{movie.year}-06-01",
+                                                  dateadded=f"{added(movie.title):%Y-%m-%d %H:%M:%S}"))
         # Real libraries mix poster shapes. One landscape poster per rail shows a card that changes size.
         shape = "900x600" if movie.title == "Drift Harbor" else "600x900"
         jobs.append(_poster(f"{folder}/poster.jpg", movie.title, index, shape))
@@ -282,7 +297,7 @@ def _plan(root: Path) -> list[list[str]]:
                 stem = f"{folder}/Season {season:02d}/{show.title} - {code}"
                 _write(root / f"{stem}.nfo", _nfo("episodedetails", title=f"Episode {code}", season=season,
                                                   episode=number, plot=f"Synthetic fixture {code}.",
-                                                  aired=f"{show.year + season}-01-{number:02d}"))
+                                                  aired=aired(show, season, number)))
                 long = index == 0 and (season, number) == EPISODE_IN_PROGRESS
                 seconds = LONG_EPISODE_SECONDS if long else EPISODE_SECONDS
                 jobs.append(_video(f"{show.title} {code}", "1280x720", seconds)
