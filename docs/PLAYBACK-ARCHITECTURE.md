@@ -118,7 +118,10 @@ the native open result to the neutral MediaBrowser carrier at the app boundary,
 preserves required request headers, and reports `Sessions/Playing`,
 `Sessions/Playing/Progress`, and `Sessions/Playing/Stopped` with the current play session,
 media source, method, and absolute position ticks. A reopen that mints a new session must
-replace that progress context.
+replace that progress context. Each queued report captures the session, state, and position.
+The serialized sender chooses the endpoint after the preceding response arrives. An accepted
+start makes subsequent heartbeats progress reports for that session. A failed start leaves
+the next heartbeat eligible to retry, and a stop always uses the stopped endpoint.
 
 Jellyfin Original is now guarded before any media segment request: compatible H.264/HEVC
 sources may use explicit `VideoCodec=copy` with fMP4 segments while audio is copied or
