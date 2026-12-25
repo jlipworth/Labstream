@@ -229,6 +229,8 @@ Current invariants:
 
 - `HLSSessionPrewarmer` is lane-specific rather than a universal HLS prerequisite. Plex uses
   its full 20-second budget only when the selected quality is Original (Direct Stream).
+  It reuses the master the controller already fetched, and polls the header and first segment
+  together, because each request made one after another costs a full round trip (#380).
   Outside native full-timeline lanes, Emby gives nonzero transcode resume/reopen targets
   an 8-second head start with a target warm. It reads the full-timeline playlist, following a
   master to its child, then fully fetches the segment containing the target, so Emby's job already

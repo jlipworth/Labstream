@@ -186,19 +186,27 @@ enum HLSSessionPrewarmer {
     /// `EXT-X-START`, so AVPlayer primes at position 0 first (segment 0) and only then does
     /// the client-side resume seek jump the transcoder to the playhead. Segment 0 existing
     /// is what gets the item to `readyToPlay` inside AVFoundation's deadlines.
+    ///
+    /// Pass `master` when the caller already fetched the start playlist, so it is not requested twice.
+    /// `together` polls the header and segment at the same time. Plex starts one transcoder for both.
     static func prewarm(startURL: URL,
                         headers: [String: String],
+                        master fetchedMaster: String? = nil,
+                        together: Bool = false,
                         budgetSeconds: Double = 20,
                         observe: (@Sendable (Observation) -> Void)? = nil) async -> Result {
         let clock = ContinuousClock.now
-        func elapsed() -> Double {
+        @Sendable func elapsed() -> Double {
             Double(clock.duration(to: .now).components.seconds)
                 + Double(clock.duration(to: .now).components.attoseconds) / 1e18
         }
-        func remaining() -> Double { budgetSeconds - elapsed() }
+        @Sendable func remaining() -> Double { budgetSeconds - elapsed() }
 
-        guard let master = await fetchPlaylist(startURL, headers: headers, timeout: remaining(), phase: .master, observe: observe),
-              let childURL = childPlaylistURL(inStartPlaylist: master, baseURL: startURL) else {
+        var master = fetchedMaster
+        if master == nil {
+            master = await fetchPlaylist(startURL, headers: headers, timeout: remaining(), phase: .master, observe: observe)
+        }
+        guard let master, let childURL = childPlaylistURL(inStartPlaylist: master, baseURL: startURL) else {
             return Result(outcome: .playlistUnavailable, elapsedSeconds: elapsed(), polls: 0)
         }
         guard let child = await fetchPlaylist(childURL, headers: headers, timeout: remaining(), phase: .child, observe: observe) else {
@@ -210,29 +218,42 @@ enum HLSSessionPrewarmer {
             return Result(outcome: .playlistUnavailable, elapsedSeconds: elapsed(), polls: 0)
         }
 
-        var polls = 0
-        // Header first (small; written as soon as the transcoder starts), then confirm the
-        // first media segment has begun to exist (first byte only — segments are huge).
-        var targets: [(URL, Bool)] = []
-        if let headerURL { targets.append((headerURL, true)) }   // fetch fully (tiny)
-        if let segmentURL { targets.append((segmentURL, false)) } // first byte only
-        for (url, fully) in targets {
-            var served = false
+        /// Polls until the server serves the resource. Also counts the polls.
+        @Sendable func poll(_ url: URL, fully: Bool) async -> (served: Bool, polls: Int) {
+            var polls = 0
             while remaining() > 0, !Task.isCancelled {
                 polls += 1
                 if await probeServed(url, headers: headers, fully: fully, timeout: remaining(),
                                      phase: fully ? .`init` : .segment, observe: observe) {
-                    served = true
-                    break
+                    return (true, polls)
                 }
                 try? await Task.sleep(for: .milliseconds(500))
             }
-            if Task.isCancelled {
-                return Result(outcome: .cancelled, elapsedSeconds: elapsed(), polls: polls)
+            return (false, polls)
+        }
+        // The header is small and written as soon as the transcoder starts, so fetch all of it.
+        // The first byte is enough for the first media segment, because segments are huge.
+        var polls = 0
+        var served = true
+        if together, let headerURL, let segmentURL {
+            async let header = poll(headerURL, fully: true)
+            async let segment = poll(segmentURL, fully: false)
+            let results = await [header, segment]
+            polls = results.map(\.polls).reduce(0, +)
+            served = results.allSatisfy(\.served)
+        } else {
+            for (url, fully) in [(headerURL, true), (segmentURL, false)] {
+                guard served, let url else { continue }
+                let result = await poll(url, fully: fully)
+                polls += result.polls
+                served = result.served
             }
-            if !served {
-                return Result(outcome: .timedOut, elapsedSeconds: elapsed(), polls: polls)
-            }
+        }
+        if Task.isCancelled {
+            return Result(outcome: .cancelled, elapsedSeconds: elapsed(), polls: polls)
+        }
+        guard served else {
+            return Result(outcome: .timedOut, elapsedSeconds: elapsed(), polls: polls)
         }
         return Result(outcome: .ready, elapsedSeconds: elapsed(), polls: polls)
     }

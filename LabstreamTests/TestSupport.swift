@@ -429,7 +429,7 @@ final class TestURLProtocolStub: @unchecked Sendable {
 
 /// Session-scoped `URLProtocol`; use `TestURLProtocolStub` rather than globally
 /// registering this class or mutating process-wide protocol state.
-final class TestURLProtocol: URLProtocol, @unchecked Sendable {
+class TestURLProtocol: URLProtocol, @unchecked Sendable {
     typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
     fileprivate static let routeHeader = "X-Labstream-Test-Protocol-Route"
 
