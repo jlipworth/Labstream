@@ -54,7 +54,10 @@ extension PlaybackController {
     /// scrubber directly and can pass the user's intended target here. A pure seek policy chooses
     /// native `AVPlayer.seek` for buffered/local/static-range targets and reserves server reopen for
     /// out-of-buffer HLS streams whose segment window cannot satisfy a deep target.
-    func performUserSeek(toMs targetMs: Int) {
+    ///
+    /// `mayRepeat` is for controls people press several times in a row. Those wait for the last
+    /// press before the server restarts. A chapter, a skip marker or a released scrubber is final.
+    func performUserSeek(toMs targetMs: Int, mayRepeat: Bool = false) {
         // A newer user seek wins over captured initial resume while ready-to-play
         // track preparation is suspended. Do not seek back when those awaits finish.
         if usesEmbyNativeHLSTimeline { didSeek = true }
@@ -101,7 +104,7 @@ extension PlaybackController {
         // released by the post-rebuild `.readyToPlay` (clearSeekHoldIfLanded) or any failure.
         setSeeking(true, targetMs: clamped)
         refreshVideoNowPlayingMetadata(elapsedMillisecondsOverride: clamped)
-        scheduleFinalTargetRebuild(toMs: clamped)
+        scheduleFinalTargetRebuild(toMs: clamped, settles: mayRepeat || !canRestartWithoutSettling)
     }
 
     /// App-owned relative seek hook for fixed transport jumps (±10/±30). It deliberately
@@ -122,7 +125,7 @@ extension PlaybackController {
             fallbackMs: playheadSnapshotForRestart(cause: .relativeSeek).positionMs,
             deltaSeconds: deltaSeconds,
             durationMs: durationMs.flatMap { $0 > 0 ? $0 : nil } ?? knownDurationMs)
-        performUserSeek(toMs: target)
+        performUserSeek(toMs: target, mayRepeat: true)
         return target
     }
 
@@ -1305,9 +1308,19 @@ extension PlaybackController {
         return false
     }
 
-    /// Arm (or re-arm) the debounced final-target rebuild. Each out-of-buffer jump during a drag
-    /// records the latest target; only the settled target gets a PMS restart or backend re-open.
-    func scheduleFinalTargetRebuild(toMs targetMs: Int) {
+    /// A final target may restart the server at once only from a settled stream: an item is loaded,
+    /// no restart is running and the last one is at least the restart cooldown ago. Everything else
+    /// keeps the settle window, on all three backends.
+    var canRestartWithoutSettling: Bool {
+        guard player.currentItem != nil, !restartInFlight else { return false }
+        guard let lastRestartUptime else { return true }
+        return ProcessInfo.processInfo.systemUptime - lastRestartUptime >= Self.restartCooldownSeconds
+    }
+
+    /// Arm (or re-arm) the final-target rebuild. Each out-of-buffer jump during a drag records the
+    /// latest target; only the settled target gets a PMS restart or backend re-open. Without
+    /// `settles` the rebuild starts on the next main-actor turn.
+    func scheduleFinalTargetRebuild(toMs targetMs: Int, settles: Bool = true) {
         // Hold the scrubber on this target and make even the fallback branch of `currentResumeMs`
         // return it (instead of the stale pre-seek offset) for the whole rebuild window (GH #110).
         setSeeking(true, targetMs: targetMs)
@@ -1315,9 +1328,10 @@ extension PlaybackController {
         finalTargetRebuildPolicy.recordFinalTarget(offsetMs: targetMs)
         finalTargetSettleTask?.cancel()
         let observedPlaybackGeneration = playbackGeneration
-        let settleNanos = finalTargetSettleNanos
+        finalTargetSettleGeneration = observedPlaybackGeneration
+        let settleNanos = settles ? finalTargetSettleNanos : 0
         finalTargetSettleTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: settleNanos)
+            if settleNanos > 0 { try? await Task.sleep(nanoseconds: settleNanos) }
             guard let self else { return }
             // Any early-out here means the rebuild won't actually run, so release the hold to
             // avoid freezing the label. Cancellation = superseded by a newer seek (which set its
@@ -1473,6 +1487,7 @@ extension PlaybackController {
             "deferred_prior_session_stop": .bool(priorStop != nil),
         ])
         restartInFlightGeneration = generation
+        lastRestartUptime = ProcessInfo.processInfo.systemUptime
         playbackTask = Task { @MainActor [weak self] in
             // Even a cancelled intermediate waiter must join its predecessor so the chain
             // includes rejected-result cleanup before a newer transaction negotiates.
@@ -1645,6 +1660,7 @@ extension PlaybackController {
             ])
             finalTargetSettleTask?.cancel()
             let observedPlaybackGeneration = playbackGeneration
+            finalTargetSettleGeneration = observedPlaybackGeneration
             finalTargetSettleTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(remaining))
                 guard let self,

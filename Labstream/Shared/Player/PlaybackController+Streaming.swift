@@ -28,6 +28,7 @@ extension PlaybackController {
         let generation = playbackGeneration
         activeFinalTargetRebuildGeneration = finalTargetRebuildGeneration
         restartInFlightGeneration = generation
+        lastRestartUptime = ProcessInfo.processInfo.systemUptime
         // #527: every Plex start goes through here, and the start it makes is a new transcode
         // (a restart stops the previous job first, under the same session id). Re-arm the final
         // stop for it, or a stop already sent by surfaceFailure would suppress Close's stop for a
@@ -900,7 +901,8 @@ extension PlaybackController {
     func performVideoNowPlayingCommand(_ intent: VideoNowPlayingCommandPolicy.Intent) {
         switch intent {
         case .seek(let targetMilliseconds):
-            performUserSeek(toMs: targetMilliseconds)
+            // The system can send a run of positions while its own scrubber moves.
+            performUserSeek(toMs: targetMilliseconds, mayRepeat: true)
         case .skip(let deltaSeconds):
             performRelativeUserSeek(bySeconds: deltaSeconds)
         }

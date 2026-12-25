@@ -405,8 +405,13 @@ final class PlaybackController {
     /// the actual player-item replacement.
     var finalTargetRebuildPolicy = FinalTargetRebuildPolicy()
     var finalTargetSettleTask: Task<Void, Never>?
+    /// The generation `finalTargetSettleTask` belongs to, so `load()` can tell a waiting jump from
+    /// one a restart already replaced.
+    @ObservationIgnored var finalTargetSettleGeneration: Int?
     var activeFinalTargetRebuildGeneration: Int?
     static let finalTargetSettleNanos: UInt64 = 500_000_000
+    /// The same two seconds as `FinalTargetRebuildPolicy`'s cooldown, which covers only Plex.
+    static let restartCooldownSeconds: TimeInterval = 2
     /// Internal instance override so tests can shorten the settle window while preserving the 500 ms default.
     @ObservationIgnored var finalTargetSettleNanos: UInt64 = PlaybackController.finalTargetSettleNanos
     static let diagnosticSnapshotIntervalSeconds: TimeInterval = 15
@@ -1295,6 +1300,9 @@ final class PlaybackController {
     /// whether a restart is under way. The task clears this on exit while its generation is
     /// current; a newer generation makes a stale value harmless.
     var restartInFlightGeneration: Int?
+    /// When the server was last asked to restart the stream. A jump soon after it waits for the
+    /// settle window even when it is a single one, so restarts cannot stack (#27, #683).
+    @ObservationIgnored var lastRestartUptime: TimeInterval?
     var restartInFlight: Bool { restartInFlightGeneration == playbackGeneration }
 
     func endRestartInFlight(generation: Int) {
@@ -1703,6 +1711,7 @@ final class PlaybackController {
         diagnostics.prepareTransport(url: (playerItem.asset as? AVURLAsset)?.url)
         // A replacement item is a new callback authority even when it belongs to the same
         // control-plane start/reopen operation.
+        let supersededGeneration = playbackGeneration
         playbackGeneration += 1
         let observedPlaybackGeneration = playbackGeneration
         // Reset per-item state for the new player item: a fresh load is a fresh resume
@@ -1848,6 +1857,12 @@ final class PlaybackController {
             armItemPreparationWatchdog()
         }
         updateTransportStatus()
+        // A jump made while this item was on its way is newer than the item. The bump above ended
+        // its settle timer, so start it again, or the jump is lost (#528).
+        if finalTargetSettleTask != nil, finalTargetSettleGeneration == supersededGeneration,
+           let target = finalTargetRebuildPolicy.consumePendingTarget() {
+            scheduleFinalTargetRebuild(toMs: target)
+        }
     }
 
     /// These HLS playlists span the full timeline, so AVPlayer can start loading at the resume point.
