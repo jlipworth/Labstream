@@ -128,6 +128,43 @@ struct PlaybackAgentEvidenceTests {
         #expect(controller.player.rate == 0)
     }
 
+    private final class SeekRecordingItem: AVPlayerItem, @unchecked Sendable {
+        nonisolated(unsafe) var seekTargets: [Int] = []
+        override func seek(to time: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime,
+                           completionHandler: (@Sendable (Bool) -> Void)? = nil) {
+            seekTargets.append(Int(time.seconds * 1000))
+        }
+    }
+
+    /// #380: without a start position AVPlayer asks Jellyfin for segment 0, and the server converts
+    /// the opening of the title before it converts the part that was asked for.
+    @Test func onlyConvertedJellyfinStreamsStartTheItemAtTheResumePoint() {
+        for (backend, resumeMs, expected) in [(MediaBackendKind.jellyfin, 480_000, [480_000]),
+                                              (.jellyfin, 0, []), (.emby, 480_000, [])] {
+            let controller = makeTranscodeController(backend: backend)
+            defer { controller.stop() }
+            let item = SeekRecordingItem(asset: AVMutableComposition(), automaticallyLoadedAssetKeys: nil)
+            controller.load(item, resumeOffsetMs: resumeMs)
+            #expect(item.seekTargets == expected)
+        }
+    }
+
+    /// The early request must not outlive the player, or it could restart a conversion on a session
+    /// that was already stopped.
+    @Test func theEarlyConversionRequestEndsWithThePlayer() throws {
+        let url = try #require(URL(string: "https://192.0.2.10/videos/fixture/master.m3u8"))
+        for (backend, resumeMs, expected) in [(MediaBackendKind.jellyfin, 480_000, true), (.jellyfin, 0, false),
+                                              (.emby, 480_000, false)] {
+            let controller = makeTranscodeController(backend: backend)
+            controller.loadRemoteStream(url, headers: [:], resumeOffsetMs: resumeMs)
+            #expect((controller.targetConversionTask != nil) == expected)
+            let request = controller.targetConversionTask
+            controller.stop()
+            #expect(controller.targetConversionTask == nil)
+            #expect(request?.isCancelled ?? true)
+        }
+    }
+
     @Test func completedResumeSeekRestartsPausedPlayerOnlyWithCurrentAuthority() {
         let controller = makeTranscodeController(backend: .jellyfin)
         defer { controller.stop() }

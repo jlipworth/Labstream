@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import Labstream
 
@@ -40,6 +41,33 @@ struct HLSPrewarmDiagnosticsTests {
         #expect(HLSSessionPrewarmer.segmentURL(containingMs: 0, inMediaPlaylist: master, baseURL: base) == nil)
         let invalid = "#EXTM3U\n#EXTINF:nan,\n0.m4s\n"
         #expect(HLSSessionPrewarmer.segmentURL(containingMs: 0, inMediaPlaylist: invalid, baseURL: base) == nil)
+    }
+
+    /// #380: an encoded Emby stream starts from a master. The warm must follow it to the child and
+    /// ask for the target segment only, so the opening of the title is never converted.
+    @Test func targetWarmFollowsAMasterAndRequestsOnlyTheTarget() async throws {
+        WarmStub.register
+        let master = try #require(URL(string: "https://\(WarmStub.host)/videos/1/master.m3u8"))
+        let result = await HLSSessionPrewarmer.warmTargetSegment(playlistURL: master, targetMs: 4_500, headers: [:])
+        #expect(result.outcome == .ready)
+        #expect(result.polls == 1)
+        #expect(WarmStub.paths.withLock { $0.filter { $0.hasPrefix("/videos/1/") } }
+            == ["/videos/1/master.m3u8", "/videos/1/main.m3u8", "/videos/1/hls1/main/2.ts"])
+    }
+
+    /// #380: Jellyfin's child address is derived so both playlists are read at once. It counts only
+    /// when the master names that same child and nothing else, and no segment is requested.
+    @Test func jellyfinTargetNeedsTheMasterToConfirmTheOnlyChild() async throws {
+        WarmStub.register
+        func target(_ path: String) async throws -> String? {
+            let url = try #require(URL(string: "https://\(WarmStub.host)/\(path)"))
+            return await HLSSessionPrewarmer.jellyfinTargetSegmentURL(playlistURL: url, targetMs: 2_000, headers: [:],
+                                                                      budgetSeconds: 3)?.lastPathComponent
+        }
+        #expect(try await target("one/master.m3u8?a=1") == "1.ts")
+        #expect(try await target("one/main.m3u8?a=1") == "1.ts")
+        #expect(try await target("several/master.m3u8?a=1") == nil)
+        #expect(try await target("one/master.m3u8?a=2") == nil)
     }
 
     @Test func queryClassificationUsesNamesNotSecretValues() {
@@ -128,4 +156,33 @@ struct HLSPrewarmDiagnosticsTests {
         #expect(other.firstSegmentOrdinal == nil)
     }
 
+}
+
+private final class WarmStub: URLProtocol, @unchecked Sendable {
+    /// Registered once and never removed. Tests run at the same time, so one that removed it when it
+    /// finished would break another. It answers only for its own host.
+    static let register: Void = { _ = URLProtocol.registerClass(WarmStub.self) }()
+    static let host = "emby-warm.example.internal"
+    static let paths = OSAllocatedUnfairLock<[String]>(initialState: [])
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == host }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else { return }
+        let name = url.lastPathComponent
+        Self.paths.withLock { $0.append(url.path) }
+        let body = switch name {
+        case "master.m3u8" where url.path.hasPrefix("/several/"):
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000\nmain.m3u8?a=1\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nlow.m3u8\n"
+        case "master.m3u8" where url.path.hasPrefix("/one/"): "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nmain.m3u8?a=1\n"
+        case "master.m3u8": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nmain.m3u8\n"
+        case "main.m3u8": "#EXTM3U\n#EXTINF:2,\nhls1/main/0.ts\n#EXTINF:2,\nhls1/main/1.ts\n#EXTINF:2,\nhls1/main/2.ts\n#EXT-X-ENDLIST\n"
+        default: "segment"
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
 }

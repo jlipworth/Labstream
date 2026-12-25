@@ -333,6 +333,8 @@ final class PlaybackController {
     var playbackItemLoadSpan: PerformanceSpan?
     /// Times the latest seek or quality change in Debug and PerformanceAudit builds.
     var interactionTimingTask: Task<Void, Never>?
+    /// The request that makes Jellyfin convert from the resume point. See `startConversionAtResumePoint`.
+    var targetConversionTask: Task<Void, Never>?
     var playbackTask: Task<Void, Never>?
     var upNextTask: Task<Void, Never>?
     var playbackGeneration = 0
@@ -1206,6 +1208,7 @@ final class PlaybackController {
         playbackStartupSpan = nil
         interactionTimingTask?.cancel()
         interactionTimingTask = nil
+        cancelTargetConversion()
         playbackTask?.cancel()
         playbackTask = nil
         setSeeking(false)
@@ -1636,6 +1639,7 @@ final class PlaybackController {
         endReconnectStatus()
         endItemPreparation()
         setSeeking(false)
+        cancelTargetConversion()
         player.pause()
         player.replaceCurrentItem(with: nil)
         if let server, let token {
@@ -1782,6 +1786,15 @@ final class PlaybackController {
         ignoredRecoverableFailedToEndCount = 0
         let itemGeneration = currentPlayerItemGeneration
         captionAppearance.stopPreview()
+        if startsItemAtResumeOffset, let resumeOffsetMs, resumeOffsetMs > 0 {
+            // Jellyfin converts from whichever segment is asked for first. Without a start
+            // position AVPlayer asks for segment 0, and the seek on readiness then makes the
+            // server throw that conversion away and start again at the target. The seek on
+            // readiness stays as the fallback. No completion handler: AVFoundation rejects one
+            // on an item that is not ready yet.
+            playerItem.seek(to: CMTime(value: CMTimeValue(resumeOffsetMs), timescale: 1000),
+                            toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
+        }
         player.replaceCurrentItem(with: playerItem)
         refreshVideoNowPlayingMetadata(elapsedMillisecondsOverride: resumeOffsetMs)
         // Resolve Up Next under the replacement item's lifecycle. A response released after
@@ -1826,6 +1839,11 @@ final class PlaybackController {
             armItemPreparationWatchdog()
         }
         updateTransportStatus()
+    }
+
+    /// Jellyfin HLS spans the full timeline, so AVPlayer can start loading at the resume point.
+    var startsItemAtResumeOffset: Bool {
+        isRemoteTranscode && mediaBrowserSession?.backend == .jellyfin
     }
 
     var isAdaptiveBitrateSamplingNeeded: Bool {
