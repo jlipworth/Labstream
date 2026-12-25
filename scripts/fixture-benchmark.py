@@ -10,8 +10,9 @@ part opens the 1,500-title Catalog, opens a title and goes back, then searches. 
 opens a film and times five waits: the start, a 30-second skip, a jump to 8:00, a change to 4 Mbps,
 and a jump back to 2:00 while the server converts. In between it plays and then stays paused for ten
 seconds each, to measure what that costs. The resume part continues a partly watched episode. On Plex
-it then skips to the end and starts the next one, which the app offers only there. Home comes first
-and idle comes last in all of them. Backends run one after another, so they do not compete.
+it then skips to the end and starts the next one, which the app offers only there. The films part
+starts an HDR, an AV1 and an MPEG-2 film and skips ahead in each, because the servers copy or convert
+those in other ways. It resumes the MPEG-2 film. Home comes first and idle comes last in all of them. Backends run one after another, so they do not compete.
 
 The app reaches each server through a small proxy that adds --latency to every request and counts
 requests. Read the two kinds of result differently:
@@ -26,6 +27,8 @@ requests. Read the two kinds of result differently:
              clock has passed the position by a second, less that second. The app can report a start
              while the picture is still frozen, so trust this one for long waits. The clock
              updates twice a second, so it can read up to 0.5 s high.
+             "ask" ends when the app asks whether it may convert the video, and the start after it is
+             timed from the answer. The question is looked for about ten times a second.
              Compare times only with runs on the same machine under similar load. The load average is
              recorded with each result, and the JSON keeps every run's value.
   usage      The app's own CPU, wakeups and disk writes per second of playing and of being paused.
@@ -61,13 +64,20 @@ BACKENDS = ["plex", "jellyfin", "emby"]
 # The playback waits, in order, with the app's span that times each one.
 WAITS = {"start": "playback.startup", "skip": "playback.seek", "jump": "playback.seek",
          "quality": "playback.quality_change", "jump_converted": "playback.seek",
-         "resume": "playback.startup", "next_episode": "playback.startup"}
+         "resume": "playback.startup", "next_episode": "playback.startup",
+         "hdr_start": "playback.startup", "hdr_skip": "playback.seek",
+         "av1_start": "playback.startup", "av1_skip": "playback.seek",
+         "mpeg2_start": "playback.startup", "mpeg2_skip": "playback.seek"}
 # Where the film is when these waits end, in seconds.
-LANDS = {"start": 0, "jump": 480, "jump_converted": 120, "resume": 240, "next_episode": 0}
+LANDS = {"start": 0, "jump": 480, "jump_converted": 120, "resume": 240, "next_episode": 0,
+         "hdr_start": 0, "av1_start": 0, "mpeg2_start": 240}
+FILMS = {"hdr": "Basalt Ridge", "av1": "Echo Valley", "mpeg2": "Drift Harbor"}
 STEADY = {"playing": 10, "paused": 10, "idle": 5}  # Seconds to measure each one for.
 PARTS = {"browse": ["library", "open", "back", "search"],
          "playback": ["detail", "start", "playing", "paused", "skip", "jump", "quality", "jump_converted"],
-         "resume": ["resume", "next_episode"]}
+         "resume": ["resume", "next_episode"],
+         "films": ["hdr_ask", "hdr_start", "hdr_skip", "av1_ask", "av1_start", "av1_skip",
+                   "mpeg2_ask", "mpeg2_start", "mpeg2_skip"]}
 STEPS = ["home", *(step for steps in PARTS.values() for step in steps), "idle"]
 COUNTS = ("api", "image", "media", "chain", "repeated", "failed", "kilobytes", "network_ms")
 LOWER_QUALITY = 4000
@@ -334,20 +344,33 @@ def journey(app: App, backend: str, proxy: Proxy, spans: Spans, parts: list[str]
         waits[f"moving: {step}"] = round((time.time() - pressed - (seconds - LANDS[step])) * 1000)
 
     def wait(step: str, *button: object) -> None:
-        """Press the button and count the requests until the app reports that the wait is over."""
+        """Press the button and count the requests until the app reports that the wait is over.
+
+        A start can stop to ask whether to convert the video. That becomes its own step, and the
+        answer starts the wait again."""
         phase = WAITS[step]
         before = sum(span[0] == phase for span in spans.ended(pid))
         proxy.step = step
         pressed = app.ui("press", *button)["pressedAt"]
-        deadline = time.monotonic() + 45
+        deadline, asked = time.monotonic() + 45, False
         while len(done := [span for span in spans.ended(pid) if span[0] == phase]) <= before:
             if time.monotonic() > deadline:
                 raise CheckFailed(f"{step}: the app never reported {phase}")
+            if step.split("_")[0] in FILMS and phase == "playback.startup" and not asked:
+                if app.ui("count", "--identifier", "playback.allowVideoTranscoding").get("matches"):
+                    asked, ask = True, step.replace("_start", "_ask")
+                    waits[f"whole: {ask}"] = round((time.time() - pressed) * 1000)
+                    for request in proxy.requests:
+                        if request["step"] == step:
+                            request["step"] = ask
+                    proxy.settle()
+                    pressed = app.ui("press", "--identifier", "playback.allowVideoTranscoding")["pressedAt"]
             time.sleep(0.05)
         proxy.step = "navigation"
         if done[before][1] != "success":
             raise CheckFailed(f"{step}: {phase} ended with {done[before][1]}")
-        waits[f"wait: {step}"] = done[before][2]
+        if not asked:  # The app's own time would include the time the question was on screen.
+            waits[f"wait: {step}"] = done[before][2]
         if step in LANDS:
             moving(step, pressed)
         if phase == "playback.startup":  # The others start at the press itself.
@@ -441,6 +464,19 @@ def journey(app: App, backend: str, proxy: Proxy, spans: Spans, parts: list[str]
         show_controls()
         app.ui("press", "--identifier", "playback.close", "--timeout", 5)
         home()
+    for name, title in FILMS.items() if "films" in parts else ():
+        proxy.step = "navigation"
+        sidebar("Movies")
+        app.ui("press", "--label-prefix", title, "--role", "AXButton", "--first", "--timeout", 20)
+        button = "Resume" if LANDS[f"{name}_start"] else "Play"
+        app.ui("wait", "--label", button, "--role", "AXButton", "--first", "--timeout", 20)
+        proxy.settle()
+        wait(f"{name}_start", "--label", button, "--role", "AXButton", "--first")
+        show_controls()
+        wait(f"{name}_skip", "--identifier", "playback.skip.30")
+        show_controls()
+        app.ui("press", "--identifier", "playback.close", "--timeout", 5)
+        home()
     proxy.settle(quiet=2)
     steady("idle")
     last = Usage(pid)
@@ -497,7 +533,8 @@ def report(results: dict, before: dict | None, traces: bool = False) -> None:
         widths = (10, 10, 10, 10, 11, 9, 16, 16)
         print(f"  {'step':<15}" + "".join(f"{name:>{width}}" for name, width in zip((*COUNTS[:-2], "KB", "network ms"), widths)))
         skipped = [step for part, steps in PARTS.items() if part not in results["parts"] for step in steps]
-        skipped += [step for step in WAITS if f"wait: {step}" not in result["times"]]
+        timed = {name.split(": ")[-1] for name in result["times"]}
+        skipped += [step for step in (*WAITS, *(f"{name}_ask" for name in FILMS)) if step not in timed]
         for step, row in result["requests"].items():
             if step not in skipped:
                 cells = [cell(row[key], backend, "requests", step, key) for key in COUNTS]
@@ -517,7 +554,7 @@ def report(results: dict, before: dict | None, traces: bool = False) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--backend", action="append", choices=BACKENDS)
-    parser.add_argument("--part", choices=PARTS, help="measure only this part (default both)")
+    parser.add_argument("--part", choices=PARTS, help="measure only this part (default all)")
     parser.add_argument("--quality", type=int, default=0, metavar="KBPS",
                         help="bitrate cap when playback starts; 0 (default) asks for the original file")
     parser.add_argument("--trace", action="store_true", help="also list each playback wait's requests in order")
