@@ -258,6 +258,8 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       "audio is converted" and shows the delivered codec under "This device" when Emby converts.
 - [ ] Plex timeline updates on play/pause/stop and near-end watched state. Jellyfin/Emby
       video progress likewise updates Continue Watching after reopen.
+- [ ] On Jellyfin and Emby, play a film briefly without completing it. Verify one play-count
+      increment per session, including when pausing during startup. Check a new session separately.
 - [ ] Long pause: pause a Plex transcode or Direct Stream session for 2+ minutes (Apple TV
       first, where 30–60 s used to fail), then press Play. Playback resumes at the paused position
       with no `LS-PB-002 · HTTP 404` card. Diagnostics show `playback.paused_keepalive_started`,

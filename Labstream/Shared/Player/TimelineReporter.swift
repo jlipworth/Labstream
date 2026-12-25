@@ -36,6 +36,7 @@ final class TimelineReporter {
     var isReadyForReporting = false
 
     private var lastTimelineState: TimelineRequest.State?
+    private var lastReportedSessionKey: String?
     private var lastReportedSecond: Int = -1
     /// Watched-marker latch: latched only once a scrobble/mark-played send SUCCEEDS; a failed
     /// send is retried once, then gives up for the session (no heartbeat-driven loops).
@@ -47,10 +48,7 @@ final class TimelineReporter {
     private struct PendingSend: Sendable {
         enum Destination: Sendable {
             case plex(PlexRequest, PlexClient)
-            case mediaBrowser(URLRequest,
-                              MediaBrowserRequestExecutor,
-                              sessionKey: String,
-                              event: MediaBrowserPlaybackProgressEvent)
+            case mediaBrowser(MediaBrowserPlaybackProgressSession)
             /// Jellyfin/Emby `POST /Users/{id}/PlayedItems/{itemId}`.
             case mediaBrowserMarkPlayed(URLRequest, MediaBrowserRequestExecutor)
         }
@@ -127,7 +125,7 @@ final class TimelineReporter {
             ?? Int(player.currentTime().seconds.isFinite ? player.currentTime().seconds * 1000 : 0))
         let currentSecond = currentMs / 1000
         let mediaBrowserSessionChanged = remoteProgressSession.map {
-            !mediaBrowserStartAuthority.isCurrentSession($0.sessionKey)
+            $0.sessionKey != lastReportedSessionKey
         } ?? false
 
         if !force,
@@ -136,6 +134,7 @@ final class TimelineReporter {
            currentSecond == lastReportedSecond {
             return
         }
+        lastReportedSessionKey = remoteProgressSession?.sessionKey
         lastTimelineState = state
         lastReportedSecond = currentSecond
 
@@ -157,14 +156,10 @@ final class TimelineReporter {
                                                 durationMs: durationMs)))
         }
 
-        if let remoteProgressSession,
-           let pending = mediaBrowserProgressRequest(session: remoteProgressSession,
-                                                     state: state,
-                                                     positionMs: currentMs) {
-            enqueue(PendingSend(destination: .mediaBrowser(pending.request,
-                                                           mediaBrowserProgressExecutor,
-                                                           sessionKey: remoteProgressSession.sessionKey,
-                                                           event: pending.event),
+        if let remoteProgressSession {
+            // Snapshot the stream now, but wait for the previous response before
+            // deciding whether this heartbeat needs to start the session.
+            enqueue(PendingSend(destination: .mediaBrowser(remoteProgressSession),
                                 kind: .timeline(state: state,
                                                 positionMs: currentMs,
                                                 durationMs: durationMs)))
@@ -276,33 +271,28 @@ final class TimelineReporter {
         isSendInFlight = true
         let send = next.event
         Task {
-            var acceptedMediaBrowserStart: (sessionKey: String, event: MediaBrowserPlaybackProgressEvent)?
+            defer { sendNext() }
             do {
                 switch send.destination {
                 case .plex(let request, let client):
                     try await client.send(request)
-                case .mediaBrowser(let request, let executor, let sessionKey, let event):
-                    try await executor.send(request)
-                    acceptedMediaBrowserStart = (sessionKey, event)
+                case .mediaBrowser(let session):
+                    guard case .timeline(let state, let positionMs, _) = send.kind,
+                          let pending = mediaBrowserProgressRequest(session: session,
+                                                                    state: state,
+                                                                    positionMs: positionMs) else { return }
+                    try await mediaBrowserProgressExecutor.send(pending.request)
+                    mediaBrowserStartAuthority.recordAccepted(event: pending.event,
+                                                              sessionKey: session.sessionKey)
                 case .mediaBrowserMarkPlayed(let request, let executor):
                     _ = try await executor.send(request)
                 }
                 if send.kind.isScrobble {
-                    await MainActor.run { self.recordScrobbleSucceeded(send.kind) }
+                    recordScrobbleSucceeded(send.kind)
                 }
             } catch {
-                await MainActor.run {
-                    self.recordSendFailure(send.kind, error: error)
-                    if case .scrobble = send.kind { self.retryScrobbleIfAllowed(send) }
-                }
-            }
-            await MainActor.run {
-                if let acceptedMediaBrowserStart {
-                    self.mediaBrowserStartAuthority.recordAccepted(
-                        event: acceptedMediaBrowserStart.event,
-                        sessionKey: acceptedMediaBrowserStart.sessionKey)
-                }
-                self.sendNext()
+                recordSendFailure(send.kind, error: error)
+                if case .scrobble = send.kind { retryScrobbleIfAllowed(send) }
             }
         }
     }
