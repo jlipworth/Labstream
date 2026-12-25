@@ -25,7 +25,8 @@ requests. Read the two kinds of result differently:
              Compare times only with runs on the same machine under similar load. The load average is
              recorded with each result, and the JSON keeps every run's value.
   usage      The app's own CPU, wakeups and disk writes per second of playing and of being paused.
-             Decoding in macOS's helper processes is not included.
+             Decoding in macOS's helper processes is not included. "seconds stalled" is how far the
+             player's clock fell behind while playing. It is read in whole seconds, so 1 can be noise.
 
 Results are saved as JSON in build/fixture-benchmark/. Nothing here fails on a slow result.
 """
@@ -301,6 +302,19 @@ def journey(app: App, proxy: Proxy, spans: Spans, parts: list[str]) -> dict:
     def show_controls() -> None:
         app.ui("action", "--identifier", "playback.surface", "--name", "Show playback controls")
 
+    def clock() -> tuple[float, int]:
+        show_controls()
+        seconds = player_seconds(app.lines())
+        if seconds is None:
+            raise CheckFailed("the player shows no elapsed time")
+        return time.monotonic(), seconds
+
+    def toggle_playback(expected: str) -> None:
+        show_controls()
+        app.ui("press", "--identifier", "playback.playPause")
+        app.ui("wait", "--identifier", "playback.playPause", "--label", expected, "--timeout", 5)
+        time.sleep(1)
+
     def wait(step: str, *button: object) -> None:
         """Press the button and count the requests until the app reports that the wait is over."""
         phase = WAITS[step]
@@ -316,7 +330,8 @@ def journey(app: App, proxy: Proxy, spans: Spans, parts: list[str]) -> dict:
         if done[before][1] != "success":
             raise CheckFailed(f"{step}: {phase} ended with {done[before][1]}")
         waits[f"wait: {step}"] = done[before][2]
-        waits[f"whole: {step}"] = round((done[before][3] - pressed) * 1000)
+        if phase == "playback.startup":  # The others start at the press itself.
+            waits[f"whole: {step}"] = round((done[before][3] - pressed) * 1000)
         time.sleep(1)  # Let playback run a little before the next request.
 
     def chapter(step: str, number: int) -> None:
@@ -363,13 +378,15 @@ def journey(app: App, proxy: Proxy, spans: Spans, parts: list[str]) -> dict:
         app.ui("wait", "--label", "Play", "--role", "AXButton", "--first", "--timeout", 20)
         proxy.settle()
         wait("start", "--label", "Play", "--role", "AXButton", "--first")
-        time.sleep(2)  # Let the first buffering finish.
+        started, deadline = clock(), time.monotonic() + 15
+        while app.ui("count", "--identifier", "playback.close").get("matches") and time.monotonic() < deadline:
+            time.sleep(0.5)  # Measure the picture alone, without the controls over it.
         steady("playing")
-        app.ui("press", "--label", "Play or pause")
-        time.sleep(1)
+        now = clock()
+        usage["playing"]["seconds_stalled"] = max(0, round(now[0] - started[0] - (now[1] - started[1])))
+        toggle_playback("Play")
         steady("paused")
-        app.ui("press", "--label", "Play or pause")
-        time.sleep(1)
+        toggle_playback("Pause")
         show_controls()
         wait("skip", "--identifier", "playback.skip.30")
         chapter("jump", 5)
@@ -381,6 +398,27 @@ def journey(app: App, proxy: Proxy, spans: Spans, parts: list[str]) -> dict:
         seconds = player_seconds(app.lines())
         if seconds is None or not 120 <= seconds < 150:
             raise CheckFailed(f"the player should be just after 2:00, not at {seconds} seconds")
+        app.ui("press", "--identifier", "playback.close", "--timeout", 5)
+        home()
+    if "resume" in parts:
+        proxy.step = "navigation"
+        app.ui("press", "--label-prefix", "Atlas Station, S1E3", "--role", "AXButton", "--first", "--timeout", 20)
+        app.ui("wait", "--label", "Resume", "--role", "AXButton", "--first", "--timeout", 20)
+        proxy.settle()
+        wait("resume", "--label", "Resume", "--role", "AXButton", "--first")
+        # The next episode is offered in the last 30 seconds of this 10-minute one.
+        for _ in range(20):
+            if app.ui("count", "--label", "Play Now").get("matches"):
+                break
+            show_controls()
+            app.ui("press", "--identifier", "playback.skip.30")
+            time.sleep(0.7)
+        proxy.settle()
+        wait("next_episode", "--label", "Play Now", "--role", "AXButton")
+        show_controls()
+        seconds = player_seconds(app.lines())
+        if seconds is None or seconds >= 30:
+            raise CheckFailed(f"the next episode should be just starting, not at {seconds} seconds")
         app.ui("press", "--identifier", "playback.close", "--timeout", 5)
         home()
     proxy.settle(quiet=2)
