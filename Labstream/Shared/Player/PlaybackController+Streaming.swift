@@ -162,7 +162,9 @@ extension PlaybackController {
                 } else {
                     nil
                 }
-            if let subtitlePut {
+            // A restart of this player does not repeat a choice the server already accepted.
+            if let subtitlePut, acceptedPlexSubtitle != .init(partID: part.id, streamID: subtitlePut.streamID) {
+                acceptedPlexSubtitle = nil
                 do {
                     try await client.send(StreamSelectionRequest.selectSubtitleStream(
                         server: server,
@@ -171,6 +173,7 @@ extension PlaybackController {
                         partID: part.id,
                         subtitleStreamID: subtitlePut.streamID))
                     guard !Task.isCancelled, generation == playbackGeneration else { return }
+                    acceptedPlexSubtitle = .init(partID: part.id, streamID: subtitlePut.streamID)
                     NSLog("%@", subtitlePut.successLog)
                 } catch {
                     // Non-fatal: fall through and still request the transcode.
@@ -354,7 +357,8 @@ extension PlaybackController {
         if maxVideoBitrateKbps <= 0 {
             let prewarm = await HLSSessionPrewarmer.prewarm(
                 startURL: streamURL,
-                headers: PlexHeaders.media(identity: identity, token: token))
+                headers: PlexHeaders.media(identity: identity, token: token),
+                master: copyMaster, together: true)
             guard !Task.isCancelled, generation == playbackGeneration else { return }
             recordTranscodeDiagnostic("transcode.prewarm", fields: [
                 "outcome": .label(prewarm.outcome.rawValue),

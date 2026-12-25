@@ -335,6 +335,11 @@ final class PlaybackController {
     var interactionTimingTask: Task<Void, Never>?
     /// The request that makes Jellyfin convert from the resume point. See `startConversionAtResumePoint`.
     var targetConversionTask: Task<Void, Never>?
+    /// The last subtitle choice Plex accepted from this player. Saves a round trip on each restart.
+    /// Forgotten after a failure or a consent prompt, so Retry sends it again in case another client
+    /// changed the account's choice.
+    struct PlexSubtitleChoice: Equatable { let partID: Int, streamID: Int }
+    var acceptedPlexSubtitle: PlexSubtitleChoice?
     var playbackTask: Task<Void, Never>?
     var upNextTask: Task<Void, Never>?
     var playbackGeneration = 0
@@ -1635,6 +1640,7 @@ final class PlaybackController {
     func requestVideoTranscodeConsent(resumeMs: Int?, generation: Int) async {
         guard !Task.isCancelled, generation == playbackGeneration else { return }
         directPlayFallbackArmed = false
+        acceptedPlexSubtitle = nil
         removeObservers()
         endReconnectStatus()
         endItemPreparation()

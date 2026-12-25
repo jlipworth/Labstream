@@ -777,6 +777,7 @@ extension PlaybackController {
         let failure = PlaybackFailure.classify(error, signals: signals)
         maybeRecordDiagnosticSnapshot(force: true)
         playbackError.set(failure)
+        acceptedPlexSubtitle = nil
         cancelPausedKeepalive(reason: "failure")
         recordPlaybackDiagnostic("playback.failure_surfaced", fields: [
             "error": .error(error),
