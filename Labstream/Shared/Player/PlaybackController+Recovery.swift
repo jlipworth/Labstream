@@ -64,6 +64,7 @@ extension PlaybackController {
         // silent rebuilds off a single seek on a contended server before the probe gave up).
         startupDeadlineRetryAttempted = false
         let clamped = max(0, targetMs)
+        timeUserSeek(toMs: clamped)
         stampPlaybackTarget(clamped, cause: .userSeekTarget)
         let target = CMTime(value: CMTimeValue(clamped), timescale: 1000)
         let seconds = Double(clamped) / 1000

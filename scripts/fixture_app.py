@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import plistlib
 import re
 import subprocess
 import time
@@ -9,6 +10,11 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 DRIVER = REPO / "build/agent-macos-ax-driver"
+
+
+def quality_arguments(kbps: int) -> list[str]:
+    """Overrides the saved quality for every route. The app calls these servers remote or home."""
+    return [part for route in ("remoteMax", "homeMax", "max") for part in (f"-{route}VideoBitrateKbps", str(kbps))]
 
 
 class CheckFailed(Exception):
@@ -19,10 +25,22 @@ def run(*command: object, timeout: float = 60) -> subprocess.CompletedProcess:
     return subprocess.run([str(part) for part in command], cwd=REPO, capture_output=True, text=True, timeout=timeout)
 
 
+def screen_is_locked(registry: bytes) -> bool:
+    """Reads the output of `ioreg -n Root -d1 -a`."""
+    return any(user.get("CGSSessionScreenIsLocked") for user in plistlib.loads(registry).get("IOConsoleUsers", []))
+
+
+def require_unlocked_screen() -> None:
+    # While locked, macOS hides every window from the driver, so each step would fail as "not found".
+    if screen_is_locked(subprocess.run(["/usr/sbin/ioreg", "-n", "Root", "-d1", "-a"], capture_output=True, check=True).stdout):
+        raise SystemExit("Blocked: this Mac's screen is locked. Unlock it, and keep it unlocked during the run.")
+
+
 class App:
     """One launch of the staged app. Only ever signals the process this object started."""
 
     def __init__(self, app: Path, arguments: list[str]):
+        require_unlocked_screen()
         # Run the executable directly, so the process ID is ours and not a guess. Launched this way,
         # macOS would restore the last run's window as hidden, so turn restoration off.
         self.process = subprocess.Popen([app / "Contents/MacOS/Labstream", *arguments, "-ApplePersistenceIgnoreState", "YES"],
@@ -65,6 +83,7 @@ def player_seconds(lines: list[str]) -> int | None:
 
 def build(suffix: str, configuration: str = "Debug", skip: bool = False) -> Path:
     """Stage the app under its own bundle ID and return its path. `skip` reuses the staged app."""
+    require_unlocked_screen()
     result = run("scripts/deploy-macos-to-host.sh", "--bundle-id-suffix", suffix, "--configuration", configuration,
                  *(["--no-build"] if skip else []), timeout=1800)
     if result.returncode:

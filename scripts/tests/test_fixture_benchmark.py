@@ -1,6 +1,7 @@
 import http.client
 import http.server
 import pathlib
+import plistlib
 import sys
 import threading
 import unittest
@@ -97,6 +98,26 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(summary["library"]["network_ms"], 500)
         self.assertEqual(summary["idle"]["network_ms"], 0)
         self.assertNotIn("SECRET", str(summary))
+
+    def row(self, start, end, path="/a"):
+        return {"step": "start", "method": "GET", "path": path, "start": start, "bytes": 2048} | ({"end": end} if end else {})
+
+    def test_chain_counts_only_requests_that_waited_for_each_other(self):
+        self.assertEqual(benchmark.chain([]), 0)
+        self.assertEqual(benchmark.chain([self.row(0, 1), self.row(1, 2), self.row(2, 3)]), 3)
+        self.assertEqual(benchmark.chain([self.row(0, 3), self.row(0, 1), self.row(0.5, 2)]), 1)
+        # A stream still open at the end of the step counts once.
+        self.assertEqual(benchmark.chain([self.row(0, 1), self.row(1, None), self.row(2, None)]), 2)
+
+    def test_trace_hides_ids_and_queries(self):
+        rows = [self.row(2, 2.5, "/video/:/transcode/universal/session/AB-12/base/00000.ts?X-Plex-Token=SECRET"), self.row(1, None, "/library/parts/42/170/file.mp4")]
+        first, second = benchmark.trace(rows)
+        self.assertEqual((first["request"], first["took_ms"]), ("GET /library/parts/*/*/file.mp4", None))
+        self.assertEqual((second["at_ms"], second["took_ms"], second["request"]), (1000, 500, "GET /video/:/transcode/universal/session/*/base/*.ts"))
+
+    def test_a_locked_screen_is_recognized(self):
+        self.assertTrue(fixture_app.screen_is_locked(plistlib.dumps({"IOConsoleUsers": [{"CGSSessionScreenIsLocked": True}]})))
+        self.assertFalse(fixture_app.screen_is_locked(plistlib.dumps({"IOConsoleUsers": [{"kCGSSessionUserNameKey": "a"}]})))
 
     def test_span_lines(self):
         match = benchmark.Spans.LINE.search("perf.span phase=home.load backend=Plex result=success duration_ms=41 hub_count=3")

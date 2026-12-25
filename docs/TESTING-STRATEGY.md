@@ -624,9 +624,15 @@ still need their own evidence. [The CI job](MACOS-CI.md#codec-playback) runs the
 ### Benchmarks
 
 `scripts/fixture-benchmark.py` launches a PerformanceAudit build and repeats one journey on each
-server: open Home, open the 1,500-title Catalog, search, open a film, play it, then sit idle. Two
-launches per server take about two minutes in total. It is a separate lane and never part of the
-hosted, smoke or affected suites.
+server. The browse part opens Home and the 1,500-title Catalog, then searches. The playback part opens
+a film and times five waits: the start, a 30-second skip, a jump to 8:00, a change to 4 Mbps, and a
+jump back to 2:00 while the server converts. Use `--part browse` or `--part playback` for one of them,
+and `--quality 8000` to start playback converted. It is a separate lane and never part of the hosted,
+smoke or affected suites.
+
+The Mac must stay unlocked. This script, `fixture-app-check.py` and `codec-check.py` click through the
+real app, and macOS hides windows from them while the screen is locked. They stop with a message if it
+is.
 
 ```sh
 scripts/fixture-servers.py reset
@@ -638,8 +644,13 @@ scripts/fixture-benchmark.py --compare build/fixture-benchmark/before.json
 
 A small proxy between the app and each server adds 40 ms to every request, so extra round trips show
 up as time, and counts the requests. Request and repeat counts barely vary between runs, even on a
-busy Mac, so treat a change in them as real. Times come from the app's existing performance spans.
-Compare them only on the same Mac under similar load. A slow result never fails the command.
+busy Mac, so treat a change in them as real. `chain` is the most requests in a step that ran strictly
+one after another. Each costs a full round trip, so a long chain is what makes a distant server feel
+slow. `--trace` lists the requests of each playback wait in order.
+
+Times come from the app's own performance spans. A seek or quality change ends when the player's clock
+moves on at the new position, not when it first shows it. Compare times only on the same Mac under
+similar load. A slow result never fails the command.
 
 Results stay in the ignored `build/fixture-benchmark/` directory, with tokens and session values
 removed from the recorded requests. The numbers describe a Mac on loopback. They do not replace

@@ -30,6 +30,8 @@ enum PerformanceInstrumentation {
         case playbackResolve = "playback.resolve"
         case playbackStartup = "playback.startup"
         case playbackItemLoad = "playback.item_load"
+        case playbackSeek = "playback.seek"
+        case playbackQualityChange = "playback.quality_change"
         case artworkLoad = "artwork.load"
 
         var signpostName: StaticString {
@@ -52,6 +54,8 @@ enum PerformanceInstrumentation {
             case .playbackResolve: return "playback.resolve"
             case .playbackStartup: return "playback.startup"
             case .playbackItemLoad: return "playback.item_load"
+            case .playbackSeek: return "playback.seek"
+            case .playbackQualityChange: return "playback.quality_change"
             case .artworkLoad: return "artwork.load"
             }
         }
@@ -67,7 +71,7 @@ enum PerformanceInstrumentation {
             case .librariesLoad, .libraryGridFirstContent, .libraryGridComplete,
                     .libraryGridInitialPage, .libraryGridPage, .detailMetadata, .searchLoad:
                 return Self.libraryLog
-            case .playbackResolve, .playbackStartup, .playbackItemLoad:
+            case .playbackResolve, .playbackStartup, .playbackItemLoad, .playbackSeek, .playbackQualityChange:
                 return Self.playbackLog
             case .artworkLoad:
                 return Self.artworkLog
@@ -105,6 +109,8 @@ enum PerformanceInstrumentation {
         case playbackResolve
         case playbackStartup
         case playbackItemLoad
+        case playbackSeek
+        case playbackQualityChange
         case artworkLoad
     }
     #endif

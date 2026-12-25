@@ -28,6 +28,29 @@ struct PerformanceInstrumentationTests {
         ])
     }
 
+    @Test("A seek is finished only when playback moves on near the target")
+    func seekLanding() {
+        var seek = PlaybackLandingDetector(seekFromMs: 60_000, toMs: 90_000)
+        let readings: [(clockMs: Int?, isPlaying: Bool)] = [
+            (61_000, true), // Still at the old position.
+            (90_000, false), // Jumped, not playing yet.
+            (90_000, true),
+            (90_020, true), // Too little to call it moving.
+            (nil, true), // A gap starts the check again.
+            (90_100, true),
+            (90_150, true),
+        ]
+        let finished = readings.map { seek.observe(clockMs: $0.clockMs, isPlaying: $0.isPlaying) }
+        #expect(finished == [false, false, false, false, false, false, true])
+    }
+
+    @Test("A short seek does not count playback at the old position")
+    func shortSeekLanding() {
+        var seek = PlaybackLandingDetector(seekFromMs: 60_000, toMs: 50_000)
+        let finished = [60_000, 60_100, 60_200].map { seek.observe(clockMs: $0, isPlaying: true) }
+        #expect(finished == [false, false, false])
+    }
+
     struct ClaimOnceGateCase: Sendable, CustomTestStringConvertible {
         let name: String
         let makeClaim: @Sendable () -> @Sendable () -> Bool
