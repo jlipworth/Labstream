@@ -71,6 +71,9 @@ control-plane success is not a claim that live rendering or every platform has p
    route is not byte-for-byte original-file playback. Copy starts omit `offset=` and
    restore the playhead through a client seek. The rejected literal `directPlay=1` HLS
    start is no longer the app's Original playback route.
+   An H.264 source asks for MPEG-TS segments first, because they start sooner on a slow
+   connection; every other source, and every conversion, asks for fMP4 first
+   ([why](DEVELOPMENT.md#playback)).
 2. **Consent before video encoding.** An unknown/encoding decision, subtitle burn,
    Dolby Vision safety requirement, or failed copy rendition stops the previous job and
    offers a controller-owned choice. Decline starts no encoder. Approval is scoped to

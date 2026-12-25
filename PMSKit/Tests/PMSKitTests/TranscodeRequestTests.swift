@@ -88,6 +88,29 @@ private func queryItems(_ url: URL) -> [URLQueryItem] {
     #expect(p.clientProfileExtra.contains("name=audio.bitrate&value=640"))
 }
 
+/// #675: PMS uses the first target it can produce, so the order decides the container.
+@Test func transportStreamPreferencePutsOneTargetFirst() throws {
+    func targets(_ request: TranscodeRequest) throws -> [String] {
+        let query = try #require(URLComponents(url: request.startM3U8URL(), resolvingAgainstBaseURL: false)?.queryItems)
+        let extra = try #require(query.first { $0.name == "X-Plex-Client-Profile-Extra" }?.value)
+        return extra.split(separator: "+").map(String.init).filter { $0.hasPrefix("add-transcode-target") }
+    }
+    func request(_ prefersTransportStream: Bool) -> TranscodeRequest {
+        TranscodeRequest(server: server, token: "tok", identity: id, metadataKey: "/library/metadata/101",
+                         maxVideoBitrateKbps: 200_000, sessionID: "S", mediaIndex: 0, partIndex: 0,
+                         prefersTransportStream: prefersTransportStream)
+    }
+    let usual = try targets(request(false))
+    #expect(usual.first?.contains("container=mp4&videoCodec=h264,hevc") == true)
+    let preferred = try targets(request(true))
+    #expect(preferred.first?.contains("container=mpegts&videoCodec=h264&") == true)
+    #expect(Array(preferred.dropFirst()) == usual)
+    // A conversion keeps the usual order, and going back to copying restores the preference.
+    let forced = request(true).withForceTranscode(true)
+    #expect(try targets(forced) == usual)
+    #expect(try targets(forced.withForceTranscode(false)) == preferred)
+}
+
 @Test func stopRequestTargetsUniversalStopWithSession() {
     let req = TranscodeRequest.stop(server: server, token: "tok", identity: id,
                                     sessionID: "SESSION-1")

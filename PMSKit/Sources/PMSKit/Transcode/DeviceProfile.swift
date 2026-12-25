@@ -31,12 +31,16 @@ public struct DeviceProfile: Sendable, Equatable {
     static let dolbyVisionDirectPlayDirective =
         "add-direct-play-profile(type=videoProfile&container=mp4,m4v,mov&videoCodec=hevc&videoProfile=dvhe.05,dvhe.08,dvh1.05,dvh1.08&audioCodec=aac,ac3,eac3)"
 
+    /// - Parameter prefersTransportStream: ask for H.264 in MPEG-TS before fMP4. Only for an H.264
+    ///   source: PMS uses the first target it can produce, so it would convert HEVC to H.264.
     public static func streaming(maxVideoBitrateKbps: Int,
                                  maxAudioBitrateKbps: Int? = nil,
-                                 advertiseDolbyVision: Bool = false) -> DeviceProfile {
+                                 advertiseDolbyVision: Bool = false,
+                                 prefersTransportStream: Bool = false) -> DeviceProfile {
         build(maxVideoBitrateKbps: maxVideoBitrateKbps,
               maxAudioBitrateKbps: maxAudioBitrateKbps,
               advertiseDolbyVision: advertiseDolbyVision,
+              prefersTransportStream: prefersTransportStream,
               includeDirectPlayProbe: false)
     }
 
@@ -61,12 +65,14 @@ public struct DeviceProfile: Sendable, Equatable {
         build(maxVideoBitrateKbps: maxVideoBitrateKbps,
               maxAudioBitrateKbps: maxAudioBitrateKbps,
               advertiseDolbyVision: advertiseDolbyVision,
+              prefersTransportStream: false,
               includeDirectPlayProbe: true)
     }
 
     private static func build(maxVideoBitrateKbps: Int,
                               maxAudioBitrateKbps: Int?,
                               advertiseDolbyVision: Bool,
+                              prefersTransportStream: Bool,
                               includeDirectPlayProbe: Bool) -> DeviceProfile {
         // HEVC over HLS must use the fMP4 (mp4) container; H.264 works in both ts and mp4.
         var directives: [String] = []
@@ -77,6 +83,10 @@ public struct DeviceProfile: Sendable, Equatable {
             directives.append("add-direct-play-profile(type=videoProfile&container=mp4,m4v,mov&videoCodec=h264,hevc&audioCodec=aac,ac3)")
         }
         let videoBitrateSuffix = includeDirectPlayProbe ? "&isRequired=true" : ""
+        if prefersTransportStream {
+            // PMS also accepts `container=ts`, but then lists an fMP4 header in the playlist.
+            directives.append("add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264&audioCodec=aac,ac3)")
+        }
         directives.append(contentsOf: [
             "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mp4&videoCodec=h264,hevc&audioCodec=aac,ac3)",
             "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=ts&videoCodec=h264&audioCodec=aac,ac3)",

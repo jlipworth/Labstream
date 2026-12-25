@@ -238,7 +238,9 @@ extension PlaybackController {
                                                    startOffsetSeconds: offsetSeconds,
                                                    forceTranscode: dvGuardReason != nil,
                                                    advertiseDolbyVision: DolbyVisionGuard.shouldAdvertiseDolbyVision(for: item,
-                                                                                                                     mediaIndex: mediaIndex))
+                                                                                                                     mediaIndex: mediaIndex),
+                                                   prefersTransportStream: maxVideoBitrateKbps <= 0
+                                                       && item.media?[safe: mediaIndex]?.videoCodec?.lowercased() == "h264")
         // Video encoding is forced only for explicit quality intent, an approved fallback,
         // or the DV safety guard (which itself requires consent under Original).
         let transcode = directPlayTranscode.withForceTranscode(productionMustForceVideoTranscode)
