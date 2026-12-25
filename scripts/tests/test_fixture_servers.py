@@ -127,6 +127,60 @@ class AppSeekTests(unittest.TestCase):
                 app_check.check_seek(app, pathlib.Path("player.png"), 2, 600)
 
 
+class LibraryChooserTests(unittest.TestCase):
+    @mock.patch.object(app_check.time, "sleep")
+    def test_an_ignored_press_is_repeated_until_the_chooser_closes(self, _):
+        app = mock.Mock()
+        app.ui.side_effect = [{"matches": 0}, {"matches": 2}, {}, {"matches": 2}, {}, {"matches": 0}]
+        app_check.dismiss_library_chooser(app)
+        self.assertEqual([call.args[0] for call in app.ui.call_args_list],
+                         ["count", "count", "press", "count", "press", "count"])
+
+    @mock.patch.object(app_check.time, "sleep")
+    def test_no_chooser_is_fine_and_a_stuck_one_fails(self, _):
+        with mock.patch.object(app_check.time, "monotonic", side_effect=[0, 1, 7]):
+            app_check.dismiss_library_chooser(mock.Mock(ui=mock.Mock(return_value={"matches": 0})))
+        with mock.patch.object(app_check.time, "monotonic", side_effect=[0, 1, 1, 12]), \
+                self.assertRaisesRegex(app_check.CheckFailed, "did not close"):
+            app_check.dismiss_library_chooser(mock.Mock(ui=mock.Mock(return_value={"matches": 1})))
+
+
+class VirtualMachineTests(unittest.TestCase):
+    def test_the_vm_gets_a_staged_app_private_sessions_and_the_same_options(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            app, driver, runner, seen = root / "Labstream.app", root / "driver", root / "runner", root / "seen"
+            app.mkdir()
+            (app / "binary").write_text("app")
+            driver.write_text("driver")
+            runner.write_text(f"""#!/bin/sh
+printf '%s\\n' "$@" > '{seen}'
+cd "$3" && ls Labstream.app/binary build/driver scripts/fixture_app.py >> '{seen}' && cp -p sessions.json '{root}/sessions'
+exit 7
+""")
+            runner.chmod(0o755)
+            args = mock.Mock(backend=["emby"], film=["Fen Light"], quality=8000, check_seeks=False)
+            session = ["--fixture-server-url", "http://127.0.0.1:18097", "--fixture-server-token", "secret"]
+            with mock.patch.multiple(app_check, VM_RUNNER=runner, DRIVER=driver, server_arguments=lambda _: session), \
+                    mock.patch.dict("os.environ", {"LABSTREAM_XCODE_LEASE_PATH": str(root / "lease")}), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(app_check.run_in_vm(args, app), 7)
+            lines = seen.read_text().splitlines()
+            self.assertEqual(lines[lines.index("--forward") + 1], "18097")
+            self.assertEqual(lines[lines.index("--inside-vm") + 1:-3],
+                             ["--quality", "8000", "--backend", "emby", "--film", "Fen Light"])
+            self.assertNotIn("secret", seen.read_text())
+            self.assertEqual(json.loads((root / "sessions").read_text()), {"emby": session})
+            self.assertEqual(stat.S_IMODE((root / "sessions").stat().st_mode), 0o600)
+
+    def test_a_missing_vm_command_stops_before_the_build(self):
+        with mock.patch.object(app_check, "VM_RUNNER", pathlib.Path("/nonexistent")), \
+                mock.patch.object(app_check, "build") as build, mock.patch.object(sys, "argv", ["check", "--vm"]), \
+                self.assertRaisesRegex(SystemExit, "No test VM here"):
+            app_check.main()
+        build.assert_not_called()
+
+
 class ServerTests(unittest.TestCase):
     def test_images_are_pinned_by_digest(self):
         for image in servers.IMAGES.values():

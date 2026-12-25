@@ -363,6 +363,8 @@ See [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers) f
   `fixture-servers-manifest.json` records the library each server must report.
 - `fixture-app-check.py` — plays every film from every server in an isolated Mac build. Limit it with
   `--backend` and `--film`. Use `--check-seeks` for the Amber Coast chapter and buffer checks.
+  `--vm` runs it in a throwaway macOS VM, so the screen can stay locked. See
+  [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers).
 - `codec-check.py` — plays a clip of each film, TV and music codec in the real Mac app from its own
   servers, and compares picture, sound, seek and delivery with `codec-check-expected.json`. The clips
   come from `codec_media.py`. See [Codec check](../docs/TESTING-STRATEGY.md#codec-check).
