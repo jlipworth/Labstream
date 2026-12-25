@@ -118,7 +118,9 @@ CONSTANTS
         \* every playbackTask?.cancel() also appends `await task.value`
         \* to pendingStopTasks, as surfaceFailure does
     FixSettleSurvivesAttach,
-        \* load() does not fence out a pending final-target settle
+        \* load() does not fence out a pending final-target settle.
+        \* Shipping since #528 (load() starts the timer again): TRUE is
+        \* the code as it stands; FALSE is the old drop.
     FixRestartResetsStopLatch,
         \* every restart clears sentTranscodeStop, not only retry().
         \* Shipping since #527 (beginStreaming clears it): TRUE is the
@@ -908,7 +910,8 @@ ScrubberTick(c) ==
                      [hold EXCEPT !.elapsed = SeekDeadline]
                 [] OTHER -> SeekHoldAfterPoll(hold, SeekTickStep))
 
-\* finalTargetSettleTask wakes after its debounce.  The cooldown answer
+\* finalTargetSettleTask wakes after its debounce, which is zero for a
+\* single jump on a settled stream (#683): no step here waits for it.  The cooldown answer
 \* of the budget (.deferred) only re-arms the same timer and is left out.
 SeekSettle(c) ==
     /\ UNCHANGED expiryVars
@@ -1204,8 +1207,8 @@ GenerationFencing ==
         /\ item[c] = "attached" /\ life[c] = "open" =>
                task[c] = NoTask /\ itemGen[c] = gen[c]
 
-\* The other half of the same rule, which the code does not keep (see
-\* Finding-SeekDroppedByAttach): an older replacement's attach does not
+\* The other half of the same rule (#528, see
+\* Faithful-SeekDroppedByAttach-off): an older replacement's attach does not
 \* discard a newer seek target.  A recorded target always has something
 \* that will act on it: its settle timer, still current, or a running
 \* rebuild whose tail consumes it.

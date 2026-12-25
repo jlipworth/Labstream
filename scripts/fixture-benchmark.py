@@ -537,6 +537,8 @@ def dropout(app: App, proxy: Proxy, outage: int, picture: Path) -> dict:
     app.ui("press", "--identifier", "performance.library-visibility.done", "--timeout", 2, required=False)
     app.ui("press", "--identifier", "performance.mac.sidebar.library", "--label", "Movies", "--first", "--timeout", 20)
     app.ui("press", "--label-prefix", "Amber Coast", "--role", "AXButton", "--first", "--timeout", 20)
+    app.ui("wait", "--label-prefix", "Synthetic fixture", "--timeout", 20)
+    time.sleep(1)  # A press while the page still loads can be lost.
     app.ui("press", "--label", "Play", "--role", "AXButton", "--first", "--timeout", 20)
     app.ui("wait", "--identifier", "playback.playPause", "--label", "Pause", "--timeout", 20)
     results = {"after a start": drop()}

@@ -44,13 +44,14 @@
       "ExpiryOneShot": "TRUE",
       "FixProxyRecheck": "FALSE",
       "FixJoinCancelledTasks": "FALSE",
-      "FixSettleSurvivesAttach": "FALSE",
+      "FixSettleSurvivesAttach": "TRUE",
       "FixRestartResetsStopLatch": "TRUE",
       "FixRetryBailClearsTask": "TRUE"
     },
     "invariants": [
       "TypeOK",
       "GenerationFencing",
+      "SeekIntentSurvivesAttach",
       "SeekHoldFencing",
       "PauseIntent",
       "DetachBeforeStop",
@@ -244,6 +245,12 @@
       "constants": { "StopLatchPerSession": "FALSE", "FixRestartResetsStopLatch": "FALSE" },
       "invariants": ["TypeOK", "NoOrphansOutsideLostAnswer"]
     },
+    "Faithful-SeekDroppedByAttach-off": {
+      "expect": "violation SeekIntentSurvivesAttach",
+      "constants": {
+        "FixSettleSurvivesAttach": "FALSE"
+      }
+    },
     "Faithful-RetryWedgedByAttach-off": {
       "expect": "violation TEMPORAL",
       "specification": "FairSpec",
@@ -267,8 +274,7 @@
       "expect": "violation JoinCoversCleanup",
       "constants": {
         "FixProxyRecheck": "TRUE",
-        "FixJoinCancelledTasks": "TRUE",
-        "FixSettleSurvivesAttach": "TRUE"
+        "FixJoinCancelledTasks": "TRUE"
       },
       "invariants": ["TypeOK", "JoinCoversCleanup"]
     },
@@ -305,10 +311,6 @@
       },
       "invariants": ["TypeOK"],
       "properties": ["CloseCleansUp"]
-    },
-    "Finding-SeekDroppedByAttach": {
-      "expect": "violation SeekIntentSurvivesAttach",
-      "invariants": ["TypeOK", "SeekIntentSurvivesAttach"]
     },
     "Finding-StopNoJoin": {
       "expect": "violation JoinCoversCleanup",
@@ -470,8 +472,7 @@
         "StopLatchPerSession": "FALSE",
         "CancelDropsAnswer": "FALSE",
         "FixProxyRecheck": "TRUE",
-        "FixJoinCancelledTasks": "TRUE",
-        "FixSettleSurvivesAttach": "TRUE"
+        "FixJoinCancelledTasks": "TRUE"
       },
       "invariants": [
         "TypeOK",
@@ -492,8 +493,7 @@
       "constants": {
         "CancelDropsAnswer": "FALSE",
         "FixProxyRecheck": "TRUE",
-        "FixJoinCancelledTasks": "TRUE",
-        "FixSettleSurvivesAttach": "TRUE"
+        "FixJoinCancelledTasks": "TRUE"
       },
       "invariants": [
         "TypeOK",
@@ -519,8 +519,7 @@
         "UsesProxy": "FALSE",
         "CancelDropsAnswer": "FALSE",
         "FixProxyRecheck": "TRUE",
-        "FixJoinCancelledTasks": "TRUE",
-        "FixSettleSurvivesAttach": "TRUE"
+        "FixJoinCancelledTasks": "TRUE"
       },
       "invariants": ["TypeOK"],
       "properties": ["CloseCleansUp", "AbandonedSessionStopped", "RetryRuns", "SeekHoldReleased"]
@@ -534,8 +533,7 @@
         "MaxUserActions": "1",
         "CancelDropsAnswer": "FALSE",
         "FixProxyRecheck": "TRUE",
-        "FixJoinCancelledTasks": "TRUE",
-        "FixSettleSurvivesAttach": "TRUE"
+        "FixJoinCancelledTasks": "TRUE"
       },
       "invariants": ["TypeOK"],
       "properties": ["CloseCleansUp", "AbandonedSessionStopped", "RetryRuns", "SeekHoldReleased"]

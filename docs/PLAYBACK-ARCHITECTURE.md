@@ -381,8 +381,12 @@ the changing playhead. Other controls observe drag and duration availability sep
 An unchanged clock sample or subtitle cue causes no new publication.
 
 The custom scrubber owns user seek intent. `RemoteSeekModePolicy` selects native in-buffer
-or copy-lane seeking versus a backend/session reopen. Out-of-buffer server-encoded seeks are
-debounced into one settled final-target rebuild instead of restarting for every drag sample.
+or copy-lane seeking versus a backend/session reopen. An out-of-buffer server-encoded seek
+restarts the stream once at its final target. A chapter, a skip marker or a released scrubber is
+final, so its restart begins at once. Controls that people repeat (±10, ±30 and the system's own
+transport) wait 500 ms for the last press. A final target also waits when no item is loaded, a
+restart is running or the last one began under two seconds ago, on all three backends, so quick
+jumps cannot stack restarts. A jump still waiting when the new item loads carries over to it.
 
 - Plex streaming-copy HLS seeks natively within its full-timeline playlist; do not kill and
   re-mint that copy session merely to seek.

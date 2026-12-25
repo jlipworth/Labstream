@@ -66,12 +66,11 @@ model assumes a Plex stream with consent resolved when the session-gone failure 
 
 List all configs with `scripts/check-tla-specs.sh --list specs/playback/restart`.
 
-- `Current-*`, `Liveness-*`, `Faithful-RetryWedgedByAttach-off` (#526, fixed), `Faithful-RestartAfterFailureSkipsFinalStop-off` (#527, fixed), `Mutant-*`.
+- `Current-*`, `Liveness-*`, `Faithful-RetryWedgedByAttach-off` (#526, fixed), `Faithful-RestartAfterFailureSkipsFinalStop-off` (#527, fixed), `Faithful-SeekDroppedByAttach-off` (#528, fixed), `Mutant-*`.
 - **Open findings (plausible from code review, none reproduced in the app; each has a `Finding-*.cfg`):**
   - `Finding-ProxyEvictsPlayingItem` ([#524](https://github.com/jlipworth/Labstream/issues/524)) follows two restarts. A cancelled task can replace the proxy slot of the attached item. `Proposed-ProxyDoesNotEvict` checks the generation again after stopping the previous proxy.
   - `Finding-ProxyAfterCleanup*`: a task cancelled while suspended at `await oldProxy.stop` can install a stale proxy into the slot after cleanup.
   - `Finding-StopNoJoin*`: `stop()` cancels `playbackTask` without joining it, so unwinding work or a late start can reach the server after `waitForPendingStopRequests` returns.
-  - `Finding-SeekDroppedByAttach`: a seek recorded during an in-flight restart can be dropped on attach.
   - `Finding-CancelledReopenLosesAnswer*`: a cancelled `reopenRemoteStream` whose request the server already acted on exits via `CancellationError` without sending a stop.
   - `Finding-UnattendedRestartResetsSeekBudget`: an unattended restart resets the seek restart budget.
 

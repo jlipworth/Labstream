@@ -97,7 +97,8 @@ struct PlaybackAgentEvidenceTests {
         #expect(DebugPlaybackEvidence.deliveryTransport(assetURL: URL(fileURLWithPath: "/fixture.mp4"),
             originalFileRoute: false) == .localFileURL)
     }
-    private func makeTranscodeController(backend: MediaBackendKind) -> PlaybackController {
+    private func makeTranscodeController(backend: MediaBackendKind,
+                                         onReopen: @escaping @MainActor (Int) -> Void = { _ in }) -> PlaybackController {
         let identity = ClientIdentity(clientIdentifier: "fixture-only", product: "Labstream",
                                       version: "1", deviceName: "Fixture")
         let session = MediaBrowserPlaybackSession(
@@ -105,7 +106,8 @@ struct PlaybackAgentEvidenceTests {
             backendLabel: backend.displayName, httpHeaders: [:], playSessionID: "fixture-session",
             sourceMetadata: .init(videoCodec: "h264"), playMethod: .transcode,
             transcodeReasons: [], progressSession: nil, onStop: {},
-            reopener: { _ in throw URLError(.cancelled) })
+            reopener: { await onReopen($0.offsetMs); throw URLError(.cancelled) },
+            onStopAcknowledged: { true })
         return PlaybackController(
             item: MediaItem(ratingKey: "fixture", title: "Fixture", type: "movie"),
             sessionSource: .mediaBrowser(session), identity: identity,
@@ -152,6 +154,41 @@ struct PlaybackAgentEvidenceTests {
         #expect(item.preferredForwardBufferDuration == 300)
         #expect(item.canUseNetworkResourcesForLiveStreamingWhilePaused)
         #expect(controller.player.automaticallyWaitsToMinimizeStalling)
+    }
+
+    /// #683: a single jump waited half a second before the server heard of it. Repeated presses and
+    /// a jump right after a restart still wait, so quick jumps cannot stack conversions (#27).
+    @Test(arguments: [MediaBackendKind.jellyfin, .emby])
+    func onlyASingleJumpRestartsTheServerAtOnce(backend: MediaBackendKind) async {
+        var restarts: [Int] = []
+        let controller = makeTranscodeController(backend: backend) { restarts.append($0) }
+        defer { controller.stop() }
+        controller.finalTargetSettleNanos = 60_000_000_000
+        func loadItem() {
+            controller.playbackError.clear()                    // This fixture's server refuses every restart.
+            controller.player.replaceCurrentItem(with: AVPlayerItem(asset: AVMutableComposition()))
+        }
+        func restarted(within seconds: Double, _ expected: [Int]) async -> Bool {
+            await eventually(within: seconds) { restarts == expected && !controller.restartInFlight }
+        }
+
+        controller.performUserSeek(toMs: 480_000)               // Nothing is loaded yet.
+        #expect(await !eventually(within: 0.1) { !restarts.isEmpty })
+        loadItem()
+        controller.performRelativeUserSeek(bySeconds: 30)
+        #expect(await !eventually(within: 0.1) { !restarts.isEmpty })
+
+        controller.performUserSeek(toMs: 480_000)
+        controller.performUserSeek(toMs: 600_000)               // In the same moment: one restart.
+        #expect(await restarted(within: 5, [600_000]))
+
+        loadItem()
+        controller.performUserSeek(toMs: 120_000)               // Under two seconds later.
+        #expect(await !eventually(within: 0.1) { restarts.count > 1 })
+
+        controller.lastRestartUptime = ProcessInfo.processInfo.systemUptime - 2
+        controller.performUserSeek(toMs: 120_000)
+        #expect(await restarted(within: 5, [600_000, 120_000]))
     }
 
     private final class SeekRecordingItem: AVPlayerItem, @unchecked Sendable {

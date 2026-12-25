@@ -73,10 +73,15 @@ class App:
             time.sleep(0.2)
 
     def ui(self, operation: str, *arguments: object, required: bool = True) -> dict:
-        if operation == "press" and any(str(part).startswith("performance.mac.sidebar.") for part in arguments):
-            self.show_sidebar()
-        result = run(DRIVER, "live", operation, "--pid", self.process.pid, *arguments)
-        payload = json.loads(result.stdout or "{}")
+        in_sidebar = operation == "press" and any(str(part).startswith("performance.mac.sidebar.") for part in arguments)
+        # A window manager can narrow the window again just after the sidebar opened, so try once more.
+        for _ in range(2 if in_sidebar else 1):
+            if in_sidebar:
+                self.show_sidebar()
+            result = run(DRIVER, "live", operation, "--pid", self.process.pid, *arguments)
+            payload = json.loads(result.stdout or "{}")
+            if payload.get("errorCode") != "target_not_found":
+                break
         if result.returncode == 2:
             raise SystemExit(f"Blocked: {payload.get('errorCode')}. Grant this terminal Accessibility and Screen Recording.")
         if required and result.returncode:

@@ -225,7 +225,7 @@ history); this section records the program-level outcome.
 | #525 | Close does not join the cancelled start; a Plex transcode can start after the stop | unconditional | open, not pinnable hermetically |
 | #526 | Retry stops responding after a quality change from the error overlay | unconditional | **fixed** |
 | #527 | Plex: Close sends no stop after a restart from the error overlay | unconditional | **fixed** |
-| #528 | A seek just before a restart's item loads is dropped | unconditional | open, pinned |
+| #528 | A seek just before a restart's item loads is dropped | unconditional | **fixed** |
 | #529 | Plex: a timed-out stop lets the replacement start beside the old transcode | unconditional (pile-up), conditional (kill) | open, pile-up pinned |
 | #530 | A restart from the error overlay skips Retry's pending-stop join | unconditional | **fixed** |
 | #531 | Jellyfin: a consent request marks a newer session stopped | unconditional | open, pinned |

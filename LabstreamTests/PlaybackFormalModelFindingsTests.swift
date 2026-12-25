@@ -157,10 +157,10 @@ struct PlaybackFormalModelFindingsTests {
         #expect(route.count(.stop, .began) == 1, "Close re-sent the stop the failure already sent")
     }
 
-    /// Restart-SeekDroppedByAttach (#528). A scrub while no item is loaded arms the 500 ms
-    /// final-target rebuild and holds the scrubber; the start's `load()` bumps the generation
-    /// before the timer fires, the timer returns at its generation guard, and the seek is
-    /// dropped with the scrubber held (`restart/Finding-SeekDroppedByAttach.cfg`).
+    /// Restart-SeekDroppedByAttach (#528, fixed). A scrub while no item is loaded arms the 500 ms
+    /// final-target rebuild and holds the scrubber. The start's `load()` bumps the generation
+    /// before the timer fires, so `load()` starts the timer again for the new item
+    /// (`restart/Faithful-SeekDroppedByAttach-off.cfg` is the old behavior).
     @Test("#528: a seek made before the item loads is not dropped")
     func aSeekMadeBeforeTheItemLoadsIsNotDropped() async throws {
         let route = PlexFixtureRoute(videoDecision: "transcode")
@@ -175,10 +175,27 @@ struct PlaybackFormalModelFindingsTests {
             route.events.value.contains { $0.kind == .decision && $0.phase == .began && $0.offset == "600" }
         }
         // Well past the 50 ms settle timer.
-        let survived = await eventually(within: 0.25) { !controller.isSeeking || rebuiltToTarget() }
-        withKnownIssue("TLA+ finding Restart-SeekDroppedByAttach (#528): the load supersedes the settle timer, which drops the seek and keeps the scrubber held") {
-            #expect(survived, "the seek was neither carried into a rebuild nor released (isSeeking=\(controller.isSeeking))")
-        }
+        let survived = await eventually { rebuiltToTarget() }
+        #expect(survived, "the seek was neither carried into a rebuild nor released (isSeeking=\(controller.isSeeking))")
+    }
+
+    /// #683: Plex hears of a single jump at once. A second one right after it waits.
+    @Test("#683: a single jump restarts Plex without the settle wait")
+    func aSingleJumpRestartsPlexAtOnce() async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        controller.finalTargetSettleNanos = 60_000_000_000
+        defer { controller.stop() }
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil && !controller.restartInFlight })
+        controller.lastRestartUptime = nil
+        controller.performUserSeek(toMs: 600_000)
+        #expect(await eventually {
+            route.events.value.contains { $0.kind == .decision && $0.phase == .began && $0.offset == "600" }
+        })
+        try #require(await eventually { controller.player.currentItem != nil && !controller.restartInFlight })
+        controller.performUserSeek(toMs: 120_000)
+        #expect(await !eventually(within: 0.1) { route.count(.decision, .began) > 2 })
     }
 
     /// Plex-LateStopPilesUp, pile-up half (#529). The restart's stop of the old transcode is
