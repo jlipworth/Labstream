@@ -182,16 +182,17 @@ enum HLSSessionPrewarmer {
         let polls: Int
     }
 
-    /// Always warms the init header + segment 0: with `offset=` dropped the playlist has no
-    /// `EXT-X-START`, so AVPlayer primes at position 0 first (segment 0) and only then does
-    /// the client-side resume seek jump the transcoder to the playhead. Segment 0 existing
-    /// is what gets the item to `readyToPlay` inside AVFoundation's deadlines.
+    /// Warms the init header and the segment AVPlayer asks for first. That segment existing is what
+    /// gets the item to `readyToPlay` inside AVFoundation's deadlines. It is segment 0, or the one
+    /// containing `targetMs` when the item starts at a resume point: polling segment 0 then would
+    /// move the server's job away from the target.
     ///
     /// Pass `master` when the caller already fetched the start playlist, so it is not requested twice.
     /// `together` polls the header and segment at the same time. Plex starts one transcoder for both.
     static func prewarm(startURL: URL,
                         headers: [String: String],
                         master fetchedMaster: String? = nil,
+                        targetMs: Int? = nil,
                         together: Bool = false,
                         budgetSeconds: Double = 20,
                         observe: (@Sendable (Observation) -> Void)? = nil) async -> Result {
@@ -213,7 +214,8 @@ enum HLSSessionPrewarmer {
             return Result(outcome: .playlistUnavailable, elapsedSeconds: elapsed(), polls: 0)
         }
         let headerURL = mapURI(inChild: child, baseURL: childURL)
-        let segmentURL = firstSegmentURL(inChild: child, baseURL: childURL)
+        let segmentURL = targetMs.flatMap { Self.segmentURL(containingMs: $0, inMediaPlaylist: child, baseURL: childURL) }
+            ?? firstSegmentURL(inChild: child, baseURL: childURL)
         guard headerURL != nil || segmentURL != nil else {
             return Result(outcome: .playlistUnavailable, elapsedSeconds: elapsed(), polls: 0)
         }

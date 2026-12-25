@@ -115,14 +115,12 @@ extension PlaybackController {
         // waiting on a segment the transcoder hasn't reached yet.
         let resumeMs = resumeOffsetMsOverride ?? item.viewOffset
 
-        // GH #196: on the copy lane (Original (Direct Stream)) the `offset=` start param is
-        // actively harmful — PMS emits `#EXT-X-START:TIME-OFFSET` and AVPlayer was observed
-        // live decoding a single frame at the offset then abandoning the sole variant
-        // (-12880). Start the copy session at 0 and resume via the client-side seek
-        // fallback in the readyToPlay handler instead. Capped transcode rungs keep offset
-        // priming: there the transcoder runs at ~realtime, so without priming a deep
-        // client seek stalls waiting on a segment the transcoder hasn't reached yet.
-        let offsetSeconds: Int? = if maxVideoBitrateKbps <= 0 && !videoTranscodeApprovedForCurrentItem {
+        // A copy session needs it too (#678): PMS takes 2 to 3 seconds to move a running job to
+        // the playhead. AVPlayer was once seen decoding a single frame at `#EXT-X-START` and then
+        // abandoning the sole variant (-12880, #196). `load` now seeks the item before it is
+        // attached, and the startup-deadline retry starts at 0 as before.
+        let isCopy = maxVideoBitrateKbps <= 0 && !videoTranscodeApprovedForCurrentItem
+        let offsetSeconds: Int? = if isCopy && !startsPlexCopyAtResumeOffset {
             nil
         } else if let resumeMs, resumeMs > 0 {
             resumeMs / 1000
@@ -360,7 +358,7 @@ extension PlaybackController {
             let prewarm = await HLSSessionPrewarmer.prewarm(
                 startURL: streamURL,
                 headers: PlexHeaders.media(identity: identity, token: token),
-                master: copyMaster, together: true)
+                master: copyMaster, targetMs: offsetSeconds.map { $0 * 1000 }, together: true)
             guard !Task.isCancelled, generation == playbackGeneration else { return }
             recordTranscodeDiagnostic("transcode.prewarm", fields: [
                 "outcome": .label(prewarm.outcome.rawValue),

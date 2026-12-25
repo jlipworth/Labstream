@@ -68,9 +68,11 @@ control-plane success is not a claim that live rendering or every platform has p
 1. **Original (Direct Stream).** Negotiate with `directPlay=0` and
    `directStream=1`, and require an explicit video `copy`/`directplay` decision before
    fetching the media start. Container remux and audio conversion are allowed; this HLS
-   route is not byte-for-byte original-file playback. Copy starts omit `offset=` and
-   restore the playhead through a client seek. The rejected literal `directPlay=1` HLS
+   route is not byte-for-byte original-file playback. The rejected literal `directPlay=1` HLS
    start is no longer the app's Original playback route.
+   A resume tells Plex the position (`offset=`), prewarms the segment there and seeks the player
+   item before attaching it, so the job never starts at the beginning (#678). If AVPlayer gives up
+   on that start, the one automatic retry opens at 0 and seeks once the item is ready.
    An H.264 source asks for MPEG-TS segments first, because they start sooner on a slow
    connection; every other source, and every conversion, asks for fMP4 first
    ([why](DEVELOPMENT.md#playback)).
@@ -232,8 +234,10 @@ Current invariants:
 
 - `HLSSessionPrewarmer` is lane-specific rather than a universal HLS prerequisite. Plex uses
   its full 20-second budget only when the selected quality is Original (Direct Stream).
-  It reuses the master the controller already fetched, and polls the header and first segment
-  together, because each request made one after another costs a full round trip (#380).
+  It reuses the master the controller already fetched, and polls the header and the first segment
+  AVPlayer will ask for together, because each request made one after another costs a full round
+  trip (#380). On a resume that is the segment at the playhead: polling segment 0 would move
+  Plex's job away from it (#678).
   Outside native full-timeline lanes, Emby gives nonzero transcode resume/reopen targets
   an 8-second head start with a target warm. It reads the full-timeline playlist, following a
   master to its child, then fully fetches the segment containing the target, so Emby's job already
