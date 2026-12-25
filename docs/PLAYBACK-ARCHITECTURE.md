@@ -157,6 +157,10 @@ and on a local H.264 transcode resumed at 2:05 and moved to 8:00. Check that the
 and clock advance after the seek. A successful completion alone cannot show recovery.
 Explicit pause still takes precedence and a short-buffer reopen keeps paused loading off.
 
+On Jellyfin and Emby the short buffer ends once the clock has moved for three seconds after the
+reopen. The normal 300-second target, automatic waiting and loading while paused then come back
+(#682). Until then `timeControlStatus` isn't enough, because it can say playing over a frozen frame.
+
 ## Emby
 
 Emby playback uses its own MediaBrowser-family lane. Like Jellyfin, `DetailPlaybackLauncher`
@@ -199,7 +203,7 @@ minutes. The MPEG-TS static-recovery lane keeps its existing segmenting.
 
 Verified Emby copy HLS reopens retain their 12-second buffer target but keep automatic
 waiting enabled, so buffer exhaustion does not strand AVPlayer at rate zero. Emby encoded
-reopens keep automatic waiting disabled. AC-3 copy transport also uses AAC as a narrow
+reopens keep automatic waiting disabled until the short buffer ends. AC-3 copy transport also uses AAC as a narrow
 delivery workaround. Unknown transforms and subtitle
 burn require consent; Maximum explicitly authorizes video encoding. This fallback is
 video-copy Original (Direct Stream), not byte-for-byte original-file Direct Play. Native-file starvation

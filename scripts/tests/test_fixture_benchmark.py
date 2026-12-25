@@ -86,6 +86,13 @@ class ProxyTests(unittest.TestCase):
         self.assertGreaterEqual(time.monotonic() - started, ideal - 0.06)
         self.assertLess(time.monotonic() - started, ideal * 1.2)
 
+    def test_an_outage_holds_requests_until_it_ends(self):
+        self.proxy.online.clear()
+        threading.Timer(0.3, self.proxy.online.set).start()
+        started = time.monotonic()
+        self.assertEqual(self.ask("GET", "/a"), (200, b"/a None"))
+        self.assertGreaterEqual(time.monotonic() - started, 0.29)
+
     def test_settle_gives_up_while_requests_keep_running(self):
         with self.proxy.lock:
             self.proxy.active = 1

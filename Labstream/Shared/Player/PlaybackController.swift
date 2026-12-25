@@ -329,6 +329,8 @@ final class PlaybackController {
     var started = false
     var preferShortRemoteHLSBufferForNextLoad = false
     var activeForwardBufferTargetSeconds: Double = 0
+    /// How far the film has played on the short buffer since a seek reopen, and the clock last tick.
+    var shortBufferProgress: (playedMs: Int, clockMs: Int?) = (0, nil)
     var playbackStartupSpan: PerformanceSpan?
     var playbackItemLoadSpan: PerformanceSpan?
     /// Times the latest seek or quality change in Debug and PerformanceAudit builds.
@@ -1771,6 +1773,7 @@ final class PlaybackController {
             isJellyfinHLS: mediaBrowserSession?.backend == .jellyfin)
         configureAdaptiveBitratePolicy(usesShortRemoteBuffer: bufferingConfig.usesShortRemoteHLSBuffer)
         activeForwardBufferTargetSeconds = bufferingConfig.preferredForwardBufferSeconds
+        shortBufferProgress = (0, nil)
         playerItem.preferredForwardBufferDuration = bufferingConfig.preferredForwardBufferSeconds
         playerItem.canUseNetworkResourcesForLiveStreamingWhilePaused =
             bufferingConfig.canUseNetworkResourcesForLiveStreamingWhilePaused
@@ -1902,6 +1905,8 @@ final class PlaybackController {
                     self.diagnostics.sample(player: self.player, includeAccessLog: true)
                 }
                 self.runHDRProbeIfNeeded()
+                self.restoreForwardBufferOnceReopenPlays(clockMs: self.rawPlayerClockMs,
+                                                         isPlaying: self.player.timeControlStatus == .playing)
                 self.maintainForwardBufferTarget()
                 self.maybeAdaptBitrateAfterHealthyPlayback()
                 self.maybeRecordDiagnosticSnapshot(alreadySampled: sampled)
@@ -1959,6 +1964,29 @@ final class PlaybackController {
         guard inconclusiveAttempts > 0 else { return 0 }
         let exponent = min(inconclusiveAttempts - 1, 5)
         return min(30.0, Double(1 << exponent))
+    }
+
+    /// The short buffer of a seek reopen only has to get the player past its first frames. Kept any
+    /// longer, a connection drop of about 12 seconds freezes the film (#682). `timeControlStatus`
+    /// can say playing over a frozen frame, so this waits for the clock to really move.
+    func restoreForwardBufferOnceReopenPlays(clockMs: Int?, isPlaying: Bool) {
+        guard isRemoteTranscode,
+              activeForwardBufferTargetSeconds == PlaybackBufferingPolicy.remoteHLSSeekReopenForwardBufferSeconds
+        else { return }
+        let previous = shortBufferProgress.clockMs
+        shortBufferProgress.clockMs = isPlaying ? clockMs : nil
+        guard isPlaying, let clockMs, let previous else { return }
+        let advance = clockMs - previous
+        // No movement is a frozen picture, and a large step is another seek. Start again after both.
+        guard advance > 0, advance < 5_000 else {
+            shortBufferProgress.playedMs = 0
+            return
+        }
+        shortBufferProgress.playedMs += advance
+        guard shortBufferProgress.playedMs >= 3_000 else { return }
+        activeForwardBufferTargetSeconds = PlaybackBufferingPolicy.steadyStateForwardBufferSeconds
+        configureAdaptiveBitratePolicy(usesShortRemoteBuffer: false)
+        recordPlaybackDiagnostic("playback.reopen_buffer_restored", fields: [:])
     }
 
     func maintainForwardBufferTarget() {

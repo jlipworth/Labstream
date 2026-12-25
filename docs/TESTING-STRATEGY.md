@@ -636,6 +636,9 @@ server. Use `--part` to run one part of it:
   each. It resumes the MPEG-2 one. Servers copy or convert these in ways the H.264 film never needs. When
   the app asks whether to convert the video, the wait for that question is its own `ask` step, and the
   start is timed from the answer.
+- **`dropout`** runs only when named. It plays a film converted at 8 Mbps and cuts the connection for
+  `--outage` seconds, after a normal start and again after a jump. It reports the seconds buffered, how
+  long the film froze and whether it went on by itself, and saves pictures.
 
 `--quality 8000` starts playback converted. `--mbps 20` limits the connection to 20 Mbps, shared by all
 requests. It is a separate lane and never part of the hosted, smoke or affected suites.

@@ -12,7 +12,8 @@ and a jump back to 2:00 while the server converts. In between it plays and then 
 seconds each, to measure what that costs. The resume part continues a partly watched episode. On Plex
 it then skips to the end and starts the next one, which the app offers only there. The films part
 starts an HDR, an AV1 and an MPEG-2 film and skips ahead in each, because the servers copy or convert
-those in other ways. It resumes the MPEG-2 film. Home comes first and idle comes last in all of them. Backends run one after another, so they do not compete.
+those in other ways. It resumes the MPEG-2 film. The dropout part is separate and runs on its own: see
+--part dropout below. Home comes first and idle comes last in all of them. Backends run one after another, so they do not compete.
 
 The app reaches each server through a small proxy that adds --latency to every request and counts
 requests. Read the two kinds of result differently:
@@ -35,12 +36,17 @@ requests. Read the two kinds of result differently:
              Decoding in macOS's helper processes is not included. "seconds stalled" is how far the
              player's clock fell behind while playing. It is read in whole seconds, so 1 can be noise.
 
+--part dropout plays a film converted at 8 Mbps and blocks the connection for --outage seconds, first
+after a normal start and again after a jump. It reports how much was buffered, how long the film froze,
+and whether it went on by itself, and saves a picture. Backends run side by side, because nothing in it is timed closely.
+
 Results are saved as JSON in build/fixture-benchmark/. Nothing here fails on a slow result.
 """
 from __future__ import annotations
 
 import argparse
 import collections
+import concurrent.futures
 import ctypes
 import datetime
 import http.client
@@ -96,6 +102,8 @@ class Proxy:
         self.lock, self.active, self.last_activity = threading.Lock(), 0, time.monotonic()
         self.requests: list[dict] = []
         self.step = "home"
+        self.online = threading.Event()
+        self.online.set()
         proxy = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -109,6 +117,7 @@ class Proxy:
                     proxy.requests.append(record)
                 try:
                     time.sleep(latency)
+                    proxy.online.wait()
                     upstream = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
                     headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP}
                     upstream.request(self.command, self.path, body or None, headers)
@@ -135,6 +144,7 @@ class Proxy:
                 while not empty and (data := response.read1(16384 if mbps else 65536)):
                     record["bytes"] += len(data)
                     proxy.limit(len(data))
+                    proxy.online.wait()
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
                 if chunked:
                     self.wfile.write(b"0\r\n\r\n")
@@ -175,6 +185,7 @@ class Proxy:
         raise CheckFailed(f"requests did not settle during {self.step}")
 
     def close(self) -> None:
+        self.online.set()
         self.server.shutdown()
         self.server.server_close()
 
@@ -483,10 +494,89 @@ def journey(app: App, backend: str, proxy: Proxy, spans: Spans, parts: list[str]
     return {"waits": waits, "usage": usage | {"memory": {"footprint_mb": last.footprint_mb, "resident_mb": last.resident_mb}}}
 
 
-def measure(app_path: Path, backend: str, latency: float, mbps: float, spans: Spans, parts: list[str], quality: int) -> dict:
-    # The film is partly watched after each run. Put the watch state back so every run starts the same.
+def dropout(app: App, proxy: Proxy, outage: int, picture: Path) -> dict:
+    """What happens to a converted film when the connection drops, before and after a jump."""
+    def controls() -> None:
+        app.ui("action", "--identifier", "playback.surface", "--name", "Show playback controls")
+
+    def clock() -> int:
+        controls()
+        seconds = player_seconds(app.lines())
+        if seconds is None:
+            raise CheckFailed("the player shows no elapsed time")
+        return seconds
+
+    def buffered() -> float | None:
+        controls()
+        app.ui("press", "--identifier", "playback.menu.stats")
+        deadline, seconds = time.monotonic() + 5, None
+        while seconds is None and time.monotonic() < deadline:
+            time.sleep(1.2)  # Stats samples once a second.
+            found = [re.search(r"AXValue=Buffer ahead, (\d+(?:\.\d+)?) s\b", line) for line in app.lines()]
+            seconds = next((float(match[1]) for match in found if match), None)
+        app.ui("press", "--identifier", "playback.menu.close")
+        return seconds
+
+    def drop() -> dict:
+        time.sleep(15)  # Let it buffer.
+        ahead, start, began = buffered(), clock(), time.monotonic()
+        proxy.online.clear()
+        time.sleep(outage)
+        proxy.online.set()
+        time.sleep(10)  # Time to go on by itself.
+        frozen = time.monotonic() - began - (clock() - start)
+        before = clock()
+        time.sleep(3)
+        after = clock()
+        app.ui("capture", "--output", picture.with_name(f"{picture.name}-{before}s.png"))
+        return {"buffered_seconds": ahead, "frozen_seconds": max(0, round(frozen)), "went_on_by_itself": after > before,
+                "failed": any("Playback failed" in line for line in app.lines())}
+
+    app.wait_until_registered()
+    app.ui("wait", "--label-prefix", "Drift Harbor", "--first", "--timeout", 30)
+    app.ui("press", "--identifier", "performance.library-visibility.done", "--timeout", 2, required=False)
+    app.ui("press", "--identifier", "performance.mac.sidebar.library", "--label", "Movies", "--first", "--timeout", 20)
+    app.ui("press", "--label-prefix", "Amber Coast", "--role", "AXButton", "--first", "--timeout", 20)
+    app.ui("press", "--label", "Play", "--role", "AXButton", "--first", "--timeout", 20)
+    app.ui("wait", "--identifier", "playback.playPause", "--label", "Pause", "--timeout", 20)
+    results = {"after a start": drop()}
+    controls()
+    app.ui("press", "--identifier", "playback.menu.chapters")
+    app.ui("press", "--label", "Part 5, 8:00", "--role", "AXButton")
+    deadline = time.monotonic() + 30
+    while not 480 < clock() < 510:
+        if time.monotonic() > deadline:
+            raise CheckFailed("the jump to 8:00 never landed")
+        time.sleep(0.3)
+    results["after a jump"] = drop()
+    controls()
+    app.ui("press", "--identifier", "playback.close", "--timeout", 5)
+    return results
+
+
+def check_dropouts(app_path: Path, backends: list[str], quality: int, outage: int) -> dict:
+    def check(backend: str) -> dict:
+        app, proxy = launch(app_path, backend, 0.04, 0, quality, "-playback.stats.expandedSection", "network")
+        try:
+            return dropout(app, proxy, outage, OUTPUT / f"dropout-{backend}")
+        except CheckFailed as error:
+            return {"error": str(error)}
+        finally:
+            app.quit()
+            proxy.close()
+
+    rewind()
+    with concurrent.futures.ThreadPoolExecutor(len(backends)) as pool:
+        return dict(zip(backends, pool.map(check, backends)))
+
+
+def rewind() -> None:
+    """Put the watch state back, so every run starts the same."""
     if (rewound := run("scripts/fixture-servers.py", "rewind", timeout=120)).returncode:
         raise CheckFailed(f"rewind: {rewound.stderr[-300:]}")
+
+
+def launch(app_path: Path, backend: str, latency: float, mbps: float, quality: int, *extra: str) -> tuple[App, Proxy]:
     arguments = run("scripts/fixture-servers.py", "launch-args", backend).stdout.split()
     position = arguments.index("--fixture-server-url") + 1
     url = urllib.parse.urlsplit(arguments[position])
@@ -494,7 +584,12 @@ def measure(app_path: Path, backend: str, latency: float, mbps: float, spans: Sp
     arguments[position] = f"http://127.0.0.1:{proxy.port}{url.path}"
     # Override saved settings, so every launch starts on Home and plays at --quality. The proxy's
     # port is new each time, so the app's HTTP cache never holds this launch's images.
-    app = App(app_path, [*arguments, *quality_arguments(quality), "-macSidebarSelection.v1", ""])
+    return App(app_path, [*arguments, *quality_arguments(quality), "-macSidebarSelection.v1", "", *extra]), proxy
+
+
+def measure(app_path: Path, backend: str, latency: float, mbps: float, spans: Spans, parts: list[str], quality: int) -> dict:
+    rewind()
+    app, proxy = launch(app_path, backend, latency, mbps, quality)
     try:
         result = journey(app, backend, proxy, spans, parts)
         time.sleep(0.5)  # Let the last spans reach the log stream.
@@ -554,7 +649,8 @@ def report(results: dict, before: dict | None, traces: bool = False) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--backend", action="append", choices=BACKENDS)
-    parser.add_argument("--part", choices=PARTS, help="measure only this part (default all)")
+    parser.add_argument("--part", choices=[*PARTS, "dropout"], help="measure only this part (default all but dropout)")
+    parser.add_argument("--outage", type=int, default=20, metavar="SECONDS", help="how long --part dropout blocks the connection (default 20)")
     parser.add_argument("--quality", type=int, default=0, metavar="KBPS",
                         help="bitrate cap when playback starts; 0 (default) asks for the original file")
     parser.add_argument("--trace", action="store_true", help="also list each playback wait's requests in order")
@@ -573,6 +669,13 @@ def main() -> int:
     app_path = build("fixture-benchmark", "PerformanceAudit", skip=args.skip_build)
     OUTPUT.mkdir(parents=True, exist_ok=True)
     os.environ["LABSTREAM_BENCHMARK_SEARCH"] = "Quarry 00"  # The driver reads text to type from the environment.
+    if args.part == "dropout":
+        found = check_dropouts(app_path, args.backend or BACKENDS, args.quality or 8000, args.outage)
+        (OUTPUT / f"{args.name}.json").write_text(json.dumps({"outage_seconds": args.outage, "backends": found}, indent=1))
+        for backend, results in found.items():
+            for when, result in results.items():
+                print(f"{backend:<9} {when:<14} {result}")
+        return 1 if any("error" in results for results in found.values()) else 0
     parts = [args.part] if args.part else list(PARTS)
     results = {"latency_ms": args.latency, "mbps": args.mbps, "quality_kbps": args.quality, "parts": parts, "runs": args.runs, "commit": run("git", "rev-parse", "--short", "HEAD").stdout.strip(),
                "load_average": round(os.getloadavg()[0], 1), "cpus": os.cpu_count(), "backends": {}}
