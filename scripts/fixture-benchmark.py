@@ -143,7 +143,8 @@ class Proxy:
         """Wait until the shared connection would have carried this many bytes."""
         if self.seconds_per_byte:
             with self.lock:
-                self.free_at = max(self.free_at, time.monotonic()) + size * self.seconds_per_byte
+                # A pause always lasts a little too long. Up to 50 ms of that is made up on the next one.
+                self.free_at = max(self.free_at, time.monotonic() - 0.05) + size * self.seconds_per_byte
                 pause = self.free_at - time.monotonic()
             time.sleep(max(0, pause))
 

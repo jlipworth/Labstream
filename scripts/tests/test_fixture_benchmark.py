@@ -75,14 +75,14 @@ class ProxyTests(unittest.TestCase):
         self.assertTrue(all(r["end"] - r["start"] >= 0.02 for r in self.proxy.requests))
 
     def test_a_speed_limit_is_shared_by_all_connections(self):
-        self.proxy.seconds_per_byte = 0.001
+        self.proxy.seconds_per_byte = 8 / 20e6
         started = time.monotonic()
-        threads = [threading.Thread(target=self.proxy.limit, args=(100,)) for _ in range(3)]
+        threads = [threading.Thread(target=lambda: [self.proxy.limit(16384) for _ in range(50)]) for _ in range(3)]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join()
-        self.assertGreaterEqual(time.monotonic() - started, 0.3)
+        self.assertAlmostEqual(time.monotonic() - started, 150 * 16384 * 8 / 20e6, delta=0.15)
 
     def test_settle_gives_up_while_requests_keep_running(self):
         with self.proxy.lock:
