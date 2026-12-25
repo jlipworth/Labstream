@@ -59,7 +59,7 @@ def run_in_vm(args: argparse.Namespace, app: Path) -> int:
             shutil.copy2(REPO / "scripts" / script, payload / "scripts" / script)
         (payload / "build").mkdir()
         shutil.copy2(DRIVER, payload / "build" / DRIVER.name)
-        subprocess.run(["/usr/bin/ditto", app, payload / app.name], check=True)
+        shutil.copytree(app, payload / app.name, symlinks=True)
         session_file = payload / "sessions.json"
         session_file.touch(mode=0o600)
         session_file.write_text(json.dumps(sessions))
