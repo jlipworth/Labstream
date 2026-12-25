@@ -524,6 +524,15 @@ changes the fixture's resume position. Use `--backend` to limit it to one server
 For Jellyfin, repeat with `--quality 8000` and confirm Stats shows transcoding. Start
 around 2:05 to exercise the reported resume followed by a seek past the initial buffer.
 
+Add `--vm` to run either check in a throwaway macOS VM, so the Mac's own screen can stay locked. The
+app is built on the Mac, the servers stay on its loopback, and screenshots return to the same
+directory. It needs a `mac-test-vm` command on the Mac, by default at
+`/Volumes/MacTestVM/bin/mac-test-vm`, or at the path in `LABSTREAM_MAC_TEST_VM`. This repository does
+not set that up. The command must accept `run --push DIR --pull GUEST:HOST --forward PORT -- COMMAND`,
+start `COMMAND` in the copied directory on an unlocked desktop with Accessibility and Screen
+Recording allowed, and return its exit status. VM results do not cover HDR output, direct AV1
+playback, audio or timings, so benchmarks stay on real hardware.
+
 The Docker Plex fixture lets its transcoder prepare 600 seconds, the length of the chaptered
 film. With a shorter window, Plex sometimes stopped serving a requested segment after
 throttling a remux. The app keeps its usual buffer target and still requests new segments

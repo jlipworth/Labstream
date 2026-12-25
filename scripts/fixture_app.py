@@ -99,9 +99,10 @@ def player_seconds(lines: list[str]) -> int | None:
     return min(values) if values else None
 
 
-def build(suffix: str, configuration: str = "Debug", skip: bool = False) -> Path:
+def build(suffix: str, configuration: str = "Debug", skip: bool = False, needs_screen: bool = True) -> Path:
     """Stage the app under its own bundle ID and return its path. `skip` reuses the staged app."""
-    require_unlocked_screen()
+    if needs_screen:
+        require_unlocked_screen()
     result = run("scripts/deploy-macos-to-host.sh", "--bundle-id-suffix", suffix, "--configuration", configuration,
                  *(["--no-build"] if skip else []), timeout=1800)
     if result.returncode:

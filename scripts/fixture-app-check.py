@@ -3,6 +3,7 @@
 
     scripts/fixture-app-check.py --check-seeks
     scripts/fixture-app-check.py [--backend plex] [--film "Fen Light"] [--quality 8000] [--skip-build]
+    scripts/fixture-app-check.py --vm      # any of the above, in a throwaway VM; the screen can stay locked
 
 Uses scripts/fixture-servers.py (run `up` first; `reset` for clean watch history) and an isolated
 dev build. For each film: open it from the Movies library, press Play or Resume, require the player
@@ -14,17 +15,62 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import json
+import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import fixture_media as media
-from fixture_app import App, CheckFailed, build, player_seconds, quality_arguments, run
+from fixture_app import DRIVER, App, CheckFailed, build, player_seconds, quality_arguments, run
 
 REPO = Path(__file__).resolve().parents[1]
 OUTPUT = REPO / "build/fixture-app-check"
 BACKENDS = ["plex", "jellyfin", "emby"]
+# Set up by the host's own tooling, not this repository. It clones a VM, runs one command and deletes it.
+VM_RUNNER = Path(os.environ.get("LABSTREAM_MAC_TEST_VM", "/Volumes/MacTestVM/bin/mac-test-vm"))
+VM_SCRIPTS = ["fixture-app-check.py", "fixture_app.py", "fixture_media.py"]
+LEASE_WAIT_SECONDS = 3600
+
+
+def server_arguments(backend: str) -> list[str]:
+    return run("scripts/fixture-servers.py", "launch-args", backend).stdout.split()
+
+
+def run_in_vm(args: argparse.Namespace, app: Path) -> int:
+    """Repeat this check in a VM, with the app built here and the servers still on this Mac's loopback."""
+    from xcode_lease import acquire, default_path  # Not copied to the VM.
+
+    sessions = {backend: server_arguments(backend) for backend in args.backend or BACKENDS}
+    ports = [urlsplit(session[session.index("--fixture-server-url") + 1]).port for session in sessions.values()]
+    # Keep the options, less the ones that only make sense out here.
+    options = ["--quality", args.quality, *(["--check-seeks"] if args.check_seeks else []),
+               *(part for backend in sessions for part in ("--backend", backend)),
+               *(part for film in args.film or [] if not args.check_seeks for part in ("--film", film))]
+    with tempfile.TemporaryDirectory(prefix="labstream-vm-") as work:
+        payload = Path(work)
+        for script in VM_SCRIPTS:
+            (payload / "scripts").mkdir(exist_ok=True)
+            shutil.copy2(REPO / "scripts" / script, payload / "scripts" / script)
+        (payload / "build").mkdir()
+        shutil.copy2(DRIVER, payload / "build" / DRIVER.name)
+        subprocess.run(["/usr/bin/ditto", app, payload / app.name], check=True)
+        session_file = payload / "sessions.json"
+        session_file.touch(mode=0o600)
+        session_file.write_text(json.dumps(sessions))
+        command = [VM_RUNNER, "run", "--push", payload, "--pull", f"build/{OUTPUT.name}:{OUTPUT}",
+                   *(part for port in ports for part in ("--forward", port)), "--",
+                   "python3", f"scripts/{Path(__file__).name}", "--inside-vm", *options]
+        # The servers' watch state is shared, so keep other checks away until this one ends.
+        with acquire(default_path(), "fixture-app-check-vm", LEASE_WAIT_SECONDS):
+            code = subprocess.run([str(part) for part in command]).returncode
+    print(f"Copied screenshots to {OUTPUT}")
+    return code
 
 
 def delivery(lines: list[str]) -> str | None:
@@ -92,6 +138,22 @@ def check_seek(app: App, picture: Path, chapter: int, duration: int) -> str:
     app.ui("capture", "--output", prefix.with_suffix(".stats.png"))
     app.ui("press", "--identifier", "playback.menu.close")
     return f"{minute}:00 reached {now}s with {ahead:g}s buffered"
+
+
+def dismiss_library_chooser(app: App) -> None:
+    """The first run offers it shortly after Home, on top of everything. Every run in a new VM is a first run."""
+    done, seen, deadline = ("--identifier", "performance.library-visibility.done"), False, time.monotonic() + 6
+    while time.monotonic() < deadline:
+        if app.ui("count", *done, required=False).get("matches"):
+            if not seen:
+                seen, deadline = True, time.monotonic() + 10
+            # A press while it slides in is ignored, so repeat until it is gone. macOS can list the button twice.
+            app.ui("press", *done, "--first", required=False)
+        elif seen:
+            return
+        time.sleep(0.5)
+    if seen:
+        raise CheckFailed("the library chooser did not close")
 
 
 def check_film(app: App, backend: str, film: media.Movie, check_seeks: bool = False) -> str:
@@ -165,20 +227,30 @@ def main() -> int:
     parser.add_argument("--skip-build", action="store_true", help="reuse the staged app")
     parser.add_argument("--check-seeks", action="store_true",
                         help="play Amber Coast and verify the clock and buffer after forward and backward chapter jumps")
+    parser.add_argument("--vm", action="store_true", help="run in a throwaway macOS VM on this Mac")
+    parser.add_argument("--inside-vm", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.check_seeks:
         if args.film and args.film != ["Amber Coast"]:
             parser.error("--check-seeks only supports Amber Coast")
         args.film = ["Amber Coast"]
-    if run("scripts/fixture-servers.py", "status").returncode:
-        raise SystemExit("Run scripts/fixture-servers.py up first.")
-    app_path = build("fixture-check", skip=args.skip_build)
+    if args.inside_vm:
+        sessions, app_path = json.loads((REPO / "sessions.json").read_text()), REPO / "Labstream.app"
+    else:
+        if args.vm and not VM_RUNNER.exists():
+            raise SystemExit(f"No test VM here: {VM_RUNNER} is missing. See docs/TESTING-STRATEGY.md.")
+        if run("scripts/fixture-servers.py", "status").returncode:
+            raise SystemExit("Run scripts/fixture-servers.py up first.")
+        app_path = build("fixture-check", skip=args.skip_build, needs_screen=not args.vm)
+        if args.vm:
+            return run_in_vm(args, app_path)
+        sessions = {backend: server_arguments(backend) for backend in args.backend or BACKENDS}
     OUTPUT.mkdir(parents=True, exist_ok=True)
 
     films = [film for film in media.MOVIES if not args.film or film.title in args.film]
 
     def check_backend(backend: str) -> int:
-        arguments, failures, app = run("scripts/fixture-servers.py", "launch-args", backend).stdout.split(), 0, None
+        arguments, failures, app = [*sessions[backend]], 0, None
         # Override saved settings, so earlier use of this build cannot change the result.
         arguments += [*quality_arguments(args.quality),
                       "-playback.stats.expandedSection", "network" if args.check_seeks else ""]
@@ -188,8 +260,7 @@ def main() -> int:
                 if not app:
                     app = App(app_path, arguments)
                     app.wait_until_registered()
-                    # The first-run library chooser appears shortly after Home, on top of everything.
-                    app.ui("press", "--identifier", "performance.library-visibility.done", "--timeout", 6, required=False)
+                    dismiss_library_chooser(app)
                 outcome = "PASS  " + check_film(app, backend, film, args.check_seeks)
             except CheckFailed as error:
                 app.quit()  # Start the next film from a clean launch.
