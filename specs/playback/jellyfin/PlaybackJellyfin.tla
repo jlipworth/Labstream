@@ -21,9 +21,11 @@
 (*   3. attach it, or stop it (stopRejectedRemoteStream) when the reopen   *)
 (*      is no longer current or the result needs the user's consent;       *)
 (*   4. after an attach, unless the new id equals priorPlaySessionId       *)
-(*      (RemoteStreamLifecyclePolicy.priorSessionStopDecision), schedule   *)
-(*      priorStop on an unstructured Task that sleeps two seconds and      *)
-(*      calls it (scheduleDeferredRemoteSessionStop).  Nothing keeps,      *)
+(*      (RemoteStreamLifecyclePolicy.priorSessionStopDecision), call       *)
+(*      priorStop at once, so the old job does not slow the new one        *)
+(*      (#683), and schedule it again on an unstructured Task that sleeps  *)
+(*      two seconds (scheduleDeferredRemoteSessionStop), for a job that a  *)
+(*      late media request made again.  Nothing keeps,                     *)
 (*      cancels, joins or fences that Task, and the callback itself        *)
 (*      sends the request on another Task nobody awaits.                   *)
 (*                                                                         *)
@@ -96,6 +98,7 @@ CONSTANTS
     \* Shipping behaviour.  TRUE is the code as it stands.
     SkipsReusedIdStop,   \* 94a9ca4e: no deferred stop when the id came back
     DefersPriorStop,     \* the prior session is stopped after the attach
+    StopsPriorAtOnce,    \* #683: and once with the attach
     RejectedIsStopped,   \* stopRejectedRemoteStream
     ConsentStopsSession, \* requestVideoTranscodeConsent stops the session
     ConsentRejectsNegotiated, \* a result that needs consent is not attached
@@ -122,8 +125,9 @@ CONSTANTS
         \* stop() appends every task it or an earlier reopen cancelled to
         \* pendingStopTasks, as surfaceFailure appends the current one
     FixTracksDeferredStop,
-        \* the deferred stop is a pendingStopTasks entry that awaits its
-        \* request, so stop() and retry() join it
+        \* the prior session's stops (at once and deferred) are
+        \* pendingStopTasks entries that await their requests, so stop()
+        \* and retry() join them
     FixConsentStopFenced
         \* requestVideoTranscodeConsent marks the session stopped before
         \* its await, not after
@@ -134,6 +138,7 @@ ASSUME /\ MaxUserActions \in Nat
        /\ \A b \in {EnvFails, RestartFromFailure, ConsentPossible,
                     StopsCanFail, StopsCanBeLate, QuickReopen, QuickRetry,
                     ReusedIdReplacesJob, SkipsReusedIdStop, DefersPriorStop,
+                    StopsPriorAtOnce,
                     RejectedIsStopped, ConsentStopsSession,
                     ConsentRejectsNegotiated, CloseStopsSession,
                     RetryJoinsPendingStops, RetryNeedsConfirmedStop,
@@ -666,24 +671,41 @@ TaskBegins(c, t) ==
 \* The answer reaches a current task and playableRemoteStreamURL returns
 \* a URL: the new session's callbacks are installed (didStop = false) and
 \* the item loaded.  Then priorSessionStopDecision: skip when the new id
-\* is the captured priorPlaySessionId, otherwise schedule priorStop.  The
-\* awaits inside playableRemoteStreamURL are folded into this step.
+\* is the captured priorPlaySessionId, otherwise send priorStop and
+\* schedule it again.  The awaits inside playableRemoteStreamURL are folded into this step.
 TaskAttaches(c, t) ==
     LET new == <<t.sid, t.inc>>
         same == t.psid = t.sid
         skip == SkipsReusedIdStop /\ same
+        stops == ~skip /\ t.prior # NoJ
     IN
     /\ t.kind = "reopen" /\ t.pc = "negotiated"
     /\ IsCurrentTask(c, t)
-    /\ AttachCore(c, idleVars)
+    \* AttachCore, but with pendingStops free for the proposed fix.
+    /\ gen[c] < MaxGeneration
+    /\ gen' = Upd(gen, c, gen[c] + 1)
+    /\ itemGen' = Upd(itemGen, c, gen[c] + 1)
+    /\ item' = Upd(item, c, "attached")
+    /\ task' = Upd(task, c, NoTask)
+    /\ UNCHANGED <<unwinding, idleVars>>
+    /\ IF stops /\ StopsPriorAtOnce
+       THEN SendJ(c, t.prior)
+       ELSE UNCHANGED serverVars
+    /\ pendingStops' =
+           IF stops /\ StopsPriorAtOnce /\ FixTracksDeferredStop
+           THEN Upd(pendingStops, c,
+                    pendingStops[c]
+                    \cup {ServerStopTicket(NextStopReq(c, t.prior[1],
+                                                       t.prior[2]))})
+           ELSE pendingStops
     /\ st' = [st EXCEPT ![c].cur = new, ![c].didStop = FALSE,
                         ![c].failed = FALSE]
     /\ deferred' =
-           IF ~skip /\ DefersPriorStop /\ t.prior # NoJ
+           IF stops /\ DefersPriorStop
            THEN Upd(deferred, c, deferred[c] \cup {t.prior})
            ELSE deferred
     /\ ghost' = [ghost EXCEPT ![c].skipped = @ \/ (skip /\ t.prior # NoJ)]
-    /\ UNCHANGED <<serverVars, wire, minted, harm>>
+    /\ UNCHANGED <<wire, minted, harm>>
 
 \* The answer reaches a current task and playableRemoteStreamURL calls
 \* requestVideoTranscodeConsent: it stops the playing session (its

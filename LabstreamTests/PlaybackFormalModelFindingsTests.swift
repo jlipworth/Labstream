@@ -722,8 +722,9 @@ struct PlaybackFormalModelFindingsTests {
         }
     }
 
-    /// Jellyfin-ThirdEncoder (#532). Jellyfin replaces first and defers the prior session's
-    /// stop by 2 s; two reopens that both attach within 2 s leave three encoders live
+    /// Jellyfin-ThirdEncoder (#532). Jellyfin replaces first. The prior session's stop used to wait
+    /// 2 s, so two reopens within 2 s left three encoders live. It now goes out with the attach
+    /// (#683). The model still finds three while a stop has not been answered yet
     /// (`jellyfin/Finding-ThirdEncoder-Attached.cfg`, `OneEncoderWhilePlaying`).
     @Test("#532: two quick reopens leave at most one extra encoder")
     func twoQuickReopensLeaveAtMostOneExtraEncoder() async throws {
@@ -755,9 +756,36 @@ struct PlaybackFormalModelFindingsTests {
         try #require(await eventually { session.playSessionID == "session-2" }, "second replacement never attached")
         // Both attached inside the 2 s deferred-stop delay, so the model's ordering was reached.
         try #require(firstReload.duration(to: .now) < .milliseconds(1_500))
-        withKnownIssue("TLA+ finding Jellyfin-ThirdEncoder (#532): two quick reopens leave three encoders running") {
-            #expect(live.count <= 2, "live encoders after two quick reopens: \(live.sorted())")
-        }
+        #expect(live.count <= 2, "live encoders after two quick reopens: \(live.sorted())")
+    }
+
+    /// #683: Jellyfin converted the old position beside the new one for two seconds, which more than
+    /// doubled the wait for the first picture. The second stop catches a conversion that a late
+    /// request for the old stream started again.
+    @Test("#683: a Jellyfin restart stops the old conversion at once, and again later", arguments: [false, true])
+    func aJellyfinRestartStopsTheOldConversionAtOnce(serverReusesTheID: Bool) async throws {
+        let log = EventLog()
+        let streamURL = try #require(URL(string: "https://192.0.2.10/videos/fixture/master.m3u8"))
+        let session = MediaBrowserPlaybackSession(
+            streamURL: streamURL, backend: .jellyfin, backendLabel: "Jellyfin", httpHeaders: [:],
+            playSessionID: "session-0", sourceMetadata: .init(videoCodec: "hevc"),
+            playMethod: .transcode, transcodeReasons: [], progressSession: nil,
+            onStop: { log.append("stop-0") },
+            reopener: { _ in
+                log.append("negotiated")
+                return RemoteStreamOpenResult(url: streamURL, headers: [:],
+                                              playSessionId: serverReusesTheID ? "session-0" : "session-1",
+                                              onStop: { log.append("stop-1") })
+            })
+        let controller = makeMediaBrowserController(session: session, maxVideoBitrateKbps: 4000)
+        defer { controller.stop() }
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil }, "the initial stream never attached")
+        controller.reload(bitrateKbps: 3000)
+        try #require(await eventually { controller.player.currentItem != nil && log.items.contains("negotiated") })
+        #expect(log.items == (serverReusesTheID ? ["negotiated"] : ["negotiated", "stop-0"]))
+        try await Task.sleep(for: .seconds(2.5))
+        #expect(log.items == (serverReusesTheID ? ["negotiated"] : ["negotiated", "stop-0", "stop-0"]))
     }
 
     /// Consent overlay left undismissable by a reopen (#535). `reload` and `beginStreaming`

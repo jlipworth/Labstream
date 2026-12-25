@@ -1,6 +1,6 @@
 # jellyfin: the Jellyfin replacement order
 
-`PlaybackJellyfin.tla` models how `PlaybackController` replaces a Jellyfin stream: capturing the prior stop callback and play-session ID, detaching, negotiating, attaching the replacement, and scheduling the prior stop after a 2-second sleep (`scheduleDeferredRemoteSessionStop`), skipping it if the server returned the same ID (`RemoteStreamLifecyclePolicy.priorSessionStopDecision`).
+`PlaybackJellyfin.tla` models how `PlaybackController` replaces a Jellyfin stream: capturing the prior stop callback and play-session ID, detaching, negotiating, attaching the replacement, and stopping the prior session once with the attach and again after a 2-second sleep (`scheduleDeferredRemoteSessionStop`), skipping both if the server returned the same ID (`RemoteStreamLifecyclePolicy.priorSessionStopDecision`).
 
 ```sh
 scripts/check-tla-specs.sh specs/playback/jellyfin
