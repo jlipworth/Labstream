@@ -82,7 +82,9 @@ class ProxyTests(unittest.TestCase):
             thread.start()
         for thread in threads:
             thread.join()
-        self.assertAlmostEqual(time.monotonic() - started, 150 * 16384 * 8 / 20e6, delta=0.15)
+        ideal = 150 * 16384 * 8 / 20e6
+        self.assertGreaterEqual(time.monotonic() - started, ideal - 0.06)
+        self.assertLess(time.monotonic() - started, ideal * 1.2)
 
     def test_settle_gives_up_while_requests_keep_running(self):
         with self.proxy.lock:
@@ -95,6 +97,7 @@ class SummaryTests(unittest.TestCase):
     def request(self, path, step="home", status=200):
         return {"step": step, "method": "GET", "path": path, "start": 1.0, "end": 1.5, "bytes": 2048, "status": status}
 
+    @unittest.skipUnless(sys.platform == "darwin", "reads the macOS kernel's process usage")
     def test_usage_counts_this_process(self):
         before = benchmark.Usage(os.getpid())
         while time.process_time() < before.cpu_seconds + 0.2:
