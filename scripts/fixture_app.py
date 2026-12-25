@@ -12,6 +12,11 @@ REPO = Path(__file__).resolve().parents[1]
 DRIVER = REPO / "build/agent-macos-ax-driver"
 
 
+def quality_arguments(kbps: int) -> list[str]:
+    """Overrides the saved quality for every route. The app calls these servers remote or home."""
+    return [part for route in ("remoteMax", "homeMax", "max") for part in (f"-{route}VideoBitrateKbps", str(kbps))]
+
+
 class CheckFailed(Exception):
     pass
 

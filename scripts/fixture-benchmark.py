@@ -40,7 +40,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from fixture_app import App, CheckFailed, build, player_seconds, run
+from fixture_app import App, CheckFailed, build, player_seconds, quality_arguments, run
 
 REPO = Path(__file__).resolve().parents[1]
 OUTPUT = REPO / "build/fixture-benchmark"
@@ -314,6 +314,9 @@ def journey(app: App, proxy: Proxy, spans: Spans, parts: list[str]) -> dict:
 
 
 def measure(app_path: Path, backend: str, latency: float, spans: Spans, parts: list[str], quality: int) -> dict:
+    # The film is partly watched after each run. Put the watch state back so every run starts the same.
+    if (rewound := run("scripts/fixture-servers.py", "rewind", timeout=120)).returncode:
+        raise CheckFailed(f"rewind: {rewound.stderr[-300:]}")
     arguments = run("scripts/fixture-servers.py", "launch-args", backend).stdout.split()
     position = arguments.index("--fixture-server-url") + 1
     url = urllib.parse.urlsplit(arguments[position])
@@ -321,7 +324,7 @@ def measure(app_path: Path, backend: str, latency: float, spans: Spans, parts: l
     arguments[position] = f"http://127.0.0.1:{proxy.port}{url.path}"
     # Override saved settings, so every launch starts on Home and plays at --quality. The proxy's
     # port is new each time, so the app's HTTP cache never holds this launch's images.
-    app = App(app_path, [*arguments, "-remoteMaxVideoBitrateKbps", str(quality), "-macSidebarSelection.v1", ""])
+    app = App(app_path, [*arguments, *quality_arguments(quality), "-macSidebarSelection.v1", ""])
     try:
         result = journey(app, proxy, spans, parts)
         time.sleep(0.5)  # Let the last spans reach the log stream.

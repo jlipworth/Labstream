@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 import fixture_media as media
-from fixture_app import App, CheckFailed, build, player_seconds, run
+from fixture_app import App, CheckFailed, build, player_seconds, quality_arguments, run
 
 REPO = Path(__file__).resolve().parents[1]
 OUTPUT = REPO / "build/fixture-app-check"
@@ -180,7 +180,7 @@ def main() -> int:
     def check_backend(backend: str) -> int:
         arguments, failures, app = run("scripts/fixture-servers.py", "launch-args", backend).stdout.split(), 0, None
         # Override saved settings, so earlier use of this build cannot change the result.
-        arguments += ["-remoteMaxVideoBitrateKbps", str(args.quality),
+        arguments += [*quality_arguments(args.quality),
                       "-playback.stats.expandedSection", "network" if args.check_seeks else ""]
         for film in films:
             began = time.monotonic()
