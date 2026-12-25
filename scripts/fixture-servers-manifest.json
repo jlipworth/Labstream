@@ -82,6 +82,20 @@
     "year": 2018
    },
    {
+    "chapters": 12,
+    "resume": 0,
+    "seconds": 7200,
+    "title": "Dusk Meridian",
+    "versions": [
+     [
+      "video mpeg2video 360 SDR",
+      "audio ac3 2ch"
+     ]
+    ],
+    "watched": false,
+    "year": 2018
+   },
+   {
     "chapters": 0,
     "resume": 0,
     "seconds": 150,
@@ -234,6 +248,20 @@
     "versions": [
      [
       "video mpeg2video 720 SDR",
+      "audio ac3 2ch Unknown"
+     ]
+    ],
+    "watched": false,
+    "year": 2018
+   },
+   {
+    "chapters": 12,
+    "resume": 0,
+    "seconds": 7200,
+    "title": "Dusk Meridian",
+    "versions": [
+     [
+      "video mpeg2video 360 SDR",
       "audio ac3 2ch Unknown"
      ]
     ],
@@ -397,6 +425,20 @@
     "versions": [
      [
       "video mpeg2video eng 720",
+      "audio ac3 eng 2ch"
+     ]
+    ],
+    "watched": false,
+    "year": 2018
+   },
+   {
+    "chapters": 12,
+    "resume": 0,
+    "seconds": 7200,
+    "title": "Dusk Meridian",
+    "versions": [
+     [
+      "video mpeg2video eng 360",
       "audio ac3 eng 2ch"
      ]
     ],
