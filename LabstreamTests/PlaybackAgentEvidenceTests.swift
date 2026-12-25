@@ -128,6 +128,32 @@ struct PlaybackAgentEvidenceTests {
         #expect(controller.player.rate == 0)
     }
 
+    /// #682: the short buffer stayed until the next reopen, so a short connection drop froze the film.
+    @Test(arguments: [MediaBackendKind.jellyfin, .emby])
+    func theShortBufferOfASeekReopenEndsOnceTheFilmReallyPlays(backend: MediaBackendKind) {
+        let controller = makeTranscodeController(backend: backend)
+        defer { controller.stop() }
+        controller.preferShortRemoteHLSBufferForNextLoad = true
+        let item = AVPlayerItem(asset: AVMutableComposition())
+        controller.load(item, resumeOffsetMs: 480_000)
+        func tick(_ clockMs: Int, isPlaying: Bool = true) {
+            controller.restoreForwardBufferOnceReopenPlays(clockMs: clockMs, isPlaying: isPlaying)
+            controller.maintainForwardBufferTarget()
+        }
+        for _ in 0..<5 { tick(480_000) }                        // Playing over a frozen frame.
+        for clock in [481_000, 482_000, 482_000] { tick(clock) } // Moves, then freezes again.
+        for clock in [483_000, 484_000, 520_000] { tick(clock) } // Moves, then the viewer jumps.
+        for clock in [521_000, 522_000] { tick(clock) }
+        tick(522_000, isPlaying: false)
+        #expect(item.preferredForwardBufferDuration == 12)
+
+        tick(522_100)
+        tick(523_100)
+        #expect(item.preferredForwardBufferDuration == 300)
+        #expect(item.canUseNetworkResourcesForLiveStreamingWhilePaused)
+        #expect(controller.player.automaticallyWaitsToMinimizeStalling)
+    }
+
     private final class SeekRecordingItem: AVPlayerItem, @unchecked Sendable {
         nonisolated(unsafe) var seekTargets: [Int] = []
         override func seek(to time: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime,
