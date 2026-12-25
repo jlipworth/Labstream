@@ -22,6 +22,10 @@ requests. Read the two kinds of result differently:
              round trip, so this shows what a step costs on a distant server.
   times      Medians from the app's own performance spans. "wait" is the app's own span. "whole" runs
              from the press, or from the launch, to the end of the last span the viewer waits for.
+             "moving" runs from the press until the film really plays at the right place: the player's
+             clock has passed the position by a second, less that second. The app can report a start
+             while the picture is still frozen, so trust this one for long waits. The clock
+             updates twice a second, so it can read up to 0.5 s high.
              Compare times only with runs on the same machine under similar load. The load average is
              recorded with each result, and the JSON keeps every run's value.
   usage      The app's own CPU, wakeups and disk writes per second of playing and of being paused.
@@ -58,6 +62,8 @@ BACKENDS = ["plex", "jellyfin", "emby"]
 WAITS = {"start": "playback.startup", "skip": "playback.seek", "jump": "playback.seek",
          "quality": "playback.quality_change", "jump_converted": "playback.seek",
          "resume": "playback.startup", "next_episode": "playback.startup"}
+# Where the film is when these waits end, in seconds.
+LANDS = {"start": 0, "jump": 480, "jump_converted": 120, "resume": 240, "next_episode": 0}
 STEADY = {"playing": 10, "paused": 10, "idle": 5}  # Seconds to measure each one for.
 PARTS = {"browse": ["library", "open", "back", "search"],
          "playback": ["detail", "start", "playing", "paused", "skip", "jump", "quality", "jump_converted"],
@@ -227,9 +233,11 @@ class Usage:
             raise CheckFailed("the app exited")
         self.SYSTEM.mach_timebase_info(ctypes.byref(timebase))
         # A 16-byte UUID comes first. CPU time is in clock ticks.
-        user, system, _, wakeups, _, _, resident = values[2:9]
+        user, system, _, wakeups, _, _, resident, footprint = values[2:10]
         self.cpu_seconds = (user + system) * timebase[0] / timebase[1] / 1e9
-        self.wakeups, self.resident_mb = wakeups, resident // 2 ** 20
+        self.wakeups = wakeups
+        # Resident memory includes freed pages macOS can take back. System limits use the footprint.
+        self.resident_mb, self.footprint_mb = resident // 2 ** 20, footprint // 2 ** 20
         self.written_kb = values[19] / 1024
 
     def since(self, before: "Usage") -> dict[str, float]:
@@ -316,6 +324,15 @@ def journey(app: App, backend: str, proxy: Proxy, spans: Spans, parts: list[str]
         app.ui("wait", "--identifier", "playback.playPause", "--label", expected, "--timeout", 5)
         time.sleep(1)
 
+    def moving(step: str, pressed: float) -> None:
+        """Wait until the clock passes where the step lands. It stands still there while the picture does."""
+        deadline = time.monotonic() + 60
+        while (seconds := clock()[1]) <= LANDS[step] or seconds > LANDS[step] + 30:
+            if time.monotonic() > deadline:
+                raise CheckFailed(f"{step}: the clock stayed at {seconds} seconds")
+            time.sleep(0.05)
+        waits[f"moving: {step}"] = round((time.time() - pressed - (seconds - LANDS[step])) * 1000)
+
     def wait(step: str, *button: object) -> None:
         """Press the button and count the requests until the app reports that the wait is over."""
         phase = WAITS[step]
@@ -331,6 +348,8 @@ def journey(app: App, backend: str, proxy: Proxy, spans: Spans, parts: list[str]
         if done[before][1] != "success":
             raise CheckFailed(f"{step}: {phase} ended with {done[before][1]}")
         waits[f"wait: {step}"] = done[before][2]
+        if step in LANDS:
+            moving(step, pressed)
         if phase == "playback.startup":  # The others start at the press itself.
             waits[f"whole: {step}"] = round((done[before][3] - pressed) * 1000)
         time.sleep(1)  # Let playback run a little before the next request.
@@ -409,12 +428,10 @@ def journey(app: App, backend: str, proxy: Proxy, spans: Spans, parts: list[str]
         wait("resume", "--label", "Resume", "--role", "AXButton", "--first")
         if backend == "plex":
             # The app offers the next episode only on Plex, in the last 30 seconds of this 10-minute one.
-            for _ in range(20):
-                if app.ui("count", "--label", "Play Now").get("matches"):
-                    break
-                show_controls()
+            while clock()[1] < 560 and not app.ui("count", "--label", "Play Now").get("matches"):
                 app.ui("press", "--identifier", "playback.skip.30")
                 time.sleep(0.7)
+            app.ui("wait", "--label", "Play Now", "--role", "AXButton", "--timeout", 60)  # Slow connections need long.
             proxy.settle()
             wait("next_episode", "--label", "Play Now", "--role", "AXButton")
             show_controls()
@@ -426,7 +443,8 @@ def journey(app: App, backend: str, proxy: Proxy, spans: Spans, parts: list[str]
         home()
     proxy.settle(quiet=2)
     steady("idle")
-    return {"waits": waits, "usage": usage | {"memory": {"resident_mb": Usage(pid).resident_mb}}}
+    last = Usage(pid)
+    return {"waits": waits, "usage": usage | {"memory": {"footprint_mb": last.footprint_mb, "resident_mb": last.resident_mb}}}
 
 
 def measure(app_path: Path, backend: str, latency: float, mbps: float, spans: Spans, parts: list[str], quality: int) -> dict:

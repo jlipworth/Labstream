@@ -1793,9 +1793,9 @@ final class PlaybackController {
         let itemGeneration = currentPlayerItemGeneration
         captionAppearance.stopPreview()
         if startsItemAtResumeOffset, let resumeOffsetMs, resumeOffsetMs > 0 {
-            // Jellyfin converts from whichever segment is asked for first. Without a start
-            // position AVPlayer asks for segment 0, and the seek on readiness then makes the
-            // server throw that conversion away and start again at the target. The seek on
+            // Jellyfin and Plex convert or copy from whichever segment is asked for first. Without
+            // a start position AVPlayer asks for segment 0, and the seek on readiness then makes
+            // the server throw that work away and start again at the target. The seek on
             // readiness stays as the fallback. No completion handler: AVFoundation rejects one
             // on an item that is not ready yet.
             playerItem.seek(to: CMTime(value: CMTimeValue(resumeOffsetMs), timescale: 1000),
@@ -1847,9 +1847,16 @@ final class PlaybackController {
         updateTransportStatus()
     }
 
-    /// Jellyfin HLS spans the full timeline, so AVPlayer can start loading at the resume point.
+    /// These HLS playlists span the full timeline, so AVPlayer can start loading at the resume point.
     var startsItemAtResumeOffset: Bool {
-        isRemoteTranscode && mediaBrowserSession?.backend == .jellyfin
+        (isRemoteTranscode && mediaBrowserSession?.backend == .jellyfin) || startsPlexCopyAtResumeOffset
+    }
+
+    /// Plex at Original opens at the resume point (#678). The startup-deadline retry opens at 0 and
+    /// seeks once the item is ready, in case the start position is what AVPlayer gave up on (#196).
+    var startsPlexCopyAtResumeOffset: Bool {
+        isStreaming && maxVideoBitrateKbps <= 0 && !videoTranscodeApprovedForCurrentItem
+            && !startupDeadlineRetryAttempted
     }
 
     var isAdaptiveBitrateSamplingNeeded: Bool {

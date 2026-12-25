@@ -746,6 +746,12 @@ Where a current topic page owns the invariant, the bullet points there instead o
   Asking for shorter segments (`secondsPerSegment=2`) is honored but unsafe: PMS can cut copied
   video only at keyframes, while the playlist still lists exact 2-second segments. With uneven
   keyframes, the segment listed at 24 seconds held the picture from about 53 seconds.
+- **Moving a running PMS copy job costs 2 to 3 seconds; opening it at the position does not.** On a
+  local server, a segment in the middle of a film took 2.1 to 3.1 seconds to begin when the session
+  had opened at 0, and 0.1 to 0.8 with `offset=` (#678). Earlier segments still work afterwards and
+  cost one such move. `offset=` adds `#EXT-X-START` to the playlist. AVPlayer once abandoned a 4K
+  HEVC stream there after one frame (`-12880`, #196). That did not happen again with 1080p H.264,
+  1080p HDR HEVC or a 60 Mbps 4K HDR HEVC film when the item was also sought before it was attached.
 - **PMS HLS media playlists cover the full timeline with absolute-time segment names and PTS.**
   Segment `0NNNNN.ts` is absolute second NNNNN in every session. A session primed at an offset
   serves real MPEG-TS only from that offset forward; earlier segments are 188-byte PAT-only stubs,

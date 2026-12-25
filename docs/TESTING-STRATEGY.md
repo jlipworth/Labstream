@@ -657,12 +657,16 @@ slow. `--trace` lists the requests of each playback wait in order.
 Times come from the app's own performance spans. A seek or quality change ends when the player's clock
 moves on at the new position, not when it first shows it. Times that start with `whole` run from the
 app's launch or the press to the end of the last span the viewer waits for, so they include work that
-no single span covers. Compare times only on the same Mac under similar load. A slow result never fails
+no single span covers. Times that start with `moving` run from the press until the player's clock has
+really moved on from where the step lands. Trust those over the app's own report: a resume once
+reported 0.7 seconds while the first frame stayed frozen for up to 7 (#678). The clock updates twice a
+second, so they can read up to half a second high. Compare times only on the same Mac under similar load. A slow result never fails
 the command. The saved JSON keeps the value of every run.
 
 The `playing`, `paused` and `idle` lines show the app's own CPU, wakeups and disk writes. macOS decodes
 video in helper processes, which are not counted. `seconds stalled` is how far the player's clock fell
-behind, read in whole seconds.
+behind, read in whole seconds. `footprint` is the memory system limits count. `resident` also includes
+freed pages macOS can take back.
 
 Results stay in the ignored `build/fixture-benchmark/` directory, with tokens and session values
 removed from the recorded requests. The numbers describe a Mac on loopback. They do not replace

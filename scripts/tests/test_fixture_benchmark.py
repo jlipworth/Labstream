@@ -106,6 +106,7 @@ class SummaryTests(unittest.TestCase):
         self.assertAlmostEqual(after.cpu_seconds, time.process_time(), delta=0.05)
         self.assertGreater(after.since(before)["cpu_percent"], 10)
         self.assertGreater(after.resident_mb, 5)
+        self.assertGreater(after.footprint_mb, 1)
 
     def test_kinds(self):
         self.assertEqual(benchmark.kind("/Items/1/Images/Primary?tag=x"), "image")
