@@ -125,8 +125,9 @@ CONSTANTS
         \* stop() appends every task it or an earlier reopen cancelled to
         \* pendingStopTasks, as surfaceFailure appends the current one
     FixTracksDeferredStop,
-        \* the deferred stop is a pendingStopTasks entry that awaits its
-        \* request, so stop() and retry() join it
+        \* the prior session's stops (at once and deferred) are
+        \* pendingStopTasks entries that await their requests, so stop()
+        \* and retry() join them
     FixConsentStopFenced
         \* requestVideoTranscodeConsent marks the session stopped before
         \* its await, not after
@@ -680,10 +681,23 @@ TaskAttaches(c, t) ==
     IN
     /\ t.kind = "reopen" /\ t.pc = "negotiated"
     /\ IsCurrentTask(c, t)
-    /\ AttachCore(c, idleVars)
+    \* AttachCore, but with pendingStops free for the proposed fix.
+    /\ gen[c] < MaxGeneration
+    /\ gen' = Upd(gen, c, gen[c] + 1)
+    /\ itemGen' = Upd(itemGen, c, gen[c] + 1)
+    /\ item' = Upd(item, c, "attached")
+    /\ task' = Upd(task, c, NoTask)
+    /\ UNCHANGED <<unwinding, idleVars>>
     /\ IF stops /\ StopsPriorAtOnce
        THEN SendJ(c, t.prior)
        ELSE UNCHANGED serverVars
+    /\ pendingStops' =
+           IF stops /\ StopsPriorAtOnce /\ FixTracksDeferredStop
+           THEN Upd(pendingStops, c,
+                    pendingStops[c]
+                    \cup {ServerStopTicket(NextStopReq(c, t.prior[1],
+                                                       t.prior[2]))})
+           ELSE pendingStops
     /\ st' = [st EXCEPT ![c].cur = new, ![c].didStop = FALSE,
                         ![c].failed = FALSE]
     /\ deferred' =
