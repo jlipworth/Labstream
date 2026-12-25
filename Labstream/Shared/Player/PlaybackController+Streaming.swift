@@ -579,9 +579,10 @@ extension PlaybackController {
         cancelTargetConversion()
         guard startsItemAtResumeOffset, let resumeOffsetMs, resumeOffsetMs > 0 else { return }
         let headers = headers.merging(["User-Agent": streamUserAgent]) { _, new in new }
+        let durationMs = item.duration
         targetConversionTask = Task.detached {
             guard let segment = await HLSSessionPrewarmer.jellyfinTargetSegmentURL(
-                playlistURL: url, targetMs: resumeOffsetMs, headers: headers, budgetSeconds: 8),
+                playlistURL: url, targetMs: resumeOffsetMs, durationMs: durationMs, headers: headers, budgetSeconds: 8),
                 !Task.isCancelled else { return }
             await HLSSessionPrewarmer.requestSegment(segment, headers: headers)
         }

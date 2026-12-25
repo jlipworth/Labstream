@@ -320,8 +320,11 @@ enum HLSSessionPrewarmer {
     /// playlists, so it reads them together: Jellyfin serves the child of `master.m3u8` as `main.m3u8`
     /// with the same query. Returns nil unless the master confirms that and has no other variant,
     /// because AVPlayer might pick the other one.
-    static func jellyfinTargetSegmentURL(playlistURL: URL, targetMs: Int, headers: [String: String],
-                                         budgetSeconds: Double) async -> URL? {
+    ///
+    /// Jellyfin names every segment of the film, with about 780 bytes each, and AVPlayer downloads that
+    /// list too. This reads no more of it than it needs (#684).
+    static func jellyfinTargetSegmentURL(playlistURL: URL, targetMs: Int, durationMs: Int? = nil,
+                                         headers: [String: String], budgetSeconds: Double) async -> URL? {
         guard playlistURL.lastPathComponent == "master.m3u8",
               var components = URLComponents(url: playlistURL, resolvingAgainstBaseURL: false) else {
             return await targetSegmentURL(playlistURL: playlistURL, targetMs: targetMs, headers: headers,
@@ -330,11 +333,68 @@ enum HLSSessionPrewarmer {
         components.percentEncodedPath = String(components.percentEncodedPath.dropLast("master.m3u8".count)) + "main.m3u8"
         guard let childURL = components.url else { return nil }
         async let masterText = fetchPlaylist(playlistURL, headers: headers, timeout: budgetSeconds, phase: .master, observe: nil)
-        async let childText = fetchPlaylist(childURL, headers: headers, timeout: budgetSeconds, phase: .child, observe: nil)
-        guard let master = await masterText, let child = await childText,
+        async let segment = jellyfinSegmentURL(childURL: childURL, targetMs: targetMs, durationMs: durationMs,
+                                               headers: headers, timeout: budgetSeconds)
+        guard let master = await masterText, let segment = await segment,
               master.components(separatedBy: "#EXT-X-STREAM-INF:").count == 2,
               childPlaylistURL(inStartPlaylist: master, baseURL: playlistURL) == childURL else { return nil }
-        return segmentURL(containingMs: targetMs, inMediaPlaylist: child, baseURL: childURL)
+        return segment
+    }
+
+    /// Reads Jellyfin's media playlist line by line and stops the download at the target segment, or at
+    /// the first one when that is enough to work out the target's address.
+    private static func jellyfinSegmentURL(childURL: URL, targetMs: Int, durationMs: Int?,
+                                           headers: [String: String], timeout: Double) async -> URL? {
+        guard timeout > 0,
+              let (bytes, response) = try? await URLSession.shared.bytes(
+                  for: request(childURL, headers: headers, timeout: timeout)) else { return nil }
+        defer { bytes.task.cancel() }
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        var segmentStartMs = 0.0
+        var pendingDuration: Double?
+        var last: URL?
+        do {
+            for try await line in bytes.lines {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("#EXTINF:") {
+                    guard let duration = segmentDurationMs(trimmed) else { return nil }
+                    pendingDuration = duration
+                } else if !trimmed.isEmpty, !trimmed.hasPrefix("#"), let duration = pendingDuration {
+                    if last == nil, let durationMs, let address = convertedJellyfinSegment(
+                        first: trimmed, firstMs: duration, targetMs: targetMs, durationMs: durationMs) {
+                        return URL(string: address, relativeTo: childURL)?.absoluteURL
+                    }
+                    pendingDuration = nil
+                    last = URL(string: trimmed, relativeTo: childURL)?.absoluteURL
+                    if Double(max(0, targetMs)) < segmentStartMs + duration { return last }
+                    segmentStartMs += duration
+                }
+            }
+            return last
+        } catch {
+            return nil
+        }
+    }
+
+    /// The address of the segment at `targetMs`, worked out from the first one. Jellyfin converts at the
+    /// time in this address, so it has to be exact. It cuts a converted video into equal 3-second
+    /// segments. A copied one is cut at its keyframes, at least 6 seconds apart, and returns nil here.
+    /// So does the end of the film, where the last segment is shorter.
+    static func convertedJellyfinSegment(first: String, firstMs: Double, targetMs: Int, durationMs: Int) -> String? {
+        let lengthMs = 3_000, ticksPerMs = 10_000
+        let index = max(0, targetMs) / lengthMs
+        let query = "&runtimeTicks=0&actualSegmentLengthTicks=\(lengthMs * ticksPerMs)"
+        guard firstMs == Double(lengthMs), (index + 1) * lengthMs <= durationMs, first.hasSuffix(query),
+              let name = first.range(of: "/0.mp4?") else { return nil }
+        return first[..<name.lowerBound] + "/\(index).mp4?" + first[name.upperBound...].dropLast(query.count)
+            + "&runtimeTicks=\(index * lengthMs * ticksPerMs)&actualSegmentLengthTicks=\(lengthMs * ticksPerMs)"
+    }
+
+    /// The milliseconds in an `#EXTINF:` line, or nil when it is not a usable duration.
+    private static func segmentDurationMs(_ line: String) -> Double? {
+        let raw = line.dropFirst("#EXTINF:".count).split(separator: ",", omittingEmptySubsequences: false).first ?? ""
+        guard let seconds = Double(raw), seconds.isFinite, seconds > 0 else { return nil }
+        return seconds * 1000
     }
 
     /// Asks once for a media segment, so the server starts converting there. The answer is not used.
@@ -354,9 +414,8 @@ enum HLSSessionPrewarmer {
         for line in playlist.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("#EXTINF:") {
-                let raw = trimmed.dropFirst("#EXTINF:".count).split(separator: ",", omittingEmptySubsequences: false).first ?? ""
-                guard let seconds = Double(raw), seconds.isFinite, seconds > 0 else { return nil }
-                pendingDuration = seconds * 1000
+                guard let duration = segmentDurationMs(trimmed) else { return nil }
+                pendingDuration = duration
             } else if !trimmed.isEmpty, !trimmed.hasPrefix("#"), let duration = pendingDuration {
                 pendingDuration = nil
                 last = URL(string: trimmed, relativeTo: baseURL)?.absoluteURL

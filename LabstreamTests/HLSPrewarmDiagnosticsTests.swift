@@ -70,6 +70,38 @@ struct HLSPrewarmDiagnosticsTests {
         #expect(try await target("one/master.m3u8?a=2") == nil)
     }
 
+    /// #684: Jellyfin converts at the time in the address, so a guess that is off would convert the
+    /// wrong part. Only equal 3-second segments can be worked out from the first one.
+    @Test func jellyfinSegmentIsWorkedOutOnlyForAConvertedVideo() {
+        let first = "hls1/main/0.mp4?PlaySessionId=s&Tag=0.mp4&runtimeTicks=0&actualSegmentLengthTicks=30000000"
+        func segment(_ targetMs: Int, first: String = first, firstMs: Double = 3_000) -> String? {
+            HLSSessionPrewarmer.convertedJellyfinSegment(first: first, firstMs: firstMs, targetMs: targetMs, durationMs: 7_200_500)
+        }
+        #expect(segment(6_000_000) == "hls1/main/2000.mp4?PlaySessionId=s&Tag=0.mp4&runtimeTicks=60000000000&actualSegmentLengthTicks=30000000")
+        #expect(segment(5_999_999)?.hasPrefix("hls1/main/1999.mp4?") == true)
+        #expect(segment(0) == first)
+        #expect(segment(7_199_999)?.hasPrefix("hls1/main/2399.mp4?") == true)
+        #expect(segment(7_200_100) == nil, "the last segment is shorter")
+        #expect(segment(6_000_000, first: first.replacingOccurrences(of: "30000000", with: "60000000"), firstMs: 6_000) == nil)
+        #expect(segment(6_000_000, first: "hls1/main/0.mp4?PlaySessionId=s") == nil)
+    }
+
+    /// #684: the rest of a long playlist is never read. A copied video has uneven segments, so for that
+    /// one the playlist is read as far as the target.
+    @Test func jellyfinTargetReadsNoMoreOfThePlaylistThanItNeeds() async throws {
+        WarmStub.register
+        func target(_ path: String, _ targetMs: Int) async throws -> String? {
+            let url = try #require(URL(string: "https://\(WarmStub.host)/\(path)/master.m3u8?a=1"))
+            return await HLSSessionPrewarmer.jellyfinTargetSegmentURL(playlistURL: url, targetMs: targetMs, durationMs: 7_200_000,
+                                                                      headers: [:], budgetSeconds: 3)?.absoluteString
+        }
+        // Neither stub ever finishes its playlist, so reading on would time out and return nil.
+        #expect(try await target("converted", 6_000_000)
+            == "https://\(WarmStub.host)/converted/hls1/main/2000.mp4?a=1&runtimeTicks=60000000000&actualSegmentLengthTicks=30000000")
+        #expect(try await target("copied", 7_000)
+            == "https://\(WarmStub.host)/copied/hls1/main/1.mp4?a=1&runtimeTicks=62500000&actualSegmentLengthTicks=70000000")
+    }
+
     @Test func queryClassificationUsesNamesNotSecretValues() {
         #expect(HLSSessionPrewarmer.hasStartTimeTicks("segment.ts?sTaRtTiMeTiCkS=PRIVATE_TICKS&api_key=PRIVATE_TOKEN"))
         #expect(!HLSSessionPrewarmer.hasStartTimeTicks("segment.ts?api_key=StartTimeTicks&keep=PRIVATE_TOKEN"))
@@ -176,13 +208,27 @@ private final class WarmStub: URLProtocol, @unchecked Sendable {
         let body = switch name {
         case "master.m3u8" where url.path.hasPrefix("/several/"):
             "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000\nmain.m3u8?a=1\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nlow.m3u8\n"
-        case "master.m3u8" where url.path.hasPrefix("/one/"): "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nmain.m3u8?a=1\n"
+        case "master.m3u8" where !url.path.hasPrefix("/videos/"): "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nmain.m3u8?a=1\n"
         case "master.m3u8": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nmain.m3u8\n"
+        case "main.m3u8" where url.path.hasPrefix("/converted/"):
+            "#EXTM3U\n#EXTINF:3.000000, nodesc\nhls1/main/0.mp4?a=1&runtimeTicks=0&actualSegmentLengthTicks=30000000\n#EXTINF:3"
+        case "main.m3u8" where url.path.hasPrefix("/copied/"):
+            """
+            #EXTM3U
+            #EXTINF:6.250000, nodesc
+            hls1/main/0.mp4?a=1&runtimeTicks=0&actualSegmentLengthTicks=62500000
+            #EXTINF:7.000000, nodesc
+            hls1/main/1.mp4?a=1&runtimeTicks=62500000&actualSegmentLengthTicks=70000000
+            #EXTINF:6
+            """
         case "main.m3u8": "#EXTM3U\n#EXTINF:2,\nhls1/main/0.ts\n#EXTINF:2,\nhls1/main/1.ts\n#EXTINF:2,\nhls1/main/2.ts\n#EXT-X-ENDLIST\n"
         default: "segment"
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        let endless = ["/converted/main.m3u8", "/copied/main.m3u8"].contains(url.path)
+        // URLSession holds back the first few hundred bytes, so send more than that.
+        client?.urlProtocol(self, didLoad: Data((endless ? body + "\n#" + String(repeating: "x", count: 4_096) : body).utf8))
+        guard !endless else { return }
         client?.urlProtocolDidFinishLoading(self)
     }
 }
