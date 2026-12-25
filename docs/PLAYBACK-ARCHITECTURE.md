@@ -124,9 +124,25 @@ silently encoding or discarding a track. Maximum (Transcode) explicitly forces v
 An approval travels only through the captured, current-session reopener; stale generations
 cannot approve another playback request. These changes remain under live acceptance.
 
-Jellyfin VOD playlists describe the full timeline. Both copy and encoded playback use a
-client seek on readiness; `StartTimeTicks` must not reach dynamic segment requests. Copy
-playback is not treated as server-primed merely because it owns an FFmpeg audio/remux job.
+Jellyfin VOD playlists describe the full timeline, for both copy and encoded playback.
+`StartTimeTicks` must not reach dynamic segment requests. Copy playback is not treated as
+server-primed merely because it owns an FFmpeg audio/remux job.
+
+Jellyfin converts from whichever segment is requested first, so a resumed or reopened stream
+must ask for its target before anything else. The controller does two things (#380):
+
+- It sets the start position on the `AVPlayerItem` before attaching it. Otherwise AVPlayer
+  plays the opening first, and Jellyfin converts segment 0, discards that work and starts again.
+  The client seek on readiness remains as the fallback.
+- As the player attaches, it requests the target segment itself. AVPlayer asks for the
+  `init` header and the target together, and when the header arrives first Jellyfin again starts
+  from zero. To stay ahead of AVPlayer it reads the master and child playlists at once, deriving
+  the child address and using it only when the master confirms it. Playback never waits for this
+  request. It is skipped when the master has several variants, and cancelled whenever the player
+  is detached.
+
+Jellyfin keeps a separate conversion for each user agent, so both requests must send the same
+one. A different user agent converts the segment twice and is slower than not asking at all.
 
 Jellyfin HLS reopens keep AVPlayer’s automatic waiting enabled with a 12-second forward
 buffer target for both copied and encoded video. With waiting disabled, the player could
@@ -214,16 +230,16 @@ Current invariants:
 - `HLSSessionPrewarmer` is lane-specific rather than a universal HLS prerequisite. Plex uses
   its full 20-second budget only when the selected quality is Original (Direct Stream).
   Outside native full-timeline lanes, Emby gives nonzero transcode resume/reopen targets
-  an 8-second head start. A verified fragmented-MP4 copy child uses a target warm instead (#421).
-  The child is already a media playlist, so the generic prewarm would request segment 0 and start
-  a transcode from zero that races AVPlayer's seek target; the prewarmer now refuses any
-  non-master start playlist. The target warm reads the full-timeline playlist, then fully fetches
-  the segment containing the target, so Emby's job already runs there when AVPlayer requests
-  `init.mp4`. Without it, an `init.mp4` and a target-segment request arriving together started a
-  job from zero, stalled the target for about 20 seconds, and restarted the encoder on every
-  later segment, dropping audio each time (#420). Absent/zero-resume AV1 transcodes instead warm the same session
-  for up to 20 seconds without the proxy ([evidence and limits](https://github.com/jlipworth/Labstream/blob/main/docs/research/emby-av1-startup.md)).
-  Jellyfin skips legacy priming and client-seeks its VOD timeline.
+  an 8-second head start with a target warm. It reads the full-timeline playlist, following a
+  master to its child, then fully fetches the segment containing the target, so Emby's job already
+  runs there when AVPlayer asks. It never requests segment 0. For an encoded stream that would
+  convert the opening and throw it away (#380). For a verified fragmented-MP4 copy child it would
+  start a transcode from zero that races the target (#421): an `init.mp4` and a target-segment
+  request arriving together stalled the target for about 20 seconds, and restarted the encoder on
+  every later segment, dropping audio each time (#420). The generic prewarm still polls segment 0,
+  so it refuses any non-master start playlist. Absent/zero-resume AV1 transcodes use it to warm the
+  same session for up to 20 seconds without the proxy ([evidence and limits](https://github.com/jlipworth/Labstream/blob/main/docs/research/emby-av1-startup.md)).
+  Jellyfin attaches at once and [requests its target alongside](#jellyfin).
   All prewarm outcomes are soft and AVPlayer still gets a chance to load.
 - After the nonzero-offset Emby prewarm, the controller stands up `MediaSessionProxy` to
   strip `starttimeticks` from the playlist and inject a playlist start-time offset, then

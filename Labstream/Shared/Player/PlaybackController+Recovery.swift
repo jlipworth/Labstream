@@ -803,6 +803,7 @@ extension PlaybackController {
         activeFinalTargetRebuildGeneration = nil
         player.pause()
         removeObservers()
+        cancelTargetConversion()
         player.replaceCurrentItem(with: nil)
         stopRemoteHLSProxyIfNeeded()
         timeline.report(state: .stopped, force: true, positionMs: resumeMs)
@@ -1431,6 +1432,7 @@ extension PlaybackController {
         playbackGeneration += 1
         let generation = playbackGeneration
         lastPrimedOffsetMs = offsetMs
+        cancelTargetConversion()
         var priorStop = didStopRemoteSession ? nil : onStopRemoteSession
         let priorPlaySessionId = remotePlaySessionId
         // Detach the old AVPlayerItem before asking the remote backend for a replacement stream. The

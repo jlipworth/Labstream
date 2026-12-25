@@ -243,7 +243,11 @@ enum HLSSessionPrewarmer {
     /// also drops audio, #420). Serving the target segment first leaves a job running at the
     /// target, so AVPlayer's init request joins it. The whole segment is read because a client
     /// disconnect mid-segment can make Emby restart its encoder (#305). Soft, like `prewarm`.
-    static func warmTargetSegment(mediaPlaylistURL: URL,
+    ///
+    /// Encoded streams use this too (#380). Emby numbers segments over the full timeline, so
+    /// polling segment 0 converts the opening and throws it away. `playlistURL` may be a master,
+    /// whose first child is then followed.
+    static func warmTargetSegment(playlistURL: URL,
                                   targetMs: Int,
                                   headers: [String: String],
                                   budgetSeconds: Double = 8,
@@ -254,10 +258,8 @@ enum HLSSessionPrewarmer {
             return Double(components.seconds) + Double(components.attoseconds) / 1e18
         }
         func remaining() -> Double { budgetSeconds - elapsed() }
-        guard let playlist = await fetchPlaylist(mediaPlaylistURL, headers: headers, timeout: remaining(),
-                                                 phase: .child, observe: observe),
-              let segmentURL = segmentURL(containingMs: targetMs, inMediaPlaylist: playlist,
-                                          baseURL: mediaPlaylistURL) else {
+        guard let segmentURL = await targetSegmentURL(playlistURL: playlistURL, targetMs: targetMs, headers: headers,
+                                                      budgetSeconds: budgetSeconds, observe: observe) else {
             return Result(outcome: .playlistUnavailable, elapsedSeconds: elapsed(), polls: 0)
         }
         var polls = 0
@@ -270,6 +272,51 @@ enum HLSSessionPrewarmer {
             try? await Task.sleep(for: .milliseconds(500))
         }
         return Result(outcome: Task.isCancelled ? .cancelled : .timedOut, elapsedSeconds: elapsed(), polls: polls)
+    }
+
+    /// Reads the playlists up to the segment that contains `targetMs`, without requesting any media.
+    static func targetSegmentURL(playlistURL: URL, targetMs: Int, headers: [String: String],
+                                 budgetSeconds: Double,
+                                 observe: (@Sendable (Observation) -> Void)? = nil) async -> URL? {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(budgetSeconds))
+        func remaining() -> Double {
+            let left = ContinuousClock.now.duration(to: deadline).components
+            return Double(left.seconds) + Double(left.attoseconds) / 1e18
+        }
+        guard let start = await fetchPlaylist(playlistURL, headers: headers, timeout: remaining(),
+                                              phase: .child, observe: observe) else { return nil }
+        guard let childURL = childPlaylistURL(inStartPlaylist: start, baseURL: playlistURL) else {
+            return segmentURL(containingMs: targetMs, inMediaPlaylist: start, baseURL: playlistURL)
+        }
+        guard let child = await fetchPlaylist(childURL, headers: headers, timeout: remaining(),
+                                              phase: .child, observe: observe) else { return nil }
+        return segmentURL(containingMs: targetMs, inMediaPlaylist: child, baseURL: childURL)
+    }
+
+    /// The Jellyfin form of `targetSegmentURL`. It has to finish before AVPlayer has read the same two
+    /// playlists, so it reads them together: Jellyfin serves the child of `master.m3u8` as `main.m3u8`
+    /// with the same query. Returns nil unless the master confirms that and has no other variant,
+    /// because AVPlayer might pick the other one.
+    static func jellyfinTargetSegmentURL(playlistURL: URL, targetMs: Int, headers: [String: String],
+                                         budgetSeconds: Double) async -> URL? {
+        guard playlistURL.lastPathComponent == "master.m3u8",
+              var components = URLComponents(url: playlistURL, resolvingAgainstBaseURL: false) else {
+            return await targetSegmentURL(playlistURL: playlistURL, targetMs: targetMs, headers: headers,
+                                          budgetSeconds: budgetSeconds)
+        }
+        components.percentEncodedPath = String(components.percentEncodedPath.dropLast("master.m3u8".count)) + "main.m3u8"
+        guard let childURL = components.url else { return nil }
+        async let masterText = fetchPlaylist(playlistURL, headers: headers, timeout: budgetSeconds, phase: .master, observe: nil)
+        async let childText = fetchPlaylist(childURL, headers: headers, timeout: budgetSeconds, phase: .child, observe: nil)
+        guard let master = await masterText, let child = await childText,
+              master.components(separatedBy: "#EXT-X-STREAM-INF:").count == 2,
+              childPlaylistURL(inStartPlaylist: master, baseURL: playlistURL) == childURL else { return nil }
+        return segmentURL(containingMs: targetMs, inMediaPlaylist: child, baseURL: childURL)
+    }
+
+    /// Asks once for a media segment, so the server starts converting there. The answer is not used.
+    static func requestSegment(_ url: URL, headers: [String: String], timeout: Double = 30) async {
+        _ = await probeServed(url, headers: headers, fully: true, timeout: timeout, phase: .segment, observe: nil)
     }
 
     // MARK: - Playlist parsing (line-oriented; PMS output is simple)

@@ -528,9 +528,11 @@ extension PlaybackController {
             recordPlaybackDiagnostic("playback.start_path", fields: fields)
         }
 
-        let options: [String: Any]? = headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers]
-        let asset = AVURLAsset(url: url, options: options)
+        var options: [String: Any] = headers.isEmpty ? [:] : ["AVURLAssetHTTPHeaderFieldsKey": headers]
+        if startsItemAtResumeOffset { options[AVURLAssetHTTPUserAgentKey] = streamUserAgent }
+        let asset = AVURLAsset(url: url, options: options.isEmpty ? nil : options)
         let playerItem = AVPlayerItem(asset: asset)
+        startConversionAtResumePoint(url, headers: headers, resumeOffsetMs: resumeOffsetMs ?? item.viewOffset)
         load(playerItem, resumeOffsetMs: resumeOffsetMs ?? item.viewOffset)
     }
 
@@ -556,6 +558,33 @@ extension PlaybackController {
             }
             self.loadRemoteStream(playableURL, headers: headers, resumeOffsetMs: resumeOffsetMs)
         }
+    }
+
+    /// Jellyfin keeps one conversion per user agent, so AVPlayer has to send the same one as
+    /// `startConversionAtResumePoint`. Otherwise the server converts the segment twice.
+    var streamUserAgent: String { "\(identity.product)/\(identity.version)" }
+
+    /// AVPlayer asks for the stream's header and the segment at the resume point together. When the
+    /// header arrives first, Jellyfin starts converting at zero and has to start again at the
+    /// target (#380). This asks for the target segment while AVPlayer is still setting up, so that
+    /// request arrives first and the header joins the same conversion. Playback never waits for it,
+    /// and if it fails the player still starts at the resume point. Whatever detaches the player
+    /// cancels it, so it cannot restart a conversion on a stopped session.
+    func startConversionAtResumePoint(_ url: URL, headers: [String: String], resumeOffsetMs: Int?) {
+        cancelTargetConversion()
+        guard startsItemAtResumeOffset, let resumeOffsetMs, resumeOffsetMs > 0 else { return }
+        let headers = headers.merging(["User-Agent": streamUserAgent]) { _, new in new }
+        targetConversionTask = Task.detached {
+            guard let segment = await HLSSessionPrewarmer.jellyfinTargetSegmentURL(
+                playlistURL: url, targetMs: resumeOffsetMs, headers: headers, budgetSeconds: 8),
+                !Task.isCancelled else { return }
+            await HLSSessionPrewarmer.requestSegment(segment, headers: headers)
+        }
+    }
+
+    func cancelTargetConversion() {
+        targetConversionTask?.cancel()
+        targetConversionTask = nil
     }
 
     func playableRemoteStreamURL(_ url: URL,
@@ -734,37 +763,22 @@ extension PlaybackController {
         } else {
             observer = nil
         }
-        // #421: a verified Emby copy child is already a media playlist. The generic prewarm
-        // would request its segment 0 and start a transcode from zero that races the seek
-        // target. Instead serve the target segment itself, so the job already runs at the
-        // target when AVPlayer's init.mp4 request arrives (see warmTargetSegment).
-        if mediaBrowserSession?.backend == .emby, mediaBrowserVideoCopyEnforced {
-            let warm = await HLSSessionPrewarmer.warmTargetSegment(
-                mediaPlaylistURL: EmbyVideoCopyPolicy.fullTimelineURL(url) ?? url,
-                targetMs: resumeOffsetMs, headers: headers, budgetSeconds: 8, observe: observer)
-            guard !Task.isCancelled, generation == playbackGeneration else { return nil }
-            playbackLog.notice("remote.emby_copy_target_warm outcome=\(warm.outcome.rawValue, privacy: .public) polls=\(warm.polls, privacy: .public)")
-            recordPlaybackDiagnostic("playback.emby_copy_target_warm", fields: [
-                "outcome": .label(warm.outcome.rawValue),
-                "elapsed_ms": .int(Int(warm.elapsedSeconds * 1000)),
-                "polls": .int(warm.polls),
-                "target": .millisecondsBucket(resumeOffsetMs),
-            ])
-        } else {
-            let prewarm = await HLSSessionPrewarmer.prewarm(startURL: primedURL,
-                                                            headers: headers,
-                                                            budgetSeconds: 8,
-                                                            observe: observer)
-            guard !Task.isCancelled, generation == playbackGeneration else { return nil }
-            recordPlaybackDiagnostic("playback.remote_prewarm", fields: [
-                "outcome": .label(prewarm.outcome.rawValue),
-                "elapsed_ms": .int(Int(prewarm.elapsedSeconds * 1000)),
-                "polls": .int(prewarm.polls),
-                "target": .millisecondsBucket(resumeOffsetMs),
-            ])
-            NSLog("PlaybackController: remote transcode prewarm %@ after %.1fs (%d polls) (#196)",
-                  prewarm.outcome.rawValue, prewarm.elapsedSeconds, prewarm.polls)
-        }
+        // Serve the segment at the target, never segment 0. Emby numbers segments over the full
+        // timeline, so segment 0 is the opening of the title. For a copied stream it would also
+        // start a transcode that races the target (#421). For an encoded one Emby would convert
+        // the opening, throw it away and start again at the target (#380).
+        let copiesVideo = mediaBrowserVideoCopyEnforced
+        let warm = await HLSSessionPrewarmer.warmTargetSegment(
+            playlistURL: EmbyVideoCopyPolicy.fullTimelineURL(url) ?? url,
+            targetMs: resumeOffsetMs, headers: headers, budgetSeconds: 8, observe: observer)
+        guard !Task.isCancelled, generation == playbackGeneration else { return nil }
+        playbackLog.notice("remote.emby_target_warm copy=\(copiesVideo, privacy: .public) outcome=\(warm.outcome.rawValue, privacy: .public) polls=\(warm.polls, privacy: .public)")
+        recordPlaybackDiagnostic(copiesVideo ? "playback.emby_copy_target_warm" : "playback.remote_prewarm", fields: [
+            "outcome": .label(warm.outcome.rawValue),
+            "elapsed_ms": .int(Int(warm.elapsedSeconds * 1000)),
+            "polls": .int(warm.polls),
+            "target": .millisecondsBucket(resumeOffsetMs),
+        ])
 
         let proxy = MediaSessionProxy(strippedPlaylistQueryItemNames: ["starttimeticks"],
                                       injectedPlaylistStartTimeOffsetSeconds: Double(resumeOffsetMs) / 1000.0)
