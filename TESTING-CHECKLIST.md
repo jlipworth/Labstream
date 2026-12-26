@@ -755,6 +755,9 @@ Run the common music rows against Plex and at least one Jellyfin and Emby librar
 - [ ] Select Clear Queue while an addition is loading. Only the current song remains,
       even after the late result arrives. Release a seek after the song changes and
       check that the new song starts at its own position.
+- [ ] Play an album whose songs run together. The next song follows without a loading gap,
+      and the lock screen artwork stays. Near the end of a song, change the queue, shuffle or
+      repeat. The song shown as next is the one that plays. Each song counts as one play.
 - [ ] In expanded song results, tap tracks at positions 20 and 21. Both start the selected
       song. A missing Plex metadata row must not substitute a different track.
 - [ ] On iPhone, Duo and iPad, open Now Playing in both appearances. The five transport

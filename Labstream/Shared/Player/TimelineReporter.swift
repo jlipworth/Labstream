@@ -102,10 +102,12 @@ final class TimelineReporter {
     }
 
     /// Send a timeline heartbeat. Skips when nothing meaningful changed (same state
-    /// within the same second bucket) unless `force` is set.
+    /// within the same second bucket) unless `force` is set. Pass the position and duration
+    /// when the player has already moved on to another item.
     func report(state: TimelineRequest.State,
                 force: Bool,
-                positionMs positionOverrideMs: Int? = nil) {
+                positionMs positionOverrideMs: Int? = nil,
+                durationMs durationOverrideMs: Int? = nil) {
         let remoteProgressSession = mediaBrowserProgressSession?()
         // Local-file playback has no server session to report to.
         guard server != nil && token != nil || remoteProgressSession != nil else { return }
@@ -115,7 +117,7 @@ final class TimelineReporter {
         // the user leaves (even if we never reached the readiness gate).
         if !isReadyForReporting && state != .stopped { return }
 
-        let durationMs = item.duration
+        let durationMs = item.duration ?? durationOverrideMs
             ?? Int((player.currentItem?.duration.seconds ?? 0).isFinite ? (player.currentItem?.duration.seconds ?? 0) * 1000 : 0)
         // Guard against duration=0 heartbeats slipping through (e.g. a .stopped before
         // the gate opened with no known item duration).

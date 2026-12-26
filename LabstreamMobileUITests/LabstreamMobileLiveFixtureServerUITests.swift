@@ -407,6 +407,36 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Open Now Playing"].firstMatch.waitForNonExistence(timeout: 5))
     }
 
+    /// Leaves the last two 20-second songs alone, then checks the end of the queue. The
+    /// `music.track_started` diagnostics show the time between the songs.
+    @MainActor
+    func testAlbumContinuesByItselfAndStopsAtTheEnd() throws {
+        let app = try launch("jellyfin")
+        tab("Music", in: app).tap()
+        let album = titleButton(app, "First Light")
+        XCTAssertTrue(album.waitForExistence(timeout: 20))
+        scroll(to: album, in: app)
+        album.tap()
+        let song = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "First Light Track 04")).firstMatch
+        XCTAssertTrue(song.waitForExistence(timeout: 10))
+        scroll(to: song, in: app)
+        song.tap()
+        let now = miniPlayer("First Light Track 04", in: app)
+        XCTAssertTrue(now.waitForExistence(timeout: 15))
+        now.tap()
+        checkpoint("music-before-next-song")
+        let pause = app.buttons["Pause"].firstMatch
+        // Up Next lists the song too, so ask the title.
+        let next = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == %@ AND label == %@", "nowPlaying.title", "First Light Track 05")).firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 30))
+        XCTAssertTrue(pause.waitForExistence(timeout: 5), "the next song plays")
+        checkpoint("music-after-next-song")
+        XCTAssertTrue(pause.waitForNonExistence(timeout: 35), "playback stops after the last song")
+        app.buttons["Play"].firstMatch.tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 10), "Play starts the album again")
+    }
+
     @MainActor
     func testMoviePlaybackPausesMusicUntilExplicitResume() throws {
         let app = try launch("jellyfin")
