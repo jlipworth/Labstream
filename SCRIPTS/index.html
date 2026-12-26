@@ -1,0 +1,2442 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Native Apple-platform client for your own Plex, Jellyfin, or Emby server.">
+      
+      
+      
+        <link rel="canonical" href="https://jlipworth.github.io/Labstream/SCRIPTS/">
+      
+      
+        <link rel="prev" href="../MACOS-CI/">
+      
+      
+        <link rel="next" href="../ARCHITECTURE/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Scripts catalog - Labstream</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#scripts" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Labstream" class="md-header__button md-logo" aria-label="Labstream" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Labstream
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Scripts catalog
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/jlipworth/Labstream" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jlipworth/Labstream
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Labstream" class="md-nav__button md-logo" aria-label="Labstream" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Labstream
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/jlipworth/Labstream" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jlipworth/Labstream
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../support/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Support & troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../SETTINGS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Settings reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../REPORTING-BUGS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Report a bug
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../privacy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Privacy policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../credits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Credits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../RELEASES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release and App Store status
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../app-store-exception/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    License exception
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Project policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/jlipworth/Labstream/blob/main/SECURITY.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/jlipworth/Labstream/blob/main/CODE_OF_CONDUCT.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Code of conduct
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/jlipworth/Labstream/blob/main/LICENSE" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GPLv3 license
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../CONTRIBUTING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../DEVELOPMENT/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Development setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_4_3" id="__nav_4_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platform targets
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Platform targets
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../MOBILE-IOS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    iOS and iPadOS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../TVOS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    tvOS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../MACOS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    macOS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4_4" id="__nav_4_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testing and release
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Testing and release
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../TESTING-STRATEGY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testing strategy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../AGENT-PLAYBACK-TROUBLESHOOTING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Agent playback troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../MEDIA-CORPUS-TESTING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Private media corpus
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../HEADLESS-PLAYBACK-TESTING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Headless playback testing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../APP-STORE-SCREENSHOTS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    App Store screenshots
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../COMPILE-PERFORMANCE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compile performance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../MACOS-CI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Native macOS CI
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Scripts catalog
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Scripts catalog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#workflow-inspection-and-continuity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Workflow inspection and continuity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#build-and-validation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Build and validation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#simulator-and-worktree-helpers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Simulator and worktree helpers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#local-mac-development" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Local Mac development
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#physical-device-deployment-and-evidence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Physical-device deployment and evidence
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#simulator-download-probes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Simulator download probes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#local-fixture-servers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Local fixture servers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#opt-in-live-server-probes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Opt-in live-server probes
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Opt-in live-server probes">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#plex-decisions-browsing-state-and-downloads" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Plex decisions, browsing, state, and downloads
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#playback-and-subtitle-media-plane-probes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Playback and subtitle media-plane probes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#emby" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Emby
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#jellyfin" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Jellyfin
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#live-suites-without-a-wrapper" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Live suites without a wrapper
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../CODE-MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Code map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../BACKENDS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backends
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../PLAYBACK-ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Playback
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../DOWNLOADS-OFFLINE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Downloads & offline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../MUSIC-DESIGN/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Music
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../PERSISTENCE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Persistence
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../SYSTEM-INTEGRATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    System integration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../DIAGNOSTICS-PRIVACY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Diagnostics & privacy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#workflow-inspection-and-continuity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Workflow inspection and continuity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#build-and-validation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Build and validation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#simulator-and-worktree-helpers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Simulator and worktree helpers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#local-mac-development" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Local Mac development
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#physical-device-deployment-and-evidence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Physical-device deployment and evidence
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#simulator-download-probes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Simulator download probes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#local-fixture-servers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Local fixture servers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#opt-in-live-server-probes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Opt-in live-server probes
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Opt-in live-server probes">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#plex-decisions-browsing-state-and-downloads" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Plex decisions, browsing, state, and downloads
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#playback-and-subtitle-media-plane-probes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Playback and subtitle media-plane probes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#emby" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Emby
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#jellyfin" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Jellyfin
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#live-suites-without-a-wrapper" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Live suites without a wrapper
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="scripts">Scripts<a class="headerlink" href="#scripts" title="Permanent link">&para;</a></h1>
+<p>Repository utilities for validation, simulator/worktree hygiene, local host runs, device deploys,
+privacy-safe evidence collection, and opt-in live-server probes. Scripts that need real servers read
+gitignored environment files; keep tokens, server URLs, item IDs, device IDs, generated logs, and
+media details out of commits and public issues.</p>
+<h2 id="workflow-inspection-and-continuity">Workflow inspection and continuity<a class="headerlink" href="#workflow-inspection-and-continuity" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>workspace-status.py [--offline] [--issue N] [--json]</code> — read-only worktrees, dirt,
+  upstream divergence, PRs and explicit issue references, local checkpoints/receipts, and
+  repository-recorded release evidence. Does not fetch or query App Store Connect. API
+  failures are reported as unavailable, not as an empty backlog.</li>
+<li><code>issues.py [--repo OWNER/REPO] [--json] find WORDS...</code> and <code>show N</code> — read-only
+  GitHub issue search over open and recently closed issues, including comment-only matches
+  and full comments for the selected results. Pagination/search limits fail explicitly.</li>
+<li><code>ci-wait.py --commit SHA --branch BRANCH [--require CONTEXT]</code> — exact-commit CI
+  statuses/checks through the existing <code>gh</code> login. Defaults to Woodpecker push hygiene and
+  PMSKit contexts; include the docs context when applicable. No restarts or writes.</li>
+<li><code>xcodebuild-lease.py [--lock PATH] run --lane NAME [--wait-timeout S] -- COMMAND...</code>,
+  <code>status</code> and <code>held</code> — shared host lock across worktrees (backed by the internal <code>xcode_lease.py</code>
+  library module). Requests queue in registration order per lock path. The default wait
+  is 3,600 seconds. <code>--wait-timeout 0</code> tries once without passing queued work. Timeout exits 75.
+  <code>status</code> includes hold time, queue positions and wait times. <code>held</code> exits 0 when the
+  calling process inherited the lease, so nested wrappers reuse the same turn. See
+  <a href="../DEVELOPMENT/#shared-xcode-host-lease">hosted checks and per-platform runs</a>.</li>
+<li><code>workflow-state.py</code> — worktree-local validation/docs receipts, resume checkpoints and
+  stable review finding IDs. <code>show</code> is read-only. Other subcommands explicitly write only
+  the local store, defaulting to ignored <code>build/workflow/state.json</code>.</li>
+<li><code>workflow_common.py</code> — internal read-only Git/GitHub helper library shared by the workflow
+  inspection scripts; not a standalone CLI.</li>
+</ul>
+<p>Commands and limitations: <a href="../DEVELOPMENT/#workflow-status-and-review-evidence">workflow status and review evidence</a>.</p>
+<h2 id="build-and-validation">Build and validation<a class="headerlink" href="#build-and-validation" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>xcodebuild-versioned.sh</code> — wraps <code>xcodebuild</code> and stamps a source-derived internal Build ID.</li>
+<li><code>build-version-args.sh</code> — prints the version/build arguments used by the wrapper and deploy scripts.</li>
+<li><code>ci-hygiene.sh</code> — repository privacy, signing, placeholder, and tooling guardrails. It also runs
+  the <code>scripts/tests</code> suite and, when <code>mkdocs.yml</code> is present, the published-docs gate (<code>mkdocs build
+  --strict</code>, <code>check-doc-links.py --site-dir site</code>, and <code>check-docs-mermaid.py</code>). Private forbidden
+  strings (real hostnames, IPs, and similar) are never hardcoded; the redaction scan adds them from
+  the gitignored <code>ci-hygiene.local</code> (one string per line; <code>#</code> comments and blank lines ignored; the
+  scan fails if this file is ever tracked), from a file named by <code>CI_EXTRA_FORBIDDEN_FILE</code>, and from
+  newline-separated <code>CI_EXTRA_FORBIDDEN</code>. <code>publication-audit.py</code> also reads <code>ci-hygiene.local</code>.
+  A source guard also fails any download status or lifecycle write that bypasses the lifecycle
+  reducer (submit a <code>DownloadLifecycleEvent</code> instead).</li>
+<li><code>tla_configs.py</code> — resolves and materializes TLA+ configs from per-folder <code>configs.json</code>
+  manifests (or standalone <code>.cfg</code> files) into <code>build/tla/generated-cfgs/</code> for <code>check-tla-specs.sh</code>.</li>
+<li><code>check-tla-specs.sh</code> — parses (SANY) and model-checks (TLC) the TLA+ specs under <code>specs/</code>. With
+  no arguments it runs every module and every default-tier config discovered recursively under
+  <code>specs/&lt;area&gt;/&lt;module&gt;/</code> (layout in <code>specs/README.md</code>) from per-folder <code>configs.json</code> manifests
+  materialized through <code>tla_configs.py</code> (standalone <code>.cfg</code> files are also supported); pass
+  <code>configs.json</code>, logical <code>.cfg</code> or <code>.tla</code> paths, a module folder, or any directory to run a
+  subset, or <code>--list</code> to print the configs that would run. The runner uses the PMSKit tests to
+  generate <code>DownloadsReducerTable</code> and <code>DownloadsPresentationTable</code> on demand, then checks
+  each SHA-256 against its pinned digest. SANY and TLC run inside each
+  folder with <code>-DTLA-Library</code> set to the area's <code>base/</code> folder (plus <code>build/tla/generated</code> when
+  applicable), so shared modules resolve from any module folder. Each config's TLC log is kept at
+  <code>build/tla/&lt;area&gt;/&lt;module&gt;/&lt;cfg&gt;/tlc.log</code>. It downloads the
+  pinned <code>tla2tools.jar</code> (v1.7.4) into the gitignored <code>build/tla/</code> and refuses a jar whose SHA-256
+  differs. Java comes from Homebrew's keg-only <code>openjdk</code> unless <code>JAVA</code> is set (<code>/usr/bin/java</code> is a
+  stub); with no usable JDK it exits 2 with a message and never reports a pass. Each config
+  declares <code>spec</code> and <code>expect</code> (<code>"pass"</code> or <code>"violation &lt;Property&gt;"</code>) in <code>configs.json</code> (or
+  <code>\* SPEC:</code> / <code>\* EXPECT:</code> headers in a standalone <code>.cfg</code>); the script exits 1 on a parse error
+  or when a run ends differently, and prints the
+  counterexample. It fails a config unless TLC's exit status, banner and clean finish agree with
+  its expected outcome, so a crash or a truncated log after the expected banner is a failure for
+  <code>violation</code> configs too. The run's outcome kind (pass, violation, broken) and the violated
+  property are compared separately, so a broken run never matches any expectation, and the outcome
+  words (<code>pass</code>, <code>BROKEN</code>, <code>broken</code>, <code>violation</code>) are rejected as property names (exit 2). A
+  violated liveness property is <code>TEMPORAL</code> (TLC does not name it); a
+  liveness expectation over several properties names the failing one
+  (<code>violation TEMPORAL &lt;Property&gt;</code>) and is checked in two runs. Run one instance per worktree at
+  a time: two runs share the <code>build/tla/</code> log folders and report wrong results. A config with
+  <code>"tier": "deep"</code> (or <code>\* TIER: deep</code> in a standalone <code>.cfg</code>) is skipped unless <code>--deep</code> (run
+  everything), <code>--deep-only</code>, <code>TLC_TIER=deep|deep-only</code>, or that logical <code>.cfg</code> itself is named.
+  <code>TLC_WORKERS</code> (default <code>auto</code>) and <code>TLC_HEAP</code> (default <code>4g</code>) tune TLC; when several checks share
+  a machine use <code>TLC_WORKERS=2 TLC_HEAP=2g</code>. The downloads model is described in
+  <code>docs/DOWNLOADS-OFFLINE.md#formal-model-tla</code>.</li>
+<li><code>check-tla-drift.py</code> — fails when a Swift file that a spec models changed and the spec did not.
+  Each module under <code>specs/</code> lists the files it models on <code>\* MODELS: &lt;repo-relative path&gt;</code> lines.
+  For a commit range (default <code>origin/main...HEAD</code>; also <code>BASE..HEAD</code> or a bare base) a changed
+  modelled file needs an update for each owner. The declaring module, an imported helper
+  (<code>EXTENDS</code> or <code>INSTANCE</code>), or a config that runs the module counts. A README or a config
+  for a neighboring module does not. Alternatively, every commit that touches the file can
+  carry a <code>Spec-Unaffected: &lt;reason&gt;</code> trailer. It reads specs and modelled files from the range's head commit (never the checkout),
+  requires a trailer or a spec change for a merge commit's own edits (git 2.36 or later), and
+  counts a removed or moved config for the module it ran. It also fails on a <code>MODELS:</code> line that
+  names a missing file. <code>--list</code> prints the model map (from <code>HEAD</code>). Exit 2 means the range could not be read (for example <code>origin/main</code> is not fetched); that
+  is an error, not a pass. It is not part of <code>ci-hygiene.sh</code>, which checks the tree as it is and
+  runs in clones that have no base branch; CI runs it from <code>.woodpecker/tla-drift.yml</code> (pull
+  requests, measured from the pull request's own target branch) and <code>.woodpecker/tla.yml</code>.</li>
+<li><code>testflight-release.py</code> — preflight, archive, validate, upload, status, <code>select-build</code>,
+  <code>distribute</code> (to an internal TestFlight group via <code>--group</code>), <code>ship</code> (on-demand archive, validate,
+  upload, wait, distribute, then prune), and <code>prune-archives</code> for the coordinated App Store targets.
+  <code>--build-number &lt;n|auto&gt;</code> overrides CFBundleVersion; <code>auto</code> stamps the HEAD commit count. Reads
+  the App Store Connect API key from 1Password at run time (configured in the gitignored
+  <code>asc.local.env</code>) and masks account identifiers. <code>--yes</code> is required for upload, build selection,
+  distribution, <code>ship</code>, and archive deletion; without it those commands are dry runs or refusals.
+  It never submits for review. See
+  <a href="../RELEASES/#coordinated-publication-sequence">Releases</a>.</li>
+<li><code>asc-digest.py</code> — read-only, private daily App Store Connect digest: new customer reviews,
+  diagnostic signatures for the newest builds of the current version per platform, and TestFlight
+  crash/screenshot feedback. Reuses the <code>testflight-release.py</code> credentials, issues only <code>GET</code>
+  requests, and writes <code>digest.md</code>/<code>digest.json</code> under the gitignored <code>artifacts/asc-digest/&lt;date&gt;/</code>
+  while printing counts only. <code>--since Nd|Nh|&lt;ISO date&gt;</code> (default <code>1d</code>), <code>--all</code> ignores the
+  seen-state file, <code>--version</code>, <code>--logs</code>, and <code>--attachments</code>. See
+  <a href="../RELEASES/#after-launch-monitoring">After launch: monitoring</a>.</li>
+<li><code>feedback-triage.py</code> — maintainer helpers for incoming feedback, dry-run unless <code>--yes</code>:
+  <code>label</code> adds <code>platform:*</code> and <code>backend:*</code> labels to open issues filed through the app's
+  <strong>Report a problem</strong> form (label <code>via-app</code>) from the form's "App and device" line; <code>draft</code> turns
+  the newest <code>asc-digest.py</code> digest into one private issue draft per TestFlight feedback item and
+  App Store review under <code>artifacts/asc-digest/&lt;date&gt;/drafts/</code>; <code>file &lt;draft&gt;</code> creates the issue
+  once the maintainer has written a title and a summary in their own words. Tester and reviewer
+  text stays below the draft's private marker and is never sent.</li>
+<li><code>symbolicate-report.py</code> — resolves the <code>Binary +0x&lt;offset&gt;</code> crash frames of a pasted diagnostic
+  report against a build's dSYM (<code>--archive &lt;.xcarchive&gt;</code> or <code>--dsym</code>) with <code>atos</code>, and warns when
+  the report's app binary UUID is not in that dSYM.</li>
+<li><code>asc-metadata.py</code> — <code>check</code>, <code>pull</code>, <code>diff</code>, and <code>push</code> for the App Store product-page text and
+  review notes kept in <code>appstore/metadata/</code>. Uses the same credentials as <code>testflight-release.py</code>;
+  <code>push</code> is a dry run unless <code>--yes</code>. Never reads or stores review contact details, demo
+  credentials, or the review server address.</li>
+<li><code>asc-screenshots.py</code> — <code>status</code> lists the screenshot sets of each platform's editable App Store
+  version; <code>upload EXPORT_DIR…</code> replaces the sets named by the exports' file-name prefixes
+  (iPhone 6.3-inch and 6.9-inch, iPad 13-inch, Apple TV, Vision Pro, Mac) with their JPEGs. It
+  prints the plan unless <code>--yes</code>, refuses iPhone Duo exports and wrong-sized or alpha images, and
+  uses the same credentials as <code>testflight-release.py</code>.</li>
+<li><code>check-privacy-manifest.py</code> — source check of the shared and tvOS <code>PrivacyInfo.xcprivacy</code>
+  contracts and target membership; with <code>--app TARGET=PATH</code> for all four products it also checks
+  the built app manifests. <code>testflight-release.py validate</code> runs it on archives. It is not Apple's
+  signed-archive privacy report. See
+  <a href="../DEVELOPMENT/#required-reason-privacy-manifest-packaging">privacy manifest packaging</a>.</li>
+<li><code>check-sensitive-paths.py</code> — lists the changed files in a PR (<code>--pr N</code>), a branch (<code>--base REF</code>),
+  or given paths that match <code>.github/triage/sensitive-paths.txt</code>, with their category. Read-only;
+  <code>--exit-code</code> exits 1 on any match.</li>
+<li><code>check-docs-mermaid.py</code> — verifies that published Mermaid source fences become
+  generated Mermaid containers without external script dependencies.</li>
+<li><code>mkdocs_canonical_hook.py</code> — MkDocs hook that applies a page's <code>canonical_url:</code> front matter.
+  <code>docs/privacy.md</code>, <code>docs/support.md</code>, and <code>docs/credits.md</code> use it to name the
+  https://labstream.app/ copies of <code>PRIVACY.md</code>, <code>SUPPORT.md</code>, and <code>CREDITS.md</code> canonical (no
+  redirects); <code>ci-hygiene.sh</code> checks the built tags.</li>
+<li><code>check-doc-links.py</code> — validates repository-local links and Markdown heading anchors across all
+  tracked Markdown, including unpublished research, evidence, and archive lanes.</li>
+<li>Documentation gate: after <code>uv run --with-requirements requirements.txt mkdocs build --strict</code>,
+  run <code>uv run python scripts/check-doc-links.py --site-dir site</code> to validate the rendered Pages
+  links too, then <code>uv run python scripts/check-docs-mermaid.py</code> to verify every published Mermaid
+  fence rendered. The <code>--site-dir</code> check requires the preceding build.</li>
+<li><code>ci-macos-apple-platforms.sh</code> — native-runner preflight, isolated unsigned
+  visionOS/iOS/iPadOS builds, PMSKit tests, evidence, and cleanup. See
+  <a href="../MACOS-CI/"><code>docs/MACOS-CI.md</code></a>.</li>
+<li><code>native-test-matrix.py</code> + <code>native-test-matrix.json</code> — plan smoke, affected and full
+  validation without running tests. Use <code>--include-working-tree</code> for uncommitted changes.
+  <a href="../TESTING-STRATEGY/#run-one-simulator-lane">Run one lane</a> at a time. Each full
+  fixture lane (<code>iphone-ui-full</code>, <code>iphone69-ui-full</code>, <code>ipad-ui-full</code>, <code>duo-ui-full</code>,
+  <code>tvos-ui-full</code> and <code>visionos-ui-full</code>) requires its worktree simulator, its
+  <code>--&lt;platform&gt;-sim-id</code> flag and <code>--allow-simulator</code>. The Mac hosted lane runs natively
+  under development entitlements. Keep normal hosted test parallelism for the final gate.</li>
+<li><code>run-ui-fixtures.sh PLATFORM --allow-simulator</code> — run one full fixture lane or specify
+  <code>all</code> for six sequential simulator runs. The runner holds the host lease through shutdown,
+  uses fresh DerivedData and saves test results and screenshots to <code>build/ui-fixtures/</code>.
+  The <code>ui_fixture_results.py</code> helper checks each export against the selected Swift
+  test classes and their extensions. A full sweep also writes
+  <code>all-&lt;id&gt;/coverage.json</code> with each test's outcome by device. Check
+  <code>animationTimeouts</code> for delays that XCTest reported even when assertions passed.
+  See <a href="../TESTING-STRATEGY/#run-one-simulator-lane">simulator setup and results</a>.</li>
+<li><code>ui-test-checkpoints.py</code> + <code>ui_checkpoint_driver.py</code> — capture the simulator display
+  from the host at each named checkpoint. The driver forwards a held Xcode lease to nested
+  commands. Keep the log private. Only values explicitly supplied for redaction by a calling
+  script are scrubbed. See <a href="../TESTING-STRATEGY/#visionos-xcuitest">visionOS XCUITest</a>.</li>
+<li><code>live-download-queue-check.py</code> — runs the opt-in <code>LabstreamMobileLiveDownloadQueueUITests</code>
+  against the review catalog on this worktree's booted iPhone simulator (<code>--allow-simulator</code>),
+  saving a screenshot per checkpoint under the gitignored <code>artifacts/live-download-queue/</code>. It
+  checks Pause All / Resume All, a download added behind a paused queue, a mixed queue, queued-row
+  posters and the simultaneous-downloads setting with real transfers. Private values come from
+  the gitignored <code>app-review-live.env</code> (template: <code>app-review-live.env.example</code>) and are redacted
+  from its log.</li>
+<li><code>app-review-live.env.example</code> — template for the gitignored <code>app-review-live.env</code> file supplying
+  private review-server credentials to <code>live-download-queue-check.py</code> and
+  <code>app-store-screenshots.py live</code>.</li>
+<li><code>app-store-screenshots.py</code> + <code>app-store-screenshot-specs.json</code> — App Store screenshot exporter.
+  <code>capture</code> runs serial credential-free fixture captures of named scenes (home, library, detail,
+  playback, downloads; no downloads on tvOS) for visionOS, iPhone 6.3- and 6.9-inch, iPad, iPhone
+  Duo outer and inner (appResize proxy), tvOS, and the isolated Mac target; those images are layout
+  evidence only. <code>live start|shot|finish</code> captures an ordinary session launched without arguments
+  for the review catalog; <code>live drive</code> runs the opt-in live-catalog UI test against that process
+  (sign-in from the gitignored <code>app-review-live.env</code>, then Home → Movies → Spring → play) and
+  shoots each scene; for <code>--target macos</code> the same commands drive this worktree's isolated host
+  app through <code>agent-macos-ax-driver.swift live …</code> (Accessibility only, window-only capture sized
+  to 2560 × 1600, no <code>--xctestrun</code>, <code>blocked</code> on a missing host permission or a window that will
+  not keep its size); <code>live start</code> first clears the review account's watch progress so captures are
+  reproducible (<code>--skip-reset</code> keeps it) and <code>--dry-run</code> labels an export as automation evidence only.
+  <code>live start</code> and <code>live drive</code> stop as <code>blocked</code> when an iPhone, iPad or iPhone Duo simulator was
+  left rotated; the opt-in <code>live start --reset-simulator</code> erases it (removing the app and its
+  sign-in). <code>validate</code> checks sizes, alpha, checksums and mode wording; <code>coverage</code>
+  checks every Apple-required display class. It uses exact worktree simulator IDs and exports only
+  JPEGs plus a sanitized manifest. See
+  <a href="../APP-STORE-SCREENSHOTS/">App Store screenshot automation</a>.</li>
+<li><code>app-review-media-provenance.json</code> — checked-in public source, license, and catalog-hash
+  provenance for the licensed App Review/storefront demo media; it is data, not a script, and
+  <code>tests/test_app_store_screenshots.py</code> guards its open capture gate. See
+  <a href="../APP-STORE-SCREENSHOTS/">App Store screenshot automation</a>.</li>
+<li><code>publication-audit.py</code> — audits tracked text, Git history, and optionally GitHub issue text for
+  sensitive publication regressions without echoing matched secrets.</li>
+<li><code>publication-audit-allowlist.json</code> — checked-in, reasoned exceptions for synthetic fixtures and
+  protocol terminology recognized by <code>publication-audit.py</code>; it never contains credentials.</li>
+<li><code>media-corpus.py</code> — read-only, resumable metadata inventory for an authorized Kubernetes media
+  container; it writes only gitignored listing, cache, inventory, representative, and summary
+  artifacts. See the
+  <a href="../MEDIA-CORPUS-TESTING/">private media corpus workflow</a>.</li>
+<li><code>playback-regression.py</code> — bounded, simulator-free synthetic audio/video regression package
+  for a compatible Mac. <code>plan</code> previews commands; <code>run</code> executes known controls and optional
+  codec/multichannel suites; <code>report</code> validates a saved package. See
+  <a href="../HEADLESS-PLAYBACK-TESTING/">Headless playback testing</a>.</li>
+<li><code>playback-coverage.py</code> — maps a private inventory to synthetic fixture families and prioritizes
+  technical combinations using file counts. Family matches never establish library-file playback.</li>
+<li><code>playback-native-control.py</code> — explicit generated-fixture native Mac controls for retained
+  observation, seek/item/cancellation lifecycle, and mixed or asset-track audio taps. Uses only
+  the worktree-staged dev app, exact process identity, bounded logs and a loopback range server;
+  normal app launch is restored afterward. This is not a backend credential runner.</li>
+<li><code>emby-reopen-soak.py</code> — repeats the in-app Emby deep-seek reopen probe on the Mac host dev app
+  (already signed in to Emby) and correlates each run with the lines Emby appended to its server
+  log over <code>kubectl</code>. Counts prewarm, copy-lane retry, render-pipeline failure, audio-queue resync
+  and server transcode-start signals (#420/#421). Raw logs stay under <code>build/emby-reopen-soak/</code>.
+  <code>--query</code> (exact private title) is required; <code>--runs</code>, repeatable <code>--seek-ms</code>, <code>--timeout</code>,
+  <code>--settle</code> and <code>--output</code> tune the run; <code>--kube-context</code>, <code>--namespace</code>, <code>--deployment</code> and
+  <code>--container</code> locate the server. <code>--identity</code> and <code>--app</code> default to the identity
+  <code>deploy-macos-to-host.sh</code> derives for this worktree (<code>LABSTREAM_MAC_BUNDLE_ID_SUFFIX</code>, else the
+  current branch).</li>
+<li><code>playback-signal-lab.py</code>, <code>playback-signal-matrix.py</code>, and <code>playback-multichannel-lab.py</code> —
+  lower-level fixture generation, detector, and codec/channel experiments. The signal lab,
+  regression and native-control runners compile <code>playback-signal-host.swift</code>, the shared
+  AVFoundation host they drive.</li>
+<li><code>scrub-server-logs.py</code> — offline, stdlib-only scrubber for Plex, Jellyfin, and Emby server and
+  transcoder (ffmpeg) logs before they go into an upstream report. It first discovers the concrete
+  hosts, IPs, tokens, client/device/user/session IDs, user and device names, media paths, titles,
+  release names, and search terms (including inside base64/gzip payloads), then replaces them with
+  the repository placeholders and re-encodes payloads, and finally re-scans the output. Any residual
+  hit exits 1 and writes <code>SCRUB-VERIFY-FAILED</code> into the output. <code>--since</code>/<code>--until</code> and
+  <code>--play-session</code> cut the main log down to one playback and pull in the matching transcoder logs.
+  <code>--output</code> must be a fresh directory outside the inputs; <code>--report</code> writes per-file category
+  counts. Neither the summary nor the report ever contains a value. Posting stays manual. See
+  <a href="../AGENT-PLAYBACK-TROUBLESHOOTING/#sharing-server-logs-upstream">Sharing server logs upstream</a>.</li>
+<li><code>compile-audit.py</code> — opt-in, isolated, paired arm64 compile-cost comparison for explicit control
+  and candidate commits across PMSKit and all app schemes; it attempts at least five alternating
+  same-index repetitions and records integrity/covariate metadata. Failed runs retain partial rows
+  and are not valid comparisons. See
+  <a href="../COMPILE-PERFORMANCE/"><code>docs/COMPILE-PERFORMANCE.md</code></a>.</li>
+<li><code>tests/test_*.py</code> — the complete, discoverable script/tooling test inventory, including native
+  matrix, publication/docs, diagnostics, compile-audit, macOS-CI, source-topology, and hardening
+  coverage. <code>scripts/ci-hygiene.sh</code> runs the inventory with
+  <code>uv run python -m unittest discover -s scripts/tests -v</code> when <code>pyproject.toml</code> is present, so
+  newly added matching test modules do not require this catalog to be hand-enumerated.</li>
+</ul>
+<h2 id="simulator-and-worktree-helpers">Simulator and worktree helpers<a class="headerlink" href="#simulator-and-worktree-helpers" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>worktree-sim.sh</code> — provisions one simulator per worktree. The default is visionOS
+  (<code>vpwt-*</code>, <code>.simid</code>); opt into iPhone, the 6.9-inch App Store iPhone lane, iPhone Duo, iPad, or
+  tvOS with <code>--platform</code>, <code>LABSTREAM_SIM_PLATFORM</code>, or a gitignored <code>.simplatform</code> file
+  (<code>iphonewt-*</code>/<code>.simid-iphone</code>, <code>iphone69wt-*</code>/<code>.simid-iphone69</code> for a Pro Max-only lane,
+  <code>duowt-*</code>/<code>.simid-duo</code> for the iPhone Duo foldable, <code>ipadwt-*</code>/<code>.simid-ipad</code>, <code>tvwt-*</code>/<code>.simid-tvos</code>). Resolve a concrete ID and never
+  target <code>booted</code>.</li>
+<li><code>duo-appresize.sh launch [--pose book|tabletop|flat] [-- ARGS]</code>, <code>start [--size WxH]</code>,
+  <code>set WxH</code>, <code>stop</code>, <code>shot PATH</code> — headless iPhone Duo inner-display proxy for this worktree's Duo
+  simulator. It combines a <code>devicectl device appResize</code> session with the app's DEBUG-only
+  <code>LABSTREAM_DEBUG_DUO_POSE</code> override. Screenshots default to the resizable window. Append
+  <code>--display primary</code> for the folded display or <code>--display primary-1</code> for the unfolded display.
+  Real Device Hub and hardware folds remain open gates. See
+  <a href="../MOBILE-IOS/">iOS/iPadOS</a>.</li>
+<li><code>run-bounded-command.py</code> and <code>bounded_process.py</code> — bound the lifetime of a command
+  and its process group, including nested builds using an inherited Xcode lease.</li>
+<li><code>agent-simulator-common.sh</code> — helpers shared by the three simulator runners. The runners
+  check simulator ownership and availability, collect screenshots, video and bounded logs,
+  and write <code>run.json</code>. Passive launches compare the installed executable and Debug dylib
+  byte for byte and check that the same process survived the capture. Supply
+  <code>--allow-simulator</code> after coordinating the simulator turn. The default is to shut down.</li>
+<li><code>agent-fixture-args.sh</code> — launch arguments shared by the four <code>agent-*-run.sh</code> runners. It checks
+  extra arguments, rewinds the fixture servers for browse and keeps their token out of <code>run.json</code>.</li>
+<li><code>agent-sim-run.sh</code> — visionOS passive launch. Use <code>launch-fixture-home-passive</code> with
+  <code>--fixture browse|player|offline</code>. The default, browse, opens the local fixture servers' library.</li>
+<li><code>agent-playback-run.py</code> — bounded synthetic hosted-controller consent/stop lifecycle check. It
+  runs exactly the four named <code>PlaybackAgentEvidenceTests</code> fixture tests and passes only when all
+  selected cases pass with none failed or skipped. It has no credentials or live admission and
+  does not prove visible playback or server cleanup.</li>
+<li><code>playback-evidence.py</code> — offline, allowlisted progress-evidence validator. A passing result
+  proves only sustained sampled playhead progress; it does not prove visible frames, hardware
+  decode, server cleanup, or video-copy negotiation.</li>
+<li><code>agent-mobile-run.sh</code> — iPhone (<code>iphone</code>, <code>iphone69</code>), iPad and Duo.
+  <code>fixture-home-passive</code> captures the app with <code>--fixture browse|player|offline</code>.
+  <code>--backend plex|jellyfin|emby</code> picks the fixture server for browse. Supports
+  Duo <code>--duo-display outer|inner</code>. Inner screenshots and video use the appResize display.
+  The runner retries once if appResize reports no foreground app and the launched PID is still active.</li>
+<li><code>agent-tvos-run.sh</code> — <code>fixture-player-basic</code>, or
+  <code>fixture-home-passive</code> with <code>--fixture browse|player</code>. The simulator runners accept
+  repeatable <code>--launch-arg</code> fixture switches and plain values in passive fixture mode.
+  For <code>fixture-player-basic</code>, <code>artifacts.screenCheckpoint</code> in <code>run.json</code> links to
+  the required in-app screenshot. Use <code>--skip-build</code> only while reusing an unchanged product.
+  See <a href="../TESTING-STRATEGY/#named-agent-evidence-runners">named scenarios</a>.</li>
+<li><code>agent-macos-run.sh</code> / <code>agent-macos-ax-driver.swift</code> — isolated macOS fixture
+  capture with Labstream-window-only screenshots. The driver's
+  <code>live &lt;operation&gt; --pid N</code> mode gives <code>app-store-screenshots.py</code> one-shot primitives for the Mac
+  live lane (<code>preflight</code>, <code>window</code>, <code>activate</code>, <code>resize</code>, <code>count</code>, <code>wait</code>, <code>press</code>, <code>select-row</code>,
+  <code>focus</code>, <code>action</code>, <code>set-value --env NAME</code>, <code>capture</code>, <code>dump</code>, <code>quit</code>); each prints one JSON
+  object and exits 0 passed, 1 failed, 2 blocked. It posts no mouse or keyboard events.</li>
+</ul>
+<h2 id="local-mac-development">Local Mac development<a class="headerlink" href="#local-mac-development" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>deploy-macos-to-host.sh</code> — builds/stages/optionally launches <code>LabstreamMac</code> on the arm64 host
+  under an isolated per-worktree development identity; also owns safe staged-app/container cleanup.</li>
+<li><code>smoke-macos-host.sh</code> — bounded signed-out host launch smoke under an isolated identity.</li>
+<li><code>generate-brand-assets.py</code> — regenerates every app icon and brand asset (the iPhone/iPad and Mac
+  Icon Composer documents, the visionOS and tvOS layers, Top Shelf, and the in-app
+  <code>LabstreamGlyph</code>) from one L geometry. <code>--check</code> fails on stale committed assets. See
+  <a href="../DEVELOPMENT/#brand-and-app-icons">Brand and app icons</a>.</li>
+<li><code>validate-macos-pipeline.py</code> — enforces the trust-boundary/label rules (<code>platform: darwin/arm64</code>,
+  <code>backend: local</code>, <code>purpose: mac-ci</code>) for the native Woodpecker CI workflow file.</li>
+</ul>
+<p>There is no macOS simulator lane. See <a href="../MACOS/"><code>docs/MACOS.md</code></a>.</p>
+<h2 id="physical-device-deployment-and-evidence">Physical-device deployment and evidence<a class="headerlink" href="#physical-device-deployment-and-evidence" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>deploy-device.sh</code> — shared development-signed physical device deploy helper (<code>--platform visionos|ios</code>)
+  backing both <code>deploy-to-device.sh</code> and <code>deploy-mobile-to-device.sh</code>.</li>
+<li><code>deploy-to-device.sh</code> — thin wrapper invoking <code>deploy-device.sh --platform visionos</code> for a paired
+  Apple Vision Pro; builds into and installs only from worktree-local <code>build/DerivedData-device-visionos</code>.</li>
+<li><code>deploy-mobile-to-device.sh</code> — thin wrapper invoking <code>deploy-device.sh --platform ios</code> for a
+  paired iPhone or iPad; builds into and installs only from worktree-local
+  <code>build/DerivedData-device-ios</code>. Set <code>IOS_DEVICE_ID</code> when more than one is paired.</li>
+<li><code>deploy-ad-hoc-to-device.sh</code> — distribution-signed Ad Hoc Vision Pro build/export/install path;
+  requires an appropriate distribution certificate and provisioning profile.</li>
+<li><code>provisioning-profile-info.py</code> — provisioning-profile parsing/filtering shared by deploy scripts.</li>
+<li><code>headset-evidence.sh</code> — read-only <code>devicectl</code> evidence bundle after a headset repro. Output under
+  <code>build/headset-evidence/</code> can contain private artifacts and must be reviewed before sharing.</li>
+<li><code>diagnostics-summarize.py</code> — deterministic, privacy-conscious first pass over an evidence bundle.
+  It writes bounded triage/delta artifacts under the bundle's <code>analysis/</code> directory so agents do
+  not repeatedly ingest raw rotated JSONL logs. Raw evidence is retained unchanged.</li>
+</ul>
+<p>Device deploy scripts mutate the installed app and may replace another build with the same bundle
+identifier. Read their <code>--help</code> output and the platform documentation before use.</p>
+<h2 id="simulator-download-probes">Simulator download probes<a class="headerlink" href="#simulator-download-probes" title="Permanent link">&para;</a></h2>
+<p>These launch the Debug app on this worktree's visionOS simulator
+(<code>scripts/worktree-sim.sh --platform visionos id</code>, regardless of <code>.simplatform</code> or
+<code>LABSTREAM_SIM_PLATFORM</code>; override with <code>SIMID=&lt;udid&gt;</code>) and use its already signed-in state. They do
+not read a token environment file:</p>
+<ul>
+<li><code>probe-plex-range-drop.sh</code> — Plex static-range recoverability under one <code>--fault</code> mode:
+  <code>connection-drop</code> (default), <code>double-connection-drop</code>, <code>validator-flip</code>, <code>401-mid-train</code>,
+  <code>write-failure</code>, <code>416-restart</code>, <code>200-replace</code>, <code>held-body-pause</code> (with <code>--pause-resume</code>),
+  <code>held-body-delete</code> (with <code>--delete-during-transfer</code>), <code>held-body-relaunch</code> (with
+  <code>--relaunch-held</code>), <code>drain-pause</code> (with <code>--pause-only</code>), or <code>drain-delete</code> (with
+  <code>--delete-during-transfer</code>). See <code>--help</code> for the remaining options.</li>
+</ul>
+<p>Outputs live under <code>build/probes/&lt;probe&gt;/&lt;timestamp&gt;/</code> unless <code>LABSTREAM_PROBE_OUTPUT_DIR</code> is set,
+and are local evidence, not publication-ready artifacts.</p>
+<h2 id="local-fixture-servers">Local fixture servers<a class="headerlink" href="#local-fixture-servers" title="Permanent link">&para;</a></h2>
+<p>See <a href="../TESTING-STRATEGY/#local-fixture-servers">Local fixture servers</a> for setup and limits.</p>
+<ul>
+<li><code>fixture-servers.py</code> — <code>up</code>, <code>reset</code>, <code>rewind</code>, <code>status</code>, <code>verify</code>, <code>down</code> and <code>launch-args</code> for real Plex,
+  Jellyfin and Emby servers in Docker. Media comes from <code>fixture_media.py</code> and is never committed.
+  <code>fixture-servers-manifest.json</code> records the library each server must report.</li>
+<li><code>fixture-app-check.py</code> — plays every film from every server in an isolated Mac build. Limit it with
+  <code>--backend</code> and <code>--film</code>. Use <code>--check-seeks</code> for the Amber Coast chapter and buffer checks.
+  <code>--vm</code> runs it in a throwaway macOS VM, so the screen can stay locked. See
+  <a href="../TESTING-STRATEGY/#local-fixture-servers">Local fixture servers</a>.</li>
+<li><code>codec-check.py</code> — plays a clip of each film, TV and music codec in the real Mac app from its own
+  servers, and compares picture, sound, seek and delivery with <code>codec-check-expected.json</code>. The clips
+  come from <code>codec_media.py</code>. See <a href="../TESTING-STRATEGY/#codec-check">Codec check</a>.</li>
+<li><code>fixture-benchmark.py</code> — counts requests and times each step in the optimized Mac app. Use
+  <code>--compare</code> with an earlier result to see what a change did.</li>
+<li><code>fixture-simulator-check.py</code> — runs the server-backed UI journeys on one worktree simulator. Needs
+  <code>--allow-simulator</code> and always shuts the simulator down. The <code>*-ui-smoke</code> lanes run a few of them.</li>
+<li><code>fault_proxy.py</code> — a loopback proxy that fails or delays chosen requests to a fixture server. The
+  simulator check starts it. See <a href="../TESTING-STRATEGY/#failed-and-slow-requests">Failed and slow requests</a>.</li>
+</ul>
+<h2 id="opt-in-live-server-probes">Opt-in live-server probes<a class="headerlink" href="#opt-in-live-server-probes" title="Permanent link">&para;</a></h2>
+<p>Start from <code>plex-live.env.example</code>, <code>emby-live.env.example</code>, or <code>jellyfin-live.env.example</code> where
+applicable and keep the resulting <code>*-live.env</code> files gitignored. Run every live probe through the
+unified entrypoint:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scripts/live-probe.sh<span class="w"> </span>--list
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>scripts/live-probe.sh<span class="w"> </span>&lt;probe-name&gt;
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>scripts/live-probe.sh<span class="w"> </span>--fixtures<span class="w"> </span><span class="o">[</span>probe-name<span class="o">]</span><span class="w">   </span><span class="c1"># local fixture servers; every probe by default</span>
+</code></pre></div>
+<h3 id="plex-decisions-browsing-state-and-downloads">Plex decisions, browsing, state, and downloads<a class="headerlink" href="#plex-decisions-browsing-state-and-downloads" title="Permanent link">&para;</a></h3>
+<ul>
+<li><code>decision</code> — universal-transcode decision wire shape.</li>
+<li><code>plex-browse</code> — sections, library browsing, and TV hierarchy decoding.</li>
+<li><code>plex-timeline</code> — progress round trip and transcode-session stop cleanup.</li>
+<li><code>playqueue-mutation</code> — ephemeral queue creation, play-next, and shuffle mutations.</li>
+<li><code>download</code> — direct-original versus optimizer route decision.</li>
+<li><code>download-status</code> — read-only optimizer queue/progress status.</li>
+<li><code>phase6-download-candidate</code> — finds a large original/static Plex item suitable for the
+  static-range transport-fault harness.</li>
+<li><code>optimize</code> — optimizer discovery, creation grammar, and rendered static part.</li>
+<li><code>offline-playback-decision</code> — local completed-row playback routing fixture.</li>
+</ul>
+<h3 id="playback-and-subtitle-media-plane-probes">Playback and subtitle media-plane probes<a class="headerlink" href="#playback-and-subtitle-media-plane-probes" title="Permanent link">&para;</a></h3>
+<ul>
+<li><code>segment</code> — deep-offset HLS playlist/segment behavior outside AVFoundation.</li>
+<li><code>subtitle-burn</code> — image-subtitle burn request and server re-encode verdict.</li>
+<li><code>subtitle-off</code> — selected-stream state and <code>subtitles=auto</code>/Off behavior; its opt-in mutation
+  mode restores the original server selection.</li>
+<li><code>sidecar-subtitle</code> — real SRT/VTT fetch and offline parser coverage.</li>
+</ul>
+<h3 id="emby">Emby<a class="headerlink" href="#emby" title="Permanent link">&para;</a></h3>
+<ul>
+<li><code>emby</code> — Emby auth/browse/playback request builders, shared progress-plan 2xx proof, and live
+  response decoding. Copy <code>emby-live.env.example</code>. Timeline acceptance always mutates a TEST
+  ACCOUNT resume point and requires both the explicit write opt-in and a distinct offset; the probe
+  verifies the write and verifies restoration before reporting PASS.</li>
+<li><code>emby-trickplay</code> — GET-only Emby ThumbnailSet/Thumbnail/index.bif trick-play preview probe; copy
+  <code>emby-live.env.example</code> and follows the same ignored-env-file/VERDICT-SKIP convention.</li>
+</ul>
+<h3 id="jellyfin">Jellyfin<a class="headerlink" href="#jellyfin" title="Permanent link">&para;</a></h3>
+<ul>
+<li><code>jellyfin-browse-timeline</code> — authoritative shared browse wrappers plus all four shared progress
+  events. Copy <code>jellyfin-live.env.example</code>. Timeline acceptance always mutates a TEST ACCOUNT
+  resume point and requires both the explicit write opt-in and a distinct offset; the probe verifies
+  the write and verifies restoration before reporting PASS.</li>
+</ul>
+<p>The browse/timeline wrappers print an explicit <code>VERDICT: SKIP</code> and exit successfully when their
+ignored credential file or required values are absent. A hermetic test pass containing that
+verdict is readiness evidence only, never live acceptance; acceptance requires a recorded
+<code>VERDICT: PASS</code> from a credentialed run.</p>
+<p>Before adding a live probe, document every required environment key, fail or skip safely when
+configuration is absent, clean up any server-side mutation, and ensure output redacts tokens,
+hosts, titles, identifiers, and paths.</p>
+<h3 id="live-suites-without-a-wrapper">Live suites without a wrapper<a class="headerlink" href="#live-suites-without-a-wrapper" title="Permanent link">&para;</a></h3>
+<p>These opt-in PMSKit suites have no wrapper script; the wrappers' <code>--filter</code> values do not select
+them. Each no-ops when its environment is absent. Export the relevant ignored env file(s) first
+(<code>set -a; source scripts/plex-live.env; set +a</code>, and likewise for <code>jellyfin-live.env</code> or
+<code>emby-live.env</code>), then run from the repository root:</p>
+<ul>
+<li><code>swift test --package-path PMSKit --filter LiveClientFirstPlaybackProbe</code> — Plex video-copy HLS
+  negotiation and start with the app's request builders, then a transcode-session stop; needs
+  <code>PLEX_LIVE_METADATA_KEY</code> (optional <code>PLEX_LIVE_MEDIA_INDEX</code>). It does not prove rendering, HDR
+  presentation, seeking, or hardware decode.</li>
+<li><code>swift test --package-path PMSKit --filter LiveWatchedFilterProbe</code> — Plex watched-only browse
+  filter on the live wire; needs only the Plex server and token.</li>
+<li><code>swift test --package-path PMSKit --filter LiveHDRMetadataProbe</code> — HDR/color/Dolby Vision
+  stream-metadata decoding against Plex, Jellyfin, and Emby; each backend runs only when its env
+  file is exported. Item IDs/titles appear in local output, so never commit it.</li>
+<li><code>swift test --package-path PMSKit --filter LiveJellyfinDownloadKeepaliveProbe</code> — Jellyfin
+  forward-only transcode stall A/B probe comparing no keepalive against Ping-only keepalive
+  without mutating watch state; needs <code>JELLYFIN_KEEPALIVE_AB=1</code>, <code>JELLYFIN_SERVER_URL</code>, and either
+  <code>JELLYFIN_ACCESS_TOKEN</code> + <code>JELLYFIN_USER_ID</code> or Quick Connect approval (optional
+  <code>JELLYFIN_LIVE_ITEM_ID</code>, <code>JELLYFIN_KEEPALIVE_STALL_SECONDS</code>, and <code>JELLYFIN_KEEPALIVE_PRESET</code>).</li>
+<li><code>swift test --package-path PMSKit --filter LiveEmbyDownloadProbe</code> — Emby offline-download
+  negotiation, static-original range support, and the read-only F3 conversion-job list; needs
+  <code>EMBY_LIVE_SERVER</code>, <code>EMBY_LIVE_TOKEN</code>, <code>EMBY_LIVE_USER_ID</code>, and <code>EMBY_LIVE_ITEM_ID</code>. The F9 idle
+  arm runs only with <code>EMBY_LIVE_F9_IDLE_SECONDS</code> (at least 120) and optionally
+  <code>EMBY_LIVE_F9_KEEPALIVE=ping</code>; it consumes server encoder time and bandwidth.</li>
+</ul>
+<p><strong>Warning:</strong> <code>EMBY_LIVE_F3_CREATE=1</code> enables a server-mutating conversion test. If the
+  configured item's conversion completes before the probe deletes the job, Emby leaves a rendered
+  file beside the source media. Set it only with explicit approval from the server owner, and only
+  for a long-running test item.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright (C) 2026 Jonathan Lipworth — GPL-3.0 with §7 exception
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.sections", "navigation.top", "content.code.copy", "toc.follow", "search.suggest"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

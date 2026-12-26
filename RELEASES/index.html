@@ -1,0 +1,2514 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Native Apple-platform client for your own Plex, Jellyfin, or Emby server.">
+      
+      
+      
+        <link rel="canonical" href="https://jlipworth.github.io/Labstream/RELEASES/">
+      
+      
+        <link rel="prev" href="../credits/">
+      
+      
+        <link rel="next" href="../app-store-exception/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Release and App Store status - Labstream</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#release-and-app-store-status" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Labstream" class="md-header__button md-logo" aria-label="Labstream" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Labstream
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Release and App Store status
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/jlipworth/Labstream" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jlipworth/Labstream
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Labstream" class="md-nav__button md-logo" aria-label="Labstream" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Labstream
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/jlipworth/Labstream" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jlipworth/Labstream
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../support/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Support & troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../SETTINGS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Settings reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../REPORTING-BUGS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Report a bug
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../privacy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Privacy policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../credits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Credits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release and App Store status
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release and App Store status
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#current-status" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Current status
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Current status">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#180-app-store-history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1.8.0 App Store history
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#180-release-build-testflight-milestones" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1.8.0 release build &amp; TestFlight milestones
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#product-record-and-version-numbers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Product record and version numbers
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#privacy-label-and-open-deferrals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Privacy label and open deferrals
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#coordinated-publication-sequence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Coordinated publication sequence
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reviewer-environment" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reviewer environment
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#apple-platform-release-checklist" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Apple-platform release checklist
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Apple-platform release checklist">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#repository-and-binary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Repository and binary
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#product-page-metadata" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Product-page metadata
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#testflight-and-app-review" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        TestFlight and App Review
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#account-holder-and-legal-gates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Account-holder and legal gates
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#public-release-closeout" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Public-release closeout
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#after-launch-monitoring" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        After launch: monitoring
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../app-store-exception/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    License exception
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Project policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/jlipworth/Labstream/blob/main/SECURITY.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/jlipworth/Labstream/blob/main/CODE_OF_CONDUCT.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Code of conduct
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/jlipworth/Labstream/blob/main/LICENSE" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GPLv3 license
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../CONTRIBUTING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../DEVELOPMENT/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Development setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_4_3" id="__nav_4_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platform targets
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Platform targets
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../MOBILE-IOS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    iOS and iPadOS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../TVOS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    tvOS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../MACOS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    macOS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4_4" id="__nav_4_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testing and release
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Testing and release
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../TESTING-STRATEGY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testing strategy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../AGENT-PLAYBACK-TROUBLESHOOTING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Agent playback troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../MEDIA-CORPUS-TESTING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Private media corpus
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../HEADLESS-PLAYBACK-TESTING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Headless playback testing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../APP-STORE-SCREENSHOTS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    App Store screenshots
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../COMPILE-PERFORMANCE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compile performance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../MACOS-CI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Native macOS CI
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../SCRIPTS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Scripts catalog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../CODE-MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Code map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../BACKENDS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backends
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../PLAYBACK-ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Playback
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../DOWNLOADS-OFFLINE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Downloads & offline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../MUSIC-DESIGN/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Music
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../PERSISTENCE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Persistence
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../SYSTEM-INTEGRATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    System integration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../DIAGNOSTICS-PRIVACY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Diagnostics & privacy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#current-status" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Current status
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Current status">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#180-app-store-history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1.8.0 App Store history
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#180-release-build-testflight-milestones" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1.8.0 release build &amp; TestFlight milestones
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#product-record-and-version-numbers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Product record and version numbers
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#privacy-label-and-open-deferrals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Privacy label and open deferrals
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#coordinated-publication-sequence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Coordinated publication sequence
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reviewer-environment" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reviewer environment
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#apple-platform-release-checklist" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Apple-platform release checklist
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Apple-platform release checklist">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#repository-and-binary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Repository and binary
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#product-page-metadata" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Product-page metadata
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#testflight-and-app-review" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        TestFlight and App Review
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#account-holder-and-legal-gates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Account-holder and legal gates
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#public-release-closeout" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Public-release closeout
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#after-launch-monitoring" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        After launch: monitoring
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="release-and-app-store-status">Release and App Store status<a class="headerlink" href="#release-and-app-store-status" title="Permanent link">&para;</a></h1>
+<p>This page is the public source of truth for Labstream's distribution status and the release
+checks that can safely live in the repository. It does not contain signing identities, App Store
+Connect contact details, review credentials, tokens, private server addresses, or other secrets.
+Statements about processed builds and App Store Connect are repository records, not a live account
+query; verify them in App Store Connect again before any upload or submission.</p>
+<h2 id="current-status">Current status<a class="headerlink" href="#current-status" title="Permanent link">&para;</a></h2>
+<p><strong>TestFlight Internal Only, 2026-12-26.</strong> All four <strong>1.8.2 (build 1671)</strong> Release archives came
+from clean <a href="https://github.com/jlipworth/Labstream/commit/3eaddd0bed4383c0c396c8624fb6dcab03054735"><code>3eaddd0b</code></a>
+on <code>main</code>. The project itself specifies this version and build. Changes since 1.8.1 include
+faster starts, resumes and jumps on all three servers, fixes for double-counted Jellyfin and Emby
+plays, and more reliable recovery of the Downloads queue.</p>
+<p>Apple processed all four uploads on 2026-12-26. Each reported <code>VALID</code>, <code>INTERNAL_ONLY</code> and <code>IN_BETA_TESTING</code>
+in App Store Connect and is in the <strong>Labstream Internal</strong> group. No 1.8.2 App Store version was
+created or submitted for review. The previous internal build was <strong>1.8.1 (build 1670)</strong> on
+2026-12-22 from <code>93b30086</code>.</p>
+<p><strong>App Store.</strong> All four platforms still select <strong>1.8.0 (build 1669)</strong>. iOS, visionOS and macOS
+are live. Apple TV is approved and awaits manual release. <a href="https://github.com/jlipworth/Labstream/issues/403">#403</a>
+tracks the remaining 1.8.0 device checks.</p>
+<table>
+<thead>
+<tr>
+<th>Product</th>
+<th>Internal TestFlight</th>
+<th>App Store selection</th>
+<th>App Store state</th>
+<th>Open checks</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Apple Vision Pro (<code>Labstream</code>)</td>
+<td>1.8.2 (1671)</td>
+<td>1.8.0 (1669)</td>
+<td>Ready for Sale</td>
+<td>Physical headset and TestFlight sweep (#403).</td>
+</tr>
+<tr>
+<td>iPhone and iPad (<code>LabstreamMobile</code>)</td>
+<td>1.8.2 (1671)</td>
+<td>1.8.0 (1669)</td>
+<td>Ready for Sale</td>
+<td>Physical iPhone and iPad sweep (#403), Duo screenshots (#419).</td>
+</tr>
+<tr>
+<td>Apple TV (<code>LabstreamTV</code>)</td>
+<td>1.8.2 (1671)</td>
+<td>1.8.0 (1669)</td>
+<td>Pending Developer Release</td>
+<td><a href="../TVOS/#what-simulator-evidence-cannot-prove">Physical Siri Remote checks</a> (#246, #403).</td>
+</tr>
+<tr>
+<td>Mac (<code>LabstreamMac</code>)</td>
+<td>1.8.2 (1671)</td>
+<td>1.8.0 (1669)</td>
+<td>Ready for Sale</td>
+<td>Sandbox and live-host acceptance.</td>
+</tr>
+</tbody>
+</table>
+<p>Local fixture checks for 1.8.1 covered Home on all four platforms, including iPhone and iPad layouts.
+On the Apple TV simulator, Back returned focus to the card that opened the detail page. Moving
+to the next card, up to the Home tab and back down restored the second card. Physical TestFlight
+installs and live-server playback still need device checks.</p>
+<h3 id="180-app-store-history">1.8.0 App Store history<a class="headerlink" href="#180-app-store-history" title="Permanent link">&para;</a></h3>
+<p>1.8.0 includes the <a href="https://github.com/jlipworth/Labstream/blob/main/docs/evidence/2026-10-17-downloads-overhaul-bugs-vs-main.md">downloads overhaul</a>
+covering download admission, cleanup, lifecycle durability, storage accounting, bounded
+background wakes, offline playback and shared download rows. It also includes iPhone Duo support
+and the Xcode 27.1 toolchain (<a href="https://github.com/jlipworth/Labstream/issues/419">#419</a>), the iOS
+player and Stats rework, Emby copy-lane fixes, codec regression tests and Mac navigation fixes.</p>
+<p>The selected build, <strong>1.8.0 (build 1669)</strong>, was archived on 2026-12-06 from clean <code>main</code> commit
+<code>19abf9ea</code> (<a href="https://github.com/jlipworth/Labstream/pull/568">#568</a>) for Apple Vision Pro, iPhone
+and iPad, and Apple TV; the Mac build followed from the same commit on 2026-12-11. A finished Plex optimize is now adopted by its own queue-item
+folder (<code>Plex Versions/&lt;label&gt; &lt;id&gt;/</code>) before any resolution/bitrate matching, so a render that
+Plex encodes above the requested bitrate cap no longer fails with "could not locate the resulting
+version" and triggers a duplicate render. All three processed to <strong>VALID</strong>, reached
+<strong>IN_BETA_TESTING</strong> and are in the <strong>Labstream Internal</strong> TestFlight group. On 2026-12-11 all three
+were selected for their 1.8.0 App Store versions, replacing 1659 (submitted on 2026-12-12; see below). The same
+day a new Mac Installer Distribution certificate was created through the App Store Connect API, its
+identity installed on the release Mac and backed up in the release 1Password vault, and a Mac 1669
+build was archived from the same commit, validated, uploaded, processed to <strong>VALID</strong>, added to
+<strong>Labstream Internal</strong> and selected for the Mac 1.8.0 version. All four 1.8.0 versions use 1669.</p>
+<p>On 2026-12-12 the maintainer ran the App Review journey from the review notes on a physical iPhone
+with the 1669 TestFlight build, signing in to the dedicated Jellyfin review account. It passed with no
+issues. The reviewer journey is the same on every platform, so this one run is the release's
+reviewer-path check; it does not replace physical acceptance on the other devices (#403). The same
+day a Mac TestFlight smoke of 1669 passed on the release Mac: the TestFlight app updated the install
+from 1663 to 1669 (TestFlight Beta Distribution signature), the app launched signed in to Plex and
+loaded Home, a title's details opened, and a trailer played after the "Allow video transcoding?"
+prompt (original playback is the known copy-lane limit on that Mac's SDR display), then the app quit
+cleanly with no crash report. The reviewer's Jellyfin sign-in was not repeated on the Mac. Also on
+2026-12-12, all four 1669 builds were confirmed in App Store Connect as using no non-exempt
+encryption (matching <code>ITSAppUsesNonExemptEncryption = false</code> in each archive), the published App
+Privacy label was confirmed to match the 1669 privacy manifests (seven data types linked to the user,
+none used for tracking), and the 24 screenshots (four per display class) were confirmed complete at
+full resolution.</p>
+<p><strong>Submitted for App Review on 2026-12-12.</strong> The maintainer submitted 1.8.0 (1669) for iOS,
+macOS and tvOS at 19:16 UTC and for visionOS at 19:17. All four entered <strong>Waiting for Review</strong>
+with manual release selected. The submitted source is tagged <code>v1.8.0-build1669</code> (<code>19abf9ea</code>).
+The existing <code>v1.8.0</code> tag marks the earlier version-bump commit. Track the App Store listing
+URLs in the site repository (<code>TODO(app-store-launch)</code>).</p>
+<p><strong>macOS rejected, then all four resubmitted on 2026-12-14.</strong> iOS was approved on 2026-12-13 and
+waited at <strong>Pending Developer Release</strong>. On 2026-12-14 App Review rejected the macOS version on two
+guidelines. Guideline 2.4.5(i) asked what <code>com.apple.security.network.server</code> is for; the reply
+explains that it serves only the loopback media compatibility proxy (see <code>docs/MACOS.md</code>), and no
+binary change was needed. Guideline 4.1(c) rejected the subtitle "Plex, Jellyfin &amp; Emby client"
+because it names other developers' products. The subtitle belongs to the app information that all
+four platforms share, and App Store Connect locks it while any version is in review or pending
+release. So the iOS release was cancelled (Developer Rejected), the tvOS and visionOS submissions
+were withdrawn, the subtitle was changed to "Stream from your media servers", and all four versions
+were resubmitted with the same build 1669 at 22:07–22:09 UTC. All four returned to <strong>Waiting for
+Review</strong>, including iOS, which needed a new approval.</p>
+<p><strong>macOS rejected again on 2026-12-15, resubmitted the same day.</strong> An automated App Review check
+rejected the macOS version again for <code>com.apple.security.network.server</code>: the reply in the message
+thread was not enough, and the explanation also has to be in the App Review Information notes. The
+macOS review notes now include it, a reply pointed to them, and macOS was resubmitted with build 1669
+at 13:41 UTC. The subtitle issue did not recur. iOS, tvOS and visionOS stayed in the queue.</p>
+<p><strong>iOS and visionOS released on 2026-12-18.</strong> By 14:00 UTC App Review had approved iOS, tvOS and
+visionOS, and all three waited at <strong>Pending Developer Release</strong> (manual release). The maintainer
+released iOS and visionOS through the App Store Connect API; both reached <strong>Ready for Sale</strong> with
+build 1669. tvOS remained at <strong>Pending Developer Release</strong> and macOS was still <strong>Waiting for
+Review</strong> after the 2026-12-15 resubmission.</p>
+<p><strong>macOS approved on 2026-12-21 and released on 2026-12-22 (UTC).</strong> After about six days at
+<strong>Waiting for Review</strong>, the maintainer requested an expedited review on 2026-12-21
+(Apple's expedite form now takes only the app
+and platform, with no free-text reason). App Review approved macOS at 23:42 UTC the same day, so the
+entitlement explanation in the review notes was enough. macOS was released through the App Store
+Connect API on 2026-12-22 (UTC) and reached <strong>Ready for Sale</strong> with build 1669. tvOS remains approved
+and held at <strong>Pending Developer Release</strong>.</p>
+<h3 id="180-release-build-testflight-milestones">1.8.0 release build &amp; TestFlight milestones<a class="headerlink" href="#180-release-build-testflight-milestones" title="Permanent link">&para;</a></h3>
+<p>Full build-by-build TestFlight history (builds 1523–1668) lives in Git history and tags. Key 1.8.0 milestones:</p>
+<table>
+<thead>
+<tr>
+<th>Date</th>
+<th>Build</th>
+<th>Commit</th>
+<th>Milestone</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2026-12-06 / 12-11</td>
+<td><strong>1669</strong></td>
+<td><code>19abf9ea</code> (<code>v1.8.0-build1669</code>)</td>
+<td><strong>Shipped App Store build (iOS, visionOS &amp; macOS Ready for Sale; tvOS approved, held).</strong> Adds Plex optimize queue-item folder adoption (<a href="https://github.com/jlipworth/Labstream/pull/568">#568</a>) on top of all 1.8.0 milestones below.</td>
+</tr>
+<tr>
+<td>2026-12-05</td>
+<td>1668</td>
+<td><code>0b0b1dec</code></td>
+<td>Per-server prep cap (25), paced submissions/polls, finished-render slot release, <code>.stage</code> playback-probe type fix (<a href="https://github.com/jlipworth/Labstream/pull/566">#566</a>).</td>
+</tr>
+<tr>
+<td>2026-12-04</td>
+<td>1666–1667</td>
+<td><code>ed65a2be</code></td>
+<td>Paused Plex keepalive &amp; one-shot session-expiry reopen, tvOS focus/browse/credits-watched fixes, chapter thumbnail cache &amp; prefetch.</td>
+</tr>
+<tr>
+<td>2026-11-26</td>
+<td>1664</td>
+<td><code>4ec0ae24</code></td>
+<td>Playback TLA+ error-recovery fixes (<a href="https://github.com/jlipworth/Labstream/pull/547">#547</a>) + Downloads TLA+ fixes (<a href="https://github.com/jlipworth/Labstream/pull/505">#505</a>).</td>
+</tr>
+<tr>
+<td>2026-11-14–16</td>
+<td>1657–1661</td>
+<td><code>3647565a</code>..<code>58b17d87</code></td>
+<td>Report-a-problem form &amp; diagnostics (<a href="https://github.com/jlipworth/Labstream/pull/456">#456</a>), Apple TV hold-to-scrub (<a href="https://github.com/jlipworth/Labstream/pull/459">#459</a>), inline Search keyboard (<a href="https://github.com/jlipworth/Labstream/pull/464">#464</a>), QR Send log to iPhone (<a href="https://github.com/jlipworth/Labstream/pull/466">#466</a>), Pause/Resume All queue fixes (<a href="https://github.com/jlipworth/Labstream/pull/450">#450</a>).</td>
+</tr>
+<tr>
+<td>2026-11-05–12</td>
+<td>1654–1656</td>
+<td><code>27b6bf5a</code>..<code>9f1285c9</code></td>
+<td>Downloads overhaul + iPhone Duo merged to <code>main</code> (<a href="https://github.com/jlipworth/Labstream/pull/425">#425</a>), Labstream rebrand &amp; icons (<a href="https://github.com/jlipworth/Labstream/pull/432">#432</a>), <code>labstream.app</code> privacy/support links (<a href="https://github.com/jlipworth/Labstream/pull/427">#427</a>, <a href="https://github.com/jlipworth/Labstream/pull/440">#440</a>).</td>
+</tr>
+<tr>
+<td>2026-10-17–11-02</td>
+<td>1523–1653</td>
+<td><code>49e186f0</code>..<code>f1efcae5</code></td>
+<td><code>downloads/overhaul</code> integration builds (P1–P7 downloads, iPhone Duo, iOS player chrome/Stats rework, Emby copy-lane fixes, headless codec regression testing).</td>
+</tr>
+</tbody>
+</table>
+<h3 id="product-record-and-version-numbers">Product record and version numbers<a class="headerlink" href="#product-record-and-version-numbers" title="Permanent link">&para;</a></h3>
+<p>The four targets share the neutral <code>org.labstream.Labstream</code> bundle identifier under one App Store
+Connect universal-purchase record (<code>LabstreamMobile</code> covers iPhone and iPad; visionOS, tvOS, and
+macOS each use their own archive). Metadata, screenshots, build selection, review notes, and
+acceptance remain platform-specific.</p>
+<p><code>1.8.2</code> is the current source marketing version (<code>CFBundleShortVersionString</code>). Every replacement
+upload for a platform and marketing version must use a higher build number. New versions on
+iOS, visionOS and tvOS can start at build 1. On Mac, <a href="https://developer.apple.com/documentation/xcode/preparing-your-app-for-distribution">build numbers must increase across all
+versions</a>.
+Include internal-only uploads when choosing the next number. Squash merges can leave the
+<code>main</code> commit count used by <code>--build-number auto</code> behind App Store Connect. Check the live upload
+history first and pass an explicit higher <code>--build-number</code> when necessary.</p>
+<p>PMSKit has no app-version constant. The runtime client identity reads the bundle version and
+falls back to <code>0.0.0</code>. The repository's
+<a href="https://github.com/jlipworth/Labstream/blob/main/.agents/skills/bump-version/SKILL.md"><code>bump-version</code> skill</a>
+owns the per-platform bump, tagging, and verification procedure.</p>
+<h2 id="privacy-label-and-open-deferrals">Privacy label and open deferrals<a class="headerlink" href="#privacy-label-and-open-deferrals" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>App Privacy label:</strong> Published and verified against all four 1.8.0 (build 1669) privacy
+  manifests (seven data types linked to the user for functionality, with tracking off; tvOS omits
+  MetricKit crash summaries; <code>SystemBootTime</code> <code>35F9.1</code> declared). Support and privacy email
+  (<code>support@</code> / <code>privacy@labstream.app</code>) is stored outside GitHub in the maintainer's mailbox until
+  deletion is requested, as disclosed in <code>PRIVACY.md</code>.</li>
+<li><strong>Accepted open follow-ups:</strong> <a href="https://github.com/jlipworth/Labstream/issues/259">#259</a> (offline
+  cold-launch device acceptance), <a href="https://github.com/jlipworth/Labstream/issues/258">#258</a> (iOS
+  player-chrome physical check), <a href="https://github.com/jlipworth/Labstream/issues/322">#322</a> (Emby
+  DV P8 deep-seek), <a href="https://github.com/jlipworth/Labstream/issues/324">#324</a> (HEVC Rext 4:4:4),
+  <a href="https://github.com/jlipworth/Labstream/issues/335">#335</a> (iPad/visionOS ⌘F over pushed Search),
+  and <a href="https://github.com/jlipworth/Labstream/issues/419">#419</a> (physical Duo &amp; Duo App Store
+  screenshots ahead of Apple's April 2027 iOS 27.1 SDK requirement). The P7 HDR10-base fallback
+  candidate remains DEBUG-only and default-off on macOS (<a href="https://github.com/jlipworth/Labstream/issues/316">#316</a>;
+  see <a href="https://github.com/jlipworth/Labstream/blob/main/docs/research/dv-p7-decoder-boundary.md">dv-p7-decoder-boundary.md</a>).</li>
+</ul>
+<h2 id="coordinated-publication-sequence">Coordinated publication sequence<a class="headerlink" href="#coordinated-publication-sequence" title="Permanent link">&para;</a></h2>
+<p>For a new coordinated archive set or the first public release, use this order. If the neutral
+App Store Connect record already exists, verify it and add the required platform version instead of
+creating a duplicate record:</p>
+<ol>
+<li>In the Apple Developer account, confirm the neutral App ID and required capabilities, then make
+   an Apple Distribution signing identity and platform-appropriate App Store provisioning available
+   to Xcode. Do not commit certificates, private keys, profiles, account identifiers, or exports.</li>
+<li>Create the new App Store Connect app for <code>org.labstream.Labstream</code>, then add the visionOS,
+   iOS/iPadOS, tvOS, and macOS platform versions to that one universal-purchase record. Do not reuse
+   the retired personal-identity visionOS record.</li>
+<li>From the exact public release commit, produce and locally validate one archive each for
+   <code>Labstream</code>, <code>LabstreamMobile</code>, <code>LabstreamTV</code>, and <code>LabstreamMac</code>. Confirm identity, version,
+   build, entitlements, minimum OS, architecture, and device family before upload.</li>
+</ol>
+<p>Use <code>scripts/testflight-release.py</code> for steps 3 and 4 (the <code>testflight-deploy</code> skill
+   documents the flow). <code>preflight</code> checks clean published source, per-scheme version/build,
+   App Store profiles, the Apple Distribution identity, and that the build number is not already
+   uploaded. <code>archive</code> writes manual-distribution-signed archives to Xcode's Organizer folder,
+   <code>validate</code> checks each archive plus the four-app privacy manifest comparison, and
+   <code>upload --yes</code> uploads with an App Store Connect API key.
+   <code>distribute --group &lt;internal group&gt; --yes</code> adds already-processed builds to an internal
+   TestFlight group. Organizer can generate the aggregate privacy report.</p>
+<p>Choose the <a href="#product-record-and-version-numbers">next build number</a> from App Store Connect.
+   The standard <code>ship --build-number &lt;n&gt; --group &lt;internal group&gt; --yes</code> uploads App Store-eligible
+   builds and adds them to the named group after processing. Successful runs keep the newest
+   three uploaded archive sets, sets attached to an App Store version and newer pending sets
+   (<code>prune-archives</code> previews the cleanup).</p>
+<p>For <a href="https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/">TestFlight Internal Only</a>,
+   set <code>testFlightInternalTestingOnly = true</code> in the Xcode export options before upload. The
+   group controls distribution. The export option restricts the build to internal testing.
+   The helper currently needs an explicit export override for this mode
+   (<a href="https://github.com/jlipworth/Labstream/issues/649">#649</a>). Check the processed build's
+   audience and group membership in App Store Connect and skip App Store selection and submission.</p>
+<p>The script exists because Xcode 27 <code>xcodebuild</code> cannot use an account signed in through Xcode
+   Settings ▸ Apple Accounts (<code>No Accounts</code>), and tvOS automatic signing fails while the team has
+   no registered Apple TV. It therefore signs manually and scopes the profile to the app target,
+   because Swift package targets reject a global <code>PROVISIONING_PROFILE_SPECIFIER</code>.</p>
+<p>The API key lives in 1Password and is read through a read-only service account whose token is
+   kept in the login Keychain; local references stay in the gitignored <code>scripts/asc.local.env</code>.
+   The key is written only to a private temporary file for the duration of a command. Never
+   commit or publish the key, its identifiers, the team ID, or the service-account token.
+4. Upload each archive and wait for App Store Connect processing. Treat warnings or missing
+   platform associations as blockers; do not advance a different binary merely because it shares
+   the version number. <code>scripts/testflight-release.py status --wait</code> reports processing,
+   TestFlight state, and beta groups. A new platform version can inherit the previous version's
+   build; <code>select-build</code> shows which versions still point at an older build and <code>--yes</code>
+   attaches the new one. It never submits for review.
+5. Establish the reviewer environment and its licensed sample-media inventory, then capture and
+   privacy-review the final platform-specific screenshot sets. Complete shared app information plus
+   platform metadata, build selection, privacy/export answers, review notes, and review access.
+   Product-page text and review notes live in <code>appstore/metadata/</code> and are edited by pull request;
+   <code>scripts/asc-metadata.py diff</code> compares them with App Store Connect and <code>push --yes</code> writes the
+   reviewed text. Review contact details, demo credentials, and the review server address stay only in
+   App Store Connect.
+6. Install processed builds through TestFlight on every submitted device family, starting from a
+   fresh install for the identity boundary and sign-in checks. Record the platform-specific gates
+   below.
+7. Add only accepted platform versions for review. The final submit action and storefront scope
+   remain Account Holder decisions.</p>
+<h2 id="reviewer-environment">Reviewer environment<a class="headerlink" href="#reviewer-environment" title="Permanent link">&para;</a></h2>
+<p>App Review needs a reproducible path that does not depend on a private home network, short-lived
+token, personal media library, VPN, or reviewer-created server. Prefer a dedicated review account
+and a small non-personal library whose media and artwork are licensed for this use. The environment
+must support the same backend choice and core browse/play journey documented in the review notes
+and remain available throughout review.</p>
+<p>A public Jellyfin demonstration service may be evaluated as a candidate, but it is not automatically
+an acceptable dependency: confirm the operator permits App Review use, credentials are stable,
+Apple networks can reach it, and the sample library exercises the submitted clients. If any of
+those conditions is uncertain, run a dedicated review-only Jellyfin instance instead. Keep its
+credentials only in App Store Connect. Test the final instructions from clean installs on Vision
+Pro, iPhone, iPad, Apple TV, and Mac before submission.</p>
+<p>The reviewer and screenshot lane is the Labstream-controlled Jellyfin review catalog documented in
+<a href="../APP-STORE-SCREENSHOTS/">App Store screenshot automation</a>
+(<a href="https://github.com/jlipworth/Labstream/issues/280">#280</a>). The 2026-08-22 evaluation of the
+official stable public demo established compatibility only; Labstream supports its passwordless
+Jellyfin login as of <a href="https://github.com/jlipworth/Labstream/issues/283">issue #283</a>. It was not
+adopted because its shared account is mutable, downloads are disabled, service resets can
+interrupt sessions, and permission for third-party App Store marketing screenshots is unverified.</p>
+<p>Prefer a Labstream-controlled review instance with a deterministic catalog of original,
+public-domain, or appropriately Creative Commons media. Record every title, artwork source,
+license, attribution requirement, and permitted screenshot/review use in a repository manifest;
+do not use commercial movie or television artwork merely because a metadata provider can return
+it. The same catalog should drive automated screenshots and the reviewer journey so the captured
+UI matches the environment Apple can actually test.</p>
+<h2 id="apple-platform-release-checklist">Apple-platform release checklist<a class="headerlink" href="#apple-platform-release-checklist" title="Permanent link">&para;</a></h2>
+<h3 id="repository-and-binary">Repository and binary<a class="headerlink" href="#repository-and-binary" title="Permanent link">&para;</a></h3>
+<p>Checked boxes below reflect the latest recorded evidence; re-verify external account, TestFlight,
+and App Store Connect state before relying on them for a new submission.</p>
+<ul>
+<li>[ ] The release commit contains no credentials, private endpoints, signing files, diagnostic
+      bundles, or personal media data, including in newly added files.</li>
+<li>[ ] <code>PMSKit</code> hermetic tests, repository hygiene, strict MkDocs, and the affected native test
+      matrix pass.</li>
+<li>[x] The previous processed <strong>1.6.1 (build 2)</strong> Release archives were produced for iOS/iPadOS,
+      visionOS, tvOS, and macOS with the intended Xcode release and Apple Distribution signing;
+      every archive reports the neutral bundle identifier and expected marketing version/build.</li>
+<li>[x] The previous processed <strong>1.6.1 (build 2)</strong> archives are reproducible from their exact public
+      release commit. If that commit changes after a preflight archive, rebuild rather than treating
+      the older archive as the submission binary.</li>
+<li>[x] The previous processed <strong>1.6.1 (build 2)</strong> platform archives pass Xcode validation and App Store
+      Connect processing without compliance or binary warnings.</li>
+<li>[x] Each selected <strong>1.6.1 (build 2)</strong> App Store Connect build reports the intended minimum OS,
+      device family, entitlements, and supported architecture.</li>
+<li>[x] Clean Release archives for the previous <strong>1.7.2 (build 2)</strong> source were produced from
+      <code>ce97958f</code>, validated, and uploaded for all four platforms on 2026-10-14.</li>
+<li>[x] Clean Release archives for <strong>1.8.0 (build 1669)</strong> were produced from <code>19abf9ea</code>, validated,
+      uploaded, processed to <strong>VALID</strong>, added to <strong>Labstream Internal</strong>, and selected for all four
+      platform versions (iOS/iPadOS, visionOS, and tvOS on 2026-12-06; macOS on 2026-12-11).</li>
+<li>[x] All four <strong>1.8.1 (build 1670)</strong> internal-only archives from <code>93b30086</code> passed signature,
+      provisioning, entitlement, device family, architecture, debug symbol and privacy manifest
+      checks. App Store Connect confirmed <a href="#current-status">internal testing on 2026-12-22</a>.</li>
+<li>[x] All four <strong>1.8.2 (build 1671)</strong> internal-only archives from <code>3eaddd0b</code> passed signature,
+      provisioning, entitlement and privacy manifest checks. App Store Connect confirmed
+      <a href="#current-status">internal testing on 2026-12-26</a>.</li>
+<li>[x] App Store Connect processing completes without compliance or binary warnings for every
+      <strong>1.7.2 (build 2)</strong> upload, and each build is selected for its platform version.</li>
+<li>[x] Clean <strong>1.7.2 (build 1490)</strong> archives from <code>4c8de88c</code> were built, validated, uploaded, and
+      processed for all four platforms on 2026-10-15 through <code>scripts/testflight-release.py</code>, and
+      added to the internal TestFlight group. They are not selected for the platform versions.</li>
+<li>[x] Clean <strong>1.7.2 (build 1501)</strong> archives from <code>4b65b353</code> were built, validated, uploaded, and
+      processed for all four platforms on 2026-10-16 through <code>scripts/testflight-release.py ship</code>,
+      and added to the internal TestFlight group. They are not selected for the platform versions.</li>
+<li>[x] Clean <strong>1.7.2 (build 1503)</strong> archives from <code>b63d1757</code> were built, validated, uploaded, and
+      processed for all four platforms on 2026-10-16, added to the internal TestFlight group, and
+      selected for each 1.7.2 platform version (superseded on 2026-11-05: the versions became 1.8.0
+      with build 1654 selected, then 1655).</li>
+<li>[x] Clean <strong>1.7.2 (build 1506)</strong> archives from <code>6faff16f</code> were built, validated, uploaded, and
+      processed for all four platforms on 2026-10-16 and added to the internal TestFlight group.
+      They are not selected for the platform versions.</li>
+<li>[x] Clean <strong>1.7.2 (build 1513)</strong> archives from <code>43196be4</code> were built, validated, uploaded, and
+      processed for all four platforms on 2026-10-17 and added to the internal TestFlight group.
+      They are not selected for the platform versions.</li>
+<li>[ ] A physical Vision Pro TestFlight smoke covers first launch, sign-in, browse, playback,
+      seeking, subtitles, audio, Cinema, background/foreground, and diagnostics. Simulator smoke
+      is useful but does not replace this gate.</li>
+<li>[ ] Physical iPhone and iPad TestFlight smokes cover compact and regular-width navigation,
+      sign-in, playback, downloads, lifecycle, diagnostics, and accessibility.</li>
+<li>[ ] A physical Apple TV TestFlight smoke covers Siri Remote focus/input, sign-in, browse,
+      playback, long-play behavior, audio/HDR routing, lifecycle, and accessibility. Downloads are
+      intentionally absent from this platform.</li>
+<li>[ ] A TestFlight Mac smoke covers sandboxed sign-in, browse, playback, keyboard/media keys,
+      window lifecycle, downloads, diagnostics, and accessibility on the supported architectures.</li>
+<li>[ ] The release commit is publicly available as corresponding GPLv3 source. Create the annotated
+      coordinated tag <code>vX.Y.Z</code> only after the version commit exists and tagging is authorized.</li>
+</ul>
+<h3 id="product-page-metadata">Product-page metadata<a class="headerlink" href="#product-page-metadata" title="Permanent link">&para;</a></h3>
+<ul>
+<li>[ ] App name, subtitle, category, age rating, description, keywords, copyright, and availability
+      are complete and match the product that was tested.</li>
+<li>[x] The description states that Labstream connects to a server selected by the user, provides no
+      media, and is unofficial and unaffiliated with Plex, Jellyfin, and Emby.</li>
+<li>[x] The public support URL and privacy-policy URL resolve over HTTPS:
+      <a href="https://labstream.app/support/">Support</a> and
+      <a href="https://labstream.app/privacy/">Privacy</a>. The app links, <code>appstore/metadata</code> URLs and the
+      App Store Connect fields all use these; the github.io copies remain, with canonical tags
+      pointing here.</li>
+<li>[x] App Store Connect matches: <code>scripts/asc-metadata.py diff</code> was clean on 2026-11-12 after the
+      review notes were pushed with the review catalog's new sample titles (<code>open-films-v4</code>), and
+      the Apple TV privacy-policy text (web-only) ends with <code>labstream.app/privacy</code>.</li>
+<li>[x] Replace the staged single-image synthetic placeholders with final, reviewed
+      screenshot sets for every required 1.8.0 App Store device size;
+      the Vision Pro set includes at least one 3840 × 2160 image. Apple permits up to ten
+      screenshots and up to three optional app previews per supported size and localization. See
+      Apple's current
+      <a href="https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications">screenshot specifications</a>
+      before capture because requirements can change.
+      On 2026-11-15 the placeholders were replaced through <code>scripts/asc-screenshots.py</code> with
+      four live-catalog images each (Home, Movies, details, playback) for iPhone 6.3-inch and
+      6.9-inch, iPad 13-inch (landscape), Apple TV, Apple Vision Pro and Mac, captured against
+      review catalog <code>open-films-v6</code> and approved by the release owner (confirmed complete at full
+      resolution for 1.8.0 build 1669 on 2026-12-12). Still open for future releases: iPhone Duo
+      screenshot sets (deferred until required ahead of April 2027; only the outer display is
+      captured today), and adding the published film-credits link
+      (<a href="https://labstream.app/credits/">https://labstream.app/credits/</a>; source in <code>CREDITS.md</code>) to
+      <code>appstore/metadata/*/en-US/description.txt</code> and pushing via <code>asc-metadata.py push</code>.</li>
+<li>[ ] Final screenshots show only licensed demo media and contain no account, server, network, or
+      personal information. At minimum, cover Home, library browsing, a title detail surface, and
+      playback; add Downloads only on platforms that ship it and platform-specific features only
+      where they are actually available.</li>
+<li>[ ] Screenshot automation can reproduce the accepted set from clean fixture/review state for
+      iPhone, iPad, Mac, Apple TV, and Apple Vision Pro, and the exported files pass the repository
+      size/privacy manifest validator before upload.</li>
+<li>[ ] App Privacy: the shared label is published with seven data types linked to the user and
+      tracking off; the earlier <strong>Data Not Collected</strong> answer is superseded. Support email
+      (<code>support@</code>/<code>privacy@labstream.app</code>, kept in the maintainer's mailbox until deletion is
+      requested) is disclosed in the privacy policy and falls under the declared Customer Support
+      type. Contact Info ▸ Email Address is not declared. The app now ships <code>mailto:support@labstream.app</code>
+      handoff links (<a href="https://github.com/jlipworth/Labstream/issues/426">#426</a>), while composition and
+      sending still happen in the user's own external mail app; the owner should confirm whether to
+      keep Contact Info ▸ Email Address undeclared under optional-disclosure conditions or declare it. Still open: verify
+      end-to-end demo database/log/edge/backup retention against the published answers
+      (<a href="https://github.com/jlipworth/Labstream/issues/325">#325</a> is closed, but its closure does
+      not resolve these). See the <a href="https://github.com/jlipworth/Labstream/blob/main/docs/evidence/audits/2026-09-16-review-service-privacy-audit.md">bounded privacy audit</a> for
+      the data-type mapping and owner approval gates. No App Store Connect answer is changed
+      by documentation edits. Required-reason API declarations are a separate packaging check
+      (<a href="https://github.com/jlipworth/Labstream/issues/326">#326</a>), not a collection exemption.</li>
+<li>[x] Verify export-compliance answers against the exact 1.8.0 (build 1669) candidate and linked
+      dependencies: confirmed in App Store Connect on 2026-12-12 that all four 1669 builds use no
+      non-exempt encryption, matching <code>ITSAppUsesNonExemptEncryption = false</code> in source (re-verify
+      for future releases if dependencies or encryption usage change).</li>
+<li>
+<p>[ ] Evaluate any storefront accessibility feature claims on each submitted platform against
+      Apple's criteria; source labels and passing tests alone do not establish support.</p>
+</li>
+<li>
+<p>[x] Inspect app/dependency privacy manifests and the Xcode aggregate privacy report from
+      each exact signed Release archive (visionOS, iOS/iPadOS, tvOS, macOS). Confirm the
+      SystemBootTime <code>35F9.1</code> declaration and its actual-use restrictions; unsigned/source
+      checks do not close this gate. See <a href="../DEVELOPMENT/#required-reason-privacy-manifest-packaging">packaging verification</a>
+      and <a href="https://github.com/jlipworth/Labstream/issues/326">issue #326</a>.</p>
+</li>
+</ul>
+<h3 id="testflight-and-app-review">TestFlight and App Review<a class="headerlink" href="#testflight-and-app-review" title="Permanent link">&para;</a></h3>
+<ul>
+<li>[x] The recorded TestFlight beta description, feedback contact, and <strong>What to Test</strong> text are
+      current. Internal builds remain available for 90 days; Apple currently permits up to 100 internal App Store
+      Connect users. See the current <a href="https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview">TestFlight overview</a>.</li>
+<li>[x] Review contact information is complete in App Store Connect. Do not commit it here.</li>
+<li>[ ] Because the app requires sign-in, App Review has a stable, non-expiring demo path and clear
+      steps for choosing a backend, signing in, browsing a library, and playing authorized sample
+      media. Store credentials only in App Store Connect, never in Git or issue comments.</li>
+<li>[ ] The review environment is reachable from Apple networks without a VPN or private DNS, uses
+      non-personal sample media that may be shown to reviewers, and is tested from a fresh install
+      on every submitted platform. If a community demo service is used, verify its current terms,
+      stability, credentials, and permission for App Review before depending on it.</li>
+<li>[ ] Do not enable public availability, add a platform version for review, or submit the app until
+      the licensed-media manifest, final screenshot sets, and clean-install reviewer journey above
+      have been accepted.</li>
+<li>[ ] Review notes explain local-network access, direct connections to user-selected servers,
+      optional offline downloads, the absence of bundled media, and where Cinema mode is found.</li>
+<li>[ ] Review notes call out platform differences: one iOS binary serves iPhone and iPad; tvOS has
+      no downloads/offline surface; Cinema is visionOS-only; and macOS uses a sandboxed native app.</li>
+<li>[x] The correct build is attached to each platform version before <strong>Add for Review</strong> and the final
+      <strong>Submit for Review</strong> action. See Apple's current
+      <a href="https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-app">submission procedure</a>.</li>
+</ul>
+<h3 id="account-holder-and-legal-gates">Account-holder and legal gates<a class="headerlink" href="#account-holder-and-legal-gates" title="Permanent link">&para;</a></h3>
+<p>These gates cannot be completed by source changes or automation:</p>
+<ul>
+<li>[x] The Account Holder reviews and accepts any current Apple Developer Program agreement.</li>
+<li>[ ] Trader status is declared. Apple requires a declaration even when an app is not offered in
+      the EU; EU distribution by a trader requires verified public contact information. See
+      Apple's <a href="https://developer.apple.com/help/app-store-connect/manage-compliance-information/manage-european-union-digital-services-act-trader-requirements/">EU Digital Services Act guidance</a>.</li>
+<li>[ ] Agreements, tax, banking, pricing, territories, and release method are configured as required
+      for the selected business model and storefronts.</li>
+<li>[ ] The Account Holder explicitly approves the final storefront scope and submission.</li>
+</ul>
+<h2 id="public-release-closeout">Public-release closeout<a class="headerlink" href="#public-release-closeout" title="Permanent link">&para;</a></h2>
+<p>After approval, verify the live product page and its support/privacy links, publish the exact
+corresponding source and release notes, create the authorized annotated tag, and record the
+released platform/version in this page. Do not describe an internal TestFlight build as a public
+App Store release.</p>
+<h2 id="after-launch-monitoring">After launch: monitoring<a class="headerlink" href="#after-launch-monitoring" title="Permanent link">&para;</a></h2>
+<p><code>scripts/asc-digest.py</code> is a read-only daily digest for the maintainer: new customer reviews (with
+platform where App Store Connect attributes it), Xcode Organizer diagnostic signatures (hangs, disk
+writes, launches) for the newest builds of the current marketing version on each platform, and
+TestFlight crash and screenshot feedback. It reuses the <code>testflight-release.py</code> credentials, issues
+only <code>GET</code> requests, and writes <code>digest.md</code>/<code>digest.json</code> to the gitignored
+<code>artifacts/asc-digest/&lt;date&gt;/</code>; stdout carries counts only. A state file there limits each run to
+items not seen before (<code>--all</code> ignores it; <code>--since 7d</code> widens the window). <code>--logs</code> and
+<code>--attachments</code> save diagnostic/crash logs and feedback screenshots to the same private directory.
+Review text, nicknames, tester emails, and logs are personal data: never paste them into issues,
+commits, or public docs. Endpoints that return 403/404 (common before the app is public) are listed
+as unavailable rather than failing the run. See <a href="../SCRIPTS/">Scripts</a>.</p>
+<p><code>scripts/feedback-triage.py draft</code> turns that digest into private issue drafts, one per TestFlight
+feedback item and review, with suggested labels. Write a title and a summary in your own words,
+then <code>scripts/feedback-triage.py file &lt;draft&gt; --yes</code> creates the issue from the public part only.
+<code>scripts/feedback-triage.py label --yes</code> adds platform and backend labels to issues that arrived
+through the app's <strong>Report a problem</strong> form. For a crash in such a report, run
+<code>scripts/symbolicate-report.py --archive &lt;the build's .xcarchive&gt;</code> on the pasted report to turn
+the app's <code>Labstream +0x…</code> frames into function names.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright (C) 2026 Jonathan Lipworth — GPL-3.0 with §7 exception
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.sections", "navigation.top", "content.code.copy", "toc.follow", "search.suggest"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
