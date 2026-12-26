@@ -138,7 +138,11 @@ final class DownloadKeepaliveCoordinator {
                               self.candidate(current, backend: key.backend),
                               current.metadata?.playSessionID == playSessionID,
                               self.appModel.backendSession(for: key.backend) == liveSession else { return }
+                        // Jellyfin's reports may move the resume point. Emby only gets pings.
+                        let watchState = key.backend == .jellyfin ? self.appModel.showEpisodes.watchState : nil
+                        watchState?.beginChange()
                         let status = await Self.controlPlaneRequestStatus(request)
+                        watchState?.endChange()
                         guard !Task.isCancelled, self.tasks[key]?.generation == generation,
                               self.appModel.backendSession(for: key.backend) == liveSession,
                               self.store.ownsAttempt(key.attempt) else { return }

@@ -261,29 +261,25 @@ final class TimelineReporter {
 
     private func enqueue(_ send: PendingSend) {
         guard sendCoalescer.enqueue(send, kind: send.kind.coalescerKind) else { return }
-        noteWatchStateChange()
         if !isSendInFlight {
+            if movesWatchState { watchState.beginChange() }
             sendNext()
         }
     }
 
     /// Every report moves the resume point or the watched mark. Music has neither on a show page.
-    private func noteWatchStateChange() {
-        if !item.isMusic { watchState.noteChange() }
-    }
+    private var movesWatchState: Bool { !item.isMusic }
 
     private func sendNext() {
         guard let next = sendCoalescer.popFirst() else {
             isSendInFlight = false
+            if movesWatchState { watchState.endChange() }
             return
         }
         isSendInFlight = true
         let send = next.event
         Task {
-            defer {
-                noteWatchStateChange()
-                sendNext()
-            }
+            defer { sendNext() }
             do {
                 switch send.destination {
                 case .plex(let request, let client):

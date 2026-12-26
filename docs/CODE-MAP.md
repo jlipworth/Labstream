@@ -115,8 +115,8 @@ not necessarily the backend currently visible in the UI.
   stale, patched, expired, or superseded values require a native read.
 - `Labstream/Shared/Backend/ShowEpisodeRepository.swift` keeps recent shows' episode lists for the
   show page and Apple TV's Previous/Next. `DetailRelatedContentLoader.swift` reads through it and runs
-  the show page's three requests together. `DetailWatchedUpdater` and `TimelineReporter` make kept
-  lists unusable.
+  the show page's three requests together. `DetailWatchedUpdater`, `TimelineReporter` and
+  `DownloadKeepaliveCoordinator` make kept lists unusable.
 - `PMSKit/Sources/PMSKit/Search/SearchResults.swift` owns the pure grouped,
   deduplicated, library-aware search presentation model; `Labstream/Shared/UI/SearchView.swift`
   renders its backend-neutral sections and routes standard versus music results.

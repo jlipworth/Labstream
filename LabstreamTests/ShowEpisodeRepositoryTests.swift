@@ -18,8 +18,14 @@ struct ShowEpisodeRepositoryTests {
         private(set) lazy var repository = ShowEpisodeRepository(watchState: watchState, now: { [unowned self] in instant })
 
         init() {
-            model = AppModel(identity: ShowEpisodeRepositoryTests.identity, activeBackend: .jellyfin)
+            model = AppModel(identity: ShowEpisodeRepositoryTests.identity, activeBackend: .jellyfin,
+                             watchState: WatchStateRevision())
             signIn()
+        }
+
+        func changeWatchState() {
+            watchState.beginChange()
+            watchState.endChange()
         }
 
         func signIn(token: String = "token") {
@@ -61,7 +67,7 @@ struct ShowEpisodeRepositoryTests {
     @Test func anyWatchChangeLoadsAgain() async throws {
         let fixture = Fixture()
         _ = try await fixture.open()
-        fixture.watchState.noteChange()
+        fixture.changeWatchState()
         let fresh = try await fixture.open(load: { Self.episodes("show", count: 3, viewCount: 1) })
         #expect(fresh.allSatisfy { $0.viewCount == 1 })
         #expect(fixture.loads.count == 2)
@@ -78,21 +84,54 @@ struct ShowEpisodeRepositoryTests {
         #expect(fixture.loads.count == 2)
     }
 
-    /// The final report of a playback lands while the page behind it is loading.
     @Test func aChangeDuringALoadAsksOnceMore() async throws {
         let fixture = Fixture()
         let reads = Reads()
         let page = Task { try await fixture.open(load: { try await reads.call() }) }
         await reads.waitUntilStarted(count: 1)
-        fixture.watchState.noteChange()
+        fixture.changeWatchState()
         await reads.succeed(at: 0, with: Self.episodes("show", count: 3))
         await reads.waitUntilStarted(count: 2)
         // A second change during the second load must not start a third, nor keep the list.
-        fixture.watchState.noteChange()
+        fixture.changeWatchState()
         await reads.succeed(at: 1, with: Self.episodes("show", count: 3, viewCount: 1))
         #expect(try await page.value.first?.viewCount == 1)
         #expect(fixture.repository.keptEpisodeCounts.isEmpty)
         #expect(fixture.loads.count == 2)
+    }
+
+    /// Closing the player: the page must not ask before the server has the final reports.
+    @Test func aLoadWaitsForUnfinishedChanges() async throws {
+        let fixture = Fixture()
+        fixture.watchState.beginChange()
+        let page = Task { try await fixture.open() }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(fixture.loads.isEmpty)
+        fixture.watchState.endChange()
+        _ = try await page.value
+        #expect(fixture.loads.count == 1)
+        #expect(fixture.repository.keptEpisodeCounts == [3])
+    }
+
+    /// A report that never finishes must not hide Resume, and its list is not reused.
+    @Test func aHangingChangeDoesNotBlockThePage() async throws {
+        let fixture = Fixture()
+        fixture.watchState.beginChange()
+        #expect(try await fixture.open().count == 3)
+        #expect(fixture.repository.keptEpisodeCounts.isEmpty)
+    }
+
+    @Test func aFailedSecondLoadKeepsTheFirstAnswer() async throws {
+        let fixture = Fixture()
+        let reads = Reads()
+        let page = Task { try await fixture.open(load: { try await reads.call() }) }
+        await reads.waitUntilStarted(count: 1)
+        fixture.changeWatchState()
+        await reads.succeed(at: 0, with: Self.episodes("show", count: 3))
+        await reads.waitUntilStarted(count: 2)
+        await reads.fail(at: 1)
+        #expect(try await page.value.count == 3)
+        #expect(fixture.repository.keptEpisodeCounts.isEmpty)
     }
 
     @Test func leavingThePageKeepsTheDownload() async throws {
@@ -149,6 +188,22 @@ struct ShowEpisodeRepositoryTests {
         await reads.succeed(at: 0, with: Self.episodes("show", count: 3))
         await #expect(throws: CancellationError.self) { try await page.value }
         #expect(fixture.repository.keptEpisodeCounts.isEmpty)
+    }
+
+    /// The same through `AppModel`, whose sign-out also stops the request.
+    @Test func signingOutStopsTheRequest() async throws {
+        let fixture = Fixture()
+        let reads = Reads(cancellationBehavior: .throwCancellation)
+        let context = try #require(fixture.model.authenticatedBrowseSession(for: .jellyfin))
+        let page = Task {
+            try await fixture.model.showEpisodes.episodes(ofShow: "show", context: context, isCurrent: { true },
+                                                          load: { try await reads.call() })
+        }
+        await reads.waitUntilStarted(count: 1)
+        fixture.model.clearBrowseSession(for: .jellyfin)
+        await reads.waitUntilCancelled(count: 1)
+        await #expect(throws: CancellationError.self) { try await page.value }
+        #expect(fixture.model.showEpisodes.keptEpisodeCounts.isEmpty)
     }
 
     // MARK: - Through the pages' loader

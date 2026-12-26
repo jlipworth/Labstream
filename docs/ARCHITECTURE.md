@@ -230,9 +230,10 @@ mints a new authority without placing credentials or raw server identity in cach
 `AppModel` owns one `ShowEpisodeRepository`, which keeps the full episode lists behind the show
 page's Resume and Apple TV's Previous/Next (#690). It keeps at most 8 shows and 5,000 episodes, for
 at most five minutes, and shares a request between callers. A new authority (sign-out, or a server or
-account change) removes that backend's lists. Every watched change and every video progress report
-from this app advances `WatchStateRevision`, which makes all kept lists unusable. A change that lands
-during a request repeats it once. The app keeps the full list because the servers' own answers differ
+account change) removes that backend's lists. Every watched change, video progress report and Jellyfin
+download keepalive from this app goes through `WatchStateRevision`, which makes all kept lists
+unusable. So lists are not reused while a video plays in another window. A page waits up to two seconds
+for such requests to finish before it asks, and asks once more if one was sent meanwhile. The app keeps the full list because the servers' own answers differ
 from its choices: Jellyfin's neighbors include Specials, Emby ignores `AdjacentTo` and suggests nothing
 for an unwatched show, and Plex has no request for neighbors.
 
