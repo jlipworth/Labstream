@@ -252,7 +252,7 @@ class LeaseLogTests(unittest.TestCase):
         return self.start(code, *options).wait(timeout=15)
 
     def records(self):
-        return [json.loads(line) for line in self.log.read_text().splitlines()]
+        return [json.loads(line) for line in self.log.read_text().split("\n") if line]
 
     def summary(self):
         return subprocess.check_output([*CLI, "--lock", self.lock, "status", "--today"],
@@ -295,11 +295,40 @@ class LeaseLogTests(unittest.TestCase):
         self.assertFalse(elsewhere.exists())
         with mock.patch.object(xcode_lease.os, "write", side_effect=OSError), acquire(self.lock, "full", 0):
             pass
-        self.log.write_bytes(b'\xff{"torn\n[]\n{"lane": 1}\n')
+        self.log.write_bytes(b'\xff\n[]\n{"lane": 1}\n{"lane": "cut sho')
         self.assertEqual(self.run_job(), 0)
         self.assertIn("by 1 job(s)", self.summary())
         with mock.patch.object(Path, "read_text", side_effect=PermissionError):
             self.assertIn("can't be read (PermissionError)", xcode_lease.today(self.lock))
+
+    def test_interrupt_while_logging_keeps_the_jobs_exit_code(self):
+        def interrupt(*_):
+            raise KeyboardInterrupt
+
+        previous = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, previous)
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(xcode_lease, "_log", side_effect=interrupt):
+            for code in (0, 7):
+                self.assertEqual(xcode_lease.main(["--lock", str(self.lock), "run", "--", sys.executable,
+                                                   "-c", f"raise SystemExit({code})"]), code)
+
+    def test_python_callers_log_failures(self):
+        for error, code in ((SystemExit("failed"), 1), (SystemExit(3), 3), (SystemExit(), 0), (RuntimeError(), 1)):
+            with self.assertRaises(type(error)), acquire(self.lock, "caller", 0):
+                raise error
+            self.assertEqual(self.records()[-1]["exit_code"], code)
+        with acquire(self.lock, "caller", 0, {"exit_code": 65}):
+            pass
+        self.assertEqual(self.records()[-1]["exit_code"], 65)
+
+    def test_today_ignores_the_owner_file_of_an_ended_job(self):
+        with acquire(self.lock, "ended", 0):
+            pass
+        with self.lock.open("r+") as probe:  # As a concurrent status call would.
+            fcntl.flock(probe, fcntl.LOCK_EX)
+            self.assertTrue(status(self.lock)["active"])
+            self.assertNotIn("still running", self.summary())
 
     def test_concurrent_lines_stay_whole_and_rotation_bounds_the_log(self):
         code = """
@@ -316,7 +345,7 @@ for number in range(200):
                                         env={**self.env, "PYTHONPATH": str(SCRIPTS)}) for n in range(4)]
             self.assertEqual([w.wait(timeout=20) for w in writers], [0] * 4)
             files = [f for f in (self.log, older) if f.exists()]
-            records = [json.loads(line) for f in files for line in f.read_text().splitlines()]
+            records = [json.loads(line) for f in files for line in f.read_text().split("\n") if line]
             if limit > 20_000:  # Nothing is lost before the older file is replaced.
                 self.assertEqual(len({(r["writer"], r["number"]) for r in records}), 800)
             for file in files:
@@ -346,6 +375,7 @@ for number in range(200):
         self.assertNotIn("held longer than 25m", text)
         self.assertNotIn("yesterday", text)
         self.assertIn("Warning: held longer than 25m 00s", write(("tvos-ui-full", now - 1600, now - 1600, now)))
+        self.assertNotIn("Warning", write(("fixture-simulator-iphone", now - 1200, now - 1200, now)))
         self.assertNotIn("Warning", write(("build", now - 600, now - 600, now)))
 
         with acquire(self.lock, "current", 0):

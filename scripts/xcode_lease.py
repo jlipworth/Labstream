@@ -33,7 +33,7 @@ QUEUE_CLOCK = getattr(time, "CLOCK_UPTIME_RAW", time.CLOCK_MONOTONIC)
 # `status --today` warns past these limits, in seconds. They are starting guesses.
 HOLD_LIMIT = 15 * 60
 UI_HOLD_LIMIT = 25 * 60
-UI_LANE = re.compile(r"(^|[._-])ui([._-]|$)")  # For example, iphone-ui-full.
+UI_LANE = re.compile(r"(^|[._-])ui([._-]|$)|^fixture-simulator-")  # For example, iphone-ui-full.
 MEDIAN_WAIT_LIMIT = 5 * 60
 LONGEST_HOLDS = 5
 LOG_BYTES = 1_000_000  # The log rotates once past this size and keeps one older file.
@@ -177,7 +177,7 @@ def status(path):
 
 
 def log_path(path):
-    return path.with_name(f"{path.stem}-lease-log.jsonl")  # xcode.lease: xcode-lease-log.jsonl
+    return path.with_name(f"{path.name.removesuffix('.lease')}-lease-log.jsonl")  # xcode-lease-log.jsonl
 
 
 def _log(path, record):
@@ -188,8 +188,9 @@ def _log(path, record):
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 return
-            # A single append keeps lines whole when several jobs end together.
-            os.write(fd, (json.dumps(record) + "\n").encode())
+            # A single append keeps lines whole when several jobs end together. The leading
+            # newline separates this line from one that a full disk cut short.
+            os.write(fd, f"\n{json.dumps(record)}\n".encode())
             # Never wait for this lock. If another job holds it, that job is rotating the log.
             if os.fstat(fd).st_size > LOG_BYTES and _try_lock(fd) and \
                     os.path.samestat(os.fstat(fd), os.stat(log)):
@@ -205,7 +206,9 @@ def _exit_code(exc):
         return 75
     if isinstance(exc, KeyboardInterrupt):
         return 130
-    return 2 if isinstance(exc, (OSError, ValueError)) else None
+    if isinstance(exc, SystemExit):
+        return exc.code if isinstance(exc.code, int) else int(exc.code is not None)
+    return 2 if isinstance(exc, (OSError, ValueError)) else 1
 
 
 @contextmanager
@@ -240,7 +243,7 @@ def acquire(path, lane, timeout, result=None):
                 else:
                     os.environ[key] = value
     except BaseException as exc:
-        result["exit_code"] = _exit_code(exc)
+        result.setdefault("exit_code", _exit_code(exc))  # A finished job keeps its own code.
         raise
     finally:
         ended = time.time()
@@ -289,10 +292,15 @@ def today(path):
              for lane, _, started, ended in jobs if started is not None and ended >= midnight]
     waits = [max(0, until - asked) for _, asked, started, ended in jobs
              for until in [ended if started is None else started] if until >= midnight]
+    # The owner file outlives its job, and another status call can hold the lock for a moment.
+    # Count a running job only if two looks agree and it hasn't already been logged as ended.
+    first = status(path)
+    time.sleep(.05)
     current = status(path)
-    if current["active"] and current["elapsed_seconds"] is not None:
-        holds.append((current["elapsed_seconds"], current["owner"].get("lane", "<unknown>"),
-                      now - current["elapsed_seconds"], None))
+    begun = (current["owner"] or {}).get("started_at")
+    if first["active"] and current.get("elapsed_seconds") is not None and first["owner"] == current["owner"] and \
+            all(begun != started for _, _, started, _ in jobs):
+        holds.append((max(0, now - begun), current["owner"].get("lane", "<unknown>"), begun, None))
     holds.sort(key=lambda hold: hold[0], reverse=True)
 
     def describe(hold):
@@ -330,6 +338,7 @@ def main(argv=None):
     r.add_argument("command", nargs=argparse.REMAINDER)
     args = p.parse_args(argv)
     path = args.lock.expanduser().resolve()
+    result = {}
     try:
         if args.action == "status":
             print(today(path) if args.today else json.dumps(status(path), indent=2))
@@ -342,7 +351,6 @@ def main(argv=None):
         def interrupted(signum, frame):
             raise KeyboardInterrupt
         signal.signal(signal.SIGTERM, interrupted)
-        result = {}
         with acquire(path, args.lane, args.wait_timeout, result) as fd:
             # Hold SIGTERM/SIGINT while spawning: an interrupt that lands inside Popen, after the
             # fork but before `child` is bound, would otherwise orphan a child that keeps the
@@ -366,7 +374,8 @@ def main(argv=None):
             result["exit_code"] = code if code >= 0 else 128 - code
         return result["exit_code"]
     except KeyboardInterrupt as exc:
-        return _exit_code(exc)
+        # An interrupt after the job finished, such as while logging, doesn't change its code.
+        return result.get("exit_code", _exit_code(exc))
     except (OSError, ValueError) as exc:
         print(f"xcode-lease: {exc if isinstance(exc, TimeoutError) else type(exc).__name__}", file=sys.stderr)
         return _exit_code(exc)

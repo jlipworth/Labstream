@@ -965,9 +965,10 @@ Older wrappers still share the exclusive kernel lock but do not observe queue or
 Any Python from 3.9 keeps its place in the queue. Queue times use a clock that all processes
 share, not `time.monotonic()`, which Apple's Python 3.9 starts near zero in each process.
 On macOS that clock stops while the Mac sleeps, so sleep doesn't use up a waiter's timeout.
-Copies of the script from before this change can share the queue. Current copies keep their
-tickets, but an older copy can still drop the ticket of another older copy that runs on
-Python 3.9.
+Copies of the script from before this change can share the queue, and current copies keep their
+tickets. An older copy that runs on Python 3.9 can still lose its place to another older copy, or
+if the Mac sleeps or its clock jumps forward past the timeout while it waits. The kernel lock
+still allows only one job at a time.
 
 `run` waits up to 3,600 seconds by default, including registration. Override this with
 `--wait-timeout S`. A value of `0` tries once and yields to any queued work. A timeout
@@ -980,12 +981,12 @@ lock or its sibling `.queue` directory to break a lease.
 
 When a request ends, the script adds one line of JSON to `xcode-lease-log.jsonl` beside the
 lock: `lane`, `asked`, `started`, `ended` and `exit_code`. Times are Unix seconds.
-`started` is null if the wait timed out (75) or was cancelled (130). `exit_code` is null for
-scripts that take the lease from Python and finish normally. Nested calls, a `--wait-timeout 0`
+`started` is null if the wait timed out (75) or was cancelled (130). `exit_code` is null if
+a script that takes the lease from Python doesn't report one. Nested calls, a `--wait-timeout 0`
 try that finds the lease busy, killed wrappers and older copies of the script add no line.
 The log has no commands, environment variables or paths, and stays on the machine. It rotates
 at about 1 MB and keeps one older file, `xcode-lease-log.jsonl.1`. A log that can't be written
-or read never affects a job. Another `--lock` path gets its own log, named after that lock.
+or read never affects a job. Another `--lock` path gets its own log, named after that lock without `.lease`.
 
 ```sh
 python3 scripts/xcodebuild-lease.py status --today
@@ -993,7 +994,7 @@ python3 scripts/xcodebuild-lease.py status --today
 
 This prints the total time held since local midnight, the median and longest wait, and the
 longest holds, including a job that is still running. It warns when a hold passes 15 minutes
-(25 for a lane with `ui` as a separate word, such as `iphone-ui-full`) or the day's median wait
+(25 for UI lanes such as `iphone-ui-full` and `fixture-simulator-iphone`) or the day's median wait
 passes 5 minutes. Change these limits at the top of `scripts/xcode_lease.py`. Plain `status`
 still prints JSON.
 
