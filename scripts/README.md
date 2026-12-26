@@ -371,7 +371,8 @@ See [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers) f
   [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers).
 - `codec-check.py` — plays a clip of each film, TV and music codec in the real Mac app from its own
   servers, and compares picture, sound, seek and delivery with `codec-check-expected.json`. The clips
-  come from `codec_media.py`. See [Codec check](../docs/TESTING-STRATEGY.md#codec-check).
+  come from `codec_media.py`. Runs wait for each other. See [Codec check](../docs/TESTING-STRATEGY.md#codec-check).
+- `cache_lock.py` — the lock that `fixture-servers.py`, `codec-check.py` and `codec_media.py` use, one per cache directory.
 - `fixture-benchmark.py` — counts requests and times each step in the optimized Mac app. Use
   `--compare` with an earlier result to see what a change did.
 - `fixture-simulator-check.py` — runs the server-backed UI journeys on one worktree simulator. Needs

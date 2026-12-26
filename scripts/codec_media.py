@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import hashlib
 import io
 import json
@@ -30,6 +31,8 @@ import tempfile
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from cache_lock import lock
 
 CACHE = Path(os.environ.get("LABSTREAM_FIXTURE_CACHE", "~/.cache/labstream/fixture-servers")).expanduser() / "codecs"
 # The Jellyfin image from scripts/fixture-servers.py, used only for its FFmpeg.
@@ -338,6 +341,30 @@ def _docker(*arguments: object) -> subprocess.CompletedProcess:
     return subprocess.run(["docker", *map(str, arguments)], capture_output=True, text=True)
 
 
+def _run(*arguments: object) -> subprocess.CompletedProcess:
+    return _docker("run", "--rm", "--label", _label(), *arguments)
+
+
+def _label() -> str:
+    return "org.labstream.codec-build=" + hashlib.sha256(str(CACHE.resolve()).encode()).hexdigest()[:12]
+
+
+def remove_containers() -> None:
+    """Stop builds and checks of clips in this cache that a killed run left behind."""
+    names = _docker("ps", "-aq", "--filter", f"label={_label()}").stdout.split()
+    if names:
+        _docker("rm", "-f", *names)
+
+
+@contextlib.contextmanager
+def _workspace(prefix: str):
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=CACHE) as name:
+        try:
+            yield Path(name)
+        finally:
+            remove_containers()  # Ctrl-C ends the docker command, but not always the container.
+
+
 def _checked(result: subprocess.CompletedProcess, what: str) -> str:
     if result.returncode:
         raise SystemExit(f"{what} failed:\n{(result.stdout + result.stderr)[-3000:]}")
@@ -368,8 +395,10 @@ def _tools(architecture: str) -> Path:
             with tarfile.open(fileobj=io.BytesIO(archive.read_bytes())) as opened:
                 member = next(m for m in opened.getmembers() if m.isfile() and Path(m.name).name == name)
                 data = opened.extractfile(member).read()
-            binary.write_bytes(data)
-            binary.chmod(0o755)
+            partial = binary.with_suffix(".partial")
+            partial.write_bytes(data)
+            partial.chmod(0o755)
+            partial.rename(binary)
     return folder
 
 
@@ -391,7 +420,7 @@ def stored(clip: Clip) -> Path:
 
 def _mac_audio(clip: Clip, work: Path) -> None:
     """AAC formats that the pinned FFmpeg cannot encode. FFmpeg makes the source, so the layout is tagged."""
-    _checked(_docker("run", "--rm", "-v", f"{work}:/work", "--entrypoint", "sh", FFMPEG_IMAGE, "-c",
+    _checked(_run("-v", f"{work}:/work", "--entrypoint", "sh", FFMPEG_IMAGE, "-c",
                      f"/usr/lib/jellyfin-ffmpeg/ffmpeg -v error -y {tones(clip.layout)} -c:a pcm_s16le /work/{clip.macos}.wav"), clip.id)
     encoded = subprocess.run(["afconvert", "-f", "m4af", "-d", clip.macos, "-b", "160000", "-l", "AAC_5_1", str(work / f"{clip.macos}.wav"),
                               str(work / f"{clip.macos}.m4a")], capture_output=True, text=True)
@@ -402,13 +431,16 @@ def _mac_audio(clip: Clip, work: Path) -> None:
 def _build(clips: list[Clip], architecture: str, cpus: int) -> dict[str, str]:
     """Encode the missing clips and return {id: error}."""
     errors: dict[str, str] = {}
-    for rejected in (CACHE / "clips").glob("*.rejected"):
-        rejected.unlink()
+    # Left by earlier runs. Containers go first, because they could still write.
+    remove_containers()
+    for folder in [*CACHE.glob("build-*"), *CACHE.glob("verify-*")]:
+        shutil.rmtree(folder, ignore_errors=True)
+    for unchecked in [*(CACHE / "clips").glob("*.rejected"), *(CACHE / "clips").glob("*.new")]:
+        unchecked.unlink()
     tools = _tools(architecture)
     if _docker("image", "inspect", MUX_IMAGE).returncode:
         _checked(subprocess.run(["docker", "build", "-q", "-t", MUX_IMAGE, "-"], input=MUX_DOCKERFILE, capture_output=True, text=True), "docker build")
-    with tempfile.TemporaryDirectory(prefix="build-", dir=CACHE) as name:
-        work = Path(name)
+    with _workspace("build-") as work:
         (work / "dovi.json").write_text(dovi_config())
         (work / "hdr10plus.json").write_text(hdr10plus_metadata())
         (work / "dv5.cube").write_text(dv5_lut())
@@ -431,7 +463,7 @@ def _build(clips: list[Clip], architecture: str, cpus: int) -> dict[str, str]:
         # The 4K encode takes longest, so it goes first and never runs alone at the end.
         order = sorted(ready, key=lambda c: "3840" not in c.script)
         runner = ("cd /work/$0 && bash run.sh > log 2>&1 || touch failed")
-        _checked(_docker("run", "--rm", "--cpus", cpus, "-e", "SVT_LOG=1", "-e", "FF=/usr/lib/jellyfin-ffmpeg/ffmpeg -nostdin -hide_banner -v error -y",
+        _checked(_run("--cpus", cpus, "-e", "SVT_LOG=1", "-e", "FF=/usr/lib/jellyfin-ffmpeg/ffmpeg -nostdin -hide_banner -v error -y",
                          "-e", "PATH=/tools:/usr/local/bin:/usr/bin:/bin", "-v", f"{work}:/work", "-v", f"{tools}:/tools:ro",
                          "-v", f"{CACHE / 'samples'}:/samples:ro", "--entrypoint", "sh", FFMPEG_IMAGE, "-c",
                          f"printf '%s\\n' {' '.join(c.id for c in order)} | xargs -P {JOBS} -I@ sh -c '{runner}' @"), "encoding")
@@ -439,7 +471,7 @@ def _build(clips: list[Clip], architecture: str, cpus: int) -> dict[str, str]:
         merges = "\n".join(f"cd /work/{c.id} && [ ! -e failed ] && {{ mkvmerge -q -o final.mkv {c.mux} {c.source} >> log 2>&1; [ $? -le 1 ] || touch failed; }}"
                            for c in ready if merged(c))
         if merges:
-            _checked(_docker("run", "--rm", "--cpus", cpus, "-v", f"{work}:/work", MUX_IMAGE, "sh", "-c", merges + "\ntrue"), "muxing")
+            _checked(_run("--cpus", cpus, "-v", f"{work}:/work", MUX_IMAGE, "sh", "-c", merges + "\ntrue"), "muxing")
         (CACHE / "clips").mkdir(parents=True, exist_ok=True)
         for clip in ready:
             folder = work / clip.id
@@ -490,18 +522,18 @@ def lengths(probe: dict) -> dict[str, float]:
 def _verify(clips: list[Clip], cpus: int) -> dict[str, str]:
     """Probe and fully decode new clips. Only a clip that matches its recipe gets its final name."""
     errors = {}
-    with tempfile.TemporaryDirectory(prefix="verify-", dir=CACHE) as name:
+    with _workspace("verify-") as output:
         names = {stored(c).with_suffix(".new").name: c for c in clips}
         groups = [list(names)[n::JOBS] for n in range(JOBS)]
         with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
-            list(pool.map(lambda group: group and _checked(_docker(
-                "run", "--rm", "--cpus", max(1, cpus // JOBS), "-e", "FF=/usr/lib/jellyfin-ffmpeg/ffmpeg", "-e", "FP=/usr/lib/jellyfin-ffmpeg/ffprobe",
-                "-v", f"{CACHE / 'clips'}:/clips:ro", "-v", f"{name}:/out", "--entrypoint", "bash", FFMPEG_IMAGE, "-c", PROBE, "probe", *group), "probing"), groups))
+            list(pool.map(lambda group: group and _checked(_run(
+                "--cpus", max(1, cpus // JOBS), "-e", "FF=/usr/lib/jellyfin-ffmpeg/ffmpeg", "-e", "FP=/usr/lib/jellyfin-ffmpeg/ffprobe",
+                "-v", f"{CACHE / 'clips'}:/clips:ro", "-v", f"{output}:/out", "--entrypoint", "bash", FFMPEG_IMAGE, "-c", PROBE, "probe", *group), "probing"), groups))
         for file, clip in names.items():
-            found = facts(json.loads((Path(name) / f"{file}.json").read_text() or "{}"))
-            tracks = lengths(json.loads((Path(name) / f"{file}.packets").read_text() or "{}"))
+            found = facts(json.loads((output / f"{file}.json").read_text() or "{}"))
+            tracks = lengths(json.loads((output / f"{file}.packets").read_text() or "{}"))
             wrong = {key: found.get(key) for key, value in clip.expect.items() if found.get(key) != value}
-            decode = (Path(name) / f"{file}.err").read_text().strip()
+            decode = (output / f"{file}.err").read_text().strip()
             if wrong:
                 errors[clip.id] = f"wrong format: got {wrong}, want { {k: clip.expect[k] for k in wrong} }"
             elif not tracks or any(not SECONDS - 0.5 < length < SECONDS + 1.5 for length in tracks.values()):
@@ -514,7 +546,7 @@ def _verify(clips: list[Clip], cpus: int) -> dict[str, str]:
 
 
 def ensure(clips: list[Clip] = CLIPS) -> tuple[Path, dict[str, str]]:
-    """Return the library folder and {clip id: reason} for clips that could not be made."""
+    """Return the library folder and {clip id: reason} for clips that could not be made. The caller holds the cache's lock."""
     CACHE.mkdir(parents=True, exist_ok=True)
     missing = [clip for clip in clips if not stored(clip).exists()]
     errors = {}
@@ -547,7 +579,8 @@ def main() -> int:
         for clip in clips:
             print(f"{title(clip)}  {clip.id:<16} {clip.name}{'' if clip.generated else ' (sample)'}")
         return 0
-    root, errors = ensure(clips)
+    with lock(CACHE, "codec_media.py"):
+        root, errors = ensure(clips)
     for clip in clips:
         size = "" if clip.id in errors else f"{stored(clip).stat().st_size / 1e6:6.1f} MB"
         print(f"{title(clip)}  {clip.id:<16} {errors.get(clip.id) or size}")
