@@ -497,14 +497,14 @@ share applicable test sources from `LabstreamTests/`. UI test bundles exercise t
 
 On Xcode 27, a printed test-pass summary is not a completed hosted run: require the
 terminal `xcodebuild` result and a readable `.xcresult`. If the runner stops making
-progress, take a bounded process sample before termination. One observed iOS stall
-was inside `collectSimulatorDiagnostics` / `simCtlDiagnose` after the test host exited.
-A diagnostic repeat with `-collect-test-diagnostics never` can separate test execution
-from that ancillary verbose-diagnostics collection; retain the original non-green run
-and state the flag explicitly. It does not waive test failures, replace result bundles
-or prove every runner hang has the same cause. The
-[P7 decoder-boundary research note](https://github.com/jlipworth/Labstream/blob/main/docs/research/dv-p7-decoder-boundary.md)
-summarizes the bounded observation and its limitations (the full historical run log lives in Git history).
+progress, take a bounded process sample before termination.
+
+The simulator lanes pass `-collect-test-diagnostics never`. Without it, `xcodebuild` can wait
+10 minutes after the last test for simulator diagnostics that time out, and it holds the shared
+Xcode lease meanwhile. Pass the flag in direct simulator test commands too. A failed run then has
+no automatic simulator diagnostic bundle. Test results, logs and the `.xcresult` remain, and
+failures still fail the run. If a failure needs the bundle, repeat that test once without the
+flag. The flag does not rule out other causes of a runner hang.
 
 Use the [native matrix](TESTING-STRATEGY.md#native-apple-matrix-driver) for test selection.
 Run `scripts/native-test-matrix.py affected --include-working-tree` to include local edits.
