@@ -373,19 +373,19 @@ struct ContainerBrowserView: View {
         #if os(tvOS)
         // Back returns focus to the row the viewer left, so that row must still exist (#659).
         // Refresh a loaded list in place, and keep it if the refresh fails.
-        let refreshesInPlace = loadState == .loaded && !children.isEmpty
-        #else
-        let refreshesInPlace = false
-        #endif
-        if !refreshesInPlace {
-            children = []
-            loadState = .loading
+        if loadState == .loaded, !children.isEmpty {
+            if let refreshed = try? await Self.fetchChildren(of: container, appModel: appModel) {
+                children = refreshed
+            }
+            return
         }
+        #endif
+        children = []
+        loadState = .loading
         do {
             children = try await Self.fetchChildren(of: container, appModel: appModel)
             loadState = .loaded
         } catch {
-            guard !refreshesInPlace else { return }
             loadState = .failed(friendlyMessage(error))
         }
     }

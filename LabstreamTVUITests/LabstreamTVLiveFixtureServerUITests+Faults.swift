@@ -163,9 +163,12 @@ extension LabstreamTVLiveFixtureServerUITests {
         XCTAssertFalse(app.buttons["tv.player.timeline"].exists, "it cannot play")
         assertFocus(play, in: app, "Play keeps focus when the episode cannot play")
         checkpoint("episode-failed")
-        try setFaults([], for: "jellyfin")
+        // The season page refreshes when it reappears. A failed refresh must keep its list.
+        try setFaults([["path": "[?&]ParentId=", "fail": 503]], for: "jellyfin")
         remote.press(.menu)
         assertFocus(third, in: app, "Back to the original row")
+        XCTAssertFalse(app.buttons["Retry"].waitForExistence(timeout: 3), "a failed refresh keeps the list")
+        assertFocus(third, in: app, "The row keeps focus after the failed refresh")
     }
 
     /// Music is playing and focus is on Resume. Opening the film then takes six seconds.
