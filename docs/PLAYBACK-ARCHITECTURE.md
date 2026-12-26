@@ -149,6 +149,13 @@ must ask for its target before anything else. The controller does two things (#3
   request. It is skipped when the master has several variants, and cancelled whenever the player
   is detached.
 
+  Jellyfin's child playlist has about 780 bytes for every segment, uncompressed, so a two-hour film
+  needs 1.5 MB or more. AVPlayer reads it twice. The controller's own request stops early (#684).
+  Jellyfin cuts a converted video into equal 3-second segments, so the first one is enough to work
+  out the target's address. The time in that address decides where the conversion starts, so it must
+  be exact. A copied video has segments of 6 seconds or more, cut at its keyframes, and for that
+  the playlist is read as far as the target.
+
 Jellyfin keeps a separate conversion for each user agent, so both requests must send the same
 one. A different user agent converts the segment twice and is slower than not asking at all.
 
