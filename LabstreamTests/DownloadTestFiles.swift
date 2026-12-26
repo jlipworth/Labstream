@@ -74,17 +74,22 @@ final class DownloadTestFiles: Sendable {
             return Array(result)
         }
         for action in actions { await action() }
-        // Detached filesystem handles (e.g. background availability scans or URLSession teardown)
-        // can briefly race `rmdir` on APFS, which Foundation surfaces as Cocoa error 513.
-        for attempt in 0..<5 {
-            guard FileManager.default.fileExists(atPath: root.path) else { break }
-            do {
-                try FileManager.default.removeItem(at: root)
-                break
-            } catch {
-                if attempt == 4 { throw error }
-                try? await Task.sleep(for: .milliseconds(50))
-            }
+        // One attempt on purpose. A failure here means something still writes into the root after
+        // the actions above, so drain that writer instead of retrying the removal (#518).
+        guard FileManager.default.fileExists(atPath: root.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: root)
+        } catch {
+            throw CleanupFailure(
+                leftovers: FileManager.default.subpaths(atPath: root.path) ?? [], underlying: error)
+        }
+    }
+
+    struct CleanupFailure: Error, CustomStringConvertible {
+        let leftovers: [String]
+        let underlying: any Error
+        var description: String {
+            "Download test root was still in use after cleanup. Left behind: \(leftovers). \(underlying)"
         }
     }
 

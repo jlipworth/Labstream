@@ -99,6 +99,44 @@ struct DownloadTestFilesTests {
         }
     }
 
+    /// #518: pausing a row lists the session's tasks, and that callback writes the index. Cleanup
+    /// must wait for it, or the write lands while the root is being removed.
+    @MainActor
+    @Test func pendingPauseCallbackWritesBeforeRootRemoval() async throws {
+        let owner = try DownloadTestFiles(parent: DownloadTestFiles.temporaryDirectory)
+        let submissions = Mutex(0)
+        let finished = P6Acknowledgement<Bool>()
+        var queue: OperationQueue?
+        try await DownloadTestFiles.$current.withValue(owner) {
+            let fixture = try P6Fixture()
+            let store = fixture.store()
+            let session = BackgroundDownloadSession(store: store, protocolClasses: [])
+            let manager = DownloadTestFiles.manager(
+                appModel: AppModel(identity: .make(clientIdentifier: "pause-cleanup")),
+                store: store, session: session, registerForBackgroundEvents: false)
+            try #require(await manager.awaitStartupRecoveryForTesting())
+            let key = try fixture.seed(store)
+            await session.debugWaitForPendingSessionQueries()
+            store.persistenceDidSubmitForP6Testing = { _ in submissions.withLock { $0 += 1 } }
+            // URLSession delivers the task list on this queue, so suspending it holds the callback.
+            queue = session.debugURLSession.delegateQueue
+            queue?.isSuspended = true
+            session.pause(ratingKey: key.ratingKey)
+        }
+        let held = submissions.withLock { $0 }
+        Task {
+            do { try await owner.cleanup() } catch { Issue.record(error) }
+            finished.signal(true)
+        }
+        #expect(await finished.wait(seconds: 0.2) == nil)
+        #expect(FileManager.default.fileExists(atPath: owner.root.path))
+        #expect(submissions.withLock { $0 } == held)
+        queue?.isSuspended = false
+        #expect(await finished.wait(seconds: 10) == true)
+        #expect(submissions.withLock { $0 } > held)
+        #expect(!FileManager.default.fileExists(atPath: owner.root.path))
+    }
+
     @Test(arguments: [0, 1, 2])
     func scopeAwaitsCleanupAndDoesNotDependOnFixtureDeinit(exit: Int) async throws {
         let retained = Mutex<P6Fixture?>(nil)

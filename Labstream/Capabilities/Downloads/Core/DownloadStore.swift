@@ -26,6 +26,9 @@ final class DownloadStore: @unchecked Sendable {
     /// reporting `(nextPersistenceRevision, indexWriter.state.newestSubmittedRevision)` so tests
     /// can deterministically verify uninterrupted lock ownership through ticket registration.
     var updateMetadataWillUnlockForTesting: (@Sendable (UInt64, UInt64) -> Void)?
+    /// Runs on the artifact worker, without `lock`, once a failed queue head was left in place
+    /// because no deletion could take over from it. A deletion submitted here must still run (#734).
+    var failedArtifactHeadDidStayForTesting: (@Sendable (DownloadAttemptKey) -> Void)?
     #endif
     private static let unsupportedRootCleanupQueue = DispatchQueue(
         label: "org.labstream.Labstream.download-unsupported-root-cleanup", qos: .utility)
@@ -4594,7 +4597,11 @@ final class DownloadStore: @unchecked Sendable {
                   if case .rowDeletion = $0.operation { return true }
                   return false
               }) else {
-            lock.unlock(); return false
+            lock.unlock()
+            #if DEBUG
+            failedArtifactHeadDidStayForTesting?(ticket.key)
+            #endif
+            return false
         }
         artifactRetirementKeys.insert(ticket.key)
         let failed = row.pendingArtifactIntents.removeFirst()
@@ -4628,6 +4635,9 @@ final class DownloadStore: @unchecked Sendable {
             }
             lock.unlock()
             if let deletionTicket { artifactLifecycle.fail(deletionTicket, outcome.result) }
+            #if DEBUG
+            failedArtifactHeadDidStayForTesting?(ticket.key)
+            #endif
             return false
         }
         lock.withLock {
