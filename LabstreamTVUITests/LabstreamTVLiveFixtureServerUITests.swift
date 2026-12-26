@@ -309,11 +309,26 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
         checkpoint("episode")
         remote.press(.select)
         XCTAssertTrue(app.staticTexts["Synthetic fixture S01E04."].waitForExistence(timeout: 10))
-        assertFocus(app.buttons["Play"], in: app, "Play the chosen episode")
         remote.press(.menu)
         assertFocus(third, in: app, "Return to the original row after stepping")
         remote.press(.menu)
         assertFocus(season, in: app, "Return to the season")
+    }
+
+    /// Show and season pages refresh when they reappear. Back must still land where the viewer left.
+    func testBackFromAnEpisodeReturnsToItsRowAndSeason() throws {
+        let app = try launch("jellyfin")
+        try openLibrary("TV Shows", showing: "Atlas Station", in: app)
+        try select(button("Atlas Station", in: app), in: app)
+        let season = button("Season 2", in: app)
+        try select(season, in: app)
+        let episode = button("S2E3", in: app)
+        try select(episode, in: app)
+        assertFocus(app.buttons["Play"], in: app, "Episode opens on Play")
+        remote.press(.menu)
+        assertFocus(episode, in: app, "Back to the episode's row")
+        remote.press(.menu)
+        assertFocus(season, in: app, "Back to the season")
     }
 
     // MARK: Search and Settings
