@@ -112,7 +112,7 @@ struct DownloadTestFilesTests {
             let store = fixture.store()
             let session = BackgroundDownloadSession(store: store, protocolClasses: [])
             let manager = DownloadTestFiles.manager(
-                appModel: AppModel(identity: .make(clientIdentifier: "pause-cleanup")),
+                appModel: AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "pause-cleanup")),
                 store: store, session: session, registerForBackgroundEvents: false)
             try #require(await manager.awaitStartupRecoveryForTesting())
             let key = try fixture.seed(store)
