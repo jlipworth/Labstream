@@ -2,6 +2,7 @@
 """Queue Xcode/GUI lanes across worktrees in FIFO order with an inherited OS lock."""
 import argparse
 from contextlib import contextmanager
+from datetime import datetime
 import fcntl
 import json
 import math
@@ -10,6 +11,8 @@ from pathlib import Path
 import re
 import secrets
 import signal
+import stat
+import statistics
 import subprocess
 import sys
 import time
@@ -19,6 +22,21 @@ from bounded_process import terminate_process_group
 FD_ENV = "LABSTREAM_XCODE_LEASE_FD"
 TOKEN_ENV = "LABSTREAM_XCODE_LEASE_TOKEN"
 PATH_ENV = "LABSTREAM_XCODE_LEASE_PATH"
+
+# Queue times are compared between processes, so they need a clock that all processes share.
+# Apple's Python 3.9 starts time.monotonic() near zero in each process. CLOCK_UPTIME_RAW counts
+# from boot and is what newer Pythons use for time.monotonic() on macOS, so older copies of this
+# script agree with it. It stops while the Mac sleeps, so sleep doesn't use up a waiter's timeout.
+# Linux has no such clock, and its CLOCK_MONOTONIC is already shared.
+QUEUE_CLOCK = getattr(time, "CLOCK_UPTIME_RAW", time.CLOCK_MONOTONIC)
+
+# `status --today` warns past these limits, in seconds. They are starting guesses.
+HOLD_LIMIT = 15 * 60
+UI_HOLD_LIMIT = 25 * 60
+UI_LANE = re.compile(r"(^|[._-])ui([._-]|$)")  # For example, iphone-ui-full.
+MEDIAN_WAIT_LIMIT = 5 * 60
+LONGEST_HOLDS = 5
+LOG_BYTES = 1_000_000  # The log rotates once past this size and keeps one older file.
 
 
 def default_path():
@@ -58,14 +76,22 @@ def _try_lock(fd, mode=fcntl.LOCK_EX):
         return False
 
 
+def _now():
+    return time.clock_gettime(QUEUE_CLOCK)
+
+
 def _waiter(ticket):
     """A live waiter holds an exclusive lock. Shared probes never block each other."""
     try:
         with os.fdopen(os.open(ticket, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
             if not _try_lock(handle, fcntl.LOCK_SH):
                 data = json.load(handle)
-                if time.monotonic() < data["deadline"]:
-                    return data
+                written = os.fstat(handle.fileno()).st_mtime
+                # An older copy of this script on Python 3.9 writes times from its own private
+                # clock, which look very old. The file's age shows how long it has really waited.
+                waited = max(0, min(_now() - data["started"], time.time() - written))
+                if waited < data["deadline"] - data["started"]:
+                    return {**data, "written": written, "waited": waited}
             # Dead or expired, even if the PID was reused or the process is suspended.
             ticket.unlink(missing_ok=True)
     except FileNotFoundError:
@@ -76,11 +102,11 @@ def _waiter(ticket):
 def _take_turn(path, fd, lane, timeout):
     """Snapshot predecessors and publish our ticket under a short registration lock."""
     directory = Path(str(path) + ".queue")
-    started = time.monotonic()
+    started = _now()
     deadline = started + timeout
 
     def remaining():
-        now = time.monotonic()
+        now = _now()
         if now >= deadline:
             raise TimeoutError(f"Xcode lease is busy after {now - started:.1f}s. Inspect xcodebuild-lease.py status")
         return deadline - now
@@ -109,7 +135,7 @@ def _take_turn(path, fd, lane, timeout):
         # Publish only locked, complete tickets. A crash before rename leaves a
         # reusable scratch file. Unique names keep late cleanup from removing a successor.
         pending = directory / "pending"
-        ticket = directory / f"{time.monotonic_ns():020d}-{secrets.token_hex(8)}.wait"
+        ticket = directory / f"{time.clock_gettime_ns(QUEUE_CLOCK):020d}-{secrets.token_hex(8)}.wait"
         with os.fdopen(open_lock(pending), "w") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             handle.truncate(0)
@@ -129,13 +155,11 @@ def _lane(value):
 
 
 def status(path):
-    queue = []
-    now = time.monotonic()
-    for ticket in sorted(Path(str(path) + ".queue").glob("*.wait")):
-        waiter = _waiter(ticket)
-        if waiter:
-            queue.append({"position": len(queue) + 1, "pid": waiter["pid"], "lane": _lane(waiter["lane"]),
-                          "waited_seconds": round(max(0, now - waiter["started"]), 1)})
+    waiters = filter(None, map(_waiter, sorted(Path(str(path) + ".queue").glob("*.wait"))))
+    # Tickets from an older copy on Python 3.9 sort first by name, whenever they joined.
+    queue = [{"position": position, "pid": waiter["pid"], "lane": _lane(waiter["lane"]),
+              "waited_seconds": round(waiter["waited"], 1)}
+             for position, waiter in enumerate(sorted(waiters, key=lambda w: w["written"]), 1)]
     if not path.exists():
         return {"active": False, "owner": None, "queue": queue}
     fd = open_lock(path)
@@ -152,19 +176,55 @@ def status(path):
         os.close(fd)
 
 
+def log_path(path):
+    return path.with_name(f"{path.stem}-lease-log.jsonl")  # xcode.lease: xcode-lease-log.jsonl
+
+
+def _log(path, record):
+    """Append one line. The log is optional, so no failure here may reach the job."""
+    try:
+        log = log_path(path)
+        fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return
+            # A single append keeps lines whole when several jobs end together.
+            os.write(fd, (json.dumps(record) + "\n").encode())
+            # Never wait for this lock. If another job holds it, that job is rotating the log.
+            if os.fstat(fd).st_size > LOG_BYTES and _try_lock(fd) and \
+                    os.path.samestat(os.fstat(fd), os.stat(log)):
+                os.replace(log, f"{log}.1")
+        finally:
+            os.close(fd)
+    except Exception:
+        pass
+
+
+def _exit_code(exc):
+    if isinstance(exc, TimeoutError):
+        return 75
+    if isinstance(exc, KeyboardInterrupt):
+        return 130
+    return 2 if isinstance(exc, (OSError, ValueError)) else None
+
+
 @contextmanager
-def acquire(path, lane, timeout):
+def acquire(path, lane, timeout, result=None):
+    """Hold the lease. A caller that knows its exit code can log it as result["exit_code"]."""
     existing = inherited(path)
     if existing is not None:
         yield existing
         return
     lane = _lane(lane)
+    result = {} if result is None else result
+    asked, started = time.time(), None
     fd = open_lock(path)
     try:
         _take_turn(path, fd, lane, timeout)
+        started = time.time()
         token = secrets.token_hex(24)
         owner = {"pid": os.getpid(), "lane": lane, "workspace": str(Path.cwd()),
-                 "started_at": time.time(), "token": token}
+                 "started_at": started, "token": token}
         owner_path = Path(str(path) + ".json")
         owner_fd = os.open(owner_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(owner_fd, "w") as handle:
@@ -179,15 +239,89 @@ def acquire(path, lane, timeout):
                     os.environ.pop(key, None)
                 else:
                     os.environ[key] = value
+    except BaseException as exc:
+        result["exit_code"] = _exit_code(exc)
+        raise
     finally:
+        ended = time.time()
         os.close(fd)
+        # Log after the release, so the next job never waits for it. A failed try didn't wait.
+        if started is not None or timeout:
+            _log(path, {"lane": lane, "asked": asked, "started": started, "ended": ended,
+                        "exit_code": result.get("exit_code")})
+
+
+def _read_log(path):
+    """Return (lane, asked, started, ended) for each usable line."""
+    lines = {}  # Unique lines, in case the log rotates between the two reads.
+    for log in (log_path(path), Path(f"{log_path(path)}.1")):
+        if log.is_file():
+            lines.update(dict.fromkeys(log.read_text(errors="replace").splitlines()))
+    jobs = []
+    for line in lines:
+        try:
+            data = json.loads(line)
+            asked, started, ended = data["asked"], data["started"], data["ended"]
+            if all(0 <= value < 2**33 for value in (asked, ended, asked if started is None else started)):
+                jobs.append((_lane(data["lane"]), asked, started, ended))
+        except (ValueError, TypeError, KeyError):
+            pass  # A damaged line loses only that job.
+    return jobs
+
+
+def _duration(seconds):
+    minutes, seconds = divmod(round(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes:02}m" if hours else f"{minutes}m {seconds:02}s"
+
+
+def today(path):
+    """Summarize the lease since local midnight, including a job that is still running."""
+    now = time.time()
+    midnight = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    notes = []
+    try:
+        jobs = _read_log(path)
+    except OSError as exc:
+        jobs = []
+        notes.append(f"The lease log can't be read ({type(exc).__name__}).")
+    holds = [(max(0, ended - started), lane, started, ended)
+             for lane, _, started, ended in jobs if started is not None and ended >= midnight]
+    waits = [max(0, until - asked) for _, asked, started, ended in jobs
+             for until in [ended if started is None else started] if until >= midnight]
+    current = status(path)
+    if current["active"] and current["elapsed_seconds"] is not None:
+        holds.append((current["elapsed_seconds"], current["owner"].get("lane", "<unknown>"),
+                      now - current["elapsed_seconds"], None))
+    holds.sort(key=lambda hold: hold[0], reverse=True)
+
+    def describe(hold):
+        seconds, lane, started, ended = hold
+        end = "still running" if ended is None else f"{datetime.fromtimestamp(ended):%H:%M}"
+        return f"{_duration(seconds)}  {lane}  ({datetime.fromtimestamp(started):%H:%M} to {end})"
+
+    held = sum(max(0, (now if ended is None else ended) - max(started, midnight)) for _, _, started, ended in holds)
+    lines = [f"Held today: {_duration(held)} by {len(holds)} job(s)"]
+    median = statistics.median(waits) if waits else 0
+    lines.append(f"Waits: median {_duration(median)}, longest {_duration(max(waits))}, from {len(waits)} request(s)"
+                 if waits else "Waits: none logged")
+    if holds:
+        lines += ["Longest holds:", *(f"  {describe(hold)}" for hold in holds[:LONGEST_HOLDS])]
+    for hold in holds:
+        limit = UI_HOLD_LIMIT if UI_LANE.search(hold[1]) else HOLD_LIMIT
+        if hold[0] > limit:
+            notes.append(f"Warning: held longer than {_duration(limit)}: {describe(hold)}")
+    if median > MEDIAN_WAIT_LIMIT:
+        notes.append(f"Warning: the median wait is longer than {_duration(MEDIAN_WAIT_LIMIT)}.")
+    return "\n".join(lines + notes)
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--lock", type=Path, default=default_path(), help="Use one common path across all cooperating lanes")
     sub = p.add_subparsers(dest="action", required=True)
-    sub.add_parser("status")
+    s = sub.add_parser("status", help="Print the owner and queue as JSON")
+    s.add_argument("--today", action="store_true", help="Summarize today's waits and holds as text instead")
     sub.add_parser("held")
     r = sub.add_parser("run")
     r.add_argument("--lane", default="xcodebuild", help="Short non-sensitive label for status")
@@ -198,7 +332,7 @@ def main(argv=None):
     path = args.lock.expanduser().resolve()
     try:
         if args.action == "status":
-            print(json.dumps(status(path), indent=2))
+            print(today(path) if args.today else json.dumps(status(path), indent=2))
             return 0
         if args.action == "held":
             return 0 if inherited(path) is not None else 1
@@ -208,7 +342,8 @@ def main(argv=None):
         def interrupted(signum, frame):
             raise KeyboardInterrupt
         signal.signal(signal.SIGTERM, interrupted)
-        with acquire(path, args.lane, args.wait_timeout) as fd:
+        result = {}
+        with acquire(path, args.lane, args.wait_timeout, result) as fd:
             # Hold SIGTERM/SIGINT while spawning: an interrupt that lands inside Popen, after the
             # fork but before `child` is bound, would otherwise orphan a child that keeps the
             # inherited lease fd (and the Xcode lease) for its whole run. The child gets the
@@ -228,15 +363,13 @@ def main(argv=None):
             finally:
                 # Also reap descendants if the leader exited, as Xcode diagnostics can outlive it.
                 terminate_process_group(child)
-            return code if code >= 0 else 128 - code
-    except TimeoutError as exc:
-        print(f"xcode-lease: {exc}", file=sys.stderr)
-        return 75
-    except KeyboardInterrupt:
-        return 130
+            result["exit_code"] = code if code >= 0 else 128 - code
+        return result["exit_code"]
+    except KeyboardInterrupt as exc:
+        return _exit_code(exc)
     except (OSError, ValueError) as exc:
-        print(f"xcode-lease: {type(exc).__name__}", file=sys.stderr)
-        return 2
+        print(f"xcode-lease: {exc if isinstance(exc, TimeoutError) else type(exc).__name__}", file=sys.stderr)
+        return _exit_code(exc)
 
 
 if __name__ == "__main__":
