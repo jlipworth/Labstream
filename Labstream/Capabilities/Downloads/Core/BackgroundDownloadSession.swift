@@ -265,6 +265,9 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     /// reservations of the working path end without a lease release, so it also asks again
     /// after this long.
     var parkedPublicationBackstop: TimeInterval = 5
+    /// Bodies with a backstop pending, so a body that parks again does not add a second timer.
+    /// Confined to `rangeIOQueue`.
+    private var scheduledPublicationBackstops: Set<URL> = []
     /// Last aggregate-rate sample per live Range attempt and the train epoch it belongs to (#416).
     private var rangeRateSamples: [DownloadAttemptKey: (bytes: Int, trainEpoch: Int)] = [:]
     /// RatingKeys whose static Range lane must not create replacement work — inserted by
@@ -677,8 +680,9 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             || healthRefills.keys.contains { $0.ratingKey == ratingKey }
             // A body parked on the working path's lease has no task and no queued work, but it
             // will still be written (#516). A stale attempt's body is not work for this row.
+            // Only static claims carry an offset: a captured forward-only row is finalizing.
             || claimedRangeBodyURLs.contains { url, claim in
-                claim.key.ratingKey == ratingKey && finishedBodyPublications.owner(of: url) != nil
+                claim.offset != nil && claim.key.ratingKey == ratingKey && finishedBodyPublications.owner(of: url) != nil
                     && store.attemptAdmitsWork(claim.key)
             }
     }
@@ -4754,9 +4758,11 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             case .staticReplacement:
                 DownloadDiagnostics.record("downloads.range_replacement_parked", for: key.ratingKey)
             }
-            let backstop = parkedPublicationBackstop
-            rangeIOQueue.asyncAfter(deadline: .now() + backstop) { [weak self] in
-                self?.resumeParkedPublication(at: stash)
+            if scheduledPublicationBackstops.insert(stash.standardizedFileURL).inserted {
+                rangeIOQueue.asyncAfter(deadline: .now() + parkedPublicationBackstop) { [weak self] in
+                    self?.scheduledPublicationBackstops.remove(stash.standardizedFileURL)
+                    self?.resumeParkedPublication(at: stash)
+                }
             }
             #if DEBUG
             publicationDidParkForTesting?()

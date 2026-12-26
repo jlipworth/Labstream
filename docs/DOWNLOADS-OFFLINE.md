@@ -184,7 +184,8 @@ Rules that follow from this:
     ([#516](https://github.com/jlipworth/labstream/issues/516)).
   - Every retry repeats all the checks: attempt ownership, train, halt, validator and length.
   - While it waits, the session reports the row as owned work, so refresh and reconcile neither
-    restart nor fail it. A pause keeps the body, which is written before the row settles as paused.
+    restart nor fail it. A pause takes effect at once and keeps the body, which is written when
+    the path is free. The row stays paused, and Resume then only has to validate the file.
   - Delete, Cancel, a new attempt, or a sign-out that retires the train makes the body obsolete.
     Its next retry deletes the file and its claim even if the path is still busy.
   - The body waits in `tmp/` and does not survive the process. Launch sweeps it and the row

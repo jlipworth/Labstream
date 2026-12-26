@@ -702,7 +702,9 @@ struct DownloadRecoveryRaceTests {
         #expect(parked.requests.count == 1, "nothing was downloaded again")
     }
 
-    @Test("Pausing keeps a parked whole-file body, and Resume does not download it again",
+    /// The restart here is of the same attempt. A Resume in the app replaces the attempt, which
+    /// needs the busy path too, so the store refuses it until the lease is free.
+    @Test("Pausing keeps a parked whole-file body, and restarting its attempt sends no request",
           arguments: [false, true])
     func pausedReplacementIsKept(resumesWhileParked: Bool) async throws {
         let parked = try await receiveReplacementBehindLease()
@@ -715,7 +717,7 @@ struct DownloadRecoveryRaceTests {
             guard case .accepted = parked.store.submitLifecycleEvent(.retry(.freshAttempt), for: parked.key) else {
                 Issue.record("Expected Resume to apply"); return
             }
-            // The lease also keeps Resume from reading its checkpoint, so it starts no request.
+            // The lease also keeps the start from reading its checkpoint, so it sends no request.
             #expect(throws: CancellationError.self) {
                 try parked.session.start(
                     ratingKey: parked.key.ratingKey, from: URL(string: "https://\(host)/body")!,
