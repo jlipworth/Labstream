@@ -4555,8 +4555,7 @@ final class DownloadStore: @unchecked Sendable {
         _ ticket: DownloadArtifactLifecycleCoordinator.Ticket,
         _ failure: PersistenceFlushResult
     ) {
-        let advanceDeletion = retireFailedHeadBeforeQueuedRowDeletion(ticket)
-        lock.withLock {
+        let advanceDeletion = retireFailedHeadBeforeQueuedRowDeletion(ticket) {
             if case .failed(let revision, _, _) = failure, ticket.preparedRevision.revision > 0,
                revision <= ticket.preparedRevision.revision {
                 failedArtifactPreparedRevisions[ticket.intentID] = ticket.preparedRevision.revision
@@ -4572,8 +4571,7 @@ final class DownloadStore: @unchecked Sendable {
         _ ticket: DownloadArtifactLifecycleCoordinator.Ticket,
         errorType: String
     ) {
-        let advanceDeletion = retireFailedHeadBeforeQueuedRowDeletion(ticket)
-        lock.withLock {
+        let advanceDeletion = retireFailedHeadBeforeQueuedRowDeletion(ticket) {
             failedArtifactIOIntentIDs.insert(ticket.intentID)
             activeArtifactIntentIDs.remove(ticket.intentID)
             artifactLifecycleTickets.removeValue(forKey: ticket.intentID)
@@ -4587,8 +4585,15 @@ final class DownloadStore: @unchecked Sendable {
     /// A queued row deletion safely supersedes a failed predecessor: its durable recipe captured
     /// every predecessor path, and no later successor can be admitted. Commit removal of the failed
     /// head before activating the terminal intent so a hard kill observes one unambiguous head.
+    ///
+    /// `releaseLocked` marks the head inactive. It runs under `lock`, in the same critical section
+    /// that decides the head stays, and before any deletion waiter wakes. A deletion submitted
+    /// after that section restarts the head itself; one submitted before it is seen here. Releasing
+    /// the head later would leave a gap where a deletion still sees it active, schedules nothing
+    /// and is never woken (#734).
     private func retireFailedHeadBeforeQueuedRowDeletion(
-        _ ticket: DownloadArtifactLifecycleCoordinator.Ticket
+        _ ticket: DownloadArtifactLifecycleCoordinator.Ticket,
+        releaseLocked: () -> Void
     ) -> Bool {
         lock.lock()
         guard var row = rows[ticket.key.ratingKey], row.attemptID == ticket.key.attemptID,
@@ -4597,6 +4602,7 @@ final class DownloadStore: @unchecked Sendable {
                   if case .rowDeletion = $0.operation { return true }
                   return false
               }) else {
+            releaseLocked()
             lock.unlock()
             #if DEBUG
             failedArtifactHeadDidStayForTesting?(ticket.key)
@@ -4633,6 +4639,7 @@ final class DownloadStore: @unchecked Sendable {
                 artifactLifecycleTickets.removeValue(forKey: deletionTicket.intentID)
                 activeArtifactIntentIDs.remove(deletionTicket.intentID)
             }
+            releaseLocked()
             lock.unlock()
             if let deletionTicket { artifactLifecycle.fail(deletionTicket, outcome.result) }
             #if DEBUG
@@ -4641,6 +4648,7 @@ final class DownloadStore: @unchecked Sendable {
             return false
         }
         lock.withLock {
+            releaseLocked()
             artifactRetirementKeys.remove(ticket.key)
             pendingResumeArtifactData.removeValue(forKey: failed.id)
             startupArtifactCleanupIntentIDs.remove(failed.id)
