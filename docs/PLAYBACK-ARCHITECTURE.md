@@ -726,8 +726,8 @@ Until a start path chooses a delivery method the panel is neutral (#654): "Waiti
 to transcode" while the "Allow video transcoding?" question is open, otherwise "Not playing yet".
 The path is gray, the device side shows "—", and Mode, the copied text and VoiceOver say the same.
 `PlaybackDiagnostics.clearDelivery()` returns to this state on a failure, when the question is
-asked, on Retry, and on a quality or track change. A seek restart keeps the method it had. The log
-field `playback_explanation_lane` is `not_chosen` in this state.
+asked, on Retry or an automatic retry, and on a quality or track change. A seek restart keeps the method it had. The log
+field `playback_explanation_lane` is `not_chosen` in this state, and `is_transcoding` is left out.
 
 The reason line and the expanded Decision rows come from `PlaybackExplanation`: one lane
 headline and at most two useful reasons, with provenance (backend-reported, app-requested, or

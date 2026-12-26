@@ -657,6 +657,7 @@ extension PlaybackController {
             "target": .millisecondsBucket(resume),
             "failure": .label(failure.code.rawValue),
         ])
+        diagnostics.clearDelivery()
         playbackError.clear()
         endReconnectStatus()
         reopenRemoteStream(offsetMs: resume, bitrateKbps: 0, isEmbyCopyRetry: true)
@@ -1107,6 +1108,7 @@ extension PlaybackController {
             NSLog("PlaybackController: startup deadlines missed (%@); reopening remote stream once (#196)",
                   codesLabel)
             finalTargetRebuildPolicy.reset()
+            diagnostics.clearDelivery()
             reopenRemoteStream(offsetMs: resumeMs, bitrateKbps: maxVideoBitrateKbps)
             return true
         }
@@ -1131,6 +1133,7 @@ extension PlaybackController {
         // disturb the warm session the retry is about to reuse.
         captionAppearance.stopPreview()
         player.replaceCurrentItem(with: nil)
+        diagnostics.clearDelivery()
         beginStreaming(resumeOffsetMsOverride: resumeMs, stoppingPreviousTranscode: false)
         return true
     }

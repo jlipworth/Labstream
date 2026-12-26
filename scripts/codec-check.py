@@ -43,7 +43,7 @@ import urllib.parse
 from pathlib import Path
 
 import codec_media as media
-from fixture_app import App, CheckFailed, build, player_seconds
+from fixture_app import NOT_DELIVERED, App, CheckFailed, build, player_seconds
 
 REPO = Path(__file__).resolve().parents[1]
 OUTPUT = REPO / "build/codec-check"
@@ -471,7 +471,9 @@ def play(app: App, name: str, folder: Path) -> dict:
             app.ui("press", "--label", "Allow Video Transcoding", "--role", "AXButton", "--first")
             asked, summary = True, None
             continue
-        summary = value(lines, "playback.stats.summary") or summary
+        reading = value(lines, "playback.stats.summary")
+        if reading and reading.split(". ")[0] not in NOT_DELIVERED:
+            summary = reading
         app.ui("press", "--identifier", "playback.menu.close", "--timeout", 1, required=False)
         lines += app.lines()
         now = clock(lines)

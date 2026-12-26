@@ -73,6 +73,8 @@ struct PlaybackStatsDeliveryStateTests {
         #expect(title(controller) == "Transcoding")
         controller.surfaceFailure(URLError(.timedOut))
         #expect(title(controller) == "Not playing yet")
+        // Put an answer back, so this shows that Retry clears it too.
+        controller.diagnostics.applyMediaBrowserSource(.init(videoCodec: "h264"), playMethod: .transcode)
         controller.retry()
         try await waitForObservedState { !controller.playbackError.isFailed }
         #expect(title(controller) == "Not playing yet")
@@ -90,6 +92,16 @@ struct PlaybackStatsDeliveryStateTests {
         await gate.open()
     }
 
+    @Test func anAutomaticRetryDropsTheOldAnswer() async throws {
+        let gate = TestGate()
+        let controller = try mediaBrowserController(backend: .jellyfin, kbps: 8_000, gate: gate)
+        defer { controller.stop() }
+        controller.diagnostics.applyMediaBrowserSource(.init(videoCodec: "h264"), playMethod: .transcode)
+        #expect(controller.attemptStartupDeadlineRetry(codes: [-12889], trigger: "test"))
+        #expect(title(controller) == "Not playing yet")
+        await gate.open()
+    }
+
     @Test func aSeekRestartKeepsTheAnswerUntilItFails() async throws {
         let gate = TestGate()
         let controller = try mediaBrowserController(backend: .jellyfin, kbps: 8_000, gate: gate)
@@ -103,10 +115,15 @@ struct PlaybackStatsDeliveryStateTests {
     }
 
     @Test func theLogNamesAnUnchosenMethod() throws {
+        // A transcode that ended is not logged as still transcoding.
         let controller = try mediaBrowserController(backend: .jellyfin, kbps: 0, gate: TestGate())
         #expect(controller.playbackExplanationDiagnosticFields()["playback_explanation_lane"] == .label("not_chosen"))
         controller.diagnostics.applyMediaBrowserSource(.init(videoCodec: "h264"), playMethod: .directPlay)
         #expect(controller.playbackExplanationDiagnosticFields()["playback_explanation_lane"] == .label("direct_play"))
+        controller.diagnostics.applyMediaBrowserSource(.init(videoCodec: "h264"), playMethod: .transcode)
+        #expect(controller.runtimeSnapshotFields()["is_transcoding"] == .bool(true))
+        controller.diagnostics.clearDelivery()
+        #expect(controller.runtimeSnapshotFields()["is_transcoding"] == nil)
     }
 
     private static let identity = ClientIdentity(clientIdentifier: "stats-delivery-test", product: "Labstream",
