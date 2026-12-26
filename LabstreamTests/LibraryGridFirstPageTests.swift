@@ -49,6 +49,33 @@ struct LibraryGridFirstPageTests {
         library.signIn(token: "second")
         #expect(await library.settledFirstPages(atLeast: 2).count == 2)
     }
+
+    /// Emby can fail a request with HTTP 500 because a different one was dropped. One retry
+    /// clears that; a server that keeps failing still reports its error.
+    @Test(arguments: [1, 2])
+    func embyPageIsRequestedOnceMoreAfterAServerError(failures: Int) async throws {
+        _ = LibraryServerStub.register
+        let host = "\(UUID().uuidString.lowercased()).\(LibraryServerStub.domain)"
+        LibraryServerStub.failures.withValue { $0[host] = failures }
+        let model = AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "library-first-page"),
+                             activeBackend: .emby)
+        model.embyServerBaseURL = URL(string: "https://\(host)")
+        model.embyUserID = "user"
+        model.embyAccessToken = "first"
+        let source = LibraryPagingSource.emby(
+            view: MediaBrowserLibraryLink(id: "1", title: "Movies", collectionType: "movies"), appModel: model)
+        let paging = LibraryPagingModel()
+
+        await paging.load(source: source) { true }
+
+        #expect(paging.loadState == (failures == 1 ? .loaded : .failed("Server error (HTTP 500).")))
+        #expect(LibraryServerStub.requests.value.filter { $0.host == host }.count == 2)
+    }
+
+    @Test func jellyfinAndEmbyServerErrorsNameTheirStatus() {
+        #expect(friendlyMessage(JellyfinBrowseService.ServiceError.http(503)) == "Server error (HTTP 503).")
+        #expect(friendlyMessage(EmbyBrowseService.ServiceError.http(500)) == "Server error (HTTP 500).")
+    }
 }
 
 @MainActor
@@ -167,6 +194,8 @@ private final class LibraryServerStub: URLProtocol, @unchecked Sendable {
     static let register: Void = { _ = URLProtocol.registerClass(LibraryServerStub.self) }()
     static let domain = "library-first-page.invalid"
     static let requests = TestLockedBox<[URL]>([])
+    /// How many more first pages each host answers with HTTP 500.
+    static let failures = TestLockedBox<[String: Int]>([:])
     private let stopped = TestLockedBox(false)
 
     /// Decoded values by lowercase name: Jellyfin sends `startIndex` where Emby sends `StartIndex`.
@@ -190,6 +219,11 @@ private final class LibraryServerStub: URLProtocol, @unchecked Sendable {
         guard let url = request.url else { return }
         Self.requests.withValue { $0.append(url) }
         let firstPage = Self.isFirstPage(url)
+        let fails = firstPage && Self.failures.withValue { failures in
+            guard let host = url.host, let left = failures[host], left > 0 else { return false }
+            failures[host] = left - 1
+            return true
+        }
         let body = if !firstPage {
             "{}"
         } else if url.path.hasPrefix("/library/sections/") {
@@ -200,7 +234,7 @@ private final class LibraryServerStub: URLProtocol, @unchecked Sendable {
         // Slow enough that a duplicate load starts before the first answer could satisfy it.
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { [self] in
             guard !stopped.value,
-                  let response = HTTPURLResponse(url: url, statusCode: firstPage ? 200 : 404,
+                  let response = HTTPURLResponse(url: url, statusCode: fails ? 500 : firstPage ? 200 : 404,
                                                  httpVersion: nil, headerFields: nil) else { return }
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data(body.utf8))

@@ -110,11 +110,23 @@ extension LibraryPagingSource {
             fetchPage: { start, limit in
                 let recursive = MediaBrowserLibraryGridPolicy.recursive(collectionType: view.collectionType)
                 let itemTypes = MediaBrowserLibraryGridPolicy.itemTypes(collectionType: view.collectionType)
-                let page = try await mediaBrowserItemsPage(
-                    backend: backend, view: view, appModel: appModel,
-                    recursive: recursive, startIndex: start, limit: limit,
-                    includeItemTypes: itemTypes, browseQuery: query
-                )
+                func requestPage() async throws -> (items: [MediaItem], total: Int?) {
+                    try await mediaBrowserItemsPage(
+                        backend: backend, view: view, appModel: appModel,
+                        recursive: recursive, startIndex: start, limit: limit,
+                        includeItemTypes: itemTypes, browseQuery: query
+                    )
+                }
+                let page: (items: [MediaItem], total: Int?)
+                do {
+                    page = try await requestPage()
+                } catch EmbyBrowseService.ServiceError.http(500) {
+                    // When a client drops a request, Emby can answer another one that is running
+                    // with HTTP 500 "interrupted" (#652). Changing the sort or leaving a library
+                    // mid-load drops one, so ask once more before showing an error.
+                    try Task.checkCancellation()
+                    page = try await requestPage()
+                }
                 if let session = appModel.backendSession(for: backend) {
                     SpotlightIndexer.index(page.items, backend: backend, server: session.baseURL)
                 }
