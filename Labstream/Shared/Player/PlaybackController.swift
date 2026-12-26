@@ -637,12 +637,11 @@ final class PlaybackController {
     }
 
     /// One-time resume target (ms) applied on the FIRST `start()` instead of the item's saved
-    /// `viewOffset`. Set when the player view controller is REBUILT to recover from a wedged
-    /// AVKit state after a failure (see `PlayerView`'s rebuild path): the fresh controller must
-    /// resume at the live playhead we captured, not the stale on-disk offset.
+    /// `viewOffset`. Recovery doesn't use it: Retry restarts this controller's stream in place
+    /// through `PlaybackRestartIntent`.
     var initialResumeMsOverride: Int? { plexSession?.initialResumeMsOverride }
 
-    /// Best-effort current playhead (ms), used to rebuild the player after a failure without
+    /// Best-effort current playhead (ms), used to restart the stream after a failure without
     /// losing the user's position. Once playback has actually started, trust AVPlayer's live
     /// clock even when it is exactly zero — a failed/restarted HLS item can play from true 0:00
     /// while `pendingResumeMs` still contains the old resume/seek target, and the chrome must not
@@ -1159,8 +1158,8 @@ final class PlaybackController {
                               resumeOffsetMs: item.viewOffset,
                               playMethod: session.playMethod)
         case .plex(let session):
-            // Use the rebuild resume override on first start when present (recovering from a
-            // wedged player); otherwise startStreaming falls back to the item's saved offset.
+            // Use the resume override on first start when present; otherwise startStreaming
+            // falls back to the item's saved offset.
             // First start of this controller: no previous job under this sessionID to stop.
             beginStreaming(resumeOffsetMsOverride: session.initialResumeMsOverride,
                            stoppingPreviousTranscode: false)

@@ -628,3 +628,46 @@ struct SettingsCategoryPolicyTests {
         #expect(SettingsCategoryPolicy.sidebarWidth(containerWidth: container, bookFirstHalfWidth: book) == expected)
     }
 }
+
+// MARK: - SettingsOptionPolicyTests
+
+/// #345: Settings shows an option only where it can do something.
+struct SettingsOptionPolicyTests {
+    @Test(arguments: [true, false])
+    func plexShowsEveryOption(includesDownloads: Bool) {
+        for option in SettingsOption.allCases {
+            #expect(SettingsOptionPolicy.isShown(option, backend: .plex, includesDownloads: includesDownloads))
+        }
+        #expect(SettingsOptionPolicy.skipNote(backend: .plex, includesDownloads: includesDownloads) == nil)
+    }
+
+    @Test(arguments: [MediaBackendID.jellyfin, .emby], [true, false])
+    func upNextAndBurnSubtitlesAreHiddenWithoutPlex(backend: MediaBackendID, includesDownloads: Bool) {
+        #expect(!SettingsOptionPolicy.isShown(.upNext, backend: backend, includesDownloads: includesDownloads))
+        #expect(!SettingsOptionPolicy.isShown(.burnSubtitles, backend: backend, includesDownloads: includesDownloads))
+    }
+
+    /// A Plex download keeps its markers and plays whichever server is active, so the skip options
+    /// still work there. Apple TV has no downloads.
+    @Test(arguments: [MediaBackendID.jellyfin, .emby])
+    func skipOptionsStayForPlexDownloadsAndSaySo(backend: MediaBackendID) throws {
+        #expect(SettingsOptionPolicy.isShown(.skipIntroAndCredits, backend: backend, includesDownloads: true))
+        let note = try #require(SettingsOptionPolicy.skipNote(backend: backend, includesDownloads: true))
+        #expect(note.contains("only"))
+        #expect(note.contains("Plex downloads"))
+
+        #expect(!SettingsOptionPolicy.isShown(.skipIntroAndCredits, backend: backend, includesDownloads: false))
+        #expect(SettingsOptionPolicy.skipNote(backend: backend, includesDownloads: false) == nil)
+    }
+
+    @Test func networkSwitchMentionsCellularOnlyWhereTheDeviceCanHaveIt() {
+        #expect(SettingsOptionPolicy.costlyNetworkTitle(hasCellular: true) == "Use cellular data for downloads")
+        #expect(SettingsOptionPolicy.costlyNetworkNote(hasCellular: true).contains("Cellular"))
+        for text in [SettingsOptionPolicy.costlyNetworkTitle(hasCellular: false),
+                     SettingsOptionPolicy.costlyNetworkNote(hasCellular: false)] {
+            #expect(!text.localizedCaseInsensitiveContains("cellular"))
+            #expect(text.contains("hotspots"))
+            #expect(text.contains("Low Data Mode"))
+        }
+    }
+}

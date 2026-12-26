@@ -209,6 +209,19 @@ struct SettingsView: View {
         #endif
     }
 
+    private static var includesDownloads: Bool {
+        #if os(tvOS)
+        false
+        #else
+        true
+        #endif
+    }
+
+    private func shows(_ option: SettingsOption) -> Bool {
+        SettingsOptionPolicy.isShown(option, backend: appModel.activeBackend,
+                                     includesDownloads: Self.includesDownloads)
+    }
+
     // MARK: Playback
 
     private var playbackSection: some View {
@@ -241,18 +254,20 @@ struct SettingsView: View {
                 PlaybackPreferences.setQualityKbps(newValue, forDefaultsKey: PlaybackPreferences.Keys.remoteQualityKbps)
             }
 
-            Toggle(isOn: $autoPlayUpNext) {
-                Label("Auto Play Up Next", systemImage: "forward.end")
-            }
-
-            settingsPicker(selection: $upNextCountdownSeconds) {
-                ForEach([0, 5, 10, 15, 30, 60], id: \.self) { seconds in
-                    Text(seconds == 0 ? "Immediate" : "\(seconds)s").tag(seconds)
+            if shows(.upNext) {
+                Toggle(isOn: $autoPlayUpNext) {
+                    Label("Auto Play Up Next", systemImage: "forward.end")
                 }
-            } label: {
-                Label("Up Next Countdown", systemImage: "timer")
+
+                settingsPicker(selection: $upNextCountdownSeconds) {
+                    ForEach([0, 5, 10, 15, 30, 60], id: \.self) { seconds in
+                        Text(seconds == 0 ? "Immediate" : "\(seconds)s").tag(seconds)
+                    }
+                } label: {
+                    Label("Up Next Countdown", systemImage: "timer")
+                }
+                .disabled(!autoPlayUpNext)
             }
-            .disabled(!autoPlayUpNext)
 
             settingsPicker(selection: $resumeRewindSeconds) {
                 ForEach([0, 5, 10, 15, 30, 60], id: \.self) { seconds in
@@ -262,16 +277,18 @@ struct SettingsView: View {
                 Label("Rewind on Resume", systemImage: "gobackward")
             }
 
-            settingsPicker(selection: skipIntroModeBinding) {
-                skipModeRows
-            } label: {
-                Label("Skip Intro", systemImage: "forward.frame")
-            }
+            if shows(.skipIntroAndCredits) {
+                settingsPicker(selection: skipIntroModeBinding) {
+                    skipModeRows
+                } label: {
+                    Label("Skip Intro", systemImage: "forward.frame")
+                }
 
-            settingsPicker(selection: skipCreditsModeBinding) {
-                skipModeRows
-            } label: {
-                Label("Skip Credits", systemImage: "forward.end.alt")
+                settingsPicker(selection: skipCreditsModeBinding) {
+                    skipModeRows
+                } label: {
+                    Label("Skip Credits", systemImage: "forward.end.alt")
+                }
             }
 
             Toggle(isOn: $adaptiveBitrateEnabled) {
@@ -342,15 +359,17 @@ struct SettingsView: View {
                 Label("Auto-select Subtitles", systemImage: "text.bubble")
             }
 
-            settingsPicker(selection: Binding(
-                get: { SubtitleBurnMode(rawValue: subtitleBurnModeRaw) ?? .automatic },
-                set: { subtitleBurnModeRaw = $0.rawValue }
-            )) {
-                ForEach(SubtitleBurnMode.allCases) { mode in
-                    Text(mode.label).tag(mode)
+            if shows(.burnSubtitles) {
+                settingsPicker(selection: Binding(
+                    get: { SubtitleBurnMode(rawValue: subtitleBurnModeRaw) ?? .automatic },
+                    set: { subtitleBurnModeRaw = $0.rawValue }
+                )) {
+                    ForEach(SubtitleBurnMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                } label: {
+                    Label("Burn Subtitles", systemImage: "square.bottomhalf.filled")
                 }
-            } label: {
-                Label("Burn Subtitles", systemImage: "square.bottomhalf.filled")
             }
         } header: {
             settingsHeader("Audio & Subtitles", .audioSubtitles)
@@ -399,7 +418,8 @@ struct SettingsView: View {
             return "\(active) Home/Local applies when the selected Plex connection is advertised as local; Internet/Remote applies otherwise. These are maximum/default caps, not a Direct Play guarantee. Adaptive Bitrate may reopen the stream at a lower or higher capped quality after sustained stalls or healthy playback. \(spotlightNote)"
         case .jellyfin, .emby:
             let backendName = appModel.activeBackend.displayName
-            let skipNote = appModel.activeBackend == .jellyfin ? " Skip modes are honored when marker data exists." : ""
+            let skipNote = SettingsOptionPolicy.skipNote(
+                backend: appModel.activeBackend, includesDownloads: Self.includesDownloads).map { " \($0)" } ?? ""
             return "\(active) \(backendName) currently uses the Internet/Remote cap. Adaptive Bitrate may reopen transcoded streams at a lower or higher capped quality after sustained stalls or healthy playback. \(spotlightNote)\(skipNote)"
         }
     }
@@ -681,6 +701,14 @@ struct SettingsView: View {
     // MARK: Storage
 
     #if !os(tvOS)
+    private static var hasCellular: Bool {
+        #if os(iOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     private var storageSection: some View {
         SwiftUI.Section {
             Picker(selection: $defaultDownloadQuality) {
@@ -701,7 +729,7 @@ struct SettingsView: View {
             }
 
             Toggle(isOn: $allowCellularDownloads) {
-                Label("Use cellular data for downloads", systemImage: "antenna.radiowaves.left.and.right")
+                Label(SettingsOptionPolicy.costlyNetworkTitle(hasCellular: Self.hasCellular), systemImage: "antenna.radiowaves.left.and.right")
             }
 
             Picker(selection: $simultaneousDownloads) {
@@ -748,7 +776,7 @@ struct SettingsView: View {
         } header: {
             settingsHeader("Downloads", .downloads)
         } footer: {
-            Text("Download quality is the default for new downloads; Original still appears only when feasible. Cellular downloads are off by default where cellular data is available; while off, downloads also avoid Low Data Mode and expensive networks such as a personal hotspot. The network setting applies to new transfers only. Simultaneous downloads limits active downloads; lowering it lets running transfers finish, and raising it starts waiting downloads when slots are available. The storage limit is checked before enqueue/start and won’t delete existing downloads automatically. Prioritizing quick downloads only affects Plex server-side optimize jobs: when permitted, Labstream moves the new conversion behind the currently active one. Jellyfin and Emby keep their normal order.")
+            Text("Download quality is the default for new downloads; Original still appears only when feasible. \(SettingsOptionPolicy.costlyNetworkNote(hasCellular: Self.hasCellular)) The network setting applies to new transfers only. Simultaneous downloads limits active downloads; lowering it lets running transfers finish, and raising it starts waiting downloads when slots are available. The storage limit is checked before enqueue/start and won’t delete existing downloads automatically. Prioritizing quick downloads only affects Plex server-side optimize jobs: when permitted, Labstream moves the new conversion behind the currently active one. Jellyfin and Emby keep their normal order.")
         }
         .confirmationDialog("Remove completed downloads?", isPresented: $confirmingRemoveCompletedDownloads, titleVisibility: .visible) {
             Button("Remove Completed", role: .destructive) {

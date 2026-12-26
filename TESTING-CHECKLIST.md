@@ -272,6 +272,9 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       before the next heartbeat each mark the episode watched and advance On Deck / Next Up on
       Plex, Jellyfin, and Emby. Exiting before the credits marker leaves it in progress, and
       backing out of an episode that is still loading never marks it watched.
+- [ ] With Jellyfin or Emby active, Settings hides Up Next and Burn Subtitles (and the skip
+      options on Apple TV); switching back to Plex restores them with their saved values. All
+      rows and footers wrap without clipping at the largest accessibility text size.
 - [ ] Skip Intro/Credits appears only inside valid marker ranges and automatic/manual
       preferences behave as configured.
 - [ ] Network loss or a starved stream shows buffering/reconnecting/failure status instead
@@ -580,7 +583,8 @@ background-session registration, or migration/recovery work.
       remaining bytes but not the whole file. It resumes instead of reporting storage full.
 - [ ] Retry a failed Plex optimize row. It re-renders at the profile originally requested, not
       the default preset.
-- [ ] With **Use cellular data for downloads** off, a new download on a Low Data Mode or personal
+- [ ] With **Use cellular data for downloads** (**Allow downloads on hotspots and in Low Data Mode** on
+      Vision Pro and Mac) off, a new download on a Low Data Mode or personal
       hotspot network waits; it starts once an unconstrained, inexpensive network is available.
 - [ ] Planning an Emby season shows "Planning episode N of M…" and finishes without a per-episode
       server refresh delay.
