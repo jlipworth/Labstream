@@ -58,6 +58,13 @@ launch factory, with position saving and actual-playing verification as separate
 | Jellyfin | Original is static/range-resumable. Compatible remux and capped transcode are live forward-only streams. |
 | Emby | Original, reusable existing version, and completed Convert output are static. Compatible remux is live forward-only; a requested transcode is normally rerouted through persistent Convert-then-static. |
 
+The Emby download sheet shows its choices once the server has negotiated them, then looks for
+converted copies in the background: one look, an item refresh, a second look, and a last look five
+seconds later. A copy it finds is added below the other choices and does not change the current pick.
+Closing the sheet or starting a download stops the search. A Convert started before the search ends
+runs its own look, refresh and polling before it creates a job, so it reuses a matching copy.
+Season planning looks once and does not refresh or wait.
+
 ## Transfer lifecycle
 
 Each download row persists a **lifecycle** and an **attempt history**. Every change to them goes

@@ -78,7 +78,8 @@ struct DownloadItemPlanner {
         case .emby:
             return await embyOptions(for: item, mediaIndex: mediaIndex, partIndex: partIndex,
                                      audioStreamIndex: audioStreamIndex,
-                                     existingVersionDiscovery: existingVersionDiscovery)
+                                     existingVersionDiscovery: existingVersionDiscovery,
+                                     onChoicesKnown: onChoicesKnown)
         }
     }
 
@@ -182,7 +183,8 @@ struct DownloadItemPlanner {
 
     private func embyOptions(for item: MediaItem, mediaIndex: Int, partIndex: Int,
                              audioStreamIndex: Int?,
-                             existingVersionDiscovery: DownloadExistingVersionDiscoveryMode)
+                             existingVersionDiscovery: DownloadExistingVersionDiscoveryMode,
+                             onChoicesKnown: ((DownloadItemPlanningOptions) -> Void)?)
         async -> DownloadItemPlanningOptions {
         let selection = DownloadMediaSelectionPolicy.selection(
             item: item, mediaIndex: mediaIndex, partIndex: partIndex)
@@ -241,14 +243,17 @@ struct DownloadItemPlanner {
                 failed = true
             }
         }
-        let existing = (try? await embyExistingVersions(
+        func planned(_ existing: [DownloadExistingVersionOption]) -> DownloadItemPlanningOptions {
+            .init(item: item, original: original, compatibleRemux: remux, presets: presets,
+                  probeFailed: failed,
+                  originalStreamableButOfflineUnsupported: !failed && direct && original == nil && remux == nil,
+                  existingVersions: existing)
+        }
+        if existingVersionDiscovery == .refreshAndPoll { onChoicesKnown?(planned([])) }
+        return planned((try? await embyExistingVersions(
             session: session, identity: identity, userID: userID, item: item,
             selectedMediaSourceID: selection.mediaSourceID,
-            mode: existingVersionDiscovery)) ?? []
-        return .init(item: item, original: original, compatibleRemux: remux, presets: presets,
-                     probeFailed: failed,
-                     originalStreamableButOfflineUnsupported: !failed && direct && original == nil && remux == nil,
-                     existingVersions: existing)
+            mode: existingVersionDiscovery)) ?? [])
     }
 
     private func embyExistingVersions(session: BackendSession, identity: EmbyClientIdentity,

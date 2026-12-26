@@ -270,6 +270,7 @@ public enum DownloadExistingVersionDiscoveryMode: Sendable, Equatable {
 }
 
 /// Pure sequencing of existing-version discovery. The caller supplies the backend requests.
+/// A cancelled search throws before its next request, so nothing more reaches the server (#688).
 public enum DownloadExistingVersionDiscovery {
     public static let pollDelay: Duration = .seconds(5)
 
@@ -282,8 +283,10 @@ public enum DownloadExistingVersionDiscovery {
     ) async throws -> [Version] {
         let initial = try await fetch()
         guard initial.isEmpty, mode == .refreshAndPoll else { return initial }
+        try Task.checkCancellation()
         try await refresh()
         for attempt in 0..<2 {
+            try Task.checkCancellation()
             let versions = try await fetch()
             if !versions.isEmpty { return versions }
             if attempt == 0 { try await sleep(pollDelay) }

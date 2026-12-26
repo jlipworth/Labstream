@@ -473,6 +473,9 @@ background-session registration, or migration/recovery work.
 - [ ] The download sheet shows only routes valid for the selected backend, item, version,
       media source, and storage policy; a probe failure offers a safe fallback rather than a
       dead end.
+- [ ] For an Emby film without a converted copy, the download sheet shows its choices at once instead
+      of staying on "Checking compatibility…" for five seconds. Pick another quality right away: the
+      pick stays and the rows above do not move when a converted copy appears later (#688).
 - [ ] On Emby, the compatible-remux row discloses its possible 1080p Convert fallback. For a
       source above 1920×1080, Download requires confirmation and identifies the 4K preset as the
       resolution-preserving converted alternative; 1080p-or-lower and non-Emby choices do not

@@ -84,9 +84,15 @@ struct DownloadOptionsModel {
     var probeState: ProbeState = .checking
     var selection: Selection?
 
-    /// Show what the planner found.
+    /// Show what the planner found. A later result keeps the current pick and any copies already
+    /// listed: the person may have chosen while the search for converted copies ran (#688).
     mutating func show(_ options: DownloadItemPlanningOptions, preferredSelection: Selection?) {
-        selection = preferredSelection
+        var existingVersions = options.existingVersions
+        if case .ready(_, _, _, _, _, let listed) = probeState {
+            if existingVersions.isEmpty { existingVersions = listed }
+        } else {
+            selection = preferredSelection
+        }
         probeState = .ready(
             original: options.original.map {
                 OriginalOption(sizeBytes: $0.sizeBytes, resolution: $0.resolution)
@@ -97,7 +103,7 @@ struct DownloadOptionsModel {
             presets: options.presets,
             probeFailed: options.probeFailed,
             originalStreamableButOfflineUnsupported: options.originalStreamableButOfflineUnsupported,
-            existingVersions: options.existingVersions)
+            existingVersions: existingVersions)
     }
 
     func resolvedSelection(baseMediaIndex: Int, basePartIndex: Int,

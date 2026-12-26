@@ -319,7 +319,8 @@ struct DownloadOptionsSheet: View {
             formDialog
             #endif
         }
-        .task { await runProbe() }
+        // Closing the sheet or starting a download cancels the search for converted copies (#688).
+        .task(id: isStartingDownload) { await runProbe() }
         .confirmationDialog(existingDownloadRemovalTitle,
                             isPresented: $confirmingExistingDownloadRemoval,
                             titleVisibility: .visible) {
@@ -479,6 +480,7 @@ struct DownloadOptionsSheet: View {
                     probeFailed: probeFailed,
                     originalAvailable: original != nil)
                 // #112: existing server versions go BELOW the quality presets as a distinct section.
+                // A copy found late (#688) must not move the rows above it, so keep it last.
                 if !existingVersions.isEmpty {
                     existingVersionsSection(existingVersions)
                 }
@@ -681,7 +683,7 @@ struct DownloadOptionsSheet: View {
     // MARK: - Probe & Resolution
 
     private func runProbe() async {
-        guard existingRecord == nil else { return }
+        guard !isStartingDownload, existingRecord == nil else { return }
         let result = await DownloadItemPlanner(appModel: appModel, downloadManager: downloadManager)
             .options(for: item,
                      mediaIndex: mediaIndex,
@@ -692,11 +694,13 @@ struct DownloadOptionsSheet: View {
                      preferredAudioRole: UserDefaults.standard.string(
                         forKey: PlaybackPreferences.Keys.preferredAudioRole)
                         .flatMap(AudioStreamRole.init(rawValue:)) ?? .main,
-                     backend: sheetBackend)
+                     backend: sheetBackend,
+                     onChoicesKnown: show)
         show(result)
     }
 
     private func show(_ options: DownloadItemPlanningOptions) {
+        guard !Task.isCancelled else { return }
         optionsModel.show(options, preferredSelection: DownloadOptionsSheetPolicy.preferredSelection(
             originalAvailable: options.original != nil,
             compatibleRemuxAvailable: options.compatibleRemux != nil,
