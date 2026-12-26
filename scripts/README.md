@@ -373,6 +373,8 @@ See [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers) f
   `--compare` with an earlier result to see what a change did.
 - `fixture-simulator-check.py` — runs the server-backed UI journeys on one worktree simulator. Needs
   `--allow-simulator` and always shuts the simulator down. The `*-ui-smoke` lanes run a few of them.
+- `poster-launch-check.py` — launches the simulator app twice against each fixture server and checks
+  that the second launch requests no saved poster again, and that no token or address was saved.
 - `fault_proxy.py` — a loopback proxy that fails or delays chosen requests to a fixture server. The
   simulator check starts it. See [Failed and slow requests](../docs/TESTING-STRATEGY.md#failed-and-slow-requests).
 

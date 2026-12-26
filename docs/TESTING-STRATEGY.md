@@ -492,6 +492,7 @@ library, so app checks need no private server, account or media. It needs Docker
 | `scripts/fixture-app-check.py` | Play every film from every server in the real Mac app. |
 | `scripts/fixture-simulator-check.py PLATFORM --allow-simulator` | Run the [server-backed UI journeys](#server-backed-ui-journeys) on one simulator. Needs the simulator lease. |
 | `scripts/fixture-benchmark.py` | Count requests and time each step in the optimized Mac app. See [Benchmarks](#benchmarks). |
+| `scripts/poster-launch-check.py PLATFORM --allow-simulator` | Check that a second launch requests no [saved poster](PERSISTENCE.md#saved-posters) again. Needs the simulator lease, but no taps. |
 | `scripts/fixture-servers.py down` | Delete the servers. Generated media and saved states stay in the cache. |
 
 `status` prints what each film is for: direct play, HDR remux, multiple versions, forced video
