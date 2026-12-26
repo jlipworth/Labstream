@@ -13,7 +13,8 @@
 (*            Send, Respond, Handoff, HandoffRefused, PollFails, StaleExit,*)
 (*            SessionExit                                                  *)
 (*   Server   ServerAccepts, ServerRejects, RequestLost, ResponseLost,     *)
-(*            JobFinishes, JobFails, JobVanishes, StrayFinishes            *)
+(*            JobFinishes, JobFails, JobVanishes, StrayFinishes,           *)
+(*            OtherRenderAppears                                           *)
 (*   Clocks   GraceElapses (Plex create visibility), RecoveryExpires (Emby *)
 (*            adoption deadline)                                           *)
 (*   Session  SessionLost, SessionReturns: the app's session for the row's *)
@@ -35,9 +36,10 @@
 (*  - Plex records that a create was dispatched (`disp`) and later that it *)
 (*    was confirmed (`ident`).  Emby records an ambiguous dispatch         *)
 (*    (`disp`) and replaces it with the job ID (`ident`) on adoption.      *)
-(*  - Retry of a failed Plex prep row replaces the attempt and its queue   *)
-(*    title.  Retry of a failed Emby row that still names a job polls or   *)
-(*    recovers that job.                                                   *)
+(*  - Retry of a failed Plex prep row looks its job up by queue title and  *)
+(*    goes on polling it, or replaces the attempt when the job is proven   *)
+(*    unusable (PlexPrepJobPolicy).  Retry of a failed Emby row that still *)
+(*    names a job polls or recovers that job.                              *)
 (*                                                                         *)
 (* Abstractions (README.md lists what is not covered):                     *)
 (*  - The server holds at most one job for the row's current identity      *)
@@ -45,8 +47,9 @@
 (*    (`stray`).  A finished job makes the render visible in the same      *)
 (*    step: Plex's metadata indexing gap and Emby's source indexing lag    *)
 (*    are not modelled.                                                    *)
-(*  - A render exists from the start (InitialRender) or comes from one of  *)
-(*    the row's own jobs.  Other clients do not create renders.            *)
+(*  - A render exists from the start (InitialRender), comes from one of    *)
+(*    the row's own jobs, or is made by another client while a Plex row    *)
+(*    prepares (OtherRenderAppears).                                       *)
 (*  - Time is four facts.  The Plex create-visibility grace and the Emby   *)
 (*    adoption deadline elapse only once no create request is in flight    *)
 (*    (180 s and 24 h against a request timeout), and the cleanup runner   *)
@@ -87,6 +90,7 @@
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/ServerPrepAttemptTracker.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/ServerPrepRefreshPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/PlexOptimizePrepPolicy.swift
+\* MODELS: PMSKit/Sources/PMSKit/Downloads/PlexPrepJobPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/PlexOptimizePollHealthPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/EmbyConvertPollHealthPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Downloads/EmbyConvertedSourcePolicy.swift
@@ -113,10 +117,10 @@ CONSTANTS
     FixB47,             \* a create that lands on a parked Emby row is adopted, not cancelled
     MutantHandoffUnchecked,
                         \* MUTANT: the hand-off skips its currency check
-    AbandonJournalsCancel,
-                        \* PROPOSED: a Plex attempt that abandons an unfinished job (Retry
-                        \* replaces it, or the hand-off adopts another render) journals
-                        \* the cancel (finding S1)
+    FixS1Retry,         \* Retry of a failed Plex row picks its unfinished job up again
+                        \* (S1, #478; in the code)
+    FixS1Handoff,       \* a Plex hand-off that adopts another render journals the cancel
+                        \* of its own unfinished job (S1, #478; in the code)
     FixDeadlineAfterCreate,
                         \* PROPOSED (finding S2): the render deadline counts only once a
                         \* create was dispatched, so it cannot fail a row before its create
@@ -569,10 +573,12 @@ Handoff(r, p) ==
           /\ disp' = Upd(disp, r, FALSE)
           /\ ident' = Upd(ident, r, FALSE)
     /\ intent' = Upd(intent, r,
-                     \* PROPOSED: Plex adopted a render that is not its own
-                     \* finished job; journal the cancel of the create it
-                     \* dispatched, as Emby does (B50).
-                     IF AbandonJournalsCancel /\ IsPlex(r) /\ disp[r] /\ job[r] # "done"
+                     \* PlexPrepJobPolicy.handoff: Plex adopted a render that is
+                     \* not its own finished job.  The cancel of the job it
+                     \* dispatched is journaled in front of the hand-off, unless
+                     \* the job is known to have ended.
+                     IF FixS1Handoff /\ IsPlex(r) /\ disp[r]
+                        /\ (job[r] = "active" \/ JobAbsent(r))
                         THEN "pending" ELSE intent[r])
     /\ UNCHANGED <<exists, strayIntent, clockVars, serverVars, envVars, up, posts, env>>
 
@@ -654,6 +660,13 @@ StrayFinishes(r) ==
     /\ stray' = Upd(stray, r, "none")
     /\ render' = Upd(render, r, TRUE)
     /\ UNCHANGED <<rowVars, journalVars, clockVars, job, post, envVars, up, memVars, ghostVars, env>>
+
+\* Another client makes a version that matches this row's request.
+OtherRenderAppears(r) ==
+    /\ IsPlex(r) /\ exists[r] /\ mode[r] = "prep" /\ ~render[r]
+    /\ EnvOK /\ EnvStep
+    /\ render' = Upd(render, r, TRUE)
+    /\ UNCHANGED <<rowVars, journalVars, clockVars, job, stray, post, envVars, up, memVars, ghostVars>>
 
 GraceElapses(r) ==
     /\ IsPlex(r) /\ disp[r] /\ ~grace[r] /\ post[r] # "sent"
@@ -762,8 +775,22 @@ UserResume(r) ==
     /\ UNCHANGED <<envVars, up, memVars>>
 
 \* retry() for a failed prep row.  Emby resumes the job the row still names.
-\* Plex removes the row ("retry_replace") and starts over under a new queue
-\* title; nothing is journaled for the old title (finding S1).
+\* Plex looks its job up by queue title (PlexPrepJobPolicy.retry).  An
+\* unfinished job, or a queue it cannot read, is picked up again under the same
+\* title with a fresh render deadline.  A failed, lost or used-up job is
+\* replaced under a new title, with the cancel of anything that may still
+\* appear journaled first.
+PlexReattach(r) ==
+    /\ Apply(r, EvRetry("prepReattach"))
+    /\ dayOut' = Upd(dayOut, r, FALSE)
+    /\ UNCHANGED <<exists, mode, disp, ident, journalVars, grace, expired, serverVars,
+                   ghostVars>>
+
+\* The job is proven unusable: not unfinished, and not a create that was sent
+\* moments ago and may still show up.  Any finished job may be replaced here;
+\* the Swift does so only after a poll waited for its part and missed it.
+PlexReplaces(r) == job[r] # "active" /\ ~(JobAbsent(r) /\ disp[r] /\ ~grace[r])
+
 UserRetry(r) ==
     /\ up /\ exists[r] /\ mode[r] = "prep" /\ Life(r) = "failed"
     /\ EnvOK /\ EnvStep
@@ -771,12 +798,17 @@ UserRetry(r) ==
           /\ Apply(r, EvRetry("convertResume"))
           /\ UNCHANGED <<exists, mode, disp, ident, journalVars, clockVars, serverVars,
                          ghostVars>>
+       ELSE IF IsPlex(r) /\ FixS1Retry THEN
+          \/ PlexReattach(r)
+          \/ /\ PlexReplaces(r)
+             /\ NewAttempt(r)
+             /\ strayIntent' = Upd(strayIntent, r,
+                                   IF job[r] = "failed" \/ (JobAbsent(r) /\ disp[r])
+                                      THEN "pending" ELSE strayIntent[r])
        ELSE
+          \* FixS1Retry off: the row is replaced and nothing is recorded.
           /\ NewAttempt(r)
-          /\ strayIntent' = Upd(strayIntent, r,
-                                \* PROPOSED: journal the cancel of the abandoned job.
-                                IF AbandonJournalsCancel /\ job[r] = "active"
-                                   THEN "pending" ELSE strayIntent[r])
+          /\ UNCHANGED strayIntent
     /\ UNCHANGED <<envVars, up, memVars>>
 
 \* delete(record:): the cancel of unfinished prep is journaled before the row
@@ -863,7 +895,7 @@ Next ==
     \/ \E r \in Rows :
           \/ \E p \in Pollers : ChainStep(r, p) \/ HandoffRefused(r, p) \/ PollFails(r, p)
           \/ CreateResolves(r) \/ ResponseLost(r) \/ DropResponse(r)
-          \/ JobResolves(r) \/ JobVanishes(r) \/ StrayFinishes(r)
+          \/ JobResolves(r) \/ JobVanishes(r) \/ StrayFinishes(r) \/ OtherRenderAppears(r)
           \/ GraceElapses(r) \/ RecoveryExpires(r) \/ DayElapses(r)
           \/ UserPause(r) \/ UserResume(r) \/ UserRetry(r) \/ UserDelete(r)
           \/ RunnerRuns(r) \/ StrayRunnerRuns(r)

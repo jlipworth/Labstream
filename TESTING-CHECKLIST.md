@@ -518,6 +518,9 @@ background-session registration, or migration/recovery work.
       preparation does not use a transfer slot). A waiting row reads **Waiting for a download
       slot…** in Offline and the current-download sheets (**Queued** on iPhone/iPad), never "Downloading optimized…" with a
       spinner.
+- [ ] Plex Retry (#478): start an optimize download, sign out of Plex on the server side while it is
+      preparing so the row fails, sign in again and tap Retry. Plex's own list still shows one
+      conversion for the item, and the row goes on preparing and then downloads it.
 - [ ] Server jobs (#414): on Plex (and separately Emby), queue three optimize/Convert downloads,
       then lock or background the device for a few hours. The server shows all three jobs
       submitted straight away, and all three finish rendering while the app is suspended. On

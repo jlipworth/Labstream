@@ -321,6 +321,9 @@ public final class DownloadManager {
     /// The queue title must stay protected for the REAL download lifetime (until the file
     /// finishes/fails), not merely until optimize kickoff returns.
     var serverPrepAttempts = ServerPrepAttemptTracker()
+    /// #478: attempts whose finished Plex job never listed its part within the indexing grace. Not
+    /// saved: after a relaunch, one more Retry polls the job and reaches the same verdict.
+    @ObservationIgnored var plexPrepOutputMissing: Set<DownloadAttemptKey> = []
     /// Per-key entry-point start-attempt tokens (lens 6 F1–F3). Minted when a download entry point
     /// accepts the in-flight slot, cleared by `releaseInFlight` (terminal/pause/delete). Entry
     /// chains re-check their token after every negotiation await that precedes a store write or
@@ -3043,6 +3046,16 @@ extension DownloadManager {
             }
             let server = backendSession.baseURL
             let token = backendSession.token
+            // #478: a prep row's job lives on its own server. Never look it up, or start it over,
+            // on a different one.
+            let namesPrepJob = DownloadDeletePolicy.plexOptimizeCleanupQueueTitle(for: record) != nil
+            if namesPrepJob, let metadata, !backendSession.matchesPersistedServer(metadata) {
+                self.recordDownloadDiagnostic("downloads.retry_deferred", for: ratingKey,
+                    fields: DownloadDiagnostics.backend("Plex", reason: "plex_session_mismatch"))
+                await self.rejectPlexPrepRetry(for: retryAttemptKey, reason: .server,
+                    error: .transferFailed("Waiting for the original Plex server session."))
+                return
+            }
             if self.activeJobs.contains(ratingKey) {
                 self.recordDownloadDiagnostic("downloads.inflight_recovered", for: ratingKey,
                     fields: DownloadDiagnostics.backend("Plex", reason: "retry_failed_row"))
@@ -3053,6 +3066,26 @@ extension DownloadManager {
                                                                token: token,
                                                                identity: self.appModel.identity) ?? item
             guard self.retryAttemptCanContinue(for: retryAttemptKey, token: retryToken) else { return }
+
+            // #478: the server may still be rendering for this row. Pick that job up again unless
+            // it is proven unusable.
+            var prepJob: PlexPrepJobPolicy.Job?
+            if namesPrepJob, let queueTitle = metadata?.optimizeQueueTitle {
+                let job = await self.lookUpPlexPrepJob(queueTitle: queueTitle, server: server, token: token)
+                guard self.retryAttemptCanContinue(for: retryAttemptKey, token: retryToken) else { return }
+                prepJob = job
+                if let targetName = self.plexPrepRetryTarget(for: retryAttemptKey, job: job, item: currentItem) {
+                    guard await self.restartPlexPrepDeadline(for: retryAttemptKey) else {
+                        await self.rejectPlexPrepRetry(for: retryAttemptKey, reason: .internalError,
+                            error: .transferFailed("The download could not be saved safely. Check storage and try again."))
+                        return
+                    }
+                    guard self.retryAttemptCanContinue(for: retryAttemptKey, token: retryToken) else { return }
+                    // Persists `.retry(.prepReattach)` and attaches a poller to the same queue title.
+                    await self.resumePausedPlexServerPrep(record: record, targetName: targetName)
+                    return
+                }
+            }
 
             // #131/#184: static retries must preserve the exact Part identity whenever possible,
             // not only when a durable partial exists. Plex optimized/final static rows keep
@@ -3125,11 +3158,22 @@ extension DownloadManager {
             // Drop the stale `.failed` row only once we know the replacement can be seeded.
             // This also removes any leftover invalid/partial file from the failed attempt.
             guard self.retryAttemptCanContinue(for: retryAttemptKey, token: retryToken) else { return }
+            // #478: the row is about to forget its queue title, so its cancel must be durable first.
+            if let prepJob {
+                guard await self.journalReplacedPlexPrepJob(for: retryAttemptKey, job: prepJob) else {
+                    await self.rejectPlexPrepRetry(for: retryAttemptKey, reason: .internalError,
+                        error: .transferFailed("The download could not be saved safely. Check storage and try again."))
+                    return
+                }
+                guard self.retryAttemptCanContinue(for: retryAttemptKey, token: retryToken) else { return }
+            }
             self.releaseInFlight(for: retryAttemptKey)
             if !DownloadRetryPolicy.shouldPromotePausedStaticPartial(record, durablePartialURL: self.durableStaticPartialURL(for: record)) {
                 guard await self.removeAttempt(retryAttemptKey, context: "retry_replace",
                                                retainingTruncationForRetry: true) else { return }
             }
+            // The removal ended the old row's claim on its job.
+            if prepJob != nil { self.cleanupRunner?.kick(reason: "plex_prep_replaced") }
             await self.download(currentItem, choice: choice, mediaIndex: mediaIndex, partIndex: partIndex,
                                 audioStreamIndex: metadata?.audioStreamIndex,
                                 allowReplacingExistingActiveRow: allowActiveRowReplacement)
@@ -3175,7 +3219,19 @@ extension DownloadManager {
                 target.partIndex)
     }
 
-    /// Resume a paused Plex server-prep row by reattaching to its existing optimize queue item.
+    /// End a Plex prep Retry that could not go ahead. The row, its queue title and its job stay.
+    private func rejectPlexPrepRetry(for key: DownloadAttemptKey, reason: DownloadFailureReason,
+                                     error: DownloadError) async {
+        clearRetryHandoff(ratingKey: key.ratingKey)
+        retryState.removeRetrying(key.ratingKey)
+        lastError[key.ratingKey] = error
+        let fence = managerActionGenerations[key.ratingKey, default: 0]
+        _ = await applyLifecycleEvent(.retryRejected(reason), for: key, context: "retry_plex_prep")
+        guard managerContinuationIsCurrent(key, fence: fence) else { return }
+        refreshRecords()
+    }
+
+    /// Resume a paused or failed Plex server-prep row by reattaching to its existing optimize queue item.
     ///
     /// The persisted queue identity and dispatch evidence are reconciled before any create.
     private func resumePausedPlexServerPrep(record: DownloadRecord, targetName: String) async {
@@ -5522,11 +5578,19 @@ extension DownloadManager {
             // detection and fall back to the legacy 24-hour metadata-only loop. Bounded: a server
             // that never exposes the type-42 playlist must not eat an extra failing request every
             // poll tick for the whole (up to 24h) window, and without a queueTitle the key could
-            // never be used anyway.
+            // never be used anyway. Only an answer spends a try: a server that is down or failing says
+            // nothing about its playlist, and the row's job must be found once it is back (#478).
             if resolvedBackgroundProcessingKey == nil, queueTitle != nil, bgKeyRetriesRemaining > 0 {
-                bgKeyRetriesRemaining -= 1
-                resolvedBackgroundProcessingKey = await bgKeyForPolling(
-                    server: server, token: token, identity: identity)
+                do {
+                    resolvedBackgroundProcessingKey = try await appModel.client.send(
+                        OptimizeRequest.backgroundProcessingRequest(server: server, token: token, identity: identity),
+                        as: BackgroundProcessingPlaylist.self).key
+                    if resolvedBackgroundProcessingKey == nil { bgKeyRetriesRemaining -= 1 }
+                } catch PlexError.unauthorized {
+                    bgKeyRetriesRemaining -= 1
+                } catch PlexError.http(let status) where (400..<500).contains(status) {
+                    bgKeyRetriesRemaining -= 1
+                } catch {}
             }
             let lookup: OptimizerQueueLookup
             if let backgroundProcessingKey = resolvedBackgroundProcessingKey, let queueTitle {
@@ -5628,6 +5692,7 @@ extension DownloadManager {
                     ) == .failMissingOutput {
                         recordDownloadDiagnostic("downloads.optimize_completed_part_missing", for: ratingKey,
                             fields: ["target": .label(targetName)])
+                        plexPrepOutputMissing.insert(attemptKey)
                         throw DownloadError.optimizeFailed(
                             "Plex finished optimizing, but Labstream could not locate the resulting version.")
                     }

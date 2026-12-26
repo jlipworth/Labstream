@@ -467,6 +467,14 @@ User-facing expectations worth setting (the "downloads disclaimer"):
   nothing is rendered: a matching finished render (for example one that waited for a transfer
   slot across a relaunch) is adopted even past it (#414). Static handoff uses the live
   server lane on which the rendered Part was observed.
+- Retry of a failed Plex preparation looks its own job up by queue title (`PlexPrepJobPolicy`, #478).
+  A waiting or rendering job is picked up again under the same title, with a new 24-hour deadline.
+  So is a finished one, and one the app cannot look up because the queue is unreadable. A job that
+  failed, is gone, or finished but never listed its version within the indexing grace is replaced. A create sent less than three
+  minutes ago is given time to appear first. Retry on a different Plex server does nothing and says
+  the original server is needed. When a row adopts a matching version that its own job did not make,
+  its own unfinished job is cancelled through the cleanup journal. If a cancel cannot be saved, the
+  Retry or hand-off stops and the row keeps its job.
 - Fresh Plex and Emby preparation starts return after registering their poller tasks. Delete
   cancels those tasks. Emby reuse and completed conversions share one handoff that detaches its
   own poller before releasing prep bookkeeping, then starts the existing-version static lane.
@@ -519,7 +527,7 @@ Each intent records why it exists:
 | --- | --- | --- |
 | Row deletion | Delete, before the row is removed | the row's removal has committed |
 | Terminal release | Launch/backend-switch sweep for a terminal row's handles | the row is terminal and not protecting the job for Retry, or the row is gone |
-| Abandonment | Superseded negotiations, stale creates, duplicate jobs, the 24-hour Convert expiry, abandoned Plex seeds, stale optimize-job sweeps | whenever the ownership recheck passes |
+| Abandonment | Superseded negotiations, stale creates, duplicate jobs, the 24-hour Convert expiry, abandoned Plex seeds, stale optimize-job sweeps, a Plex job that Retry replaced or a hand-off did not use | whenever the ownership recheck passes |
 
 The runner executes nothing while a row's deletion is staged, in flight, or failed. Just before
 each server call it re-checks ownership: another row's PlaySessionId, Convert job, queue title,

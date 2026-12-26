@@ -15,7 +15,8 @@
       "FixB37": "TRUE",
       "FixB47": "TRUE",
       "MutantHandoffUnchecked": "FALSE",
-      "AbandonJournalsCancel": "FALSE",
+      "FixS1Retry": "TRUE",
+      "FixS1Handoff": "TRUE",
       "FixDeadlineAfterCreate": "FALSE",
       "SlotReturns": "TRUE",
       "AttachNeedsLaneRoom": "FALSE",
@@ -50,13 +51,11 @@
       "constants": { "PlexRows": "{}", "Pollers": "{p1, p2, p3}" }
     },
     "Current-Plex": {
-      "expect": "pass",
-      "invariants_remove": ["ReplacedPrepHasCancelIntent", "HandedOffJobHasCancelIntent"]
+      "expect": "pass"
     },
     "Current-PlexThreePollers": {
       "expect": "pass",
-      "constants": { "Pollers": "{p1, p2, p3}" },
-      "invariants_remove": ["ReplacedPrepHasCancelIntent", "HandedOffJobHasCancelIntent"]
+      "constants": { "Pollers": "{p1, p2, p3}" }
     },
     "Faithful-B28-off": {
       "expect": "violation DeletedPrepHasCancelIntent",
@@ -83,15 +82,15 @@
       "invariants": [],
       "properties": ["ClaimedJobNotCancelled"]
     },
-    "Finding-S1-HandoffLeavesJob": {
+    "Faithful-S1-handoff-off": {
       "expect": "violation HandedOffJobHasCancelIntent",
-      "constants": { "InitialRender": "{FALSE}" },
+      "constants": { "InitialRender": "{FALSE}", "FixS1Handoff": "FALSE" },
       "invariants": ["HandedOffJobHasCancelIntent"],
       "properties": []
     },
-    "Finding-S1-RetryOrphansRender": {
+    "Faithful-S1-retry-off": {
       "expect": "violation ReplacedPrepHasCancelIntent",
-      "constants": { "InitialRender": "{FALSE}" },
+      "constants": { "InitialRender": "{FALSE}", "FixS1Retry": "FALSE" },
       "invariants": ["ReplacedPrepHasCancelIntent"],
       "properties": []
     },
@@ -143,14 +142,9 @@
       "invariants": [],
       "properties": ["PrepSettles"]
     },
-    "Proposed-S1-AbandonJournalsCancel": {
-      "expect": "pass",
-      "constants": { "AbandonJournalsCancel": "TRUE" }
-    },
     "Proposed-S2-DeadlineAfterCreate": {
       "expect": "pass",
       "constants": { "FixDeadlineAfterCreate": "TRUE" },
-      "invariants_remove": ["ReplacedPrepHasCancelIntent", "HandedOffJobHasCancelIntent"],
       "properties": [
         "CreateDecisionSeesNoRender",
         "HandoffOnlyWhenActive",
