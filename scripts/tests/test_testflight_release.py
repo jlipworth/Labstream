@@ -286,16 +286,22 @@ class UploadGuardTests(unittest.TestCase):
             self.assertNotIn("filter[preReleaseVersion.version]", params)
             self.assertEqual(params["filter[preReleaseVersion.platform]"], "MAC_OS")
 
-    def test_upload_state_uses_the_most_advanced_delivery(self):
+    def test_upload_state_prefers_a_delivery_then_the_newest_attempt(self):
         client = tf.ASCClient("unused", "app")
+        # States are listed oldest first.
         for states, expected in [([], None), (["FAILED"], "FAILED"), (["FAILED", "PROCESSING"], "PROCESSING"),
-                                 (["PROCESSING", "COMPLETE"], "COMPLETE"), (["FAILED", "NEW"], "NEW"),
+                                 (["PROCESSING", "COMPLETE"], "COMPLETE"), (["NEW", "FAILED"], "NEW"),
+                                 (["PROCESSING", "FAILED"], "PROCESSING"),
+                                 (["AWAITING_UPLOAD", "FAILED"], "FAILED"), (["FAILED", "AWAITING_UPLOAD"], "AWAITING_UPLOAD"),
                                  ([None], "UNKNOWN")]:
-            data = [{"attributes": {"state": {"state": state} if state else None}} for state in states]
+            data = [{"attributes": {"createdDate": f"2026-12-0{day}T00:00:00Z", "state": {"state": state} if state else None}}
+                    for day, state in enumerate(states, 1)]
             with self.subTest(states=states), mock.patch.object(client, "request", return_value={"data": data}) as request:
                 self.assertEqual(client.upload_state("1.0", "2", tf.PLATFORMS["tvos"]), expected)
                 self.assertEqual(request.call_args.args[1], "/v1/apps/app/buildUploads")
-                self.assertEqual(request.call_args.args[2]["filter[platform]"], "TV_OS")
+                params = request.call_args.args[2]
+                self.assertEqual({k: v for k, v in params.items() if k.startswith("filter")}, {
+                    "filter[platform]": "TV_OS", "filter[cfBundleShortVersionString]": "1.0", "filter[cfBundleVersion]": "2"})
 
     def test_export_puts_system_rsync_first(self):
         with mock.patch.dict(os.environ, {"PATH": "/opt/homebrew/bin:/usr/bin:/bin"}):
@@ -630,6 +636,11 @@ class AudienceWorkflowTests(unittest.TestCase):
         self.assertEqual(set(self.plists), {"visionos", "ios", "tvos"})
         self.fail_upload = None
         self.store.deliveries["MAC_OS"] = "FAILED"
+        # Forgetting --internal-only on the retry would send an App Store-eligible Mac build.
+        code, _, err = self.main("upload", "--platform", "macos", *self.BUILD, "--yes")
+        self.assertEqual(code, 1)
+        self.assertIn("already uploaded as INTERNAL_ONLY", err)
+        self.assertNotIn("macos", self.plists)
         code, _, err = self.main("upload", "--platform", "macos", *self.BUILD, "--internal-only", "--yes")
         self.assertEqual(code, 0, err)
         self.assertIs(self.plists["macos"]["testFlightInternalTestingOnly"], True)
@@ -639,9 +650,13 @@ class AudienceWorkflowTests(unittest.TestCase):
     def test_project_version_is_the_default(self):
         self.assertEqual(self.main("archive", "--platform", "tvos")[0], 0)
         self.assertIn("MARKETING_VERSION=1.8.2", self.commands[0][0])
-        code, _, err = self.main("archive", "--platform", "tvos", "--version", "1.8-beta")
-        self.assertEqual(code, 1)
-        self.assertIn("--version", err)
+        for version in ("1.8-beta", ""):
+            code, _, err = self.main("archive", "--platform", "tvos", "--version", version)
+            self.assertEqual(code, 1)
+            self.assertIn("--version", err)
+
+    def test_status_combines_an_explicit_version_with_the_project_build(self):
+        self.assertIn("1.8.3 (1671)", self.main("status", "--platform", "tvos", "--version", "1.8.3")[1])
 
     def test_delivered_but_unlisted_build_is_reported_and_not_uploaded_twice(self):
         self.assertEqual(self.main("archive", "--platform", "visionos", *self.BUILD)[0], 0)

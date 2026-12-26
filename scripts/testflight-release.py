@@ -397,19 +397,21 @@ class ASCClient:
     def upload_state(self, version: str, build: str, platform: Platform) -> str | None:
         """Delivery state from `buildUploads`, which knows a build before `/v1/builds` lists it.
 
-        A retry can leave several records for one build; the most advanced one counts.
+        A retry can leave several records for one build. Any delivered one counts first; a state
+        this script does not know may mean delivered. Otherwise the newest attempt counts.
         """
         res = self.request("GET", f"/v1/apps/{self.app_id}/buildUploads", {
             "filter[cfBundleShortVersionString]": version,
             "filter[cfBundleVersion]": build,
             "filter[platform]": platform.asc_platform,
-            "fields[buildUploads]": "cfBundleVersion,state",
+            "fields[buildUploads]": "cfBundleVersion,createdDate,state",
             "limit": "200",
         })
-        states = {((item.get("attributes") or {}).get("state") or {}).get("state") or "UNKNOWN" for item in res["data"]}
-        order = ("COMPLETE", "PROCESSING", "AWAITING_UPLOAD", "FAILED")
-        # A state this script does not know may mean delivered, so it outranks an unfinished or failed one.
-        return min(states, key=lambda state: order.index(state) if state in order else 1.5, default=None)
+        attempts = [item.get("attributes") or {} for item in res["data"]]
+        attempts.sort(key=lambda a: a.get("createdDate") or "", reverse=True)
+        states = [(a.get("state") or {}).get("state") or "UNKNOWN" for a in attempts]
+        delivered = [state for state in states if state not in ("AWAITING_UPLOAD", "FAILED")]
+        return next(iter(delivered or states), None)
 
     def beta_groups(self, build_id: str) -> list[str]:
         res = self.request("GET", "/v1/betaGroups", {"filter[builds]": build_id, "fields[betaGroups]": "name"})
@@ -637,7 +639,7 @@ def build_number(args: argparse.Namespace) -> str | None:
 def marketing_version(args: argparse.Namespace) -> str | None:
     """Resolve --version: None keeps the project's MARKETING_VERSION."""
     value = getattr(args, "version", None)
-    if not value:
+    if value is None:
         return None
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", value):
         raise ReleaseError("--version must have one to three numeric components, such as 1.8.2")
@@ -837,6 +839,21 @@ def check_not_uploaded(plans: list[Plan], creds: Credentials) -> None:
                 )
 
 
+def check_sibling_audience(plans: list[Plan], creds: Credentials, internal_only: bool) -> None:
+    """Refuse a retry whose audience differs from the platforms of this build set already uploaded."""
+    expected = INTERNAL_ONLY if internal_only else APP_STORE_ELIGIBLE
+    with asc_client(creds) as client:
+        for version, build in sorted({(plan.version, plan.build) for plan in plans}):
+            for platform in PLATFORMS.values():
+                for item in client.builds(version, build, platform):
+                    audience = item.get("buildAudienceType")
+                    if audience and audience != expected:
+                        raise ReleaseError(
+                            f"{platform.key} {version} ({build}) is already uploaded as {audience}, but this upload "
+                            f"would be {expected}; repeat the original --internal-only choice or use a new build number"
+                        )
+
+
 def cmd_preflight(args: argparse.Namespace) -> dict[str, Any]:
     source = source_state(args.allow_unpublished)
     plans = build_plans(selected_platforms(args), build_number(args), marketing_version(args))
@@ -926,6 +943,7 @@ def cmd_upload(args: argparse.Namespace) -> int:
     archives = validate_all(plans, args.allow_unpublished)
     creds = load_credentials()
     check_not_uploaded(plans, creds)
+    check_sibling_audience(plans, creds, args.internal_only)
     audience = "TestFlight Internal Only" if args.internal_only else "App Store eligible"
     work = pathlib.Path(tempfile.mkdtemp(prefix="ls-export-"))
     try:
@@ -1020,7 +1038,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         failed = [s["platform"].key for s in states if s.get("upload") == "FAILED"]
         if failed:
             raise ReleaseError("App Store Connect reports a failed upload for " + ", ".join(failed)
-                               + "; check its errors there, then retry `upload` for only those platforms")
+                               + "; check its errors there, then retry `upload` for only those platforms with the "
+                               "same --version, --build-number and --internal-only options")
         pending = [s for s in states if not s["build"] or s["build"]["processingState"] == "PROCESSING"]
         if not args.wait or not pending:
             break

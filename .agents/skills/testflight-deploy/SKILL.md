@@ -113,7 +113,9 @@ build again. `upload FAILED` can be retried.
 `validate` and `upload` check the archive itself (clean source-derived build ID from a commit on
 `origin/main`), not the current checkout, so a failed upload can be retried later with
 `upload --platform <p> --build-number <n> --yes`. Repeat the original `--version` and
-`--internal-only` options, and name only the platforms that failed. The Mac upload is a `.pkg` signed with the
+`--internal-only` options, and name only the platforms that failed. `upload` refuses an audience
+that differs from a platform of the same version and build that App Store Connect already lists.
+Platforms still processing may not be listed, so do not rely on that check alone. The Mac upload is a `.pkg` signed with the
 team's installer identity (3rd Party Mac Developer Installer), which must be in the keychain. Every
 build step accepts `--version <v>` and `--build-number auto|<n>`. Use the same values across the
 steps of one build set. Preflight compares the build number within the marketing version, and for
