@@ -208,6 +208,9 @@ public actor MediaSessionProxy {
         endCurrent()
     }
 
+    /// An owner that drops the proxy without stopping it must not leak the session either.
+    deinit { current?.session.end() }
+
     private func endCurrent() {
         current?.session.end()
         current = nil

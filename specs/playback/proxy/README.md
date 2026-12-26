@@ -41,5 +41,8 @@ assumption even when the upstream request and teardown steps are fair.
 
 ## Scope limits
 
+- `UpstreamSessionReleased` follows the current session of each `SessionBox`. That a rotated-out session drains and is then released, and that each session is released exactly once, is covered by `MediaSessionProxyLifecycleTests`.
+- `FetchStart` picks the session and starts the request in one step. In Swift a rotate can land between them. `SessionBox` then refuses the request, and `send` retries it once on the current session.
+- Dropping a proxy without `stop` is not modelled. Its `deinit` ends the session.
 - Ending a session (`origin.stop()`, then `transport.close()`) is one step. A handler running between the two can still rotate or start a fetch, which `close()` ends before `stop(generation:)` returns.
 - Serial-queue ordering covers proxy-queued `build`/`cancel` blocks; `NWListener` callbacks interleave freely; HTTP framing, playlist rewriting, and post-`.ready` listener failures are unmodelled.

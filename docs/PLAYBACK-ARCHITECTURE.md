@@ -273,7 +273,8 @@ Current invariants:
   server, running handlers are cancelled, open connections are closed and the session is
   invalidated. It does not wait for the server. A failed start and a re-open end their session the
   same way, and a stop for an older generation does nothing. Because a stop cuts connections
-  mid-response, the controller detaches the player item first. A session replaced after a wedged
+  mid-response, the controller detaches the player item first. The exception is the open race
+  in #524, which can stop the proxy of the item that is playing. A session replaced after a wedged
   request still finishes the requests it has.
 - Failure handling scans the complete error log for the startup-deadline/variant-removal
   codes; a notification can cover more than its last appended event.

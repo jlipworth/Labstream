@@ -52,7 +52,7 @@ private final class HeldServer: @unchecked Sendable {
     func stop() { origin.stop() }
 }
 
-@Suite("Media session proxy lifecycle", .serialized)
+@Suite("Media session proxy lifecycle", .serialized, .timeLimit(.minutes(1)))
 struct MediaSessionProxyLifecycleTests {
     private static let upstream = URL(string: "https://upstream.example.invalid/start.m3u8")!
 
@@ -86,8 +86,9 @@ struct MediaSessionProxyLifecycleTests {
         #expect(await server.requests.startedCount == 1)
     }
 
-    @Test("Stop cancels a running handler and its wedge error starts no retry")
-    func stopPreventsRetry() async throws {
+    /// That a cancelled handler does not retry is `testCancelledRequestNeitherRotatesNorRetries`.
+    @Test("Stop cancels the task of a running handler")
+    func stopCancelsHandlerTask() async throws {
         let calls = ControlledAsyncCall<Int, Void>()
         let proxy = MediaSessionProxy(upstreamFetch: { _ in
             try? await calls.call()
@@ -97,10 +98,19 @@ struct MediaSessionProxyLifecycleTests {
         let client = Task { try await Self.get(handle.localURL) }
         await calls.waitUntilStarted(count: 1)
         await proxy.stop(generation: handle.generation)
-        await calls.waitUntilCancelled(count: 1)
+        #expect(await eventually { await calls.cancelledCount == 1 })
         await calls.succeed(at: 0, with: ())
         await #expect(throws: (any Error).self) { try await client.value }
-        #expect(await calls.startedCount == 1)
+    }
+
+    @Test("Dropping an open proxy without stopping it still releases its session")
+    func droppedProxyReleasesItsSession() async throws {
+        let observer = InvalidationObserver()
+        var proxy: MediaSessionProxy? = MediaSessionProxy(trustDelegate: observer)
+        _ = try await proxy?.standUpLoopback(forStream: Self.upstream)
+        #expect(observer.count == 0)
+        proxy = nil
+        #expect(await eventually { observer.count == 1 })
     }
 
     @Test("A stopped proxy serves no new connection")
