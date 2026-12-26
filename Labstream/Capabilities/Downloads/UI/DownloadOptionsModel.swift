@@ -84,6 +84,22 @@ struct DownloadOptionsModel {
     var probeState: ProbeState = .checking
     var selection: Selection?
 
+    /// Show what the planner found.
+    mutating func show(_ options: DownloadItemPlanningOptions, preferredSelection: Selection?) {
+        selection = preferredSelection
+        probeState = .ready(
+            original: options.original.map {
+                OriginalOption(sizeBytes: $0.sizeBytes, resolution: $0.resolution)
+            },
+            compatibleRemux: options.compatibleRemux.map {
+                CompatibleRemuxOption(codecSummary: $0.codecSummary)
+            },
+            presets: options.presets,
+            probeFailed: options.probeFailed,
+            originalStreamableButOfflineUnsupported: options.originalStreamableButOfflineUnsupported,
+            existingVersions: options.existingVersions)
+    }
+
     func resolvedSelection(baseMediaIndex: Int, basePartIndex: Int,
                            audioStreamIndex: Int?) -> ResolvedSelection? {
         guard let selection else { return nil }

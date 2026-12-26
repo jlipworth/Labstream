@@ -256,8 +256,6 @@ struct DownloadOptionsSheet: View {
 
     @AppStorage(PlaybackPreferences.Keys.defaultDownloadQuality) private var defaultDownloadQuality = PlaybackPreferences.defaultDownloadQuality
 
-    private typealias OriginalOption = DownloadOptionsModel.OriginalOption
-    private typealias CompatibleRemuxOption = DownloadOptionsModel.CompatibleRemuxOption
     private typealias DownloadSelection = DownloadOptionsModel.Selection
 
     @State private var optionsModel = DownloadOptionsModel()
@@ -266,10 +264,7 @@ struct DownloadOptionsSheet: View {
     @State private var pendingExistingRemoval: DownloadOptionsModel.RemovalConfirmation?
     @State private var confirmingCompatibleRemuxFallback = false
 
-    private var probeState: DownloadOptionsModel.ProbeState {
-        get { optionsModel.probeState }
-        nonmutating set { optionsModel.probeState = newValue }
-    }
+    private var probeState: DownloadOptionsModel.ProbeState { optionsModel.probeState }
     private var selectedChoice: DownloadSelection? {
         get { optionsModel.selection }
         nonmutating set { optionsModel.selection = newValue }
@@ -698,26 +693,17 @@ struct DownloadOptionsSheet: View {
                         forKey: PlaybackPreferences.Keys.preferredAudioRole)
                         .flatMap(AudioStreamRole.init(rawValue:)) ?? .main,
                      backend: sheetBackend)
-        let original = result.original.map {
-            OriginalOption(sizeBytes: $0.sizeBytes, resolution: $0.resolution)
-        }
-        let compatible = result.compatibleRemux.map {
-            CompatibleRemuxOption(codecSummary: $0.codecSummary)
-        }
-        selectedChoice = DownloadOptionsSheetPolicy.preferredSelection(
-            originalAvailable: original != nil,
-            compatibleRemuxAvailable: compatible != nil,
-            presets: result.presets,
+        show(result)
+    }
+
+    private func show(_ options: DownloadItemPlanningOptions) {
+        optionsModel.show(options, preferredSelection: DownloadOptionsSheetPolicy.preferredSelection(
+            originalAvailable: options.original != nil,
+            compatibleRemuxAvailable: options.compatibleRemux != nil,
+            presets: options.presets,
             backend: sheetBackend,
             defaultDownloadQuality: defaultDownloadQuality,
-            mediaIndex: mediaIndex)
-        probeState = .ready(
-            original: original,
-            compatibleRemux: compatible,
-            presets: result.presets,
-            probeFailed: result.probeFailed,
-            originalStreamableButOfflineUnsupported: result.originalStreamableButOfflineUnsupported,
-            existingVersions: result.existingVersions)
+            mediaIndex: mediaIndex))
     }
 
     private var selectedStorageLimitMessage: String? {
