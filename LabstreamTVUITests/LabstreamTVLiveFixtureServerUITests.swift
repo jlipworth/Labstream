@@ -332,6 +332,35 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
         assertFocus(season, in: app, "Back to the season")
     }
 
+    /// The list keeps its rows while it refreshes, so a row's own Mark Watched must not outlive a later change.
+    func testRowMenuFollowsAWatchedChangeMadeOnTheEpisodePage() throws {
+        let app = try launch("jellyfin")
+        try openLibrary("TV Shows", showing: "Tidewater", in: app)
+        try select(button("Tidewater", in: app), in: app)
+        try select(button("Season 1", in: app), in: app)
+        let episode = button("S1E1", in: app)
+        try focus(episode, in: app)
+        let watch = app.buttons["Mark Watched"], unwatch = app.buttons["Mark Unwatched"]
+        remote.press(.select, forDuration: 1.2)
+        assertMenuFocus(watch, in: app, "Hold Select for the row's menu")
+        remote.press(.select)
+        XCTAssertTrue(watch.waitForNonExistence(timeout: 5), "choosing an action closes the menu")
+        assertFocus(episode, in: app, "Back on the row")
+
+        remote.press(.select)
+        assertFocus(app.buttons["Play"], in: app, "Open the episode")
+        try select(unwatch, in: app)
+        assertFocus(watch, in: app, "Mark it unwatched on its page")
+        remote.press(.menu)
+        assertFocus(episode, in: app, "Back to the row")
+        remote.press(.select, forDuration: 1.2)
+        XCTAssertTrue(watch.waitForExistence(timeout: 5), "the row's menu offers Mark Watched again")
+        XCTAssertFalse(unwatch.exists)
+        checkpoint("row-menu-after-change")
+        remote.press(.menu)
+        assertFocus(episode, in: app, "Closing the menu keeps the row")
+    }
+
     // MARK: Search and Settings
 
     /// From a result's detail page, selecting the Search tab once moved focus to Play instead of
