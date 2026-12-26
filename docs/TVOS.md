@@ -148,6 +148,10 @@ choice focused while SwiftUI finishes presenting a card.
   remains reachable without taking focus automatically.
 - Each sits in a full-width `focusSection()`, so Up from any strip button enters it. A dead Up off
   the strip falls back to Skip, then Up Next, then the dialog (`tvHandleUnresolvedMove`).
+- Back closes an open submenu and returns focus to its strip button. `onExitCommand` handles this
+  while something in the player has focus. If a submenu replaces its focused control and nothing
+  has focus, `TVUnfocusedBackMonitor` catches the press at the window so it cannot close the player.
+  Stats also moves focus itself: See more goes to the section picker and Show less to See more.
 - Skip and Up Next stay on screen while the chrome is hidden. While one is shown, the full-screen
   hidden-surface owner is not rendered, and auto-hide keeps focus on the action rather than parking
   it on that owner. Revealing the chrome does not move focus off a focused action.

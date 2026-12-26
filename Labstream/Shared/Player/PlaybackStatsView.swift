@@ -29,6 +29,13 @@ struct PlaybackStatsView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
     @State private var copied = false
+    #if os(tvOS)
+    /// Swapping the compact and expanded views removes the focused button, so focus is moved
+    /// to its counterpart explicitly (#668).
+    private enum TVFocus: Hashable { case expand, sections }
+    @FocusState private var tvFocus: TVFocus?
+    @State private var tvFocusRequest: Task<Void, Never>?
+    #endif
     #if os(iOS)
     /// Measured width of the tile area: two equal columns when narrow, four when wide.
     @State private var tileAreaWidth: CGFloat = 0
@@ -65,10 +72,32 @@ struct PlaybackStatsView: View {
         .animation(.smooth(duration: 0.2), value: section != nil)
         .onAppear { diagnostics.setStatsPanelVisible(true) }
         .onDisappear { diagnostics.setStatsPanelVisible(false) }
+        #if os(tvOS)
+        .onChange(of: section != nil) { _, isExpanded in
+            tvMoveFocus(to: isExpanded ? .sections : .expand)
+        }
+        .onDisappear { tvFocusRequest?.cancel() }
+        #endif
         #if os(iOS)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { panelWidth = $0 }
         #endif
     }
+
+    #if os(tvOS)
+    /// A write made while the views are still swapping can be dropped, so retry briefly until
+    /// the target holds focus (same failure as `CustomPlayerChrome.tvEnsureFocus`).
+    private func tvMoveFocus(to target: TVFocus) {
+        tvFocusRequest?.cancel()
+        tvFocusRequest = Task { @MainActor in
+            await Task.yield()
+            for _ in 0..<5 {
+                guard !Task.isCancelled, tvFocus != target else { return }
+                tvFocus = target
+                try? await Task.sleep(for: .milliseconds(120))
+            }
+        }
+    }
+    #endif
 
     // MARK: Header
 
@@ -274,6 +303,9 @@ struct PlaybackStatsView: View {
             Text("See more").statsButtonLabel()
         }
         .statsButtonStyle()
+        #if os(tvOS)
+        .focused($tvFocus, equals: .expand)
+        #endif
         .accessibilityIdentifier("playback.stats.expand")
         .accessibilityHint("Shows detailed video, audio, and network diagnostics")
     }
@@ -289,6 +321,9 @@ struct PlaybackStatsView: View {
             options: PlaybackStatsSummary.Section.allCases,
             label: \.title)
         .labelsHidden()
+        #if os(tvOS)
+        .focused($tvFocus, equals: .sections)
+        #endif
         .accessibilityIdentifier("playback.stats.sections")
 
         ForEach(summary.groups(for: section), id: \.title) { group in
