@@ -35,7 +35,7 @@ struct PlaybackStatsView: View {
     private enum TVFocus: Hashable { case expand, sections }
     @FocusState private var tvFocus: TVFocus?
     @State private var tvFocusRequest: Task<Void, Never>?
-    @Environment(\.tvPlayerMenuIsOpen) private var tvMenuIsOpen
+    @Environment(\.tvPlayerOpenMenu) private var tvOpenMenu
     #endif
     #if os(iOS)
     /// Measured width of the tile area: two equal columns when narrow, four when wide.
@@ -93,7 +93,7 @@ struct PlaybackStatsView: View {
         tvFocusRequest = Task { @MainActor in
             await Task.yield()
             for attempt in 0..<5 {
-                guard !Task.isCancelled, tvMenuIsOpen(),
+                guard !Task.isCancelled, tvOpenMenu.wrappedValue == .stats,
                       attempt == 0 || TVUnfocusedBackMonitor.nothingHasFocus else { return }
                 tvFocus = target
                 try? await Task.sleep(for: .milliseconds(120))

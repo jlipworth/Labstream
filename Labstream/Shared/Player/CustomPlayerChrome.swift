@@ -273,7 +273,7 @@ struct CustomPlayerChrome: View {
                     }
                 }
                 #if os(tvOS)
-                .environment(\.tvPlayerMenuIsOpen) { self.selectedMenu != nil }
+                .environment(\.tvPlayerOpenMenu, $selectedMenu)
                 #if DEBUG
                 .disabled(DebugUITestLaunchConfiguration.playerFixtureMenusRefuseFocus)
                 #endif

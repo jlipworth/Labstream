@@ -98,7 +98,7 @@ struct TVUnfocusedBackMonitor: UIViewRepresentable {
 }
 
 extension EnvironmentValues {
-    /// Reads live whether a player menu is still open. A closing menu stays on screen for its
-    /// transition and must not move focus.
-    @Entry var tvPlayerMenuIsOpen: @MainActor () -> Bool = { true }
+    /// The player's open menu, read live. A closing menu stays on screen for its transition and
+    /// must not move focus. A binding, because a closure here would invalidate the menu each update.
+    @Entry var tvPlayerOpenMenu: Binding<CustomPlayerMenuKind?> = .constant(nil)
 }
