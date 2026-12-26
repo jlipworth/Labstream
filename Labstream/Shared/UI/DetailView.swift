@@ -72,7 +72,7 @@ struct DetailView: View {
     @State private var downloadOptionsItem: MediaItem?
     @State private var isPreparingDownloadOptions = false
     #endif
-    /// Shown under the actions. Also covers Mark Watched and Download when details can't be loaded.
+    /// Shown under the actions. Also covers the other actions when details can't be loaded.
     @State private var playbackErrorMessage: String?
     @State private var isResolvingPlayback = false
     @State private var isTogglingWatched = false
@@ -1003,11 +1003,11 @@ struct DetailView: View {
             guard !Task.isCancelled,
                   metadataReadyForActions,
                   watchTogetherCoordinator.canRequestWatchTogether else { return }
+            playbackErrorMessage = nil
             await watchTogetherCoordinator.requestWatchTogether(for: item)
         case .failed(let failure):
-            guard isPageVisible else { return }
-            recordDetailsFailure(failure)
-            watchTogetherCoordinator.reportItemDetailsUnavailable(for: detailed)
+            // The coordinator's own status outlives this page and is matched by title.
+            showDetailsFailure(failure)
         case .superseded:
             return
         }
@@ -1571,15 +1571,11 @@ struct DetailView: View {
 
     private func showDetailsFailure(_ failure: PlaybackFailure) {
         guard isPageVisible else { return }
-        recordDetailsFailure(failure)
-        playbackErrorMessage = failure.detailsMessage
-    }
-
-    private func recordDetailsFailure(_ failure: PlaybackFailure) {
         AppDiagnostics.record(.playback, "playback.details_failed", fields: [
             "failure_code": .label(failure.code.rawValue),
             "http_status": .int(failure.httpStatus ?? 0),
         ])
+        playbackErrorMessage = failure.detailsMessage
     }
 
     private var metadataReadyForActions: Bool {

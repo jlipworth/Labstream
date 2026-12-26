@@ -33,7 +33,6 @@ final class WatchTogetherCoordinator {
     enum UnavailableReason: String, Equatable, Sendable {
         case unsupportedItem, activationDisabled, activationCancelled, activationFailed
         case currentLibraryResolutionUnavailable, coordinatorIdentifierUnavailable, noActiveSession
-        case itemDetailsUnavailable
     }
 
     struct JoinPrompt: Identifiable, Equatable {
@@ -180,14 +179,6 @@ extension WatchTogetherCoordinator {
             failActivation(context, reason: .activationFailed,
                            sessionGenerationAtRequest: sessionGenerationAtRequest)
         }
-    }
-
-    /// The item's details could not be loaded, so no activation was attempted.
-    func reportItemDetailsUnavailable(for item: MediaItem) {
-        guard canRequestWatchTogether else { return }
-        let context = SharePlayMediaActivityPayload(mediaItem: item).map { context(for: $0) }
-            ?? .unavailable(title: item.title)
-        state = .unavailable(context, reason: .itemDetailsUnavailable)
     }
 
     private func failActivation(_ context: PresentationContext, reason: UnavailableReason,
@@ -642,7 +633,6 @@ extension WatchTogetherCoordinator.UnavailableReason {
         case .currentLibraryResolutionUnavailable: "Choose the matching title from this server."
         case .coordinatorIdentifierUnavailable: "This item can’t be matched safely for Watch Together."
         case .noActiveSession: "No active Watch Together session is ready."
-        case .itemDetailsUnavailable: "This item’s details couldn’t be loaded. Check the server and your sign-in, then try again."
         }
     }
 }
