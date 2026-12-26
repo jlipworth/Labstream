@@ -46,6 +46,20 @@ struct EmbyPlaybackInfoRetryTests {
         #expect(server.playbackInfoCount == 1)
     }
 
+    /// The person left the page or signed in as someone else while the first answer was pending.
+    @Test func unwantedRequestIsNotSentAgain() async throws {
+        let server = PlaybackInfoServer([.status(500), .session("second")])
+        let service = MediaBrowserBrowseService(backend: .emby, appModel: AppModel(identity: Self.identity),
+                                                session: server.session)
+        let failure = await openFailure {
+            try await service.playbackOpen(item: Self.item, session: Self.backend(.emby), identity: Self.identity,
+                                           maxVideoBitrateKbps: 2000, mediaSourceId: "wanted",
+                                           mayRepeatRequest: { false })
+        }
+        #expect(failure?.httpStatus == 500)
+        #expect(server.playbackInfoCount == 1)
+    }
+
     @Test func jellyfinIsSentOnce() async throws {
         let server = PlaybackInfoServer([.status(500), .session("second")])
         let service = JellyfinBrowseService(appModel: AppModel(identity: Self.identity), session: server.session)

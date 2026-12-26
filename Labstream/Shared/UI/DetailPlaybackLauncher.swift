@@ -75,7 +75,9 @@ enum DetailPlaybackLauncher {
                      context: MediaBrowserPlaybackContext,
                      appModel: AppModel,
                      mediaIndex: Int = 0,
-                     maxVideoBitrateKbps: Int) async throws -> DetailRemotePlaybackOpen {
+                     maxVideoBitrateKbps: Int,
+                     requestStillCurrent: @escaping @MainActor @Sendable () -> Bool = { true }
+    ) async throws -> DetailRemotePlaybackOpen {
         let selection = MediaBrowserPlaybackPreferencePolicy.initialSelection(for: item,
                                                                                mediaIndex: mediaIndex)
         let mediaSourceID = MediaBrowserPlaybackPreferencePolicy.mediaSourceID(for: item,
@@ -88,7 +90,8 @@ enum DetailPlaybackLauncher {
                           maxVideoBitrateKbps: maxVideoBitrateKbps,
                           mediaSourceId: mediaSourceID,
                           audioStreamIndex: selection.audioStreamIndex,
-                          subtitleStreamIndex: selection.subtitleStreamIndex)
+                          subtitleStreamIndex: selection.subtitleStreamIndex,
+                          mayRepeatRequest: { requestStillCurrent() && context.isCurrent(in: appModel) })
         return DetailRemotePlaybackOpen(
             playback: MediaBrowserRemotePlayback(context: context,
                                                   result: result,
@@ -198,7 +201,8 @@ enum DetailPlaybackLauncher {
                           resumeOffsetMs: request.offsetMs,
                           mediaSourceId: mediaSourceId,
                           audioStreamIndex: request.audioStreamIndex,
-                          subtitleStreamIndex: request.subtitleStreamIndex)
+                          subtitleStreamIndex: request.subtitleStreamIndex,
+                          mayRepeatRequest: { context.isCurrent(in: appModel) })
         let reopened = MediaBrowserRemotePlayback(context: context, result: result)
         guard context.isCurrent(in: appModel) else {
             await stopActiveEncodingNow(remote: reopened, appModel: appModel)

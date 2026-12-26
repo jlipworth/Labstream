@@ -581,7 +581,7 @@ each rule fails or delays the requests whose path matches it:
 
 `times` limits how often a rule applies. An empty list restores normal service. The Apple TV tests use
 this to check Retry on Home and in Search, moving on while a library page loads, and Back and
-Play/Pause while a video prepares.
+Play/Pause while a video prepares. The iPhone and iPad tests use it to fail Emby's first `PlaybackInfo`.
 
 ### Codec check
 
