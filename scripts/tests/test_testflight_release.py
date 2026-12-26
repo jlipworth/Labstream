@@ -213,25 +213,30 @@ class ProfileSelectionTests(unittest.TestCase):
 
 class UploadGuardTests(unittest.TestCase):
     class Client:
-        def __init__(self, existing, highest):
-            self.existing, self.highest = existing, highest
+        def __init__(self, existing, highest, delivery=None):
+            self.existing, self.highest, self.delivery = existing, highest, delivery
+            self.highest_versions = []
 
         def builds(self, version, build, platform):
             return [{"id": "b"}] if build in self.existing else []
 
+        def upload_state(self, version, build, platform):
+            return self.delivery
+
         def highest_build(self, version, platform):
+            self.highest_versions.append(version)
             return str(self.highest)
 
-    def plan(self, build):
+    def plan(self, build, platform="ios"):
         profile = tf.Profile("p", "u", "TEAM", frozenset({"iOS"}), dt.datetime.now(dt.timezone.utc), [], pathlib.Path("p"))
-        return tf.Plan(tf.PLATFORMS["ios"], "1.0", build, profile, "ID")
+        return tf.Plan(tf.PLATFORMS[platform], "1.0", build, profile, "ID")
 
-    def check(self, client, build):
+    def check(self, client, build, platform="ios"):
         @contextlib.contextmanager
         def fake_client(_creds):
             yield client
         with mock.patch.object(tf, "asc_client", fake_client):
-            tf.check_not_uploaded([self.plan(build)], tf.Credentials(FAKE_KEY_ID, FAKE_ISSUER, FAKE_APP, "pem"))
+            tf.check_not_uploaded([self.plan(build, platform)], tf.Credentials(FAKE_KEY_ID, FAKE_ISSUER, FAKE_APP, "pem"))
 
     def test_rejects_an_existing_or_lower_build_number(self):
         with self.assertRaisesRegex(tf.ReleaseError, "already on App Store Connect"):
@@ -239,6 +244,24 @@ class UploadGuardTests(unittest.TestCase):
         with self.assertRaisesRegex(tf.ReleaseError, "--build-number 1664"):
             self.check(self.Client(set(), 1663), "1596")
         self.check(self.Client(set(), 1663), "1664")
+
+    def test_mac_compares_against_every_marketing_version(self):
+        client = self.Client(set(), 1670)
+        with self.assertRaisesRegex(tf.ReleaseError, "any Mac version.*--build-number 1671"):
+            self.check(client, "1670", "macos")
+        self.check(client, "1671", "macos")
+        self.check(client, "1671", "tvos")
+        self.assertEqual(client.highest_versions, [None, None, "1.0"])
+
+    def test_a_delivered_build_that_is_not_listed_yet_is_not_uploaded_again(self):
+        for delivery in ("PROCESSING", "COMPLETE", "SOMETHING_NEW"):
+            with self.subTest(delivery=delivery), self.assertRaisesRegex(tf.ReleaseError, "do not upload it again"):
+                self.check(self.Client(set(), 1, delivery), "2")
+        self.check(self.Client(set(), 1, "FAILED"), "2")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.check(self.Client(set(), 1, "AWAITING_UPLOAD"), "2")
+        self.assertIn("unfinished upload", err.getvalue())
 
     def test_dotted_builds_compare_numerically_with_missing_components_zero(self):
         for candidate, highest in [("2.1", "300"), ("300", "300.0"), ("300.2", "300.10")]:
@@ -256,6 +279,23 @@ class UploadGuardTests(unittest.TestCase):
         with mock.patch.object(client, "request", side_effect=responses) as request:
             self.assertEqual(client.highest_build("1.0", tf.PLATFORMS["ios"]), "300.1")
             self.assertEqual(request.call_args_list[-1], mock.call("GET", path))
+            self.assertEqual(request.call_args_list[0].args[2]["filter[preReleaseVersion.version]"], "1.0")
+        with mock.patch.object(client, "request", return_value={"data": []}) as request:
+            self.assertEqual(client.highest_build(None, tf.PLATFORMS["macos"]), "0")
+            params = request.call_args.args[2]
+            self.assertNotIn("filter[preReleaseVersion.version]", params)
+            self.assertEqual(params["filter[preReleaseVersion.platform]"], "MAC_OS")
+
+    def test_upload_state_uses_the_most_advanced_delivery(self):
+        client = tf.ASCClient("unused", "app")
+        for states, expected in [([], None), (["FAILED"], "FAILED"), (["FAILED", "PROCESSING"], "PROCESSING"),
+                                 (["PROCESSING", "COMPLETE"], "COMPLETE"), (["FAILED", "NEW"], "NEW"),
+                                 ([None], "UNKNOWN")]:
+            data = [{"attributes": {"state": {"state": state} if state else None}} for state in states]
+            with self.subTest(states=states), mock.patch.object(client, "request", return_value={"data": data}) as request:
+                self.assertEqual(client.upload_state("1.0", "2", tf.PLATFORMS["tvos"]), expected)
+                self.assertEqual(request.call_args.args[1], "/v1/apps/app/buildUploads")
+                self.assertEqual(request.call_args.args[2]["filter[platform]"], "TV_OS")
 
     def test_export_puts_system_rsync_first(self):
         with mock.patch.dict(os.environ, {"PATH": "/opt/homebrew/bin:/usr/bin:/bin"}):
@@ -270,7 +310,8 @@ class FakeClient:
         self.patched = []
 
     def builds(self, version, build, platform):
-        return [{"id": f"build-{platform.key}", "processingState": "VALID", "beta": {}}]
+        return [{"id": f"build-{platform.key}", "processingState": "VALID", "beta": {},
+                 "buildAudienceType": "APP_STORE_ELIGIBLE"}]
 
     def beta_groups(self, build_id):
         return ["Internal"]
@@ -401,6 +442,246 @@ class CommandGuardTests(unittest.TestCase):
         source = (ROOT / "scripts/testflight-release.py").read_text()
         self.assertNotIn("reviewSubmissions", source)
         self.assertNotIn("appStoreVersionSubmissions", source)
+
+
+class FakeStore:
+    """App Store Connect behind the real ASCClient: canned GETs, recorded writes, no network."""
+
+    def __init__(self, audience="INTERNAL_ONLY"):
+        self.audience = audience  # None leaves buildAudienceType out of the response
+        self.builds = {}          # asc platform -> (version, build)
+        self.deliveries = {}      # asc platform -> buildUploads state
+        self.writes = []
+
+    def deliver(self, platform, version="1.8.3", build="1672"):
+        self.builds[platform.asc_platform] = (version, build)
+
+    def request(self, method, path, params=None, body=None):
+        params = params or {}
+        if method != "GET":
+            self.writes.append((method, path, body))
+            return None
+        if path.endswith("/buildUploads"):
+            state = self.deliveries.get(params["filter[platform]"])
+            return {"data": [{"attributes": {"state": {"state": state}}}] if state else []}
+        if path == "/v1/builds":
+            platform = params["filter[preReleaseVersion.platform]"]
+            stored = self.builds.get(platform)
+            wanted = (params.get("filter[preReleaseVersion.version]"), params.get("filter[version]"))
+            if not stored or any(want and want != have for want, have in zip(wanted, stored)):
+                return {"data": []}
+            attributes = {"version": stored[1]}
+            fields = params["fields[builds]"].split(",")
+            if "processingState" in fields:
+                attributes["processingState"] = "VALID"
+            if "buildAudienceType" in fields and self.audience:
+                attributes["buildAudienceType"] = self.audience
+            return {"data": [{"id": f"new-{platform}", "attributes": attributes}]}
+        if path == "/v1/betaGroups":
+            return {"data": []}
+        if path.endswith("/betaGroups"):
+            return {"data": [{"id": "group", "attributes": {"name": "Internal", "isInternalGroup": True}}]}
+        if path.endswith("/appStoreVersions"):
+            return {"data": [{"id": "asv", "attributes": {"versionString": "1.8.3"},
+                              "relationships": {"build": {"data": {"id": "old"}}}}]}
+        if path == "/v1/builds/old":
+            return {"data": {"attributes": {"version": "1669"}},
+                    "included": [{"attributes": {"version": "1.8.0"}}]}
+        raise AssertionError(f"unexpected request {method} {path}")
+
+
+class AudienceWorkflowTests(unittest.TestCase):
+    BUILD = ["--version", "1.8.3", "--build-number", "1672"]
+
+    def setUp(self):
+        self.tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.commands = []   # (argv, umask) of every xcodebuild call
+        self.plists = {}     # platform -> export plist as xcodebuild would read it
+        self.fail_upload = None
+        self.use_store(FakeStore())
+        profile = tf.Profile("P", "UUID-1", "TEAM123456", frozenset({"iOS", "tvOS", "xrOS", "OSX"}),
+                             dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=300), ["AB" * 20], pathlib.Path("p"))
+        creds = tf.Credentials(FAKE_KEY_ID, FAKE_ISSUER, FAKE_APP, DUMMY_PEM)
+
+        @contextlib.contextmanager
+        def fake_client(_creds):
+            yield self.client
+
+        for name, value in {
+            "run": self.fake_run, "asc_client": fake_client, "ARCHIVES_ROOT": self.tmp / "Archives",
+            "DERIVED_DATA": self.tmp / "DerivedData", "installed_identity_sha1s": lambda: {"AB" * 20},
+            "app_store_profiles": lambda: [profile], "installer_identity": lambda team: "CD" * 20,
+            "scheme_versions": lambda platform: {"version": "1.8.2", "build": "1671", "bundle_id": tf.BUNDLE_ID},
+            "source_state": lambda allow: {"head": "abcdef1234567890", "slug": "1-abcdef123456-clean"},
+            "validate_archive": lambda plan, archive, allow: [], "check_privacy": lambda archives: [],
+            "load_credentials": lambda: creds, "optional_credentials": lambda: creds,
+            "read_local_env": lambda *a: {}, "cmd_prune_archives": lambda args: 0,
+        }.items():
+            self.enterContext(mock.patch.object(tf, name, value))
+        self.enterContext(mock.patch.object(tf.time, "sleep", side_effect=AssertionError("must not wait")))
+
+    def use_store(self, store):
+        self.store = store
+        self.client = tf.ASCClient("unused", FAKE_APP)
+        self.client.request = store.request
+
+    def fake_run(self, cmd, **kwargs):
+        self.commands.append((cmd, kwargs.get("umask")))
+        if "archive" in cmd:
+            pathlib.Path(cmd[cmd.index("-archivePath") + 1]).mkdir(parents=True)
+        elif "-exportArchive" in cmd:
+            archive = pathlib.Path(cmd[cmd.index("-archivePath") + 1])
+            platform = next(p for p in tf.PLATFORMS.values() if archive.name.startswith(p.scheme + "-"))
+            if platform.key == self.fail_upload:
+                raise tf.ReleaseError("xcodebuild failed")
+            options = pathlib.Path(cmd[cmd.index("-exportOptionsPlist") + 1])
+            self.plists[platform.key] = plistlib.loads(options.read_bytes())
+            self.store.deliver(platform)
+        else:
+            raise AssertionError(f"unexpected command {cmd}")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    def main(self, *argv):
+        err, out = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            code = tf.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def exports(self):
+        return [cmd for cmd, _ in self.commands if "-exportArchive" in cmd]
+
+    def assert_only_group_writes(self, count):
+        self.assertEqual({(method, path) for method, path, _ in self.store.writes},
+                         {("POST", "/v1/betaGroups/group/relationships/builds")} if count else set())
+        self.assertEqual(len(self.store.writes), count)
+
+    def test_internal_only_ship_marks_every_export_and_leaves_store_selections(self):
+        code, out, err = self.main("ship", *self.BUILD, "--group", "Internal", "--internal-only", "--yes")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(set(self.plists), set(tf.PLATFORMS))
+        for key, plist in self.plists.items():
+            self.assertIs(plist["testFlightInternalTestingOnly"], True, key)
+        self.assertEqual(self.plists["macos"]["installerSigningCertificate"], "CD" * 20)
+        self.assertIn("audience INTERNAL_ONLY", out)
+        self.assertIn("uses 1.8.0 (1669)", out)
+        self.assert_only_group_writes(4)
+
+    def test_default_ship_stays_app_store_eligible(self):
+        self.use_store(FakeStore("APP_STORE_ELIGIBLE"))
+        code, out, err = self.main("ship", *self.BUILD, "--group", "Internal", "--yes")
+        self.assertEqual(code, 0, err)
+        for plist in self.plists.values():
+            self.assertNotIn("testFlightInternalTestingOnly", plist)
+        self.assertIn("audience APP_STORE_ELIGIBLE", out)
+        self.assert_only_group_writes(4)
+
+    def test_internal_only_ship_stops_before_groups_on_a_wrong_or_missing_audience(self):
+        for audience, reported in [("APP_STORE_ELIGIBLE", "APP_STORE_ELIGIBLE"), (None, "not reported")]:
+            with self.subTest(audience=audience):
+                self.use_store(FakeStore(audience))
+                shutil.rmtree(self.tmp / "Archives", ignore_errors=True)
+                code, out, err = self.main("ship", *self.BUILD, "--group", "Internal", "--internal-only", "--yes")
+                self.assertEqual(code, 1)
+                self.assertIn(f"audience is {reported}, expected INTERNAL_ONLY", err)
+                self.assertIn(f"audience {reported}", out)
+                self.assertEqual(self.store.writes, [])
+
+    def test_one_platform_with_the_wrong_audience_blocks_the_whole_group_assignment(self):
+        for platform in tf.PLATFORMS.values():
+            self.store.deliver(platform)
+        original = self.store.request
+
+        def mixed(method, path, params=None, body=None):
+            self.store.audience = ("APP_STORE_ELIGIBLE" if (params or {}).get("filter[preReleaseVersion.platform]") == "MAC_OS"
+                                   else "INTERNAL_ONLY")
+            return original(method, path, params, body)
+
+        self.client.request = mixed
+        code, _, err = self.main("distribute", *self.BUILD, "--group", "Internal", "--internal-only", "--yes")
+        self.assertEqual(code, 1)
+        self.assertIn("macos build audience", err)
+        self.assertEqual(self.store.writes, [])
+
+    def test_a_wrong_export_plist_stops_every_upload(self):
+        self.assertEqual(self.main("archive", *self.BUILD)[0], 0)
+        real = tf.export_options
+        for argv, value in [(["--internal-only"], None), (["--internal-only"], False), (["--internal-only"], "YES"), ([], True)]:
+            def broken(plan, internal_only=False):
+                options = real(plan, internal_only)
+                if plan.platform.macos:  # last in the upload order
+                    options.pop("testFlightInternalTestingOnly", None)
+                    if value is not None:
+                        options["testFlightInternalTestingOnly"] = value
+                return options
+            with self.subTest(argv=argv, value=value), mock.patch.object(tf, "export_options", broken):
+                code, _, err = self.main("upload", *self.BUILD, *argv, "--yes")
+                self.assertEqual(code, 1)
+                self.assertIn("nothing was uploaded", err)
+                self.assertEqual(self.exports(), [])
+
+    def test_version_and_umask_reach_xcode_and_a_failed_platform_can_be_retried(self):
+        self.assertEqual(self.main("archive", *self.BUILD)[0], 0)
+        for cmd, _ in self.commands:
+            self.assertIn("MARKETING_VERSION=1.8.3", cmd)
+            self.assertIn("CURRENT_PROJECT_VERSION=1672", cmd)
+        self.assertEqual(self.main("validate", *self.BUILD)[0], 0)
+        self.fail_upload = "macos"
+        self.assertEqual(self.main("upload", *self.BUILD, "--internal-only", "--yes")[0], 1)
+        self.assertEqual(set(self.plists), {"visionos", "ios", "tvos"})
+        self.fail_upload = None
+        self.store.deliveries["MAC_OS"] = "FAILED"
+        code, _, err = self.main("upload", "--platform", "macos", *self.BUILD, "--internal-only", "--yes")
+        self.assertEqual(code, 0, err)
+        self.assertIs(self.plists["macos"]["testFlightInternalTestingOnly"], True)
+        self.assertIn("LabstreamMac-1.8.3-b1672-abcdef12.xcarchive", " ".join(self.exports()[-1]))
+        self.assertEqual({umask for _, umask in self.commands}, {0o022})
+
+    def test_project_version_is_the_default(self):
+        self.assertEqual(self.main("archive", "--platform", "tvos")[0], 0)
+        self.assertIn("MARKETING_VERSION=1.8.2", self.commands[0][0])
+        code, _, err = self.main("archive", "--platform", "tvos", "--version", "1.8-beta")
+        self.assertEqual(code, 1)
+        self.assertIn("--version", err)
+
+    def test_delivered_but_unlisted_build_is_reported_and_not_uploaded_twice(self):
+        self.assertEqual(self.main("archive", "--platform", "visionos", *self.BUILD)[0], 0)
+        self.store.deliveries["VISION_OS"] = "PROCESSING"
+        code, out, _ = self.main("status", "--platform", "visionos", *self.BUILD)
+        self.assertEqual(code, 0)
+        self.assertIn("no build yet, upload PROCESSING", out)
+        self.assertNotIn("not uploaded", out)
+        code, _, err = self.main("upload", "--platform", "visionos", *self.BUILD, "--internal-only", "--yes")
+        self.assertEqual(code, 1)
+        self.assertIn("do not upload it again", err)
+        self.assertEqual(self.exports(), [])
+        # The build then appears without a second upload, and --wait returns.
+        with mock.patch.object(tf.time, "sleep", side_effect=lambda _: self.store.deliver(tf.PLATFORMS["visionos"])):
+            code, out, _ = self.main("status", "--wait", "--platform", "visionos", *self.BUILD)
+        self.assertEqual(code, 0)
+        self.assertIn("VALID, audience INTERNAL_ONLY", out)
+
+    def test_status_wait_stops_on_a_failed_delivery(self):
+        self.assertIn("not uploaded", self.main("status", "--platform", "ios", *self.BUILD)[1])
+        self.store.deliveries["IOS"] = "FAILED"
+        code, _, err = self.main("status", "--wait", "--platform", "ios", *self.BUILD)
+        self.assertEqual(code, 1)
+        self.assertIn("failed upload for ios", err)
+
+    def test_select_build_refuses_anything_not_app_store_eligible(self):
+        argv = ["select-build", "--platform", "ios", *self.BUILD]
+        for audience in ("INTERNAL_ONLY", None):
+            for extra in ([], ["--yes"]):
+                with self.subTest(audience=audience, extra=extra):
+                    self.use_store(FakeStore(audience))
+                    self.store.deliver(tf.PLATFORMS["ios"])
+                    code, _, err = self.main(*argv, *extra)
+                    self.assertEqual(code, 1)
+                    self.assertIn("expected APP_STORE_ELIGIBLE", err)
+                    self.assertEqual(self.store.writes, [])
+        self.use_store(FakeStore("APP_STORE_ELIGIBLE"))
+        self.store.deliver(tf.PLATFORMS["ios"])
+        self.assertEqual(self.main(*argv, "--yes")[0], 0)
+        self.assertEqual([(m, p) for m, p, _ in self.store.writes], [("PATCH", "/v1/appStoreVersions/asv/relationships/build")])
 
 
 class ArchivePruneTests(unittest.TestCase):

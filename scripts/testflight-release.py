@@ -11,8 +11,10 @@ Subcommands (run in this order; each is safe to rerun):
   validate       inspect the archives: identity, version/build, clean source slug,
                  signature, profile, entitlements, and privacy manifests.
   upload --yes   upload validated archives to App Store Connect with the API key.
-  status         read-only processing, TestFlight group, and version-selection state.
+                 --internal-only restricts the builds to internal testers for good.
+  status         read-only processing, audience, TestFlight group, and version-selection state.
   select-build   show which platform versions would change; --yes attaches the build.
+                 Refuses builds that are not App Store eligible.
   distribute     add processed builds to an internal TestFlight group (--group, --yes).
   ship --yes     on-demand continuous build: archive, validate, upload, wait, distribute,
                  then prune old archives.
@@ -22,6 +24,9 @@ Subcommands (run in this order; each is safe to rerun):
 --build-number auto stamps the commit count of HEAD as CFBundleVersion, so an on-demand
 upload does not need a version-bump commit. Without it the project's
 CURRENT_PROJECT_VERSION is used.
+
+--version stamps CFBundleShortVersionString the same way. Pass the same --version and
+--build-number to every step of one build set, including retries.
 
 App Review submission is intentionally not implemented.
 
@@ -72,6 +77,12 @@ PROFILE_DIRS = [
 ]
 API_ROOT = "https://api.appstoreconnect.apple.com"
 PROFILE_EXPIRY_WARN_DAYS = 30
+# Apple rejects a Mac installer whose signed files only their owner can read, so Xcode never
+# inherits a restrictive umask. The API key keeps its own explicit 0700/0600 modes.
+XCODE_UMASK = 0o022
+INTERNAL_ONLY_OPTION = "testFlightInternalTestingOnly"
+INTERNAL_ONLY = "INTERNAL_ONLY"
+APP_STORE_ELIGIBLE = "APP_STORE_ELIGIBLE"
 
 
 @dataclass(frozen=True)
@@ -341,16 +352,18 @@ class ASCClient:
             raise APIError(f"App Store Connect API {method} {path} -> HTTP {exc.code}: {detail}", exc.code) from None
         return json.loads(raw) if raw else None
 
-    def highest_build(self, version: str, platform: Platform) -> str:
-        """Highest build across all upload pages for this version and platform."""
-        res = self.request("GET", "/v1/builds", {
+    def highest_build(self, version: str | None, platform: Platform) -> str:
+        """Highest build across all upload pages for this platform and version (None: every version)."""
+        params = {
             "filter[app]": self.app_id,
-            "filter[preReleaseVersion.version]": version,
             "filter[preReleaseVersion.platform]": platform.asc_platform,
             "sort": "-uploadedDate",
             "fields[builds]": "version",
             "limit": "200",
-        })
+        }
+        if version is not None:
+            params["filter[preReleaseVersion.version]"] = version
+        res = self.request("GET", "/v1/builds", params)
         highest = "0"
         while True:
             for build in res["data"]:
@@ -371,7 +384,7 @@ class ASCClient:
             "filter[preReleaseVersion.version]": version,
             "filter[preReleaseVersion.platform]": platform.asc_platform,
             "include": "buildBetaDetail",
-            "fields[builds]": "version,processingState,uploadedDate,expired,buildBetaDetail",
+            "fields[builds]": "version,processingState,uploadedDate,expired,buildAudienceType,buildBetaDetail",
             "fields[buildBetaDetails]": "internalBuildState,externalBuildState",
         })
         details = {i["id"]: i["attributes"] for i in res.get("included", []) if i["type"] == "buildBetaDetails"}
@@ -380,6 +393,23 @@ class ASCClient:
             rel = ((item.get("relationships") or {}).get("buildBetaDetail") or {}).get("data") or {}
             out.append({"id": item["id"], **item["attributes"], "beta": details.get(rel.get("id"), {})})
         return out
+
+    def upload_state(self, version: str, build: str, platform: Platform) -> str | None:
+        """Delivery state from `buildUploads`, which knows a build before `/v1/builds` lists it.
+
+        A retry can leave several records for one build; the most advanced one counts.
+        """
+        res = self.request("GET", f"/v1/apps/{self.app_id}/buildUploads", {
+            "filter[cfBundleShortVersionString]": version,
+            "filter[cfBundleVersion]": build,
+            "filter[platform]": platform.asc_platform,
+            "fields[buildUploads]": "cfBundleVersion,state",
+            "limit": "200",
+        })
+        states = {((item.get("attributes") or {}).get("state") or {}).get("state") or "UNKNOWN" for item in res["data"]}
+        order = ("COMPLETE", "PROCESSING", "AWAITING_UPLOAD", "FAILED")
+        # A state this script does not know may mean delivered, so it outranks an unfinished or failed one.
+        return min(states, key=lambda state: order.index(state) if state in order else 1.5, default=None)
 
     def beta_groups(self, build_id: str) -> list[str]:
         res = self.request("GET", "/v1/betaGroups", {"filter[builds]": build_id, "fields[betaGroups]": "name"})
@@ -604,7 +634,18 @@ def build_number(args: argparse.Namespace) -> str | None:
     return value
 
 
-def build_plans(platforms: list[Platform], build_override: str | None = None) -> list[Plan]:
+def marketing_version(args: argparse.Namespace) -> str | None:
+    """Resolve --version: None keeps the project's MARKETING_VERSION."""
+    value = getattr(args, "version", None)
+    if not value:
+        return None
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", value):
+        raise ReleaseError("--version must have one to three numeric components, such as 1.8.2")
+    return value
+
+
+def build_plans(platforms: list[Platform], build_override: str | None = None,
+                version_override: str | None = None) -> list[Plan]:
     identities = installed_identity_sha1s()
     profiles = app_store_profiles()
     plans = []
@@ -616,7 +657,8 @@ def build_plans(platforms: list[Platform], build_override: str | None = None) ->
         REDACT.add(profile.team, profile.uuid, identity)
         installer = installer_identity(profile.team) if platform.macos else ""
         REDACT.add(installer)
-        plans.append(Plan(platform, versions["version"], build_override or versions["build"], profile, identity, installer))
+        plans.append(Plan(platform, version_override or versions["version"], build_override or versions["build"],
+                          profile, identity, installer))
     if len({(p.version, p.build) for p in plans}) > 1:
         warn("platforms have different version/build numbers: "
              + ", ".join(f"{p.platform.key} {p.version} ({p.build})" for p in plans))
@@ -775,18 +817,29 @@ def check_not_uploaded(plans: list[Plan], creds: Credentials) -> None:
                     f"{plan.platform.key} {plan.version} ({plan.build}) is already on App Store Connect; "
                     "bump CURRENT_PROJECT_VERSION or use --build-number auto for a new binary"
                 )
-            highest = client.highest_build(plan.version, plan.platform)
+            delivery = client.upload_state(plan.version, plan.build, plan.platform)
+            if delivery == "AWAITING_UPLOAD":
+                warn(f"{plan.platform.key} {plan.version} ({plan.build}) has an unfinished upload on App Store "
+                     "Connect; make sure no other upload of it is still running")
+            elif delivery not in (None, "FAILED"):
+                raise ReleaseError(
+                    f"{plan.platform.key} {plan.version} ({plan.build}) was already delivered to App Store Connect "
+                    f"(build upload {delivery}) but is not listed as a build yet; do not upload it again, "
+                    "wait for it with `status --wait`"
+                )
+            # Mac build numbers must increase across every marketing version, not only within one.
+            highest = client.highest_build(None if plan.platform.macos else plan.version, plan.platform)
             highest_components = build_components(highest)
             if build_components(plan.build) <= highest_components:
                 raise ReleaseError(
                     f"{plan.platform.key} {plan.version} ({plan.build}) is not above the highest build already "
-                    f"on App Store Connect for that version ({highest}); pass --build-number {highest_components[0] + 1} or higher"
+                    f"on App Store Connect for {'any Mac version' if plan.platform.macos else 'that version'} ({highest}); pass --build-number {highest_components[0] + 1} or higher"
                 )
 
 
 def cmd_preflight(args: argparse.Namespace) -> dict[str, Any]:
     source = source_state(args.allow_unpublished)
-    plans = build_plans(selected_platforms(args), build_number(args))
+    plans = build_plans(selected_platforms(args), build_number(args), marketing_version(args))
     say(f"source: {source['head'][:12]} ({source['slug']})")
     now = dt.datetime.now(dt.timezone.utc)
     for plan in plans:
@@ -800,7 +853,8 @@ def cmd_preflight(args: argparse.Namespace) -> dict[str, Any]:
         warn("App Store Connect credentials not configured; skipped the already-uploaded check")
     else:
         check_not_uploaded(plans, creds)
-        say("App Store Connect: these build numbers are new and above every uploaded build for the version")
+        say("App Store Connect: these build numbers are new and above every uploaded build for the version "
+            "(for every version on Mac)")
     return {"source": source, "plans": plans}
 
 
@@ -823,8 +877,8 @@ def cmd_archive(args: argparse.Namespace) -> int:
                 "CODE_SIGN_STYLE=Manual", f"DEVELOPMENT_TEAM={plan.team}", f"CODE_SIGN_IDENTITY={plan.identity}",
                 # Scope the profile to the app target; Swift package targets reject a global specifier.
                 "PROVISIONING_PROFILE_SPECIFIER=$(LS_PP_$(TARGET_NAME))", f"LS_PP_{plan.platform.scheme}={plan.profile.uuid}",
-                f"CURRENT_PROJECT_VERSION={plan.build}",
-            ])
+                f"MARKETING_VERSION={plan.version}", f"CURRENT_PROJECT_VERSION={plan.build}",
+            ], umask=XCODE_UMASK)
     finally:
         shutil.rmtree(DERIVED_DATA, ignore_errors=True)
     say("archives written; next: validate")
@@ -832,13 +886,13 @@ def cmd_archive(args: argparse.Namespace) -> int:
 
 
 def cmd_validate(args: argparse.Namespace) -> int:
-    validate_all(build_plans(selected_platforms(args), build_number(args)), args.allow_unpublished)
+    validate_all(build_plans(selected_platforms(args), build_number(args), marketing_version(args)), args.allow_unpublished)
     say("all archives valid; Organizer can also generate the aggregate privacy report from them")
     return 0
 
 
-def export_options(plan: Plan) -> dict[str, Any]:
-    options = {
+def export_options(plan: Plan, internal_only: bool = False) -> dict[str, Any]:
+    options: dict[str, Any] = {
         "method": "app-store-connect",
         "destination": "upload",
         "signingStyle": "manual",
@@ -851,33 +905,50 @@ def export_options(plan: Plan) -> dict[str, Any]:
     if plan.installer:
         # The Mac App Store upload is a .pkg signed with the installer identity.
         options["installerSigningCertificate"] = plan.installer
+    if internal_only:
+        options[INTERNAL_ONLY_OPTION] = True
     return options
+
+
+def write_export_options(plan: Plan, path: pathlib.Path, internal_only: bool) -> None:
+    """Write the export plist, then read it back: the audience cannot be changed after upload."""
+    path.write_bytes(plistlib.dumps(export_options(plan, internal_only)))
+    written = plistlib.loads(path.read_bytes()).get(INTERNAL_ONLY_OPTION, False)
+    if written is not internal_only:
+        raise ReleaseError(f"{plan.platform.key} export plist has {INTERNAL_ONLY_OPTION}={written!r}, "
+                           f"expected {internal_only}; nothing was uploaded")
 
 
 def cmd_upload(args: argparse.Namespace) -> int:
     if not args.yes:
         raise ReleaseError("upload sends binaries to App Store Connect; rerun with --yes once it is authorized")
-    plans = build_plans(selected_platforms(args), build_number(args))
+    plans = build_plans(selected_platforms(args), build_number(args), marketing_version(args))
     archives = validate_all(plans, args.allow_unpublished)
     creds = load_credentials()
     check_not_uploaded(plans, creds)
-    with private_key_file(creds) as key_path:
+    audience = "TestFlight Internal Only" if args.internal_only else "App Store eligible"
+    work = pathlib.Path(tempfile.mkdtemp(prefix="ls-export-"))
+    try:
+        # Check every export plist before the first archive leaves this machine.
         for plan in plans:
-            work = pathlib.Path(tempfile.mkdtemp(prefix="ls-export-"))
-            try:
-                options = work / "ExportOptions.plist"
-                options.write_bytes(plistlib.dumps(export_options(plan)))
-                say(f"uploading {plan.platform.key} {plan.version} ({plan.build})…")
+            write_export_options(plan, work / f"{plan.platform.key}.plist", args.internal_only)
+        say(f"export options checked: {audience}")
+        with private_key_file(creds) as key_path:
+            for plan in plans:
+                say(f"uploading {plan.platform.key} {plan.version} ({plan.build}), {audience}…")
+                export = work / f"{plan.platform.key}-export"
                 run([
                     "xcodebuild", "-exportArchive", "-archivePath", str(archives[plan.platform.key]),
-                    "-exportPath", str(work / "export"), "-exportOptionsPlist", str(options),
+                    "-exportPath", str(export), "-exportOptionsPlist", str(work / f"{plan.platform.key}.plist"),
                     "-allowProvisioningUpdates", "-authenticationKeyPath", str(key_path),
                     "-authenticationKeyID", creds.key_id, "-authenticationKeyIssuerID", creds.issuer_id,
-                ], env=export_environment())
+                ], env=export_environment(), umask=XCODE_UMASK)
                 say(f"  uploaded {plan.platform.key}")
-            finally:
-                shutil.rmtree(work, ignore_errors=True)
-    say("uploads complete; next: status --wait, then select-build")
+                shutil.rmtree(export, ignore_errors=True)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    say("uploads complete; next: status --wait, then "
+        + ("distribute --internal-only" if args.internal_only else "select-build"))
     return 0
 
 
@@ -888,6 +959,8 @@ def platform_status(client: ASCClient, version: str, build: str, platform: Platf
     state: dict[str, Any] = {"platform": platform, "build": target, "version": asv, "groups": []}
     if target:
         state["groups"] = client.beta_groups(target["id"])
+    else:
+        state["upload"] = client.upload_state(version, build, platform)
     if asv and asv.get("build_id") and (not target or asv["build_id"] != target["id"]):
         state["selected_label"] = client.build_label(asv["build_id"])
     return state
@@ -896,12 +969,14 @@ def platform_status(client: ASCClient, version: str, build: str, platform: Platf
 def describe(state: dict[str, Any], version: str, build: str) -> str:
     platform, target, asv = state["platform"], state["build"], state["version"]
     if not target:
-        processing = "not uploaded"
+        delivery = state.get("upload")
+        processing = f"no build yet, upload {delivery}" if delivery else "not uploaded"
     else:
         processing = target["processingState"]
         beta = target["beta"].get("internalBuildState")
         if beta:
             processing += f", TestFlight {beta}"
+        processing += f", audience {target.get('buildAudienceType') or 'not reported'}"
     groups = ", ".join(state["groups"]) or "no groups"
     if not asv:
         selection = f"no {version} App Store version"
@@ -914,14 +989,21 @@ def describe(state: dict[str, Any], version: str, build: str) -> str:
     return f"  {platform.key:8} {version} ({build}): {processing}; {groups}; {selection}"
 
 
+def require_audience(state: dict[str, Any], expected: str) -> None:
+    """Fail closed: a missing audience is as unusable as the wrong one."""
+    audience = state["build"].get("buildAudienceType")
+    if audience != expected:
+        raise ReleaseError(f"{state['platform'].key} build audience is {audience or 'not reported'}, expected {expected}")
+
+
 def resolve_version(args: argparse.Namespace, platforms: list[Platform]) -> dict[str, tuple[str, str]]:
-    build = build_number(args)
-    if args.version and build:
-        return {p.key: (args.version, build) for p in platforms}
+    build, version = build_number(args), marketing_version(args)
+    if version and build:
+        return {p.key: (version, build) for p in platforms}
     out = {}
     for platform in platforms:
         v = scheme_versions(platform)
-        out[platform.key] = (args.version or v["version"], build or v["build"])
+        out[platform.key] = (version or v["version"], build or v["build"])
     return out
 
 
@@ -935,6 +1017,10 @@ def cmd_status(args: argparse.Namespace) -> int:
             states = [platform_status(client, *versions[p.key], p) for p in platforms]
         for state in states:
             say(describe(state, *versions[state["platform"].key]))
+        failed = [s["platform"].key for s in states if s.get("upload") == "FAILED"]
+        if failed:
+            raise ReleaseError("App Store Connect reports a failed upload for " + ", ".join(failed)
+                               + "; check its errors there, then retry `upload` for only those platforms")
         pending = [s for s in states if not s["build"] or s["build"]["processingState"] == "PROCESSING"]
         if not args.wait or not pending:
             break
@@ -960,6 +1046,7 @@ def cmd_select_build(args: argparse.Namespace) -> int:
             target, asv = state["build"], state["version"]
             if not target or target["processingState"] != "VALID":
                 raise ReleaseError(f"{platform.key} build is not processed (VALID) yet")
+            require_audience(state, APP_STORE_ELIGIBLE)
             if not asv:
                 raise ReleaseError(f"{platform.key} has no {versions[platform.key][0]} App Store version to attach to")
             if asv.get("build_id") != target["id"]:
@@ -1091,6 +1178,8 @@ def cmd_distribute(args: argparse.Namespace) -> int:
             target = state["build"]
             if not target or target["processingState"] != "VALID":
                 raise ReleaseError(f"{platform.key} build is not processed (VALID) yet")
+            if args.internal_only:
+                require_audience(state, INTERNAL_ONLY)
             if group not in state["groups"]:
                 pending.append((platform, target))
         if not pending:
@@ -1113,7 +1202,6 @@ def cmd_ship(args: argparse.Namespace) -> int:
         args.build_number = "auto"
     cmd_archive(args)
     cmd_upload(args)
-    args.version = None
     cmd_status(args)
     cmd_distribute(args)
     say("shipped to TestFlight; nothing was submitted for review")
@@ -1132,16 +1220,20 @@ def main(argv: list[str] | None = None) -> int:
     common.add_argument("--verbose", action="store_true", help="show account identifiers unmasked")
     common.add_argument("--allow-unpublished", action="store_true", help="allow HEAD that is not on origin/main")
     common.add_argument("--build-number", help="CFBundleVersion to use: an integer or `auto` (commit count)")
+    versioned = argparse.ArgumentParser(add_help=False, parents=[common])
+    versioned.add_argument("--version", help="marketing version to use (default: the project's)")
+    audience = argparse.ArgumentParser(add_help=False)
+    audience.add_argument("--internal-only", action="store_true",
+                          help="TestFlight Internal Only: the build can never go to external testers or the App Store")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("preflight", parents=[common])
-    archive = sub.add_parser("archive", parents=[common])
+    sub.add_parser("preflight", parents=[versioned])
+    archive = sub.add_parser("archive", parents=[versioned])
     archive.add_argument("--force", action="store_true", help="replace an existing archive with the same name")
-    sub.add_parser("validate", parents=[common])
-    upload = sub.add_parser("upload", parents=[common])
+    sub.add_parser("validate", parents=[versioned])
+    upload = sub.add_parser("upload", parents=[versioned, audience])
     upload.add_argument("--yes", action="store_true", help="confirm the upload is authorized")
     for name in ("status", "select-build", "distribute"):
-        sp = sub.add_parser(name, parents=[common])
-        sp.add_argument("--version", help="marketing version (default: the project's)")
+        sp = sub.add_parser(name, parents=[versioned])
         if name == "status":
             sp.add_argument("--wait", action="store_true", help="poll until processing finishes")
             sp.add_argument("--timeout", type=int, default=3600, help="seconds to wait with --wait")
@@ -1150,10 +1242,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             sp.add_argument("--group", help="internal TestFlight group name (default: LABSTREAM_TESTFLIGHT_GROUP)")
             sp.add_argument("--yes", action="store_true", help="confirm adding builds to the group")
-    ship = sub.add_parser("ship", parents=[common])
+            sp.add_argument("--internal-only", action="store_true",
+                            help="refuse unless App Store Connect reports every build as INTERNAL_ONLY")
+    ship = sub.add_parser("ship", parents=[versioned, audience])
     ship.add_argument("--group", help="internal TestFlight group name (default: LABSTREAM_TESTFLIGHT_GROUP)")
     ship.add_argument("--yes", action="store_true", help="confirm the upload and distribution are authorized")
-    ship.set_defaults(force=False, wait=True, timeout=3600, version=None)
+    ship.set_defaults(force=False, wait=True, timeout=3600)
     prune = sub.add_parser("prune-archives", parents=[common])
     prune.add_argument("--keep", type=int, default=ARCHIVE_SETS_TO_KEEP, help="uploaded sets to keep")
     prune.add_argument("--yes", action="store_true", help="delete the archives marked remove")
