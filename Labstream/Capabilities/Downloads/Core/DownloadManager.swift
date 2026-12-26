@@ -2002,6 +2002,11 @@ extension DownloadManager {
         clearOptimizeProgress(ratingKey: ratingKey)
         setOptionalSideAssetHydrationParked(true, for: releaseKey)
         releaseInFlight(for: releaseKey, cancellationMode: .preservingSideCache)
+        // A start still saving its replacement attempt holds the slot under that new attempt.
+        // End it too, or its token outlives the pause and passes for the resumed start (#622).
+        if let unsaved = inFlightAttempts.owner(forRatingKey: ratingKey), store.record(for: unsaved) == nil {
+            releaseInFlight(for: unsaved, cancellationMode: .preservingSideCache)
+        }
         refreshRecords()
     }
 
