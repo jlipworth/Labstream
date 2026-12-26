@@ -1,5 +1,4 @@
 import Foundation
-import os
 import Testing
 @testable import Labstream
 
@@ -46,28 +45,28 @@ struct HLSPrewarmDiagnosticsTests {
     /// #380: an encoded Emby stream starts from a master. The warm must follow it to the child and
     /// ask for the target segment only, so the opening of the title is never converted.
     @Test func targetWarmFollowsAMasterAndRequestsOnlyTheTarget() async throws {
-        WarmStub.register
-        let master = try #require(URL(string: "https://\(WarmStub.host)/videos/1/master.m3u8"))
-        let result = await HLSSessionPrewarmer.warmTargetSegment(playlistURL: master, targetMs: 4_500, headers: [:])
+        let server = try await WarmServer.start()
+        defer { server.stop() }
+        let result = await HLSSessionPrewarmer.warmTargetSegment(playlistURL: server.url("/videos/1/master.m3u8"), targetMs: 4_500, headers: [:])
         #expect(result.outcome == .ready)
         #expect(result.polls == 1)
-        #expect(WarmStub.paths.withLock { $0.filter { $0.hasPrefix("/videos/1/") } }
+        #expect(server.requests.map(\.path)
             == ["/videos/1/master.m3u8", "/videos/1/main.m3u8", "/videos/1/hls1/main/2.ts"])
     }
 
     /// #380: Jellyfin's child address is derived so both playlists are read at once. It counts only
     /// when the master names that same child and nothing else, and no segment is requested.
     @Test func jellyfinTargetNeedsTheMasterToConfirmTheOnlyChild() async throws {
-        WarmStub.register
-        func target(_ path: String) async throws -> String? {
-            let url = try #require(URL(string: "https://\(WarmStub.host)/\(path)"))
-            return await HLSSessionPrewarmer.jellyfinTargetSegmentURL(playlistURL: url, targetMs: 2_000, headers: [:],
-                                                                      budgetSeconds: 3)?.lastPathComponent
+        let server = try await WarmServer.start()
+        defer { server.stop() }
+        func target(_ path: String) async -> String? {
+            await HLSSessionPrewarmer.jellyfinTargetSegmentURL(playlistURL: server.url("/\(path)"), targetMs: 2_000, headers: [:],
+                                                               budgetSeconds: 3)?.lastPathComponent
         }
-        #expect(try await target("one/master.m3u8?a=1") == "1.ts")
-        #expect(try await target("one/main.m3u8?a=1") == "1.ts")
-        #expect(try await target("several/master.m3u8?a=1") == nil)
-        #expect(try await target("one/master.m3u8?a=2") == nil)
+        #expect(await target("one/master.m3u8?a=1") == "1.ts")
+        #expect(await target("one/main.m3u8?a=1") == "1.ts")
+        #expect(await target("several/master.m3u8?a=1") == nil)
+        #expect(await target("one/master.m3u8?a=2") == nil)
     }
 
     /// #684: Jellyfin converts at the time in the address, so a guess that is off would convert the
@@ -89,17 +88,17 @@ struct HLSPrewarmDiagnosticsTests {
     /// #684: the rest of a long playlist is never read. A copied video has uneven segments, so for that
     /// one the playlist is read as far as the target.
     @Test func jellyfinTargetReadsNoMoreOfThePlaylistThanItNeeds() async throws {
-        WarmStub.register
-        func target(_ path: String, _ targetMs: Int) async throws -> String? {
-            let url = try #require(URL(string: "https://\(WarmStub.host)/\(path)/master.m3u8?a=1"))
-            return await HLSSessionPrewarmer.jellyfinTargetSegmentURL(playlistURL: url, targetMs: targetMs, durationMs: 7_200_000,
-                                                                      headers: [:], budgetSeconds: 3)?.absoluteString
+        let server = try await WarmServer.start()
+        defer { server.stop() }
+        func target(_ path: String, _ targetMs: Int) async -> String? {
+            await HLSSessionPrewarmer.jellyfinTargetSegmentURL(playlistURL: server.url("/\(path)/master.m3u8?a=1"), targetMs: targetMs, durationMs: 7_200_000,
+                                                               headers: [:], budgetSeconds: 3)?.absoluteString
         }
-        // Neither stub ever finishes its playlist, so reading on would time out and return nil.
-        #expect(try await target("converted", 6_000_000)
-            == "https://\(WarmStub.host)/converted/hls1/main/2000.mp4?a=1&runtimeTicks=60000000000&actualSegmentLengthTicks=30000000")
-        #expect(try await target("copied", 7_000)
-            == "https://\(WarmStub.host)/copied/hls1/main/1.mp4?a=1&runtimeTicks=62500000&actualSegmentLengthTicks=70000000")
+        // The server never finishes either playlist, so reading on would time out and return nil.
+        #expect(await target("converted", 6_000_000)
+            == "\(server.baseURL.absoluteString)/converted/hls1/main/2000.mp4?a=1&runtimeTicks=60000000000&actualSegmentLengthTicks=30000000")
+        #expect(await target("copied", 7_000)
+            == "\(server.baseURL.absoluteString)/copied/hls1/main/1.mp4?a=1&runtimeTicks=62500000&actualSegmentLengthTicks=70000000")
     }
 
     @Test func queryClassificationUsesNamesNotSecretValues() {
@@ -190,45 +189,31 @@ struct HLSPrewarmDiagnosticsTests {
 
 }
 
-private final class WarmStub: URLProtocol, @unchecked Sendable {
-    /// Registered once and never removed. Tests run at the same time, so one that removed it when it
-    /// finished would break another. It answers only for its own host.
-    static let register: Void = { _ = URLProtocol.registerClass(WarmStub.self) }()
-    static let host = "emby-warm.example.internal"
-    static let paths = OSAllocatedUnfairLock<[String]>(initialState: [])
-
-    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == host }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
-    override func startLoading() {
-        guard let url = request.url,
-              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else { return }
-        let name = url.lastPathComponent
-        Self.paths.withLock { $0.append(url.path) }
-        let body = switch name {
-        case "master.m3u8" where url.path.hasPrefix("/several/"):
-            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000\nmain.m3u8?a=1\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nlow.m3u8\n"
-        case "master.m3u8" where !url.path.hasPrefix("/videos/"): "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nmain.m3u8?a=1\n"
-        case "master.m3u8": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nmain.m3u8\n"
-        case "main.m3u8" where url.path.hasPrefix("/converted/"):
-            "#EXTM3U\n#EXTINF:3.000000, nodesc\nhls1/main/0.mp4?a=1&runtimeTicks=0&actualSegmentLengthTicks=30000000\n#EXTINF:3"
-        case "main.m3u8" where url.path.hasPrefix("/copied/"):
-            """
-            #EXTM3U
-            #EXTINF:6.250000, nodesc
-            hls1/main/0.mp4?a=1&runtimeTicks=0&actualSegmentLengthTicks=62500000
-            #EXTINF:7.000000, nodesc
-            hls1/main/1.mp4?a=1&runtimeTicks=62500000&actualSegmentLengthTicks=70000000
-            #EXTINF:6
-            """
-        case "main.m3u8": "#EXTM3U\n#EXTINF:2,\nhls1/main/0.ts\n#EXTINF:2,\nhls1/main/1.ts\n#EXTINF:2,\nhls1/main/2.ts\n#EXT-X-ENDLIST\n"
-        default: "segment"
+private enum WarmServer {
+    static func start() async throws -> TestHTTPServer {
+        try await TestHTTPServer { request in
+            let body = switch request.name {
+            case "master.m3u8" where request.path.hasPrefix("/several/"):
+                "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000\nmain.m3u8?a=1\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nlow.m3u8\n"
+            case "master.m3u8" where !request.path.hasPrefix("/videos/"): "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nmain.m3u8?a=1\n"
+            case "master.m3u8": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nmain.m3u8\n"
+            case "main.m3u8" where request.path.hasPrefix("/converted/"):
+                "#EXTM3U\n#EXTINF:3.000000, nodesc\nhls1/main/0.mp4?a=1&runtimeTicks=0&actualSegmentLengthTicks=30000000\n#EXTINF:3"
+            case "main.m3u8" where request.path.hasPrefix("/copied/"):
+                """
+                #EXTM3U
+                #EXTINF:6.250000, nodesc
+                hls1/main/0.mp4?a=1&runtimeTicks=0&actualSegmentLengthTicks=62500000
+                #EXTINF:7.000000, nodesc
+                hls1/main/1.mp4?a=1&runtimeTicks=62500000&actualSegmentLengthTicks=70000000
+                #EXTINF:6
+                """
+            case "main.m3u8": "#EXTM3U\n#EXTINF:2,\nhls1/main/0.ts\n#EXTINF:2,\nhls1/main/1.ts\n#EXTINF:2,\nhls1/main/2.ts\n#EXT-X-ENDLIST\n"
+            default: "segment"
+            }
+            guard ["/converted/main.m3u8", "/copied/main.m3u8"].contains(request.path) else { return .init(body) }
+            // URLSession holds back the first few hundred bytes, so send more than that.
+            return .init(body + "\n#" + String(repeating: "x", count: 4_096), finishes: false)
         }
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        let endless = ["/converted/main.m3u8", "/copied/main.m3u8"].contains(url.path)
-        // URLSession holds back the first few hundred bytes, so send more than that.
-        client?.urlProtocol(self, didLoad: Data((endless ? body + "\n#" + String(repeating: "x", count: 4_096) : body).utf8))
-        guard !endless else { return }
-        client?.urlProtocolDidFinishLoading(self)
     }
 }

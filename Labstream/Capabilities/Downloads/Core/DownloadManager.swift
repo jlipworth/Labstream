@@ -511,7 +511,7 @@ public final class DownloadManager {
     #if DEBUG
     @ObservationIgnored var staticHandoffCheckInterval: Duration = DownloadManager.staticHandoffCheckInterval
     #endif
-    var embyConvertSession: URLSession = .shared
+    var embyConvertSession: URLSession = ServerSession.shared
 
     init(appModel: AppModel,
          store injectedStore: DownloadStore? = nil,

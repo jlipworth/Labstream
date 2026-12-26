@@ -81,7 +81,7 @@ final class TimelineReporter {
          client: PlexClient,
          player: AVPlayer,
          mediaBrowserProgressSession: (@MainActor () -> MediaBrowserPlaybackProgressSession?)? = nil,
-         mediaBrowserProgressExecutor: MediaBrowserRequestExecutor = MediaBrowserRequestExecutor(session: .shared),
+         mediaBrowserProgressExecutor: MediaBrowserRequestExecutor = MediaBrowserRequestExecutor(session: ServerSession.shared),
          plexSessionIdentifier: String? = nil) {
         self.item = item
         self.server = server

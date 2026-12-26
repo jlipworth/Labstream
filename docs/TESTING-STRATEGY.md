@@ -292,6 +292,10 @@ deterministic app tests should use these helpers instead of adding file-local co
 local helpers can migrate when their own test files are touched; avoid a broad mechanical rewrite
 that obscures safety-test changes.
 
+`LabstreamTests/TestHTTPServer.swift` is a real loopback HTTP server. Use it where a stub would replace
+the thing being tested, such as URLSession's caching, cookies or connection reuse, and for code that
+owns its session.
+
 ## CI checks
 
 Woodpecker provides the repository's default public, portable CI surface:
