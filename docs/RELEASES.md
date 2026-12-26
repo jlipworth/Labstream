@@ -11,8 +11,7 @@ query; verify them in App Store Connect again before any upload or submission.
 **TestFlight Internal Only, 2026-12-22.** All four **1.8.1 (build 1670)** Release archives came
 from clean [`93b30086`](https://github.com/jlipworth/Labstream/commit/93b3008660bcd031c59f1899b120eeb140676e9a)
 on `main`, including the [remote navigation and music fixes](https://github.com/jlipworth/Labstream/pull/648).
-The archive settings overrode the version and build number. The project still specifies
-**1.8.0 (build 2)** for all four targets.
+The archive settings overrode the version and build number.
 
 Apple completed all four uploads on 2026-12-22 with no processing errors or warnings. Each
 build reported `VALID`, `INTERNAL_ONLY` and `IN_BETA_TESTING` in App Store Connect. The
@@ -130,7 +129,7 @@ Connect universal-purchase record (`LabstreamMobile` covers iPhone and iPad; vis
 macOS each use their own archive). Metadata, screenshots, build selection, review notes, and
 acceptance remain platform-specific.
 
-`1.8.0` is the current source marketing version (`CFBundleShortVersionString`). Every replacement
+`1.8.2` is the current source marketing version (`CFBundleShortVersionString`). Every replacement
 upload for a platform and marketing version must use a higher build number. New versions on
 iOS, visionOS and tvOS can start at build 1. On Mac, [build numbers must increase across all
 versions](https://developer.apple.com/documentation/xcode/preparing-your-app-for-distribution).
