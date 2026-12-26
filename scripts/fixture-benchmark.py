@@ -12,7 +12,8 @@ and a jump back to 2:00 while the server converts. In between it plays and then 
 seconds each, to measure what that costs. The resume part continues a partly watched episode. On Plex
 it then skips to the end and starts the next one, which the app offers only there. The films part
 starts an HDR, an AV1 and an MPEG-2 film and skips ahead in each, because the servers copy or convert
-those in other ways. It resumes the MPEG-2 film. The dropout part is separate and runs on its own: see
+those in other ways. It resumes the MPEG-2 film. The long part starts a two-hour converted film and
+jumps to 40:00, because servers list every segment of a converted film. The dropout part is separate and runs on its own: see
 --part dropout below. Home comes first and idle comes last in all of them. Backends run one after another, so they do not compete.
 
 The app reaches each server through a small proxy that adds --latency to every request and counts
@@ -73,17 +74,20 @@ WAITS = {"start": "playback.startup", "skip": "playback.seek", "jump": "playback
          "resume": "playback.startup", "next_episode": "playback.startup",
          "hdr_start": "playback.startup", "hdr_skip": "playback.seek",
          "av1_start": "playback.startup", "av1_skip": "playback.seek",
-         "mpeg2_start": "playback.startup", "mpeg2_skip": "playback.seek"}
+         "mpeg2_start": "playback.startup", "mpeg2_skip": "playback.seek",
+         "long_start": "playback.startup", "long_jump": "playback.seek"}
 # Where the film is when these waits end, in seconds.
 LANDS = {"start": 0, "jump": 480, "jump_converted": 120, "resume": 240, "next_episode": 0,
-         "hdr_start": 0, "av1_start": 0, "mpeg2_start": 240}
-FILMS = {"hdr": "Basalt Ridge", "av1": "Echo Valley", "mpeg2": "Drift Harbor"}
+         "hdr_start": 0, "av1_start": 0, "mpeg2_start": 240,
+         "long_start": 0, "long_jump": 2400}
+FILMS = {"hdr": "Basalt Ridge", "av1": "Echo Valley", "mpeg2": "Drift Harbor", "long": "Dusk Meridian"}
 STEADY = {"playing": 10, "paused": 10, "idle": 5}  # Seconds to measure each one for.
 PARTS = {"browse": ["library", "open", "back", "search"],
          "playback": ["detail", "start", "playing", "paused", "skip", "jump", "quality", "jump_converted"],
          "resume": ["resume", "next_episode"],
          "films": ["hdr_ask", "hdr_start", "hdr_skip", "av1_ask", "av1_start", "av1_skip",
-                   "mpeg2_ask", "mpeg2_start", "mpeg2_skip"]}
+                   "mpeg2_ask", "mpeg2_start", "mpeg2_skip"],
+         "long": ["long_ask", "long_start", "long_jump"]}
 STEPS = ["home", *(step for steps in PARTS.values() for step in steps), "idle"]
 COUNTS = ("api", "image", "media", "chain", "repeated", "failed", "kilobytes", "network_ms")
 LOWER_QUALITY = 4000
@@ -388,10 +392,10 @@ def journey(app: App, backend: str, proxy: Proxy, spans: Spans, parts: list[str]
             waits[f"whole: {step}"] = round((done[before][3] - pressed) * 1000)
         time.sleep(1)  # Let playback run a little before the next request.
 
-    def chapter(step: str, number: int) -> None:
+    def chapter(step: str, number: int, starts: str) -> None:
         show_controls()
         app.ui("press", "--identifier", "playback.menu.chapters")
-        wait(step, "--label", f"Part {number}, {2 * (number - 1)}:00", "--role", "AXButton")
+        wait(step, "--label", f"Part {number}, {starts}", "--role", "AXButton")
 
     app.wait_until_registered()
     app.ui("wait", "--label-prefix", "Drift Harbor", "--first", "--timeout", 30)  # In Continue Watching.
@@ -443,11 +447,11 @@ def journey(app: App, backend: str, proxy: Proxy, spans: Spans, parts: list[str]
         toggle_playback("Pause")
         show_controls()
         wait("skip", "--identifier", "playback.skip.30")
-        chapter("jump", 5)
+        chapter("jump", 5, "8:00")
         show_controls()
         app.ui("press", "--identifier", "playback.menu.quality")
         wait("quality", "--identifier", f"playback.quality.{LOWER_QUALITY}")
-        chapter("jump_converted", 2)
+        chapter("jump_converted", 2, "2:00")
         show_controls()
         seconds = player_seconds(app.lines())
         if seconds is None or not 120 <= seconds < 150:
@@ -475,7 +479,9 @@ def journey(app: App, backend: str, proxy: Proxy, spans: Spans, parts: list[str]
         show_controls()
         app.ui("press", "--identifier", "playback.close", "--timeout", 5)
         home()
-    for name, title in FILMS.items() if "films" in parts else ():
+    for name, title in FILMS.items():
+        if ("long" if name == "long" else "films") not in parts:
+            continue
         proxy.step = "navigation"
         sidebar("Movies")
         app.ui("press", "--label-prefix", title, "--role", "AXButton", "--first", "--timeout", 20)
@@ -483,8 +489,11 @@ def journey(app: App, backend: str, proxy: Proxy, spans: Spans, parts: list[str]
         app.ui("wait", "--label", button, "--role", "AXButton", "--first", "--timeout", 20)
         proxy.settle()
         wait(f"{name}_start", "--label", button, "--role", "AXButton", "--first")
-        show_controls()
-        wait(f"{name}_skip", "--identifier", "playback.skip.30")
+        if name == "long":
+            chapter("long_jump", 5, "40:00")
+        else:
+            show_controls()
+            wait(f"{name}_skip", "--identifier", "playback.skip.30")
         show_controls()
         app.ui("press", "--identifier", "playback.close", "--timeout", 5)
         home()

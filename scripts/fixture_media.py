@@ -5,6 +5,7 @@ and a running clock, so a captured frame shows which item is playing and where a
 """
 from __future__ import annotations
 
+import datetime
 import hashlib
 import inspect
 import json
@@ -35,15 +36,26 @@ class Movie:
     genre: str = "Drama"
 
 
-# One film per playback path. `proves` is documentation and is printed by `status`.
+# One film per playback path. `proves` is documentation and is printed by `status`. UI tests expect
+# Fen Light to stay last by title.
 MOVIES = [
     Movie("Amber Coast", 2020, 600, "H.264/AAC MP4 with chapters and a sidecar SRT: direct play, resume"),
     Movie("Basalt Ridge", 2021, 150, "HEVC Main10 HDR10 with E-AC-3 5.1 in MKV: remux and HDR", "Adventure"),
     Movie("Copper Lantern", 2019, 150, "Separate 1080p and 480p files: version chooser", "Mystery"),
     Movie("Drift Harbor", 2018, 600, "MPEG-2 with AC-3 in MKV: forced video transcode. Starts half-watched"),
+    Movie("Dusk Meridian", 2018, 7200, "Two hours of small MPEG-2 in MKV with chapters: long playlists and far jumps"),
     Movie("Echo Valley", 2022, 150, "AV1 with AAC in MP4. Starts watched", "Science Fiction"),
     Movie("Fen Light", 2017, 150, "Two audio languages with SRT, ASS and PGS subtitles", "Mystery"),
 ]
+
+
+# Oldest first, one day apart. Without fixed dates the servers use the files' own, which follow the order
+# they finished encoding in, so Recently Added would differ between machines. UI tests rely on this order.
+ADDED = ["Dusk Meridian", "Echo Valley", "Copper Lantern", "Amber Coast", "Basalt Ridge", "Fen Light", "Drift Harbor"]
+
+
+def added(title: str) -> datetime.datetime:
+    return datetime.datetime(2024, 1, 1 + ADDED.index(title), 12, tzinfo=datetime.timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -69,6 +81,10 @@ ALBUMS = [
     ("The Quiet Engines", "Night Shift", 2020, 6, "flac", 20),
     ("The Quiet Engines", "Blue Hour", 2022, 25, "mp3", 300),
 ]
+
+
+def aired(show: Show, season: int, episode: int) -> str:
+    return f"{show.year + season}-01-{episode:02d}"
 
 
 def episode_count() -> int:
@@ -182,6 +198,11 @@ H264 = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yu
 AAC = ["-c:a", "aac", "-b:a", "128k"]
 
 
+def _chapters(count: int, seconds: int) -> str:
+    return ";FFMETADATA1\n" + "".join(
+        f"[CHAPTER]\nTIMEBASE=1/1\nSTART={n * seconds}\nEND={(n + 1) * seconds}\ntitle=Part {n + 1}\n" for n in range(count))
+
+
 def _poster(path: str, title: str, index: int, size: str = "600x900") -> list[str]:
     colors = ["0x23395B", "0x8E3B46", "0x3A6B35", "0xB4622D", "0x5B3A8C", "0x1F7A8C", "0x7A5C1F", "0x40434E"]
     a, b = colors[index % 8], colors[(index * 3 + 5) % 8]
@@ -199,7 +220,8 @@ def _plan(root: Path) -> list[list[str]]:
         folder = f"Movies/{movie.title} ({movie.year})"
         _write(root / folder / "movie.nfo", _nfo("movie", title=movie.title, year=movie.year, genre=movie.genre,
                                                   plot=f"Synthetic fixture. {movie.proves}.", mpaa="PG",
-                                                  rating=6 + index * 0.5, premiered=f"{movie.year}-06-01"))
+                                                  rating=6 + index * 0.5, premiered=f"{movie.year}-06-01",
+                                                  dateadded=f"{added(movie.title):%Y-%m-%d %H:%M:%S}"))
         # Real libraries mix poster shapes. One landscape poster per rail shows a card that changes size.
         shape = "900x600" if movie.title == "Drift Harbor" else "600x900"
         jobs.append(_poster(f"{folder}/poster.jpg", movie.title, index, shape))
@@ -210,9 +232,7 @@ def _plan(root: Path) -> list[list[str]]:
         return f"Movies/{title} ({movie.year})/{title} ({movie.year}){suffix}"
 
     title, seconds = "Amber Coast", by_title["Amber Coast"].seconds
-    chapters = ";FFMETADATA1\n" + "".join(
-        f"[CHAPTER]\nTIMEBASE=1/1\nSTART={n * 120}\nEND={(n + 1) * 120}\ntitle=Part {n + 1}\n" for n in range(5))
-    _write(root / "work/chapters.txt", chapters)
+    _write(root / "work/chapters.txt", _chapters(5, 120))
     _write(root / target(title, ".en.srt"), srt(seconds, "English"))
     jobs.append(_video(title, "1920x1080", seconds) + _tone(220, seconds)
                 + ["-i", "work/chapters.txt", "-map", "0:v", "-map", "1:a", "-map_metadata", "2"]
@@ -257,6 +277,14 @@ def _plan(root: Path) -> list[list[str]]:
                    "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=fra",
                    "-metadata:s:s:2", "language=deu", "-disposition:s", "0", target(title, ".mkv")])
 
+    # Servers list every segment of a converted film, so length matters here and picture size does not.
+    title, seconds = "Dusk Meridian", by_title["Dusk Meridian"].seconds
+    _write(root / "work/long-chapters.txt", _chapters(12, 600))
+    jobs.append(_video(title, "640x360", seconds) + _tone(460, seconds)
+                + ["-i", "work/long-chapters.txt", "-map", "0:v", "-map", "1:a", "-map_metadata", "2",
+                   "-c:v", "mpeg2video", "-b:v", "800k", "-pix_fmt", "yuv420p", "-c:a", "ac3", "-b:a", "96k",
+                   target(title, ".mkv")])
+
     for index, show in enumerate(SHOWS):
         folder = f"Shows/{show.title} ({show.year})"
         _write(root / folder / "tvshow.nfo", _nfo("tvshow", title=show.title, year=show.year, genre="Drama",
@@ -269,7 +297,7 @@ def _plan(root: Path) -> list[list[str]]:
                 stem = f"{folder}/Season {season:02d}/{show.title} - {code}"
                 _write(root / f"{stem}.nfo", _nfo("episodedetails", title=f"Episode {code}", season=season,
                                                   episode=number, plot=f"Synthetic fixture {code}.",
-                                                  aired=f"{show.year + season}-01-{number:02d}"))
+                                                  aired=aired(show, season, number)))
                 long = index == 0 and (season, number) == EPISODE_IN_PROGRESS
                 seconds = LONG_EPISODE_SECONDS if long else EPISODE_SECONDS
                 jobs.append(_video(f"{show.title} {code}", "1280x720", seconds)
@@ -332,7 +360,9 @@ def _encode(root: Path, jobs: list[list[str]], store: Path, image: str) -> None:
     if scripts:
         available = int(subprocess.run(["docker", "info", "--format", "{{.NCPU}}"], capture_output=True, text=True,
                                        check=True).stdout)
-        subprocess.run(["docker", "run", "--rm", "--cpus", str(max(1, available * ENCODE_CPU_SHARE)), "-e", "SVT_LOG=1", "--entrypoint", "sh", "-v", f"{root}:/out:ro",
+        # On Linux the files would otherwise belong to root, and linking them would fail.
+        subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
+                        "--cpus", str(max(1, available * ENCODE_CPU_SHARE)), "-e", "SVT_LOG=1", "--entrypoint", "sh", "-v", f"{root}:/out:ro",
                         "-v", f"{store}:/store", image, "-c",
                         f"ls /out/work/jobs/*.sh | xargs -P {ENCODE_JOBS} -n 1 sh -e"], check=True)
     for stored, output in links:

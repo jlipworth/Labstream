@@ -647,6 +647,8 @@ server. Use `--part` to run one part of it:
   each. It resumes the MPEG-2 one. Servers copy or convert these in ways the H.264 film never needs. When
   the app asks whether to convert the video, the wait for that question is its own `ask` step, and the
   start is timed from the answer.
+- **`long`** starts a two-hour MPEG-2 film and jumps to 40:00. Servers list every segment of a
+  converted film, so this shows what length costs. Add `--mbps 20` or `--mbps 10` to see it.
 - **`dropout`** runs only when named. It plays a film converted at 8 Mbps and cuts the connection for
   `--outage` seconds, after a normal start and again after a jump. It reports the seconds buffered, how
   long the film froze and whether it went on by itself, and saves pictures.

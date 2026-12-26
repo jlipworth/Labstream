@@ -19,6 +19,7 @@
   ],
   "films": [
    {
+    "added": "2024-01-04",
     "chapters": 5,
     "resume": 0,
     "seconds": 600,
@@ -34,6 +35,7 @@
     "year": 2020
    },
    {
+    "added": "2024-01-05",
     "chapters": 0,
     "resume": 0,
     "seconds": 150,
@@ -50,6 +52,7 @@
     "year": 2021
    },
    {
+    "added": "2024-01-03",
     "chapters": 0,
     "resume": 0,
     "seconds": 150,
@@ -68,6 +71,7 @@
     "year": 2019
    },
    {
+    "added": "2024-01-07",
     "chapters": 2,
     "resume": 240,
     "seconds": 600,
@@ -82,6 +86,22 @@
     "year": 2018
    },
    {
+    "added": "2024-01-01",
+    "chapters": 12,
+    "resume": 0,
+    "seconds": 7200,
+    "title": "Dusk Meridian",
+    "versions": [
+     [
+      "video mpeg2video 360 SDR",
+      "audio ac3 2ch"
+     ]
+    ],
+    "watched": false,
+    "year": 2018
+   },
+   {
+    "added": "2024-01-02",
     "chapters": 0,
     "resume": 0,
     "seconds": 150,
@@ -96,6 +116,7 @@
     "year": 2022
    },
    {
+    "added": "2024-01-06",
     "chapters": 0,
     "resume": 0,
     "seconds": 150,
@@ -177,6 +198,7 @@
   ],
   "films": [
    {
+    "added": "2024-01-04",
     "chapters": 5,
     "resume": 0,
     "seconds": 600,
@@ -193,6 +215,7 @@
     "year": 2020
    },
    {
+    "added": "2024-01-05",
     "chapters": 0,
     "resume": 0,
     "seconds": 150,
@@ -209,6 +232,7 @@
     "year": 2021
    },
    {
+    "added": "2024-01-03",
     "chapters": 0,
     "resume": 0,
     "seconds": 150,
@@ -227,6 +251,7 @@
     "year": 2019
    },
    {
+    "added": "2024-01-07",
     "chapters": 0,
     "resume": 240,
     "seconds": 600,
@@ -241,6 +266,22 @@
     "year": 2018
    },
    {
+    "added": "2024-01-01",
+    "chapters": 12,
+    "resume": 0,
+    "seconds": 7200,
+    "title": "Dusk Meridian",
+    "versions": [
+     [
+      "video mpeg2video 360 SDR",
+      "audio ac3 2ch Unknown"
+     ]
+    ],
+    "watched": false,
+    "year": 2018
+   },
+   {
+    "added": "2024-01-02",
     "chapters": 0,
     "resume": 0,
     "seconds": 150,
@@ -255,6 +296,7 @@
     "year": 2022
    },
    {
+    "added": "2024-01-06",
     "chapters": 0,
     "resume": 0,
     "seconds": 150,
@@ -328,19 +370,20 @@
    ]
   },
   "episodes": [
-   "Atlas Station / Episode 1",
-   "Atlas Station / Episode 1",
-   "Atlas Station / Episode 1",
-   "Atlas Station / Episode 2",
-   "Atlas Station / Episode 2",
-   "Atlas Station / Episode 3",
-   "Atlas Station / Episode 3",
-   "Atlas Station / Episode 4",
-   "Tidewater / Episode 1 / 2026",
-   "Tidewater / Episode 2 / 2026"
+   "Atlas Station / Episode 1 / 2021",
+   "Atlas Station / Episode 1 / 2022",
+   "Atlas Station / Episode 1 / 2023",
+   "Atlas Station / Episode 2 / 2022",
+   "Atlas Station / Episode 2 / 2023",
+   "Atlas Station / Episode 3 / 2022",
+   "Atlas Station / Episode 3 / 2023",
+   "Atlas Station / Episode 4 / 2022",
+   "Tidewater / Episode 1 / 2024",
+   "Tidewater / Episode 2 / 2024"
   ],
   "films": [
    {
+    "added": "2024-01-04",
     "chapters": 5,
     "resume": 0,
     "seconds": 600,
@@ -356,6 +399,7 @@
     "year": 2020
    },
    {
+    "added": "2024-01-05",
     "chapters": 0,
     "resume": 0,
     "seconds": 150,
@@ -372,6 +416,7 @@
     "year": 2021
    },
    {
+    "added": "2024-01-03",
     "chapters": 0,
     "resume": 0,
     "seconds": 150,
@@ -390,6 +435,7 @@
     "year": 2019
    },
    {
+    "added": "2024-01-07",
     "chapters": 0,
     "resume": 240,
     "seconds": 600,
@@ -404,6 +450,22 @@
     "year": 2018
    },
    {
+    "added": "2024-01-01",
+    "chapters": 12,
+    "resume": 0,
+    "seconds": 7200,
+    "title": "Dusk Meridian",
+    "versions": [
+     [
+      "video mpeg2video eng 360",
+      "audio ac3 eng 2ch"
+     ]
+    ],
+    "watched": false,
+    "year": 2018
+   },
+   {
+    "added": "2024-01-02",
     "chapters": 0,
     "resume": 0,
     "seconds": 150,
@@ -418,6 +480,7 @@
     "year": 2022
    },
    {
+    "added": "2024-01-06",
     "chapters": 0,
     "resume": 0,
     "seconds": 150,

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import datetime
 import difflib
 import functools
 import hashlib
@@ -264,6 +265,7 @@ def provision_plex(root: Path) -> dict:
     wait_for("plex scanners", lambda: all(d.get("refreshing") == "0" for d in plex_xml("/library/sections").iter("Directory")))
     movies = plex_describe_movies(keys["Movies"], root)
     plex_describe_catalog(keys["Catalog"])
+    plex_describe_episodes(keys["TV Shows"])
     plex_describe_tracks(keys["Music"])
     films = ",".join(movies[title] for title in media.COLLECTION_FILMS)
     plex_xml("/library/collections", "POST", type=1, title=media.COLLECTION, smart=0, sectionId=keys["Movies"],
@@ -298,6 +300,14 @@ def plex_describe_catalog(section: str) -> None:
         list(pool.map(describe, range(media.CATALOG_COUNT)))
 
 
+def plex_describe_episodes(section: str) -> None:
+    """Plex gives some episodes the year they were scanned, and others none."""
+    for episode in plex_xml(f"/library/sections/{section}/all", type=4).iter("Video"):
+        show = next(show for show in media.SHOWS if episode.get("grandparentTitle").startswith(show.title))
+        date = media.aired(show, int(episode.get("parentIndex")), int(episode.get("index")))
+        plex_edit(section, episode.get("ratingKey"), type_id=4, year=date[:4], originallyAvailableAt=date)
+
+
 def plex_describe_tracks(section: str) -> None:
     """Plex dates tracks by the year they were scanned, which would differ between machines."""
     years = {album: year for _, album, year, *_ in media.ALBUMS}
@@ -316,7 +326,8 @@ def plex_describe_movies(section: str, root: Path) -> dict[str, str]:
         name = f"{movie.title} ({movie.year})"
         key = videos[name]
         plex_edit(section, key, title=movie.title, titleSort=movie.title, year=movie.year,
-                  originallyAvailableAt=f"{movie.year}-06-01", summary=f"Synthetic fixture. {movie.proves}.")
+                  originallyAvailableAt=f"{movie.year}-06-01",
+                  addedAt=int(media.added(movie.title).timestamp()), summary=f"Synthetic fixture. {movie.proves}.")
         for kind, file in (("posters", "poster.jpg"), ("arts", "fanart.jpg")):
             call("plex", f"/library/metadata/{key}/{kind}", "POST", (root / "Movies" / name / file).read_bytes(),
                  {"Content-Type": "image/jpeg"})
@@ -327,7 +338,7 @@ def plex_describe_movies(section: str, root: Path) -> dict[str, str]:
 # MARK: manifest
 
 def library_manifest(backend: str, session: dict) -> dict:
-    """What the server reports about the library, without IDs, dates, sizes or bit rates.
+    """What the server reports about the library, without IDs, file dates, sizes or bit rates.
     Those vary between machines; everything listed here must not."""
     if backend == "plex":
         def tracks(item: ET.Element) -> list[str]:
@@ -338,7 +349,8 @@ def library_manifest(backend: str, session: dict) -> dict:
 
         def film(key: str) -> dict:
             video = plex_xml(f"/library/metadata/{key}", includeChapters=1).find("Video")
-            return {"title": video.get("title"), "year": int(video.get("year")), "seconds": round(int(video.get("duration")) / 1000),
+            added = datetime.datetime.fromtimestamp(int(video.get("addedAt")), datetime.timezone.utc)
+            return {"title": video.get("title"), "added": f"{added:%Y-%m-%d}", "year": int(video.get("year")), "seconds": round(int(video.get("duration")) / 1000),
                     "versions": sorted(tracks(version) for version in video.findall("Media")),
                     "chapters": len(video.findall("Chapter")), "watched": bool(video.get("viewCount")),
                     "resume": int(video.get("viewOffset", 0)) // 1000}
@@ -364,7 +376,7 @@ def library_manifest(backend: str, session: dict) -> dict:
 
         def film(key: str) -> dict:
             item = fetch(f"/{key}")
-            return {"title": item["Name"], "year": item["ProductionYear"], "seconds": round(item["RunTimeTicks"] / 10_000_000),
+            return {"title": item["Name"], "added": item["DateCreated"][:10], "year": item["ProductionYear"], "seconds": round(item["RunTimeTicks"] / 10_000_000),
                     "versions": sorted([track(s) for s in source["MediaStreams"]] for source in item["MediaSources"]),
                     "chapters": len(item.get("Chapters", [])), "watched": item["UserData"]["Played"],
                     "resume": item["UserData"]["PlaybackPositionTicks"] // 10_000_000}
@@ -411,7 +423,7 @@ def create(backend: str, root: Path) -> None:
 def revision(backend: str) -> str:
     """Identifies a provisioned state: the media, the server image and the code that set it up."""
     code = [configure_plex, provision_plex, plex_describe_movies, plex_describe_catalog,
-            plex_describe_tracks, plex_edit] if backend == "plex" else [
+            plex_describe_episodes, plex_describe_tracks, plex_edit] if backend == "plex" else [
         provision_media_browser, media_browser_headers]
     parts = [media.recipe_hash(), IMAGES[backend], json.dumps(LIBRARIES), *map(inspect.getsource, code)]
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:12]
