@@ -29,8 +29,6 @@ final class DownloadStore: @unchecked Sendable {
     /// Runs on the artifact worker, without `lock`, once a failed queue head was left in place
     /// because no deletion could take over from it. A deletion submitted here must still run (#734).
     var failedArtifactHeadDidStayForTesting: (@Sendable (DownloadAttemptKey) -> Void)?
-    /// Lets the file fixture wait for every session that writes through this store.
-    var sessionDidAttachForTesting: (@Sendable (BackgroundDownloadSession) -> Void)?
     #endif
     private static let unsupportedRootCleanupQueue = DispatchQueue(
         label: "org.labstream.Labstream.download-unsupported-root-cleanup", qos: .utility)

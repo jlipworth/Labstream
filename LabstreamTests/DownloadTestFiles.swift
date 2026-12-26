@@ -74,8 +74,8 @@ final class DownloadTestFiles: Sendable {
             return Array(result)
         }
         for action in actions { await action() }
-        // One attempt on purpose. A failure here means something still writes into the root after
-        // the actions above, so drain that writer instead of retrying the removal (#518).
+        // One attempt on purpose. The actions above close every store's index, so a failure here
+        // means some other writer is still running. Stop that writer instead of retrying (#518).
         guard FileManager.default.fileExists(atPath: root.path) else { return }
         do {
             try FileManager.default.removeItem(at: root)
@@ -90,6 +90,36 @@ final class DownloadTestFiles: Sendable {
         let underlying: any Error
         var description: String {
             "Download test root was still in use after cleanup. Left behind: \(leftovers). \(underlying)"
+        }
+    }
+
+    /// Session callbacks and manager tasks can submit an index write after a test ends, and no
+    /// list of drains covers them all. Closing the gate joins the writes already running and
+    /// refuses later ones, so none can land while the root is being removed (#518).
+    private final class IndexWriteGate: Sendable {
+        struct Closed: Error {}
+        private let closed = Mutex(false)
+        private let running = DispatchGroup()
+
+        func write(_ body: () throws -> Void) throws {
+            try closed.withLock { closed in
+                if closed { throw Closed() }
+                running.enter()
+            }
+            defer { running.leave() }
+            try body()
+        }
+
+        func close() async {
+            closed.withLock { $0 = true }
+            let running = running
+            await withCheckedContinuation { continuation in
+                // Bounded so a test that never releases its own held write cannot hang the suite.
+                Thread.detachNewThread {
+                    _ = running.wait(timeout: .now() + 10)
+                    continuation.resume()
+                }
+            }
         }
     }
 
@@ -114,8 +144,12 @@ final class DownloadTestFiles: Sendable {
             scopes.filter { path.hasPrefix($0.key + "/") }
                 .max { $0.key.count < $1.key.count }?.value
         }) else { preconditionFailure("Store base must be inside an owned test root") }
+        let gate = IndexWriteGate()
         let store = DownloadStore(baseDirectory: baseDirectory, fileManager: fileManager,
-            indexPersistence: indexPersistence,
+            indexPersistence: .init(read: indexPersistence.read, didDecode: indexPersistence.didDecode,
+                atomicWrite: { data, url in
+                    try gate.write { try indexPersistence.atomicWrite(data, url) }
+                }),
             artifactFilesystem: artifactFilesystem, checkpointFilesystem: checkpointFilesystem,
             promotionFilesystem: promotionFilesystem, storeFilesystem: storeFilesystem,
             availableStorageBytes: availableStorageBytes, startupOnWorker: startupOnWorker,
@@ -126,11 +160,9 @@ final class DownloadTestFiles: Sendable {
             }
             await store.drainArtifactWorkerForP6Testing()
             _ = await store.flushPersistence(timeout: 5)
-        }
-        // A paused or cancelled session writes from callbacks that outlive the test body. Actions
-        // run newest first, so each session finishes before the store above is flushed (#518).
-        store.sessionDidAttachForTesting = { [weak owner] session in
-            owner?.onCleanup { [weak session] in await session?.drainInjectedSessionForTesting() }
+            await gate.close()
+            // Artifact work that passed its index write before the gate closed finishes here.
+            await store.drainArtifactWorkerForP6Testing()
         }
         return store
     }

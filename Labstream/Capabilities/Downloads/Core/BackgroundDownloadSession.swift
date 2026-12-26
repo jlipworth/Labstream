@@ -795,9 +795,6 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         self.injectedPlaybackValidator = playbackValidator
         self.releaseBackgroundCompletion = releaseBackgroundCompletion
         super.init()
-        #if DEBUG
-        store.sessionDidAttachForTesting?(self)
-        #endif
         store.setPathLeaseReleaseHandler { [weak self] lease in
             self?.rangeIOQueue.async { [weak self] in
                 self?.resumeDeferredHealthRefill(releasedPaths: lease.relativePaths)

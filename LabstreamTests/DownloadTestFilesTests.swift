@@ -100,18 +100,41 @@ struct DownloadTestFilesTests {
         }
     }
 
+    /// #518: anything may still submit a write once a store's cleanup has run. It must be refused,
+    /// not written into the root that is about to be removed.
+    @Test func indexWritesAfterStoreCleanupAreRefused() async throws {
+        let seeded = Mutex<(store: DownloadStore, key: DownloadAttemptKey)?>(nil)
+        let late = Mutex<DownloadStore.PersistenceFlushResult?>(nil)
+        try await DownloadTestFiles.withScope {
+            let fixture = try P6Fixture()
+            // Registered before the store, so it runs after the store's cleanup.
+            DownloadTestFiles.onCleanup {
+                guard let (store, key) = seeded.withLock({ $0 }) else { return }
+                store.submitMetadata(for: key) { $0.localPlaybackPositionMs = 123 }
+                let result = await store.flushPersistence(timeout: 5)
+                late.withLock { $0 = result }
+            }
+            let store = fixture.store()
+            let key = try fixture.seed(store)
+            seeded.withLock { $0 = (store, key) }
+        }
+        let result = late.withLock { $0 }
+        guard case .failed? = result else {
+            Issue.record("late write must be refused, got \(String(describing: result))"); return
+        }
+    }
+
     /// #518: a session pause lists its tasks, resolves a checkpoint, then writes the paused row
     /// from that callback. Cleanup must finish the callback before it drains the store, or the
     /// write lands while the root is being removed. This holds the checkpoint half; the task list
     /// has already returned by then.
     @MainActor
-    @Test(arguments: [true, false])
-    func pendingPauseCallbackWritesBeforeStoreDrain(managed: Bool) async throws {
+    @Test func pendingPauseCallbackWritesBeforeStoreDrain() async throws {
         let hold = P6Hold()
         let statusAfterSessionDrain = Mutex<DownloadStatus?>(nil)
         try await DownloadTestFiles.withScope {
             try await P6Fixture().pauseWithHeldCheckpoint(
-                managed: managed, hold: hold, statusAfterSessionDrain: { status in
+                hold: hold, statusAfterSessionDrain: { status in
                     statusAfterSessionDrain.withLock { $0 = status }
                 })
         }
@@ -150,12 +173,10 @@ struct DownloadTestFilesTests {
 
 private extension P6Fixture {
     /// Leaves the pause callback waiting on a held index write. Cleanup actions run newest first:
-    /// release the write shortly after cleanup starts, drain the session, probe, drain the store.
-    /// Without a manager, only the store fixture knows about the session.
+    /// release the write shortly after cleanup starts, drain the manager, probe, drain the store.
     @MainActor
     func pauseWithHeldCheckpoint(
-        managed: Bool, hold: P6Hold,
-        statusAfterSessionDrain: @escaping @Sendable (DownloadStatus?) -> Void
+        hold: P6Hold, statusAfterSessionDrain: @escaping @Sendable (DownloadStatus?) -> Void
     ) async throws {
         let store = self.store(index: .init { data, url in
             hold.hit()
@@ -163,19 +184,13 @@ private extension P6Fixture {
         })
         DownloadTestFiles.onCleanup { statusAfterSessionDrain(store.records.first?.status) }
         let session = BackgroundDownloadSession(store: store, protocolClasses: [])
-        let manager = managed ? DownloadTestFiles.manager(
+        let manager = DownloadTestFiles.manager(
             appModel: AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "pause-cleanup")),
-            store: store, session: session, registerForBackgroundEvents: false) : nil
+            store: store, session: session, registerForBackgroundEvents: false)
         DownloadTestFiles.onCleanup {
             DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { hold.release.signal() }
         }
-        if let manager {
-            try #require(await manager.awaitStartupRecoveryForTesting())
-        } else {
-            _ = await withCheckedContinuation { continuation in
-                session.activateCurrentStore { continuation.resume(returning: $0) }
-            }
-        }
+        try #require(await manager.awaitStartupRecoveryForTesting())
         // Seed after startup recovery, which pauses a row that has no live task.
         let key = try seed(store)
         hold.arm()

@@ -76,14 +76,13 @@ Download file fixtures use `@Suite(.downloadTestFiles)` and
 `DownloadTestFiles.temporaryDirectory`. Each test case owns a fresh root; fixture bases
 must be children of that root so their hidden durable-authority siblings remain owned too.
 Create stores with `DownloadTestFiles.store` so startup, artifact workers and index writes
-are drained before removal, including stores created by detached probes. A session created on
-such a store is drained too, before the store is flushed. Use
+are drained before removal, including stores created by detached probes. Use
 `DownloadTestFiles.manager` to stop callbacks and admission work before draining its stores.
 The scope awaits registered asynchronous cleanup before removing its exact root on success,
-throw or early return. Removal is tried once: a failure lists the leftover files and means a
-writer was not drained, so register or await that writer instead of retrying. XCTest
-side-asset fixtures use `DownloadFileTestCase`, with an instance-owned root and awaited
-teardown block for the same lifetime guarantee.
+throw or early return. Each store's index is closed first, so a late callback's write is refused.
+Removal is tried once: a failure lists the leftover files and means another writer is still
+running, so stop or await it. XCTest side-asset fixtures use `DownloadFileTestCase`, with an
+instance-owned root and awaited teardown block for the same lifetime guarantee.
 Register resource teardown with `DownloadTestFiles.onCleanup` before
 throwing startup waits; do not rely on fixture `deinit` or launch an unawaited cleanup task.
 This also keeps fixture debris out of the app temporary-directory range-stash sweep. No
