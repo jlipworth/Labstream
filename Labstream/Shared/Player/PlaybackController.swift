@@ -1718,6 +1718,7 @@ final class PlaybackController {
         // (didSeek), a fresh readiness gate, and a clean error surface (P2/P3/P8).
         didSeek = false
         timeline.isReadyForReporting = false
+        timeline.beginAttempt()
         didApplySavedSubtitle = false
         didApplyAudioPreference = false
         hdrProbeConclusive = false
@@ -2354,6 +2355,9 @@ final class PlaybackController {
                                                              cause: .periodicLive,
                                                              allowsNearZero: false)
                 }
+                // Read the player now: this callback may have been queued before the end.
+                self.timeline.continueAfterEndIfPlaying(status: self.player.timeControlStatus,
+                                                        positionMs: self.rawPlayerClockMs ?? 0)
                 self.updateSkipMarker(at: time.seconds)
                 // Drive the Up Next card (#15) off the same fine-grained observer.
                 self.updateUpNext(at: time.seconds)
@@ -2407,7 +2411,7 @@ final class PlaybackController {
                 self.recordPlaybackDiagnostic("playback.ended", fields: [
                     "resume": .millisecondsBucket(self.currentResumeMs),
                 ])
-                self.timeline.report(state: .stopped, force: true)
+                self.timeline.reportEnd()
                 self.recordLocalPlaybackPosition()
                 self.timeline.scrobble(trigger: .playedToEnd)
                 // Play-to-end with a resolved, un-cancelled next item: autoplay it (#15).

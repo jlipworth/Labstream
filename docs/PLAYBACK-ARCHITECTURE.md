@@ -123,6 +123,15 @@ The serialized sender chooses the endpoint after the preceding response arrives.
 start makes subsequent heartbeats progress reports for that session. A failed start leaves
 the next heartbeat eligible to retry, and a stop always uses the stopped endpoint.
 
+On all three backends, one viewing can hold several playback attempts. An attempt ends with one
+final stop, sent when a failure is surfaced, when the item plays to its end, or on Close. Later
+reports from that attempt are dropped. Reporting begins again when a stream loads after that
+stop (Retry, or a quality change or server-side seek after the end), or when the viewer scrubs
+back from the end and playback moves. The new attempt then sends its own progress and final stop.
+Jellyfin and Emby add a play for every accepted start, so an attempt that follows an accepted
+start opens with progress, even in a new play session. A quality change in the middle of an
+attempt still starts its new session.
+
 Jellyfin Original is now guarded before any media segment request: compatible H.264/HEVC
 sources may use explicit `VideoCodec=copy` with fMP4 segments while audio is copied or
 converted. The controller selects the validated same-origin primary copy child, not the

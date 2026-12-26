@@ -4,17 +4,12 @@
 /// lifecycle rules in PMSKit tests:
 /// - timeline heartbeats waiting behind an in-flight request coalesce to the newest state;
 /// - scrobble requests are ordering barriers and are never dropped here;
-/// - the first `.stopped` timeline request is terminal for the reporter/session, drops any
-///   older queued heartbeat, and rejects later timeline states.
+/// - the first `.stopped` timeline request is terminal for the playback attempt, drops any
+///   older queued heartbeat, and rejects later timeline states until `beginAttempt()`.
 public struct TimelineSendCoalescer<Event: Sendable>: Sendable {
     public enum Kind: Sendable, Equatable {
         case timeline(TimelineRequest.State)
         case scrobble
-
-        var isTimeline: Bool {
-            if case .timeline = self { return true }
-            return false
-        }
 
         var isCoalescibleTimeline: Bool {
             switch self {
@@ -44,14 +39,15 @@ public struct TimelineSendCoalescer<Event: Sendable>: Sendable {
     /// Enqueue an event, applying heartbeat coalescing and final-stopped semantics.
     ///
     /// - Returns: `true` when the event was accepted; `false` when it was ignored because a
-    ///   final `.stopped` timeline request has already been accepted for this queue.
+    ///   final `.stopped` timeline request has already been accepted for this attempt.
     @discardableResult
     public mutating func enqueue(_ event: Event, kind: Kind) -> Bool {
         switch kind {
         case .timeline(.stopped):
             guard !hasFinalStoppedTimeline else { return false }
             hasFinalStoppedTimeline = true
-            queued.removeAll { $0.kind.isTimeline }
+            // An earlier attempt's stop can still be waiting behind a slow request. Keep it.
+            queued.removeAll { $0.kind.isCoalescibleTimeline }
             queued.append(Queued(event: event, kind: kind))
             return true
 
@@ -64,6 +60,17 @@ public struct TimelineSendCoalescer<Event: Sendable>: Sendable {
             queued.append(Queued(event: event, kind: kind))
             return true
         }
+    }
+
+    /// Accept timeline states again for a new playback attempt (Retry, or playing on after the
+    /// end). Requests already queued, including the previous attempt's stop, stay in order.
+    ///
+    /// - Returns: `false`, changing nothing, when the current attempt has not stopped.
+    @discardableResult
+    public mutating func beginAttempt() -> Bool {
+        guard hasFinalStoppedTimeline else { return false }
+        hasFinalStoppedTimeline = false
+        return true
     }
 
     /// Pop the next serialized send, if any.
