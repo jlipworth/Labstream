@@ -742,6 +742,12 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
         remote.press(.select)
         let timeline = app.buttons["tv.player.timeline"]
         XCTAssertTrue(timeline.waitForExistence(timeout: 45))
+        // This server is on the home network, so the film opens at Original and the app asks
+        // before Jellyfin converts its MPEG-2 video (#691).
+        let allow = app.buttons["playback.allowVideoTranscoding"]
+        assertFocus(allow, in: app, "Offer to convert the video")
+        remote.press(.select)
+        XCTAssertTrue(allow.waitForNonExistence(timeout: 10))
         remote.press(.playPause)
         // A paused film keeps its controls past the five-second auto-hide.
         XCTAssertFalse(timeline.waitForNonExistence(timeout: 7))

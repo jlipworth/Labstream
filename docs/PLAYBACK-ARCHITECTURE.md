@@ -720,7 +720,9 @@ device's interfaces (`PlaybackConnectionRouteResolver`): the subnet of a physica
 Local; a tunnel subnet, the 100.64.0.0/10 overlay range, or Tailscale's IPv6 range is VPN; any
 other private address is VPN while a tunnel interface carries an address (a subnet router) and
 Local otherwise; a public address is Remote. A custom domain is therefore Unknown only when it
-cannot be resolved.
+cannot be resolved. This row is only a label. The Home or Remote quality setting for Jellyfin and
+Emby uses the stricter `HomeNetworkPolicy`, so a server on another subnet at home can show Local
+here and still use the Internet / Remote setting.
 
 The reason line and the expanded Decision rows come from `PlaybackExplanation`: one lane
 headline and at most two useful reasons, with provenance (backend-reported, app-requested, or

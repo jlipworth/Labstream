@@ -53,7 +53,11 @@ struct AuthenticatedBrowseLoadIdentity: Hashable {
 final class AppModel {
     /// Active media backend. Plex remains the default for existing installs; Jellyfin
     /// carries separate credentials/session state so the two modes do not overwrite each other.
-    var activeBackend: MediaBackendKind
+    var activeBackend: MediaBackendKind {
+        didSet {
+            if activeBackend != oldValue { refreshHomeNetwork(for: activeBackend) }
+        }
+    }
 
     /// True while Settings is restoring a saved session for a different backend.
     var isSwitchingBackend = false
@@ -121,6 +125,12 @@ final class AppModel {
     /// between Home/Local and Internet/Remote quality caps without re-probing on playback.
     var selectedServerConnectionIsLocal = false
 
+    /// Jellyfin and Emby servers last found on the home network. They don't report this the way
+    /// Plex does, so `refreshHomeNetwork(for:)` works it out. Until it answers they count as remote.
+    private(set) var homeNetworkBackends: Set<MediaBackendKind> = []
+    @ObservationIgnored private var homeNetworkChecks: [MediaBackendKind: Task<Void, Never>] = [:]
+    @ObservationIgnored private let isOnHomeNetwork: @Sendable (URL) async -> Bool
+
     /// Raw backing storage for Jellyfin and Emby lanes, deliberately `@ObservationIgnored` so
     /// every field is tracked independently via its computed property's `access(keyPath:)` and
     /// equality-guarded `withMutation(keyPath:)`. That guarantees:
@@ -154,10 +164,12 @@ final class AppModel {
     init(identity: ClientIdentity,
          activeBackend: MediaBackendKind = .plex,
          token: String? = nil,
-         client: PlexClient? = nil) {
+         client: PlexClient? = nil,
+         isOnHomeNetwork: @escaping @Sendable (URL) async -> Bool = HomeNetworkResolver.isOnHomeNetwork) {
         self.activeBackend = activeBackend
         self.identity = identity
         self.token = token
+        self.isOnHomeNetwork = isOnHomeNetwork
         self.client = client ?? PlexClient(identity: identity)
     }
 }
@@ -282,30 +294,70 @@ extension AppModel {
         }
     }
 
-    var activeStreamingQualityDefaultsKey: String {
+    /// Whether the active server gets the Home rather than the Internet / Remote quality setting.
+    /// Only the quality setting may depend on this. Chapter and seek preview pacing never does.
+    private var usesHomeQuality: Bool {
         switch activeBackend {
-        case .plex:
-            return selectedServerConnectionIsLocal
-                ? PlaybackPreferences.Keys.homeQualityKbps
-                : PlaybackPreferences.Keys.remoteQualityKbps
-        case .jellyfin, .emby:
-            // Jellyfin and Emby do not carry Plex resource-locality metadata; use the
-            // conservative internet/remote cap.
-            return PlaybackPreferences.Keys.remoteQualityKbps
+        case .plex: selectedServerConnectionIsLocal
+        case .jellyfin, .emby: homeNetworkBackends.contains(activeBackend)
         }
+    }
+
+    var activeStreamingQualityDefaultsKey: String {
+        usesHomeQuality ? PlaybackPreferences.Keys.homeQualityKbps : PlaybackPreferences.Keys.remoteQualityKbps
     }
 
     var activeStreamingQualityKbps: Int {
         PlaybackPreferences.qualityKbps(forDefaultsKey: activeStreamingQualityDefaultsKey)
     }
 
+    /// The value and the setting it came from, read together for one playback.
+    var activeStreamingQuality: StreamingQualitySelection {
+        let key = activeStreamingQualityDefaultsKey
+        return StreamingQualitySelection(kbps: PlaybackPreferences.qualityKbps(forDefaultsKey: key),
+                                         defaultsKey: key)
+    }
+
     var activeStreamingQualityScopeLabel: String {
-        switch activeBackend {
-        case .plex:
-            return selectedServerConnectionIsLocal ? "Home/Local" : "Internet/Remote"
-        case .jellyfin, .emby:
-            return "Internet/Remote"
+        usesHomeQuality ? "Home/Local" : "Internet/Remote"
+    }
+
+    /// Checks again whether this Jellyfin or Emby server is on the home network. Runs on sign-in,
+    /// session restore and backend switch. A network change can call it too (#687). A playback
+    /// that is already open keeps the quality it started with.
+    func refreshHomeNetwork(for backend: MediaBackendKind) {
+        guard backend != .plex else { return }
+        homeNetworkChecks.removeValue(forKey: backend)?.cancel()
+        setOnHomeNetwork(false, for: backend)
+        guard let server = mediaBrowserServerBaseURL(for: backend) else { return }
+        homeNetworkChecks[backend] = Task { [weak self, isOnHomeNetwork] in
+            let isHome = await isOnHomeNetwork(server)
+            guard !Task.isCancelled, let self else { return }
+            self.setOnHomeNetwork(isHome, for: backend)
+            AppDiagnostics.record(.playback, "playback.home_network_checked", fields: [
+                "backend": .label(backend.rawValue),
+                "home": .bool(isHome),
+            ])
         }
+    }
+
+    /// The quality for a playback that is about to start. Right after launch or a switch the home
+    /// network check may still be running, so this waits for it briefly, then settles for Remote.
+    func settledStreamingQuality(timeout: Duration = .seconds(2)) async -> StreamingQualitySelection {
+        if let check = homeNetworkChecks[activeBackend] {
+            let done = AsyncStream<Void>.makeStream()
+            let waiter = Task { await check.value; done.continuation.finish() }
+            let timer = Task { try? await Task.sleep(for: timeout); done.continuation.finish() }
+            for await _ in done.stream {}
+            waiter.cancel()
+            timer.cancel()
+        }
+        return activeStreamingQuality
+    }
+
+    private func setOnHomeNetwork(_ isHome: Bool, for backend: MediaBackendKind) {
+        guard homeNetworkBackends.contains(backend) != isHome else { return }
+        if isHome { homeNetworkBackends.insert(backend) } else { homeNetworkBackends.remove(backend) }
     }
 
     /// Stable, token-free identity used for preferences that should survive re-authentication.
@@ -478,6 +530,7 @@ extension AppModel {
                 preconditionFailure("Use applyPlexBrowseSession for Plex")
             }
         }
+        refreshHomeNetwork(for: backend)
     }
 
     func clearBrowseSession(for backend: MediaBackendKind) {
@@ -503,6 +556,7 @@ extension AppModel {
                 embyServerID = nil
             }
         }
+        refreshHomeNetwork(for: backend)
     }
 
     func stableServerUserKey(for kind: MediaBackendKind) -> String? {

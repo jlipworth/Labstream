@@ -5,6 +5,28 @@ import Testing
 
 @MainActor
 struct MediaBrowserRemotePlaybackTests {
+    private let quality = StreamingQualitySelection(
+        kbps: 8_000, defaultsKey: PlaybackPreferences.Keys.remoteQualityKbps)
+
+    /// The network check can change its answer while a stream opens. A stream requested at
+    /// Original must still get a player that asks before converting (#691).
+    @Test(arguments: [MediaBackendKind.jellyfin, .emby])
+    func playerKeepsTheQualityItsStreamWasRequestedWith(backend: MediaBackendKind) throws {
+        let appModel = configuredAppModel(token: "token-A")
+        #expect(appModel.activeStreamingQualityDefaultsKey == PlaybackPreferences.Keys.remoteQualityKbps)
+        let original = StreamingQualitySelection(
+            kbps: StreamingQuality.maximumOriginalKbps,
+            defaultsKey: PlaybackPreferences.Keys.homeQualityKbps)
+        let remote = MediaBrowserRemotePlayback(
+            context: try playbackContext(backend: backend),
+            result: try openResult(playSessionID: "original"), quality: original)
+        let controller = DetailPlaybackLauncher.playbackController(
+            remote: remote, item: MediaItem(ratingKey: "item-1", title: "Fixture", type: "movie"),
+            appModel: appModel)
+        #expect(controller.maxVideoBitrateKbps == StreamingQuality.maximumOriginalKbps)
+        #expect(controller.qualityPreferenceDefaultsKey == PlaybackPreferences.Keys.homeQualityKbps)
+    }
+
     @Test func cleanupPolicyPreservesBackendSpecificBehavior() throws {
         let url = try #require(URL(string: "https://media.example.test/video.mp4"))
         let direct = MediaBrowserPlaybackOpenResult(url: url,
@@ -14,10 +36,10 @@ struct MediaBrowserRemotePlaybackTests {
                                                     usesServerEncoding: false)
 
         #expect(MediaBrowserRemotePlayback(
-            context: try playbackContext(backend: .jellyfin), result: direct
+            context: try playbackContext(backend: .jellyfin), result: direct, quality: quality
         ).requiresActiveEncodingStop)
         #expect(!MediaBrowserRemotePlayback(
-            context: try playbackContext(backend: .emby), result: direct
+            context: try playbackContext(backend: .emby), result: direct, quality: quality
         ).requiresActiveEncodingStop)
         let encoded = MediaBrowserPlaybackOpenResult(url: url,
                                                      playSessionId: "play-encoded",
@@ -25,7 +47,7 @@ struct MediaBrowserRemotePlaybackTests {
                                                      playMethod: .transcode,
                                                      usesServerEncoding: true)
         #expect(MediaBrowserRemotePlayback(
-            context: try playbackContext(backend: .emby), result: encoded
+            context: try playbackContext(backend: .emby), result: encoded, quality: quality
         ).requiresActiveEncodingStop)
     }
 
@@ -41,7 +63,8 @@ struct MediaBrowserRemotePlaybackTests {
         let opened = DetailRemotePlaybackOpen(
             playback: MediaBrowserRemotePlayback(
                 context: captured,
-                result: try openResult(playSessionID: "stale-session")),
+                result: try openResult(playSessionID: "stale-session"),
+                quality: quality),
             playMethod: MediaBrowserPlayMethod.transcode.rawValue)
         held.resume(.success(opened))
 
@@ -63,7 +86,8 @@ struct MediaBrowserRemotePlaybackTests {
         let opened = DetailRemotePlaybackOpen(
             playback: MediaBrowserRemotePlayback(
                 context: context,
-                result: try openResult(playSessionID: "abandoned-open")),
+                result: try openResult(playSessionID: "abandoned-open"),
+                quality: quality),
             playMethod: MediaBrowserPlayMethod.transcode.rawValue)
         var cleaned: [MediaBrowserRemotePlayback] = []
         let accepted = await DetailPlaybackLauncher.acceptInitialOpen(

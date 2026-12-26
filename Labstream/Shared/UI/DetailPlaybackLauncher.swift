@@ -62,20 +62,20 @@ enum DetailPlaybackLauncher {
                      backend: MediaBackendKind,
                      appModel: AppModel,
                      mediaIndex: Int = 0,
-                     maxVideoBitrateKbps: Int) async throws -> DetailRemotePlaybackOpen {
+                     quality: StreamingQualitySelection) async throws -> DetailRemotePlaybackOpen {
         let context = try context(backend: backend, appModel: appModel)
         return try await open(item: item,
                               context: context,
                               appModel: appModel,
                               mediaIndex: mediaIndex,
-                              maxVideoBitrateKbps: maxVideoBitrateKbps)
+                              quality: quality)
     }
 
     static func open(item: MediaItem,
                      context: MediaBrowserPlaybackContext,
                      appModel: AppModel,
                      mediaIndex: Int = 0,
-                     maxVideoBitrateKbps: Int) async throws -> DetailRemotePlaybackOpen {
+                     quality: StreamingQualitySelection) async throws -> DetailRemotePlaybackOpen {
         let selection = MediaBrowserPlaybackPreferencePolicy.initialSelection(for: item,
                                                                                mediaIndex: mediaIndex)
         let mediaSourceID = MediaBrowserPlaybackPreferencePolicy.mediaSourceID(for: item,
@@ -85,22 +85,21 @@ enum DetailPlaybackLauncher {
             .playbackOpen(item: item,
                           session: context.session,
                           identity: context.identity,
-                          maxVideoBitrateKbps: maxVideoBitrateKbps,
+                          maxVideoBitrateKbps: quality.kbps,
                           mediaSourceId: mediaSourceID,
                           audioStreamIndex: selection.audioStreamIndex,
                           subtitleStreamIndex: selection.subtitleStreamIndex)
         return DetailRemotePlaybackOpen(
             playback: MediaBrowserRemotePlayback(context: context,
                                                   result: result,
+                                                  quality: quality,
                                                   mediaIndex: mediaIndex),
             playMethod: result.playMethod.rawValue)
     }
 
     static func playbackController(remote: MediaBrowserRemotePlayback,
                                    item: MediaItem,
-                                   appModel: AppModel,
-                                   maxVideoBitrateKbps: Int,
-                                   qualityDefaultsKey: String) -> PlaybackController {
+                                   appModel: AppModel) -> PlaybackController {
         let progressBackend: MediaBrowserPlaybackProgressSession.Backend = switch remote.backend {
         case .jellyfin: .jellyfin
         case .emby: .emby
@@ -131,6 +130,7 @@ enum DetailPlaybackLauncher {
                                        item: item,
                                        appModel: appModel,
                                        mediaSourceId: remote.mediaSourceId,
+                                       qualityDefaultsKey: remote.quality.defaultsKey,
                                        request: request)
             },
             onStopAndWait: {
@@ -144,8 +144,8 @@ enum DetailPlaybackLauncher {
             sessionSource: .mediaBrowser(session),
             identity: remote.context.identity,
             client: appModel.client,
-            maxVideoBitrateKbps: maxVideoBitrateKbps,
-            qualityDefaultsKey: qualityDefaultsKey,
+            maxVideoBitrateKbps: remote.quality.kbps,
+            qualityDefaultsKey: remote.quality.defaultsKey,
             mediaIndex: remote.mediaIndex,
             initialAudioStreamIndex: MediaBrowserPlaybackPreferencePolicy
                 .initialAudioStreamIndex(for: item, mediaIndex: remote.mediaIndex),
@@ -185,6 +185,7 @@ enum DetailPlaybackLauncher {
                                      item: MediaItem,
                                      appModel: AppModel,
                                      mediaSourceId: String,
+                                     qualityDefaultsKey: String,
                                      request: RemoteStreamReopenRequest) async throws -> RemoteStreamOpenResult {
         guard context.isCurrent(in: appModel) else { throw OpenError.staleSession }
         guard context.backend.isMediaBrowser else { throw OpenError.unsupportedBackend }
@@ -199,7 +200,9 @@ enum DetailPlaybackLauncher {
                           mediaSourceId: mediaSourceId,
                           audioStreamIndex: request.audioStreamIndex,
                           subtitleStreamIndex: request.subtitleStreamIndex)
-        let reopened = MediaBrowserRemotePlayback(context: context, result: result)
+        let reopened = MediaBrowserRemotePlayback(
+            context: context, result: result,
+            quality: StreamingQualitySelection(kbps: request.bitrateKbps, defaultsKey: qualityDefaultsKey))
         guard context.isCurrent(in: appModel) else {
             await stopActiveEncodingNow(remote: reopened, appModel: appModel)
             throw OpenError.staleSession
@@ -299,17 +302,21 @@ struct MediaBrowserRemotePlayback: Identifiable, Equatable {
     let id: UUID
     let context: MediaBrowserPlaybackContext
     let result: MediaBrowserPlaybackOpenResult
+    /// The quality this stream was requested with. The player must use the same one.
+    let quality: StreamingQualitySelection
     /// Canonical `Media` index whose stream metadata backs the player's track pickers.
     let mediaIndex: Int
 
     init(id: UUID = UUID(),
          context: MediaBrowserPlaybackContext,
          result: MediaBrowserPlaybackOpenResult,
+         quality: StreamingQualitySelection,
          mediaIndex: Int = 0) {
         precondition(context.backend != .plex, "Plex cannot produce MediaBrowser remote playback")
         self.id = id
         self.context = context
         self.result = result
+        self.quality = quality
         self.mediaIndex = mediaIndex
     }
 

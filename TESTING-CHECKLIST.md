@@ -249,6 +249,12 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
 | Playback failure becomes a stable error with an explicit working Retry | [ ] | [ ] | [ ] | [ ] |
 | End of playback advances Up Next or closes cleanly when no next item exists | [ ] | [ ] | [ ] | [ ] |
 
+- [ ] Jellyfin and Emby quality setting (#691): on home Wi-Fi with a private address, a `.local`
+      name and a home domain that resolves to a private address, the Settings footer says
+      **Current Home/Local cap** and playback starts at that quality. With the server's public
+      address, from another network, and through a VPN, it says **Internet/Remote**. An idle VPN
+      at home still gives Home/Local. A file this device can't play at Original asks before it
+      converts.
 - [ ] Changing quality rebuilds at the current final playhead, stops superseded server
       sessions/encoders, and does not create a hidden retry or transcode loop.
 - [ ] Jellyfin/Emby reopen sends the selected quality, audio, subtitle, play-session, and
