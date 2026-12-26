@@ -175,7 +175,7 @@ extension LibraryPagingModel {
                 errorIsCancellation: error is CancellationError),
                      fields: ["error": performanceErrorLabel(error)])
             #endif
-            loadState = .failed(friendlyMessage(error))
+            finishFailedFirstPage(error)
             // Structured `async let` alphabet work is cancelled at scope exit. Do not wait
             // for slow rail probes after the first page fails (#96).
         }
@@ -382,9 +382,15 @@ extension LibraryPagingModel {
                     errorIsCancellation: error is CancellationError),
                          fields: ["error": performanceErrorLabel(error)])
                 #endif
-                loadState = .failed(friendlyMessage(error))
+                finishFailedFirstPage(error)
             }
         }
+    }
+
+    /// A cancelled load is not a failure, whatever error its request ended with (#652). `.idle`
+    /// keeps the loading placeholder up, and the owner's next load starts again.
+    private func finishFailedFirstPage(_ error: Error) {
+        loadState = Task.isCancelled ? .idle : .failed(friendlyMessage(error))
     }
 
     /// Apply only the projection positions changed by the newly fetched page. The collapser

@@ -523,7 +523,7 @@ struct LibraryGridView: View {
         #endif
         .task(id: preferenceIdentity) { loadPreferences() }
         .task(id: capabilityIdentity) { await loadBrowseCapabilities() }
-        .task(id: loadIdentity) { await load() }
+        .task(id: loadIdentity) { [identity = loadIdentity] in await load(for: identity) }
         .onChange(of: browseQuery) { _, query in savePreferences(query) }
         .onChange(of: loadIdentity) { alphabetJump.cancel() }
         .onDisappear { alphabetJump.cancel() }
@@ -531,9 +531,13 @@ struct LibraryGridView: View {
     }
 
     private func refresh() async {
-        // A transient outage can affect capability discovery independently of the grid.
-        await loadBrowseCapabilities(force: true)
-        await load(force: true)
+        // SwiftUI can cancel the pull-to-refresh task when the grid it belongs to redraws, and
+        // nothing would then start the load again. An unstructured task finishes regardless.
+        await Task {
+            // A transient outage can affect capability discovery independently of the grid.
+            await loadBrowseCapabilities(force: true)
+            await load(force: true)
+        }.value
     }
 
     /// iPhone/iPad grids come from the measured width (iPhone Duo design spec, global rule 8):
@@ -950,6 +954,14 @@ struct LibraryGridView: View {
         if !capabilities.filters.contains(filter) {
             filter = .all
         }
+    }
+
+    /// Runs one load per identity (#652). Restoring preferences changes `loadIdentity`, but the task
+    /// started for the old identity can still run before SwiftUI cancels it. Without this check it
+    /// would request the first page, only for its replacement to request the same page again.
+    private func load(for identity: String) async {
+        guard identity == loadIdentity else { return }
+        await load()
     }
 
     private func load(force: Bool = false) async {

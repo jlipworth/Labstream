@@ -991,6 +991,9 @@ func friendlyMessage(_ error: Error) -> String {
         case .decoding: return "Unexpected response from the server."
         }
     }
+    // Without these, every Jellyfin and Emby HTTP error reads "error code 0" (#652).
+    if case JellyfinBrowseService.ServiceError.http(let code) = error { return "Server error (HTTP \(code))." }
+    if case EmbyBrowseService.ServiceError.http(let code) = error { return "Server error (HTTP \(code))." }
 
     return DiagnosticRedactor.safeUserFacingErrorMessage(error, operation: "Loading")
 }

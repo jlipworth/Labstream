@@ -205,7 +205,8 @@ struct ContainerBrowserView: View {
         #endif
         .id(collectionLoadIdentity)
         .task(id: collectionLoadIdentity) { await loadCollection() }
-        .refreshable { await loadCollection(force: true) }
+        // Unstructured, so a redraw that cancels the refresh task cannot leave the grid unloaded.
+        .refreshable { await Task { await loadCollection(force: true) }.value }
     }
 
     private var collectionColumns: [GridItem] {
