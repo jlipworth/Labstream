@@ -618,6 +618,7 @@ struct DownloadStorePersistenceTests {
                     syncParentDirectory: live.syncParentDirectory))
             #expect(store.createAttemptOwnedRecord(record, attemptID: id) == .committed(key))
             _ = store.submitResumeData(for: key, Data([8]))
+            DownloadTestFiles.onCleanup { artifactWrite.release.signal() }
             try #require(await waitForSignal(artifactWrite.started, timeout: 10))
             let deletion = store.submitRemove(for: key)
             // Commit the deletion intent first, so the fourth write is always the head transition
@@ -669,6 +670,7 @@ struct DownloadStorePersistenceTests {
             }
             #expect(store.createAttemptOwnedRecord(record, attemptID: id) == .committed(key))
             _ = store.submitResumeData(for: key, Data([8]))
+            DownloadTestFiles.onCleanup { artifactWrite.release.signal() }
             try #require(await waitForSignal(artifactWrite.started, timeout: 10))
             let failing = transitionFails ? store.submitRemove(for: key) : nil
             let intents = await store.flushPersistence(timeout: 10)

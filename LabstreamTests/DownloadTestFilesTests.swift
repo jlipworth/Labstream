@@ -101,7 +101,8 @@ struct DownloadTestFilesTests {
 
     /// #518: a session pause lists its tasks, resolves a checkpoint, then writes the paused row
     /// from that callback. Cleanup must finish the callback before it drains the store, or the
-    /// write lands while the root is being removed.
+    /// write lands while the root is being removed. This holds the checkpoint half; the task list
+    /// has already returned by then.
     @MainActor
     @Test func pendingPauseCallbackWritesBeforeStoreDrain() async throws {
         let hold = P6Hold()
