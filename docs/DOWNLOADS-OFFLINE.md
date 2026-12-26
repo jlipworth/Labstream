@@ -176,6 +176,19 @@ Rules that follow from this:
     ([#627](https://github.com/jlipworth/Labstream/issues/627)).
   - The watchdog charges a restart after the verdict commits. Capture reserves the attempt
     before the filesystem move so the watchdog cannot cancel a finished body in that window.
+- **A whole-file response waits for the working path the same way.** A server can answer a range
+  request with HTTP 200 and the whole file, which replaces the working file.
+  - If another writer still holds the path when the wait ends, the body is parked in the ledger
+    that forward-only bodies use. The release of the lease or the five-second retry runs it
+    again, without another download
+    ([#516](https://github.com/jlipworth/labstream/issues/516)).
+  - Every retry repeats all the checks: attempt ownership, train, halt, validator and length.
+  - While it waits, the session reports the row as owned work, so refresh and reconcile neither
+    restart nor fail it. A pause keeps the body, which is written before the row settles as paused.
+  - Delete, Cancel, a new attempt, or a sign-out that retires the train makes the body obsolete.
+    Its next retry deletes the file and its claim even if the path is still busy.
+  - The body waits in `tmp/` and does not survive the process. Launch sweeps it and the row
+    continues from its durable checkpoint.
 - **Reconcile asks the session what it owns when it decides.** Its live keys are a snapshot
   reattach took earlier. For an active row (never a paused one) reconcile also counts work the
   session owns at that moment: a finished body queued for its append, a delayed retry, a request
