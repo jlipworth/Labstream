@@ -214,6 +214,35 @@ struct EpisodeNeighborsTests {
         let list = [season, ep("e1", 1, 1), ep("e2", 1, 2)]
         #expect(list.episodeNeighbors(of: ep("e1", 1, 1)).previous == nil)
     }
+
+    /// #690: a server that answers with only the neighbors would have to match all of this.
+    @Test func gapsAndMissingNumbersKeepListOrder() {
+        // E3 and season 2 are absent. An episode without a number sorts first in its season, and
+        // one without a season sorts before season 1 but is not a special.
+        let list = [ep("s3e1", 3, 1), ep("s1e4", 1, 4), ep("s1e2", 1, 2), ep("s1", 1, nil),
+                    ep("none", nil, nil), ep("special", 0, 1)]
+        var walked = ["none"]
+        while let next = list.episodeNeighbors(of: list.first { $0.ratingKey == walked.last }!).next {
+            walked.append(next.ratingKey)
+        }
+        #expect(walked == ["none", "s1", "s1e2", "s1e4", "s3e1"])
+        #expect(list.episodeNeighbors(of: ep("none", nil, nil)).previous == nil)
+        #expect(list.episodeNeighbors(of: ep("special", 0, 1)).next == nil)
+    }
+
+    @Test func repeatedEpisodesWithoutNumbersAreSeparate() {
+        let list = [ep("a", 1, nil), ep("b", 1, nil), ep("c", 1, 1)]
+        let neighbors = list.episodeNeighbors(of: ep("b", 1, nil))
+        #expect(neighbors.previous?.ratingKey == "a")
+        #expect(neighbors.next?.ratingKey == "c")
+    }
+
+    @Test func duplicatesOfANeighborPickTheNearestRow() {
+        let list = [ep("e1a", 1, 1), ep("e1b", 1, 1), ep("e2", 1, 2), ep("e3a", 1, 3), ep("e3b", 1, 3)]
+        let neighbors = list.episodeNeighbors(of: ep("e2", 1, 2))
+        #expect(neighbors.previous?.ratingKey == "e1b")
+        #expect(neighbors.next?.ratingKey == "e3a")
+    }
 }
 
 // MARK: - EpisodeOrderingTests

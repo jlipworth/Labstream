@@ -345,6 +345,34 @@ struct MediaDetailCaptionsTests {
         let episodes = [episode(0, 2, offset: 600_000), episode(1, 1, viewCount: 1)]
         #expect(try #require(ShowResumePlan.plan(episodes: episodes)).label == "Resume S0, E2")
     }
+
+    /// #690: the choices a server's own "next episode" would have to match.
+    @Test func resumeChoiceAtTheEdges() throws {
+        func label(_ episodes: [MediaItem]) throws -> String {
+            try #require(ShowResumePlan.plan(episodes: episodes)).label
+        }
+        // The last watched episode counts, not the first gap.
+        #expect(try label([episode(1, 1), episode(1, 2, viewCount: 1), episode(1, 3)]) == "Play S1, E3")
+        // Season boundary, with the last episode of season 1 watched.
+        #expect(try label([episode(1, 9, viewCount: 1), episode(2, 1)]) == "Play S2, E1")
+        // Only the last episode watched starts over at the first.
+        #expect(try label([episode(1, 1), episode(1, 2), episode(1, 3, viewCount: 1)]) == "Play S1, E1")
+        // Unwatched and watched specials never affect regular episodes.
+        #expect(try label([episode(0, 1), episode(1, 1, viewCount: 1), episode(1, 2, viewCount: 1)]) == "Play S1, E1")
+        #expect(try label([episode(0, 1, viewCount: 1), episode(1, 1), episode(1, 2)]) == "Play S1, E1")
+        #expect(try label([episode(0, 1, viewCount: 1), episode(0, 2)]) == "Play S0, E2")
+        // A watched episode that kept its position is not in progress.
+        #expect(try label([episode(1, 1, offset: 600_000, viewCount: 1), episode(1, 2)]) == "Play S1, E2")
+        // Without a view date, the latest started episode wins.
+        #expect(try label([episode(1, 1, offset: 600_000), episode(1, 4, offset: 600_000)]) == "Resume S1, E4")
+        // Missing numbers.
+        #expect(try label([episode(1, nil, viewCount: 1), episode(1, 1), episode(1, 2)]) == "Play S1, E1")
+        // The first of two files for the same episode.
+        #expect(ShowResumePlan.plan(episodes: [
+            MediaItem(ratingKey: "a", title: "", type: "episode", parentIndex: 1, index: 1),
+            MediaItem(ratingKey: "b", title: "", type: "episode", parentIndex: 1, index: 1),
+        ])?.episode.ratingKey == "a")
+    }
 }
 
 // MARK: - MediaVersionLabelTests
