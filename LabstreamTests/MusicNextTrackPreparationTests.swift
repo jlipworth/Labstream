@@ -9,6 +9,7 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct MusicNextTrackPreparationTests {
+    @MainActor
     private final class Fixture {
         let folder: URL
         let model: AppModel
@@ -105,6 +106,7 @@ struct MusicNextTrackPreparationTests {
         #expect(await until { f.plays.count >= 3 })
         #expect(f.plays == ["play a", "play b", "play c"])
         // The final position belongs to the song that ended, not to its successor.
+        #expect(await until { f.reports.value.filter { $0.hasPrefix("stop") }.count >= 3 })
         let stops = f.reports.value.filter { $0.hasPrefix("stop") }.map { $0.split(separator: " ") }
         #expect(stops.map { $0[1] } == ["a", "b", "c"])
         #expect(stops.allSatisfy { (1900...2100).contains(Int($0[2]) ?? 0) })

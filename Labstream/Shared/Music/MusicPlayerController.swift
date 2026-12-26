@@ -384,6 +384,8 @@ extension MusicPlayerController {
         removeTrackObservers()
         removePlayerObservers()
         audioSession.removeObservers()
+        // Catching up can start another song when the last one failed.
+        player.pause()
         isPlaying = false
         suspendedForVideo = true
         discardPreparedTrack()
@@ -857,8 +859,9 @@ extension MusicPlayerController {
         guard items.next === item else { return }
         preparation.didPrepare(track)
         preparedItemStatus = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard let self else { return }
             Task { @MainActor in
-                guard let self, item.status == .failed, self.items.next === item,
+                guard item.status == .failed, self.items.next === item,
                       !self.items.hasMovedOn else { return }
                 // The normal start loads it again, reports the error and skips it.
                 self.preparation.didFail()
