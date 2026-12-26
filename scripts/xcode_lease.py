@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serialize cooperating Xcode/GUI lanes across worktrees with an inherited OS lock."""
+"""Queue Xcode/GUI lanes across worktrees in FIFO order with an inherited OS lock."""
 import argparse
 from contextlib import contextmanager
 import fcntl
@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import subprocess
@@ -49,20 +50,104 @@ def open_lock(path):
     return os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
 
 
+def _try_lock(fd, mode=fcntl.LOCK_EX):
+    try:
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
+def _waiter(ticket):
+    """A live waiter holds an exclusive lock. Shared probes never block each other."""
+    try:
+        with os.fdopen(os.open(ticket, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
+            if not _try_lock(handle, fcntl.LOCK_SH):
+                data = json.load(handle)
+                if time.monotonic() < data["deadline"]:
+                    return data
+            # Dead or expired, even if the PID was reused or the process is suspended.
+            ticket.unlink(missing_ok=True)
+    except FileNotFoundError:
+        pass  # The waiter left while we were inspecting the queue.
+    return None
+
+
+def _take_turn(path, fd, lane, timeout):
+    """Snapshot predecessors and publish our ticket under a short registration lock."""
+    directory = Path(str(path) + ".queue")
+    started = time.monotonic()
+    deadline = started + timeout
+
+    def remaining():
+        now = time.monotonic()
+        if now >= deadline:
+            raise TimeoutError(f"Xcode lease is busy after {now - started:.1f}s. Inspect xcodebuild-lease.py status")
+        return deadline - now
+
+    with os.fdopen(open_lock(directory / "registration")) as gate:
+        while not _try_lock(gate):
+            time.sleep(min(.01, remaining()))
+
+        # Only earlier registrations can delay us. Once they leave, the original
+        # flock still excludes older wrappers and inherited command descriptors.
+        ahead = sorted(directory.glob("*.wait"), reverse=True)
+
+        def try_admit():
+            while ahead and not _waiter(ahead[-1]):
+                ahead.pop()
+            if ahead or not _try_lock(fd):
+                return False
+            if timeout:
+                remaining()  # A suspended waiter may have expired before taking the lock.
+            return True
+
+        if try_admit():
+            return
+        remaining()  # A zero-timeout try never queues or passes an earlier waiter.
+
+        # Publish only locked, complete tickets. A crash before rename leaves a
+        # reusable scratch file. Unique names keep late cleanup from removing a successor.
+        pending = directory / "pending"
+        ticket = directory / f"{time.monotonic_ns():020d}-{secrets.token_hex(8)}.wait"
+        with os.fdopen(open_lock(pending), "w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            handle.truncate(0)
+            json.dump({"pid": os.getpid(), "lane": lane, "started": started, "deadline": deadline}, handle)
+            handle.flush()
+            try:
+                pending.rename(ticket)
+                fcntl.flock(gate, fcntl.LOCK_UN)
+                while not try_admit():
+                    time.sleep(min(.1, remaining()))
+            finally:
+                ticket.unlink(missing_ok=True)
+
+
+def _lane(value):
+    return value if isinstance(value, str) and re.fullmatch(r"[\w.-]{1,80}", value) else "<redacted>"
+
+
 def status(path):
+    queue = []
+    now = time.monotonic()
+    for ticket in sorted(Path(str(path) + ".queue").glob("*.wait")):
+        waiter = _waiter(ticket)
+        if waiter:
+            queue.append({"position": len(queue) + 1, "pid": waiter["pid"], "lane": _lane(waiter["lane"]),
+                          "waited_seconds": round(max(0, now - waiter["started"]), 1)})
     if not path.exists():
-        return {"active": False, "owner": None}
+        return {"active": False, "owner": None, "queue": queue}
     fd = open_lock(path)
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            owner = read_owner(path)
-            owner.pop("token", None)
+        if not _try_lock(fd):
+            owner = {k: v for k, v in read_owner(path).items() if k in ("pid", "lane", "workspace", "started_at")}
+            if "lane" in owner:
+                owner["lane"] = _lane(owner["lane"])
             started = owner.get("started_at")
             elapsed = round(max(0, time.time() - started), 1) if isinstance(started, (int, float)) and math.isfinite(started) else None
-            return {"active": True, "owner": owner, "elapsed_seconds": elapsed}
-        return {"active": False, "owner": None}
+            return {"active": True, "owner": owner, "elapsed_seconds": elapsed, "queue": queue}
+        return {"active": False, "owner": None, "queue": queue}
     finally:
         os.close(fd)
 
@@ -73,17 +158,10 @@ def acquire(path, lane, timeout):
     if existing is not None:
         yield existing
         return
+    lane = _lane(lane)
     fd = open_lock(path)
-    deadline = time.monotonic() + timeout
     try:
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("Xcode lease is busy; inspect xcodebuild-lease.py status")
-                time.sleep(min(.1, max(0, deadline - time.monotonic())))
+        _take_turn(path, fd, lane, timeout)
         token = secrets.token_hex(24)
         owner = {"pid": os.getpid(), "lane": lane, "workspace": str(Path.cwd()),
                  "started_at": time.time(), "token": token}
@@ -112,8 +190,9 @@ def main(argv=None):
     sub.add_parser("status")
     sub.add_parser("held")
     r = sub.add_parser("run")
-    r.add_argument("--lane", default="xcodebuild")
-    r.add_argument("--wait-timeout", type=float, default=900)
+    r.add_argument("--lane", default="xcodebuild", help="Short non-sensitive label for status")
+    r.add_argument("--wait-timeout", type=float, default=3600,
+                   help="Wait up to %(default)s seconds by default. Use 0 to try once without passing queued work.")
     r.add_argument("command", nargs=argparse.REMAINDER)
     args = p.parse_args(argv)
     path = args.lock.expanduser().resolve()

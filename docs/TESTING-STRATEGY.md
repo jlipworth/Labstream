@@ -548,8 +548,10 @@ These checks do not replace hardware, HDR, private corpus or remote-network evid
 ### Server-backed UI journeys
 
 `scripts/fixture-simulator-check.py` accepts `iphone`, `iphone69`, `ipad`, `duo`, `tvos` and
-`visionos`. It builds, takes the simulator lease, rewinds the watch state, runs the journeys and shuts
-the simulator down. Screenshots land in `build/fixture-simulator-check/PLATFORM/screenshots/`.
+`visionos`. Run it directly once per platform without wrapping the loop in a lease.
+It releases the [Xcode host lease](DEVELOPMENT.md#shared-xcode-host-lease) after the build,
+then queues again and holds the lease through the simulator check, watch-state rewind,
+journeys and shutdown. Screenshots land in `build/fixture-simulator-check/PLATFORM/screenshots/`.
 
 | Platform | Journeys |
 | --- | --- |
