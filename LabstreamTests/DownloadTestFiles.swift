@@ -127,6 +127,11 @@ final class DownloadTestFiles: Sendable {
             await store.drainArtifactWorkerForP6Testing()
             _ = await store.flushPersistence(timeout: 5)
         }
+        // A paused or cancelled session writes from callbacks that outlive the test body. Actions
+        // run newest first, so each session finishes before the store above is flushed (#518).
+        store.sessionDidAttachForTesting = { [weak owner] session in
+            owner?.onCleanup { [weak session] in await session?.drainInjectedSessionForTesting() }
+        }
         return store
     }
 

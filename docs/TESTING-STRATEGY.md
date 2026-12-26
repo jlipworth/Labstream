@@ -76,7 +76,8 @@ Download file fixtures use `@Suite(.downloadTestFiles)` and
 `DownloadTestFiles.temporaryDirectory`. Each test case owns a fresh root; fixture bases
 must be children of that root so their hidden durable-authority siblings remain owned too.
 Create stores with `DownloadTestFiles.store` so startup, artifact workers and index writes
-are drained before removal, including stores created by detached probes. Use
+are drained before removal, including stores created by detached probes. A session created on
+such a store is drained too, before the store is flushed. Use
 `DownloadTestFiles.manager` to stop callbacks and admission work before draining its stores.
 The scope awaits registered asynchronous cleanup before removing its exact root on success,
 throw or early return. Removal is tried once: a failure lists the leftover files and means a
