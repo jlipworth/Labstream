@@ -340,7 +340,7 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
         try select(button("Season 1", in: app), in: app)
         let episode = button("S1E1", in: app)
         try focus(episode, in: app)
-        let watch = app.buttons["Mark Watched"], unwatch = app.buttons["Mark Unwatched"]
+        let watch = labelled("Mark Watched", in: app), unwatch = labelled("Mark Unwatched", in: app)
         remote.press(.select, forDuration: 1.2)
         assertMenuFocus(watch, in: app, "Hold Select for the row's menu")
         remote.press(.select)
@@ -349,8 +349,8 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
 
         remote.press(.select)
         assertFocus(app.buttons["Play"], in: app, "Open the episode")
-        try select(unwatch, in: app)
-        assertFocus(watch, in: app, "Mark it unwatched on its page")
+        try select(app.buttons["Mark Unwatched"], in: app)
+        assertFocus(app.buttons["Mark Watched"], in: app, "Mark it unwatched on its page")
         remote.press(.menu)
         assertFocus(episode, in: app, "Back to the row")
         remote.press(.select, forDuration: 1.2)
