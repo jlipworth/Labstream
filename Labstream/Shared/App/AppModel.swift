@@ -151,10 +151,15 @@ final class AppModel {
     /// Shared live executor for all Plex API requests.
     let client: PlexClient
 
+    /// Episode lists of recently opened shows. Owned here so every authority change drops them.
+    let showEpisodes: ShowEpisodeRepository
+
     init(identity: ClientIdentity,
          activeBackend: MediaBackendKind = .plex,
          token: String? = nil,
-         client: PlexClient? = nil) {
+         client: PlexClient? = nil,
+         watchState: WatchStateRevision = .shared) {
+        showEpisodes = ShowEpisodeRepository(watchState: watchState)
         self.activeBackend = activeBackend
         self.identity = identity
         self.token = token
@@ -603,6 +608,7 @@ extension AppModel {
 
     private func invalidateBrowseAuthorities(for kinds: Set<MediaBackendKind>) {
         for kind in kinds {
+            showEpisodes.removeAll(for: kind)
             switch kind {
             case .plex:
                 plexBrowseAuthority = BrowseSessionAuthority()

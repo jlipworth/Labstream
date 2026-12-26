@@ -227,6 +227,16 @@ repositories. It carries an opaque process-local authority generation alongside 
 backend session and client identity; server, user, credential, or client-identity replacement
 mints a new authority without placing credentials or raw server identity in cache keys.
 
+<a id="kept-episode-lists"></a>
+`AppModel` owns one `ShowEpisodeRepository`, which keeps the full episode lists behind the show
+page's Resume and Apple TV's Previous/Next (#690). It keeps at most 8 shows and 5,000 episodes, for
+at most five minutes, and shares a request between callers. A new authority (sign-out, or a server or
+account change) removes that backend's lists. Every watched change and every video progress report
+from this app advances `WatchStateRevision`, which makes all kept lists unusable. A change that lands
+during a request repeats it once. The app keeps the full list because the servers' own answers differ
+from its choices: Jellyfin's neighbors include Specials, Emby ignores `AdjacentTo` and suggests nothing
+for an unwatched show, and Plex has no request for neighbors.
+
 `MetadataRepository` keys item reads by backend, opaque authority, and item identifier. Display
 reads reuse a value for ten seconds, then may paint it stale for up to sixty seconds while one
 repository-owned refresh runs. Authoritative reads ignore completed cache values, although they

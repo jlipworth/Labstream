@@ -42,7 +42,8 @@ iPhone, iPad and the iPhone Duo foldable.
   composition has the same sections: the title once (the navigation title appears only after it
   scrolls away), a Caption context line, one Play/Resume capsule with Download and Mark Watched
   as glass circles, then Cast and More Like This rails across the content region. A show page
-  has its own header with "Resume S1, E3" and "23m left" above the season posters; selecting a
+  has its own header with "Resume S1, E3" and "23m left" above the season posters. Its seasons,
+  details and episode list load together, and each appears when it arrives; selecting a
   season pushes its episode list ("E1 · 38m" rows), except on a wide regular landscape region
   (the unfolded-sideways inner display), where the show page and the chosen season sit side by
   side about 50/50, with the divider on the hinge in book. The A–Z rail reserves its strip in regular width as well as compact width, and stays

@@ -77,4 +77,34 @@ struct TimelineReporterTests {
             #expect(request.url?.path == "/Sessions/Playing/Stopped")
         }
     }
+
+    /// #690: a kept episode list must not outlive a report that moved its resume point.
+    @Test(arguments: [("episode", true), ("track", false)])
+    func reportsDropKeptEpisodeLists(type: String, expected: Bool) async throws {
+        let identity = ClientIdentity(clientIdentifier: "timeline-test", product: "Labstream",
+                                      version: "1", deviceName: "Test")
+        let server = try #require(URL(string: "https://fixture.invalid"))
+        let watchState = WatchStateRevision()
+        let sent = TestLockedBox<UInt64?>(nil)
+        let session = MediaBrowserPlaybackProgressSession(
+            backend: .jellyfin, server: server, token: "fixture", userID: "user", identity: identity,
+            itemID: "item", mediaSourceID: "source", playSessionID: "play", playMethod: .directPlay)
+        let executor = MediaBrowserRequestExecutor { _ in
+            let value = await watchState.value
+            sent.withValue { $0 = value }
+            throw URLError(.timedOut)
+        }
+        let reporter = TimelineReporter(
+            item: MediaItem(ratingKey: "item", title: "Fixture", type: type, duration: 60_000),
+            server: nil, token: nil, identity: identity, client: PlexClient(identity: identity),
+            player: AVPlayer(), mediaBrowserProgressSession: { session },
+            mediaBrowserProgressExecutor: executor, watchState: watchState)
+        reporter.report(state: .stopped, force: true, positionMs: 1_000)
+        #expect((watchState.value > 0) == expected)
+        while sent.value == nil { await Task.yield() }
+        // Again once the request has ended: the server may have applied a report that timed out.
+        if expected { while watchState.value <= sent.value! { await Task.yield() } }
+        for _ in 0..<20 { await Task.yield() }
+        #expect((watchState.value > sent.value!) == expected)
+    }
 }

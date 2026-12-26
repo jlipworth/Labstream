@@ -267,18 +267,23 @@ struct MobileShowBrowser: View {
 
     private func load() async {
         loadState = .loading
-        do {
-            seasons = try await ContainerBrowserView.fetchChildren(of: show, appModel: appModel)
-            loadState = .loaded
-        } catch {
-            loadState = .failed(friendlyMessage(error))
-        }
-        if let item = await hydrateShow(), !Task.isCancelled { hydratedShow = item }
-        let episodes = await DetailRelatedContentLoader.episodes(ofShow: show,
-                                                                 backend: appModel.activeBackend,
-                                                                 appModel: appModel)
-        guard !Task.isCancelled else { return }
-        resumePlan = ShowResumePlan.plan(episodes: episodes)
+        await DetailRelatedContentLoader.loadShowPage(
+            seasons: { try await ContainerBrowserView.fetchChildren(of: show, appModel: appModel) },
+            details: { await hydrateShow() },
+            episodes: {
+                await DetailRelatedContentLoader.episodes(ofShow: show, backend: appModel.activeBackend,
+                                                          appModel: appModel)
+            },
+            apply: { update in
+                switch update {
+                case .seasons(.success(let items)):
+                    seasons = items
+                    loadState = .loaded
+                case .seasons(.failure(let error)): loadState = .failed(friendlyMessage(error))
+                case .details(let item): if let item { hydratedShow = item }
+                case .episodes(let items): resumePlan = ShowResumePlan.plan(episodes: items)
+                }
+            })
     }
 
     /// The list/hub payload often lacks art, rating and summary; hydrate the header.

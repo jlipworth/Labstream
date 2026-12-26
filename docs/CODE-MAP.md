@@ -113,6 +113,10 @@ not necessarily the backend currently visible in the UI.
   `DetailMetadataLoader.swift` and `DetailPlaybackLauncher.swift` consume that boundary: an exact
   fresh native Detail result can authorize immediate Play without a second read, while reused,
   stale, patched, expired, or superseded values require a native read.
+- `Labstream/Shared/Backend/ShowEpisodeRepository.swift` keeps recent shows' episode lists for the
+  show page and Apple TV's Previous/Next. `DetailRelatedContentLoader.swift` reads through it and runs
+  the show page's three requests together. `DetailWatchedUpdater` and `TimelineReporter` make kept
+  lists unusable.
 - `PMSKit/Sources/PMSKit/Search/SearchResults.swift` owns the pure grouped,
   deduplicated, library-aware search presentation model; `Labstream/Shared/UI/SearchView.swift`
   renders its backend-neutral sections and routes standard versus music results.
