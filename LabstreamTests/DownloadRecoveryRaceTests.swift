@@ -677,6 +677,28 @@ struct DownloadRecoveryRaceTests {
         #expect(session.claimedRangeBodiesForTesting().isEmpty)
     }
 
+    // MARK: 3b. The same timeout for a whole-file replacement (#516)
+
+    /// The server answers a range request with the whole file (HTTP 200) while another writer
+    /// holds the working path past the wait's deadline. The finished body used to keep its claim
+    /// with nothing queued, so the release of the lease did nothing.
+    @Test("A whole-file body whose lease wait runs out is written when the lease is released")
+    func replacementLeaseTimeoutDoesNotStrandTheBody() async throws {
+        let parked = try await receiveReplacementBehindLease()
+        #expect(parked.finalizers.count == 0)
+        #expect((try? Data(contentsOf: parked.working)) == Data())
+
+        parked.releaseLease()
+
+        try #require(await wait { parked.finalizers.count == 1 }, "the finished body was written")
+        await parked.session.drainRangeIOForTesting()
+        #expect((try? Data(contentsOf: parked.working)) == body)
+        #expect(parked.store.lifecycleState(for: parked.key)?.lifecycle == .finalizing)
+        #expect(parked.stashes.isEmpty)
+        #expect(parked.session.claimedRangeBodiesForTesting().isEmpty)
+        #expect(parked.requests.count == 1, "nothing was downloaded again")
+    }
+
     // MARK: 4. A row that changes during the foreground task listing
 
     /// Foreground reconcile chooses its rows, then lists the tasks, then decides. A paused
@@ -742,6 +764,84 @@ struct DownloadRecoveryRaceTests {
     }
 
     // MARK: Fixture
+
+    /// A finished whole-file body whose wait for the working path has run out.
+    private struct ReplacementBehindLease {
+        let fixture: P6Fixture
+        let store: DownloadStore
+        let session: BackgroundDownloadSession
+        let key: DownloadAttemptKey
+        let working: URL
+        let requests: TestHeldURLRequests
+        let finalizers: FinalizerRequests
+        let lease: TestLockedBox<DownloadPathLease?>
+
+        /// Finished bodies still on disk outside the working path.
+        var stashes: [String] {
+            let directory = fixture.directory.appendingPathComponent("NetworkTemps").path
+            return ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [])
+                .filter { $0.hasPrefix("vp-range-body-") }
+        }
+
+        func releaseLease() {
+            guard let held = lease.withValue({ value in
+                defer { value = nil }
+                return value
+            }) else { return }
+            store.releasePathLease(held)
+        }
+    }
+
+    /// Drives the production delegate: a real range request answered with HTTP 200 and the whole
+    /// file, behind a lease another writer holds until the test releases it.
+    private func receiveReplacementBehindLease() async throws -> ReplacementBehindLease {
+        let fixture = try P6Fixture()
+        let store = fixture.store()
+        var row = fixture.record()
+        row.metadata?.sourcePartSize = body.count
+        let key = DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: try #require(row.attemptID))
+        try #require(await store.createAttemptOwnedRecordAsync(row, attemptID: key.attemptID) == .committed(key))
+        let requests = TestHeldURLRequests()
+        let stub = TestURLProtocolStub(route: .host(host), holding: requests)
+        let session = BackgroundDownloadSession(
+            store: store, protocolClasses: [TestURLProtocol.self],
+            wakeBudget: .init(wholeWake: 25, operation: 1, persistenceReserve: 5))
+        try prepare(session, fixture)
+        await activate(session)
+        let finalizers = FinalizerRequests()
+        session.onFinalizerRequest = { finalizers.append($0) }
+        try session.start(ratingKey: key.ratingKey, from: URL(string: "https://\(host)/body")!,
+                          expectedBytes: body.count, byteRangeCheckpoint: true)
+        let request = try #require(await requests.waitForFirst())
+        let working = try #require(store.attemptWorkingFileURL(for: key))
+        guard case .acquired(let lease) = store.tryAcquirePathLease(
+            for: key, relativePaths: [working.lastPathComponent], purpose: .reconcile) else {
+            throw CocoaError(.fileLocking)
+        }
+        let result = ReplacementBehindLease(
+            fixture: fixture, store: store, session: session, key: key, working: working,
+            requests: requests, finalizers: finalizers, lease: TestLockedBox(lease))
+        DownloadTestFiles.onCleanup { @MainActor in
+            result.releaseLease()
+            finalizers.all.forEach { session.abandonFinalizerRequest($0) }
+            session.cancel(ratingKey: key.ratingKey)
+            await session.drainInjectedSessionForTesting()
+            stub.invalidate()
+        }
+        request.finish(status: 200, body: body, headers: [
+            "Content-Type": "video/mp4", "Content-Length": "\(body.count)",
+        ])
+        // The queued body and its wait hold a background operation until the deadline passes.
+        func pendingOperations() -> Int {
+            session.diagnosticSnapshot(includePendingTempCleanupBytes: false)
+                .pendingBackgroundCompletionOperationCount
+        }
+        try #require(await wait { pendingOperations() > 0 }, "the body is waiting for the lease")
+        try #require(await wait { pendingOperations() == 0 }, "the lease wait ran out")
+        await session.drainRangeIOForTesting()
+        try #require(result.stashes.count == 1)
+        return result
+    }
 
     /// A real static request held at the test transport, with manager,
     /// store and session ready for recovery or validator responses.
