@@ -99,42 +99,20 @@ struct DownloadTestFilesTests {
         }
     }
 
-    /// #518: pausing a row lists the session's tasks, and that callback writes the index. Cleanup
-    /// must wait for it, or the write lands while the root is being removed.
+    /// #518: a session pause lists its tasks, resolves a checkpoint, then writes the paused row
+    /// from that callback. Cleanup must finish the callback before it drains the store, or the
+    /// write lands while the root is being removed.
     @MainActor
-    @Test func pendingPauseCallbackWritesBeforeRootRemoval() async throws {
-        let owner = try DownloadTestFiles(parent: DownloadTestFiles.temporaryDirectory)
-        let submissions = Mutex(0)
-        let finished = P6Acknowledgement<Bool>()
-        var queue: OperationQueue?
-        try await DownloadTestFiles.$current.withValue(owner) {
-            let fixture = try P6Fixture()
-            let store = fixture.store()
-            let session = BackgroundDownloadSession(store: store, protocolClasses: [])
-            let manager = DownloadTestFiles.manager(
-                appModel: AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "pause-cleanup")),
-                store: store, session: session, registerForBackgroundEvents: false)
-            try #require(await manager.awaitStartupRecoveryForTesting())
-            let key = try fixture.seed(store)
-            await session.debugWaitForPendingSessionQueries()
-            store.persistenceDidSubmitForP6Testing = { _ in submissions.withLock { $0 += 1 } }
-            // URLSession delivers the task list on this queue, so suspending it holds the callback.
-            queue = session.debugURLSession.delegateQueue
-            queue?.isSuspended = true
-            session.pause(ratingKey: key.ratingKey)
+    @Test func pendingPauseCallbackWritesBeforeStoreDrain() async throws {
+        let hold = P6Hold()
+        let statusAfterSessionDrain = Mutex<DownloadStatus?>(nil)
+        try await DownloadTestFiles.withScope {
+            try await P6Fixture().pauseWithHeldCheckpoint(
+                hold: hold, statusAfterSessionDrain: { status in
+                    statusAfterSessionDrain.withLock { $0 = status }
+                })
         }
-        let held = submissions.withLock { $0 }
-        Task {
-            do { try await owner.cleanup() } catch { Issue.record(error) }
-            finished.signal(true)
-        }
-        #expect(await finished.wait(seconds: 0.2) == nil)
-        #expect(FileManager.default.fileExists(atPath: owner.root.path))
-        #expect(submissions.withLock { $0 } == held)
-        queue?.isSuspended = false
-        #expect(await finished.wait(seconds: 10) == true)
-        #expect(submissions.withLock { $0 } > held)
-        #expect(!FileManager.default.fileExists(atPath: owner.root.path))
+        #expect(statusAfterSessionDrain.withLock { $0 } == .paused)
     }
 
     @Test(arguments: [0, 1, 2])
@@ -166,6 +144,36 @@ struct DownloadTestFilesTests {
         }
     }
 }
+
+private extension P6Fixture {
+    /// Leaves the pause callback waiting on a held index write. Cleanup actions run newest first:
+    /// release the write shortly after cleanup starts, drain the manager, probe, drain the store.
+    @MainActor
+    func pauseWithHeldCheckpoint(
+        hold: P6Hold, statusAfterSessionDrain: @escaping @Sendable (DownloadStatus?) -> Void
+    ) async throws {
+        let store = self.store(index: .init { data, url in
+            hold.hit()
+            try DownloadIndexFileCommitter().commit(data, to: url)
+        })
+        DownloadTestFiles.onCleanup { statusAfterSessionDrain(store.records.first?.status) }
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [])
+        let manager = DownloadTestFiles.manager(
+            appModel: AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "pause-cleanup")),
+            store: store, session: session, registerForBackgroundEvents: false)
+        DownloadTestFiles.onCleanup {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { hold.release.signal() }
+        }
+        try #require(await manager.awaitStartupRecoveryForTesting())
+        // Seed after startup recovery, which pauses a row that has no live task.
+        let key = try seed(store)
+        hold.arm()
+        session.pause(ratingKey: key.ratingKey)
+        try #require(await hold.acknowledgement.wait(seconds: 10) == true)
+        try #require(store.record(for: key)?.status == .downloading)
+    }
+}
+
 private final class StartupEnumerationRecorder: FileManager, @unchecked Sendable {
     let directories = Mutex<Set<String>>([])
     let retiredRemoved = P6Acknowledgement<Bool>()
