@@ -880,63 +880,310 @@ struct SeasonPlannerIntegrationTests {
         #expect(h.gate.firstTransferRange?.hasPrefix("bytes=3-") == true)
     }
 
-    enum RefreshOrder: CaseIterable { case freshMissing, freshMatch, staleFirst }
+    /// What the superseded first start hears after its row was paused and resumed.
+    enum StaleReply: CaseIterable { case listsPart, lacksPart, gone, unavailable }
+    /// What the resumed start hears, and whether it hears it before or after the older reply.
+    enum CurrentReply: CaseIterable {
+        case matchAfterStale, missingAfterStale, matchBeforeStale, missingBeforeStale
+        var listsPart: Bool { self == .matchAfterStale || self == .matchBeforeStale }
+        var arrivesFirst: Bool { self == .matchBeforeStale || self == .missingBeforeStale }
+    }
 
-    /// A9. A paused first start still awaits metadata. Resume can restore queued
-    /// status for the same attempt under a different supervision generation.
-    @Test(arguments: RefreshOrder.allCases)
-    func supersededSeasonRefreshCannotStartAfterResume(_ order: RefreshOrder) async throws {
-        let h = try await makeHarness("resume-refresh")
-        let id = "episode-1"
-        let (identity, first) = try await holdFirstRefresh(h, id: id)
-        let attempt = try #require(identity.attemptID)
-        // The session also publishes the no-task pause after its async task listing.
-        // Let that settle before Resume so only the two metadata responses race.
+    /// Pause a row whose start is still waiting for a reply. The session also publishes the
+    /// no-task pause after its async task listing; let that settle so only the replies race.
+    private func pauseAndSettle(_ identity: OfflineDownloadRowActionIdentity, in h: Harness) async throws {
         let paused = P6Acknowledgement<Bool>()
         let previous = h.session.onChange
         h.session.onChange = {
             previous?()
             paused.signal(true)
         }
+        defer { h.session.onChange = previous }
         try #require(h.manager.pause(identity))
         try #require(await paused.wait(seconds: 10) == true)
-        h.session.onChange = previous
-        try #require(h.store.record(for: id)?.status == .paused)
+        try #require(h.store.record(for: identity.ratingKey)?.status == .paused)
+    }
+
+    private func release(_ reply: StaleReply, id: String, in h: Harness) {
+        switch reply {
+        case .listsPart: h.gate.releaseMetadata(id: id, failing: false)
+        case .lacksPart: h.gate.releaseMetadata(id: id, failing: false, partID: 12)
+        case .gone: h.gate.releaseMetadata(id: id, failing: false, status: 404)
+        case .unavailable: h.gate.releaseMetadata(id: id, failing: true)
+        }
+    }
+
+    /// A9 (#622). A paused first start still awaits metadata. Resume restores queued status
+    /// for the same attempt under a different supervision generation, so only that generation
+    /// tells the two replies apart.
+    @Test(arguments: StaleReply.allCases, CurrentReply.allCases)
+    func supersededSeasonRefreshCannotStartAfterResume(stale: StaleReply, reply: CurrentReply) async throws {
+        let h = try await makeHarness("resume-refresh")
+        let id = "episode-1"
+        let (identity, first) = try await holdFirstRefresh(h, id: id)
+        let attempt = try #require(identity.attemptID)
+        try await pauseAndSettle(identity, in: h)
         try #require(h.manager.retry(identity))
         try #require(await waitUntil { h.gate.heldIDs == [id, id] && h.store.record(for: id)?.status == .queued })
         let second = try #require(h.manager.admission.supervised[id]?.generation)
         try #require(second != first && h.store.record(for: id)?.attemptID == attempt)
         try #require(h.store.record(for: id)?.metadata?.sourcePartID == 11)
 
-        // The older metadata lists Part 11. Only the successful control still has it on retry.
-        if order == .staleFirst {
-            h.gate.releaseMetadata(id: id, failing: false)
+        if !reply.arrivesFirst {
+            release(stale, id: id, in: h)
             try #require(await h.completions.wait(for: [first]))
-            if h.store.record(for: id)?.attemptID != attempt {
-                try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
-            }
+            let waiting = try #require(h.store.record(for: id))
+            #expect(waiting.attemptID == attempt, "the older reply replaced the row")
+            #expect(waiting.lifecycle == .admitted, "the older reply decided the row")
+            #expect(h.manager.admission.isCurrent(id, generation: second))
+            #expect(h.gate.transferPaths.isEmpty)
         }
-        h.gate.releaseMetadata(id: id, failing: false, latest: true, partID: order == .freshMatch ? 11 : 12)
+        h.gate.releaseMetadata(id: id, failing: false, latest: true, partID: reply.listsPart ? 11 : 12)
         try #require(await h.completions.wait(for: [second]))
-        if order == .freshMatch {
+        if reply.listsPart {
             try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
         }
-        if order != .staleFirst {
-            h.gate.releaseMetadata(id: id, failing: false)
+        let decided = try #require(h.store.record(for: id))
+        if reply.arrivesFirst {
+            release(stale, id: id, in: h)
             try #require(await h.completions.wait(for: [first]))
         }
+
         let current = try #require(h.store.record(for: id))
-        withKnownIssue("#622: an earlier refresh can use the re-admitted row") {
-            #expect((current.attemptID != attempt) == (order == .freshMatch))
-        } when: { order == .staleFirst }
-        if current.attemptID == attempt {
+        #expect(current.attemptID == decided.attemptID)
+        #expect(current.metadata?.sourcePartID == 11, "the saved choice is kept")
+        #expect(h.gate.metadataIDs == [id, id])
+        if reply.listsPart {
+            #expect(current.attemptID != attempt)
+            #expect(current.status != .failed)
+            #expect(h.gate.transferPaths == ["/library/parts/\(id)/file.mp4"])
+        } else {
             let key = DownloadAttemptKey(ratingKey: id, attemptID: attempt)
+            #expect(current.attemptID == attempt)
             #expect(current.status == .failed)
             #expect(h.store.lifecycleState(for: key)?.history.lastFailure == .sourceMissing)
             #expect(h.gate.transferPaths.isEmpty)
-        } else {
-            #expect(h.gate.transferPaths == ["/library/parts/\(id)/file.mp4"])
         }
+    }
+
+    /// An Original episode whose route is still unknown waits a second time, for the playback
+    /// probe. A start superseded there must not pick the route for the resumed row.
+    @Test func supersededRouteProbeCannotDecideTheResumedRow() async throws {
+        let h = try await makeHarness("resume-probe")
+        let id = "episode-1"
+        var unresolved = try plan(id, choice: .original)
+        unresolved.routeUnresolved = true
+        let result = await h.manager.commitSeasonPlan(.init(newPlans: [unresolved], retryAttempts: []))
+        try #require(result.succeeded)
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        let first = try #require(h.manager.admission.supervised[id]?.generation)
+        let attempt = try #require(h.store.record(for: id)?.attemptID)
+        h.gate.releaseMetadata(id: id, failing: false)
+        // The decision probe and the preset list.
+        try #require(await waitUntil { h.gate.heldOtherCount == 2 })
+
+        let identity = OfflineDownloadRowActionIdentity(ratingKey: id, attemptID: attempt)
+        try await pauseAndSettle(identity, in: h)
+        try #require(h.manager.retry(identity))
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        let second = try #require(h.manager.admission.supervised[id]?.generation)
+        h.gate.failOthers()
+        try #require(await h.completions.wait(for: [first]))
+        #expect(h.store.record(for: id)?.attemptID == attempt)
+        #expect(h.store.record(for: id)?.lifecycle == .admitted)
+        #expect(h.manager.admission.isCurrent(id, generation: second))
+
+        h.gate.releaseMetadata(id: id, failing: false, partID: 12)
+        try #require(await h.completions.wait(for: [second]))
+        #expect(h.store.record(for: id)?.attemptID == attempt)
+        #expect(h.store.record(for: id)?.status == .failed)
+        #expect(h.gate.transferPaths.isEmpty)
+    }
+
+    /// A start takes the slot under its new attempt before that attempt is saved. Pausing the
+    /// row it would replace must end that start as well.
+    @Test func pauseEndsAStartThatHasNotSavedItsAttempt() async throws {
+        let h = try await makeHarness("resume-seed")
+        let id = "episode-1"
+        let (identity, first) = try await holdFirstRefresh(h, id: id)
+        let unsaved = try #require(h.manager.acquireStartAttempt(
+            ratingKey: id, backend: "Plex", allowReplacingExistingActiveRow: true))
+        #expect(h.manager.startAttemptStillCurrent(unsaved, backend: "Plex", phase: "test"))
+        try await pauseAndSettle(identity, in: h)
+        try #require(h.manager.retry(identity))
+        try #require(await waitUntil { h.gate.heldIDs == [id, id] && h.store.record(for: id)?.status == .queued })
+        let second = try #require(h.manager.admission.supervised[id]?.generation)
+        #expect(!h.manager.startAttemptStillCurrent(unsaved, backend: "Plex", phase: "test"))
+
+        h.gate.releaseMetadata(id: id, failing: false, latest: true)
+        try #require(await h.completions.wait(for: [second]))
+        try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
+        h.gate.releaseMetadata(id: id, failing: false)
+        try #require(await h.completions.wait(for: [first]))
+        #expect(h.gate.transferPaths == ["/library/parts/\(id)/file.mp4"])
+    }
+
+    /// A Plex optimize waits for the audio selection before it asks for the render. Resume
+    /// reattaches the same attempt to its own poller, which the older start must leave alone.
+    @Test func supersededAudioSelectionLeavesTheResumedPrepAlone() async throws {
+        let h = try await makeHarness("resume-audio")
+        let id = "episode-1"
+        let base = try plan(id, choice: .optimize(targetName: "1080p"))
+        let selected = SeasonEpisodeDownloadPlan(
+            item: base.item, backend: .plex, choice: base.choice, mediaIndex: 0, partIndex: 0,
+            audioStreamIndex: SeasonMetadataGate.audioStreamID, mediaSourceIDOverride: nil,
+            estimatedBytes: 100, shouldStart: true)
+        let result = await h.manager.commitSeasonPlan(.init(newPlans: [selected], retryAttempts: []))
+        try #require(result.succeeded)
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        let first = try #require(h.manager.admission.supervised[id]?.generation)
+        h.gate.releaseMetadata(id: id, failing: false)
+        try #require(await waitUntil { h.gate.holdsAudioSelection })
+        let attempt = try #require(h.store.record(for: id)?.attemptID)
+        let identity = OfflineDownloadRowActionIdentity(ratingKey: id, attemptID: attempt)
+        try await pauseAndSettle(identity, in: h)
+        try #require(h.manager.retry(identity))
+        let key = DownloadAttemptKey(ratingKey: id, attemptID: attempt)
+        try #require(await waitUntil { h.manager.serverPrepPollerTaskForTesting(for: key) != nil })
+
+        h.gate.releaseAudioSelection()
+        try #require(await h.completions.wait(for: [first]))
+        #expect(h.store.record(for: id)?.attemptID == attempt)
+        #expect(h.store.record(for: id)?.status == .queued)
+        #expect(h.manager.serverPrepPollerTaskForTesting(for: key) != nil)
+        #expect(h.gate.transferPaths.isEmpty)
+    }
+
+    // MARK: - Jellyfin and Emby (#622)
+
+    /// Both read the item through `URLSession.shared`, so their requests reach the gate through
+    /// a protocol registered only for this suite's hosts.
+    private func makeMediaBrowserHarness(
+        _ label: String, beforeIndexCommit: @escaping @Sendable () throws -> Void
+    ) async throws -> Harness {
+        URLProtocol.registerClass(SeasonHostProtocol.self)
+        DownloadTestFiles.onCleanup { URLProtocol.unregisterClass(SeasonHostProtocol.self) }
+        return try await makeHarness(label, beforeIndexCommit: beforeIndexCommit, configureManager: { manager in
+            let model = manager.appModel
+            model.jellyfinServerBaseURL = model.serverBaseURL
+            model.jellyfinAccessToken = "fixture-token"
+            model.jellyfinUserID = "fixture-user"
+            model.embyServerBaseURL = model.serverBaseURL
+            model.embyAccessToken = "fixture-token"
+            model.embyUserID = "fixture-user"
+        })
+    }
+
+    private func mediaBrowserPlan(_ id: String, backend: DownloadBackendKind,
+                                  choice: DownloadIntentChoice) throws -> SeasonEpisodeDownloadPlan {
+        let data = SeasonMetadataGate.mediaBrowserItemData(id)
+        let item = backend == .jellyfin
+            ? try JSONDecoder().decode(MediaBrowserBaseItemDto<JellyfinFlavor>.self, from: data).toMediaItem()
+            : try JSONDecoder().decode(MediaBrowserBaseItemDto<EmbyFlavor>.self, from: data).toMediaItem()
+        return SeasonEpisodeDownloadPlan(
+            item: try #require(item), backend: backend, choice: choice, mediaIndex: 0, partIndex: 0,
+            audioStreamIndex: nil, mediaSourceIDOverride: SeasonMetadataGate.mediaSourceID,
+            estimatedBytes: 100, shouldStart: true)
+    }
+
+    /// Jellyfin and Emby share the planner's refresh. Their Resume does not read the item again,
+    /// so the older reply can only reach the row while Resume is still being saved. Hold that write.
+    @Test(arguments: [DownloadBackendKind.jellyfin, .emby], [StaleReply.listsPart, .lacksPart])
+    func supersededMediaBrowserRefreshCannotDecideTheResumedRow(
+        backend: DownloadBackendKind, stale: StaleReply) async throws {
+        let hold = P6Hold()
+        defer { hold.release.signal() }
+        let h = try await makeMediaBrowserHarness("resume-\(backend.rawValue)", beforeIndexCommit: { hold.hit() })
+        let episode = "episode-1"
+        let id = DownloadRecordIdentity.recordKey(for: episode, backend: backend)
+        let result = await h.manager.commitSeasonPlan(.init(
+            newPlans: [try mediaBrowserPlan(episode, backend: backend, choice: .original)], retryAttempts: []))
+        try #require(result.succeeded)
+        try #require(await waitUntil { h.gate.heldIDs == [episode] })
+        let first = try #require(h.manager.admission.supervised[id]?.generation)
+        let attempt = try #require(h.store.record(for: id)?.attemptID)
+        let identity = OfflineDownloadRowActionIdentity(ratingKey: id, attemptID: attempt)
+        try await pauseAndSettle(identity, in: h)
+        let second = try await resumeHoldingItsWrite(identity, hold: hold, in: h)
+        try #require(second != first)
+
+        release(stale, id: episode, in: h)
+        try #require(await h.completions.wait(for: [first]))
+        #expect(h.store.record(for: id)?.attemptID == attempt, "the older reply replaced the row")
+        #expect(h.store.record(for: id)?.lifecycle == .admitted, "the older reply decided the row")
+
+        hold.release.signal()
+        if backend == .emby {
+            try #require(await waitUntil { h.gate.heldNegotiationCount == 1 })
+            h.gate.releaseNegotiation()
+        }
+        try #require(await h.completions.wait(for: [second]))
+        try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
+        #expect(h.gate.transferPaths.count == 1)
+        #expect(h.gate.metadataIDs == [episode])
+        #expect(h.store.record(for: id)?.attemptID != attempt)
+        #expect(h.store.record(for: id)?.status != .failed)
+        #expect(h.store.record(for: id)?.metadata?.mediaSourceID == SeasonMetadataGate.mediaSourceID)
+    }
+
+    /// Both can wait again after the item refresh, for PlaybackInfo. A failure of the older
+    /// request must leave the paused, or since resumed, row alone.
+    @Test(arguments: [DownloadBackendKind.jellyfin, .emby], [false, true])
+    func supersededNegotiationErrorLeavesTheRowAlone(backend: DownloadBackendKind, resumed: Bool) async throws {
+        let hold = P6Hold()
+        defer { hold.release.signal() }
+        let h = try await makeMediaBrowserHarness("negotiate-\(backend.rawValue)", beforeIndexCommit: { hold.hit() })
+        let episode = "episode-1"
+        let id = DownloadRecordIdentity.recordKey(for: episode, backend: backend)
+        // Only a Jellyfin transcode negotiates; Emby always does.
+        let choice: DownloadIntentChoice = backend == .emby
+            ? .original : .optimize(targetName: DownloadPresetPolicy.jellyfinDefaultDownloadPreset)
+        let result = await h.manager.commitSeasonPlan(.init(
+            newPlans: [try mediaBrowserPlan(episode, backend: backend, choice: choice)], retryAttempts: []))
+        try #require(result.succeeded)
+        try #require(await waitUntil { h.gate.heldIDs == [episode] })
+        let first = try #require(h.manager.admission.supervised[id]?.generation)
+        h.gate.releaseMetadata(id: episode, failing: false)
+        try #require(await waitUntil { h.gate.heldNegotiationCount == 1 })
+        let attempt = try #require(h.store.record(for: id)?.attemptID)
+        let identity = OfflineDownloadRowActionIdentity(ratingKey: id, attemptID: attempt)
+        try await pauseAndSettle(identity, in: h)
+        let second = resumed ? try await resumeHoldingItsWrite(identity, hold: hold, in: h) : nil
+
+        h.gate.releaseNegotiation(status: 500)
+        try #require(await h.completions.wait(for: [first]))
+        #expect(h.store.record(for: id)?.attemptID == attempt)
+        #expect(h.store.record(for: id)?.lifecycle == (resumed ? .admitted : .paused))
+        let key = DownloadAttemptKey(ratingKey: id, attemptID: attempt)
+        #expect(h.store.lifecycleState(for: key)?.history.lastFailure == nil)
+        guard let second else {
+            #expect(h.gate.transferPaths.isEmpty)
+            return
+        }
+        hold.release.signal()
+        try #require(await waitUntil { h.gate.heldNegotiationCount == 1 })
+        h.gate.releaseNegotiation()
+        try #require(await h.completions.wait(for: [second]))
+        try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
+        #expect(h.gate.transferPaths.count == 1)
+        #expect(h.store.record(for: id)?.status != .failed)
+    }
+
+    /// Resume, stopping while its index write is held: the row already shows the paused attempt
+    /// as queued again, and the new start has not replaced that attempt yet.
+    private func resumeHoldingItsWrite(_ identity: OfflineDownloadRowActionIdentity, hold: P6Hold,
+                                       in h: Harness) async throws -> UUID {
+        let flushed = await h.store.flushPersistence(timeout: 10)
+        guard case .committed = flushed else {
+            Issue.record("The pause did not commit: \(flushed)")
+            throw CancellationError()
+        }
+        hold.arm()
+        try #require(h.manager.retry(identity))
+        try #require(await hold.acknowledgement.wait(seconds: 10) == true)
+        let row = try #require(h.store.record(for: identity.ratingKey))
+        try #require(row.lifecycle == .admitted && row.attemptID == identity.attemptID)
+        return try #require(h.manager.admission.supervised[identity.ratingKey]?.generation)
     }
 
     /// A6. Both plans are explicitly confirmed while the only slot is occupied.
@@ -1228,7 +1475,14 @@ struct SeasonPlannerIntegrationTests {
     }
 }
 
-/// Holds actual Plex metadata responses at URLSession's transport boundary, one per episode, so
+/// Routes `URLSession.shared` to this suite's fixture hosts and nothing else.
+private final class SeasonHostProtocol: TestURLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host?.hasSuffix(".season.test.invalid") == true
+    }
+}
+
+/// Holds actual metadata responses at URLSession's transport boundary, one per episode, so
 /// concurrent admissions can be observed and released independently. Transfer requests
 /// stay pending until a test supplies a local response or cancels the task.
 private final class SeasonMetadataGate: @unchecked Sendable {
@@ -1239,6 +1493,10 @@ private final class SeasonMetadataGate: @unchecked Sendable {
     private var metadata: [String] = []
     private var transfers: [TestHeldURLRequest] = []
     private var unexpected: [String] = []
+    private var negotiations: [TestHeldURLRequest] = []
+    private var others: [TestHeldURLRequest] = []
+    private var audioSelection: TestHeldURLRequest?
+    var holdsAudioSelection: Bool { lock.withLock { audioSelection != nil } }
     /// The first still-held metadata request, in arrival order.
     var heldID: String? { lock.withLock { held.first?.id } }
     var heldIDs: [String] { lock.withLock { held.map(\.id) } }
@@ -1247,24 +1505,40 @@ private final class SeasonMetadataGate: @unchecked Sendable {
     var firstTransferRange: String? { lock.withLock { transfers.first?.range } }
     var lastTransfer: TestHeldURLRequest? { lock.withLock { transfers.last } }
     var unexpectedPaths: [String] { lock.withLock { unexpected } }
+    /// Jellyfin or Emby PlaybackInfo requests still waiting for an answer.
+    var heldNegotiationCount: Int { lock.withLock { negotiations.count } }
+    /// Requests outside the metadata, PlaybackInfo and transfer routes, for example a probe.
+    var heldOtherCount: Int { lock.withLock { others.count } }
 
     func receive(_ request: TestHeldURLRequest) {
         defer { events.signal() }
-        let path = request.request.url!.path
+        let url = request.request.url!
+        let path = url.path
+        let isMediaBrowserItem = url.deletingLastPathComponent().lastPathComponent == "Items"
         lock.withLock {
-            if path.hasPrefix("/library/metadata/") {
+            if path.hasPrefix("/library/metadata/") || isMediaBrowserItem {
                 let id = request.request.url!.lastPathComponent
                 metadata.append(id)
                 held.append((id, request))
-            } else if path.hasPrefix("/library/parts/") {
+            } else if path.hasPrefix("/library/parts/"), request.request.httpMethod == "PUT" {
+                audioSelection = request
+            } else if url.lastPathComponent == "ActiveEncodings" {
+                request.finish(status: 204) // Encoder cleanup during teardown.
+            } else if path.hasPrefix("/library/parts/")
+                        || path.contains("/Videos/") && url.lastPathComponent.hasPrefix("stream.") {
                 transfers.append(request)
+            } else if url.lastPathComponent == "PlaybackInfo" {
+                negotiations.append(request)
             } else {
                 unexpected.append(path)
+                others.append(request)
             }
         }
     }
     /// Select the oldest matching request unless a resumed refresh must win the race.
-    func releaseMetadata(id: String? = nil, failing: Bool, latest: Bool = false, partID: Int = 11) {
+    /// Any `partID` other than 11 answers without the chosen version.
+    func releaseMetadata(id: String? = nil, failing: Bool, latest: Bool = false, partID: Int = 11,
+                         status: Int = 200) {
         let request: TestHeldURLRequest? = lock.withLock {
             let index: Int?
             if let id {
@@ -1280,15 +1554,56 @@ private final class SeasonMetadataGate: @unchecked Sendable {
             request.fail(URLError(.cannotParseResponse))
             return
         }
-        let item = Self.itemData(url.lastPathComponent, partID: partID)
-        let data = Data("{\"MediaContainer\":{\"Metadata\":[".utf8) + item + Data("]}}".utf8)
-        request.finish(status: 200, body: data, headers: ["Content-Type": "application/json"])
+        let data: Data
+        if url.path.hasPrefix("/library/metadata/") {
+            let item = Self.itemData(url.lastPathComponent, partID: partID)
+            data = Data("{\"MediaContainer\":{\"Metadata\":[".utf8) + item + Data("]}}".utf8)
+        } else {
+            data = Self.mediaBrowserItemData(url.lastPathComponent, listsSource: partID == 11)
+        }
+        request.finish(status: status, body: data, headers: ["Content-Type": "application/json"])
+    }
+    /// Answer the oldest PlaybackInfo request with a directly playable source.
+    func releaseNegotiation(status: Int = 200) {
+        let request: TestHeldURLRequest? = lock.withLock {
+            negotiations.isEmpty ? nil : negotiations.removeFirst()
+        }
+        let body = """
+        {"PlaySessionId":"fixture-session","MediaSources":[{"Id":"\(Self.mediaSourceID)","Protocol":"File",
+         "Container":"mp4","Size":100,"VideoCodec":"h264","SupportsDirectPlay":true,"SupportsDirectStream":true,
+         "SupportsTranscoding":true,"MediaStreams":[]}]}
+        """
+        request?.finish(status: status, body: Data(body.utf8), headers: ["Content-Type": "application/json"])
+    }
+    func releaseAudioSelection() {
+        let request = lock.withLock { () -> TestHeldURLRequest? in
+            defer { audioSelection = nil }
+            return audioSelection
+        }
+        request?.finish(status: 200)
+    }
+    static let audioStreamID = 21
+    func failOthers() {
+        let requests = lock.withLock { () -> [TestHeldURLRequest] in
+            defer { others.removeAll() }
+            return others
+        }
+        for request in requests { request.fail(URLError(.cannotParseResponse)) }
+    }
+    static let mediaSourceID = "source-11"
+    /// Canonical Jellyfin/Emby Part ids are positions, so a missing version is an empty list.
+    static func mediaBrowserItemData(_ id: String, listsSource: Bool = true) -> Data {
+        let source = #"{"Id":"\#(mediaSourceID)","Container":"mp4","Size":100,"MediaStreams":[]}"#
+        return Data("""
+        {"Id":"\(id)","Name":"Episode fixture","Type":"Episode","MediaSources":[\(listsSource ? source : "")]}
+        """.utf8)
     }
     static func itemData(_ id: String, partID: Int = 11) -> Data {
         let source = partID == 11 ? id : "replacement"
         return Data("""
         {"ratingKey":"\(id)","key":"/library/metadata/\(id)","title":"Episode fixture","type":"episode",
-         "Media":[{"id":1,"container":"mp4","Part":[{"id":\(partID),"key":"/library/parts/\(source)/file.mp4","container":"mp4","size":100}]}]}
+         "Media":[{"id":1,"container":"mp4","Part":[{"id":\(partID),"key":"/library/parts/\(source)/file.mp4","container":"mp4","size":100,
+           "Stream":[{"id":\(audioStreamID),"streamType":2,"index":1,"codec":"aac"}]}]}]}
         """.utf8)
     }
 }
