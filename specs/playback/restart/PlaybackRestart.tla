@@ -3,7 +3,6 @@
 \* MODELS: Labstream/Shared/Player/PlaybackRestartIntent.swift
 \* MODELS: Labstream/Shared/Player/PlaybackPositionModels.swift
 \* MODELS: Labstream/Shared/Player/PlayerChromeInteraction.swift
-\* MODELS: PMSKit/Sources/PMSKit/Transcode/SeekRestartBudget.swift
 \* MODELS: PMSKit/Sources/PMSKit/Transcode/FinalTargetRebuildPolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Transcode/AdaptiveBitratePolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/RemoteStreamLifecyclePolicy.swift
@@ -23,7 +22,8 @@
 (*             ObservePlaying, SessionExpiredReopen, HealthyHeartbeat,    *)
 (*             ReadyToPlay, ResumeSeekComplete, SeekComplete,              *)
 (*             ScrubberTick                                                *)
-(*   Timers    SeekSettle (finalTargetSettleTask), RetryProceeds and       *)
+(*   Timers    SeekSettle (finalTargetSettleTask), RestartSpacingElapsed,  *)
+(*             RetryProceeds and                                           *)
 (*             RetryBails (failureRetryTask after                          *)
 (*             waitForPendingStopRequests)                                 *)
 (*   Task      the playbackTask of one start or restart, current or        *)
@@ -54,7 +54,8 @@ EXTENDS PlaybackControllerOps, TLC
 CONSTANTS
     \* Bounds.
     MaxUserActions,   \* seeks, quality changes, pauses and Retry taps
-    RestartBudget,    \* SeekRestartBudget.burstLimit, inside one burst window
+    RestartBudget,    \* FinalTargetRebuildPolicy.limit: rebuilds in a minute
+                      \* before the next one waits longer
     AbrRungs,         \* adaptive-bitrate rungs below the user's cap
     AbrMaxChanges,    \* AdaptiveBitratePolicy.maxChangesPerWindow, inside one
                       \* change window
@@ -92,7 +93,13 @@ CONSTANTS
     SeekHoldMutation,      \* release early, skip the ceiling or keep an earlier target's timer
     ResumeSeekGuarded,
     RetryPreservesPause,
-    EscalateOnExhaustedBudget,
+    AtRestartLimit,
+        \* What a jump past the limit does.  "wait": it keeps its timer until
+        \* an older rebuild leaves the window (the code since #694).
+        \* "fail": surfaceFailure (before).  "ignore": it restarts at once.
+    RestartsRefillBudget,
+        \* TRUE: every other restart hands back the whole limit (before
+        \* #538 was fixed).  FALSE: nothing but time does.
     StartupRetryOneShot,
     CleanupClearsProxySlot,
     CloseSendsFinalStop,
@@ -133,6 +140,7 @@ ASSUME /\ MaxUserActions \in Nat
        /\ RestartBudget \in Nat
        /\ SeekTickStep \in {1, SeekDeadline}
        /\ SeekHoldMutation \in {"none", "noCeiling", "oldTimer", "early", "armOnReload", "onlyPlaying"}
+       /\ AtRestartLimit \in {"wait", "fail", "ignore"}
        /\ AbrRungs \in Nat
        /\ AbrMaxChanges \in Nat
        /\ AutoRestartBound \in Nat
@@ -146,7 +154,7 @@ ASSUME /\ MaxUserActions \in Nat
                     StopLatchPerSession, StopDetachesFirst,
                     AttachChecksGeneration, SeekClearChecksGeneration,
                     ResumeSeekGuarded, RetryPreservesPause,
-                    EscalateOnExhaustedBudget, StartupRetryOneShot,
+                    RestartsRefillBudget, StartupRetryOneShot,
                     CleanupClearsProxySlot, CloseSendsFinalStop,
                     RetryJoinsPendingStops, CancelDropsAnswer,
                     FixProxyRecheck,
@@ -172,7 +180,7 @@ VARIABLES
     rung,           \* downshifts the adaptive-bitrate policy still has
     abrLeft,        \* changes AdaptiveBitratePolicy still allows in the window
     autoRun,        \* ghost: restarts in a row with no user action
-    seekRun,        \* ghost: seek rebuilds since the budget was last reset
+    seekRun,        \* ghost: seek rebuilds still inside the window
     userLeft,       \* user actions left
     starts,         \* tasks started, all controllers: one session id each
     breach,         \* ghost: fencing breaks seen so far
@@ -406,17 +414,13 @@ RestartCore(c, rb) ==
                    resumeDone, wantPause>>
 
 \* The steps of a PlaybackRestartPlan every intent has: resetFinalTarget
-\* (which also resets the restart budget) and rearmStartupDeadlineRetry.
-\* `user`: the reset comes from explicit user intent (Retry, a quality or
-\* track change, Close).  The ghost seekRun measures the budget against
-\* SeekRestartBudget's contract, "reset() on explicit user intent"
-\* (SeekRestartBudget.swift 17), so only those reset it; the code's own
-\* budget is reset by every caller (Finding-UnattendedRestartResetsSeekBudget).
-PlanResetG(c, user) ==
-    /\ budget' = Upd(budget, c, RestartBudget)
+\* and rearmStartupDeadlineRetry.  The rebuilds of the last minute stay
+\* counted, whoever asked for the restart (#538).
+PlanReset(c) ==
+    /\ budget' = Upd(budget, c,
+           IF RestartsRefillBudget THEN RestartBudget ELSE budget[c])
     /\ pendingTarget' = Upd(pendingTarget, c, FALSE)
-    /\ seekRun' = Upd(seekRun, c, IF user THEN 0 ELSE seekRun[c])
-PlanReset(c) == PlanResetG(c, TRUE)
+    /\ UNCHANGED seekRun
 
 \* sendTranscodeStop / stopRemoteSessionIfNeeded would send a stop now.
 FinalStopNeeded(c) ==
@@ -437,8 +441,7 @@ FinalStopTickets(c) ==
 \* What stop() and surfaceFailure share.  `inTask`: the failure is raised
 \* by the current task itself, which then returns.  `join`: the cancelled
 \* task is appended to pendingStopTasks.  `send`: server stops go out.
-\* `user`: stop() is user intent, surfaceFailure is not.
-Terminal(c, inTask, join, send, user) ==
+Terminal(c, inTask, join, send) ==
     /\ gen[c] < MaxGeneration
     /\ gen' = Upd(gen, c, gen[c] + 1)
     /\ unwinding' =
@@ -462,7 +465,7 @@ Terminal(c, inTask, join, send, user) ==
     /\ latch' = Upd(latch, c, send \/ latch[c])
     /\ seekHold' = Upd(seekHold, c, HoldClear(c))
     /\ settle' = Upd(settle, c, 0)
-    /\ PlanResetG(c, user)
+    /\ PlanReset(c)
     /\ playing' = Upd(playing, c, FALSE)
     /\ breach' = Upd(breach, c, IF inTask THEN breach[c] ELSE CancelBreach(c))
 
@@ -470,7 +473,7 @@ Terminal(c, inTask, join, send, user) ==
 \* stays open, so the bound keeps a generation for the Close after it.
 SurfaceFailure(c, inTask) ==
     /\ gen[c] + RestartRoom - 1 <= MaxGeneration
-    /\ Terminal(c, inTask, TRUE, TRUE, FALSE)
+    /\ Terminal(c, inTask, TRUE, TRUE)
     /\ failed' = Upd(failed, c, TRUE)
     /\ item' = Upd(item, c, Detached(c))
     /\ UNCHANGED <<itemGen, paused, jellyfinWindow, life, retryGen, seekDone,
@@ -677,7 +680,7 @@ RetryBails(c) ==
 Close(c) ==
     /\ UNCHANGED expiryVars
     /\ life[c] = "open"
-    /\ Terminal(c, FALSE, FixJoinCancelledTasks, CloseSendsFinalStop, TRUE)
+    /\ Terminal(c, FALSE, FixJoinCancelledTasks, CloseSendsFinalStop)
     /\ life' = Upd(life, c, IF StopDetachesFirst THEN "closed" ELSE "closing")
     /\ item' = Upd(item, c, IF StopDetachesFirst THEN Detached(c) ELSE item[c])
     /\ retryGen' = Upd(retryGen, c, 0)
@@ -713,7 +716,7 @@ Fail(c) ==
 
 \* handleStallTimeout: a downshift while the adaptive-bitrate policy has a
 \* lower rung and a change left in its window (intent adaptiveBitrate),
-\* then the Retry overlay.  The reset is not user intent.
+\* then the Retry overlay.
 StallWatchdog(c) ==
     /\ UNCHANGED expiryVars
     /\ AutoRecovery
@@ -722,7 +725,7 @@ StallWatchdog(c) ==
     /\ ~failed[c] /\ ~paused[c]
     /\ IF rung[c] > 0 /\ abrLeft[c] > 0
        THEN /\ RestartCore(c, FALSE)
-            /\ PlanResetG(c, FALSE)
+            /\ PlanReset(c)
             /\ startupArmed' = Upd(startupArmed, c, TRUE)
             /\ rung' = Upd(rung, c, rung[c] - 1)
             /\ abrLeft' = Upd(abrLeft, c, abrLeft[c] - 1)
@@ -741,7 +744,7 @@ StartupDeadline(c) ==
     /\ ~failed[c]
     /\ IF startupArmed[c]
        THEN /\ RestartCore(c, FALSE)
-            /\ PlanResetG(c, FALSE)
+            /\ PlanReset(c)
             /\ startupArmed' = Upd(startupArmed, c, ~StartupRetryOneShot)
             /\ autoRun' = Upd(autoRun, c, autoRun[c] + 1)
             /\ breach' = Upd(breach, c, CancelBreach(c))
@@ -761,7 +764,7 @@ AbrSwitch(c) ==
     /\ rung[c] < AbrRungs
     /\ abrLeft[c] > 0
     /\ RestartCore(c, FALSE)
-    /\ PlanResetG(c, FALSE)
+    /\ PlanReset(c)
     /\ startupArmed' = Upd(startupArmed, c, TRUE)
     /\ rung' = Upd(rung, c, rung[c] + 1)
     /\ abrLeft' = Upd(abrLeft, c, abrLeft[c] - 1)
@@ -807,7 +810,7 @@ SessionExpiredReopen(c) ==
     /\ ExpiryItem(c)
     /\ IF expiryArmed[c] /\ (sawPlayback[c] \/ ~ExpiryRequiresPlayback)
        THEN /\ RestartCore(c, FALSE)
-            /\ PlanResetG(c, FALSE)
+            /\ PlanReset(c)
             /\ startupArmed' = Upd(startupArmed, c, TRUE)
             /\ autoRun' = Upd(autoRun, c, autoRun[c] + 1)
             /\ retryGen' = Upd(retryGen, c, 0)
@@ -896,7 +899,14 @@ PollHold(c, next) ==
     /\ UNCHANGED <<serverVars, gen, itemGen, item, task, unwinding, budget,
                    paused, proxy, pendingStops, jellyfinWindow, ownVars, expiryVars>>
 
-SeekLanded(c) == item[c] = "attached" /\ PollHold(c, HoldClear(c))
+\* While a jump waits on Plex the old scene still plays, so its clock and
+\* its .playing say nothing about that jump (isJumpWaiting).
+JumpWaiting(c) == PlexStreaming /\ settle[c] # 0 /\ settle[c] = gen[c] /\ pendingTarget[c]
+
+SeekLanded(c) ==
+    /\ item[c] = "attached"
+    /\ ~JumpWaiting(c)
+    /\ PollHold(c, HoldClear(c))
 
 \* tickCustomScrubberClock checks elapsed uptime even while not playing.
 \* Fairness is on observation. It cannot force a missing release.
@@ -910,9 +920,32 @@ ScrubberTick(c) ==
                      [hold EXCEPT !.elapsed = SeekDeadline]
                 [] OTHER -> SeekHoldAfterPoll(hold, SeekTickStep))
 
+\* A jump past the limit: the policy answers .deferred, and the timer is
+\* set again for the rest of the wait.
+AtLimit(c) == budget[c] = 0 /\ AtRestartLimit = "wait"
+
+\* Time passes until the policy allows one more rebuild.  In the code that
+\* is ten seconds after the last one, at most ten in any minute.  The model
+\* has no clock: it lets one rebuild leave the window.  Only a waiting jump
+\* can tell the difference, so the step is taken only then.
+RestartSpacingElapsed(c) ==
+    /\ UNCHANGED expiryVars
+    /\ settle[c] # 0 /\ settle[c] = gen[c]
+    /\ pendingTarget[c] /\ ~failed[c] /\ ~RebuildActive(c)
+    /\ AtLimit(c) /\ RestartBudget > 0
+    /\ budget' = Upd(budget, c, 1)
+    /\ seekRun' = Upd(seekRun, c, seekRun[c] - 1)
+    /\ UNCHANGED <<serverVars, gen, itemGen, item, task, unwinding, seekHold,
+                   paused, proxy, pendingStops, jellyfinWindow, life, failed,
+                   cur, latch, retryGen, seekDone, resumeGen, resumeDone,
+                   playing, wantPause, settle, pendingTarget, startupArmed,
+                   rung, abrLeft, autoRun, userLeft, starts, breach>>
+
 \* finalTargetSettleTask wakes after its debounce, which is zero for a
-\* single jump on a settled stream (#683): no step here waits for it.  The cooldown answer
-\* of the budget (.deferred) only re-arms the same timer and is left out.
+\* single jump on a settled stream (#683): no step here waits for it.  The
+\* two-second .deferred answer only sets the same timer again and is left
+\* out.  Every rebuild here is the user's.  Jumps the player makes by itself
+\* (handleSeekJump) and their own limit are tested in PMSKit.
 SeekSettle(c) ==
     /\ UNCHANGED expiryVars
     /\ settle[c] # 0
@@ -945,9 +978,10 @@ SeekSettle(c) ==
                            retryGen, seekDone, resumeGen, resumeDone,
                            playing, wantPause, pendingTarget, startupArmed,
                            rung, abrLeft, autoRun, seekRun, userLeft, starts, breach>>
-       ELSE IF budget[c] = 0 /\ EscalateOnExhaustedBudget
-       THEN \* .escalate: surfaceFailure, "Playback keeps falling behind"
-            SurfaceFailure(c, FALSE)
+       ELSE IF AtLimit(c)
+       THEN FALSE \* .deferred: RestartSpacingElapsed comes first.
+       ELSE IF budget[c] = 0 /\ AtRestartLimit = "fail"
+       THEN SurfaceFailure(c, FALSE)
        ELSE \* .start: beginStreaming as a final-target rebuild
             /\ RestartCore(c, TRUE)
             /\ budget' = Upd(budget, c,
@@ -1157,7 +1191,8 @@ Next ==
           \/ Fail(c) \/ NegotiateFails(c)
           \/ StallWatchdog(c) \/ StartupDeadline(c) \/ AbrSwitch(c)
           \/ ObservePlaying(c) \/ SessionExpiredReopen(c) \/ HealthyHeartbeat(c)
-          \/ ReadyToPlay(c) \/ SeekSettle(c) \/ SeekLanded(c) \/ ScrubberTick(c)
+          \/ ReadyToPlay(c) \/ SeekSettle(c) \/ RestartSpacingElapsed(c)
+          \/ SeekLanded(c) \/ ScrubberTick(c)
           \/ \E g \in seekDone[c] : SeekComplete(c, g)
           \/ \E g \in resumeDone[c] : ResumeSeekComplete(c, g)
           \/ TaskStep(c)
@@ -1177,6 +1212,7 @@ Fairness ==
           /\ WF_vars(RetryProceeds(c))
           /\ WF_vars(RetryBails(c))
           /\ WF_vars(SeekSettle(c))
+          /\ WF_vars(RestartSpacingElapsed(c))
           /\ WF_vars(ScrubberTick(c))
           /\ WF_vars(CloseDetach(c))
           /\ WF_vars(\E g \in seekDone[c] : SeekComplete(c, g))
@@ -1221,12 +1257,21 @@ SeekIntentSurvivesAttach ==
 SeekHoldFencing ==
     \A c \in Controllers : B("staleSeekRelease") \notin breach[c]
 
-\* An exhausted budget stops recovery, and restarts with no user action
-\* are bounded.  Both are counts kept beside the code's own counters.
+\* Rebuilds inside one window stay within the limit, and restarts with no
+\* user action are bounded.  Both are counts kept beside the code's own.
 BoundedRestarts ==
     [][\A c \in Controllers :
            /\ seekRun'[c] <= RestartBudget
            /\ autoRun'[c] <= AutoRestartBound]_vars
+
+\* The limit never ends playback (#694).  For runs in which nothing else
+\* can fail.
+NoFailure == \A c \in Controllers : ~failed[c]
+
+\* A jump that waits is carried out, replaced by a newer target or dropped
+\* by a restart or Close.
+WaitingJumpRuns ==
+    \A c \in Controllers : pendingTarget[c] ~> ~pendingTarget[c]
 
 \* The session-expiry reopen is one-shot until sustained playback re-arms
 \* it: never two automatic expiry reopens without a period of real

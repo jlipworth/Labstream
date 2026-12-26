@@ -235,7 +235,7 @@ history); this section records the program-level outcome.
 | #535 | A reopen while the consent choice shows leaves it undismissable | needs repro | open, pinned |
 | #536 | Server behaviours that decide the conditional findings | checklist | open |
 | #537 | A reopen cancelled after the server minted its session leaks it | conditional on PlaybackInfo starting an encoder | open |
-| #538 | Unattended restarts reset the seek-rebuild budget | unconditional, low | open |
+| #538 | Unattended restarts reset the seek-rebuild budget | unconditional, low | **fixed** |
 | #539 | Retry's stop join gave up at the request timeout | unconditional (Jellyfin), conditional (Plex) | **fixed** |
 | #540 | Plex: the consent choice can show while the copy job runs | unconditional | open |
 

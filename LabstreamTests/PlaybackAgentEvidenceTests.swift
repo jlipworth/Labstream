@@ -184,6 +184,7 @@ struct PlaybackAgentEvidenceTests {
 
         loadItem()
         controller.performUserSeek(toMs: 120_000)               // Under two seconds later.
+        #expect(!controller.isJumpWaiting)                      // Plex only (#694).
         #expect(await !eventually(within: 0.1) { restarts.count > 1 })
 
         controller.lastRestartUptime = ProcessInfo.processInfo.systemUptime - 2

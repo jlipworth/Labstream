@@ -241,6 +241,7 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
 | Resume begins at the expected offset and respects resume-rewind preference | [ ] | [ ] | [ ] | [ ] |
 | Play/pause, relative seek, scrub-to-final-target, and Close are deterministic | [ ] | [ ] | [ ] | [ ] |
 | Rapid opposite relative jumps compose against the newest held target, not stale player time | [ ] | [ ] | [ ] | [ ] |
+| Eight chapter jumps a few seconds apart in a converted film all play the right scene. On Plex the later ones may wait up to ten seconds with a spinner (#694) | [ ] | [ ] | [ ] | [ ] |
 | Jellyfin HLS copy and transcode both resume after a deep seek. Check moving video, advancing time, positive buffer and preservation of explicit pause | [ ] | [ ] | [ ] | [ ] |
 | Emby audio/quality/deep-seek reopen awaits old-session acknowledgement; failed stop blocks replacement and Retry preserves position | [ ] | [ ] | [ ] | [ ] |
 | Audio/subtitle selection matches the running stream and survives applicable reopen | [ ] | [ ] | [ ] | [ ] |

@@ -95,7 +95,7 @@ def buffer_ahead(lines: list[str]) -> float | None:
     return None
 
 
-def check_seek(app: App, picture: Path, chapter: int, duration: int) -> str:
+def check_seek(app: App, picture: Path, chapter: int, duration: int, check_buffer: bool = True) -> str:
     """Amber Coast has five two-minute chapters. Verify both playback and the new buffer sample."""
     minute = 2 * (chapter - 1)
     target = minute * 60
@@ -107,10 +107,15 @@ def check_seek(app: App, picture: Path, chapter: int, duration: int) -> str:
     app.ui(*reveal)
     # A held seek can display the requested time before the player actually lands.
     deadline = time.monotonic() + 30
-    first = None
+    first, polls = None, 0
     while True:
         lines = app.lines()
+        polls += 1
+        if polls == 12 and not check_buffer:  # A jump that waits (#694) shows the old scene here.
+            app.ui("capture", "--output", prefix.with_suffix(".wait.png"))
         now = player_seconds(lines)
+        if polls == 12 and now is not None and not target <= now < target + 30:
+            raise CheckFailed(f"the timeline shows {now}s instead of the jump to {minute}:00")
         if now is not None and target <= now < target + 30:
             # Resume can start inside this same chapter. Discard the pre-seek
             # reading as soon as the clock jumps back to the chapter boundary.
@@ -124,6 +129,8 @@ def check_seek(app: App, picture: Path, chapter: int, duration: int) -> str:
             app.ui(*reveal)
         time.sleep(0.25)
     app.ui("capture", "--output", prefix.with_suffix(".png"))
+    if not check_buffer:
+        return f"{minute}:00 played"
     # Resuming playback can rearm auto-hide while the screenshot is being taken.
     app.ui(*reveal)
     app.ui("press", "--identifier", "playback.menu.stats")
@@ -203,6 +210,12 @@ def check_film(app: App, backend: str, film: media.Movie, check_seeks: bool = Fa
         try:
             for chapter in (5, 2):
                 results.append(check_seek(app, picture, chapter, film.seconds))
+            # Plex used to end playback at the sixth restart within a minute (#694).
+            for jump, chapter in enumerate((5, 2, 4, 2, 5, 2, 4, 2), start=1):
+                numbered = picture.with_name(f"{picture.stem}-jump-{jump}.png")
+                began = time.monotonic()
+                outcome = check_seek(app, numbered, chapter, film.seconds, check_buffer=False)
+                results.append(f"{outcome} after {time.monotonic() - began:.0f}s")
         except CheckFailed:
             app.ui("capture", "--output", picture.with_suffix(".seek-failed.png"), required=False)
             raise
@@ -226,7 +239,7 @@ def main() -> int:
                         help="bitrate cap; 0 (default) asks for Original, 8000 is the app's own remote default")
     parser.add_argument("--skip-build", action="store_true", help="reuse the staged app")
     parser.add_argument("--check-seeks", action="store_true",
-                        help="play Amber Coast and verify the clock and buffer after forward and backward chapter jumps")
+                        help="play Amber Coast and verify the clock and buffer after forward and backward chapter jumps, then make eight more in a row")
     parser.add_argument("--vm", action="store_true", help="run in a throwaway macOS VM on this Mac")
     parser.add_argument("--inside-vm", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
