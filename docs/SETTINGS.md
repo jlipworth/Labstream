@@ -40,7 +40,7 @@ What appears here depends on the active backend.
 
 | Setting | What it does | Default | Platforms |
 | --- | --- | --- | --- |
-| **Home / Local Quality** | Maximum video quality when the selected Plex connection is local to your network. **Original (Direct Stream)** plays the source video without re-encoding when possible; **Maximum (Transcode)** asks the server to re-encode at the highest quality; the numbered choices (2 Mbps · 720p through 40 Mbps · 4K) cap the bitrate. | Original (Direct Stream) | All |
+| **Home / Local Quality** | Maximum video quality when the selected Plex connection is local to your network. Labstream checks the connection again when your network changes, and the next video uses the matching setting. **Original (Direct Stream)** plays the source video without re-encoding when possible; **Maximum (Transcode)** asks the server to re-encode at the highest quality; the numbered choices (2 Mbps · 720p through 40 Mbps · 4K) cap the bitrate. | Original (Direct Stream) | All |
 | **Internet / Remote Quality** | The same choices, applied when the Plex connection is remote. Jellyfin and Emby currently always use this setting. | 8 Mbps · 1080p | All |
 | **Auto Play Up Next** | When a TV episode ends, automatically starts the next one. Up Next is currently available for Plex episodes. | On | All |
 | **Up Next Countdown** | How long the Up Next card counts down before playing the next episode: Immediate, 5s, 10s, 15s, 30s, or 60s. Unavailable when Auto Play Up Next is off. | 10s | All |

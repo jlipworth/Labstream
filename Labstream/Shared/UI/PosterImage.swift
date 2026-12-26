@@ -44,6 +44,8 @@ struct PosterImage: View {
 
     @State private var loaded: Image?
     @State private var failed = false
+    /// Raised when the server moved to another address after this image failed at the old one.
+    @State private var addressRetries = 0
     #if DEBUG || PERFORMANCE_AUDIT
     @State private var loadedMeasurementMilestone = false
     #endif
@@ -56,6 +58,7 @@ struct PosterImage: View {
         }
         // Retry transient image failures and restart when source, size, or authority changes.
         .task(id: loadKey) { await load() }
+        .onChange(of: appModel.serverBaseURL) { if failed { addressRetries += 1 } }
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
@@ -127,7 +130,11 @@ struct PosterImage: View {
             }
             guard !Task.isCancelled else { return }
             do {
-                let response = try await artworkPipeline.fetch(descriptor)
+                // The server's address can change between attempts. The image's identity does not.
+                let latest = artworkDescriptor.flatMap {
+                    $0.taskIdentity == descriptor.taskIdentity ? $0 : nil
+                }
+                let response = try await artworkPipeline.fetch(latest ?? descriptor)
                 try Task.checkCancellation()
                 // `.task(id:)` requests cancellation when identity changes, but the transport may
                 // not cooperate. Fence publication against the exact current backend authority,
@@ -214,7 +221,8 @@ struct PosterImage: View {
     /// Build the `/photo/:/transcode` URL for `path` at the requested size.
     private var loadKey: PosterLoadKey {
         PosterLoadKey(identity: artworkDescriptor?.taskIdentity,
-                      pipelineIdentity: artworkPipeline.map(ObjectIdentifier.init))
+                      pipelineIdentity: artworkPipeline.map(ObjectIdentifier.init),
+                      addressRetries: addressRetries)
     }
 
     /// Authenticated, non-loggable descriptor for `path` at the requested pixel size.
@@ -255,6 +263,7 @@ private extension View {
 private struct PosterLoadKey: Hashable {
     let identity: ArtworkTaskIdentity?
     let pipelineIdentity: ObjectIdentifier?
+    let addressRetries: Int
 }
 
 /// Thread-safe process-lifetime admission for the single cold first-poster attempt. Claiming before

@@ -21,7 +21,7 @@ struct WatchTogetherMediaLookup {
                                                    token: lookupContext.session.token,
                                                    identity: lookupContext.clientIdentity,
                                                    query: trimmed)
-            guard let response = try? await appModel.client.send(request, as: HubsResponse.self) else {
+            guard let response = try? await appModel.sendPlexBrowse(request, as: HubsResponse.self) else {
                 return []
             }
             snapshots = response.mediaContainer.hub.flatMap(\.metadata)

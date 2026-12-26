@@ -125,6 +125,11 @@ struct HomeView: View {
         // Re-run whenever the server URL resolves after discovery/rediscovery.
         .task(id: loadIdentity) { await load() }
         .refreshable { await load(force: true) }
+        // The server answers at another address, so a Home that failed at the old one can load now.
+        .onChange(of: appModel.serverBaseURL) {
+            guard appModel.activeBackend == .plex, case .failed = loadState else { return }
+            Task { await load(force: true) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: LibraryVisibilityStore.didChangeNotification)) { notification in
             reloadHomeIfVisibilityChanged(notification)
         }

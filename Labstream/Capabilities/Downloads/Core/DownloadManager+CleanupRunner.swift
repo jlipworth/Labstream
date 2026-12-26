@@ -156,7 +156,7 @@ extension DownloadManager {
     func cleanupSession(kind: DownloadBackendKind, server: URL, token: String,
                         userID: String?) -> BackendSession {
         if let live = appModel.backendSession(for: kind),
-           BackendURLIdentity.sameBaseURL(live.baseURL, server) {
+           appModel.isServerAddress(server, for: kind) {
             let sameUser: Bool
             switch (userID, live.userID) {
             case (nil, _): sameUser = kind == .plex

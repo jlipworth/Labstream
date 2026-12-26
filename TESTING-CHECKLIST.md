@@ -93,6 +93,14 @@ skipping them.
       - Sign-in screen: on iPhone, iPad, Vision Pro and Mac, Privacy Policy and Support open in the browser. On Apple TV, the privacy address is shown under the logo.
       - Settings ▸ About: Privacy Policy, Support and Email support@labstream.app open the right page or a new mail message. On Apple TV, Privacy Policy and Support each open a QR code that scans to the right page.
       - Mac: Help ▸ Labstream Support, Email Support… and Privacy Policy work.
+- [ ] #687 (untested, needs a physical iPhone and a Plex server with remote access): open the app on
+      home Wi-Fi, open a movie's page, then turn Wi-Fi off and return to the app on mobile data. Within
+      about 10 seconds Settings → Server shows a different Connection, the movie's page is still open,
+      browsing works, and the quality footer names Internet/Remote. Turn Wi-Fi on again: it returns to
+      the home connection and Home/Local.
+- [ ] #687 (untested, same setup): repeat with music playing and with a film playing. Changing the
+      connection does not restart either one. The next track and the next video use the new
+      connection. Repeat with a VPN turned on and off, and with Airplane Mode for a minute.
 
 ## 3. Browse, search, and detail
 

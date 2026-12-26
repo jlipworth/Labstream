@@ -157,6 +157,8 @@ final class MusicPlayerController {
 
     // MARK: - Init
 
+    /// The Plex address the current track was started from (#687).
+    @ObservationIgnored private var trackServerAddress: URL?
     @ObservationIgnored private let resolveStream: @MainActor (MediaItem, AppModel) throws -> MusicStreamResolver.Stream
 
     init(appModel: AppModel,
@@ -692,6 +694,7 @@ extension MusicPlayerController {
         guard ensureCurrentQueueSession() else { return }
         guard queue.indices.contains(index) else { return }
         let track = queue[index]
+        trackServerAddress = appModel.activeBackend == .plex ? appModel.serverBaseURL : nil
 
         // Resolve the backend-specific stream BEFORE tearing anything down: a bad target
         // track must not silence the one that's already playing.
@@ -908,7 +911,45 @@ extension MusicPlayerController {
     /// bad track. The advance deliberately does NOT wrap at the queue end, so a queue
     /// where every track fails terminates instead of looping; the message stays up until
     /// a later track reaches `.readyToPlay`.
-    private func handleTrackFailure(_ error: Error?) {
+    ///
+    /// When a Plex track fails because the server can't be reached, its addresses are tested first. If
+    /// the server moved, the same track continues from the new address. A skip, stop or video start
+    /// meanwhile wins.
+    func handleTrackFailure(_ error: Error?) {
+        guard let address = trackServerAddress, appModel.activeBackend == .plex, let currentIndex,
+              Self.isConnectionFailure(error) else {
+            skipFailedTrack(error)
+            return
+        }
+        let generation = lifecycle.current
+        let position = elapsedSeconds
+        Task { [weak self] in
+            if self?.appModel.serverBaseURL == address { await self?.appModel.onPlexConnectionFailed?() }
+            guard let self, self.lifecycle.isCurrent(generation) else { return }
+            guard let live = self.appModel.serverBaseURL, live != address else {
+                self.skipFailedTrack(error)
+                return
+            }
+            self.startTrack(at: currentIndex)
+            if position > 1 { self.seek(to: position) }
+        }
+    }
+
+    /// AVFoundation wraps the network error, so look through the underlying ones too.
+    static func isConnectionFailure(_ error: Error?) -> Bool {
+        let codes: Set<Int> = [NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost,
+                               NSURLErrorNetworkConnectionLost, NSURLErrorDNSLookupFailed,
+                               NSURLErrorNotConnectedToInternet, NSURLErrorSecureConnectionFailed]
+        var next = error as NSError?
+        for _ in 0..<5 {
+            guard let current = next else { return false }
+            if current.domain == NSURLErrorDomain, codes.contains(current.code) { return true }
+            next = current.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
+    private func skipFailedTrack(_ error: Error?) {
         guard ensureCurrentQueueSession() else { return }
         let title = current?.title ?? "track"
         AppDiagnostics.record(.music, "music.item_failed", fields: [

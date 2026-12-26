@@ -525,8 +525,8 @@ extension DownloadManager {
         // B38: when the library source URI is unavailable, the fallback Location URI must name
         // the SERVER's machine identifier. Only trust the live Plex session's identity when it is
         // the same server this request targets.
-        let liveSession = appModel.backendSession(for: .plex)
-        let serverMachineIdentifier = liveSession?.baseURL == server ? liveSession?.serverID : nil
+        let serverMachineIdentifier = appModel.isServerAddress(server, for: .plex)
+            ? appModel.backendSession(for: .plex)?.serverID : nil
         let create: PlexRequest
         do {
             create = try OptimizeRequest.createOnPlaylist(

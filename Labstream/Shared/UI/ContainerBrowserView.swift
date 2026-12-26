@@ -331,7 +331,7 @@ struct ContainerBrowserView: View {
                                                                     collectionId: container.ratingKey,
                                                                     containerStart: start,
                                                                     containerSize: limit)
-                    let resp = try await appModel.client.send(req, as: MetadataResponse.self)
+                    let resp = try await appModel.sendPlexBrowse(req, as: MetadataResponse.self)
                     return LibraryPagingPage(items: resp.mediaContainer.metadata,
                                              reportedTotal: resp.mediaContainer.totalSize)
                 case .jellyfin, .emby:
