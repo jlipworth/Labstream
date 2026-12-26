@@ -230,8 +230,8 @@ history); this section records the program-level outcome.
 | #530 | A restart from the error overlay skips Retry's pending-stop join | unconditional | **fixed** |
 | #531 | Jellyfin: a consent request marks a newer session stopped | unconditional | open, pinned |
 | #532 | Jellyfin: two quick reopens leave three encoders | unconditional | narrowed by #683 to stops the server has not answered yet, open |
-| #533 | Proxy handlers keep fetching after the proxy stops | unconditional | open, pinned |
-| #534 | The proxy never invalidates its upstream URLSession | unconditional | open, pinned |
+| #533 | Proxy handlers keep fetching after the proxy stops | unconditional | **fixed** |
+| #534 | The proxy never invalidates its upstream URLSession | unconditional | **fixed** |
 | #535 | A reopen while the consent choice shows leaves it undismissable | needs repro | open, pinned |
 | #536 | Server behaviours that decide the conditional findings | checklist | open |
 | #537 | A reopen cancelled after the server minted its session leaks it | conditional on PlaybackInfo starting an encoder | open |
@@ -263,7 +263,16 @@ history); this section records the program-level outcome.
   re-send ends it (`jellyfin/Finding-RetryRestopKillsOtherPlayback`). `jellyfin/Deep-BackToBack`
   now sets this route aside (`CONSTRAINT NoRestop`).
 
+### The proxy fixes (#533, #534)
+
+Each `standUpLoopback` now owns its own listener, handlers and upstream session, and ending it is
+synchronous. Per-open ownership also closes the two overlapping-start findings, which only an API
+caller could reach (`proxy/Faithful-ConcurrentStandUp*-off`). The tests that pinned #533 and #534
+are now plain regression tests in PMSKit.
+
 ### Verification
+
+The counts below are from the change that added the models, when #533 and #534 were still open.
 
 - TLC: every config in `specs/playback/` and `specs/downloads/`, default and deep tiers, on the
   final branch head (see the PR for the run summary); `scripts/check-tla-drift.py` clean.

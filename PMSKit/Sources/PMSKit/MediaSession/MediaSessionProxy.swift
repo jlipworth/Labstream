@@ -8,9 +8,22 @@ import Foundation
 /// upstream socket and rewrite playlists. Plex playback decisions and stream starts are owned
 /// by `PlaybackController`, not this proxy; keep this type stream-only.
 public actor MediaSessionProxy {
-    private let origin = LoopbackOrigin()
-    private let makeUpstreamAttempt: @Sendable () -> UpstreamFetchAttempt
-    private let rotateUpstream: @Sendable (_ expectedGeneration: Int) -> Bool
+    /// Everything one `standUpLoopback` owns. Nothing here is shared between opens, so a late
+    /// handler or stop of an old open cannot reach a newer one.
+    private struct Session {
+        let origin = LoopbackOrigin()
+        let transport: any UpstreamTransport
+        let connection: UpstreamConnection
+
+        /// Stop serving, then release the upstream. Neither step waits. The origin goes first so
+        /// that a handler whose fetch this ends does not answer the player with a 502.
+        func end() {
+            origin.stop()
+            transport.close()
+        }
+    }
+
+    private let makeTransport: @Sendable () -> any UpstreamTransport
     private let now: @Sendable () -> TimeInterval
     private let strippedPlaylistQueryItemNames: Set<String>
     private let injectedPlaylistStartTimeOffsetSeconds: Double?
@@ -24,11 +37,8 @@ public actor MediaSessionProxy {
     /// and establish source/copy authority. No generic DV or P8 transformation is performed.
     private let p7HDR10Fallback: Bool
     #endif
-    private var connection: UpstreamConnection?
-    private var current: MediaSessionHandle?
+    private var current: (handle: MediaSessionHandle, session: Session)?
 
-    /// The loopback base (`http://127.0.0.1:<port>`) for the current forwarding session.
-    private var loopbackBase: URL?
     /// Strictly increasing handle generation across loopback opens.
     private var generationCounter = 0
 
@@ -44,12 +54,12 @@ public actor MediaSessionProxy {
                 p7HDR10Fallback: Bool = false,
                 extraUpstreamHeaders: [String: String] = [:],
                 now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        // A box so `rebuild` can swap the session that `fetch` reads (the one thing
+        // A box so a rotate can swap the session that fetches read (the one thing
         // AVFoundation's own media-plane pool won't do — guarantee a fresh socket).
-        let box = SessionBox(config: PlexSessionConfiguration.mediaUpstream(timeout: timeout),
-                             delegate: trustDelegate, rejectRedirects: p7HDR10Fallback)
-        self.init(makeUpstreamAttempt: { box.makeAttempt() },
-                  rotateUpstream: { box.rotate(ifCurrent: $0) },
+        self.init(makeTransport: {
+                      SessionBox(config: PlexSessionConfiguration.mediaUpstream(timeout: timeout),
+                                 delegate: trustDelegate, rejectRedirects: p7HDR10Fallback)
+                  },
                   strippedPlaylistQueryItemNames: strippedPlaylistQueryItemNames,
                   injectedPlaylistStartTimeOffsetSeconds: injectedPlaylistStartTimeOffsetSeconds,
                   dolbyVisionInjection: dolbyVisionInjection,
@@ -67,9 +77,7 @@ public actor MediaSessionProxy {
          p7HDR10Fallback: Bool = false,
          extraUpstreamHeaders: [String: String] = [:],
          now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        let box = ClosureUpstreamTransport(rebuild: {}, fetch: upstreamFetch)
-        self.init(makeUpstreamAttempt: { box.makeAttempt() },
-                  rotateUpstream: { box.rotate(ifCurrent: $0) },
+        self.init(makeTransport: { ClosureUpstreamTransport(rebuild: {}, fetch: upstreamFetch) },
                   strippedPlaylistQueryItemNames: strippedPlaylistQueryItemNames,
                   injectedPlaylistStartTimeOffsetSeconds: injectedPlaylistStartTimeOffsetSeconds,
                   dolbyVisionInjection: dolbyVisionInjection,
@@ -78,16 +86,14 @@ public actor MediaSessionProxy {
                   now: now)
     }
 
-    private init(makeUpstreamAttempt: @escaping @Sendable () -> UpstreamFetchAttempt,
-                 rotateUpstream: @escaping @Sendable (_ expectedGeneration: Int) -> Bool,
+    private init(makeTransport: @escaping @Sendable () -> any UpstreamTransport,
                  strippedPlaylistQueryItemNames: Set<String>,
                  injectedPlaylistStartTimeOffsetSeconds: Double?,
                  dolbyVisionInjection: MediaSessionDolbyVisionInjection?,
                  p7HDR10Fallback: Bool,
                  extraUpstreamHeaders: [String: String],
                  now: @escaping @Sendable () -> TimeInterval) {
-        self.makeUpstreamAttempt = makeUpstreamAttempt
-        self.rotateUpstream = rotateUpstream
+        self.makeTransport = makeTransport
         self.now = now
         self.strippedPlaylistQueryItemNames = Set(strippedPlaylistQueryItemNames.map { $0.lowercased() })
         self.injectedPlaylistStartTimeOffsetSeconds = injectedPlaylistStartTimeOffsetSeconds
@@ -103,10 +109,10 @@ public actor MediaSessionProxy {
                 dolbyVisionInjection: MediaSessionDolbyVisionInjection? = nil,
                 extraUpstreamHeaders: [String: String] = [:],
                 now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        let box = SessionBox(config: PlexSessionConfiguration.mediaUpstream(timeout: timeout),
-                             delegate: trustDelegate)
-        self.makeUpstreamAttempt = { box.makeAttempt() }
-        self.rotateUpstream = { box.rotate(ifCurrent: $0) }
+        self.makeTransport = {
+            SessionBox(config: PlexSessionConfiguration.mediaUpstream(timeout: timeout),
+                       delegate: trustDelegate)
+        }
         self.now = now
         self.strippedPlaylistQueryItemNames = Set(strippedPlaylistQueryItemNames.map { $0.lowercased() })
         self.injectedPlaylistStartTimeOffsetSeconds = injectedPlaylistStartTimeOffsetSeconds
@@ -121,12 +127,8 @@ public actor MediaSessionProxy {
         #if DEBUG
         guard !p7HDR10Fallback || dolbyVisionInjection == nil else { throw URLError(.unsupportedURL) }
         #endif
-        // Re-open reuses this proxy: tear down any prior listener before binding a fresh one.
-        if current != nil {
-            origin.stop()
-            connection = nil
-            current = nil
-        }
+        // Re-open reuses this proxy: end any prior session before binding a fresh one.
+        endCurrent()
         guard let comps = URLComponents(url: streamURL, resolvingAgainstBaseURL: false),
               let scheme = comps.scheme, let host = comps.host else {
             throw URLError(.badURL)
@@ -138,12 +140,13 @@ public actor MediaSessionProxy {
         guard let upstreamBase = baseComps.url else { throw URLError(.badURL) }
 
         let mapper = UpstreamURLMapper(upstreamBase: upstreamBase)
+        let transport = makeTransport()
         let conn = UpstreamConnection(
             budget: SeekRestartBudget(cooldownSeconds: 5, burstLimit: 3, burstWindowSeconds: 60),
             now: now,
-            makeAttempt: makeUpstreamAttempt,
-            rotate: rotateUpstream)
-        self.connection = conn
+            makeAttempt: { transport.makeAttempt() },
+            rotate: { transport.rotate(ifCurrent: $0) })
+        let session = Session(transport: transport, connection: conn)
 
         let rewriterBox = RewriterBox()
         #if DEBUG
@@ -151,7 +154,7 @@ public actor MediaSessionProxy {
         #endif
         let port: Int
         do {
-            port = try await origin.start { [mapper, conn, rewriterBox, extraUpstreamHeaders] head in
+            port = try await session.origin.start { [mapper, conn, rewriterBox, extraUpstreamHeaders] head in
                 #if DEBUG
                 if let p7Session {
                     return await Self.serveP7(head, mapper: mapper, connection: conn, rewriter: rewriterBox.value,
@@ -162,31 +165,26 @@ public actor MediaSessionProxy {
                                         extraHeaders: extraUpstreamHeaders)
             }
         } catch {
-            origin.stop()
-            connection = nil
-            current = nil
-            loopbackBase = nil
+            session.end()
             throw error
         }
 
         guard let loopbackBase = URL(string: "http://127.0.0.1:\(port)"),
               let localURL = Self.loopbackURL(forStream: streamURL, base: loopbackBase) else {
-            origin.stop()
-            connection = nil
-            current = nil
-            self.loopbackBase = nil
+            session.end()
             throw URLError(.badURL)
         }
-        self.loopbackBase = loopbackBase
         rewriterBox.set(PlaylistRewriter(upstreamBase: upstreamBase,
                                          loopbackBase: loopbackBase,
                                          strippedQueryItemNames: strippedPlaylistQueryItemNames,
                                          injectedStartTimeOffsetSeconds: injectedPlaylistStartTimeOffsetSeconds,
                                          dolbyVisionInjection: dolbyVisionInjection))
 
+        // Another open may have completed during the await. This one replaces it.
+        endCurrent()
         generationCounter += 1
         let handle = MediaSessionHandle(localURL: localURL, generation: generationCounter)
-        current = handle
+        current = (handle, session)
         return handle
     }
 
@@ -202,19 +200,26 @@ public actor MediaSessionProxy {
         return baseComps.url
     }
 
+    /// End the session `generation` names. When this returns no connection is served, no request
+    /// goes upstream, running handlers are cancelled and the upstream `URLSession` is invalidated.
+    /// It does not wait for the server. A stale or repeated generation is ignored.
     public func stop(generation: Int) async {
-        guard current?.generation == generation else { return }   // ignore stale teardown
-        origin.stop()
-        connection = nil
+        guard current?.handle.generation == generation else { return }
+        endCurrent()
+    }
+
+    private func endCurrent() {
+        current?.session.end()
         current = nil
     }
 
     #if DEBUG
     func status() async -> MediaSessionStatus {
-        let rotates = (await connection?.rotateCount) ?? 0
-        return MediaSessionStatus(generation: current?.generation ?? 0,
-                                  isOpen: current != nil,
-                                  rotateCount: rotates)
+        let open = current
+        return MediaSessionStatus(generation: open?.handle.generation ?? 0,
+                                  isOpen: open != nil,
+                                  rotateCount: await open?.session.connection.rotateCount ?? 0,
+                                  openConnections: open?.session.origin.openConnectionCount ?? 0)
     }
     #endif
 
@@ -356,15 +361,22 @@ public actor MediaSessionProxy {
     }
 }
 
-/// Holds the live upstream `URLSession` so a rotate can swap it without disturbing callers.
-final class SessionBox: @unchecked Sendable {
+/// Owns the live upstream `URLSession` of one proxy session: a rotate swaps it without disturbing
+/// callers, and `close` releases it. A `URLSession` lives until it is invalidated, so each one made
+/// here is invalidated exactly once, by the rotate or the close that takes it out of `session`.
+///
+/// Request tasks are created and resumed under `lock`. A task therefore never starts on an
+/// invalidated session (which `URLSession` treats as a programming error), and none starts after
+/// `close()` returns.
+final class SessionBox: UpstreamTransport, @unchecked Sendable {
     private let config: URLSessionConfiguration
     private let delegate: URLSessionDelegate?
     #if DEBUG
     private let rejectRedirects: Bool
     #endif
     private let lock = NSLock()
-    private var session: URLSession
+    /// Nil once closed.
+    private var session: URLSession?
     private var generation = 0
 
     #if DEBUG
@@ -383,38 +395,60 @@ final class SessionBox: @unchecked Sendable {
     #endif
 
     func makeAttempt() -> UpstreamFetchAttempt {
-        lock.lock()
-        let session = session
-        let generation = generation
-        lock.unlock()
+        let generation = lock.withLock { self.generation }
         #if DEBUG
-        let rejectRedirects = rejectRedirects
-        var attempt = UpstreamFetchAttempt(generation: generation) { req in
-            let (data, resp) = try await session.data(for: req,
-                delegate: rejectRedirects ? NoMediaRedirect() : nil)
-            guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-            return (data, http)
+        var attempt = UpstreamFetchAttempt(generation: generation) { [self] req in
+            try await fetch(req, generation: generation, taskDelegate: rejectRedirects ? NoMediaRedirect() : nil)
         }
-        attempt.boundedFetch = { req, limit in
-            let (bytes, response) = try await session.bytes(for: req, delegate: NoMediaRedirect())
-            defer { bytes.task.cancel() }
-            guard let http = response as? HTTPURLResponse,
-                  http.expectedContentLength <= Int64(limit) else { throw URLError(.dataLengthExceedsMaximum) }
-            var data = Data()
-            for try await byte in bytes {
-                guard data.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
-                data.append(byte)
+        attempt.boundedFetch = { [self] req, limit in
+            try await run(generation: generation) { session, continuation in
+                let task = session.dataTask(with: req)
+                task.delegate = BoundedMediaFetch(limit: limit, continuation: continuation)
+                return task
             }
-            return (data, http)
         }
         return attempt
         #else
-        return UpstreamFetchAttempt(generation: generation) { req in
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-            return (data, http)
+        return UpstreamFetchAttempt(generation: generation) { [self] req in
+            try await fetch(req, generation: generation, taskDelegate: nil)
         }
         #endif
+    }
+
+    private func fetch(_ request: URLRequest, generation: Int,
+                       taskDelegate: URLSessionTaskDelegate?) async throws -> (Data, HTTPURLResponse) {
+        try await run(generation: generation) { session, continuation in
+            let task = session.dataTask(with: request) { data, response, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else if let data, let http = response as? HTTPURLResponse {
+                    continuation.resume(returning: (data, http))
+                } else {
+                    continuation.resume(throwing: URLError(.badServerResponse))
+                }
+            }
+            task.delegate = taskDelegate
+            return task
+        }
+    }
+
+    /// Run the task `make` builds on `generation`'s session, cancelling it with the caller. Throws
+    /// `.cancelled` without making a task if that session was already replaced or closed.
+    private func run(generation: Int,
+                     make: (URLSession, UpstreamContinuation) -> URLSessionDataTask) async throws
+        -> (Data, HTTPURLResponse) {
+        let slot = CancellableTaskSlot()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let started = lock.withLock { () -> Bool in
+                    guard let session, generation == self.generation else { return false }
+                    return slot.start { make(session, continuation) }
+                }
+                if !started { continuation.resume(throwing: URLError(.cancelled)) }
+            }
+        } onCancel: {
+            slot.cancel()
+        }
     }
 
     /// Compare-and-swap the current generation. New requests immediately use the replacement;
@@ -422,11 +456,10 @@ final class SessionBox: @unchecked Sendable {
     @discardableResult
     func rotate(ifCurrent expectedGeneration: Int) -> Bool {
         lock.lock()
-        guard generation == expectedGeneration else {
+        guard let drainingSession = session, generation == expectedGeneration else {
             lock.unlock()
             return false
         }
-        let drainingSession = session
         generation += 1
         session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         lock.unlock()
@@ -434,17 +467,98 @@ final class SessionBox: @unchecked Sendable {
         drainingSession.finishTasksAndInvalidate()
         return true
     }
+
+    /// Cancel the current session's requests and release it. A session a rotate replaced is
+    /// already draining: it is released when its last request ends, which cancelling the proxy's
+    /// handlers brings about.
+    func close() {
+        lock.lock()
+        let closing = session
+        session = nil
+        lock.unlock()
+        closing?.invalidateAndCancel()
+    }
+}
+
+private typealias UpstreamContinuation = CheckedContinuation<(Data, HTTPURLResponse), Error>
+
+/// Joins a `URLSessionTask` to the Swift task awaiting it, whichever of start and cancel is first.
+private final class CancellableTaskSlot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isCancelled = false
+    private var task: URLSessionTask?
+
+    /// Make and resume the task, unless already cancelled.
+    func start(_ make: () -> URLSessionTask) -> Bool {
+        lock.withLock {
+            guard !isCancelled else { return false }
+            let task = make()
+            self.task = task
+            task.resume()
+            return true
+        }
+    }
+
+    func cancel() {
+        let task = lock.withLock { () -> URLSessionTask? in
+            isCancelled = true
+            return self.task
+        }
+        task?.cancel()
+    }
 }
 
 #if DEBUG
 /// Candidate requests use this per-task redirect policy before credentials can follow a redirect. Existing
 /// session trust configuration remains owned by SessionBox; redirects cannot change source.
-private final class NoMediaRedirect: NSObject, URLSessionTaskDelegate, Sendable {
+private class NoMediaRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
                     completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+}
+
+/// Collects one small response, giving up as soon as it exceeds `limit`. The session calls it on
+/// its serial delegate queue and always finishes with `didCompleteWithError`.
+private final class BoundedMediaFetch: NoMediaRedirect, URLSessionDataDelegate, @unchecked Sendable {
+    private let limit: Int
+    private let continuation: UpstreamContinuation
+    private var data = Data()
+    private var exceededLimit = false
+
+    init(limit: Int, continuation: UpstreamContinuation) {
+        self.limit = limit
+        self.continuation = continuation
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+        exceededLimit = response.expectedContentLength > Int64(limit)
+        completionHandler(exceededLimit ? .cancel : .allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        guard !exceededLimit else { return }
+        guard data.count + chunk.count <= limit else {
+            exceededLimit = true
+            dataTask.cancel()
+            return
+        }
+        data.append(chunk)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if exceededLimit {
+            continuation.resume(throwing: URLError(.dataLengthExceedsMaximum))
+        } else if let error {
+            continuation.resume(throwing: error)
+        } else if let http = task.response as? HTTPURLResponse {
+            continuation.resume(returning: (data, http))
+        } else {
+            continuation.resume(throwing: URLError(.badServerResponse))
+        }
     }
 }
 #endif

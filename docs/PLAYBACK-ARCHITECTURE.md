@@ -268,6 +268,13 @@ Current invariants:
   strip `starttimeticks` from the playlist and inject a playlist start-time offset, then
   attaches AVPlayer to the loopback URL. If proxy standup fails, it falls back to the original
   remote URL. Zero-offset starts skip the proxy; progressive/direct streams skip both.
+- Every open of `MediaSessionProxy` owns its own listener, connections, handler tasks and upstream
+  `URLSession`. Once `stop(generation:)` returns, no connection is served, no request goes to the
+  server, running handlers are cancelled, open connections are closed and the session is
+  invalidated. It does not wait for the server. A failed start and a re-open end their session the
+  same way, and a stop for an older generation does nothing. Because a stop cuts connections
+  mid-response, the controller detaches the player item first. A session replaced after a wedged
+  request still finishes the requests it has.
 - Failure handling scans the complete error log for the startup-deadline/variant-removal
   codes; a notification can cover more than its last appended event.
 - A startup-deadline abandonment gets at most one automatic warm retry. The allowance is
