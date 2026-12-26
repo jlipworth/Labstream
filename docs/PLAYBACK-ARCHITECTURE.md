@@ -458,6 +458,13 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   exactly one stop.
 - On either MediaBrowser backend, a consent boundary awaits the old session stop before showing
   the choice, and cleans up any rejected newly negotiated session without attaching it.
+  On Jellyfin the request records that stop against the old session as it hands it over, before
+  the wait. A reopen during the wait therefore does not repeat the stop, and Close still stops the
+  session the reopen attached (#531). The stop runs on its own task, which Close's and Retry's
+  cleanup join, so cancelling or replacing the request does not abort it. A replacing request
+  waits for the same stop before it shows its choice. A failure after it, including Not Now, tracks
+  that stop's answer, so Retry re-sends it if it was not confirmed. Allow, or a reopen that
+  replaces the request, negotiates without checking the answer.
 
 ## Audio and subtitle selection
 

@@ -749,6 +749,46 @@ struct PlaybackFormalModelFindingsTests {
         #expect(log.stops == ["stop-0-begin", "stop-0-end", "stop-1"])
     }
 
+    /// #531 with #539: a failure after the consent request sent the stop tracks that stop's answer.
+    /// If it was not confirmed, Retry re-sends it before it negotiates a replacement.
+    @Test("#531: Retry re-sends a consent request's unconfirmed stop", arguments: [false, true])
+    func retryResendsAnUnconfirmedConsentStop(declined: Bool) async throws {
+        let log = EventLog()
+        let gate = TestGate()
+        let streamURL = try #require(URL(string: "https://192.0.2.10/videos/fixture/master.m3u8"))
+        let session = jellyfinSession(streamURL: streamURL, log: log, reopen: { _ in
+            log.append("negotiate")
+            throw PlaybackFailure(code: .authenticationRequired)
+        }) {
+            log.append("stop-0")
+            guard log.count("stop-0") == 1 else { return true }
+            await gate.wait()
+            return false
+        }
+        session.sourceMetadata = .init(videoCodec: "unsupported")
+        session.transcodeReasons = ["VideoCodecNotSupported"]
+        let controller = makeMediaBrowserController(session: session, maxVideoBitrateKbps: 0)
+        defer { controller.stop() }
+        controller.start()
+        try #require(await eventually { log.count("stop-0") == 1 }, "consent never stopped the old session")
+        if declined {
+            await gate.open()
+            try #require(await eventually { controller.videoTranscodeConsent.isPending })
+            controller.declineVideoTranscoding(generation: try #require(controller.videoTranscodeConsent.generation))
+        } else {
+            // The change's own negotiation fails while the consent request's stop is unanswered.
+            controller.reload(bitrateKbps: 4000)
+        }
+        try #require(await eventually { controller.playbackError.isFailed })
+        await gate.open()
+        await controller.waitForPendingStopRequests()
+        let before = log.items
+        try #require(log.count("stop-0") == 1)
+        controller.retry()
+        #expect(await eventually { log.items.count >= before.count + 2 })
+        #expect(Array(log.items.dropFirst(before.count).prefix(2)) == ["stop-0", "negotiate"])
+    }
+
     /// The two routes to a consent request: the first start's stream needs encoding, or the
     /// attached stream fails to play (`handlePlaybackFailure`).
     enum ConsentRoute: CaseIterable { case start, playbackFailure }
