@@ -52,6 +52,8 @@ public final class PosterDiskCache: Sendable {
         /// Folders being removed. The number tells a later removal from an earlier one.
         var removals: [MediaBackendID: Int] = [:]
         var removalCount = 0
+        /// The latest removal of each folder, finished or not. Saves that began before it are dropped.
+        var latestRemoval: [MediaBackendID: Int] = [:]
         /// The owner last read from each folder. `.some(nil)` means it has none.
         var owners: [MediaBackendID: String?] = [:]
     }
@@ -109,7 +111,8 @@ public final class PosterDiskCache: Sendable {
     public func save(_ picture: Data, for request: PosterCacheRequest) {
         guard !picture.isEmpty, picture.count <= limits.fileBytes else { return }
         let date = now()
-        queue.async { self.write(picture, for: request, date: date) }
+        let removal = state.withLock { $0.latestRemoval[request.backend] }
+        queue.async { self.write(picture, for: request, date: date, latestRemoval: removal) }
     }
 
     /// Forgets one picture that could be read but not shown.
@@ -149,6 +152,7 @@ public final class PosterDiskCache: Sendable {
             for backend in backends {
                 state.removalCount += 1
                 state.removals[backend] = state.removalCount
+                state.latestRemoval[backend] = state.removalCount
                 state.owners[backend] = nil
             }
             recordRemovals(state)
@@ -223,9 +227,12 @@ public final class PosterDiskCache: Sendable {
         state.withLock { request.sessionRevision >= $0.firstValidRevision[request.backend] ?? .min }
     }
 
-    private func write(_ picture: Data, for request: PosterCacheRequest, date: Date) {
+    private func write(_ picture: Data, for request: PosterCacheRequest, date: Date, latestRemoval: Int?) {
         let backend = request.backend
-        guard isCurrent(request), finishRemoval(of: backend), let name = request.entryName else { return }
+        // Compare after finishing a removal. One that starts later is still waiting on this queue.
+        guard isCurrent(request), finishRemoval(of: backend),
+              state.withLock({ $0.latestRemoval[backend] }) == latestRemoval,
+              isCurrent(request), let name = request.entryName else { return }
         guard work.savesToSkip == 0 else { work.savesToSkip -= 1; return }
         let folder = folder(backend)
         do {

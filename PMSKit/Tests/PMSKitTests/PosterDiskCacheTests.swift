@@ -357,6 +357,22 @@ struct PosterDiskCacheTests {
         }
     }
 
+    @Test("a save that is still waiting does not outlive a removal", arguments: [false, true])
+    func waitingSaves(isSignOut: Bool) async throws {
+        try await withDirectory { directory in
+            let cache = PosterDiskCache(directory: directory)
+            let large = Data(count: 200_000) // Slow enough to checksum that saves are still waiting.
+            for width in 1...20 { cache.save(large, for: request(width: width)) }
+            if isSignOut {
+                cache.removeAfterSignOut(from: .jellyfin, sessionRevision: 1)
+                await cache.waitForPendingWork()
+            } else {
+                await cache.removeAll()
+            }
+            #expect(files(in: directory).isEmpty)
+        }
+    }
+
     @Test func anotherAccountEmptiesTheServicesFolder() async throws {
         try await withDirectory { directory in
             let cache = PosterDiskCache(directory: directory)

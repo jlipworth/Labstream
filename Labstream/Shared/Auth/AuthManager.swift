@@ -179,7 +179,7 @@ extension AuthManager {
             defer { appModel.isSwitchingBackend = false }
             _ = await restoreSession()
         case .requireLogin:
-            onSessionEnded?(backend)
+            endSessionIfSignedOut(backend)
             clearRuntimeState(for: backend)
             // The newly selected backend has no saved credential; a prior transient outcome
             // must not keep the Offline launch surface admitted for it.
@@ -231,7 +231,7 @@ extension AuthManager {
         #endif
         // The Plex token syncs through iCloud Keychain, so a sign-out on another device can remove
         // it while this one uses another service.
-        if selected != .plex, keychain.token == nil { onSessionEnded?(.plex) }
+        if selected != .plex { endSessionIfSignedOut(.plex) }
         // Boolean contract for existing callers: the selected session is live or its saved
         // credential was preserved for retry.
         return selectedRestored
@@ -316,7 +316,7 @@ extension AuthManager {
             // Keychain is the durable authority at restore time: no saved token means any
             // surviving Plex task must be parked before it can keep streaming a retired request.
             onBackendWillSignOut?(.plex)
-            onSessionEnded?(.plex)
+            endSessionIfSignedOut(.plex)
             recordAuthDiagnostic("auth.plex.restore.missing_token", fields: restoreFields())
             return .missingCredential
         }
@@ -403,7 +403,7 @@ extension AuthManager {
         }
         guard let snapshot = readMediaBrowserSessionSnapshot(for: backend) else {
             onBackendWillSignOut?(backend)
-            onSessionEnded?(backend)
+            endSessionIfSignedOut(backend)
             if isEmby { recordAuthDiagnostic("auth.emby.restore.missing_snapshot", fields: restoreFields()) }
             return .missingCredential
         }
@@ -1456,6 +1456,11 @@ extension AuthManager {
             userId: isEmby ? userID : nil
         ) else { return }
         Task { _ = try? await AuthSharedTransport.mediaBrowserAuthSession.data(for: request) }
+    }
+
+    /// A Keychain that can't be read right now is not a sign-out.
+    private func endSessionIfSignedOut(_ backend: MediaBackendKind) {
+        if keychain.hasNoSavedSession(for: backend) { onSessionEnded?(backend) }
     }
 
     private func signOutPlex() {

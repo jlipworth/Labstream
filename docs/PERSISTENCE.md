@@ -44,7 +44,9 @@ most readily on Apple TV.
   sign-in at launch, removes that service's folder and leaves the others. A download that ends after
   the sign-out is not saved. If the app ends before the folder is gone, the next launch removes it
   before reading anything. Each folder also has a digest that marks its account, so signing in as
-  someone else without signing out empties it. One Plex account shares its folder across servers.
+  someone else without signing out empties it when that account first asks for a poster. For Plex this
+  waits until plex.tv has reported who the account is. Until then a file is used only for the same
+  server, path and size. One Plex account shares its folder across servers.
 - **Failures.** All writes happen on one background queue. After a failed write, for example on a full
   disk, the next 50 saves are skipped. Each file is written whole or not at all, and its checksum
   covers its own name, so a damaged or misplaced file is never shown.
