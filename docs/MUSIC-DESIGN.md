@@ -66,7 +66,7 @@ and a failed next page can be retried without discarding the prefix.
 
 ## Playback and queue
 
-`MusicPlayerController` owns one long-lived `AVPlayer`, audio-session state, queue mutation,
+`MusicPlayerController` owns one long-lived `AVQueuePlayer`, audio-session state, queue mutation,
 shuffle/repeat traversal, failure auto-advance, and per-track observer cleanup. It receives
 backend-resolved track URLs from `MusicStreamResolver`, then drives playback independently
 from the video `PlaybackController`.
@@ -91,6 +91,30 @@ A scrub captures the playback generation when the drag begins. If the track chan
 before release, the new track keeps its own playhead. On Apple TV, separate ten-second
 buttons beside the progress bar seek within a song. Moving between buttons leaves
 the position alone. See [TV remote controls](TVOS.md#deterministic-fixtures).
+
+### Preparing the next song
+
+`MusicItemQueue` gives the player the current item and, for its last ten seconds, the next
+one. The player then starts that song by itself. The controller catches up from the
+`currentItem` change: it sends the final reports for the finished song with its own length
+as the position, then moves the queue position, observers and reporter to the new one.
+Every transport and queue action catches up first. `NextTrackPreparation` in PMSKit decides:
+
+- Prepare only while audio is advancing and the current song has fully downloaded. Jellyfin
+  music requests carry no play session, so a second conversion for the same device stops the
+  first. Slow connections and songs still downloading keep the old behavior, a gap.
+- Throw the item away on pause, video, stop, a session change, a seek back beyond the last
+  15 seconds or when queue, shuffle or repeat changes name another song. A changed quality
+  limit also counts as another song.
+- A prepared song that fails is dropped. It loads again on its turn, where the error is shown
+  and the song is skipped. Repeat one replays the current item and prepares nothing.
+
+Throwing an item away stops its requests. The server ends an unused conversion on its own,
+since there is no session ID to stop just that one. The `music.track_started` diagnostic
+says whether a song was prepared and whether the player moved on by itself.
+
+The system Now Playing image stays when the next song uses the same image or belongs to the
+same album.
 
 Track replacement advances `MusicPlaybackLifecycle` and rebinds player, item, and audio
 session observers to that generation. Queued callbacks and artwork completions must still

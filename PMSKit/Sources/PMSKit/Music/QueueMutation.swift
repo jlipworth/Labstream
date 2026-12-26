@@ -44,6 +44,16 @@ public enum QueueMutation {
         case stopPlayback
     }
 
+    // MARK: - Traversal
+
+    /// The queue index that follows `position` in `playOrder`, or `nil` at the end when
+    /// the traversal does not wrap.
+    public static func nextIndex(after position: Int, in playOrder: [Int], wraps: Bool) -> Int? {
+        let next = position + 1
+        if playOrder.indices.contains(next) { return playOrder[next] }
+        return wraps ? playOrder.first : nil
+    }
+
     // MARK: - Insert
 
     /// "Play Next": insert `items` immediately after the current track in BOTH
