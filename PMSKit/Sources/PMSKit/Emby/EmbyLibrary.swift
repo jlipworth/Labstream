@@ -336,9 +336,11 @@ public enum EmbyLibrary {
                                       identity: EmbyClientIdentity,
                                       userId: String,
                                       itemId: String,
+                                      playSessionId: String,
                                       maxStreamingBitrate: Int = 140_000_000) throws -> URL {
         try shared.audioStreamURL(server: server, identity: identity, userId: userId,
-                                  itemId: itemId, maxStreamingBitrate: maxStreamingBitrate)
+                                  itemId: itemId, playSessionId: playSessionId,
+                                  maxStreamingBitrate: maxStreamingBitrate)
     }
 
     public static func imageURL(server: URL,

@@ -96,14 +96,19 @@ final class MusicPlayerController {
     // MARK: - Internals
 
     /// Holds the current item and the prepared next one.
-    @ObservationIgnored private let items = MusicItemQueue()
+    @ObservationIgnored let items = MusicItemQueue()
     private var player: AVQueuePlayer { items.player }
 
     /// A song with its resolved stream. A new server, token or quality limit changes the
-    /// stream, so an item prepared before the change no longer matches.
+    /// stream, so an item prepared before the change no longer matches. The play session is
+    /// new on every resolve and does not count.
     struct PreparedTrack: Equatable {
         let ratingKey: String
         let stream: MusicStreamResolver.Stream
+
+        static func == (a: Self, b: Self) -> Bool {
+            a.ratingKey == b.ratingKey && a.stream.hasSameSource(as: b.stream)
+        }
     }
     @ObservationIgnored private(set) var preparation = NextTrackPreparation<PreparedTrack>()
     @ObservationIgnored private var preparedItemStatus: NSKeyValueObservation?
@@ -181,11 +186,16 @@ final class MusicPlayerController {
     init(appModel: AppModel,
          artworkPipeline: ArtworkPipeline,
          systemMediaSessionCoordinator: SystemMediaSessionCoordinator = .init(),
-         resolveStream: @escaping @MainActor (MediaItem, AppModel) throws -> MusicStreamResolver.Stream = MusicStreamResolver.stream) {
+         resolveStream: @escaping @MainActor (MediaItem, AppModel) throws -> MusicStreamResolver.Stream = MusicStreamResolver.stream,
+         stopConversion: @escaping @MainActor (MusicPlaySession, AppModel) async -> Void = {
+             await MusicStreamResolver.stopConversion($0, appModel: $1)
+         }) {
         self.resolveStream = resolveStream
         self.appModel = appModel
         self.artworkPipeline = artworkPipeline
         self.systemMediaSessionCoordinator = systemMediaSessionCoordinator
+        // Its own task, so a slow server never holds up the player or the next song.
+        items.onLeave = { session in Task { await stopConversion(session, appModel) } }
     }
 
     struct PendingQueueIntent: Equatable {
@@ -714,6 +724,7 @@ extension MusicPlayerController {
         audioSession.removeObservers()
         player.pause()
         discardPreparedTrack()
+        items.endCurrentConversion()
         isPlaying = false
         atQueueEnd = true
         updateNowPlayingPlaybackState()
@@ -785,7 +796,7 @@ extension MusicPlayerController {
         installTrackObservers(for: playerItem, generation: generation)
         preparedItemStatus = nil
         preparation.reset()
-        if item == nil { items.load(playerItem) } else { items.promoteNext() }
+        if item == nil { items.load(playerItem, session: stream.playSession) } else { items.promoteNext() }
         // Install player-level observation only after replacement; otherwise the outgoing
         // player's final paused transition can be mistaken for state of the incoming reporter.
         installPlayerObservers(generation: generation)
@@ -855,7 +866,7 @@ extension MusicPlayerController {
                                                      currentIsLoaded: isCurrentTrackLoaded,
                                                      next: trackWorthPreparing) else { return }
         let item = makeItem(track.stream)
-        items.prepare(item)
+        items.prepare(item, session: track.stream.playSession)
         guard items.next === item else { return }
         preparation.didPrepare(track)
         preparedItemStatus = item.observe(\.status, options: [.new]) { [weak self] item, _ in
@@ -1081,8 +1092,10 @@ extension MusicPlayerController {
     /// end, `.off` stops there with the queue kept visible).
     private func handleTrackEnded() {
         guard isQueueSessionCurrent(), !catchUpWithPlayer() else { return }
-        if repeatMode == .one, let currentIndex, player.currentItem !== items.current {
-            // Repeat one was chosen just as the player left this item.
+        if repeatMode == .one, let currentIndex,
+           player.currentItem !== items.current || items.currentSession != nil {
+            // Repeat one was chosen just as the player left this item, or the song streams
+            // under a play session. A replay is a new start and needs a new one.
             reportTrackPlayedThrough()
             startTrack(at: currentIndex)
             return

@@ -758,6 +758,9 @@ Run the common music rows against Plex and at least one Jellyfin and Emby librar
 - [ ] Play an album whose songs run together. The next song follows without a loading gap,
       and the lock screen artwork stays. Near the end of a song, change the queue, shuffle or
       repeat. The song shown as next is the one that plays. Each song counts as one play.
+- [ ] Set a streaming quality limit below the songs' bit rate. On Jellyfin and Emby, two songs
+      play in a row, then stop. The server dashboard or log shows that each conversion ended
+      and that a video converting on another device kept running.
 - [ ] In expanded song results, tap tracks at positions 20 and 21. Both start the selected
       song. A missing Plex metadata row must not substitute a different track.
 - [ ] On iPhone, Duo and iPad, open Now Playing in both appearances. The five transport
