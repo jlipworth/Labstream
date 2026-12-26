@@ -43,7 +43,7 @@ An episode detail links the show and its season and offers Previous/Next actions
 come from the show's full episode list (`DetailRelatedContentLoader.episodes(ofShow:)`), resolved
 by `episodeNeighbors(of:)`: broadcast order, crossing season boundaries, never stepping between
 regular episodes and Specials, and skipping duplicate rows of the same episode. The list is
-[kept for a while](ARCHITECTURE.md#kept-episode-lists), so stepping on doesn't download it again. Stepping replaces
+[kept for a while](ARCHITECTURE.md), so stepping on doesn't download it again. Stepping replaces
 the top of the browse stack (`replaceTopMediaItem`, injected by `BrowseNavigationStack`), so Back
 returns to the page the episode was opened from.
 

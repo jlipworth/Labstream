@@ -227,7 +227,6 @@ repositories. It carries an opaque process-local authority generation alongside 
 backend session and client identity; server, user, credential, or client-identity replacement
 mints a new authority without placing credentials or raw server identity in cache keys.
 
-<a id="kept-episode-lists"></a>
 `AppModel` owns one `ShowEpisodeRepository`, which keeps the full episode lists behind the show
 page's Resume and Apple TV's Previous/Next (#690). It keeps at most 8 shows and 5,000 episodes, for
 at most five minutes, and shares a request between callers. A new authority (sign-out, or a server or
