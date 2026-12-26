@@ -129,6 +129,48 @@ struct DownloadExistingVersionDiscoveryTests {
         #expect(probe.fetches == 1)
         #expect(probe.refreshes == 0)
     }
+
+    /// #688: the sheet searches in the background, so closing it or starting a download cancels
+    /// the search. Nothing more may be asked of the server, whatever the request reports back.
+    @Test("A search cancelled during the first look never refreshes the item")
+    @MainActor
+    func cancelledSearchDoesNotRefresh() async {
+        let probe = Probe(results: [[], [5]])
+        let search = Task { @MainActor in
+            try await DownloadExistingVersionDiscovery.discover(
+                mode: .refreshAndPoll,
+                fetch: {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return probe.fetch()
+                },
+                refresh: { probe.refreshes += 1 },
+                sleep: { _ in probe.sleeps += 1 })
+        }
+        await #expect(throws: CancellationError.self) { try await search.value }
+        #expect(probe.fetches == 1)
+        #expect(probe.refreshes == 0)
+        #expect(probe.sleeps == 0)
+    }
+
+    @Test("A search cancelled during the wait does not look again")
+    @MainActor
+    func cancelledWaitDoesNotFetch() async {
+        let probe = Probe(results: [[], [], [5]])
+        let search = Task { @MainActor in
+            try await DownloadExistingVersionDiscovery.discover(
+                mode: .refreshAndPoll,
+                fetch: { probe.fetch() },
+                refresh: { probe.refreshes += 1 },
+                sleep: { _ in
+                    probe.sleeps += 1
+                    // A wait that swallows its cancellation, as the sheet's did.
+                    withUnsafeCurrentTask { $0?.cancel() }
+                })
+        }
+        await #expect(throws: CancellationError.self) { try await search.value }
+        #expect(probe.fetches == 2)
+        #expect(probe.sleeps == 1)
+    }
 }
 
 // MARK: - DownloadExistingVersionOptionPolicyTests

@@ -27,13 +27,16 @@ struct DownloadItemPlanner {
     let appModel: AppModel
     let downloadManager: DownloadManager
     let requestExecutor: DownloadPlanningRequestExecutor
+    let sleep: @Sendable (Duration) async throws -> Void
 
     init(appModel: AppModel,
          downloadManager: DownloadManager,
-         requestExecutor: DownloadPlanningRequestExecutor = .authenticatedEphemeral) {
+         requestExecutor: DownloadPlanningRequestExecutor = .authenticatedEphemeral,
+         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.appModel = appModel
         self.downloadManager = downloadManager
         self.requestExecutor = requestExecutor
+        self.sleep = sleep
     }
 
     func refreshedItem(_ item: MediaItem, backend: DownloadBackendKind) async throws -> MediaItem {
@@ -47,6 +50,8 @@ struct DownloadItemPlanner {
         }
     }
 
+    /// Returns once everything is known. When a search for converted copies follows the choices
+    /// (Emby with `.refreshAndPoll`), `onChoicesKnown` receives the choices before it starts.
     func options(for item: MediaItem,
                  mediaIndex: Int = 0,
                  partIndex: Int = 0,
@@ -54,7 +59,9 @@ struct DownloadItemPlanner {
                  preferredAudioLanguage: String? = nil,
                  preferredAudioRole: AudioStreamRole = .main,
                  existingVersionDiscovery: DownloadExistingVersionDiscoveryMode = .refreshAndPoll,
-                 backend: DownloadBackendKind) async -> DownloadItemPlanningOptions {
+                 backend: DownloadBackendKind,
+                 onChoicesKnown: ((DownloadItemPlanningOptions) -> Void)? = nil)
+        async -> DownloadItemPlanningOptions {
         let selection = DownloadMediaSelectionPolicy.selection(
             item: item, mediaIndex: mediaIndex, partIndex: partIndex)
         let audioStreamIndex = DownloadAudioSelectionPolicy.selectedAudioStreamIndex(
@@ -71,7 +78,8 @@ struct DownloadItemPlanner {
         case .emby:
             return await embyOptions(for: item, mediaIndex: mediaIndex, partIndex: partIndex,
                                      audioStreamIndex: audioStreamIndex,
-                                     existingVersionDiscovery: existingVersionDiscovery)
+                                     existingVersionDiscovery: existingVersionDiscovery,
+                                     onChoicesKnown: onChoicesKnown)
         }
     }
 
@@ -175,7 +183,8 @@ struct DownloadItemPlanner {
 
     private func embyOptions(for item: MediaItem, mediaIndex: Int, partIndex: Int,
                              audioStreamIndex: Int?,
-                             existingVersionDiscovery: DownloadExistingVersionDiscoveryMode)
+                             existingVersionDiscovery: DownloadExistingVersionDiscoveryMode,
+                             onChoicesKnown: ((DownloadItemPlanningOptions) -> Void)?)
         async -> DownloadItemPlanningOptions {
         let selection = DownloadMediaSelectionPolicy.selection(
             item: item, mediaIndex: mediaIndex, partIndex: partIndex)
@@ -234,14 +243,17 @@ struct DownloadItemPlanner {
                 failed = true
             }
         }
-        let existing = (try? await embyExistingVersions(
+        func planned(_ existing: [DownloadExistingVersionOption]) -> DownloadItemPlanningOptions {
+            .init(item: item, original: original, compatibleRemux: remux, presets: presets,
+                  probeFailed: failed,
+                  originalStreamableButOfflineUnsupported: !failed && direct && original == nil && remux == nil,
+                  existingVersions: existing)
+        }
+        if existingVersionDiscovery == .refreshAndPoll { onChoicesKnown?(planned([])) }
+        return planned((try? await embyExistingVersions(
             session: session, identity: identity, userID: userID, item: item,
             selectedMediaSourceID: selection.mediaSourceID,
-            mode: existingVersionDiscovery)) ?? []
-        return .init(item: item, original: original, compatibleRemux: remux, presets: presets,
-                     probeFailed: failed,
-                     originalStreamableButOfflineUnsupported: !failed && direct && original == nil && remux == nil,
-                     existingVersions: existing)
+            mode: existingVersionDiscovery)) ?? [])
     }
 
     private func embyExistingVersions(session: BackendSession, identity: EmbyClientIdentity,
@@ -274,7 +286,7 @@ struct DownloadItemPlanner {
                 let (_, response) = try await requestExecutor.data(for: refresh)
                 try Self.requireSuccess(response)
             },
-            sleep: { delay in try? await Task.sleep(for: delay) })
+            sleep: sleep)
     }
 
     private static func requireSuccess(_ response: URLResponse) throws {

@@ -256,8 +256,6 @@ struct DownloadOptionsSheet: View {
 
     @AppStorage(PlaybackPreferences.Keys.defaultDownloadQuality) private var defaultDownloadQuality = PlaybackPreferences.defaultDownloadQuality
 
-    private typealias OriginalOption = DownloadOptionsModel.OriginalOption
-    private typealias CompatibleRemuxOption = DownloadOptionsModel.CompatibleRemuxOption
     private typealias DownloadSelection = DownloadOptionsModel.Selection
 
     @State private var optionsModel = DownloadOptionsModel()
@@ -266,10 +264,7 @@ struct DownloadOptionsSheet: View {
     @State private var pendingExistingRemoval: DownloadOptionsModel.RemovalConfirmation?
     @State private var confirmingCompatibleRemuxFallback = false
 
-    private var probeState: DownloadOptionsModel.ProbeState {
-        get { optionsModel.probeState }
-        nonmutating set { optionsModel.probeState = newValue }
-    }
+    private var probeState: DownloadOptionsModel.ProbeState { optionsModel.probeState }
     private var selectedChoice: DownloadSelection? {
         get { optionsModel.selection }
         nonmutating set { optionsModel.selection = newValue }
@@ -324,7 +319,8 @@ struct DownloadOptionsSheet: View {
             formDialog
             #endif
         }
-        .task { await runProbe() }
+        // Closing the sheet or starting a download cancels the search for converted copies (#688).
+        .task(id: isStartingDownload) { await runProbe() }
         .confirmationDialog(existingDownloadRemovalTitle,
                             isPresented: $confirmingExistingDownloadRemoval,
                             titleVisibility: .visible) {
@@ -484,6 +480,7 @@ struct DownloadOptionsSheet: View {
                     probeFailed: probeFailed,
                     originalAvailable: original != nil)
                 // #112: existing server versions go BELOW the quality presets as a distinct section.
+                // A copy found late (#688) must not move the rows above it, so keep it last.
                 if !existingVersions.isEmpty {
                     existingVersionsSection(existingVersions)
                 }
@@ -686,7 +683,7 @@ struct DownloadOptionsSheet: View {
     // MARK: - Probe & Resolution
 
     private func runProbe() async {
-        guard existingRecord == nil else { return }
+        guard !isStartingDownload, existingRecord == nil else { return }
         let result = await DownloadItemPlanner(appModel: appModel, downloadManager: downloadManager)
             .options(for: item,
                      mediaIndex: mediaIndex,
@@ -697,27 +694,20 @@ struct DownloadOptionsSheet: View {
                      preferredAudioRole: UserDefaults.standard.string(
                         forKey: PlaybackPreferences.Keys.preferredAudioRole)
                         .flatMap(AudioStreamRole.init(rawValue:)) ?? .main,
-                     backend: sheetBackend)
-        let original = result.original.map {
-            OriginalOption(sizeBytes: $0.sizeBytes, resolution: $0.resolution)
-        }
-        let compatible = result.compatibleRemux.map {
-            CompatibleRemuxOption(codecSummary: $0.codecSummary)
-        }
-        selectedChoice = DownloadOptionsSheetPolicy.preferredSelection(
-            originalAvailable: original != nil,
-            compatibleRemuxAvailable: compatible != nil,
-            presets: result.presets,
+                     backend: sheetBackend,
+                     onChoicesKnown: show)
+        show(result)
+    }
+
+    private func show(_ options: DownloadItemPlanningOptions) {
+        guard !Task.isCancelled else { return }
+        optionsModel.show(options, preferredSelection: DownloadOptionsSheetPolicy.preferredSelection(
+            originalAvailable: options.original != nil,
+            compatibleRemuxAvailable: options.compatibleRemux != nil,
+            presets: options.presets,
             backend: sheetBackend,
             defaultDownloadQuality: defaultDownloadQuality,
-            mediaIndex: mediaIndex)
-        probeState = .ready(
-            original: original,
-            compatibleRemux: compatible,
-            presets: result.presets,
-            probeFailed: result.probeFailed,
-            originalStreamableButOfflineUnsupported: result.originalStreamableButOfflineUnsupported,
-            existingVersions: result.existingVersions)
+            mediaIndex: mediaIndex))
     }
 
     private var selectedStorageLimitMessage: String? {
