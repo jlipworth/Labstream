@@ -957,11 +957,36 @@ python3 scripts/xcodebuild-lease.py run --lane manual-verification --wait-timeou
 ```
 
 The default lock is per-user at `~/.cache/labstream/xcode.lease`, shared by all worktrees.
-`--lock PATH` (or `LABSTREAM_XCODE_LEASE_PATH`) isolates tests; use the same path in every
-cooperating process. Exit 75 means the wait timed out. Stale metadata is not an active
-lease: the kernel lock decides ownership. Never delete a lock file to break a live lease.
-The runner forwards an interrupted command through normal process-group cleanup and
-releases the lock on exit; status does not reveal command arguments or credentials.
+Use the same path in every cooperating process. Use `--lock PATH` or
+`LABSTREAM_XCODE_LEASE_PATH` to isolate tests. Requests at one path run in registration
+order. Each new request joins the back of the queue, even from the previous holder.
+Older wrappers still share the exclusive kernel lock but do not observe queue order.
+
+`run` waits up to 3,600 seconds by default, including registration. Override this with
+`--wait-timeout S`. A value of `0` tries once and yields to any queued work. A timeout
+exits 75 without starting the command. `status` shows the owner, seconds held and each
+waiting lane's position and seconds waited. Use short, non-sensitive lane names.
+Command arguments and lease tokens stay out of status. The kernel lock decides ownership.
+Waiters discard abandoned or expired queue entries automatically. On interruption the
+runner stops the command's process group before releasing the lease. Never delete the
+lock or its sibling `.queue` directory to break a lease.
+
+Keep a toolchain preflight and its hosted check in **one request**. A separate lease for
+`xcodebuild -version` would send the test back to the end of the queue.
+
+```sh
+scripts/xcodebuild-lease.py run --lane macos-hosted -- sh -eu <<'SH'
+xcodebuild -version
+scripts/native-test-matrix.py full --run --lane macos-hosted
+SH
+```
+
+For multiple platforms, run one platform at a time and leave the loop outside the lease.
+Keep [each simulator run](#core-validation-commands) exclusive through shutdown, including
+on failure or interruption. `scripts/run-ui-fixtures.sh all --allow-simulator` already
+requests a fresh turn per platform. Invoke the
+[server-backed fixture runner](TESTING-STRATEGY.md#server-backed-ui-journeys) directly
+so it can release the build lease and queue again for the simulator.
 
 ### Receipts, checkpoints and review findings
 
