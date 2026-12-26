@@ -53,8 +53,18 @@ struct PlaybackFailure: LocalizedError, Equatable, Sendable {
         case .unknown:
             explanation = "Playback failed for an unknown reason. Tap Retry; if it fails again, tap Report a problem."
         }
+        return "\(explanation) \(supportCode)"
+    }
+
+    /// For a detail page action that needed the item's details first. The page has no Retry
+    /// button, so this asks the viewer to repeat the action.
+    var detailsMessage: String {
+        "This item’s details couldn’t be loaded. Check the server and your sign-in, then try again. \(supportCode)"
+    }
+
+    private var supportCode: String {
         let status = httpStatus.map { " · HTTP \($0)" } ?? ""
-        return "\(explanation) [\(code.rawValue)\(status)]"
+        return "[\(code.rawValue)\(status)]"
     }
 
     /// The caller supplies only this item's recent (30 second) error-log window.
