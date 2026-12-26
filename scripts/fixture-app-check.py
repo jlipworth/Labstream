@@ -107,9 +107,12 @@ def check_seek(app: App, picture: Path, chapter: int, duration: int, check_buffe
     app.ui(*reveal)
     # A held seek can display the requested time before the player actually lands.
     deadline = time.monotonic() + 30
-    first = None
+    first, polls = None, 0
     while True:
         lines = app.lines()
+        polls += 1
+        if polls == 12 and not check_buffer:  # A jump that waits (#694) shows the old scene here.
+            app.ui("capture", "--output", prefix.with_suffix(".wait.png"))
         now = player_seconds(lines)
         if now is not None and target <= now < target + 30:
             # Resume can start inside this same chapter. Discard the pre-seek

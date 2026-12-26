@@ -249,6 +249,7 @@ struct PlaybackFormalModelFindingsTests {
         #expect(controller.playbackError.failure?.code == .restartLimitReached)
         #expect(controller.playbackError.message?.contains("keeps falling behind the server") == true)
 
+        controller.makeRecoveryClient = { PlexClient(session: route.session, identity: $0) }
         controller.retry()
         try #require(await eventually { controller.player.currentItem != nil && !controller.playbackError.isFailed })
         controller.beginFinalTargetRebuild(.init(offsetMs: 600_000, askedByViewer: false))
