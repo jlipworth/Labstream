@@ -187,6 +187,23 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         checkpoint("settings-two-columns")
     }
 
+    /// #691: a Jellyfin or Emby server on this device's own network uses the Home setting.
+    @MainActor
+    func testSettingsNameTheHomeQualityLimitForJellyfinAndEmby() throws {
+        for backend in ["jellyfin", "emby"] {
+            let app = try launch(backend, "--ui-testing-initial-tab", "settings")
+            XCTAssertTrue(app.staticTexts["Backend"].waitForExistence(timeout: 10))
+            let playback = app.buttons["labstream.settings.category.playback"]
+            if playback.exists { playback.tap() }
+            let footer = app.staticTexts
+                .matching(NSPredicate(format: "label BEGINSWITH %@", "Current Home/Local cap")).firstMatch
+            for _ in 0..<12 where !footer.exists { app.swipeUp() }
+            XCTAssertTrue(footer.exists, "\(backend) uses the Home setting")
+            checkpoint("\(backend)-home-quality")
+            app.terminate()
+        }
+    }
+
     /// Report a problem opens from Settings with the note field, the GitHub handoff and a report
     /// that names the device.
     @MainActor

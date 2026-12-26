@@ -40,8 +40,8 @@ What appears here depends on the active backend.
 
 | Setting | What it does | Default | Platforms |
 | --- | --- | --- | --- |
-| **Home / Local Quality** | Maximum video quality when the selected Plex connection is local to your network. **Original (Direct Stream)** plays the source video without re-encoding when possible; **Maximum (Transcode)** asks the server to re-encode at the highest quality; the numbered choices (2 Mbps · 720p through 40 Mbps · 4K) cap the bitrate. | Original (Direct Stream) | All |
-| **Internet / Remote Quality** | The same choices, applied when the Plex connection is remote. Jellyfin and Emby currently always use this setting. | 8 Mbps · 1080p | All |
+| **Home / Local Quality** | Maximum video quality when your server is on your home network ([how Labstream decides](#home-or-remote)). **Original (Direct Stream)** plays the source video without re-encoding when possible; **Maximum (Transcode)** asks the server to re-encode at the highest quality; the numbered choices (2 Mbps · 720p through 40 Mbps · 4K) cap the bitrate. | Original (Direct Stream) | All |
+| **Internet / Remote Quality** | The same choices, applied everywhere else, including over a VPN with Jellyfin and Emby. | 8 Mbps · 1080p | All |
 | **Auto Play Up Next** | When a TV episode ends, automatically starts the next one. Up Next is currently available for Plex episodes. | On | All |
 | **Up Next Countdown** | How long the Up Next card counts down before playing the next episode: Immediate, 5s, 10s, 15s, 30s, or 60s. Unavailable when Auto Play Up Next is off. | 10s | All |
 | **Rewind on Resume** | When you resume a partly watched title, starts this many seconds earlier than where you stopped: None, 5s, 10s, 15s, 30s, or 60s. | None | All |
@@ -52,6 +52,25 @@ What appears here depends on the active backend.
 | **Show Media in Spotlight & Siri** | Lets titles you browse appear in system search, Siri, and Shortcuts suggestions (Apple TV has no Spotlight index, so on tvOS this governs Siri and App Intents suggestions). Turning it off stops new suggestions and clears Labstream's existing Spotlight entries. | On | All |
 
 The footer under this section shows which quality cap is currently in effect.
+
+### Home or remote
+
+Plex tells Labstream whether the connection it selected is local. Jellyfin and Emby don't, so
+Labstream looks up the server's address on your device. **Home / Local Quality** applies when the
+server is on the same Wi-Fi or Ethernet network as your device, or on the device itself.
+**Internet / Remote Quality** applies to everything else:
+
+- a server reached over the internet, even if it is in your home. This includes a public web
+  address that leads to your router or a reverse proxy;
+- a server reached through a VPN on this device;
+- a server on another subnet at home. It looks the same as a VPN on your router;
+- a server whose address can't be looked up, or leads to several places.
+
+If you use one of these at home and want full quality, raise **Internet / Remote Quality**.
+Labstream decides again when you sign in, switch servers, or start the app after it was fully
+closed. Returning to an app that is still running doesn't check again, so after moving to another
+network it can keep the earlier answer. An address such as `localhost` always counts as this device,
+even if you forward that port to a server elsewhere.
 
 ## Audio & Subtitles
 

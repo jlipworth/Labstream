@@ -81,13 +81,13 @@ enum DebugMediaBrowserPlaybackProbe {
                                                                backend: backend,
                                                                appModel: appModel,
                                                                mediaIndex: mediaIndex,
-                                                               maxVideoBitrateKbps: bitrateKbps)
+                                                               quality: StreamingQualitySelection(
+                                                                   kbps: bitrateKbps,
+                                                                   defaultsKey: appModel.activeStreamingQualityDefaultsKey))
             let playback = DetailPlaybackLauncher.playbackController(
                 remote: opened.playback,
                 item: detailed,
-                appModel: appModel,
-                maxVideoBitrateKbps: bitrateKbps,
-                qualityDefaultsKey: appModel.activeStreamingQualityDefaultsKey)
+                appModel: appModel)
             scenarioOwnsCleanup = true
             try await DebugPlaybackScenario.run(playback, options: options, arguments: arguments,
                 backendIsCurrent: { appModel.activeBackend == backend && appModel.isBrowseReady }, log: log)
