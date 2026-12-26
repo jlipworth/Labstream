@@ -113,7 +113,7 @@ final class TimelineReporter {
     /// quality change after the end); a reload in mid-attempt changes nothing.
     func beginAttempt() {
         // The replacement stream has a new server session, but it is still the same viewing.
-        if resumeReporting() { mediaBrowserStartAuthority.continueViewingInNextSession() }
+        if resumeReporting() { mediaBrowserStartAuthority.beginLaterAttempt() }
     }
 
     /// The item played to its end: send this attempt's final stop.
@@ -407,6 +407,7 @@ final class TimelineReporter {
             }
             return
         }
-        enqueue(send)
+        // The failed send is still in flight here; its completion sends this next.
+        sendCoalescer.retryScrobbleFirst(send)
     }
 }

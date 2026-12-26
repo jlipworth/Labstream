@@ -79,6 +79,21 @@ import Testing
     #expect(queue.isEmpty)
 }
 
+@Test func timelineSendCoalescerRetriesAScrobbleBeforeTheNextAttemptsStop() {
+    var queue = TimelineSendCoalescer<String>()
+    queue.enqueue("stopped-1", kind: .timeline(.stopped))
+    queue.enqueue("scrobble", kind: .scrobble)
+    _ = queue.popFirst()
+    _ = queue.popFirst()
+
+    queue.beginAttempt()
+    queue.enqueue("stopped-2", kind: .timeline(.stopped))
+    queue.retryScrobbleFirst("scrobble-retry")
+    #expect(queue.popFirst()?.event == "scrobble-retry")
+    #expect(queue.popFirst()?.event == "stopped-2")
+    #expect(queue.isEmpty)
+}
+
 // MARK: - TrickPlayPreviewGeometryTests
 
 struct TrickPlayPreviewGeometryTests {

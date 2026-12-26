@@ -16,8 +16,9 @@ struct PlaybackAttemptReportingTests {
     /// A report sent at this position came from an attempt that had already stopped.
     private let latePositionMs = 77_000
 
-    @Test(arguments: Backend.allCases)
-    func retryReportsProgressAndOneMoreStop(_ backend: Backend) async throws {
+    /// With two failures, the first replacement fails before it has reported anything.
+    @Test(arguments: Backend.allCases, [1, 2])
+    func retryReportsProgressAndOneMoreStop(_ backend: Backend, failures: Int) async throws {
         let log = TestLockedBox<[URLRequest]>([])
         let stub = Self.makeStub(log)
         defer { stub.invalidate() }
@@ -28,20 +29,22 @@ struct PlaybackAttemptReportingTests {
         controller.timeline.report(state: .playing, force: true, positionMs: 10_000)
         try #require(await eventually { !Self.reports(log).isEmpty })
 
-        controller.surfaceFailure(URLError(.timedOut))
-        controller.timeline.report(state: .playing, force: true, positionMs: latePositionMs)
-        try #require(await eventually { Self.stops(log) == 1 }, "the failure sent no stop")
-
-        controller.retry()
-        try #require(await eventually { controller.player.currentItem != nil }, "Retry attached no stream")
+        for failure in 1...failures {
+            controller.surfaceFailure(URLError(.timedOut))
+            controller.timeline.report(state: .playing, force: true, positionMs: latePositionMs)
+            try #require(await eventually { Self.stops(log) == failure }, "failure \(failure) sent no stop")
+            controller.retry()
+            try #require(await eventually { controller.player.currentItem != nil }, "Retry attached no stream")
+        }
         controller.timeline.isReadyForReporting = true
         controller.timeline.report(state: .playing, force: true, positionMs: 20_000)
-        #expect(await eventually { Self.reports(log).last == .progress }, "no progress after Retry")
+        #expect(try await eventually { try log.value.contains { try Self.positionMs($0) == 20_000 } },
+                "no progress after Retry")
 
-        try await closeAndCheck(controller, backend: backend, log: log)
+        try await closeAndCheck(controller, backend: backend, stops: failures + 1, log: log)
         if backend != .plex {
             let last = try #require(log.value.last { $0.url?.path.hasSuffix("/Sessions/Playing/Stopped") == true })
-            #expect(try Self.body(last)["PlaySessionId"] as? String == "session-1")
+            #expect(try Self.body(last)["PlaySessionId"] as? String == "session-\(failures)")
         }
     }
 
@@ -68,18 +71,18 @@ struct PlaybackAttemptReportingTests {
         controller.requestPlay()
         #expect(await eventually { Self.reports(log).last == .progress }, "no progress after scrubbing back")
 
-        try await closeAndCheck(controller, backend: backend, log: log)
+        try await closeAndCheck(controller, backend: backend, stops: 2, log: log)
     }
 
-    private func closeAndCheck(_ controller: PlaybackController, backend: Backend,
+    private func closeAndCheck(_ controller: PlaybackController, backend: Backend, stops: Int,
                                log: TestLockedBox<[URLRequest]>) async throws {
         controller.stop()
         controller.timeline.report(state: .playing, force: true, positionMs: latePositionMs)
-        #expect(await eventually { Self.stops(log) == 2 }, "Close sent no final stop")
+        #expect(await eventually { Self.stops(log) == stops }, "Close sent no final stop")
         try await Task.sleep(for: .milliseconds(200))
         let reports = Self.reports(log)
         #expect(reports.last == .stopped)
-        #expect(reports.count { $0 == .stopped } == 2)
+        #expect(reports.count { $0 == .stopped } == stops)
         if backend != .plex { #expect(reports.count { $0 == .start } == 1, "each accepted start adds a play") }
         #expect(try !log.value.contains { try Self.positionMs($0) == latePositionMs })
     }
@@ -99,6 +102,7 @@ struct PlaybackAttemptReportingTests {
         if backend == .plex {
             source = .plex(PlexPlaybackSession(server: server, token: "fixture"))
         } else {
+            var reopened = 0
             let stream = server.appendingPathComponent("stream.mp4")
             source = .mediaBrowser(MediaBrowserPlaybackSession(
                 streamURL: stream, backend: backend == .emby ? .emby : .jellyfin,
@@ -111,8 +115,9 @@ struct PlaybackAttemptReportingTests {
                     playSessionID: "session-0", playMethod: .directPlay),
                 onStop: {},
                 reopener: { _ in
-                    RemoteStreamOpenResult(url: stream, headers: [:], playSessionId: "session-1",
-                                           onStop: {}, onStopAcknowledged: { true })
+                    reopened += 1
+                    return RemoteStreamOpenResult(url: stream, headers: [:], playSessionId: "session-\(reopened)",
+                                                  onStop: {}, onStopAcknowledged: { true })
                 },
                 onStopAcknowledged: { true }))
         }

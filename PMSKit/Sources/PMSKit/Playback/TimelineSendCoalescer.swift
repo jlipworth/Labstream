@@ -73,6 +73,12 @@ public struct TimelineSendCoalescer<Event: Sendable>: Sendable {
         return true
     }
 
+    /// Put a failed scrobble back ahead of everything queued since. Sent after a newer attempt's
+    /// stop, it would clear the position that stop saved.
+    public mutating func retryScrobbleFirst(_ event: Event) {
+        queued.insert(Queued(event: event, kind: .scrobble), at: 0)
+    }
+
     /// Pop the next serialized send, if any.
     public mutating func popFirst() -> Queued? {
         guard !queued.isEmpty else { return nil }

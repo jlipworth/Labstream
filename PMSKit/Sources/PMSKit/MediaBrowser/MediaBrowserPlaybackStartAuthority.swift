@@ -6,7 +6,9 @@
 public struct MediaBrowserPlaybackStartAuthority: Sendable {
     private var sessionKey: String?
     public private(set) var hasAcceptedStart = false
-    private var nextSessionContinuesViewing = false
+    /// Survives session changes, unlike `hasAcceptedStart`.
+    private var viewingHasAcceptedStart = false
+    private var isLaterAttempt = false
 
     public init() {}
 
@@ -14,19 +16,20 @@ public struct MediaBrowserPlaybackStartAuthority: Sendable {
         sessionKey == candidateSessionKey
     }
 
-    /// The next new session replaces one that already stopped, within the same viewing (Retry).
-    /// Servers add a play for every accepted start, so an accepted start carries over and the
-    /// replacement session reports progress. If no start was accepted yet, one is still sent.
-    public mutating func continueViewingInNextSession() {
-        nextSessionContinuesViewing = true
+    /// An attempt has stopped and another begins within the same viewing (Retry). Servers add a
+    /// play for every accepted start, so from here on a new session reports progress if any
+    /// earlier session's start was accepted. If none was, a start is still sent.
+    public mutating func beginLaterAttempt() {
+        isLaterAttempt = true
     }
 
     public mutating func event(for state: TimelineRequest.State,
                                sessionKey nextSessionKey: String) -> MediaBrowserPlaybackProgressEvent {
+        // A stop never starts a session, so a replacement that fails before playing changes nothing.
+        guard state != .stopped else { return .stopped }
         if sessionKey != nextSessionKey {
             sessionKey = nextSessionKey
-            hasAcceptedStart = hasAcceptedStart && nextSessionContinuesViewing
-            nextSessionContinuesViewing = false
+            hasAcceptedStart = isLaterAttempt && viewingHasAcceptedStart
         }
         return MediaBrowserPlaybackProgressPolicy.event(for: state,
                                                         hasStartedSession: hasAcceptedStart)
@@ -34,7 +37,9 @@ public struct MediaBrowserPlaybackStartAuthority: Sendable {
 
     public mutating func recordAccepted(event: MediaBrowserPlaybackProgressEvent,
                                         sessionKey acceptedSessionKey: String) {
-        guard sessionKey == acceptedSessionKey, event == .playing else { return }
+        guard event == .playing else { return }
+        viewingHasAcceptedStart = true
+        guard sessionKey == acceptedSessionKey else { return }
         hasAcceptedStart = true
     }
 }
