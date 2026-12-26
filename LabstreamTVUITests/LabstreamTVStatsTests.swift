@@ -84,6 +84,7 @@ final class LabstreamTVStatsTests: XCTestCase {
 
         // The expanded choice is remembered, and Back works from it too.
         XCUIRemote.shared.press(.select)
+        XCTAssertTrue(seeMore.waitForExistence(timeout: 5))
         try moveFocus(to: seeMore, using: .down)
         XCUIRemote.shared.press(.select)
         XCTAssertTrue(sections.waitForExistence(timeout: 5))
@@ -103,10 +104,30 @@ final class LabstreamTVStatsTests: XCTestCase {
                       "Back with no menu open closes the player")
     }
 
-    private func launchStatsFixture() -> XCUIApplication {
+    /// #668: Back must close only the menu even when nothing has focus. The fixture disables the
+    /// menu's controls, because a real menu loses focus too briefly to test reliably.
+    func testBackClosesOnlyTheMenuWhenNothingHasFocus() throws {
+        let app = launchStatsFixture(extraArguments: ["--ui-testing-player-menu-unfocused"])
+        let stats = try openStats(in: app)
+        let focused = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "hasFocus == true")).firstMatch
+        XCTAssertTrue(focused.waitForNonExistence(timeout: 3), "the open menu has no focused control")
+        attachScreen(named: "tv-stats-nothing-focused", app: app)
+
+        XCUIRemote.shared.press(.menu)
+        assertFocus(stats, in: app, "Back with nothing focused returns to the Stats button")
+        XCTAssertFalse(app.buttons["playback.stats.expand"].exists, "Stats is closed")
+
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(app.buttons["Reopen Player"].waitForExistence(timeout: 5),
+                      "Back with no menu open closes the player")
+    }
+
+    private func launchStatsFixture(extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--ui-testing-fixture", "player",
                                "--ui-testing-stats-reset", "--ui-testing-stats-scenario", "encode"]
+            + extraArguments
         app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
         app.launch()
         return app

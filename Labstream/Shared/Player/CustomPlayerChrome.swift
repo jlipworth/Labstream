@@ -272,6 +272,12 @@ struct CustomPlayerChrome: View {
                             .padding(.bottom, menuBottomClearance)
                     }
                 }
+                #if os(tvOS)
+                .environment(\.tvPlayerMenuIsOpen) { self.selectedMenu != nil }
+                #if DEBUG
+                .disabled(DebugUITestLaunchConfiguration.playerFixtureMenusRefuseFocus)
+                #endif
+                #endif
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             #endif

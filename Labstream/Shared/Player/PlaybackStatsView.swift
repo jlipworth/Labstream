@@ -35,6 +35,7 @@ struct PlaybackStatsView: View {
     private enum TVFocus: Hashable { case expand, sections }
     @FocusState private var tvFocus: TVFocus?
     @State private var tvFocusRequest: Task<Void, Never>?
+    @Environment(\.tvPlayerMenuIsOpen) private var tvMenuIsOpen
     #endif
     #if os(iOS)
     /// Measured width of the tile area: two equal columns when narrow, four when wide.
@@ -84,14 +85,16 @@ struct PlaybackStatsView: View {
     }
 
     #if os(tvOS)
-    /// A write made while the views are still swapping can be dropped, so retry briefly until
-    /// the target holds focus (same failure as `CustomPlayerChrome.tvEnsureFocus`).
+    /// A write made while the views are still swapping can be dropped (same failure as
+    /// `CustomPlayerChrome.tvEnsureFocus`). Retry only while nothing at all has focus, so a
+    /// viewer who has already moved on, or closed the menu, keeps their place.
     private func tvMoveFocus(to target: TVFocus) {
         tvFocusRequest?.cancel()
         tvFocusRequest = Task { @MainActor in
             await Task.yield()
-            for _ in 0..<5 {
-                guard !Task.isCancelled, tvFocus != target else { return }
+            for attempt in 0..<5 {
+                guard !Task.isCancelled, tvMenuIsOpen(),
+                      attempt == 0 || TVUnfocusedBackMonitor.nothingHasFocus else { return }
                 tvFocus = target
                 try? await Task.sleep(for: .milliseconds(120))
             }
