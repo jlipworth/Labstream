@@ -46,6 +46,10 @@ regular episodes and Specials, and skipping duplicate rows of the same episode. 
 the top of the browse stack (`replaceTopMediaItem`, injected by `BrowseNavigationStack`), so Back
 returns to the page the episode was opened from.
 
+Play or Resume takes focus when a detail page opens. While its metadata loads, the button is dimmed
+and ignores Select, but stays enabled so that focus does not fall to the show link above it. The page
+never moves focus when loading ends, so a viewer who has already moved keeps their place.
+
 Home refreshes in place, without its skeleton, about two seconds after a video playback session
 stops (`labstreamVideoPlaybackDidStop`, posted by `PlaybackController.stop()`) and when the app
 returns from the background. tvOS has no pull-to-refresh, so this is how Continue Watching and On

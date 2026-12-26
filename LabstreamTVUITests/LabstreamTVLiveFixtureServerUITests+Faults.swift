@@ -98,6 +98,72 @@ extension LabstreamTVLiveFixtureServerUITests {
         assertFocus(app.buttons["Play"], in: app, "Select after a second jump opens the film")
     }
 
+    /// Opens Atlas Station S1E3 through the proxy, with focus on Next. The next pages then load with `rule`.
+    private func openEpisodeBeforeStepping(_ rule: [String: Any]) throws -> (app: XCUIApplication, third: XCUIElement) {
+        let app = try launch(makeApp("jellyfin", faults: []), "jellyfin")
+        try openLibrary("TV Shows", showing: "Atlas Station", in: app)
+        try select(button("Atlas Station", in: app), in: app)
+        try select(button("Season 1", in: app), in: app)
+        let third = button("S1E3", in: app)
+        try select(third, in: app)
+        assertFocus(app.buttons["Resume"], in: app, "Episode opens on Resume")
+        try focus(app.buttons["detail.episode.next"], in: app)
+        // One item's own page, not a list such as /Items/Resume.
+        let itemPage = "/Users/[^/]+/Items/[0-9a-fA-F-]{32,36}([?]|$)"
+        try setFaults([rule.merging(["path": itemPage]) { $1 }], for: "jellyfin")
+        return (app, third)
+    }
+
+    private func waitForValue(_ value: String, of element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let reached = expectation(for: NSPredicate { _, _ in
+            element.exists && (element.value as? String ?? "") == value
+        }, evaluatedWith: nil)
+        return XCTWaiter().wait(for: [reached], timeout: timeout) == .completed
+    }
+
+    /// #659: focus must wait on Play while the page loads, and stay wherever the viewer moves it.
+    func testSteppingToASlowEpisodeKeepsFocusOnPlayUntilTheViewerMoves() throws {
+        let (app, third) = try openEpisodeBeforeStepping(["delay": 10])
+        let play = app.buttons["Play"]
+        remote.press(.select)
+        assertFocus(play, in: app, "Play while the next episode loads")
+        XCTAssertEqual(play.value as? String, "Loading", "the page should still be loading")
+        checkpoint("episode-loading")
+        remote.press(.select)
+        XCTAssertTrue(waitForValue("", of: play, timeout: 20), "the episode finishes loading")
+        assertFocus(play, in: app, "Play once the episode has loaded")
+        XCTAssertFalse(app.buttons["tv.player.timeline"].exists, "Select while loading does nothing")
+
+        try select(app.buttons["detail.episode.next"], in: app)
+        assertFocus(play, in: app, "Play while the first episode of Season 2 loads")
+        XCTAssertEqual(play.value as? String, "Loading", "the page should still be loading")
+        remote.press(.up)
+        let show = app.buttons["Atlas Station"].firstMatch
+        assertFocus(show, in: app, "Up to the show link while loading")
+        XCTAssertEqual(play.value as? String, "Loading", "the viewer moved before the page loaded")
+        XCTAssertTrue(waitForValue("", of: play, timeout: 20), "the episode finishes loading")
+        XCTAssertFalse(waitForFocus(play, timeout: 2), "a late page must not take focus")
+        assertFocus(show, in: app, "Focus stays on the viewer's choice")
+        checkpoint("episode-loaded-after-moving")
+        remote.press(.menu)
+        assertFocus(third, in: app, "Back to the original row")
+    }
+
+    func testSteppingToAnEpisodeThatFailsToLoadLeavesFocusOnPlay() throws {
+        let (app, third) = try openEpisodeBeforeStepping(["fail": 503])
+        let play = app.buttons["Play"]
+        remote.press(.select)
+        assertFocus(play, in: app, "Play for the episode that failed to load")
+        XCTAssertTrue(waitForValue("", of: play, timeout: 20), "loading ends")
+        remote.press(.select)
+        XCTAssertFalse(app.buttons["tv.player.timeline"].waitForExistence(timeout: 5), "it cannot play")
+        assertFocus(play, in: app, "Play keeps focus when the episode cannot play")
+        checkpoint("episode-failed")
+        try setFaults([], for: "jellyfin")
+        remote.press(.menu)
+        assertFocus(third, in: app, "Back to the original row")
+    }
+
     /// Music is playing and focus is on Resume. Opening the film then takes six seconds.
     private func openSlowFilmWhileMusicPlays() throws -> (app: XCUIApplication, film: XCUIElement) {
         let (app, _) = try playBlueHour(in: launch(makeApp("jellyfin", faults: []), "jellyfin"))

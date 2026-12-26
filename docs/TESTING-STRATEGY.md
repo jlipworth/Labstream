@@ -580,8 +580,8 @@ each rule fails or delays the requests whose path matches it:
 ```
 
 `times` limits how often a rule applies. An empty list restores normal service. The Apple TV tests use
-this to check Retry on Home and in Search, moving on while a library page loads, and Back and
-Play/Pause while a video prepares.
+this to check Retry on Home and in Search, moving on while a library page loads, stepping to an episode
+that loads slowly or not at all, and Back and Play/Pause while a video prepares.
 
 ### Codec check
 
