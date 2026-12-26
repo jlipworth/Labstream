@@ -4,7 +4,7 @@ import Testing
 @testable import PMSKit
 
 /// Counts what Siri and Shortcuts suggestions cost the server (#719).
-@Suite("System suggestion repository")
+@Suite("System suggestion repository", .timeLimit(.minutes(1)))
 @MainActor
 struct SystemSuggestionRepositoryTests {
     @Test(arguments: MediaBackendKind.allCases)
@@ -94,6 +94,20 @@ struct SystemSuggestionRepositoryTests {
         await #expect(throws: (any Error).self) { try await old.value }
         #expect(try await fixture.titles() == ["New"])
         #expect(held.count == 2)
+    }
+
+    /// Plex restores a login first and fetches the account profile afterwards.
+    @Test func aLatePlexProfileKeepsTheRunningRequestAndItsResult() async throws {
+        let held = TestHeldURLRequests()
+        let fixture = Fixture(backend: .plex, stub: TestURLProtocolStub(route: .header, holding: held))
+
+        let burst = Task { try await fixture.titles() }
+        let request = try #require(await held.waitForFirst())
+        fixture.model.plexAccountProfile = PlexAccountProfile(uuid: "plex-user-1")
+        request.finish(status: 200, body: SuggestionServer.body(for: request.request, title: "Item"))
+        #expect(try await burst.value == ["Item"])
+        #expect(try await fixture.titles() == ["Item"])
+        #expect(held.count == 1)
     }
 
     @Test(arguments: MediaBackendKind.allCases)

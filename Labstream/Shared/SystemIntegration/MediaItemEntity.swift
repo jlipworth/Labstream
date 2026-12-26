@@ -128,7 +128,11 @@ struct MediaItemEntityQuery: EntityStringQuery {
     func suggestedEntities() async throws -> [MediaItemEntity] {
         guard PlaybackPreferences.systemMediaSuggestionsEnabled() else { return [] }
         guard await SystemEntryRouter.shared.ensureBrowseReady(),
-              let appModel = SystemEntryRouter.shared.appModel else { return [] }
+              let appModel = SystemEntryRouter.shared.appModel else {
+            // Being cancelled while waiting for sign-in is not the same as having no suggestions.
+            try Task.checkCancellation()
+            return []
+        }
         return try await SystemEntryRouter.shared.suggestions.suggestions(appModel: appModel)
     }
 }

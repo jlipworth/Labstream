@@ -18,11 +18,26 @@ final class SystemSuggestionRepository {
     /// made on another device can go unnoticed.
     static let lifetime: Duration = .seconds(10)
 
+    /// The exact login a result belongs to. This is not the browse authority, because Plex replaces
+    /// that when the account profile arrives a moment after launch, with the login unchanged. The
+    /// revision tells a new login apart even when it carries the same credentials.
+    private struct Login: Equatable {
+        let session: BackendSession
+        let clientIdentity: ClientIdentity
+        let authRevision: Int
+
+        @MainActor init?(appModel: AppModel) {
+            guard let context = appModel.activeAuthenticatedBrowseSession else { return nil }
+            session = context.session
+            clientIdentity = context.clientIdentity
+            authRevision = appModel.authSessionRevision(for: context.backend)
+        }
+    }
+
     /// Finished tasks stay here as the shared result until `expiresAt`.
     private struct Entry {
         let id: UInt64
-        let backend: MediaBackendKind
-        let authority: BrowseSessionAuthority
+        let login: Login
         let startedAt: ContinuousClock.Instant
         let task: Task<[MediaItemEntity], Error>
         /// `nil` while the request is running.
@@ -54,25 +69,20 @@ final class SystemSuggestionRepository {
     /// Empty when suggestions are turned off or nobody is signed in. Throws when the request failed,
     /// was cancelled or belongs to a session that has ended, so none of those look like "no items".
     func suggestions(appModel: AppModel) async throws -> [MediaItemEntity] {
-        guard isEnabled(), let context = appModel.activeAuthenticatedBrowseSession else {
+        guard isEnabled(), let login = Login(appModel: appModel) else {
             entry = nil
             return []
         }
-        let task = try reusableTask(for: context) ?? start(context, appModel: appModel)
+        let task = try reusableTask(for: login) ?? start(login, appModel: appModel)
         let entities = try await SharedTaskWaiter.awaitWithoutCancelling(task)
         // Either can change while the request runs.
         guard isEnabled() else { return [] }
-        guard appModel.activeAuthenticatedBrowseSession?.authority == context.authority else {
-            throw CancellationError()
-        }
+        guard Login(appModel: appModel) == login else { throw CancellationError() }
         return entities
     }
 
-    private func reusableTask(for context: AuthenticatedBrowseSessionContext)
-        -> Task<[MediaItemEntity], Error>? {
-        guard let entry, entry.backend == context.backend, entry.authority == context.authority else {
-            return nil
-        }
+    private func reusableTask(for login: Login) -> Task<[MediaItemEntity], Error>? {
+        guard let entry, entry.login == login else { return nil }
         let instant = now()
         if let expiresAt = entry.expiresAt, instant >= expiresAt { return nil }
         // Read before the server had the final position, and that wait is now over.
@@ -82,9 +92,8 @@ final class SystemSuggestionRepository {
         return entry.task
     }
 
-    private func start(_ context: AuthenticatedBrowseSessionContext,
-                       appModel: AppModel) throws -> Task<[MediaItemEntity], Error> {
-        let load = try loader(for: context, appModel: appModel)
+    private func start(_ login: Login, appModel: AppModel) throws -> Task<[MediaItemEntity], Error> {
+        let load = try loader(for: login, appModel: appModel)
         lastID &+= 1
         let id = lastID
         let task = Task { @MainActor [weak self] in
@@ -97,8 +106,7 @@ final class SystemSuggestionRepository {
                 throw error
             }
         }
-        entry = Entry(id: id, backend: context.backend, authority: context.authority,
-                      startedAt: now(), task: task, expiresAt: nil)
+        entry = Entry(id: id, login: login, startedAt: now(), task: task, expiresAt: nil)
         return task
     }
 
@@ -119,15 +127,15 @@ final class SystemSuggestionRepository {
 
     /// Captures the session's credentials now, so a later account change cannot redirect the
     /// second Jellyfin or Emby request.
-    private func loader(for context: AuthenticatedBrowseSessionContext, appModel: AppModel) throws
+    private func loader(for login: Login, appModel: AppModel) throws
         -> @MainActor @Sendable () async throws -> [MediaItemEntity] {
-        let backend = context.backend
-        let server = context.session.baseURL
+        let backend = login.session.kind
+        let server = login.session.baseURL
         let items: @MainActor @Sendable () async throws -> [MediaItem]
         switch backend {
         case .plex:
-            let service = try PlexBrowseService(session: context.session,
-                                                identity: context.clientIdentity,
+            let service = try PlexBrowseService(session: login.session,
+                                                identity: login.clientIdentity,
                                                 client: appModel.client)
             items = { try await service.onDeck() }
         case .jellyfin, .emby:
