@@ -80,6 +80,8 @@ check.build = lambda *_, **__: log("build app", root)
 check.start = lambda backend, _: log("start " + backend, {"token": "t", "server": "s"})
 def app(_, arguments):
     if os.environ.get("FAIL") in arguments:
+        while root.is_dir() and "play\\n" not in (root / "calls").read_text():  # Fail while the other one plays.
+            time.sleep(0.02)
         log("failed")
         raise SystemExit("failed")
     return type("App", (), {name: lambda *_, **__: None for name in ("wait_until_registered", "ui", "quit")})()
