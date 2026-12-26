@@ -94,7 +94,9 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
 - `testflight-release.py` — preflight, archive, validate, upload, status, `select-build`,
   `distribute` (to an internal TestFlight group via `--group`), `ship` (on-demand archive, validate,
   upload, wait, distribute, then prune), and `prune-archives` for the coordinated App Store targets.
-  `--build-number <n|auto>` overrides CFBundleVersion; `auto` stamps the HEAD commit count. Reads
+  `--build-number <n|auto>` overrides CFBundleVersion; `auto` stamps the HEAD commit count.
+  `--version` overrides the marketing version for every step. `--internal-only` on `upload` and
+  `ship` makes TestFlight Internal Only builds, and `distribute` accepts it to check the audience. Reads
   the App Store Connect API key from 1Password at run time (configured in the gitignored
   `asc.local.env`) and masks account identifiers. `--yes` is required for upload, build selection,
   distribution, `ship`, and archive deletion; without it those commands are dry runs or refusals.

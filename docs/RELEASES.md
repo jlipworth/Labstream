@@ -135,8 +135,9 @@ upload for a platform and marketing version must use a higher build number. New 
 iOS, visionOS and tvOS can start at build 1. On Mac, [build numbers must increase across all
 versions](https://developer.apple.com/documentation/xcode/preparing-your-app-for-distribution).
 Include internal-only uploads when choosing the next number. Squash merges can leave the
-`main` commit count used by `--build-number auto` behind App Store Connect. Check the live upload
-history first and pass an explicit higher `--build-number` when necessary.
+`main` commit count used by `--build-number auto` behind App Store Connect. `preflight` and
+`upload` refuse a number that is not above every listed build: within the marketing version on
+iOS, visionOS and tvOS, and across all versions on Mac. Pass the higher `--build-number` they name.
 
 PMSKit has no app-version constant. The runtime client identity reads the bundle version and
 falls back to `0.0.0`. The repository's
@@ -179,7 +180,9 @@ creating a duplicate record:
    Use `scripts/testflight-release.py` for steps 3 and 4 (the `testflight-deploy` skill
    documents the flow). `preflight` checks clean published source, per-scheme version/build,
    App Store profiles, the Apple Distribution identity, and that the build number is not already
-   uploaded. `archive` writes manual-distribution-signed archives to Xcode's Organizer folder,
+   uploaded. To prepare a new version from an unchanged published commit, pass
+   `--version <marketing version>` and `--build-number <n>` to every step, including retries.
+   `archive` writes manual-distribution-signed archives to Xcode's Organizer folder,
    `validate` checks each archive plus the four-app privacy manifest comparison, and
    `upload --yes` uploads with an App Store Connect API key.
    `distribute --group <internal group> --yes` adds already-processed builds to an internal
@@ -192,11 +195,13 @@ creating a duplicate record:
    (`prune-archives` previews the cleanup).
 
    For [TestFlight Internal Only](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/),
-   set `testFlightInternalTestingOnly = true` in the Xcode export options before upload. The
-   group controls distribution. The export option restricts the build to internal testing.
-   The helper currently needs an explicit export override for this mode
-   ([#649](https://github.com/jlipworth/Labstream/issues/649)). Check the processed build's
-   audience and group membership in App Store Connect and skip App Store selection and submission.
+   add `--internal-only` to `ship` or `upload`. A tester group only controls who receives a build.
+   This option restricts the build itself, and Apple does not let you change it after upload. The
+   helper sets `testFlightInternalTestingOnly` and reads every export plist back before it sends
+   the first archive. `ship --internal-only` and `distribute --internal-only` add nothing to a
+   group unless App Store Connect reports `INTERNAL_ONLY` for every selected build. A group with
+   automatic distribution can receive a build before that check. Skip App Store selection and
+   submission. `select-build` refuses any build not reported as `APP_STORE_ELIGIBLE`.
 
    The script exists because Xcode 27 `xcodebuild` cannot use an account signed in through Xcode
    Settings ▸ Apple Accounts (`No Accounts`), and tvOS automatic signing fails while the team has
@@ -210,9 +215,11 @@ creating a duplicate record:
 4. Upload each archive and wait for App Store Connect processing. Treat warnings or missing
    platform associations as blockers; do not advance a different binary merely because it shares
    the version number. `scripts/testflight-release.py status --wait` reports processing,
-   TestFlight state, and beta groups. A new platform version can inherit the previous version's
-   build; `select-build` shows which versions still point at an older build and `--yes`
-   attaches the new one. It never submits for review.
+   TestFlight state, audience, and beta groups. `no build yet, upload PROCESSING` means Apple has
+   the delivery but does not list the build yet. Wait for it. `upload` refuses to send it again.
+   A new platform version can inherit the previous version's build; `select-build` shows which
+   versions still point at an older build and `--yes` attaches the new one. It never submits for
+   review.
 5. Establish the reviewer environment and its licensed sample-media inventory, then capture and
    privacy-review the final platform-specific screenshot sets. Complete shared app information plus
    platform metadata, build selection, privacy/export answers, review notes, and review access.
