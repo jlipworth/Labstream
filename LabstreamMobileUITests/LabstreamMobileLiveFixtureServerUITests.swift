@@ -89,7 +89,8 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
     @MainActor
     func testEmbyStartsWhenTheFirstPlaybackInfoFails() async throws {
         let proxy = try fixtureServerValue("FAULTS", "emby")
-        var rules = URLRequest(url: try XCTUnwrap(URL(string: proxy + "/__faults")), timeoutInterval: 5)
+        let control = try XCTUnwrap(URL(string: proxy + "/__faults"))
+        var rules = URLRequest(url: control, timeoutInterval: 5)
         rules.httpMethod = "POST"
         rules.httpBody = Data(#"[{"path": "/PlaybackInfo", "fail": 500, "times": 1}]"#.utf8)
         let (_, response) = try await URLSession.shared.data(for: rules)
@@ -100,6 +101,10 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         app.launchArguments[url] = proxy
         app.launch()
         try playAndClose("emby", in: app, checkpoints: "emby-one-failure")
+
+        let (left, _) = try await URLSession(configuration: .ephemeral).data(from: control)
+        let used = try XCTUnwrap(JSONSerialization.jsonObject(with: left) as? [[String: Any]])
+        XCTAssertEqual(used.first?["times"] as? Int, 0, "the first PlaybackInfo failed")
     }
 
     @MainActor

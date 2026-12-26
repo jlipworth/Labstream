@@ -80,7 +80,8 @@ struct DetailView: View {
     #endif
     @State private var metadataLoadingRatingKey: String?
     @State private var playbackRequestID: UUID?
-    /// Leaving the page does not cancel a play request, so its automatic repeat checks this (#666).
+    /// Leaving the page does not cancel a play request. Checking this stops it from asking the
+    /// server again or starting playback afterwards (#666).
     @State private var isPageVisible = true
     #if os(iOS)
     @State private var mobilePlayerOrientationCoordinator = MobilePlayerOrientationCoordinator()
@@ -1604,7 +1605,8 @@ struct DetailView: View {
         let launchUsesPageMediaSelection = target == nil
         let launchMediaIndex = launchUsesPageMediaSelection ? selectedMediaIndex : 0
         let launchStillCurrent: @MainActor @Sendable () -> Bool = {
-            playbackRequestID == requestID
+            isPageVisible
+                && playbackRequestID == requestID
                 && metadataReadyForActions
                 && actionBackend == launchBackend
                 && detailed.ratingKey == launchDetailKey
@@ -1656,7 +1658,7 @@ struct DetailView: View {
                     appModel: appModel,
                     mediaIndex: launchMediaIndex,
                     maxVideoBitrateKbps: activeMaxVideoBitrateKbps,
-                    requestStillCurrent: { isPageVisible && launchStillCurrent() })
+                    requestStillCurrent: launchStillCurrent)
                 let requestStillCurrent = launchStillCurrent()
                 let accepted = await DetailPlaybackLauncher.acceptInitialOpen(
                     opened,

@@ -46,7 +46,43 @@ struct EmbyPlaybackInfoRetryTests {
         #expect(server.playbackInfoCount == 1)
     }
 
-    /// The person left the page or signed in as someone else while the first answer was pending.
+    enum Route: CaseIterable { case open, reopen }
+
+    /// Signing in again while the first answer is pending, on both of the launcher's paths.
+    @Test(arguments: Route.allCases, [false, true])
+    func accountChangeSendsNoSecondRequest(route: Route, changesAccount: Bool) async throws {
+        let server = PlaybackInfoServer([.hold, .session("second")])
+        let model = AppModel(identity: Self.identity, activeBackend: .emby)
+        model.embyServerBaseURL = Self.url
+        model.embyAccessToken = "first"
+        model.embyUserID = "fixture"
+        model.embyServerID = "fixture"
+        let context = try DetailPlaybackLauncher.context(backend: .emby, appModel: model)
+        let task = Task { () -> String? in
+            switch route {
+            case .open:
+                return try await DetailPlaybackLauncher.open(item: Self.item, context: context, appModel: model,
+                                                      maxVideoBitrateKbps: 2000, urlSession: server.session)
+                    .playback.playSessionId
+            case .reopen:
+                return try await DetailPlaybackLauncher.reopenStream(
+                    context: context, item: Self.item, appModel: model, mediaSourceId: "wanted",
+                    request: RemoteStreamReopenRequest(offsetMs: 0, bitrateKbps: 2000), urlSession: server.session)
+                    .playSessionId
+            }
+        }
+        try #require(await eventually { server.playbackInfoCount == 1 })
+        if changesAccount { model.embyAccessToken = "second" }
+        server.answerHeld(status: 500)
+        if changesAccount {
+            await #expect(throws: (any Error).self) { try await task.value }
+        } else {
+            #expect(try await task.value == "second")
+        }
+        #expect(server.playbackInfoCount == (changesAccount ? 1 : 2))
+    }
+
+    /// The caller says the request is no longer wanted, as the detail page does once it is gone.
     @Test func unwantedRequestIsNotSentAgain() async throws {
         let server = PlaybackInfoServer([.status(500), .session("second")])
         let service = MediaBrowserBrowseService(backend: .emby, appModel: AppModel(identity: Self.identity),
@@ -86,7 +122,8 @@ struct EmbyPlaybackInfoRetryTests {
         #expect(server.playbackInfoCount == 2)
     }
 
-    /// Closing the player while the first answer is pending.
+    /// Closing the player cancels the request in flight. PMSKit's executor tests cover a cancel that
+    /// lands after the 500.
     @Test func closingThePlayerSendsNoSecondRequest() async throws {
         let server = PlaybackInfoServer([.hold, .session("late")])
         let controller = controller(server)

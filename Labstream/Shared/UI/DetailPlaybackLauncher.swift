@@ -76,6 +76,7 @@ enum DetailPlaybackLauncher {
                      appModel: AppModel,
                      mediaIndex: Int = 0,
                      maxVideoBitrateKbps: Int,
+                     urlSession: URLSession = .shared,
                      requestStillCurrent: @escaping @MainActor @Sendable () -> Bool = { true }
     ) async throws -> DetailRemotePlaybackOpen {
         let selection = MediaBrowserPlaybackPreferencePolicy.initialSelection(for: item,
@@ -83,7 +84,8 @@ enum DetailPlaybackLauncher {
         let mediaSourceID = MediaBrowserPlaybackPreferencePolicy.mediaSourceID(for: item,
                                                                                mediaIndex: mediaIndex)
         guard context.backend.isMediaBrowser else { throw OpenError.unsupportedBackend }
-        let result = try await MediaBrowserBrowseService(backend: context.backend, appModel: appModel)
+        let result = try await MediaBrowserBrowseService(backend: context.backend, appModel: appModel,
+                                                         session: urlSession)
             .playbackOpen(item: item,
                           session: context.session,
                           identity: context.identity,
@@ -184,14 +186,16 @@ enum DetailPlaybackLauncher {
         requestStillCurrent && context.isCurrent(in: appModel)
     }
 
-    private static func reopenStream(context: MediaBrowserPlaybackContext,
-                                     item: MediaItem,
-                                     appModel: AppModel,
-                                     mediaSourceId: String,
-                                     request: RemoteStreamReopenRequest) async throws -> RemoteStreamOpenResult {
+    static func reopenStream(context: MediaBrowserPlaybackContext,
+                             item: MediaItem,
+                             appModel: AppModel,
+                             mediaSourceId: String,
+                             request: RemoteStreamReopenRequest,
+                             urlSession: URLSession = .shared) async throws -> RemoteStreamOpenResult {
         guard context.isCurrent(in: appModel) else { throw OpenError.staleSession }
         guard context.backend.isMediaBrowser else { throw OpenError.unsupportedBackend }
-        let result = try await MediaBrowserBrowseService(backend: context.backend, appModel: appModel)
+        let result = try await MediaBrowserBrowseService(backend: context.backend, appModel: appModel,
+                                                         session: urlSession)
             .playbackOpen(item: item,
                           session: context.session,
                           identity: context.identity,
