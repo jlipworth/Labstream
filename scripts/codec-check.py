@@ -696,10 +696,17 @@ def run(args: argparse.Namespace, app_path: Path) -> int:
         recorder.shutdown()
         return results
 
+    def check_or_stop(backend: str) -> dict[str, dict]:
+        try:
+            return check_backend(backend)
+        except BaseException:  # The run fails anyway, so the other servers need not finish.
+            stopped.set()
+            raise
+
     busy = os.getloadavg()[1]
     with concurrent.futures.ThreadPoolExecutor(len(args.backend)) as pool:
         try:
-            found = dict(zip(args.backend, pool.map(check_backend, args.backend)))
+            found = dict(zip(args.backend, pool.map(check_or_stop, args.backend)))
         except BaseException:  # Ctrl-C too. The other servers' checks would go on to the end and keep the lock.
             stopped.set()
             raise

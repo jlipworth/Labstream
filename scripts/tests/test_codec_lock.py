@@ -16,7 +16,8 @@ import codec_media as media  # noqa: E402
 
 CLIP = next(clip for clip in media.CLIPS if clip.id == "h264")
 
-# Logs each call. A call whose log line starts with $HOLD runs until the test creates the `release` file.
+# Logs each call. A call whose log line starts with $HOLD runs until the test creates the `release` file
+# or a container is removed.
 DOCKER = """#!{python} -IS
 import glob, json, os, sys, time
 root, arguments = {root!r}, sys.argv[1:]
@@ -28,8 +29,15 @@ if kind == "probe":
 with open(root + "/calls", "a") as log:
     log.write(kind + "\\n")
 hold = os.environ.get("HOLD")
-while hold and kind.startswith(hold) and os.path.isdir(root) and not os.path.exists(root + "/release"):
+held = hold and kind.startswith(hold)
+if held and os.path.exists(root + "/removed"):
+    os.unlink(root + "/removed")
+while held and os.path.isdir(root) and not os.path.exists(root + "/release"):
+    if os.path.exists(root + "/removed"):
+        sys.exit(137)
     time.sleep(0.02)
+if arguments[:2] == ["rm", "-f"] and "-v" not in arguments:
+    open(root + "/removed", "w").close()
 if arguments[0] == "info":
     print("4 x86_64" if "Architecture" in arguments[-1] else 4)
 elif arguments[:2] == ["ps", "-aq"] and os.environ.get("LEFTOVER"):
@@ -70,13 +78,18 @@ check.OUTPUT.mkdir(exist_ok=True)
 check.screen_locked = lambda: False
 check.build = lambda *_, **__: log("build app", root)
 check.start = lambda backend, _: log("start " + backend, {"token": "t", "server": "s"})
-check.App = lambda *_: type("App", (), {name: lambda *_, **__: None for name in ("wait_until_registered", "ui", "quit")})()
+def app(_, arguments):
+    if os.environ.get("FAIL") in arguments:
+        log("failed")
+        raise SystemExit("failed")
+    return type("App", (), {name: lambda *_, **__: None for name in ("wait_until_registered", "ui", "quit")})()
+check.App = app
 check.check, check.report = play, lambda *_: 0
 clips = [clip for clip in check.media.CLIPS if clip.id in ("h264", "hevc-hvc1")]
 check.media.ensure = functools.partial(check.media.ensure, clips[:1])
 if os.environ.get("TWO"):
     check.media.ensure = lambda: (root, {})
-sys.argv = ["codec-check.py", "--backend", "emby", "--clip", *(c.id for c in clips[:2 if os.environ.get("TWO") else 1])]
+sys.argv = ["codec-check.py", "--backend", *os.environ.get("BACKENDS", "emby").split(), "--clip", *(c.id for c in clips[:2 if os.environ.get("TWO") else 1])]
 sys.exit(check.main())
 """
 
@@ -204,11 +217,32 @@ class CodecLockTests(unittest.TestCase):
         first = self.check(HOLD="play", TWO="1")
         self.until(lambda: "play" in self.calls(), "the first run plays")
         first.send_signal(signal.SIGINT)
-        time.sleep(0.3)
+        time.sleep(1)  # Nothing shows when it has noticed.
         (self.root / "release").touch()
         self.assertNotEqual(first.wait(20), 0)
         self.assertEqual(self.calls().count("play"), 1, "it went on to the next clip")
         self.assertEqual(self.down().wait(20), 0)
+
+    def test_one_failed_server_stops_the_others_after_the_current_clip(self):
+        first = self.check(HOLD="play", TWO="1", BACKENDS="plex emby", FAIL="emby")
+        self.until(lambda: {"play", "failed"} <= set(self.calls()), "one server plays and the other fails")
+        time.sleep(1)
+        (self.root / "release").touch()
+        self.assertNotEqual(first.wait(20), 0)
+        self.assertEqual(self.calls().count("play"), 1, "it went on to the next clip")
+
+    def test_ctrl_c_while_making_or_checking_clips_stops_the_container(self):
+        for step in ("encode", "probe"):
+            with self.subTest(step):
+                run = self.build(HOLD=step, LEFTOVER="1")
+                self.until(lambda: step in self.calls(), step)
+                run.send_signal(signal.SIGINT)
+                self.assertNotEqual(run.wait(20), 0)
+                self.assertEqual(self.calls()[-1], "rm -f leftover")
+                self.assertEqual([*self.cache.glob("build-*"), *self.cache.glob("verify-*")], [])
+                (self.root / "calls").unlink()
+        self.finish(self.build())
+        self.assertEqual(self.clips(), [media.stored(CLIP).name])
 
     def test_codec_and_fixture_commands_do_not_wait_for_each_other(self):
         (self.cache.parent / "lock").touch()

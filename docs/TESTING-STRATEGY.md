@@ -607,7 +607,8 @@ unlocked screen. It keeps the display awake while it runs, and stops if the scre
 
 Runs from several worktrees take turns, and `--down` and `scripts/codec_media.py` wait too. A waiting run
 names the one it waits for. A run builds its app first, then keeps the lock until its last clip has played,
-because another run could otherwise replace or delete the servers under it. The lock is a file in the
+because another run could otherwise replace or delete the servers under it. A second run's build can
+therefore load the Mac while the first one plays, so repeat any changed result. The lock is a file in the
 `codecs` folder of the cache and ends with its run, also after a crash. It is separate from the fixture
 servers' lock, so those commands never wait for a codec check. Runs with different cache directories do not
 wait for each other, although they use the same containers and ports. Do not start two runs in one

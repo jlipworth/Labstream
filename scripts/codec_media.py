@@ -526,9 +526,13 @@ def _verify(clips: list[Clip], cpus: int) -> dict[str, str]:
         names = {stored(c).with_suffix(".new").name: c for c in clips}
         groups = [list(names)[n::JOBS] for n in range(JOBS)]
         with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
-            list(pool.map(lambda group: group and _checked(_run(
-                "--cpus", max(1, cpus // JOBS), "-e", "FF=/usr/lib/jellyfin-ffmpeg/ffmpeg", "-e", "FP=/usr/lib/jellyfin-ffmpeg/ffprobe",
-                "-v", f"{CACHE / 'clips'}:/clips:ro", "-v", f"{output}:/out", "--entrypoint", "bash", FFMPEG_IMAGE, "-c", PROBE, "probe", *group), "probing"), groups))
+            try:
+                list(pool.map(lambda group: group and _checked(_run(
+                    "--cpus", max(1, cpus // JOBS), "-e", "FF=/usr/lib/jellyfin-ffmpeg/ffmpeg", "-e", "FP=/usr/lib/jellyfin-ffmpeg/ffprobe",
+                    "-v", f"{CACHE / 'clips'}:/clips:ro", "-v", f"{output}:/out", "--entrypoint", "bash", FFMPEG_IMAGE, "-c", PROBE, "probe", *group), "probing"), groups))
+            except BaseException:
+                remove_containers()  # Or leaving the pool would wait for every probe to finish.
+                raise
         for file, clip in names.items():
             found = facts(json.loads((output / f"{file}.json").read_text() or "{}"))
             tracks = lengths(json.loads((output / f"{file}.packets").read_text() or "{}"))
