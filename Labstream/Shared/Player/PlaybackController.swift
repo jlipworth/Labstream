@@ -38,7 +38,7 @@ final class PlaybackController {
     /// reactive surface minimal. Populated when an `AVPlayerItem` reports `.failed`
     /// or fails to play to end (P3 #8); cleared on a (re)start.
     let playbackError = PlaybackError()
-    let videoTranscodeConsent = VideoTranscodeConsentState()
+    var videoTranscodeConsent: VideoTranscodeConsentState { diagnostics.videoTranscodeConsent }
     var videoTranscodeApprovedForCurrentItem = false
     var videoTranscodeConsentResumeMs: Int?
     var preferEmbyVideoCopyHLS = false
@@ -1649,6 +1649,7 @@ final class PlaybackController {
     /// scoped to this controller and generation, never persisted as a global preference.
     func requestVideoTranscodeConsent(resumeMs: Int?, generation: Int) async {
         guard !Task.isCancelled, generation == playbackGeneration else { return }
+        diagnostics.clearDelivery()
         directPlayFallbackArmed = false
         acceptedPlexSubtitle = nil
         removeObservers()

@@ -629,6 +629,7 @@ extension PlaybackController {
               !videoTranscodeApprovedForCurrentItem, !preferEmbyVideoCopyHLS,
               remotePlayMethod == .directPlay || remotePlayMethod == .directStream else { return false }
         preferEmbyVideoCopyHLS = true
+        diagnostics.clearDelivery()
         let resume = playheadSnapshotForRestart(cause: .directPlayRuntimeFallback).positionMs
         playbackLog.notice("remote.emby_static_fallback video_copy=true audio_conversion=true")
         playbackError.clear()
@@ -727,6 +728,7 @@ extension PlaybackController {
             stampPlaybackTarget(resumeMs, cause: .directPlayRuntimeFallback)
             finalTargetRebuildPolicy.reset()
             removeObservers()
+            diagnostics.clearDelivery()
             beginStreaming(resumeOffsetMsOverride: resumeMs)
             return
         }
@@ -779,6 +781,7 @@ extension PlaybackController {
         }
         let failure = PlaybackFailure.classify(error, signals: signals)
         maybeRecordDiagnosticSnapshot(force: true)
+        diagnostics.clearDelivery() // After the snapshot, which records the stream that failed.
         playbackError.set(failure)
         acceptedPlexSubtitle = nil
         cancelPausedKeepalive(reason: "failure")
@@ -1396,6 +1399,9 @@ extension PlaybackController {
     func performRestartAtCurrentPosition(offsetMs: Int,
                                                  bitrateKbps: Int,
                                                  intent: PlaybackRestartIntent) {
+        // Retry and a quality or track change may be delivered differently. A seek restart keeps
+        // its method, so it does not come through here.
+        diagnostics.clearDelivery()
         stampPlaybackTarget(offsetMs, cause: .restartTarget)
         refreshVideoNowPlayingMetadata(elapsedMillisecondsOverride: offsetMs,
                                        playbackRateOverride: 0)

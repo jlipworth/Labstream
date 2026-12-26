@@ -19,7 +19,77 @@ struct PlaybackStatsSummaryTests {
         d.audioFormatText = "Dolby TrueHD Atmos 7.1"
         d.sourceBitrateKbps = 58_200
         d.connectionHost = "192.168.1.20:32400"
+        d.playbackExplanation = .plex(decision: nil, maxVideoBitrateKbps: 0,
+                                      subtitleBurnRequested: false, dolbyVisionGuardActive: false)
         return d
+    }
+
+    private func rows(_ summary: PlaybackStatsSummary) -> [PlaybackStatsSummary.Row] {
+        PlaybackStatsSummary.Section.allCases.flatMap { summary.groups(for: $0) }.flatMap(\.rows)
+    }
+
+    /// #654: every surface agrees that nothing is playing, and none of them names a method.
+    private func expectNeutral(_ summary: PlaybackStatsSummary, title: String) {
+        #expect(summary.path.title == title)
+        #expect(summary.path.color(for: .dark) == .gray)
+        #expect(summary.path.color(for: .light) == .gray)
+        #expect(rows(summary).first { $0.label == "Mode" }?.value == title)
+        #expect(summary.accessibilitySummary.hasPrefix(title + ". "))
+        #expect(summary.copyText.contains("\n\(title) — "))
+        #expect(summary.copyText.contains("Mode: \(title)"))
+        #expect(summary.device == .init(video: .init(value: "—"), hdr: .init(value: "—"),
+                                        audio: .init(value: "—")))
+        #expect(summary.bitrate.value == "—")
+        for text in [summary.copyText, summary.accessibilitySummary] {
+            for claim in ["Direct", "original file", "Original", "copied", "same streams", "video copy"] {
+                #expect(!text.contains(claim), "\(title) still says \(claim)")
+            }
+        }
+    }
+
+    @Test func nothingIsClaimedBeforeADeliveryMethodIsChosen() {
+        let d = PlaybackDiagnostics()
+        expectNeutral(.make(d), title: "Not playing yet")
+        #expect(PlaybackStatsSummary.make(d).source.hdr.value == "—") // Unknown file, not SDR.
+        d.videoTranscodeConsent.generation = 1
+        expectNeutral(.make(d), title: "Waiting for permission to transcode")
+        d.videoTranscodeConsent.generation = nil
+        expectNeutral(.make(d), title: "Not playing yet")
+    }
+
+    @Test func aChosenMethodReplacesTheNeutralState() {
+        let d = PlaybackDiagnostics()
+        let item = MediaItem(ratingKey: "item", title: "Test", type: "movie")
+        d.applyStatic(item: item, decision: nil, server: nil, targetBitrateKbps: 0)
+        #expect(PlaybackStatsSummary.make(d).path == .direct)
+        #expect(rows(.make(d)).first { $0.label == "Mode" }?.value == "Direct")
+        d.applyMediaBrowserSource(.init(videoCodec: "av1"), playMethod: .transcode,
+                                  transcodeReasons: ["VideoCodecNotSupported"])
+        #expect(PlaybackStatsSummary.make(d).path == .encode)
+        #expect(rows(.make(d)).first { $0.label == "Mode" }?.value == "Transcoding")
+    }
+
+    @Test func clearingTheMethodLeavesNoOldAnswerButKeepsTheSourceFile() {
+        let d = base()
+        d.modeText = "Direct Play"
+        d.decisionText = "video copy · audio copy"
+        d.dvGuardReason = "DV P5 guard"
+        d.sourceHDRFormat = .hdr10
+        d.targetBitrateKbps = 0
+        d.isTranscoding = true
+        d.indicatedBitrateKbps = 58_200
+        d.applyRuntimeHDRProbe(.init(containsHDRVideo: true, transferFunction: "PQ",
+                                     eligibleForHDRPlayback: true, sawVideoFormatDescriptions: true,
+                                     videoCodecFourCC: "hvc1", audioCodecFourCC: "ec-3", audioChannels: 6))
+        d.deliveredWidth = 3840
+        d.deliveredHeight = 2160
+        d.clearDelivery()
+        let summary = PlaybackStatsSummary.make(d)
+        expectNeutral(summary, title: "Not playing yet")
+        #expect(summary.source.video.value == "4K HEVC")
+        #expect(!rows(summary).contains { ["Decision", "Reasons", "Stream signal", "Codec"].contains($0.label) })
+        #expect(d.runtimeEligibleForHDR == true) // A display fact, not part of the old stream.
+        #expect(d.isTranscoding) // The subtitle prompt still knows encoding was already accepted.
     }
 
     @Test func audioOutputRowNamesTheSystemRoute() {
