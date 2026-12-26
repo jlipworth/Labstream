@@ -1087,9 +1087,10 @@ extension MusicPlayerController {
 
     // MARK: - End / failure handling
 
-    /// Play-to-end: `.one` replays the same track in place (seek to zero — same item,
-    /// same reporter); otherwise scrobble and auto-advance (`.all` wraps at the queue
-    /// end, `.off` stops there with the queue kept visible).
+    /// Play-to-end: `.one` replays the same track with a new reporter. Plex seeks to zero in
+    /// the same item, Jellyfin and Emby load it again under a new play session. Otherwise
+    /// scrobble and auto-advance (`.all` wraps at the queue end, `.off` stops there with the
+    /// queue kept visible).
     private func handleTrackEnded() {
         guard isQueueSessionCurrent(), !catchUpWithPlayer() else { return }
         if repeatMode == .one, let currentIndex,

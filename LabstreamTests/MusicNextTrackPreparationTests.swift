@@ -300,7 +300,9 @@ struct MusicNextTrackPreparationTests {
         f.player.togglePlayPause()
         let again = try #require(f.player.items.currentSession?.id)
         #expect(again != a && again != b)
-        #expect(!stopped(f).contains(again))
+        // The parked song leaves only now, which sends its stop once more.
+        #expect(await until { stopped(f).count == 3 })
+        #expect(stopped(f) == [a, b, b])
     }
 
     @Test func eachRepeatOfASongIsANewStart() async throws {
