@@ -249,6 +249,13 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
 | Playback failure becomes a stable error with an explicit working Retry | [ ] | [ ] | [ ] | [ ] |
 | End of playback advances Up Next or closes cleanly when no next item exists | [ ] | [ ] | [ ] | [ ] |
 
+- [ ] Open a film or episode, then make requests for that one item's details fail, for example with
+      `scripts/fault_proxy.py`. Wait ten seconds, then press Play. A red message under the actions says
+      the details couldn't be loaded. Mark Watched and Download show the same message, and Watch
+      Together shows it in its own status line. Restore the server and press Play again: the message
+      clears and the video starts. If you leave the page or pick another version before the request
+      fails, no message appears. On Apple TV, focus stays on the pressed button as the message appears
+      and clears. Repeat on Plex, Jellyfin and Emby. No one has checked this message by eye yet (#736).
 - [ ] Changing quality rebuilds at the current final playhead, stops superseded server
       sessions/encoders, and does not create a hidden retry or transcode loop.
 - [ ] Jellyfin/Emby reopen sends the selected quality, audio, subtitle, play-session, and

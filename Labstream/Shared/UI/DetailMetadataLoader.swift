@@ -55,7 +55,9 @@ enum DetailMetadataLoader {
         guard !Task.isCancelled,
               isCurrent(),
               appModel.authenticatedBrowseSession(for: backend)?.authority == authority else { return .superseded }
-        guard let item = result.item else { return .superseded }
+        guard let item = result.item else {
+            return isOutdated(result.error) ? .superseded : .failed(PlaybackFailure.classify(result.error))
+        }
         // Shipping RootView always injects the repository, so this is a native provenance value.
         // The nil-snapshot path is retained only for isolated previews/fixtures and is still fenced
         // by the exact authority captured above.
@@ -66,9 +68,17 @@ enum DetailMetadataLoader {
                                                  itemID: ratingKey)
                 ?? snapshot.mayAuthorizeAction(in: appModel,
                                                backend: backend,
-                                               itemID: ratingKey) else { return .superseded }
+                                               itemID: ratingKey) else {
+                return .failed(PlaybackFailure.classify(nil))
+            }
         }
         return .ready(item: item, snapshot: result.snapshot)
+    }
+
+    private static func isOutdated(_ error: (any Error)?) -> Bool {
+        error is CancellationError
+            || (error as? URLError)?.code == .cancelled
+            || (error as? MetadataRepositoryError) == .authorityExpired
     }
 
     static func load(ratingKey: String,
