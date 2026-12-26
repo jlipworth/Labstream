@@ -309,6 +309,7 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
         checkpoint("episode")
         remote.press(.select)
         XCTAssertTrue(app.staticTexts["Synthetic fixture S01E04."].waitForExistence(timeout: 10))
+        assertFocus(app.buttons["Play"], in: app, "Play the chosen episode")
         remote.press(.menu)
         assertFocus(third, in: app, "Return to the original row after stepping")
         remote.press(.menu)
