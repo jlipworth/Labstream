@@ -1,6 +1,6 @@
 # Labstream — Privacy Policy
 
-_Last updated: 2026-12-20_
+_Last updated: 2026-12-26_
 
 Labstream is a personal media client for Apple Vision Pro, iPhone, iPad, Apple TV, and Mac.
 It connects to a Plex Media Server, Jellyfin server, or Emby server **that you
@@ -43,6 +43,11 @@ administer or are authorized to access**. Labstream is designed to collect as li
 - **Offline downloads** you choose to make are stored in Labstream's private app
   container on your device and can be deleted from within the app or by removing
   the app.
+- **Posters and other artwork** you browse are kept on your device so they don't have to be
+  downloaded at every launch. They are limited to about 150 MB and excluded from backups. The files
+  don't contain server addresses, usernames or access tokens, but the pictures can show what you
+  browsed. Signing out of a service removes its pictures, and **Clear image cache** in Settings
+  removes all of them.
 - **Local Network access** may be requested by Labstream's Apple-platform builds, including tvOS,
   when your
   selected server is on your local network, uses a `.local` name, or resolves to

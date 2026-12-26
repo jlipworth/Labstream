@@ -251,7 +251,7 @@ bounded fail-fast/partial fan-out; catalog force/failure/cancellation behavior; 
 fresh/stale/provenance/action admission and watched-patch ordering; progressive Home snapshots and
 failed-key-only retry; page-flight waiter cancellation; incremental movie-version projection;
 duplicate-preserving long-playlist paging; `DecodedImage` color/orientation/crop bridges; and
-artwork joining, priority, downsampling, privacy, cache cost, and clear epochs.
+artwork joining, priority, downsampling, privacy, cache cost, clear epochs, and the poster disk cache.
 
 These hosted/package checks are not all-target or live-backend acceptance. Shared source still
 requires the affected native matrix builds and isolated host/simulator smokes, and live Plex,
@@ -652,6 +652,9 @@ server. Use `--part` to run one part of it:
 - **`dropout`** runs only when named. It plays a film converted at 8 Mbps and cuts the connection for
   `--outage` seconds, after a normal start and again after a jump. It reports the seconds buffered, how
   long the film froze and whether it went on by itself, and saves pictures.
+
+Each launch starts without saved posters, so it downloads them all. `--warm` measures a second launch
+instead: one launch per server saves the posters and is not counted.
 
 `--quality 8000` starts playback converted. `--mbps 20` limits the connection to 20 Mbps, shared by all
 requests. It is a separate lane and never part of the hosted, smoke or affected suites.

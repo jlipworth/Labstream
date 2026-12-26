@@ -243,13 +243,14 @@ monotonic poster generation. The actor core joins exact requests, gives each wai
 cancellation, schedules at most four active loads per canonical origin with priority, downsamples
 and eagerly decodes through ImageIO off the main actor, and bounds compressed, decoded, and
 definitive-4xx negative caches by cost. Its ephemeral remote transport disables URL cache, cookies,
-and credential storage. `PosterImage`, music/video system Now Playing (including visionOS scoped
+and credential storage. Images missing from memory are looked up in PMSKit's `PosterDiskCache`
+before they are requested; see [Saved posters](PERSISTENCE.md#saved-posters). `PosterImage`, music/video system Now Playing (including visionOS scoped
 metadata), `AVPlayerItem` external metadata, offline rows, and offline player artwork all use this
 pipeline; native framework bridges receive only completed `DecodedImage` or original encoded bytes.
 Asynchronous success and terminal-failure publication is fenced by the exact descriptor, pipeline
 instance, and owning playback/view generation rather than cancellation alone. Settings clears
-positive and negative memory state on that same app-lifetime pipeline and advances its epoch so
-pre-clear work cannot repopulate those caches. Process memory pressure drops only the decoded
+positive and negative memory state and the saved posters on that same app-lifetime pipeline and
+advances its epoch so pre-clear work cannot repopulate those caches. Process memory pressure drops only the decoded
 bitmaps; compressed bytes stay, so returning artwork whose bytes are still cached re-decodes
 locally without a refetch.
 Persisted offline

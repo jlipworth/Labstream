@@ -89,7 +89,7 @@ remaining bytes. No automatic eviction enforces the cap.
 
 | Setting | What it does | Platforms |
 | --- | --- | --- |
-| **Clear image cache** | Deletes cached artwork. Artwork downloads again the next time it appears. | All |
+| **Clear image cache** | Deletes the artwork kept in memory and on this device. Artwork downloads again the next time it appears. Artwork of downloads is kept. | All |
 | **Clear Spotlight search results** | Removes Labstream titles from system search. Browsing Home or library pages again adds them back while **Show Media in Spotlight & Siri** is on. | Vision, iOS, Mac |
 
 ## Diagnostics

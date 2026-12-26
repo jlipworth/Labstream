@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import ImageIO
+import PMSKit
 import SwiftUI
 
 enum ArtworkPurpose: String, Hashable, Sendable {
@@ -143,10 +144,14 @@ struct ArtworkRequestDescriptor: Sendable,
     }
 
     private let source: Source
+    /// Names this image in the disk cache. Nil for local files, which have their own storage.
+    fileprivate let posterCacheRequest: PosterCacheRequest?
 
     init(taskIdentity: ArtworkTaskIdentity,
-         request: URLRequest) {
+         request: URLRequest,
+         posterCacheRequest: PosterCacheRequest? = nil) {
         self.taskIdentity = taskIdentity
+        self.posterCacheRequest = posterCacheRequest
         var nonpersistentRequest = request
         nonpersistentRequest.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         source = .remote(nonpersistentRequest)
@@ -191,6 +196,7 @@ struct ArtworkRequestDescriptor: Sendable,
     private init(taskIdentity: ArtworkTaskIdentity, localFileURL: URL) {
         self.taskIdentity = taskIdentity
         source = .localFile(localFileURL)
+        posterCacheRequest = nil
         // All local artwork shares one admission origin so a long offline library cannot create
         // unbounded concurrent disk reads merely by using distinct file URLs.
         origin = ArtworkOriginIdentity(digest: Data(SHA256.hash(
@@ -255,6 +261,7 @@ struct ArtworkRequestDescriptor: Sendable,
 #if DEBUG || PERFORMANCE_AUDIT
 enum ArtworkDeliveryProvenance: String, CaseIterable, Sendable {
     case networkDecode = "network_decode"
+    case diskCache = "disk_cache"
     case compressedCacheDecode = "compressed_cache_decode"
     case decodedCache = "decoded_cache"
     case inFlightJoin = "inflight_join"
@@ -362,7 +369,9 @@ struct ArtworkPipelineConfiguration: Sendable {
 
 /// Construction policy for credential-bearing artwork transport. The app owns only an ephemeral
 /// in-memory session: URLCache, cookies, and credential storage are disabled, and descriptors also
-/// force a reload policy so Plex tokens in query strings are never written into a disk cache key.
+/// force a reload policy, because URLCache would write Plex addresses, which contain the access
+/// token, to disk. Posters are kept between launches by `PosterDiskCache` instead, which never
+/// receives the request.
 enum ArtworkTransportPolicy {
     static func nonpersistentConfiguration(protocolClasses: [AnyClass]? = nil)
         -> URLSessionConfiguration {
@@ -379,17 +388,21 @@ enum ArtworkTransportPolicy {
 
 /// App-lifetime facade over the actor-owned artwork scheduler and memory caches.
 ///
-/// There is deliberately still no persistent cache. Exact requests join only when their backend,
-/// opaque authority, purpose, source digest, and pixel dimensions match. Each waiter owns its own
-/// cancellation; the shared operation is cancelled only after the last waiter leaves.
+/// Exact requests join only when their backend, opaque authority, purpose, source digest, and pixel
+/// dimensions match. Each waiter owns its own cancellation; the shared operation is cancelled only
+/// after the last waiter leaves.
+///
+/// Images missing from memory are looked up in the optional `PosterDiskCache` before they are
+/// requested. It stores image bytes under digests, without any address or token.
 final class ArtworkPipeline: Sendable {
     typealias Transport = @Sendable (ArtworkRequestDescriptor) async throws -> (Data, URLResponse)
     private let core: ArtworkPipelineCore
     private let memoryPressure: ArtworkMemoryPressureObserver?
 
-    init(configuration: ArtworkPipelineConfiguration = ArtworkPipelineConfiguration()) {
+    init(configuration: ArtworkPipelineConfiguration = ArtworkPipelineConfiguration(),
+         diskCache: PosterDiskCache? = nil) {
         let session = URLSession(configuration: ArtworkTransportPolicy.nonpersistentConfiguration())
-        let core = ArtworkPipelineCore(configuration: configuration) { descriptor in
+        let core = ArtworkPipelineCore(configuration: configuration, diskCache: diskCache) { descriptor in
             try await descriptor.remoteData(using: session)
         }
         self.core = core
@@ -400,16 +413,18 @@ final class ArtworkPipeline: Sendable {
     /// Internal deterministic seams for hosted tests. Release builds expose only the constructor
     /// that creates the privacy-safe nonpersistent session.
     init(configuration: ArtworkPipelineConfiguration = ArtworkPipelineConfiguration(),
+         diskCache: PosterDiskCache? = nil,
          session: URLSession) {
-        core = ArtworkPipelineCore(configuration: configuration) { descriptor in
+        core = ArtworkPipelineCore(configuration: configuration, diskCache: diskCache) { descriptor in
             try await descriptor.remoteData(using: session)
         }
         memoryPressure = nil
     }
 
     init(configuration: ArtworkPipelineConfiguration = ArtworkPipelineConfiguration(),
+         diskCache: PosterDiskCache? = nil,
          transport: @escaping Transport) {
-        core = ArtworkPipelineCore(configuration: configuration, transport: transport)
+        core = ArtworkPipelineCore(configuration: configuration, diskCache: diskCache, transport: transport)
         memoryPressure = nil
     }
     #endif
@@ -419,9 +434,9 @@ final class ArtworkPipeline: Sendable {
         try await core.fetch(descriptor, priority: priority)
     }
 
-    /// Clear positive and negative memory state. Existing consumers are allowed to finish so a
+    /// Clear memory state and the posters on disk. Existing consumers are allowed to finish so a
     /// settings action does not strand visible posters, but their pre-clear bytes cannot repopulate
-    /// either cache; the next appearance therefore performs a fresh request.
+    /// any cache; the next appearance therefore performs a fresh request.
     func clear() async {
         await core.clear()
     }
@@ -506,6 +521,8 @@ private actor ArtworkPipelineCore {
     private struct Loaded: Sendable {
         let response: ArtworkPipelineResponse
         let compressedData: Data
+        /// True for a new download, the only result worth writing to disk.
+        let isDownloaded: Bool
     }
 
     private enum Outcome: Sendable {
@@ -520,6 +537,7 @@ private actor ArtworkPipelineCore {
     }
 
     private let configuration: ArtworkPipelineConfiguration
+    private let diskCache: PosterDiskCache?
     private let transport: ArtworkPipeline.Transport
     private var decodedCache: CostBoundedLRU<ArtworkTaskIdentity, ArtworkPipelineResponse>
     private var compressedCache: CostBoundedLRU<ArtworkTaskIdentity, Data>
@@ -531,8 +549,10 @@ private actor ArtworkPipelineCore {
     private var cacheEpoch: UInt64 = 0
 
     init(configuration: ArtworkPipelineConfiguration,
+         diskCache: PosterDiskCache?,
          transport: @escaping ArtworkPipeline.Transport) {
         let normalized = configuration.normalized
+        self.diskCache = diskCache
         self.configuration = normalized
         self.transport = transport
         decodedCache = CostBoundedLRU(costLimit: normalized.decodedCostLimit)
@@ -560,11 +580,13 @@ private actor ArtworkPipelineCore {
         }
     }
 
-    func clear() {
+    func clear() async {
         cacheEpoch &+= 1
         decodedCache.removeAll()
         compressedCache.removeAll()
         negativeCache.removeAll()
+        // Saves from before this point are already queued ahead of the removal.
+        await diskCache?.removeAll()
     }
 
     func trimDecodedCache() {
@@ -657,6 +679,7 @@ private actor ArtworkPipelineCore {
             runningOrigins[flight.id] = origin
 
             let transport = self.transport
+            let diskCache = self.diskCache
             let descriptor = flight.descriptor
             let compressedSeed = flight.compressedSeed
             let flightID = flight.id
@@ -667,6 +690,7 @@ private actor ArtworkPipelineCore {
                 do {
                     outcome = .success(try await Self.load(descriptor: descriptor,
                                                            compressedSeed: compressedSeed,
+                                                           diskCache: diskCache,
                                                            transport: transport))
                 } catch is CancellationError {
                     outcome = .cancelled
@@ -717,10 +741,15 @@ private actor ArtworkPipelineCore {
                                     for: identity,
                     cost: Self.decodedCost(loaded.response))
                 negativeCache.removeValue(for: identity)
+                if loaded.isDownloaded, let request = flight.descriptor.posterCacheRequest {
+                    diskCache?.save(loaded.compressedData, for: request)
+                }
             }
             for waiter in flight.waiters.values {
                 #if DEBUG || PERFORMANCE_AUDIT
-                waiter.continuation.resume(returning: loaded.response.withDelivery(waiter.delivery))
+                // Whether the disk had the image is only known now.
+                let delivery = waiter.delivery == .networkDecode ? loaded.response.delivery : waiter.delivery
+                waiter.continuation.resume(returning: loaded.response.withDelivery(delivery))
                 #else
                 waiter.continuation.resume(returning: loaded.response)
                 #endif
@@ -755,9 +784,17 @@ private actor ArtworkPipelineCore {
     private nonisolated static func load(
         descriptor: ArtworkRequestDescriptor,
         compressedSeed: Data?,
+        diskCache: PosterDiskCache?,
         transport: ArtworkPipeline.Transport
     ) async throws -> Loaded {
         try Task.checkCancellation()
+        if compressedSeed == nil, let diskCache, let request = descriptor.posterCacheRequest,
+           let saved = diskCache.data(for: request) {
+            if let loaded = decode(saved, for: descriptor, origin: .disk) { return loaded }
+            // Readable but not an image. Download it again.
+            diskCache.discard(request)
+            try Task.checkCancellation()
+        }
         let data: Data
         if let compressedSeed {
             data = compressedSeed
@@ -784,19 +821,31 @@ private actor ArtworkPipelineCore {
         }
 
         try Task.checkCancellation()
-        guard let decoded = ArtworkImageDecoder.decode(data: data,
-                                                       pixelWidth: descriptor.taskIdentity.pixelWidth,
-                                                       pixelHeight: descriptor.taskIdentity.pixelHeight) else {
+        guard let loaded = decode(data, for: descriptor,
+                                  origin: compressedSeed == nil ? .transport : .memory) else {
             throw ArtworkPipelineError.invalidImage
         }
         try Task.checkCancellation()
+        return loaded
+    }
+
+    private enum ByteOrigin { case memory, disk, transport }
+
+    private nonisolated static func decode(_ data: Data,
+                                           for descriptor: ArtworkRequestDescriptor,
+                                           origin: ByteOrigin) -> Loaded? {
+        guard let decoded = ArtworkImageDecoder.decode(data: data,
+                                                       pixelWidth: descriptor.taskIdentity.pixelWidth,
+                                                       pixelHeight: descriptor.taskIdentity.pixelHeight) else {
+            return nil
+        }
         #if DEBUG || PERFORMANCE_AUDIT
         let response = ArtworkPipelineResponse(image: decoded.image,
                                                encodedData: data,
                                                encodedTypeIdentifier: decoded.typeIdentifier,
                                                byteCount: data.count,
                                                statusCode: 200,
-                                               delivery: descriptor.uncachedDelivery)
+                                               delivery: origin == .disk ? .diskCache : descriptor.uncachedDelivery)
         #else
         let response = ArtworkPipelineResponse(image: decoded.image,
                                                encodedData: data,
@@ -804,8 +853,7 @@ private actor ArtworkPipelineCore {
                                                byteCount: data.count,
                                                statusCode: 200)
         #endif
-        return Loaded(response: response,
-                      compressedData: data)
+        return Loaded(response: response, compressedData: data, isDownloaded: origin == .transport)
     }
 
     private nonisolated static func decodedCost(_ response: ArtworkPipelineResponse) -> Int {

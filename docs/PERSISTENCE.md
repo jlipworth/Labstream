@@ -5,21 +5,51 @@ Labstream uses separate storage layers for secrets, preferences, and offline med
 ```mermaid
 flowchart TD
   accTitle: Persistence boundaries
-  accDescr: Keychain owns credentials, UserDefaults owns preferences, and Application Support separates the versioned offline index and media from independent cleanup authority and bounded diagnostics. Server obligations survive row deletion and media-root reset.
+  accDescr: Keychain owns credentials, UserDefaults owns preferences, Caches holds posters that can be downloaded again, and Application Support separates the versioned offline index and media from independent cleanup authority and bounded diagnostics. Server obligations survive row deletion and media-root reset.
   Keychain[Keychain] --> Sessions[Credentials, client identity, backend session selection]
   Defaults[UserDefaults] --> Prefs[Settings and lightweight state]
+  Caches[Caches] --> Posters[Posters under digest names, removed at sign-out]
   Support[Application Support] --> Downloads[Offline files, index, resume blobs, held segments, side assets]
   Support --> Authority[Independent cleanup journal and admission order]
   Support --> Diagnostics[Bounded opt-in diagnostic files]
 ```
 
 Apple TV has no Downloads capability, and its hardware refuses writes to Application Support, so
-its only file state is the bounded diagnostic log, kept under Caches.
+its only file state is the bounded diagnostic log and the saved posters, both kept under Caches.
 
 The versioned media root and independent authority directory have different lifetimes. Deleting a
 row or resetting an old media schema cannot erase its server-cleanup obligation. File effects and
 revisioned index outcomes are ordered through the async store/artifact contract described below;
 a timed-out waiter cannot release physical file ownership.
+
+## Saved posters
+
+`PosterDiskCache` keeps posters, backdrops and covers between launches in `Caches/Posters`, with one
+folder per service. It is a convenience: any missing, damaged or unreadable file means the image is
+downloaded as if it had never been saved. The system may clear the folder at any time, and does so
+most readily on Apple TV.
+
+- **No address or token is stored.** A file is named by a SHA-256 digest of the service, server ID,
+  user ID, image path and pixel size. The cache never receives the request, and `URLCache` stays off
+  because it would write Plex addresses, which contain the access token. The files hold a date, a
+  checksum and the image. The images themselves still show what someone browses, so they are excluded
+  from backup and removed at sign-out.
+- **Changed posters get a new name.** Only images whose path changes with the picture are saved:
+  Jellyfin and Emby paths with an image tag, and Plex paths that end in a time, such as
+  `/library/metadata/42/thumb/1749500000`. Everything else stays in memory only. As a second guard, a
+  saved image is downloaded again after 30 days.
+- **Size limit.** Above 150 MB or 5,000 files, the images unused for longest are removed until
+  120 MB and 4,000 files remain. Images unused for 30 days are removed too.
+- **Accounts.** The app holds one account per service. Signing out of a service, or losing its
+  sign-in at launch, removes that service's folder and leaves the others. A download that ends after
+  the sign-out is not saved. If the app ends before the folder is gone, the next launch removes it
+  before reading anything. Each folder also has a digest that marks its account, so signing in as
+  someone else without signing out empties it. One Plex account shares its folder across servers.
+- **Failures.** All writes happen on one background queue. After a failed write, for example on a full
+  disk, the next 50 saves are skipped. Each file is written whole or not at all, and its checksum
+  covers its own name, so a damaged or misplaced file is never shown.
+
+**Clear image cache** in Settings removes all of it. Downloads keep their own artwork files.
 
 ## Keychain
 

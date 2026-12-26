@@ -79,6 +79,11 @@ final class AuthManager {
     /// it must never receive credentials. `AppRuntime` wires the download manager here.
     @ObservationIgnored var onBackendWillSignOut: ((MediaBackendKind) -> Void)?
 
+    /// Removes what is kept on this device for a service whose account is gone: after a sign-out,
+    /// after a rejected credential was deleted, or when a restore finds no saved credential, for
+    /// example after a Plex sign-out on another device. Called before the runtime session is cleared.
+    @ObservationIgnored var onSessionEnded: ((MediaBackendKind) -> Void)?
+
     /// Poll cadence and ceiling for the PIN flow.
     private let pollInterval: Duration = .seconds(1)
     private let pollTimeout: Duration = .seconds(300)
@@ -174,6 +179,7 @@ extension AuthManager {
             defer { appModel.isSwitchingBackend = false }
             _ = await restoreSession()
         case .requireLogin:
+            onSessionEnded?(backend)
             clearRuntimeState(for: backend)
             // The newly selected backend has no saved credential; a prior transient outcome
             // must not keep the Offline launch surface admitted for it.
@@ -223,6 +229,9 @@ extension AuthManager {
         restoreSpan.end(result: performanceOutcome.result,
                         fields: ["restored": performanceOutcome.restoredField])
         #endif
+        // The Plex token syncs through iCloud Keychain, so a sign-out on another device can remove
+        // it while this one uses another service.
+        if selected != .plex, keychain.token == nil { onSessionEnded?(.plex) }
         // Boolean contract for existing callers: the selected session is live or its saved
         // credential was preserved for retry.
         return selectedRestored
@@ -307,6 +316,7 @@ extension AuthManager {
             // Keychain is the durable authority at restore time: no saved token means any
             // surviving Plex task must be parked before it can keep streaming a retired request.
             onBackendWillSignOut?(.plex)
+            onSessionEnded?(.plex)
             recordAuthDiagnostic("auth.plex.restore.missing_token", fields: restoreFields())
             return .missingCredential
         }
@@ -393,6 +403,7 @@ extension AuthManager {
         }
         guard let snapshot = readMediaBrowserSessionSnapshot(for: backend) else {
             onBackendWillSignOut?(backend)
+            onSessionEnded?(backend)
             if isEmby { recordAuthDiagnostic("auth.emby.restore.missing_snapshot", fields: restoreFields()) }
             return .missingCredential
         }
@@ -1449,6 +1460,7 @@ extension AuthManager {
 
     private func signOutPlex() {
         plexSessionGeneration = UUID()
+        onSessionEnded?(.plex)
         keychain.token = nil
         keychain.selectedPlexServerID = nil
         clearRuntimeState(for: .plex)
@@ -1460,6 +1472,7 @@ extension AuthManager {
             // sign-out shows which path fired (manual Settings sign-out vs restore probe).
             NSLog("[#93] signOutJellyfin: clearing saved Jellyfin session")
         }
+        onSessionEnded?(backend)
         keychain.clearMediaBrowserSession(for: backend)
         clearRuntimeState(for: backend)
     }

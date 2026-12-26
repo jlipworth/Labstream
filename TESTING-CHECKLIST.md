@@ -177,6 +177,9 @@ layout code changed.
       applies watched/unwatched changes to subsequent browse state.
 - [ ] Play and Download operate on the leaf/version shown in detail, not its show/season
       container or a stale item from a previous backend session.
+- [ ] Quit and reopen the app: Home's posters appear without a wait. Change a poster on Plex,
+      Jellyfin and Emby and refresh: the new one appears. Sign out of one of two services: the other
+      one's posters still appear at once after a relaunch.
 - [ ] Poster/artwork requests authenticate correctly for the active backend and fail to a
       privacy-safe placeholder without logging a token-bearing URL.
 - [ ] On a physical iPhone against Emby, Recently Added TV Shows prefers a season/series Primary
