@@ -108,7 +108,7 @@ extension LabstreamTVLiveFixtureServerUITests {
         try select(third, in: app)
         assertFocus(app.buttons["Resume"], in: app, "Episode opens on Resume")
         try focus(app.buttons["detail.episode.next"], in: app)
-        // One item's own page, not a list such as /Items/Resume.
+        // One item's own page, not a list such as /Items/Latest.
         let itemPage = "/Users/[^/]+/Items/[0-9a-fA-F-]{32,36}([?]|$)"
         try setFaults([rule.merging(["path": itemPage]) { $1 }], for: "jellyfin")
         return (app, third)
@@ -150,13 +150,17 @@ extension LabstreamTVLiveFixtureServerUITests {
     }
 
     func testSteppingToAnEpisodeThatFailsToLoadLeavesFocusOnPlay() throws {
-        let (app, third) = try openEpisodeBeforeStepping(["fail": 503])
+        let (app, third) = try openEpisodeBeforeStepping(["fail": 503, "delay": 5])
         let play = app.buttons["Play"]
         remote.press(.select)
-        assertFocus(play, in: app, "Play for the episode that failed to load")
+        assertFocus(play, in: app, "Play while the episode loads")
+        XCTAssertEqual(play.value as? String, "Loading", "the page should still be loading")
         XCTAssertTrue(waitForValue("", of: play, timeout: 20), "loading ends")
+        assertFocus(play, in: app, "Play for the episode that failed to load")
         remote.press(.select)
-        XCTAssertFalse(app.buttons["tv.player.timeline"].waitForExistence(timeout: 5), "it cannot play")
+        XCTAssertTrue(waitForValue("Preparing video", of: play, timeout: 4), "Play tries again")
+        XCTAssertTrue(waitForValue("", of: play, timeout: 20), "the attempt ends")
+        XCTAssertFalse(app.buttons["tv.player.timeline"].exists, "it cannot play")
         assertFocus(play, in: app, "Play keeps focus when the episode cannot play")
         checkpoint("episode-failed")
         try setFaults([], for: "jellyfin")
