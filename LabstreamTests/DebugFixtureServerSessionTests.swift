@@ -43,6 +43,22 @@ struct DebugFixtureServerSessionTests {
         #expect(saved.serverID == "server")
     }
 
+    @Test("Posters are kept between launches unless a launch asks for none")
+    func posters() async throws {
+        let caches = FileManager.default.temporaryDirectory.appendingPathComponent("FixtureSession-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: caches) }
+        let request = PosterCacheRequest(backend: .jellyfin, serverID: "server", userID: "user",
+                                         imagePath: "jellyfin://item/1/Primary?tag=1",
+                                         pixelWidth: 1, pixelHeight: 1, sessionRevision: 1)
+        let session = try #require(DebugFixtureServerSession(arguments: arguments()))
+        let first = session.makePosterCache(in: caches)
+        first.save(Data([1]), for: request)
+        await first.waitForPendingWork()
+        #expect(session.makePosterCache(in: caches).data(for: request) == Data([1]))
+        let fresh = try #require(DebugFixtureServerSession(arguments: arguments() + ["--fixture-server-fresh-posters"]))
+        #expect(fresh.makePosterCache(in: caches).data(for: request) == nil)
+    }
+
     @MainActor
     @Test("Plex restores against the fixture server without plex.tv")
     func restoresPlex() async throws {

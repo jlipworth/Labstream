@@ -24,7 +24,7 @@ struct PerformanceInstrumentationTests {
         #expect(PerformanceInstrumentation.Phase.libraryGridComplete.rawValue
                 == "library_grid.complete")
         #expect(ArtworkDeliveryProvenance.allCases.map(\.rawValue) == [
-            "network_decode", "compressed_cache_decode", "decoded_cache", "inflight_join", "local_file",
+            "network_decode", "disk_cache", "compressed_cache_decode", "decoded_cache", "inflight_join", "local_file",
         ])
     }
 

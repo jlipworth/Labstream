@@ -924,7 +924,7 @@ struct ArtworkPipelineTests {
             .deletingLastPathComponent()
         let runtime = try String(contentsOf: root.appendingPathComponent(
             "Labstream/Shared/App/AppRuntime.swift"), encoding: .utf8)
-        #expect(runtime.contains("let artworkPipeline = ArtworkPipeline()"))
+        #expect(runtime.contains("let artworkPipeline = ArtworkPipeline(diskCache: posterDiskCache)"))
 
         let rootView = try String(contentsOf: root.appendingPathComponent(
             "Labstream/Shared/UI/RootView.swift"), encoding: .utf8)

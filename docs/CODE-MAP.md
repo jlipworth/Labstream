@@ -140,7 +140,9 @@ not necessarily the backend currently visible in the UI.
   app-lifetime actor-owned `ArtworkPipeline` executes remote and local requests with exact in-flight
   joining, independent waiter cancellation, canonical-origin priority admission, ephemeral
   nonpersistent remote transport, ImageIO downsampling/eager decode, and bounded
-  compressed/decoded/negative caches. `PosterImage`, music/video system Now Playing,
+  compressed/decoded/negative caches. `PMSKit/Sources/PMSKit/Artwork/` keeps posters on disk between
+  launches: `PosterCacheRequest` decides which images may be saved and under which digest, and
+  `PosterDiskCache` owns the files, the size limit and removal at sign-out. `PosterImage`, music/video system Now Playing,
   `AVPlayerItem` external and visionOS scoped metadata, offline row thumbnails, and offline player
   artwork consume it. Their success/failure callbacks publish only while the exact descriptor,
   pipeline instance, and owning view/playback generation remain current.

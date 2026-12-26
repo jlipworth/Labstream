@@ -215,6 +215,21 @@ final class KeychainStore {
         return readFallbackForMigrationOrDevelopment(account, keychainStatus: primary.status)
     }
 
+    /// True only when the store answered and has no complete session for `backend`. `read` also returns
+    /// nil when the Keychain can't be read, for example before the first unlock after a restart.
+    func hasNoSavedSession(for backend: MediaBackendKind) -> Bool {
+        let accounts = MediaBrowserSessionKeys.forBackend(backend)
+            .map { [$0.serverURL, $0.accessToken, $0.userID] } ?? [Self.tokenKey]
+        return accounts.contains { account in
+            guard read(account) == nil else { return false }
+            #if DEBUG || PERFORMANCE_AUDIT
+            if fixtureValues != nil { return true }
+            #endif
+            return usesDevelopmentFileStorage
+                || readItem(account, synchronizable: isSynchronized(account)).status == errSecItemNotFound
+        }
+    }
+
     /// One `SecItemCopyMatching` for `account` in the given sync domain.
     private func readItem(_ account: String,
                           synchronizable: Bool) -> (status: OSStatus, value: String?) {

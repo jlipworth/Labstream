@@ -16,6 +16,8 @@ struct DebugFixtureServerSession: Sendable {
     let serverID: String
     /// Jellyfin and Emby only.
     let userID: String?
+    /// Start without saved posters, so each measured launch downloads them.
+    let startsWithoutPosters: Bool
 
     static let current = Self(arguments: ProcessInfo.processInfo.arguments)
 
@@ -36,6 +38,14 @@ struct DebugFixtureServerSession: Sendable {
         self.token = token
         self.serverID = serverID
         self.userID = userID
+        startsWithoutPosters = arguments.contains("--fixture-server-fresh-posters")
+    }
+
+    /// Kept apart from the posters of a real session in the same app.
+    func makePosterCache(in caches: URL) -> PosterDiskCache {
+        let removals = startsWithoutPosters ? MediaBackendKind.allCases.map(\.rawValue) : []
+        return PosterDiskCache(directory: caches.appendingPathComponent("FixturePosters", isDirectory: true),
+                               unfinishedRemovals: .init(load: { removals }, save: { _ in }))
     }
 
     /// Credentials for this launch only. The real Keychain is never read or written, and the

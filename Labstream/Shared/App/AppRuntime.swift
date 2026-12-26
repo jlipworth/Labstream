@@ -60,7 +60,13 @@ struct AppRuntime {
         #else
         let authManager = AuthManager(appModel: model, keychain: keychain)
         #endif
-        let artworkPipeline = ArtworkPipeline()
+        let posterDiskCache = PosterStorage.makeCache()
+        let artworkPipeline = ArtworkPipeline(diskCache: posterDiskCache)
+        authManager.onSessionEnded = { [weak model] backend in
+            guard let model else { return }
+            posterDiskCache?.removeAfterSignOut(from: backend,
+                                                sessionRevision: model.authSessionRevision(for: backend))
+        }
 
         #if os(tvOS)
         // Downloads are not a TV product. Keep the capability absent from the tvOS service
@@ -138,6 +144,38 @@ final class SessionBootstrap {
     var hasEverBeenBrowseReady = false
     /// B77: reruns the launch download recovery after a Reconnect from an offline launch.
     @ObservationIgnored var launchDownloadRecovery = LaunchDownloadRecoveryGate()
+}
+
+/// Where posters are kept between launches. See `PosterDiskCache`.
+private enum PosterStorage {
+    private static let unfinishedRemovalsKey = "posterCache.unfinishedRemovals"
+
+    static func makeCache() -> PosterDiskCache? {
+        // Hosted tests and stubbed UI fixtures must not share pictures between runs.
+        if AppLaunchMode.isUnitTestHost { return nil }
+        #if DEBUG
+        if DebugUITestLaunchConfiguration.isEnabled { return nil }
+        #endif
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        #if DEBUG || PERFORMANCE_AUDIT
+        if let fixtureServer = DebugFixtureServerSession.current {
+            return fixtureServer.makePosterCache(in: caches)
+        }
+        #endif
+        return PosterDiskCache(
+            directory: caches.appendingPathComponent("Posters", isDirectory: true),
+            unfinishedRemovals: .init(
+                load: { UserDefaults.standard.stringArray(forKey: unfinishedRemovalsKey) ?? [] },
+                save: { names in
+                    if names.isEmpty {
+                        UserDefaults.standard.removeObject(forKey: unfinishedRemovalsKey)
+                    } else {
+                        UserDefaults.standard.set(names, forKey: unfinishedRemovalsKey)
+                    }
+                }))
+    }
 }
 
 private enum AppKeychainService {

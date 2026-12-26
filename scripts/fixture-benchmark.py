@@ -37,6 +37,9 @@ requests. Read the two kinds of result differently:
              Decoding in macOS's helper processes is not included. "seconds stalled" is how far the
              player's clock fell behind while playing. It is read in whole seconds, so 1 can be noise.
 
+Each launch starts without saved posters. With --warm, one launch per backend saves them first and is
+not counted, so the result shows a second launch. Compare the image requests with a run without it.
+
 --part dropout plays a film converted at 8 Mbps and blocks the connection for --outage seconds, first
 after a normal start and again after a jump. It reports how much was buffered, how long the film froze,
 and whether it went on by itself, and saves a picture. Backends run side by side, because nothing in it is timed closely.
@@ -593,14 +596,13 @@ def launch(app_path: Path, backend: str, latency: float, mbps: float, quality: i
     url = urllib.parse.urlsplit(arguments[position])
     proxy = Proxy(url.port, latency, mbps)
     arguments[position] = f"http://127.0.0.1:{proxy.port}{url.path}"
-    # Override saved settings, so every launch starts on Home and plays at --quality. The proxy's
-    # port is new each time, so the app's HTTP cache never holds this launch's images.
+    # Override saved settings, so every launch starts on Home and plays at --quality.
     return App(app_path, [*arguments, *quality_arguments(quality), "-macSidebarSelection.v1", "", *extra]), proxy
 
 
-def measure(app_path: Path, backend: str, latency: float, mbps: float, spans: Spans, parts: list[str], quality: int) -> dict:
+def measure(app_path: Path, backend: str, latency: float, mbps: float, spans: Spans, parts: list[str], quality: int, warm: bool = False) -> dict:
     rewind()
-    app, proxy = launch(app_path, backend, latency, mbps, quality)
+    app, proxy = launch(app_path, backend, latency, mbps, quality, *([] if warm else ["--fixture-server-fresh-posters"]))
     try:
         result = journey(app, backend, proxy, spans, parts)
         time.sleep(0.5)  # Let the last spans reach the log stream.
@@ -666,6 +668,7 @@ def main() -> int:
                         help="bitrate cap when playback starts; 0 (default) asks for the original file")
     parser.add_argument("--trace", action="store_true", help="also list each playback wait's requests in order")
     parser.add_argument("--runs", type=int, default=2, help="launches per backend (default 2)")
+    parser.add_argument("--warm", action="store_true", help="measure launches that find the posters of an earlier launch")
     parser.add_argument("--latency", type=int, default=40, metavar="MS", help="added to every request (default 40)")
     parser.add_argument("--mbps", type=float, default=0, help="limit the connection to this speed (default no limit)")
     parser.add_argument("--compare", type=Path, help="an earlier result to show differences from")
@@ -688,7 +691,7 @@ def main() -> int:
                 print(f"{backend:<9} {when:<14} {result}")
         return 1 if any("error" in results for results in found.values()) else 0
     parts = [args.part] if args.part else list(PARTS)
-    results = {"latency_ms": args.latency, "mbps": args.mbps, "quality_kbps": args.quality, "parts": parts, "runs": args.runs, "commit": run("git", "rev-parse", "--short", "HEAD").stdout.strip(),
+    results = {"latency_ms": args.latency, "mbps": args.mbps, "quality_kbps": args.quality, "parts": parts, "runs": args.runs, "warm": args.warm, "commit": run("git", "rev-parse", "--short", "HEAD").stdout.strip(),
                "load_average": round(os.getloadavg()[0], 1), "cpus": os.cpu_count(), "backends": {}}
     if before and (before["latency_ms"], before.get("mbps", 0), before.get("quality_kbps")) != (args.latency, args.mbps, args.quality):
         raise SystemExit(f"The earlier result used --latency {before['latency_ms']} --mbps {before.get('mbps', 0)} "
@@ -697,9 +700,11 @@ def main() -> int:
     try:
         for backend in args.backend or BACKENDS:
             runs = []
-            for number in range(1, args.runs + 1):
+            for number in range(0 if args.warm else 1, args.runs + 1):  # Run 0 only saves the posters.
                 try:
-                    runs.append(measure(app_path, backend, args.latency / 1000, args.mbps, spans, parts, args.quality))
+                    found = measure(app_path, backend, args.latency / 1000, args.mbps, spans, parts, args.quality, warm=number > 0 and args.warm)
+                    if number:
+                        runs.append(found)
                 except CheckFailed as error:
                     failed = True
                     print(f"{backend} run {number} failed: {error}", file=sys.stderr)

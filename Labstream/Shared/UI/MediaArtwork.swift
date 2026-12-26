@@ -56,7 +56,15 @@ enum MediaArtwork {
                                            sourceDigest: digest,
                                            pixelWidth: pixelWidth,
                                            pixelHeight: pixelHeight)
-        return ArtworkRequestDescriptor(taskIdentity: identity, request: request)
+        let cacheRequest = PosterCacheRequest(
+            backend: backend,
+            serverID: context.session.serverID,
+            userID: backend == .plex ? appModel.plexAccountProfile?.stableUserID : context.session.userID,
+            imagePath: path,
+            pixelWidth: pixelWidth,
+            pixelHeight: pixelHeight,
+            sessionRevision: appModel.authSessionRevision(for: backend))
+        return ArtworkRequestDescriptor(taskIdentity: identity, request: request, posterCacheRequest: cacheRequest)
     }
 
     /// Which backend an artwork `path` resolves against — used only for instrumentation
