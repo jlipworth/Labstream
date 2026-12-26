@@ -13,7 +13,7 @@ seconds each, to measure what that costs. The resume part continues a partly wat
 it then skips to the end and starts the next one, which the app offers only there. The films part
 starts an HDR, an AV1 and an MPEG-2 film and skips ahead in each, because the servers copy or convert
 those in other ways. It resumes the MPEG-2 film. The long part starts a two-hour converted film and
-jumps to 1:40:00, because servers list every segment of a converted film. The dropout part is separate and runs on its own: see
+jumps to 40:00, because servers list every segment of a converted film. The dropout part is separate and runs on its own: see
 --part dropout below. Home comes first and idle comes last in all of them. Backends run one after another, so they do not compete.
 
 The app reaches each server through a small proxy that adds --latency to every request and counts
@@ -79,7 +79,7 @@ WAITS = {"start": "playback.startup", "skip": "playback.seek", "jump": "playback
 # Where the film is when these waits end, in seconds.
 LANDS = {"start": 0, "jump": 480, "jump_converted": 120, "resume": 240, "next_episode": 0,
          "hdr_start": 0, "av1_start": 0, "mpeg2_start": 240,
-         "long_start": 0, "long_jump": 6000}
+         "long_start": 0, "long_jump": 2400}
 FILMS = {"hdr": "Basalt Ridge", "av1": "Echo Valley", "mpeg2": "Drift Harbor", "long": "Dusk Meridian"}
 STEADY = {"playing": 10, "paused": 10, "idle": 5}  # Seconds to measure each one for.
 PARTS = {"browse": ["library", "open", "back", "search"],
@@ -490,7 +490,7 @@ def journey(app: App, backend: str, proxy: Proxy, spans: Spans, parts: list[str]
         proxy.settle()
         wait(f"{name}_start", "--label", button, "--role", "AXButton", "--first")
         if name == "long":
-            chapter("long_jump", 11, "1:40:00")
+            chapter("long_jump", 5, "40:00")
         else:
             show_controls()
             wait(f"{name}_skip", "--identifier", "playback.skip.30")
