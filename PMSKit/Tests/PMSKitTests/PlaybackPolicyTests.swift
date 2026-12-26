@@ -507,6 +507,26 @@ struct PlaybackSafetyContractTests {
         #expect(authority.event(for: .playing, sessionKey: "session-b") == .playing)
     }
 
+    @Test(arguments: [true, false])
+    func replacementAttemptStartsOnlyWhenNoStartWasAccepted(startAccepted: Bool) {
+        var authority = MediaBrowserPlaybackStartAuthority()
+        #expect(authority.event(for: .playing, sessionKey: "session-a") == .playing)
+        if startAccepted { authority.recordAccepted(event: .playing, sessionKey: "session-a") }
+
+        // The failed attempt's stop can be sent before or after the next attempt begins, and a
+        // replacement can fail before it plays.
+        #expect(authority.event(for: .stopped, sessionKey: "session-a") == .stopped)
+        #expect(authority.event(for: .stopped, sessionKey: "session-b") == .stopped)
+        authority.beginLaterAttempt()
+        #expect(authority.event(for: .stopped, sessionKey: "session-c") == .stopped)
+        #expect(authority.event(for: .playing, sessionKey: "session-d") == (startAccepted ? .progress : .playing))
+        #expect(authority.event(for: .stopped, sessionKey: "session-d") == .stopped)
+
+        // Once a start is accepted, later sessions of this viewing report progress.
+        authority.recordAccepted(event: .playing, sessionKey: "session-d")
+        #expect(authority.event(for: .playing, sessionKey: "session-e") == .progress)
+    }
+
     private static func httpResponse(status: Int) -> HTTPURLResponse {
         HTTPURLResponse(url: URL(string: "https://media.example.test/Sessions/Playing")!,
                         statusCode: status,

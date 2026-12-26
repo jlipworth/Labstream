@@ -174,10 +174,9 @@ only after phase 1's findings are filed.
 
 ## Outside TLA+
 
-- `TimelineSendCoalescer.hasFinalStoppedTimeline` is a one-way latch on a per-controller
+- `TimelineSendCoalescer.hasFinalStoppedTimeline` was a one-way latch on a per-controller
   timeline, so after a surfaced failure and Retry, or play-to-end followed by scrubbing back,
-  no progress or final stop is reported. A unit test can reproduce it; tracked in #523 on its
-  own branch.
+  no progress or final stop was reported (#523, fixed). `PlaybackAttemptReportingTests` pins it.
 
 ## Left to the builder
 
