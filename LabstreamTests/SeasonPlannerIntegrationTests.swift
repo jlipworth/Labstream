@@ -1041,7 +1041,9 @@ struct SeasonPlannerIntegrationTests {
         try #require(await waitUntil { h.gate.holdsAudioSelection })
         let attempt = try #require(h.store.record(for: id)?.attemptID)
         let identity = OfflineDownloadRowActionIdentity(ratingKey: id, attemptID: attempt)
-        try await pauseAndSettle(identity, in: h)
+        // A row in server preparation parks at once; no session callback follows.
+        try #require(h.manager.pause(identity))
+        try #require(h.store.record(for: id)?.status == .paused)
         try #require(h.manager.retry(identity))
         let key = DownloadAttemptKey(ratingKey: id, attemptID: attempt)
         try #require(await waitUntil { h.manager.serverPrepPollerTaskForTesting(for: key) != nil })
