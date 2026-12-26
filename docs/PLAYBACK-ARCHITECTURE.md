@@ -338,7 +338,7 @@ paused.
   before the item ever played surfaces the normal Retry card
   (`playback.session_expired_reopen_skipped` records why).
   Because the intent shares the quality-change plan, the reopen also re-arms the
-  startup-deadline one-shot and resets the final-target rebuild budget; it does not reset the
+  startup-deadline one-shot and drops a waiting jump target; it does not reset the
   adaptive-bitrate policy. `specs/playback/restart` models it as `SessionExpiredReopen`: unattended
   restarts in a row stay bounded at `1 + 2 * (1 + re-arms)` with the startup-deadline retry, and a
   reopen never attaches over a newer intent.
@@ -405,9 +405,15 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
 - A successful client resume-seek completion explicitly resumes the player when its item
   and lifecycle are still current and the user has not requested pause. Applying the saved
   playback speed alone preserves a paused player and cannot restore playback after a seek.
-- `FinalTargetRebuildPolicy` and `SeekRestartBudget` prevent concurrent/unbounded restart
-  pipelines. When the budget is exhausted, recovery stops and the user gets Retry rather
-  than a hidden server-hammering loop.
+- On Plex, `FinalTargetRebuildPolicy` spaces the restarts that jumps cause, because quick restarts
+  once exhausted a server's memory (#27). They never overlap and start at least two seconds apart,
+  or ten once five fell within the last minute, so no minute holds more than ten. A jump the viewer
+  asked for waits and then goes to the latest target. It never fails because of this limit (#694).
+  Meanwhile the old scene plays on, the scrubber stays at the target and the buffering spinner
+  shows. Up Next, automatic skips and a failure of the old stream cannot take over from the jump.
+  Skips in Picture in Picture count as the viewer's. Jumps the player or the app makes by itself,
+  such as an automatic intro skip, stop after five in a minute with `LS-PB-009`. Retry and quality or track changes restore that allowance. No
+  restart clears the spacing. The wait must stay below the 12-second seek hold.
 - Playhead evidence is carried as typed `PlaybackPositionSample`s rather than parallel
   millisecond/timestamp/source/near-zero fields. `PlaybackPositionSnapshot` captures the chosen
   restart target and all evidence together; `PlaybackSeekHold` owns its target, latest generation,

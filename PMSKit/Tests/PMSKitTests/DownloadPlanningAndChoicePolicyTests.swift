@@ -311,60 +311,123 @@ struct DownloadOptimizeSourcePolicyTests {
 
 // MARK: - FinalTargetRebuildPolicyTests
 
+private typealias RebuildTarget = FinalTargetRebuildPolicy.Target
+
+private func viewerJump(_ offsetMs: Int) -> RebuildTarget { RebuildTarget(offsetMs: offsetMs, askedByViewer: true) }
+private func unattendedJump(_ offsetMs: Int) -> RebuildTarget { RebuildTarget(offsetMs: offsetMs, askedByViewer: false) }
+
+/// Five restarts, six seconds apart: the limit within one minute.
+private func policyAtTheLimit(_ target: (Int) -> RebuildTarget) -> FinalTargetRebuildPolicy {
+    var policy = FinalTargetRebuildPolicy()
+    for i in 1...5 {
+        #expect(policy.beginRebuild(target(i), now: TimeInterval(i * 6)) == .start(generation: i, offsetMs: i))
+        policy.finishRebuild(generation: i)
+    }
+    return policy
+}
+
 @Test func finalTargetRebuildPolicyCoalescesRapidInputsToLatestTarget() {
     var policy = FinalTargetRebuildPolicy()
 
-    policy.recordFinalTarget(offsetMs: 100_000)
-    policy.recordFinalTarget(offsetMs: 250_000)
-    policy.recordFinalTarget(offsetMs: 900_000)
+    policy.recordFinalTarget(viewerJump(100_000))
+    policy.recordFinalTarget(viewerJump(250_000))
+    policy.recordFinalTarget(viewerJump(900_000))
 
-    #expect(policy.consumePendingTarget() == 900_000)
+    #expect(policy.pendingTarget == viewerJump(900_000))
+    #expect(policy.consumePendingTarget() == viewerJump(900_000))
     #expect(policy.consumePendingTarget() == nil)
+    #expect(policy.pendingTarget == nil)
 }
 
 @Test func finalTargetRebuildPolicyRejectsConcurrentRebuilds() {
     var policy = FinalTargetRebuildPolicy()
 
-    #expect(policy.beginRebuild(offsetMs: 100_000, now: 0) == .start(generation: 1, offsetMs: 100_000))
-    #expect(policy.beginRebuild(offsetMs: 200_000, now: 1) == .alreadyRebuilding(generation: 1))
+    #expect(policy.beginRebuild(viewerJump(100_000), now: 0) == .start(generation: 1, offsetMs: 100_000))
+    #expect(policy.beginRebuild(viewerJump(200_000), now: 1) == .alreadyRebuilding(generation: 1))
 
     policy.finishRebuild(generation: 1)
-    #expect(policy.beginRebuild(offsetMs: 200_000, now: 10) == .start(generation: 2, offsetMs: 200_000))
+    #expect(policy.beginRebuild(viewerJump(200_000), now: 10) == .start(generation: 2, offsetMs: 200_000))
 }
 
-@Test func finalTargetRebuildPolicyDefaultAllowsSeveralCommittedScrubsBeforeEscalating() {
+/// #694: the sixth jump within a minute ended playback.
+@Test func finalTargetRebuildPolicyDelaysTheSixthJumpAndGoesToTheLatestTarget() {
+    var policy = policyAtTheLimit(viewerJump)                       // The last one began at 30.
+
+    #expect(policy.beginRebuild(viewerJump(600_000), now: 33) == .deferred(remaining: 7))
+    #expect(policy.beginRebuild(viewerJump(700_000), now: 36) == .deferred(remaining: 4))
+    #expect(policy.consumePendingTarget() == viewerJump(700_000))
+    #expect(policy.beginRebuild(viewerJump(700_000), now: 40) == .start(generation: 6, offsetMs: 700_000))
+    policy.finishRebuild(generation: 6)
+
+    // A quiet minute brings the short wait back.
+    #expect(policy.beginRebuild(viewerJump(100_000), now: 101) == .start(generation: 7, offsetMs: 100_000))
+    policy.finishRebuild(generation: 7)
+    #expect(policy.beginRebuild(viewerJump(200_000), now: 102) == .deferred(remaining: 1))
+}
+
+/// #27: 21 conversions in 60 seconds exhausted a server. Jump ten times a second for ten minutes, with
+/// quality changes in between, and count what the server gets.
+@Test func finalTargetRebuildPolicyBoundsRestartsUnderRapidJumping() {
     var policy = FinalTargetRebuildPolicy()
-
-    for i in 0..<5 {
-        #expect(policy.beginRebuild(offsetMs: 100_000 * (i + 1), now: TimeInterval(i * 6)) ==
-            .start(generation: i + 1, offsetMs: 100_000 * (i + 1)))
-        policy.finishRebuild(generation: i + 1)
+    var starts: [TimeInterval] = []
+    for tick in 0..<6_000 {
+        let now = TimeInterval(tick) / 10
+        if tick % 70 == 0 { policy.reset(restoringUnattendedAllowance: true) }
+        switch policy.beginRebuild(viewerJump(tick), now: now) {
+        case .start(let generation, let offsetMs):
+            #expect(offsetMs == tick)
+            starts.append(now)
+            policy.finishRebuild(generation: generation)
+        case .deferred(let remaining):
+            #expect(remaining <= FinalTargetRebuildPolicy.longestWaitSeconds)
+        case .alreadyRebuilding, .escalate:
+            Issue.record("A viewer's jump at \(now) was refused")
+        }
     }
-
-    #expect(policy.beginRebuild(offsetMs: 600_000, now: 35) == .escalate(recentCount: 5))
+    let busiestMinute = starts.map { start in starts.count { $0 >= start && $0 < start + 60 } }.max()
+    #expect(busiestMinute == 10)
+    #expect(zip(starts, starts.dropFirst()).allSatisfy { $1 - $0 >= 2 })
+    #expect(starts.count <= 65)                                     // Six a minute once the first five are used.
 }
 
-@Test func finalTargetRebuildPolicyEscalatesInsteadOfAllowingRestartStorm() {
-    var policy = FinalTargetRebuildPolicy(budget: SeekRestartBudget(cooldownSeconds: 0,
-                                                                    burstLimit: 2,
-                                                                    burstWindowSeconds: 60))
+@Test func finalTargetRebuildPolicyStopsUnattendedRestartsAtTheLimit() {
+    var policy = policyAtTheLimit(unattendedJump)
 
-    #expect(policy.beginRebuild(offsetMs: 100_000, now: 0) == .start(generation: 1, offsetMs: 100_000))
-    policy.finishRebuild(generation: 1)
-    #expect(policy.beginRebuild(offsetMs: 200_000, now: 10) == .start(generation: 2, offsetMs: 200_000))
-    policy.finishRebuild(generation: 2)
+    #expect(policy.beginRebuild(unattendedJump(600_000), now: 41) == .escalate(recentCount: 5))
+    #expect(policy.pendingTarget == nil)
+    // The viewer can still jump, and that does not excuse the stream.
+    #expect(policy.beginRebuild(viewerJump(600_000), now: 42) == .start(generation: 6, offsetMs: 600_000))
+    policy.finishRebuild(generation: 6)
+    #expect(policy.beginRebuild(unattendedJump(600_000), now: 53) == .escalate(recentCount: 5))
+}
 
-    #expect(policy.beginRebuild(offsetMs: 300_000, now: 20) == .escalate(recentCount: 2))
+@Test func finalTargetRebuildPolicyDoesNotCountViewerJumpsAsUnattended() {
+    var policy = policyAtTheLimit(viewerJump)
+    #expect(policy.beginRebuild(unattendedJump(600_000), now: 35) == .deferred(remaining: 5))
+    #expect(policy.beginRebuild(unattendedJump(600_000), now: 40) == .start(generation: 6, offsetMs: 600_000))
+}
+
+/// #538: a stall or bitrate restart used to hand back the whole limit.
+@Test func finalTargetRebuildPolicyResetKeepsTheRestartHistory() {
+    var policy = policyAtTheLimit(unattendedJump)
+    policy.recordFinalTarget(viewerJump(1))
+    policy.reset()
+    #expect(policy.pendingTarget == nil)
+    #expect(policy.beginRebuild(unattendedJump(600_000), now: 41) == .escalate(recentCount: 5))
+
+    policy.reset(restoringUnattendedAllowance: true)                // Retry
+    #expect(policy.beginRebuild(unattendedJump(600_000), now: 35) == .deferred(remaining: 5))
+    #expect(policy.beginRebuild(unattendedJump(600_000), now: 41) == .start(generation: 6, offsetMs: 600_000))
 }
 
 @Test func finalTargetRebuildPolicyIgnoresStaleFinishes() {
     var policy = FinalTargetRebuildPolicy()
 
-    #expect(policy.beginRebuild(offsetMs: 100_000, now: 0) == .start(generation: 1, offsetMs: 100_000))
+    #expect(policy.beginRebuild(viewerJump(100_000), now: 0) == .start(generation: 1, offsetMs: 100_000))
     policy.cancelRebuild(generation: 1)
     policy.finishRebuild(generation: 1)
 
-    #expect(policy.beginRebuild(offsetMs: 200_000, now: 10) == .start(generation: 2, offsetMs: 200_000))
+    #expect(policy.beginRebuild(viewerJump(200_000), now: 10) == .start(generation: 2, offsetMs: 200_000))
 }
 
 // MARK: - SeasonDownloadPlanningPolicyTests

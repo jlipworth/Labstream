@@ -42,6 +42,9 @@ final class MobilePlayerSystemCoordinator: NSObject, @preconcurrency AVPictureIn
         controller.shouldContinueOnBackground = { [weak self] in
             self?.canContinueOnBackground ?? false
         }
+        controller.isPictureInPictureActive = { [weak self] in
+            self?.isPictureInPictureActive ?? false
+        }
 
         core.configure(controller: controller,
                        item: item,
@@ -83,6 +86,7 @@ final class MobilePlayerSystemCoordinator: NSObject, @preconcurrency AVPictureIn
 
     func teardown() {
         controller?.shouldContinueOnBackground = { false }
+        controller?.isPictureInPictureActive = { false }
         if pictureInPictureController?.isPictureInPictureActive == true {
             pictureInPictureController?.stopPictureInPicture()
         }

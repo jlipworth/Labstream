@@ -48,7 +48,7 @@ extension PlaybackController {
                 if let pendingTarget = self.finalTargetRebuildPolicy.consumePendingTarget(),
                    self.isStreaming,
                    !self.playbackError.isFailed {
-                    self.scheduleFinalTargetRebuild(toMs: pendingTarget)
+                    self.scheduleFinalTargetRebuild(pendingTarget)
                 }
             }
         }
