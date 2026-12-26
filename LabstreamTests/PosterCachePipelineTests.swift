@@ -93,7 +93,8 @@ struct PosterCachePipelineTests {
             #expect(!files(in: directory.appendingPathComponent("emby")).isEmpty)
 
             signIn(.jellyfin, to: model, token: "token")
-            #expect(try await pipeline.fetch(descriptor(path(.jellyfin), model)).delivery == .networkDecode)
+            let result = try await pipeline.fetch(descriptor(path(.jellyfin), model))
+            #expect(result.delivery == .networkDecode)
             await cache.waitForPendingWork()
             #expect(!files(in: directory.appendingPathComponent("jellyfin")).isEmpty)
 
@@ -125,7 +126,8 @@ struct PosterCachePipelineTests {
             _ = try await pipeline.fetch(descriptor(path(.jellyfin), model))
             await pipeline.clear()
             #expect(files(in: directory).isEmpty)
-            #expect(try await pipeline.fetch(descriptor(path(.jellyfin), model)).delivery == .networkDecode)
+            let result = try await pipeline.fetch(descriptor(path(.jellyfin), model))
+            #expect(result.delivery == .networkDecode)
         }
     }
 
@@ -142,7 +144,8 @@ struct PosterCachePipelineTests {
             #expect(files(in: directory).count == 2)
             for delivery in [ArtworkDeliveryProvenance.networkDecode, .diskCache] {
                 let pipeline = ArtworkPipeline(diskCache: cache, session: server.session)
-                #expect(try await pipeline.fetch(descriptor(path(.jellyfin), model)).delivery == delivery)
+                let result = try await pipeline.fetch(descriptor(path(.jellyfin), model))
+                #expect(result.delivery == delivery)
                 await cache.waitForPendingWork()
             }
             #expect(server.requests.count == 1)
