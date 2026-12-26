@@ -12,10 +12,11 @@ spec.loader.exec_module(check)
 
 
 class PosterLaunchCheckTests(unittest.TestCase):
-    def test_images_that_are_never_saved_are_counted_apart(self):
-        paths = ["/photo/:/transcode?url=%2Flibrary%2Fmetadata%2F1%2Fthumb%2F2", "/hubs", "/Items/1/Images/Primary?tag=x",
-                 "/photo/:/transcode?url=%2F%3A%2Fresources%2Fmovie-fanart.jpg"]
-        self.assertEqual(check.images([{"path": path} for path in paths]), (3, 2))
+    def test_file_names_match_the_app(self):
+        # PosterDiskCacheTests.namesAreStable expects the same two names.
+        self.assertEqual(check.file_name("plex", "server-1", "", "/photo/:/transcode?url=%2Flibrary%2Fmetadata%2F42%2Fthumb"
+                                         "%2F1749500000&width=400&height=600&X-Plex-Token=x"), "809533151ce9cecea841766316c40a0e7e5638a9cc2769484f2955c986965c9b")
+        self.assertEqual(check.file_name("jellyfin", "server-1", "USER-1", "/Items/abc/Images/Primary?tag=t1&width=400&height=600"), "442e1581407376beac2c3b6f8b529a838a71b69ab3e7b504a998befc8062b4c7")
 
     def test_secrets_are_found_in_names_and_contents(self):
         with tempfile.TemporaryDirectory() as folder:

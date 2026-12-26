@@ -54,6 +54,14 @@ struct PosterDiskCacheTests {
         #expect(!others.contains(base) && !others.contains(nil))
     }
 
+    /// A changed name would download every poster again. scripts/poster-launch-check.py computes them too.
+    @Test func namesAreStable() {
+        #expect(request(.plex, path: plexPath).entryName
+                == "809533151ce9cecea841766316c40a0e7e5638a9cc2769484f2955c986965c9b")
+        #expect(request().entryName
+                == "442e1581407376beac2c3b6f8b529a838a71b69ab3e7b504a998befc8062b4c7")
+    }
+
     @Test func fieldsCannotRunIntoEachOther() {
         #expect(request(server: "ab", user: "c").entryName != request(server: "a", user: "bc").entryName)
     }
