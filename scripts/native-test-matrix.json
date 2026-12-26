@@ -93,6 +93,7 @@
         "-derivedDataPath", "{output_dir}/mobile-hosted",
         "-only-testing:LabstreamTests",
         "-skip-testing:LabstreamTests/DebugPlexBrowseProbeTests",
+        "-collect-test-diagnostics", "never",
         "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
       ]
     },
@@ -196,6 +197,7 @@
         "-derivedDataPath", "{output_dir}/tvos-hosted",
         "-only-testing:LabstreamTVTests",
         "-skip-testing:LabstreamTVTests/DebugPlexBrowseProbeTests",
+        "-collect-test-diagnostics", "never",
         "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO"
       ]
     },
