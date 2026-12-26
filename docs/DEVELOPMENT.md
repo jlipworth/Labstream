@@ -476,10 +476,49 @@ uv run python scripts/check-docs-mermaid.py
 scripts/ci-hygiene.sh
 ```
 
+CI also runs a [secret scan](#secret-scan) over the new commits.
+
 After committing, run `python3 scripts/check-tla-drift.py origin/main...HEAD` against
 the PR target (replace `origin/main` for another base). This separate CI check reads
 commits only. See [Keeping specs and code together](https://github.com/jlipworth/Labstream/blob/main/specs/README.md#keeping-specs-and-code-together)
 for model updates and the `Spec-Unaffected` trailer.
+
+### Secret scan
+
+The `gitleaks` step in `.woodpecker/hygiene.yml` runs `scripts/ci-gitleaks.sh`. A pull request scans
+the commits that are not on its target branch, and a push to another branch scans those not on
+`main`. Pushes to `main` and manual runs scan all history. The rules are the Gitleaks defaults plus
+the Plex, Jellyfin, Emby, private-key and 1Password rules in `.gitleaks.toml`. The redaction scan in
+`ci-hygiene.sh` is separate: it looks for known private strings.
+
+With [Gitleaks](https://github.com/gitleaks/gitleaks) 8.30.1 on `PATH`:
+
+```sh
+# All history of HEAD, in a few seconds. Commit first: it does not read uncommitted changes.
+scripts/ci-gitleaks.sh
+
+# Staged changes only. Call this from your own pre-commit hook if you want one.
+gitleaks git --staged --redact --ignore-gitleaks-allow
+
+# The rules and the commit-range logic, using fake secrets built at run time
+python3 scripts/tests/test_gitleaks.py
+```
+
+If it reports a real secret, follow
+[Leaked secrets](https://github.com/jlipworth/Labstream/blob/main/SECURITY.md#leaked-secrets): rotate
+first, then clean the history. For a false positive, first try a shorter or plainly fake value such
+as `<token>`. If the value has to stay, add that exact value to the allowlist in `.gitleaks.toml`. If
+it is only in old commits, add the printed fingerprint and a reason to `.gitleaksignore`. Inline
+`gitleaks:allow` comments have no effect.
+
+A pass has limits, so still review a diff for secrets:
+
+- It reads UTF-8 and ASCII file contents. It does not read commit messages,
+  UTF-16 or file names, and it prints the name of a file with a finding.
+- It skips the paths in Gitleaks' default allowlist: images, fonts, documents, some binaries, lock
+  files, vendored dependencies, and any path containing `gitleaks.toml`.
+- Woodpecker runs nothing for tags or for `[skip ci]` in a commit message or pull request title. A
+  pull request without the required check cannot merge, but its commits are already public.
 
 PMSKit geometry helpers and their tests conditionally import `CoreGraphics` where available;
 Linux uses Foundation geometry types. Keep these helpers in the portable test lane rather than
