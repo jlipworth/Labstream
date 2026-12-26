@@ -653,6 +653,8 @@ final class PlaybackController {
     /// while `pendingResumeMs` still contains the old resume/seek target, and the chrome must not
     /// stay pinned to that stale value.
     var currentResumeMs: Int {
+        // The old scene still plays while a jump waits, but the viewer has already left it.
+        if isJumpWaiting, let seekHoldTargetMs { return seekHoldTargetMs }
         if let live = livePlaybackClockMs {
             rememberTrustworthyPlaybackPosition(live,
                                                 cause: .currentResumeLive,

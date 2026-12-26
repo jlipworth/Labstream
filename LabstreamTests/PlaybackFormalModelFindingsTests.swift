@@ -229,6 +229,7 @@ struct PlaybackFormalModelFindingsTests {
         #expect(!controller.playbackError.isFailed && !controller.upNext.isShown)
         #expect(await !eventually(within: 0.3) { route.count(.decision, .began) > 1 || ended })
         #expect(controller.isJumpWaiting && controller.seekHoldTargetMs == 60_000)
+        #expect(controller.currentResumeMs == 60_000)           // The timeline, not the old scene's clock.
         #expect(controller.resolvedTransportStatus() == .buffering)
 
         #expect(await eventually(within: 15) { route.count(.decision, .began) == 2 })

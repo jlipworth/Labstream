@@ -114,6 +114,8 @@ def check_seek(app: App, picture: Path, chapter: int, duration: int, check_buffe
         if polls == 12 and not check_buffer:  # A jump that waits (#694) shows the old scene here.
             app.ui("capture", "--output", prefix.with_suffix(".wait.png"))
         now = player_seconds(lines)
+        if polls == 12 and now is not None and not target <= now < target + 30:
+            raise CheckFailed(f"the timeline shows {now}s instead of the jump to {minute}:00")
         if now is not None and target <= now < target + 30:
             # Resume can start inside this same chapter. Discard the pre-seek
             # reading as soon as the clock jumps back to the chapter boundary.
