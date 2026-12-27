@@ -85,8 +85,15 @@ fixtures use `DownloadFileTestCase`, with an instance-owned root and awaited tea
 the same lifetime guarantee.
 Register resource teardown with `DownloadTestFiles.onCleanup` before
 throwing startup waits; do not rely on fixture `deinit` or launch an unawaited cleanup task.
-This also keeps fixture debris out of the app temporary-directory range-stash sweep. No
-host-wide temporary cleanup or macOS runner `TMPDIR` override is needed for these fixtures.
+This also keeps fixture debris out of the app temporary-directory range-stash sweep.
+
+`scripts/native-test-matrix.py` gives each `macos-hosted` run its own fixture folder under
+`build/native-test-matrix/macos-hosted/` and removes it afterwards. The run fails if a passing
+suite leaves anything there or never used the folder. A killed run can leave its folder in the
+build output, but not in the shared temporary directory. Setting `TMPDIR` or `TEST_RUNNER_TMPDIR`
+does not work here, because macOS ignores it for `FileManager.temporaryDirectory`. Direct
+`xcodebuild` runs and simulator lanes use the normal temporary directory.
+
 Current-store startup inventories its base and authority, then schedules interrupted
 unsupported-root reclamation. That reclamation intentionally lists their parent to select only that root's exact pending quarantine and
 retired-root prefix; range-body recovery lists its configured temp directory, while durable
