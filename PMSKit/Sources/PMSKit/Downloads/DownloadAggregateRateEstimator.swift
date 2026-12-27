@@ -13,11 +13,11 @@ import Foundation
 public struct DownloadAggregateRateEstimator: Sendable {
     private struct Observation: Sendable {
         let bytes: Int
-        let time: Date
+        let time: DownloadElapsedTime
     }
 
     private struct Transfer: Sendable {
-        let settlingUntil: Date
+        let settlingUntil: DownloadElapsedTime
         var observations: [Observation]
     }
 
@@ -25,7 +25,7 @@ public struct DownloadAggregateRateEstimator: Sendable {
     private var transfers: [DownloadAttemptKey: Transfer] = [:]
     /// When the batch was last reset: the start of the silence clock of a transfer that has not
     /// reported since. Nil until the first reset.
-    private var resetAt: Date?
+    private var resetAt: DownloadElapsedTime?
     public let windowDuration: TimeInterval
     public let minimumWindow: TimeInterval
     public let callbackGap: TimeInterval
@@ -40,7 +40,7 @@ public struct DownloadAggregateRateEstimator: Sendable {
         self.settlingDuration = settlingDuration
     }
 
-    public mutating func setActiveTransfers(_ keys: Set<DownloadAttemptKey>, at now: Date) {
+    public mutating func setActiveTransfers(_ keys: Set<DownloadAttemptKey>, at now: DownloadElapsedTime) {
         // New/replacement attempts need a new batch window. Departures can use the remaining
         // transfers' existing common evidence; preparation and finalization never participate.
         if !keys.subtracting(activeTransfers).isEmpty { resetAfterWake(at: now) }
@@ -50,12 +50,12 @@ public struct DownloadAggregateRateEstimator: Sendable {
 
     /// Scene foreground and background-session wake both invalidate pre-wake observations.
     /// `now` restarts the silence clock of every transfer (#487).
-    public mutating func resetAfterWake(at now: Date) {
+    public mutating func resetAfterWake(at now: DownloadElapsedTime) {
         transfers.removeAll()
         resetAt = now
     }
 
-    public mutating func sample(_ key: DownloadAttemptKey, bytes: Int, at now: Date) {
+    public mutating func sample(_ key: DownloadAttemptKey, bytes: Int, at now: DownloadElapsedTime) {
         guard activeTransfers.contains(key) else { return }
         if let last = transfers[key]?.observations.last,
            now.timeIntervalSince(last.time) >= callbackGap || now < last.time || bytes < last.bytes {
@@ -89,7 +89,7 @@ public struct DownloadAggregateRateEstimator: Sendable {
         transfers[key] = transfer
     }
 
-    public func rate(at now: Date) -> Double? {
+    public func rate(at now: DownloadElapsedTime) -> Double? {
         guard !activeTransfers.isEmpty else { return nil }
         var start = now.addingTimeInterval(-windowDuration)
         var end = now
@@ -119,13 +119,13 @@ public struct DownloadAggregateRateEstimator: Sendable {
 
     /// #487: no callback for `callbackGap` since the transfer's last observation, or since the
     /// batch's last reset if it has not reported since. Such a transfer counts as zero.
-    private func isSilent(_ key: DownloadAttemptKey, at now: Date) -> Bool {
+    private func isSilent(_ key: DownloadAttemptKey, at now: DownloadElapsedTime) -> Bool {
         guard let since = transfers[key]?.observations.last?.time ?? resetAt else { return false }
         return now >= since && now.timeIntervalSince(since) >= callbackGap
     }
 
     /// Interpolate only inside observed intervals, never extrapolate a missing callback.
-    private func interpolatedBytes(at time: Date, in observations: [Observation]) -> Double? {
+    private func interpolatedBytes(at time: DownloadElapsedTime, in observations: [Observation]) -> Double? {
         for (first, last) in zip(observations, observations.dropFirst())
             where first.time <= time && time <= last.time {
             let fraction = time.timeIntervalSince(first.time) / last.time.timeIntervalSince(first.time)

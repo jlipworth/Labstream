@@ -33,7 +33,9 @@ struct DownloadsFormalModelStatusTests {
         mutating func chance(_ probability: Double) -> Bool { real(0...1) < probability }
     }
 
-    private static func time(_ seconds: Double) -> Date { Date(timeIntervalSinceReferenceDate: seconds) }
+    private static func time(_ seconds: Double) -> DownloadElapsedTime {
+        DownloadElapsedTime(seconds: seconds)
+    }
 
     private static func key(_ index: Int, attempt: Int = 0) -> DownloadAttemptKey {
         DownloadAttemptKey(ratingKey: "row-\(index)", attemptID: .init(rawValue: "attempt-\(index)-\(attempt)")!)
@@ -535,7 +537,8 @@ struct DownloadsFormalModelStatusTests {
                 let live = rng.int(0...10_000_000)
                 let expected: Int? = rng.chance(0.4) ? nil : rng.int(1...10_000_000)
                 let merged = DownloadLiveRangeProgressPolicy.mergedSample(
-                    liveBytes: live, expectedBytes: expected, previous: previous, updatedAt: Self.time(now))
+                    liveBytes: live, expectedBytes: expected, previous: previous,
+                    updatedAt: Date(timeIntervalSinceReferenceDate: now))
                 #expect(merged.bytes >= live)
                 #expect(merged.bytes >= (previous?.bytes ?? 0), "seed \(seed): the watermark went backwards")
                 #expect(merged.expectedBytes == (expected ?? previous?.expectedBytes))
@@ -584,7 +587,7 @@ struct DownloadsFormalModelStatusTests {
             "Labstream/Capabilities/Downloads/Core/DownloadManager.swift"))
         #expect(session.contains("bytesAwaitingAppend: unaccountedClaimBytes + appendedDuringCallback")
             && session.contains("rateBytes: rateBytes, time: Date()")
-            && manager.contains("aggregateRateEstimator.sample(key, bytes: update.rateBytes, at: update.time)"),
+            && manager.contains("aggregateRateEstimator.sample(key, bytes: update.rateBytes, at: now)"),
                 "the range callback no longer hands rateSampleBytes' result to the estimator: re-derive Callback's `dip`")
 
         func answerAfterBoundary(hold: Bool, awaitingAppend: Int) -> Double? {
@@ -1093,8 +1096,8 @@ struct DownloadsFormalModelStatusTests {
                     downloadedBytes: downloaded, progress: progress) {
                     #expect(expected >= downloaded && downloaded > 0 && progress > 0.0001)
                 }
-                let last: Date? = rng.chance(0.3) ? nil : Self.time(rng.real(0...100))
-                let now = Self.time(rng.real(0...100))
+                let last = rng.chance(0.3) ? nil : Date(timeIntervalSinceReferenceDate: rng.real(0...100))
+                let now = Date(timeIntervalSinceReferenceDate: rng.real(0...100))
                 let notify = BackgroundDownloadProgressPolicy.shouldNotifyProgressChange(
                     lastNotification: last, now: now, progress: progress, interval: 0.5)
                 if progress >= 1 || last == nil { #expect(notify, "seed \(seed): completion was throttled") }
@@ -1259,7 +1262,7 @@ struct DownloadsFormalModelStatusTests {
             named: "updateDownloadWatchdog",
             in: "Labstream/Capabilities/Downloads/Core/DownloadManager.swift"))
         #expect(watchdog.contains("DownloadWatchdogPolicy.requiresWatchdog(records: records)")
-            && watchdog.contains("aggregateRateEstimator.rate(at: Date()) != nil"),
+            && watchdog.contains("|| hasAggregateRate()"),
                 "updateDownloadWatchdog changed: re-derive the loop rule in staticRowAfterStall from it")
         let expiry = try #require(Self.appFunctionSource(
             named: "scheduleRateEvidenceExpiry",
@@ -1576,7 +1579,7 @@ struct DownloadsFormalModelStatusTests {
     func lateBacklogAtTheEndOfTheGraceIsNotPublishedAsRowSpeed() throws {
         let refresh = try #require(Self.appFunctionSource(
             named: "refreshRecords", in: "Labstream/Capabilities/Downloads/Core/DownloadManager.swift"))
-        #expect(refresh.contains("if let graceUntil = rateEstimatorForegroundGraceUntil[record.ratingKey], now < graceUntil {")
+        #expect(refresh.contains("if let graceUntil = rateEstimatorForegroundGraceUntil[record.ratingKey], clock.time < graceUntil {")
             && refresh.contains("var estimator = DownloadRateEstimator(rebaselineSuppressWindow: 4.0)")
             && refresh.contains("rateEstimatorForegroundGraceUntil.removeValue(forKey: record.ratingKey)"),
                 "the grace branch of refreshRecords changed: re-derive this harness and RowSample from it")
@@ -1609,11 +1612,11 @@ struct DownloadsFormalModelStatusTests {
         }
     }
 
-    private static func repositoryText(_ relativePath: String) -> String? {
+    static func repositoryText(_ relativePath: String) -> String? {
         RepositorySourceReader.text(relativePath)
     }
 
-    private static func appFunctionSource(named name: String, in relativePath: String) -> String? {
+    static func appFunctionSource(named name: String, in relativePath: String) -> String? {
         RepositorySourceReader.function(named: name, in: relativePath, stopAtClosingBrace: true)
     }
 }

@@ -84,14 +84,14 @@ final class PlaybackDiagnostics {
     /// `decisionText`: MDE direct-play probe responses often omit `generalDecisionCode`, so the
     /// old enum-only mode row could say "Transcoding" while the structured part decision said
     /// "direct play".
-    var modeText: String = "Direct"
+    var modeText: String = "—"
     /// Human-readable PMS decision text, when provided.
     var decisionText: String = "—"
     /// Compact, normalized reason model used by the player and privacy-safe diagnostics.
-    var playbackExplanation = PlaybackExplanation.plex(decision: nil,
-                                                        maxVideoBitrateKbps: 0,
-                                                        subtitleBurnRequested: false,
-                                                        dolbyVisionGuardActive: false)
+    /// `.notChosen` until a start path picks a delivery method, and again after `clearDelivery()`.
+    var playbackExplanation = PlaybackExplanation.notChosen
+    /// The "Allow video transcoding?" question, held here so Stats can say what it waits for.
+    let videoTranscodeConsent = VideoTranscodeConsentState()
     /// GH #196: non-nil when the DV P5 guard forced this session onto a tone-map transcode
     /// (e.g. "DV P5 guard (no fallback layer)"). Suffixes the Stats Decision row.
     var dvGuardReason: String?
@@ -249,7 +249,7 @@ extension PlaybackDiagnostics {
             let transfer = runtimeTransferFunction.map { " · " + $0 } ?? ""
             return "HDR stream (observed)" + transfer + suffix
         }
-        guard sourceHDRFormat != .sdr else { return nil }
+        guard sourceHDRFormat != .sdr, playbackExplanation.lane != .notChosen else { return nil }
         return (isTranscoding || dvGuardReason != nil
             ? "Unverified (video encoding requested)"
             : "Unverified (video copy requested)") + suffix
@@ -361,6 +361,21 @@ extension PlaybackDiagnostics {
                                     subtitleBurnRequested: subtitleBurnRequested,
                                     dolbyVisionGuardActive: dolbyVisionGuardActive,
                                     decisionUnavailableMeansTranscode: decisionUnavailableMeansTranscode)
+    }
+
+    /// Forget how the last stream was delivered once it no longer applies (#654): a failure, the
+    /// transcoding prompt, or a restart that may choose another method. The source file, the display
+    /// and `isTranscoding` (which the subtitle burn-in warning reads) stay.
+    func clearDelivery() {
+        let eligibleForHDR = runtimeEligibleForHDR
+        resetDynamicAccessLogFacts()
+        runtimeEligibleForHDR = eligibleForHDR
+        isMediaBrowserLane = false
+        plexAudioDecision = nil
+        modeText = "—"
+        decisionText = "—"
+        dvGuardReason = nil
+        playbackExplanation = .notChosen
     }
 
     /// Overlay backend-resolved source facts, used by MediaBrowser PlaybackInfo results when
@@ -560,7 +575,8 @@ extension PlaybackDiagnostics {
     /// Pass `includeAccessLog: false` to skip allocating `AVPlayerItem.accessLog()` when neither
     /// the Stats panel nor adaptive bitrate nor diagnostic snapshots need access-log numbers.
     func sample(player: AVPlayer, includeAccessLog: Bool = true) {
-        guard let item = player.currentItem else { return }
+        // A Plex restart detaches the old item only after its transcode has stopped.
+        guard playbackExplanation.lane != .notChosen, let item = player.currentItem else { return }
         #if DEBUG
         guard !isFixtureFrozen else { return }
         #endif

@@ -18,7 +18,7 @@ struct DownloadForwardOnlyStallTrackerTests {
     @Test("A skipped restart below the high-water mark leaves a restart available")
     func skippedRestartDoesNotSpendBudget() {
         var tracker = DownloadForwardOnlyStallTracker()
-        let start = Date(timeIntervalSince1970: 1_000)
+        let start = DownloadElapsedTime(seconds: 1_000)
         tracker.seedRestartAttempts("jellyfin:1", attempts: 1, highWaterBytes: 10_000)
         func observe(_ bytes: Int, _ seconds: Double) -> DownloadForwardOnlyStallRestart? {
             tracker.detectRestarts(records: [record(bytes: bytes)], now: start.addingTimeInterval(seconds)) { _ in true }.first
@@ -32,7 +32,7 @@ struct DownloadForwardOnlyStallTrackerTests {
     @Test("First observation does not immediately restart")
     func firstObservationDoesNotRestart() {
         var tracker = DownloadForwardOnlyStallTracker()
-        let now = Date(timeIntervalSince1970: 1_000)
+        let now = DownloadElapsedTime(seconds: 1_000)
         let restarts = tracker.detectRestarts(records: [record()], now: now) { _ in true }
         #expect(restarts.isEmpty)
         #expect(tracker.trackedCount == 1)
@@ -42,7 +42,7 @@ struct DownloadForwardOnlyStallTrackerTests {
     @Test("Stalled active streams propose the next restart without spending it")
     func stalledActiveStreamRestarts() {
         var tracker = DownloadForwardOnlyStallTracker()
-        let start = Date(timeIntervalSince1970: 1_000)
+        let start = DownloadElapsedTime(seconds: 1_000)
         _ = tracker.detectRestarts(records: [record()], now: start) { _ in true }
         let later = start.addingTimeInterval(120)
         let restarts = tracker.detectRestarts(records: [record()], now: later) { _ in true }
@@ -56,7 +56,7 @@ struct DownloadForwardOnlyStallTrackerTests {
     @Test("Byte progress resets the restart attempt budget")
     func byteProgressResetsAttempts() {
         var tracker = DownloadForwardOnlyStallTracker()
-        let start = Date(timeIntervalSince1970: 1_000)
+        let start = DownloadElapsedTime(seconds: 1_000)
         _ = tracker.detectRestarts(records: [record(bytes: 10_000)], now: start) { _ in true }
         _ = tracker.detectRestarts(records: [record(bytes: 10_000)], now: start.addingTimeInterval(120)) { _ in true }
         tracker.seedRestartAttempts("jellyfin:1", attempts: 1, highWaterBytes: 10_000)
@@ -73,7 +73,7 @@ struct DownloadForwardOnlyStallTrackerTests {
     @Test("Inactive streams and static rows do not restart")
     func inactiveAndStaticRowsDoNotRestart() {
         var tracker = DownloadForwardOnlyStallTracker()
-        let start = Date(timeIntervalSince1970: 1_000)
+        let start = DownloadElapsedTime(seconds: 1_000)
         let staticRow = record(ratingKey: "jellyfin:static", lane: .original, resumeMode: .staticByteRange)
         let inactive = record(ratingKey: "emby:inactive", lane: .optimize)
         _ = tracker.detectRestarts(records: [staticRow, inactive], now: start) { _ in false }
@@ -90,7 +90,7 @@ struct DownloadForwardOnlyStallTrackerTests {
     @Test("Restart budget survives the stall-restart teardown and the cap binds")
     func budgetSurvivesTeardownReseed() {
         var tracker = DownloadForwardOnlyStallTracker()
-        var now = Date(timeIntervalSince1970: 1_000)
+        var now = DownloadElapsedTime(seconds: 1_000)
         _ = tracker.detectRestarts(records: [record()], now: now) { _ in true }
 
         // First stall → restart attempt 1, then the manager teardown + re-seed cycle.
@@ -125,7 +125,7 @@ struct DownloadForwardOnlyStallTrackerTests {
     @Test("Past the cap a stall fails the row only after the stall timeout, and progress restores the budget (#497)")
     func cappedStallFailsAfterTimeout() {
         var tracker = DownloadForwardOnlyStallTracker()
-        let start = Date(timeIntervalSince1970: 1_000)
+        let start = DownloadElapsedTime(seconds: 1_000)
         tracker.seedRestartAttempts("jellyfin:1", attempts: 2, highWaterBytes: 10_000)
         _ = tracker.detectRestarts(records: [record()], now: start) { _ in true }
         #expect(tracker.detectRestarts(records: [record()], now: start.addingTimeInterval(60)) { _ in true }.isEmpty)
@@ -152,7 +152,7 @@ struct DownloadForwardOnlyStallTrackerTests {
     func replayedBytesDoNotRefillTheBudget() {
         let mib = 1_048_576
         var tracker = DownloadForwardOnlyStallTracker()
-        var now = Date(timeIntervalSince1970: 1_000)
+        var now = DownloadElapsedTime(seconds: 1_000)
         func refresh(bytes: Int, status: DownloadStatus = .downloading) -> [DownloadForwardOnlyStallRestart] {
             tracker.detectRestarts(records: [record(status: status, bytes: bytes)], now: now) { _ in true }
         }
@@ -190,7 +190,7 @@ struct DownloadForwardOnlyStallTrackerTests {
     @Test("A replacement that passes the high-water mark, or a user Retry, refills the budget")
     func passingTheHighWaterMarkOrRetryRefills() {
         var tracker = DownloadForwardOnlyStallTracker()
-        let now = Date(timeIntervalSince1970: 1_000)
+        let now = DownloadElapsedTime(seconds: 1_000)
         tracker.seedRestartAttempts("jellyfin:1", attempts: 2, highWaterBytes: 10_000)
         _ = tracker.detectRestarts(records: [record(bytes: 0)], now: now) { _ in true }
         _ = tracker.detectRestarts(records: [record(bytes: 10_000)], now: now.addingTimeInterval(1)) { _ in true }
@@ -208,7 +208,7 @@ struct DownloadForwardOnlyStallTrackerTests {
     @Test("Removed and terminal rows prune tracker state")
     func prunesState() {
         var tracker = DownloadForwardOnlyStallTracker()
-        let start = Date(timeIntervalSince1970: 1_000)
+        let start = DownloadElapsedTime(seconds: 1_000)
         _ = tracker.detectRestarts(records: [record()], now: start) { _ in true }
         #expect(tracker.trackedCount == 1)
 

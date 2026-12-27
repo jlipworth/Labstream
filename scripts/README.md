@@ -47,6 +47,8 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   newline-separated `CI_EXTRA_FORBIDDEN`. `publication-audit.py` also reads `ci-hygiene.local`.
   A source guard also fails any download status or lifecycle write that bypasses the lifecycle
   reducer (submit a `DownloadLifecycleEvent` instead).
+- `ci-gitleaks.sh` — secret scan of the new commits, or of all history on `main` and in local runs.
+  Needs `gitleaks` on `PATH`. See [Secret scan](../docs/DEVELOPMENT.md#secret-scan).
 - `tla_configs.py` — resolves and materializes TLA+ configs from per-folder `configs.json`
   manifests (or standalone `.cfg` files) into `build/tla/generated-cfgs/` for `check-tla-specs.sh`.
 - `check-tla-specs.sh` — parses (SANY) and model-checks (TLC) the TLA+ specs under `specs/`. With
@@ -96,7 +98,9 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
 - `testflight-release.py` — preflight, archive, validate, upload, status, `select-build`,
   `distribute` (to an internal TestFlight group via `--group`), `ship` (on-demand archive, validate,
   upload, wait, distribute, then prune), and `prune-archives` for the coordinated App Store targets.
-  `--build-number <n|auto>` overrides CFBundleVersion; `auto` stamps the HEAD commit count. Reads
+  `--build-number <n|auto>` overrides CFBundleVersion; `auto` stamps the HEAD commit count.
+  `--version` overrides the marketing version for every step. `--internal-only` on `upload` and
+  `ship` makes TestFlight Internal Only builds, and `distribute` accepts it to check the audience. Reads
   the App Store Connect API key from 1Password at run time (configured in the gitignored
   `asc.local.env`) and masks account identifiers. `--yes` is required for upload, build selection,
   distribution, `ship`, and archive deletion; without it those commands are dry runs or refusals.
@@ -454,6 +458,9 @@ them. Each no-ops when its environment is absent. Export the relevant ignored en
 - `swift test --package-path PMSKit --filter LiveHDRMetadataProbe` — HDR/color/Dolby Vision
   stream-metadata decoding against Plex, Jellyfin, and Emby; each backend runs only when its env
   file is exported. Item IDs/titles appear in local output, so never commit it.
+- `swift test --package-path PMSKit --filter LiveMusicConversionProbe` — two converted songs on
+  Jellyfin and Emby, each under its own play session and stopped by it. Each backend runs only when
+  its env file is exported. `scripts/live-probe.sh --fixtures` includes it.
 - `swift test --package-path PMSKit --filter LiveJellyfinDownloadKeepaliveProbe` — Jellyfin
   forward-only transcode stall A/B probe comparing no keepalive against Ping-only keepalive
   without mutating watch state; needs `JELLYFIN_KEEPALIVE_AB=1`, `JELLYFIN_SERVER_URL`, and either

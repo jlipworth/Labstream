@@ -1,6 +1,13 @@
 import Foundation
 import PMSKit
 
+/// The quality one playback starts with, and the setting it came from. Fixed at launch, so the
+/// stream request and the player that guards Original always agree.
+struct StreamingQualitySelection: Equatable, Sendable {
+    let kbps: Int
+    let defaultsKey: String
+}
+
 enum PlaybackPreferences {
     enum Keys {
         static let legacyQualityKbps = "maxVideoBitrateKbps"

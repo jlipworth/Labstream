@@ -34,23 +34,30 @@ App Store Connect website for these steps; the canonical sequence and gates are 
 
 ## On-demand continuous build
 
-Check the requested audience first. The standard `ship` command uploads an App Store-eligible
-build and adds it to an internal group. The group controls who receives it.
+Check the requested audience first. It is fixed at upload and cannot be changed afterwards.
 
-For [TestFlight Internal Only](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/),
-verify `testFlightInternalTestingOnly = true` in each Xcode export plist before uploading.
-The helper currently needs an export override for this mode
-([#649](https://github.com/jlipworth/Labstream/issues/649)). Check that App Store Connect reports
-`buildAudienceType = INTERNAL_ONLY` and that the intended group has the build. Skip `select-build`.
-
-For a standard build of the current `main` distributed to the internal group:
+- **App Store eligible (default).** The build goes to an internal group and can later be selected
+  for an App Store version. The group only controls who receives it.
+- **[TestFlight Internal Only](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/)
+  (`--internal-only`).** The build can never go to external testers or the App Store. Skip
+  `select-build`, which refuses it.
 
 ```sh
 git switch main && git pull --ff-only
-# Set NEXT_BUILD above all uploads for this version on the selected platforms.
-# For Mac, also check all prior marketing versions in App Store Connect.
+# Set NEXT_BUILD above all uploads for this version on the selected platforms, and for Mac above
+# all uploads of any version. Preflight refuses a lower number and names the next one.
+
+# App Store eligible:
 scripts/testflight-release.py ship --build-number "${NEXT_BUILD:?set NEXT_BUILD first}" --group "<internal group>" --yes
+
+# TestFlight Internal Only:
+scripts/testflight-release.py ship --internal-only --build-number "${NEXT_BUILD:?set NEXT_BUILD first}" --group "<internal group>" --yes
 ```
+
+With `--internal-only` the helper reads every export plist back before it sends the first archive,
+and adds nothing to the group unless App Store Connect reports `INTERNAL_ONLY` for every selected
+build. If the audience is missing or wrong, stop and report it. A group with automatic distribution
+can receive the build before that check.
 
 `ship` runs preflight, archive, validate, and upload with the explicit build number, waits for processing, and adds the builds to the
 internal group. The group can default from `LABSTREAM_TESTFLIGHT_GROUP` in `scripts/asc.local.env`.
@@ -59,7 +66,8 @@ uploaded archive sets, every set attached to an App Store version, and any set n
 newest upload (pending or failed), and deletes the rest. Run
 `scripts/testflight-release.py prune-archives` for a dry run and `--yes` to prune by hand.
 It uploads to the project's current marketing version, which must still be open in App Store
-Connect (not yet approved or released). Run it in the background: archiving four platforms and
+Connect (not yet approved or released). To ship a new version from an unchanged published commit,
+add `--version <marketing version>`. Run it in the background: archiving four platforms and
 processing take most of an hour.
 
 ## Step-by-step flow
@@ -80,40 +88,45 @@ scripts/testflight-release.py archive
 #    four-app privacy manifest comparison.
 scripts/testflight-release.py validate
 
-# 5. Only after the user authorizes the upload:
+# 5. Only after the user authorizes the upload (add --internal-only for TestFlight Internal Only):
 scripts/testflight-release.py upload --yes
 
-# 6. Processing, TestFlight state, beta groups, and which build each platform version uses.
+# 6. Processing, TestFlight state, audience, beta groups, and which build each platform version uses.
 scripts/testflight-release.py status --wait
 
-# 6b. Internal group membership (skip if the group distributes automatically).
+# 6b. Internal group membership (skip if the group distributes automatically). Add
+#     --internal-only for an internal-only build set to check its audience first.
 scripts/testflight-release.py distribute --group "<internal group>" --yes
 
-# 7. A new App Store version can inherit the previous version's build. Dry run, then confirm.
+# 7. App Store-eligible builds only. A new App Store version can inherit the previous version's build. Dry run, then confirm.
 scripts/testflight-release.py select-build
 scripts/testflight-release.py select-build --yes
 ```
 
 Use `--platform visionos|ios|tvos|macos` (repeatable) for a single-platform replacement build;
-the privacy comparison runs only when all four are selected. `status`/`select-build` take
-`--version`/`--build-number` to inspect a set other than the project's current numbers.
-Immediately after a successful export, `status` can say `not uploaded` while the App Store
-Connect `buildUploads` record says `PROCESSING`. Check the delivery for that platform, version
-and build before retrying. Wait for the processed build to appear.
+the privacy comparison runs only when all four are selected. Every build step takes
+`--version` and `--build-number` to use a set other than the project's current numbers.
+Right after a successful export, `status` can say `no build yet, upload PROCESSING`: Apple has the
+delivery but does not list the build yet. Wait with `status --wait`. `upload` refuses to send that
+build again. `upload FAILED` can be retried.
 
 `validate` and `upload` check the archive itself (clean source-derived build ID from a commit on
 `origin/main`), not the current checkout, so a failed upload can be retried later with
-`upload --platform <p> --build-number <n> --yes`. The Mac upload is a `.pkg` signed with the
+`upload --platform <p> --build-number <n> --yes`. Repeat the original `--version` and
+`--internal-only` options, and name only the platforms that failed. `upload` refuses an audience
+that differs from a platform of the same version and build that App Store Connect already lists.
+Platforms still processing may not be listed, so do not rely on that check alone. The Mac upload is a `.pkg` signed with the
 team's installer identity (3rd Party Mac Developer Installer), which must be in the keychain. Every
-command accepts `--build-number auto|<n>`; use the same value across the steps of one build set.
-Preflight checks the selected marketing version. For Mac, also check the highest build across
-[all versions](https://developer.apple.com/documentation/xcode/preparing-your-app-for-distribution).
+build step accepts `--version <v>` and `--build-number auto|<n>`. Use the same values across the
+steps of one build set. Preflight compares the build number within the marketing version, and for
+Mac across [all versions](https://developer.apple.com/documentation/xcode/preparing-your-app-for-distribution).
 The commit count used by `auto` can lag behind uploaded builds after squash merges.
 
-For Mac archives and exports, use the normal `022` file creation mask for Xcode. A restrictive
-`077` mask can make `Contents/_CodeSignature/CodeResources` readable only by its owner. Apple
-can reject that installer even when local signature verification passes. Keep the helper's
-private key directory and key file at `0700` and `0600` respectively.
+The helper runs Xcode archives and exports with the normal `022` file creation mask, whatever the
+shell uses. A restrictive `077` mask can make `Contents/_CodeSignature/CodeResources` readable only
+by its owner, and Apple can reject that installer even when local signature verification passes.
+Archives made outside the helper need the same mask. The private key directory and key file stay
+at `0700` and `0600`.
 
 ## After upload
 
