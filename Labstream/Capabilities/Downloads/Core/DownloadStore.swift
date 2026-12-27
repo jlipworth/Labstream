@@ -1040,7 +1040,7 @@ final class DownloadStore: @unchecked Sendable {
         startupRepairWillBegin()
         let pendingQuarantine = baseDirectory.deletingLastPathComponent().appendingPathComponent(
             ".\(baseDirectory.lastPathComponent)-unsupported-reset-pending", isDirectory: true)
-        let (probe, decoded) = Self.classifyIndex(
+        let (probe, admittedRows) = Self.classifyIndex(
             at: indexURL, pendingQuarantine: pendingQuarantine,
             read: rootIndexPersistence.read, didDecode: rootIndexPersistence.didDecode, fileManager: fileManager)
         // Inventory and file identities precede directory creation, authority migration, repair,
@@ -1049,7 +1049,7 @@ final class DownloadStore: @unchecked Sendable {
         lock.withLock { startupStagingInventory = inventory }
         captureStartupStagingIdentities()
         if probe == .missing || probe == .current {
-            completeAdmissibleStartup(probe: probe, decoded: decoded)
+            completeAdmissibleStartup(probe: probe, admittedRows: admittedRows)
         } else {
             lock.withLock { startupSchemaProbe = probe }
         }
@@ -1071,37 +1071,34 @@ final class DownloadStore: @unchecked Sendable {
         read: (URL) throws -> Data?,
         didDecode: () -> Void,
         fileManager: FileManager
-    ) -> (DownloadIndexCoding.StartupProbe, DownloadIndexCoding.DecodeResult<Row>?) {
-        var probe: DownloadIndexCoding.StartupProbe
-        var indexData: Data?
-        if fileManager.fileExists(atPath: indexURL.path) {
-            do {
-                let data = try read(indexURL)
-                indexData = data
-                probe = DownloadIndexCoding.startupProbe(data: data)
-            } catch {
-                probe = .unreadable
+    ) -> (DownloadIndexCoding.StartupProbe, [Row]?) {
+        guard fileManager.fileExists(atPath: indexURL.path) else {
+            // A pending quarantine owns an interrupted rollback. Retry after task drainage.
+            if fileManager.fileExists(atPath: pendingQuarantine.path) {
+                return (.unsupported(schemaVersion: nil), nil)
             }
-        } else if fileManager.fileExists(atPath: pendingQuarantine.path) {
-            // A prior rollback was interrupted after the opaque root was quarantined. Never
-            // classify the absent live root as a new empty library; retry from the durable pending
-            // quarantine after task drainage.
-            probe = .unsupported(schemaVersion: nil)
-        } else {
-            probe = .missing
+            return (.missing, nil)
         }
-        var decodedRows: DownloadIndexCoding.DecodeResult<Row>?
-        if probe == .current, let indexData {
-            didDecode()
-            let decoded = DownloadIndexCoding.decode(Row.self, from: indexData)
-            let keys = decoded.rows.map(\.ratingKey)
-            if !decoded.topLevelDecodeSucceeded || decoded.skippedRowCount > 0 || Set(keys).count != keys.count {
-                probe = .unreadable
-            } else {
-                decodedRows = decoded
-            }
+
+        let data: Data?
+        do {
+            data = try read(indexURL)
+        } catch {
+            return (.unreadable, nil)
         }
-        return (probe, decodedRows)
+        let probe = DownloadIndexCoding.startupProbe(data: data)
+        guard probe == .current, let data else { return (probe, nil) }
+
+        // Admit the entire index before any repair or migration. A partial or duplicate
+        // row set must never replace the original file.
+        didDecode()
+        let decoded = DownloadIndexCoding.decode(Row.self, from: data)
+        var seen = Set<String>(minimumCapacity: decoded.rows.count)
+        guard decoded.topLevelDecodeSucceeded, decoded.skippedRowCount == 0,
+              decoded.rows.allSatisfy({ seen.insert($0.ratingKey).inserted }) else {
+            return (.unreadable, nil)
+        }
+        return (.current, decoded.rows)
     }
 
     private static func stagingInventory(
@@ -1119,7 +1116,7 @@ final class DownloadStore: @unchecked Sendable {
     /// load, and artifact recovery. Runs on the startup worker in production, or from `reprobeBlockedIndex` once an index
     /// that was unreadable at launch reads cleanly (B16).
     private func completeAdmissibleStartup(
-        probe startupProbe: DownloadIndexCoding.StartupProbe, decoded: DownloadIndexCoding.DecodeResult<Row>?
+        probe startupProbe: DownloadIndexCoding.StartupProbe, admittedRows: [Row]?
     ) {
         let dir = baseDirectory
         let authority = cleanupAuthorityDirectory
@@ -1156,7 +1153,7 @@ final class DownloadStore: @unchecked Sendable {
             fileManager: fileManager)
         // B15: reuse the exact classified rows. Neither a second read nor a second decode can
         // substitute an empty library for the real index. Publication happens with the row map.
-        load(decoded: decoded, probe: startupProbe)
+        load(admittedRows, probe: startupProbe)
         lock.withLock {
             startupArtifactCleanupIntentIDs = Set(
                 rows.values.flatMap { $0.pendingArtifactIntents.map(\.id) })
@@ -4823,7 +4820,7 @@ final class DownloadStore: @unchecked Sendable {
         } else if unreadableAtLaunch {
             let pendingQuarantine = baseDirectory.deletingLastPathComponent().appendingPathComponent(
                 ".\(baseDirectory.lastPathComponent)-unsupported-reset-pending", isDirectory: true)
-            let (probe, decoded) = Self.classifyIndex(
+            let (probe, admittedRows) = Self.classifyIndex(
                 at: indexURL, pendingQuarantine: pendingQuarantine,
                 read: rootIndexPersistence.read, didDecode: rootIndexPersistence.didDecode, fileManager: fileManager)
             let inventory = Self.stagingInventory(in: baseDirectory, probe: probe, fileManager: fileManager)
@@ -4839,7 +4836,7 @@ final class DownloadStore: @unchecked Sendable {
             }
             guard current else { return startupIndexAdmission() }
             if probe == .current || probe == .missing {
-                completeAdmissibleStartup(probe: probe, decoded: decoded)
+                completeAdmissibleStartup(probe: probe, admittedRows: admittedRows)
             }
         }
         return startupIndexAdmission()
@@ -6376,26 +6373,16 @@ final class DownloadStore: @unchecked Sendable {
         }
     }
 
-    private func load(decoded result: DownloadIndexCoding.DecodeResult<Row>?,
-                      probe: DownloadIndexCoding.StartupProbe) {
-        guard let result else {
+    private func load(_ admittedRows: [Row]?, probe: DownloadIndexCoding.StartupProbe) {
+        guard let admittedRows else {
             lock.withLock { startupSchemaProbe = probe }
-            return
-        }
-        if result.skippedRowCount > 0 {
-            NSLog("DownloadStore: skipped %d corrupt offline-index row(s) on load (schemaVersion %d); %d row(s) preserved",
-                  result.skippedRowCount, result.schemaVersion, result.rows.count)
-        }
-        var seen: Set<String> = []
-        guard result.rows.allSatisfy({ seen.insert($0.ratingKey).inserted }) else {
-            lock.withLock { startupSchemaProbe = .unreadable }
             return
         }
         var fencedSideAssetRows = 0
         var adoptedSideAssetRows = 0
         var retiredSideAssetPaths: Set<String> = []
         var loaded: [String: Row] = [:]
-        for row in result.rows {
+        for row in admittedRows {
             var repaired = row
             if var metadata = repaired.metadata {
                 let expectedOwner = repaired.attemptID.map {
@@ -6430,9 +6417,6 @@ final class DownloadStore: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         rows = loaded
         startupSchemaProbe = probe
-        // Never let a best-effort cache repair stamp a pre-v4 snapshot as v4 before the startup
-        // migration has durably closed admission and marked every nonterminal partial for reset.
-        // The repaired values are already in memory and ride along with the migration snapshot.
         // Register the repair revision BEFORE the first unlock so no concurrent exact-attempt
         // `.noChange` barrier can observe a clean writer during retired-asset deletion.
         let repairTicket: PersistenceTicket? = (fencedSideAssetRows > 0 || adoptedSideAssetRows > 0)
