@@ -113,6 +113,27 @@ final class P7HDR10TransportTests: XCTestCase {
         XCTAssertEqual(response.statusCode, 302)
         XCTAssertEqual(response.url, request.url)
     }
+    /// Ordinary media follows a redirect on its own host only.
+    func testMediaFollowsRedirectsOnTheSameHost() async throws {
+        let origin = LoopbackOrigin()
+        let port = try await origin.start { head in
+            switch head.target {
+            case "/same": HTTPResponse(status: 302, reason: "Found", headers: [("Location", "/media")], body: Data())
+            case "/other": HTTPResponse(status: 302, reason: "Found",
+                                        headers: [("Location", "http://localhost:9/media")], body: Data())
+            default: HTTPResponse(status: 200, reason: "OK", headers: [], body: Data([7]))
+            }
+        }
+        defer { origin.stop() }
+        let box = SessionBox(config: .ephemeral, delegate: nil)
+        defer { box.close() }
+        for (path, status) in [("/same", 200), ("/other", 302)] {
+            let request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!)
+            let (_, response) = try await box.makeAttempt().response(for: request, maximumBytes: nil)
+            XCTAssertEqual(response.statusCode, status)
+        }
+    }
+
     func testCandidateSegmentsCannotRedirectCredentialsEither() async throws {
         let origin = LoopbackOrigin()
         let port = try await origin.start { _ in

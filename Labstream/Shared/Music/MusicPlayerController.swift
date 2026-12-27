@@ -205,15 +205,25 @@ final class MusicPlayerController {
     private var currentPlexAddress: URL? { appModel.activeBackend == .plex ? appModel.serverBaseURL : nil }
     private var isWaitingForAddress: Bool { addressRetry.map { lifecycle.isCurrent($0.generation) } ?? false }
 
+    @ObservationIgnored private let addressGate: ServerAddressGate
+    /// The listen to continue when Play tries a song again after its server didn't answer. It belongs to
+    /// that song, so a video in between doesn't end it.
+    @ObservationIgnored private var unansweredListen: (ratingKey: String, reporter: TimelineReporter)?
+    private var listenToContinue: TimelineReporter? {
+        reporter ?? unansweredListen.flatMap { $0.ratingKey == current?.ratingKey ? $0.reporter : nil }
+    }
+
     @ObservationIgnored private let resolveStream: @MainActor (MediaItem, AppModel) throws -> MusicStreamResolver.Stream
 
     init(appModel: AppModel,
          artworkPipeline: ArtworkPipeline,
          systemMediaSessionCoordinator: SystemMediaSessionCoordinator = .init(),
+         addressGate: ServerAddressGate = .shared,
          resolveStream: @escaping @MainActor (MediaItem, AppModel) throws -> MusicStreamResolver.Stream = MusicStreamResolver.stream,
          stopConversion: @escaping @MainActor (MusicPlaySession, AppModel) async -> Void = {
              await MusicStreamResolver.stopConversion($0, appModel: $1)
          }) {
+        self.addressGate = addressGate
         self.resolveStream = resolveStream
         self.appModel = appModel
         self.artworkPipeline = artworkPipeline
@@ -393,9 +403,9 @@ extension MusicPlayerController {
             if let firstIdx = playOrder.first { startTrack(at: firstIdx) }
             return
         }
-        // A failed item can't play again. Load the track anew.
-        if !isPlaying, items.current?.status == .failed, let currentIndex {
-            startTrack(at: currentIndex, resumingAt: elapsedSeconds, continuing: reporter)
+        // A failed item can't play again, and a track whose server didn't answer has none. Load it anew.
+        if !isPlaying, items.current == nil || items.current?.status == .failed, let currentIndex {
+            startTrack(at: currentIndex, resumingAt: elapsedSeconds, continuing: listenToContinue)
             return
         }
         guard player.currentItem != nil else { return }
@@ -433,8 +443,8 @@ extension MusicPlayerController {
             setWaitPaused(false)
             return true
         }
-        guard items.current?.status == .failed, let currentIndex else { return false }
-        startTrack(at: currentIndex, resumingAt: elapsedSeconds, continuing: reporter)
+        guard items.current == nil || items.current?.status == .failed, let currentIndex else { return false }
+        startTrack(at: currentIndex, resumingAt: elapsedSeconds, continuing: listenToContinue)
         return true
     }
 
@@ -449,8 +459,8 @@ extension MusicPlayerController {
         // Pause first, so the player cannot move on to the prepared track after the checks.
         if isPlaying { player.pause() }
         guard ensureCurrentQueueSession() else { return }
-        // The player can be empty while a failed song waits to be tried again.
-        guard sessionPrepared, items.current != nil else { return }
+        // The player can be empty while a song waits for its server, or after its server didn't answer.
+        guard sessionPrepared, current != nil else { return }
         lifecycle.advance()
         removeTrackObservers()
         removePlayerObservers()
@@ -832,12 +842,74 @@ extension MusicPlayerController {
 
         if suspendedForVideo { reclaimFromVideo(rebindObservers: false) }
 
+        guard addressGate.isReady(stream.url) else {
+            waitForServer(track, at: index, stream: stream, position: position, paused: paused,
+                          continuing: previousReporter)
+            return
+        }
+
         // The prepared item may be this very song (Next near the end, or a play-to-end the
         // player has not acted on yet). It is buffered already, so use it.
         let isPrepared = preparation.prepared == PreparedTrack(ratingKey: track.ratingKey, stream: stream)
         pausedOnPurpose = paused
         begin(track, at: index, item: isPrepared ? items.usableNext : nil, stream: stream, resume: !paused,
               position: position, continuing: previousReporter)
+    }
+
+    /// Make `track` current, but load nothing until its server's address is checked, because the player
+    /// loads a stream by itself. This waits the way a failed track waits for another address, so a pause,
+    /// scrub or queue edit counts, and a skip, stop or video start ends it.
+    private func waitForServer(_ track: MediaItem, at index: Int, stream: MusicStreamResolver.Stream,
+                               position: Double, paused: Bool, continuing previousReporter: TimelineReporter?) {
+        trackServerAddress = stream.plexServer ?? currentPlexAddress
+        let generation = lifecycle.advance()
+        flushReporter()
+        reporter = nil
+        removeTrackObservers()
+        removePlayerObservers()
+        audioSession.reinstallObservers(isCurrent: { [weak self] in
+            self?.lifecycleCallbacks.accepts(.musicAudioSession, generation: generation) == true
+        })
+        player.pause()
+        unloadItems()
+        atQueueEnd = false
+        currentIndex = index
+        elapsedSeconds = position > 1 ? position : 0
+        prepareSessionIfNeeded()
+        addressRetry = (generation, StreamAddressRetry(seconds: position, isPaused: paused))
+        isPlaying = !paused
+        pausedOnPurpose = paused
+        updateArtwork(for: track)
+        updateNowPlayingInfo(for: track)
+
+        let address = currentPlexAddress
+        Task { [weak self, addressGate] in
+            var isReady = (try? await addressGate.check(stream.url)) != nil
+            if !isReady, address != nil {
+                // A Plex server may have moved to another of its addresses.
+                await self?.appModel.onPlexConnectionFailed?()
+                isReady = self?.currentPlexAddress != address
+            }
+            self?.finishServerWait(generation, isReady: isReady, continuing: previousReporter)
+        }
+    }
+
+    private func finishServerWait(_ generation: MusicPlaybackLifecycle.Generation, isReady: Bool,
+                                  continuing previousReporter: TimelineReporter?) {
+        guard let wait = addressRetry, wait.generation == generation else { return }
+        addressRetry = nil
+        // The queue can have changed during the wait, so use the track's index as it is now.
+        guard lifecycle.isCurrent(generation), isQueueSessionCurrent(), let currentIndex else { return }
+        if isReady {
+            startTrack(at: currentIndex, resumingAt: wait.state.seconds, paused: wait.state.isPaused,
+                       continuing: previousReporter)
+        } else {
+            // The other tracks are on the same server, so stay here. Play tries again.
+            if let previousReporter, let current { unansweredListen = (current.ratingKey, previousReporter) }
+            playbackErrorMessage = "Couldn't reach the server."
+            isPlaying = false
+            updateNowPlayingPlaybackState()
+        }
     }
 
     /// Make `track` current. `item` is the prepared item when there is one, possibly already
@@ -873,6 +945,7 @@ extension MusicPlayerController {
 
         reporter = makeReporter(for: track)
         if let previousReporter { reporter?.continueListen(from: previousReporter) }
+        unansweredListen = nil
 
         prepareSessionIfNeeded()
         installTrackObservers(for: playerItem, generation: generation)
@@ -948,6 +1021,11 @@ extension MusicPlayerController {
                                                      activity: preparationActivity,
                                                      currentIsLoaded: isCurrentTrackLoaded,
                                                      next: trackWorthPreparing) else { return }
+        guard addressGate.isReady(track.stream.url) else {
+            // A later tick prepares it. Until then all ticks share one question.
+            Task { [addressGate] in try? await addressGate.check(track.stream.url) }
+            return
+        }
         let item = makeItem(track.stream)
         items.prepare(item, session: track.stream.playSession)
         guard items.next === item else { return }
@@ -1380,21 +1458,21 @@ extension MusicPlayerController {
         -> SystemMediaSessionCoordinator.CommandConfiguration {
         .init(handlers: [
             .play: { [weak self] _ in
-                guard let self, self.items.current != nil, !self.suspendedForVideo else {
+                guard let self, self.current != nil, !self.suspendedForVideo else {
                     return .noActionableItem
                 }
                 if !self.isPlaying { self.togglePlayPause() }
                 return .success
             },
             .pause: { [weak self] _ in
-                guard let self, self.items.current != nil, !self.suspendedForVideo else {
+                guard let self, self.current != nil, !self.suspendedForVideo else {
                     return .noActionableItem
                 }
                 if self.isPlaying { self.togglePlayPause() }
                 return .success
             },
             .togglePlayPause: { [weak self] _ in
-                guard let self, self.items.current != nil, !self.suspendedForVideo else {
+                guard let self, self.current != nil, !self.suspendedForVideo else {
                     return .noActionableItem
                 }
                 self.togglePlayPause()
@@ -1415,7 +1493,7 @@ extension MusicPlayerController {
                 return .success
             },
             .changePlaybackPosition: { [weak self] event in
-                guard let self, self.items.current != nil, !self.suspendedForVideo,
+                guard let self, self.current != nil, !self.suspendedForVideo,
                       let positionTime = event.positionTime else { return .noActionableItem }
                 self.seek(to: positionTime)
                 return .success

@@ -86,6 +86,25 @@ struct ServerSessionTests {
         #expect(EmbyBrowseService(appModel: model).session === ServerSession.shared)
     }
 
+    /// A cookie from the server shows which session sent the request: `URLSession.shared` keeps it.
+    @Test(arguments: [MediaBackendKind.jellyfin, .emby])
+    func suggestionsAndMusicStopsStayOutOfTheSharedSession(_ backend: MediaBackendKind) async throws {
+        let server = try await makeServer()
+        removeSharedCookies(for: server)
+        defer { removeSharedCookies(for: server); server.stop() }
+        let model = AppModel(identity: ClientIdentity(clientIdentifier: "fixture", product: "Labstream", version: "1",
+                                                      deviceName: "Test"), activeBackend: backend)
+        model.applyMediaBrowserSession(backend: backend, server: server.baseURL, token: Self.token,
+                                       userID: "user", serverID: "server")
+        _ = try? await SystemSuggestionRepository(isEnabled: { true }).suggestions(appModel: model)
+        let suggestionRequests = server.requests.count
+        #expect(suggestionRequests > 0)
+        let context = try DetailPlaybackLauncher.context(backend: backend, appModel: model)
+        await MusicStreamResolver.stopConversion(MusicPlaySession(id: "play", context: context), appModel: model)
+        #expect(server.requests.count > suggestionRequests)
+        #expect(HTTPCookieStorage.shared.cookies(for: server.baseURL)?.isEmpty != false)
+    }
+
     /// Only what is stored may differ from `URLSession.shared`.
     @Test func onlyStorageDiffersFromTheSharedSession() async throws {
         let ours = ServerSession.shared.configuration, shared = URLSession.shared.configuration

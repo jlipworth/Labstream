@@ -74,6 +74,86 @@ struct P5SessionTransportTests {
         }
     }
 
+    @Test("A download starts once its own server answers, and keeps its bytes until then")
+    func aDownloadWaitsForItsOwnServer() async throws {
+        try await withSession { session, store, requests in
+            let held = URLRequest(url: try #require(URL(string: "http://\(host)/body")))
+            let answer = TestLockedBox("other-server")
+            session.addressGate = ServerAddressGate { question in
+                let body = #"{"MediaContainer":{"machineIdentifier":"\#(answer.value)"}}"#
+                return (Data(body.utf8), HTTPURLResponse(url: question.url!, statusCode: 200,
+                                                         httpVersion: nil, headerFields: nil)!)
+            }
+            session.addressGate.addServer("home", backend: .plex,
+                                          addresses: [try #require(URL(string: "http://\(host)"))])
+            let key = try seed(in: store, expected: total)
+            let working = try #require(store.attemptWorkingFileURL(for: key))
+            try Data(repeating: 1, count: 4096).write(to: working)
+            try session.start(ratingKey: key.ratingKey, with: held, expectedBytes: total, byteRangeCheckpoint: true)
+            // The first refusal is retried like any other failed connection.
+            #expect(await waitUntil { session.transportRetryCountForTesting(key) >= 1 })
+            #expect(requests.count == 0)
+            #expect(try Data(contentsOf: working).count == 4096)
+
+            // The next retry gets through without anyone starting the download again.
+            answer.withValue { $0 = "home" }
+            let request = try #require(await requests.waitForCount(1).first)
+            #expect(request.range?.hasPrefix("bytes=4096-") == true)
+            session.cancel(ratingKey: key.ratingKey)
+        }
+    }
+
+    @Test("Resume data is kept until the download's own server answers")
+    func resumeDataIsKeptUntilTheServerAnswers() async throws {
+        try await withSession { session, store, requests in
+            let asked = TestLockedBox(0)
+            session.addressGate = ServerAddressGate { question in
+                asked.withValue { $0 += 1 }
+                return (Data(#"{"MediaContainer":{"machineIdentifier":"other-server"}}"#.utf8),
+                        HTTPURLResponse(url: question.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            session.addressGate.addServer("home", backend: .plex,
+                                          addresses: [try #require(URL(string: "http://\(host)"))])
+            let key = try seed(in: store, expected: nil)
+            let blob = Data([1, 2, 3])
+            let held = URLRequest(url: try #require(URL(string: "http://\(host)/body")))
+            session.opaqueResumeTaskForTesting = { transport, _ in transport.downloadTask(with: held) }
+            #expect(session.resume(ratingKey: key.ratingKey, resumeData: blob))
+            #expect(await waitUntil { store.record(for: key)?.status == .paused })
+            #expect(await waitUntil { store.resumeData(for: key) == blob })
+            #expect(asked.value == 1)
+            #expect(requests.count == 0)
+            #expect(!session.isTrackingTransfer(ratingKey: key.ratingKey))
+        }
+    }
+
+    @Test("A pause during the server check keeps the resume data at once")
+    func pauseDuringTheServerCheckKeepsResumeData() async throws {
+        try await withSession { session, store, requests in
+            let answer = TestGate(), asked = TestLockedBox(0)
+            session.addressGate = ServerAddressGate { question in
+                asked.withValue { $0 += 1 }
+                await answer.wait()
+                return (Data(#"{"MediaContainer":{"machineIdentifier":"home"}}"#.utf8),
+                        HTTPURLResponse(url: question.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            session.addressGate.addServer("home", backend: .plex,
+                                          addresses: [try #require(URL(string: "http://\(host)"))])
+            let key = try seed(in: store, expected: nil)
+            let blob = Data([1, 2, 3])
+            let held = URLRequest(url: try #require(URL(string: "http://\(host)/body")))
+            session.opaqueResumeTaskForTesting = { transport, _ in transport.downloadTask(with: held) }
+            #expect(session.resume(ratingKey: key.ratingKey, resumeData: blob))
+            #expect(await waitUntil { asked.value == 1 })
+            session.pause(ratingKey: key.ratingKey)
+            #expect(await waitUntil { store.resumeData(for: key) == blob })
+            await answer.open()
+            #expect(await waitUntil { store.record(for: key)?.status == .paused })
+            #expect(store.resumeData(for: key) == blob)
+            #expect(requests.count == 0)
+        }
+    }
+
     @Test("Move rehydration holds rebuild grace; delayed move retry holds an operation (pin 8)")
     func moveRecoveryHoldsBackgroundWake() async throws {
         try await withSession { session, store, requests in

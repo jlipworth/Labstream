@@ -1,14 +1,24 @@
 import Foundation
 import Network
 import PMSKit
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// Reports the device's network at the start and after each change. The details are compared in
 /// memory to notice a change, and are never logged.
 @MainActor
 final class NetworkPathWatcher {
     private let monitor = NWPathMonitor()
+    private let returnObserver: ReturnObserver
 
-    init(onChange: @escaping @MainActor (NetworkPathSnapshot) -> Void) {
+    /// `onReturn` runs when the app comes back to the foreground, or a Mac wakes. The device may have
+    /// joined another network in the meantime that looks the same from here.
+    init(onChange: @escaping @MainActor (NetworkPathSnapshot) -> Void,
+         onReturn: @escaping @Sendable () -> Void) {
+        returnObserver = ReturnObserver(onReturn)
         monitor.pathUpdateHandler = { path in
             let snapshot = Self.snapshot(of: path)
             // The monitor runs on the main queue, so reports arrive here in order.
@@ -26,4 +36,24 @@ final class NetworkPathWatcher {
         return NetworkPathSnapshot(isOnline: path.status != .unsatisfied,
                                    fingerprint: (interfaces + ["|"] + gateways).joined(separator: ","))
     }
+}
+
+/// Runs its handler before the app's own work starts again, because it observes without a queue.
+private final class ReturnObserver {
+    private let center: NotificationCenter
+    private let token: any NSObjectProtocol
+
+    @MainActor
+    init(_ onReturn: @escaping @Sendable () -> Void) {
+        #if os(macOS)
+        center = NSWorkspace.shared.notificationCenter
+        let name = NSWorkspace.didWakeNotification
+        #else
+        center = .default
+        let name = UIApplication.willEnterForegroundNotification
+        #endif
+        token = center.addObserver(forName: name, object: nil, queue: nil) { _ in onReturn() }
+    }
+
+    deinit { center.removeObserver(token) }
 }

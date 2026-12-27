@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import ImageIO
+import PMSKit
 import SwiftUI
 
 enum ArtworkPurpose: String, Hashable, Sendable {
@@ -217,7 +218,7 @@ struct ArtworkRequestDescriptor: Sendable,
         guard case let .remote(request) = source else {
             throw ArtworkPipelineError.invalidResponse
         }
-        return try await session.data(for: request)
+        return try await session.serverData(for: request)
     }
 
     fileprivate func data(

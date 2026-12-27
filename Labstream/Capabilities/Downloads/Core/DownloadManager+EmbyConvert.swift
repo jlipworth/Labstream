@@ -232,7 +232,7 @@ extension DownloadManager {
         do {
             let req = try EmbyConvertRequest.jobListRequest(
                 server: server, token: token, identity: identity)
-            let (data, response) = try await embyConvertSession.data(for: req)
+            let (data, response) = try await embyConvertSession.serverData(for: req)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 throw DownloadError.transferFailed("Convert baseline HTTP \(http.statusCode)")
             }
@@ -309,7 +309,7 @@ extension DownloadManager {
             }
             refreshRecords()
             postWasDispatched = true
-            let (data, response) = try await embyConvertSession.data(for: req)
+            let (data, response) = try await embyConvertSession.serverData(for: req)
             if let http = response as? HTTPURLResponse {
                 createHTTPStatus = http.statusCode
                 if !(200..<300).contains(http.statusCode) {
@@ -427,7 +427,7 @@ extension DownloadManager {
         do {
             let req = try EmbyConvertRequest.jobListRequest(
                 server: server, token: token, identity: identity)
-            let (data, response) = try await embyConvertSession.data(for: req)
+            let (data, response) = try await embyConvertSession.serverData(for: req)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 throw DownloadError.transferFailed("Convert recovery HTTP \(http.statusCode)")
             }
@@ -564,7 +564,7 @@ extension DownloadManager {
             do {
                 let req = try EmbyConvertRequest.jobStatusRequest(server: server, token: token,
                                                                   identity: identity, jobId: jobId)
-                let (data, response) = try await embyConvertSession.data(for: req)
+                let (data, response) = try await embyConvertSession.serverData(for: req)
                 if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                     if Self.isTerminalEmbyConvertPollStatus(http.statusCode) {
                         // Lens 6 F4: the status GET above is an await — the row can have been
@@ -991,7 +991,7 @@ extension DownloadManager {
             let req = try EmbyPlayback.downloadPlaybackInfoRequest(
                 server: server, token: token, identity: identity, userId: userId, itemId: itemId,
                 mediaSourceId: nil, maxStaticBitrate: 200_000_000)
-            let (data, response) = try await embyConvertSession.data(for: req)
+            let (data, response) = try await embyConvertSession.serverData(for: req)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 return nil
             }
@@ -1012,7 +1012,7 @@ extension DownloadManager {
             let req = try EmbyConvertRequest.itemRefreshRequest(server: server, token: token,
                                                                 identity: identity, userId: userId,
                                                                 itemId: itemId)
-            let (_, response) = try await embyConvertSession.data(for: req)
+            let (_, response) = try await embyConvertSession.serverData(for: req)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 recordDownloadDiagnostic("downloads.convert_refresh_failed", for: ratingKey,
                     fields: ["phase": .label(phase), "status_code": .int(http.statusCode)])

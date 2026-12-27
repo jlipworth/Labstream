@@ -60,6 +60,9 @@ final class AuthManager {
     }
 
     private(set) var state: State = .idle
+    /// Why the saved Jellyfin or Emby session could not be restored, until the next attempt. The sign-in
+    /// screen can open after that happened.
+    private(set) var restoreFailure: String?
     /// Typed result of the most recent selected-session restore (#259); `nil` until the first
     /// restore completes. Explicit sign-out resets it to `.missingCredential`.
     private(set) var sessionRestoreOutcome: SessionRestoreOutcome?
@@ -101,6 +104,9 @@ final class AuthManager {
     /// Decides when the selected Plex server's addresses are tested again (#687).
     @ObservationIgnored private var addressChecks: ServerAddressCheckCoordinator?
     @ObservationIgnored private var networkWatcher: NetworkPathWatcher?
+    private let addressGate: ServerAddressGate
+    /// Asks an address for its server's public details, without a sign-in.
+    private let serverInfoLoader: ServerAddressGate.Load
 
     init(appModel: AppModel,
          keychain: KeychainStore = KeychainStore(),
@@ -111,18 +117,34 @@ final class AuthManager {
              try await AuthSharedTransport.probeSession.data(for: $0)
          },
          plexProfileLoader: ((String) async -> PlexAccountProfile?)? = nil,
+         addressGate: ServerAddressGate = .shared,
+         serverInfoLoader: ServerAddressGate.Load? = nil,
          authNow: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
          authSleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.appModel = appModel
         self.keychain = keychain
         let resolvedAuthDataLoader = authDataLoader ?? { request in
-            try await AuthSharedTransport.mediaBrowserAuthSession.data(for: request)
+            // Signing in can be about to replace the server the gate knows, so only restoring and
+            // signing out ask it.
+            try await AuthSharedTransport.mediaBrowserAuthSession.data(for: request,
+                                                                       delegate: ServerRedirectPolicy.shared)
         }
         self.authDataLoader = resolvedAuthDataLoader
         self.plexSessionDiscoverer = plexSessionDiscoverer
         self.plexConnectionResolver = plexConnectionResolver
         self.plexIdentityLoader = plexIdentityLoader
         self.plexProfileLoader = plexProfileLoader
+        self.addressGate = addressGate
+        if let serverInfoLoader {
+            self.serverInfoLoader = serverInfoLoader
+        } else if authDataLoader == nil {
+            self.serverInfoLoader = {
+                try await AuthSharedTransport.mediaBrowserAuthSession.data(for: $0, delegate: PublicRedirectPolicy.shared)
+            }
+        } else {
+            // A test that supplies its own answers must not reach the network.
+            self.serverInfoLoader = { _ in throw URLError(.notConnectedToInternet) }
+        }
         self.authNow = authNow
         self.authSleep = authSleep
         self.embyConnectFlow = EmbyConnectAuthFlow(appModel: appModel,
@@ -143,10 +165,19 @@ final class AuthManager {
 extension AuthManager {
     /// Test the Plex server's addresses again whenever the device's network changes.
     func watchNetwork() {
-        networkWatcher = NetworkPathWatcher { [weak self] in self?.networkChanged($0) }
+        // Downloads can continue before a session is restored, so the saved servers are known at once.
+        for backend in [MediaBackendKind.jellyfin, .emby] {
+            guard let saved = readMediaBrowserSessionSnapshot(for: backend) else { continue }
+            addressGate.addServer(saved.serverID, backend: backend, addresses: [saved.server])
+        }
+        addressGate.activate()
+        networkWatcher = NetworkPathWatcher(
+            onChange: { [weak self] in self?.networkChanged($0) },
+            onReturn: { [addressGate] in addressGate.networkMayHaveChanged() })
     }
 
     func networkChanged(_ snapshot: NetworkPathSnapshot) {
+        addressGate.networkMayHaveChanged()
         addressChecks?.networkChanged(snapshot)
     }
 
@@ -465,10 +496,26 @@ extension AuthManager {
         }
         if isEmby { recordAuthDiagnostic("auth.emby.restore.start", fields: restoreFields()) }
         do {
-            try await validateMediaBrowserSession(backend: backend,
-                                                  server: snapshot.server,
-                                                  token: snapshot.token,
-                                                  expectedUserID: snapshot.userID)
+            // Only the user's own server can say whether the saved sign-in is still valid.
+            addressGate.addServer(snapshot.serverID, backend: backend, addresses: [snapshot.server])
+            // A sleeping server can need longer than one question allows.
+            if (try? await addressGate.check(snapshot.server)) == nil {
+                async let newAddress: Void = checkForNewAddress(of: snapshot)
+                let answersNow = (try? await addressGate.check(snapshot.server)) != nil
+                if !answersNow {
+                    try await newAddress
+                    throw URLError(.cannotConnectToHost)
+                }
+            }
+            do {
+                try await validateMediaBrowserSession(backend: backend,
+                                                      server: snapshot.server,
+                                                      token: snapshot.token,
+                                                      expectedUserID: snapshot.userID)
+            } catch MediaBrowserAuthError.http(let status) where (300..<400).contains(status) {
+                try await checkForNewAddress(of: snapshot)
+                throw MediaBrowserAuthError.http(status)
+            }
             guard isCurrentAuthAttempt(attemptID) else { return nil }
             applyMediaBrowserSessionSnapshot(snapshot, for: backend)
             if updateState { state = .authenticated }
@@ -495,13 +542,20 @@ extension AuthManager {
                       updateState ? "true" : "false")
             }
             clearRuntimeState(for: backend)
-            if updateState { state = .failed("Signed in, but the \(backendName) session could not be confirmed.") }
+            if updateState { failRestore("Signed in, but the \(backendName) session could not be confirmed.") }
             if isEmby { recordAuthDiagnostic("auth.emby.restore.identity_mismatch", fields: restoreFields()) }
             return .unconfirmedCredential
         } catch {
             guard isCurrentAuthAttempt(attemptID) else { return nil }
             clearRuntimeState(for: backend)
-            if updateState { state = .failed("Signed in, but the \(backendName) server could not be reached.") }
+            if updateState {
+                if case MediaBrowserAuthError.addressChanged(let address) = error {
+                    failRestore("Your \(backendName) server’s address now leads to \(address). "
+                        + "Sign in again with that address.")
+                } else {
+                    failRestore("Signed in, but the \(backendName) server could not be reached.")
+                }
+            }
             var httpStatus: Int?
             if case MediaBrowserAuthError.http(let status) = error {
                 httpStatus = status
@@ -517,6 +571,48 @@ extension AuthManager {
             }
             return .preservedFailure(httpStatus: httpStatus)
         }
+    }
+
+    private func failRestore(_ message: String) {
+        restoreFailure = message
+        state = .failed(message)
+    }
+
+    /// Throws `.addressChanged` if the saved address now redirects to the same server on another host. The
+    /// saved sign-in stays as it is, and the user decides whether to sign in there.
+    private func checkForNewAddress(of saved: MediaBrowserSessionSnapshot) async throws {
+        guard case .server(let address, let id) = await MediaBrowserServerAddress.find(at: saved.server,
+                                                                                       load: serverInfoLoader),
+              address.host?.lowercased() != saved.server.host?.lowercased(),
+              MediaBrowserIdentityCheck.isSameServer(id, saved.serverID ?? "") else { return }
+        throw MediaBrowserAuthError.addressChanged(MediaBrowserServerAddress.displayText(address))
+    }
+
+    /// Signing in met a redirect that the question before it had not resolved.
+    private static func redirectMessage(_ status: Int) -> String? {
+        guard (300..<400).contains(status) else { return nil }
+        return "This address redirects, and the server behind it didn’t answer in time. "
+            + "Try again, or enter the server’s own address."
+    }
+
+    /// The address to sign in at. If the entered one redirects to the server's own address, that one is
+    /// used and saved. Returns `nil` when the attempt ended here.
+    private func signInAddress(for entered: URL, backend: MediaBackendKind, attemptID: AuthAttemptID) async -> URL? {
+        let answer = await MediaBrowserServerAddress.find(at: entered, load: serverInfoLoader)
+        guard isCurrentAuthAttempt(attemptID) else { return nil }
+        let message: String
+        switch answer {
+        case .server(let address, _): return address
+        case .unknown: return entered
+        case .otherSite(let host):
+            message = "This address leads to \(host), which didn’t answer as a \(backend.displayName) server. "
+                + "If your server is there, enter its full address."
+        case .withoutHTTPS(let host):
+            message = "This https address leads to \(host) without https. To use it, enter its http address."
+        }
+        finishAuthAttempt(attemptID)
+        state = .failed(message)
+        return nil
     }
 
     /// Validate a saved MediaBrowser session with a live current-user identity probe
@@ -698,6 +794,7 @@ extension AuthManager {
         appModel.activeBackend = backend
         state = .idle
         if isEmby { recordAuthDiagnostic("auth.emby.login.start") }
+        guard let server = await signInAddress(for: server, backend: backend, attemptID: attemptID) else { return }
         do {
             let dialect: MediaBrowserLibraryQueryDialect = isEmby ? .emby : .jellyfin
             let request = try MediaBrowserAuth.authenticateByNameRequest(
@@ -742,7 +839,8 @@ extension AuthManager {
             guard isCurrentAuthAttempt(attemptID) else { return }
             finishAuthAttempt(attemptID)
             if isEmby { recordAuthDiagnostic("auth.emby.login.http", fields: ["status": .int(status)]) }
-            state = .failed("\(backendName) sign-in failed (HTTP \(status)).")
+            state = .failed(Self.redirectMessage(status)
+                ?? "\(backendName) sign-in failed (HTTP \(status)).")
         } catch MediaBrowserAuthError.missingCredentials {
             guard isCurrentAuthAttempt(attemptID) else { return }
             finishAuthAttempt(attemptID)
@@ -792,6 +890,7 @@ extension AuthManager {
         defer { cleanupCancelledAuthAttempt(attemptID) }
         appModel.activeBackend = .jellyfin
         state = .idle
+        guard let server = await signInAddress(for: server, backend: .jellyfin, attemptID: attemptID) else { return }
 
         do {
             if let enabled = try await jellyfinQuickConnectEnabled(server: server), enabled == false {
@@ -829,7 +928,8 @@ extension AuthManager {
         } catch MediaBrowserAuthError.http(let status) {
             guard isCurrentAuthAttempt(attemptID) else { return }
             finishAuthAttempt(attemptID)
-            state = .failed("Jellyfin Quick Connect failed (HTTP \(status)).")
+            state = .failed(Self.redirectMessage(status)
+                ?? "Jellyfin Quick Connect failed (HTTP \(status)).")
         } catch MediaBrowserAuthError.missingCredentials {
             guard isCurrentAuthAttempt(attemptID) else { return }
             finishAuthAttempt(attemptID)
@@ -1218,6 +1318,7 @@ extension AuthManager {
         // Only devices that act as a media server.
         let servers = resources.devices.filter {
             ($0.provides ?? "").contains("server")
+                && $0.serverToken(accountToken: accountToken) != nil
         }
         let preferredID = keychain.selectedPlexServerID
             ?? appModel.selectedServer?.clientIdentifier
@@ -1245,9 +1346,10 @@ extension AuthManager {
                                      sessionGeneration: sessionGeneration) else { throw CancellationError() }
         guard let winner else { throw PlexError.serverUnreachable }
         let server = candidates[winner.index]
+        guard let serverToken = server.serverToken(accountToken: accountToken) else { throw PlexError.serverUnreachable }
         return PlexSessionDiscovery(servers: servers,
                                     selectedServer: server,
-                                    serverToken: server.accessToken ?? accountToken,
+                                    serverToken: serverToken,
                                     baseURL: winner.value.url,
                                     isLocal: winner.value.isLocal,
                                     accountProfile: nil)
@@ -1294,7 +1396,9 @@ extension AuthManager {
         }
         guard let accountToken = appModel.token else { throw PlexError.unauthorized }
         let generation = plexSessionGeneration
-        let serverToken = server.accessToken ?? accountToken
+        guard let serverToken = server.serverToken(accountToken: accountToken) else {
+            throw PlexError.serverUnreachable
+        }
         let ranked = ResourceDiscovery.rankedConnections(server.connections)
         guard let connection = await resolvePlexConnection(ranked,
                                                            expectedMachineIdentifier: server.clientIdentifier) else {
@@ -1480,7 +1584,11 @@ extension AuthManager {
             identity: mediaBrowserIdentity(for: backend),
             userId: isEmby ? userID : nil
         ) else { return }
-        Task { _ = try? await AuthSharedTransport.mediaBrowserAuthSession.data(for: request) }
+        let serverID = snapshot?.serverID ?? (isEmby ? appModel.embyServerID : appModel.jellyfinServerID)
+        Task { [addressGate, authDataLoader] in
+            guard await addressGate.confirms(serverID: serverID, backend: backend, at: server) else { return }
+            _ = try? await authDataLoader(request)
+        }
     }
 
     private func signOutPlex() {
@@ -1510,7 +1618,8 @@ extension AuthManager {
     /// selected-session restore, and download-demand hydration.
     /// Attempt identities are deliberately ephemeral and never enter Keychain state.
     private func beginAuthAttempt(_ operation: AuthOperation) -> AuthAttemptID {
-        authAttemptAuthority.begin(operation)
+        if case .downloadSessionHydration = operation {} else { restoreFailure = nil }
+        return authAttemptAuthority.begin(operation)
     }
 
     private func isCurrentAuthAttempt(_ id: AuthAttemptID) -> Bool {
@@ -1626,6 +1735,8 @@ enum MediaBrowserAuthError: Error {
     /// A 2xx identity probe returned a different (normalized) user id than the saved session.
     /// Ambiguous, not a revoked credential — restore preserves the keychain snapshot.
     case identityMismatch
+    /// The saved address redirects to the same server on another host.
+    case addressChanged(String)
     case quickConnectDisabled
     case http(Int)
     case missingCredentials

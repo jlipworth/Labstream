@@ -269,6 +269,10 @@ public actor MediaSessionProxy {
         let req = makeUpstreamRequest(url: upstreamURL, head: head, extraHeaders: extraHeaders)
         do {
             let (data, resp) = try await connection.send(req)
+            // The redirect rule refused this one, and AVPlayer would follow it by itself.
+            guard resp.value(forHTTPHeaderField: "Location") == nil || !(300..<400).contains(resp.statusCode) else {
+                return HTTPResponse(status: 502, reason: "Bad Gateway", headers: [], body: Data())
+            }
             let contentType = resp.value(forHTTPHeaderField: "Content-Type")
             let body = rewriter?.rewrite(data, contentType: contentType) ?? data
             return forwardResponse(resp, body: body)
@@ -401,7 +405,8 @@ final class SessionBox: UpstreamTransport, @unchecked Sendable {
         let generation = lock.withLock { self.generation }
         #if DEBUG
         var attempt = UpstreamFetchAttempt(generation: generation) { [self] req in
-            try await fetch(req, generation: generation, taskDelegate: rejectRedirects ? NoMediaRedirect() : nil)
+            try await fetch(req, generation: generation,
+                            taskDelegate: rejectRedirects ? NoMediaRedirect() : ServerRedirectPolicy.shared)
         }
         attempt.boundedFetch = { [self] req, limit in
             try await run(generation: generation) { session, continuation in
@@ -413,13 +418,13 @@ final class SessionBox: UpstreamTransport, @unchecked Sendable {
         return attempt
         #else
         return UpstreamFetchAttempt(generation: generation) { [self] req in
-            try await fetch(req, generation: generation, taskDelegate: nil)
+            try await fetch(req, generation: generation, taskDelegate: ServerRedirectPolicy.shared)
         }
         #endif
     }
 
     private func fetch(_ request: URLRequest, generation: Int,
-                       taskDelegate: URLSessionTaskDelegate?) async throws -> (Data, HTTPURLResponse) {
+                       taskDelegate: URLSessionTaskDelegate) async throws -> (Data, HTTPURLResponse) {
         try await run(generation: generation) { session, continuation in
             let task = session.dataTask(with: request) { data, response, error in
                 if let error {

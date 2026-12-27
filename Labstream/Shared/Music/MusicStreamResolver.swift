@@ -118,7 +118,7 @@ enum MusicStreamResolver {
     /// End the conversion of one song start. The client cannot tell whether the server
     /// converted the song. Both servers accept a stop for a session that has no conversion.
     static func stopConversion(_ playSession: MusicPlaySession, appModel: AppModel,
-                               urlSession: URLSession = .shared) async {
+                               urlSession: URLSession? = nil) async {
         let context = playSession.context
         let acknowledged = await MediaBrowserBrowseService(backend: context.backend, appModel: appModel,
                                                            session: urlSession)

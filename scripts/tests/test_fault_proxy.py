@@ -1,3 +1,4 @@
+import http.client
 import http.server
 import json
 import pathlib
@@ -71,6 +72,17 @@ class FaultProxyTests(unittest.TestCase):
         began = time.monotonic()
         self.assertEqual(self.fetch("/all?start=60")[1], b"/all?start=60")
         self.assertGreaterEqual(time.monotonic() - began, 0.3)
+
+    def test_a_redirect_keeps_the_path_and_query(self):
+        target = f"http://localhost:{self.upstream.server_port}"
+        self.assertEqual(self.rules({"path": "^/a", "redirect": target}), 204)
+        self.assertEqual(self.fetch("/a?b=1")[1], b"/a?b=1")
+        self.assertEqual(self.reached, ["/a?b=1"])
+        client = http.client.HTTPConnection("127.0.0.1", self.proxy.server_port)
+        self.addCleanup(client.close)
+        client.request("GET", "/a?b=1")
+        response = client.getresponse()
+        self.assertEqual((response.status, response.getheader("Location")), (302, target + "/a?b=1"))
 
     def test_new_rules_replace_old_ones_and_bad_rules_change_nothing(self):
         self.rules({"path": "/hubs", "fail": 500})

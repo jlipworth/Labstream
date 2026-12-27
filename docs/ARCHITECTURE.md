@@ -140,8 +140,8 @@ authority that admits state or credential publication.
 
 Plex discovery keeps the saved server first and probes at most four candidate servers at a time;
 the most-preferred reachable server wins and servers past the window are never contacted once it
-is decided. Within one server, connections rank local, then remote, then relay, and are probed
-concurrently through PMSKit `PreferredProbe`. A better-ranked connection gets a 500 ms grace after
+is decided. Within one server, connections rank local, then remote, then relay, with `https` before
+`http` within each kind, and are probed concurrently through PMSKit `PreferredProbe`. A better-ranked connection gets a 500 ms grace after
 a direct (non-relay) connection answers, so an advertised LAN address that is not routable from the
 current network costs that grace rather than the 3 s probe timeout; a relay only wins once every
 better-ranked connection has failed. Losing probes are cancelled and never awaited. A probe asks
@@ -164,7 +164,33 @@ remote, then relay) answers. A worse address waits for the current one to fail, 
 timeout. A move changes only `serverBaseURL` and the Home or Remote quality choice. It keeps the server,
 account, tokens, browse authority and session key, so navigation, caches and music queues stay valid.
 Playback that already started keeps its address. The next video, or the next track, uses the new one.
-Jellyfin and Emby store one address and have no such check.
+Jellyfin and Emby store one address, so there is no other one to move to.
+
+A local `http` address leads to the user's server only on the home network. PMSKit `ServerAddressGate`
+finds that out by asking the address for its server ID before other requests use it. It asks
+once per network, and again after a network change, a return to the foreground or a Mac waking up.
+Requests share that question. An answer takes five seconds at most, and a change during the question
+asks again, up to three questions in all. Restoring a session tries twice, for a sleeping server. If another server answers, or none does, they fail as they do for an
+unreachable server, and the saved sign-in stays. `https` addresses are not asked. A server stays known
+while the app runs, because a download can belong to a Plex server that is no longer selected. When two of
+the user's servers were added at one address, either may answer.
+
+- `URLSession.serverData(for:)` and `serverBytes(for:)` ask the gate, and follow a redirect on the
+  same host, keeping `https`. Use them for every signed-in request. The playback proxy has the same redirect rule.
+- Restoring a session, telling a server about a sign-out, starting a song, and starting, resuming or
+  retrying a download ask the gate themselves. Video asks its server for a decision first, which covers it.
+- Music waits the way a failed track waits for another address, so a pause or skip counts meanwhile. A
+  download with resume data is paused with that data intact, and other downloads follow their usual retry rules.
+- A transfer that iOS continues while the app is suspended, and a stream AVPlayer already opened, keep
+  going without a new question.
+
+Before a Jellyfin or Emby sign-in, PMSKit `MediaBrowserServerAddress` asks the entered address for the
+server's public details. If the answer comes from another address, the app signs in there and saves it,
+including a base path. It doesn't follow a redirect from `https` to `http`. If the address leads to
+another host that doesn't answer as a media server, sign-in stops and names that host. A saved sign-in is never moved.
+When its address leads to the same server on another host, the sign-in screen names the new address.
+
+The app uses the token plex.tv issues for each server, or the account token on a server the account owns.
 
 Plex browse requests go through `AppModel.sendPlexBrowse`. It fails after 20 seconds without any data
 instead of 60, and repeats a request once if the server moved. Download planning and lists the server

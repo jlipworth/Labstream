@@ -14,6 +14,21 @@ struct HLSPrewarmDiagnosticsTests {
         #expect(child?.absoluteString == "https://emby.example.internal/videos/1/main.m3u8?VideoCodec=copy")
     }
 
+    @Test func onlyEntriesOnThePlaylistsOwnServerAreWarmedUp() throws {
+        let base = try #require(URL(string: "https://emby.example.internal/videos/1/main.m3u8"))
+        for other in ["https://other.example.internal/x.m4s", "//other.example.internal/x.m4s",
+                      "http://emby.example.internal/x.m4s"] {
+            #expect(HLSSessionPrewarmer.serverURL(other, baseURL: base) == nil)
+            let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\n\(other)\n"
+            #expect(HLSSessionPrewarmer.childPlaylistURL(inStartPlaylist: master, baseURL: base) == nil)
+            let media = "#EXTM3U\n#EXT-X-MAP:URI=\"\(other)\"\n#EXTINF:2,\n\(other)\n"
+            #expect(HLSSessionPrewarmer.mapURI(inChild: media, baseURL: base) == nil)
+            #expect(HLSSessionPrewarmer.segmentURL(containingMs: 0, inMediaPlaylist: media, baseURL: base) == nil)
+        }
+        #expect(HLSSessionPrewarmer.serverURL("/videos/2.m4s", baseURL: base)?.absoluteString
+            == "https://emby.example.internal/videos/2.m4s")
+    }
+
     /// #421: the Emby copy warm must start the job at the seek target, not at segment 0.
     @Test func targetSegmentLookupWalksTheTimeline() throws {
         let base = try #require(URL(string: "https://emby.example.internal/videos/1/main.m3u8"))

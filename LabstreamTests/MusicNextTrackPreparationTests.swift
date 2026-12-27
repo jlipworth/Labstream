@@ -24,7 +24,8 @@ struct MusicNextTrackPreparationTests {
 
         /// Songs are always local files. On Jellyfin and Emby they carry the play session of
         /// the address the app would have used.
-        init(seconds: Double = 2, backend: MediaBackendKind = .plex) throws {
+        init(seconds: Double = 2, backend: MediaBackendKind = .plex,
+             addressGate: ServerAddressGate = .shared, streamAddress: URL? = nil) throws {
             folder = FileManager.default.temporaryDirectory
                 .appendingPathComponent("music-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -59,8 +60,9 @@ struct MusicNextTrackPreparationTests {
             model.embyUserID = "user-A"
             let folder = folder, missing = missing, stops = stops, unreachable = unreachable
             player = MusicPlayerController(
-                appModel: model, artworkPipeline: ArtworkPipeline(),
+                appModel: model, artworkPipeline: ArtworkPipeline(), addressGate: addressGate,
                 resolveStream: { track, model in
+                    if let streamAddress { return .init(url: streamAddress, headers: [:]) }
                     let name = missing.value.contains(track.ratingKey) ? "missing" : track.ratingKey
                     let session = model.activeBackend == .plex
                         ? nil : try MusicStreamResolver.stream(for: track, appModel: model).playSession
@@ -235,6 +237,58 @@ struct MusicNextTrackPreparationTests {
         #expect(f.player.playbackErrorMessage == nil)
         #expect(await until { f.player.current?.ratingKey == "c" })
         #expect(await until { f.plays == ["play a", "play c"] })
+    }
+
+    /// The player loads a stream by itself, so nothing may be loaded before the address is checked.
+    @Test func aSongWaitsUntilItsServerAnswers() async throws {
+        let address = try #require(URL(string: "http://127.0.0.1:9"))
+        let id = TestLockedBox("other-server"), asked = TestLockedBox(0)
+        let gate = ServerAddressGate { request in
+            asked.withValue { $0 += 1 }
+            return (Data(#"{"Id":"\#(id.value)"}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        gate.addServer("home", backend: .jellyfin, addresses: [address])
+        let f = try Fixture(backend: .jellyfin, addressGate: gate, streamAddress: address.appendingPathComponent("a.wav"))
+        defer { f.finish() }
+        f.player.play(tracks: Fixture.tracks(["a"]), startingAt: 0)
+        #expect(await until { f.player.playbackErrorMessage == "Couldn't reach the server." })
+        #expect(f.player.items.current == nil)
+        #expect(!f.player.isPlaying)
+        #expect(f.player.current?.ratingKey == "a")
+
+        // Play tries the same song again.
+        id.withValue { $0 = "home" }
+        f.player.togglePlayPause()
+        #expect(await until { f.player.items.current != nil })
+        #expect(asked.value == 2)
+    }
+
+    /// The new song is current at once, and what the listener does during the wait counts.
+    @Test func aPauseOrVideoDuringTheServerCheckIsKept() async throws {
+        let address = try #require(URL(string: "http://127.0.0.1:9"))
+        for startsVideo in [false, true] {
+            let answer = TestGate()
+            let gate = ServerAddressGate { request in
+                await answer.wait()
+                return (Data(#"{"Id":"home"}"#.utf8),
+                        HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            gate.addServer("home", backend: .jellyfin, addresses: [address])
+            let f = try Fixture(backend: .jellyfin, addressGate: gate,
+                                streamAddress: address.appendingPathComponent("a.wav"))
+            defer { f.finish() }
+            f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 1)
+            #expect(f.player.current?.ratingKey == "b")
+            #expect(f.player.isPlaying)
+            if startsVideo { f.player.pauseForVideo() } else { f.player.togglePlayPause() }
+            #expect(!f.player.isPlaying)
+            await answer.open()
+            #expect(await until { gate.isReady(address) })
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(!f.player.isPlaying)
+            #expect((f.player.items.current == nil) == startsVideo)
+        }
     }
 
     // MARK: A server that moves to another address (#687)

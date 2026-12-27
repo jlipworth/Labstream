@@ -502,6 +502,9 @@ extension AppModel {
             selectedServerConnectionIsLocal = isLocal
             plexAccountProfile = accountProfile
         }
+        // A download can belong to a server that is not selected.
+        for server in servers { rememberPlexAddresses(of: server) }
+        rememberPlexAddresses(of: selectedServer, inUse: baseURL)
     }
 
     /// Replace only the resolved Plex resource while retaining the authenticated account.
@@ -515,6 +518,13 @@ extension AppModel {
             serverBaseURL = baseURL
             selectedServerConnectionIsLocal = isLocal
         }
+        rememberPlexAddresses(of: server, inUse: baseURL)
+    }
+
+    private func rememberPlexAddresses(of server: PlexDevice, inUse: URL? = nil) {
+        ServerAddressGate.shared.addServer(
+            server.clientIdentifier, backend: .plex,
+            addresses: [inUse].compactMap(\.self) + server.connections.compactMap { URL(string: $0.uri) })
     }
 
     func clearResolvedPlexBrowseSession() {
@@ -533,6 +543,7 @@ extension AppModel {
                                   userID: String,
                                   serverID: String?) {
         precondition(backend != .plex, "Use applyPlexBrowseSession for Plex")
+        ServerAddressGate.shared.addServer(serverID, backend: backend, addresses: [server])
         withCoherentBrowseAuthorityMutation {
             switch backend {
             case .jellyfin:

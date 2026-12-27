@@ -1,4 +1,5 @@
 import Foundation
+import PMSKit
 
 /// Executes the short authenticated control-plane requests used while planning a download.
 ///
@@ -17,7 +18,9 @@ struct DownloadPlanningRequestExecutor: Sendable {
 
     init(session: URLSession) {
         operation = { request in
-            try await session.data(for: request)
+            // This session has its own, stricter redirect rule.
+            try await ServerAddressGate.shared.check(request.url)
+            return try await session.data(for: request)
         }
     }
 

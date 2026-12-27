@@ -619,7 +619,8 @@ struct AuthSecureStorageTests {
                              token: "account-token")
         let connection = PlexConnection(uri: "https://server.invalid", local: false, relay: false)
         let server = PlexDevice(name: "Server", clientIdentifier: "server-id",
-                                provides: "server", connections: [connection])
+                                provides: "server", accessToken: "server-token",
+                                connections: [connection])
         model.plexServers = [server]
         let manager = AuthManager(appModel: model, keychain: store,
                                   plexConnectionResolver: { _, _ in
@@ -740,7 +741,8 @@ struct AuthSecureStorageTests {
                              token: "token")
         let connection = PlexConnection(uri: "https://server.invalid", local: false, relay: false)
         let server = PlexDevice(name: "Server", clientIdentifier: "server-id",
-                                provides: "server", connections: [connection])
+                                provides: "server", accessToken: "server-token",
+                                connections: [connection])
         model.plexServers = [server]
         let gate = HeldContinuation<(url: URL, isLocal: Bool)?>()
         let manager = AuthManager(appModel: model, keychain: store,
