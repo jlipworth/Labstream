@@ -457,7 +457,12 @@ User-facing expectations worth setting (the "downloads disclaimer"):
   within ±16 px and container bitrate within ×1.10 of the video cap plus 768 kbps, and
   original-quality requests must land at the source height. `OptimizedVersionMatch` owns this
   rule, so a 1080p/8 Mbps retry never silently reuses an older 720p render.
-- Plex queue inspection distinguishes a present item, proven absence, and unavailable inspection.
+- Plex queue inspection distinguishes a present item, proven absence, and unavailable inspection
+  (`PlexOptimizeQueue`). Checked against Plex 1.43.6: an empty queue is `size: 0` with no `Item`
+  list and counts as proven absence, and a job stays `pending` while Plex converts it. A request
+  Plex cannot use ends as `failed`; a conversion that fails ends as `complete` with
+  `itemsFailedCount`, and cleanup leaves that entry in the list. A freshly started server waits
+  about two minutes before its first conversion.
   Only proven absence plus a successful metadata inspection can create a job. Immediately before
   dispatch, the row durably records a 3-minute visibility grace. Relaunch preserves that timestamp:
   absence during the grace keeps inspecting without another create; proven absence after it fails

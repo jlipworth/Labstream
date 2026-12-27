@@ -374,7 +374,7 @@ struct ServerPrepRunnerIntegrationTests {
     /// The server stays down for longer than the poller's three playlist tries, then comes back.
     @Test func plexRetryFindsItsJobAfterALongOutage() async throws {
         let fixture = try await PrepRunnerFixture()
-        fixture.wire.withValue { $0.playlistStatus = 503; $0.queuePresent = true; $0.queueID = 7; $0.queueState = "failed" }
+        fixture.wire.withValue { $0.playlistStatus = 503; $0.queuePresent = true; $0.queueID = 7; $0.queueState = "complete"; $0.queueFailed = true }
         let key = try await fixture.seedFailedPlex(.network, dispatchedAt: Date().timeIntervalSince1970 - 600)
         fixture.manager.retry(ratingKey: key.ratingKey)
         try #require(await fixture.wait { fixture.wire.value.playlistReads >= 6 })
@@ -423,7 +423,7 @@ struct ServerPrepRunnerIntegrationTests {
     @Test(arguments: [false, true])
     func plexRetryRecordsTheCancelOfAJobItReplaces(serverFailedIt: Bool) async throws {
         let fixture = try await PrepRunnerFixture()
-        fixture.wire.withValue { $0.queuePresent = serverFailedIt; $0.queueID = 7; $0.queueState = "failed" }
+        fixture.wire.withValue { $0.queuePresent = serverFailedIt; $0.queueID = 7; $0.queueState = "complete"; $0.queueFailed = serverFailedIt }
         let key = try await fixture.seedFailedPlex(.server, dispatchedAt: Date().timeIntervalSince1970 - 600)
         fixture.manager.retry(ratingKey: key.ratingKey)
         try #require(await fixture.wait { fixture.wire.value.creates == 1 })
@@ -437,18 +437,46 @@ struct ServerPrepRunnerIntegrationTests {
         #expect(intent.provenance == .abandonment(originAttempt: key))
         #expect(intent.plexCreate == (serverFailedIt ? .confirmed : .unresolved))
         guard serverFailedIt else { return }
+        // Plex lists a failed job as complete, so the cleanup leaves the dead entry alone.
         #expect(await fixture.manager.executeCleanupIntent(intent) == .retired)
-        #expect(fixture.wire.value.deletes == ["7"])
+        #expect(fixture.wire.value.deletes.isEmpty)
     }
 
-    /// The real runner, woken by Retry itself: the old row must have let go of its job by then.
-    @Test func plexRetryWakesTheRunnerForTheReplacedJob() async throws {
+    /// Plex can refuse a job right after accepting its create. The row fails at once instead of
+    /// showing "Preparing" for a day, and Retry then clears the refused entry.
+    @Test func plexRefusedJobFailsAtOnceAndRetryCancelsIt() async throws {
         let fixture = try await PrepRunnerFixture()
-        fixture.wire.withValue { $0.queuePresent = true; $0.queueID = 7; $0.queueState = "failed" }
+        fixture.wire.withValue { $0.queuePresent = true; $0.queueID = 7; $0.queueState = "failed"; $0.queueFailureCode = "invalidPath" }
+        let key = try await fixture.seed(.plex, active: false, dispatchedAt: Date().timeIntervalSince1970 - 5)
+        fixture.manager.resumePendingServerPrepDownloads()
+        // The row reads failed before its poller has let go of the slot; join it before Retry.
+        let poller = try #require(fixture.manager.serverPrepPollerTaskForTesting(for: key))
+        try #require(await fixture.wait { fixture.store.record(for: key)?.status == .failed })
+        await poller.value
+        #expect(fixture.manager.lastError[key.ratingKey]
+            == .optimizeFailed("Plex could not use the conversion request."))
+        let runner = try #require(fixture.cleanupRunner)
+        fixture.manager.cleanupRunner = runner
+        fixture.manager.retry(ratingKey: key.ratingKey)
+        try #require(await fixture.wait { !fixture.wire.value.deletes.isEmpty })
+        await runner.waitUntilIdle()
+        #expect(fixture.wire.value.deletes == ["7"])
+        #expect(try fixture.intents().isEmpty)
+        #expect(fixture.store.record(for: key) == nil, "a new attempt took over")
+    }
+
+    /// The real runner: a create that shows up only after Retry replaced it is still cancelled.
+    @Test func plexRetryCancelsAReplacedJobThatAppearsLate() async throws {
+        let fixture = try await PrepRunnerFixture()
         let key = try await fixture.seedFailedPlex(.server, dispatchedAt: Date().timeIntervalSince1970 - 600)
         let runner = try #require(fixture.cleanupRunner)
         fixture.manager.cleanupRunner = runner
         fixture.manager.retry(ratingKey: key.ratingKey)
+        try #require(await fixture.wait { fixture.wire.value.creates == 1 })
+        await runner.waitUntilIdle()
+        #expect(try fixture.intents().count == 1, "an absent job keeps its cancel")
+        fixture.wire.withValue { $0.queuePresent = true; $0.queueID = 7 }
+        runner.resetBackoff(reason: "fixture")
         try #require(await fixture.wait { !fixture.wire.value.deletes.isEmpty })
         await runner.waitUntilIdle()
         #expect(fixture.wire.value.deletes == ["7"])
@@ -458,7 +486,7 @@ struct ServerPrepRunnerIntegrationTests {
     @Test func plexHandoffStopsWhenTheCancelCannotBeSaved() async throws {
         let fixture = try await PrepRunnerFixture(failingJournal: true)
         fixture.wire.withValue {
-            $0.queuePresent = true; $0.queueID = 7; $0.queueState = "processing"
+            $0.queuePresent = true; $0.queueID = 7
             $0.plexOutput = true; $0.outputFile = "/fixture/Plex Versions/Custom 6/output.mp4"
         }
         let key = try await fixture.seed(.plex, active: false, dispatchedAt: Date().timeIntervalSince1970 - 600)
@@ -472,7 +500,7 @@ struct ServerPrepRunnerIntegrationTests {
 
     @Test func plexRetryKeepsTheRowWhenTheCancelCannotBeSaved() async throws {
         let fixture = try await PrepRunnerFixture(failingJournal: true)
-        fixture.wire.withValue { $0.queuePresent = true; $0.queueID = 7; $0.queueState = "failed" }
+        fixture.wire.withValue { $0.queuePresent = true; $0.queueID = 7; $0.queueState = "complete"; $0.queueFailed = true }
         let key = try await fixture.seedFailedPlex(.server, dispatchedAt: Date().timeIntervalSince1970 - 600)
         fixture.manager.retry(ratingKey: key.ratingKey)
         try #require(await fixture.wait { fixture.manager.lastError[key.ratingKey] != nil })
@@ -504,7 +532,7 @@ struct ServerPrepRunnerIntegrationTests {
     func plexHandoffCancelsItsOwnUnusedJob(renderIsIdentified: Bool, dispatchRecorded: Bool) async throws {
         let fixture = try await PrepRunnerFixture()
         fixture.wire.withValue {
-            $0.queuePresent = true; $0.queueID = 7; $0.queueState = "processing"; $0.plexOutput = true
+            $0.queuePresent = true; $0.queueID = 7; $0.plexOutput = true
             if renderIsIdentified { $0.outputFile = "/fixture/Plex Versions/Custom 6/output.mp4" }
         }
         let key = try await fixture.seed(.plex, active: false,
@@ -531,7 +559,11 @@ private final class PrepRunnerFixture {
         var queueID: Int?
         var playlistStatus = 200
         var playlistReads = 0
-        var queueState = "waiting"
+        // Plex says "pending" until the job ends, also while it converts, and then "complete" even
+        // when the conversion failed (#478, checked against 1.43.6).
+        var queueState = "pending"
+        var queueFailed = false
+        var queueFailureCode: String?
         var outputFile = "/fixture/Plex Versions/output.mp4"
         var deletes: [String] = []
         var createStatus = 200
@@ -598,9 +630,10 @@ private final class PrepRunnerFixture {
                 } else if path == "/playlists/9/items" {
                     state.queueReads += 1
                     status = state.queueStatus
+                    let done = state.queueState == "complete"
                     body = state.queuePresent
-                        ? #"{"MediaContainer":{"Item":[{"id":\#(state.queueID.map(String.init) ?? "null"),"title":"fixture-queue","Status":{"state":"\#(state.queueState)"}}]}}"#
-                        : #"{"MediaContainer":{"Item":[]}}"#
+                        ? #"{"MediaContainer":{"Item":[{"id":\#(state.queueID.map(String.init) ?? "null"),"title":"fixture-queue","Status":{"itemsCount":1,"itemsCompleteCount":\#(done ? 1 : 0),"itemsSuccessfulCount":\#(done && !state.queueFailed ? 1 : 0),"itemsFailedCount":\#(state.queueFailed ? 1 : 0),"failureCode":\#(state.queueFailureCode.map { "\"\($0)\"" } ?? "null"),"state":"\#(state.queueState)"}}]}}"#
+                        : #"{"MediaContainer":{"size":0}}"# // As PMS answers: an empty queue has no list.
                 } else if path.hasSuffix("/PlaybackInfo") {
                     let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
                     let payload = Self.requestBody(request)

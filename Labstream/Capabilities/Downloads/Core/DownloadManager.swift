@@ -5662,7 +5662,11 @@ extension DownloadManager {
                     recordDownloadDiagnostic("downloads.optimize_status_failed", for: ratingKey, fields: [
                         "failed_count": .int(status.itemsFailedCount ?? -1),
                         "successful_count": .int(status.itemsSuccessfulCount ?? -1),
+                        "failure_code": .label(status.failureCode ?? "none"),
                     ])
+                    if status.failureCode != nil {
+                        throw DownloadError.optimizeFailed("Plex could not use the conversion request.")
+                    }
                     throw DownloadError.optimizeFailed("Plex server could not create an optimized version; optimized-version storage may be read-only.")
                 case .succeeded:
                     let now = Date().timeIntervalSince1970
@@ -5800,49 +5804,8 @@ extension DownloadManager {
         return pl.key
     }
 
-    struct OptimizerQueueResponse: Decodable {
-        struct Container: Decodable {
-            let item: [Item]
-            enum CodingKeys: String, CodingKey { case item = "Item" }
-        }
-        struct Item: Decodable {
-            let id: Int?
-            let title: String?
-            let status: Status?
-            enum CodingKeys: String, CodingKey { case id; case title; case status = "Status" }
-
-            init(from decoder: Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                // The queue item id names the render's `Plex Versions/<label> <id>` folder. Decode it
-                // leniently (number or numeric string) so an unexpected shape never fails the lookup.
-                if let number = try? container.decodeIfPresent(Int.self, forKey: .id) {
-                    id = number
-                } else if let text = try? container.decodeIfPresent(String.self, forKey: .id) {
-                    id = Int(text)
-                } else {
-                    id = nil
-                }
-                title = try container.decodeIfPresent(String.self, forKey: .title)
-                status = try container.decodeIfPresent(Status.self, forKey: .status)
-            }
-        }
-        struct Status: Decodable {
-            let itemsSuccessfulCount: Int?
-            let itemsFailedCount: Int?
-            let state: String?
-            var outcome: PlexOptimizeCompletionPolicy.Outcome {
-                PlexOptimizeCompletionPolicy.outcome(
-                    state: state,
-                    successfulCount: itemsSuccessfulCount,
-                    failedCount: itemsFailedCount)
-            }
-        }
-        let mediaContainer: Container
-        enum CodingKeys: String, CodingKey { case mediaContainer = "MediaContainer" }
-    }
-
     enum OptimizerQueueLookup {
-        case present(OptimizerQueueResponse.Status?, itemID: Int?)
+        case present(PlexOptimizeQueue.Status?, itemID: Int?)
         case inspectedAbsent
         case unavailable
 
@@ -5863,9 +5826,9 @@ extension DownloadManager {
         let req = PlexRequest(url: server.appendingPathComponent(trimmed), method: "GET",
                               queryItems: [],
                               headers: PlexHeaders.standard(identity: identity, token: token))
-        guard let response = try? await appModel.client.send(req, as: OptimizerQueueResponse.self)
+        guard let queue = try? await appModel.client.send(req, as: PlexOptimizeQueue.self)
         else { return .unavailable }
-        guard let item = response.mediaContainer.item.last(where: { $0.title == queueTitle }) else {
+        guard let item = queue.item(titled: queueTitle) else {
             return .inspectedAbsent
         }
         return .present(item.status, itemID: item.id)

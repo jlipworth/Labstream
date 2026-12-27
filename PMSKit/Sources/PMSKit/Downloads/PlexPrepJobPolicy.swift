@@ -23,9 +23,7 @@ public enum PlexPrepJobPolicy {
                 state: state, successfulCount: successfulCount, failedCount: failedCount) {
             case .succeeded: self = .finished(itemID: itemID)
             case .failed: self = .failed
-            case .active:
-                let normalized = state?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                self = normalized == "error" || normalized == "failed" ? .failed : .unfinished(itemID: itemID)
+            case .active: self = .unfinished(itemID: itemID)
             }
         }
 

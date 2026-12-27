@@ -380,6 +380,7 @@ App files below are under `Labstream/Capabilities/Downloads/`; pure policy files
 | `DownloadAuthAndNetworkPolicies.swift` (`DownloadNetworkAccessPolicy`) | One cellular/constrained/expensive network preference for new requests. |
 | `DownloadPlanningAndSelectionPolicies.swift` (`DownloadExistingVersionDiscovery`) | Distinguishes interactive existing-version discovery from season planning. |
 | `PlexOptimizePrepPolicy.swift` | Proven absence, create visibility grace and existing-render adoption decisions. |
+| `Optimize/PlexOptimizeQueue.swift` | Reads Plex's conversion queue; tells an empty queue from an unreadable one. |
 | `PlexPrepJobPolicy.swift` | Whether Retry picks a failed Plex row's own job up again or replaces it, and when a hand-off owes that job a cancel (#478). |
 | `Core/MediaBrowserDownloadNegotiator.swift` | Shared PlaybackInfo transport/decode/verdict boundary with captured-session currency checks. |
 | `DownloadRoutersAndSourcePlans.swift` (`MediaBrowserDownloadContainer`) | First trimmed, lowercased container token shared by eligibility, requests and destinations. |

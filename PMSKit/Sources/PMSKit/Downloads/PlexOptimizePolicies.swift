@@ -53,7 +53,14 @@ public enum PlexOptimizeCompletionPolicy {
         return completedStates.contains(normalized)
     }
 
+    /// Plex ends a failed job in one of two ways (checked against 1.43.6): `failed` when it cannot
+    /// use the request, or `complete` with a failed count when the conversion itself failed.
+    static let failedStates: Set<String> = ["failed", "error"]
+
     public static func outcome(state: String?, successfulCount: Int?, failedCount: Int?) -> Outcome {
+        if let state, failedStates.contains(state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+            return .failed
+        }
         guard isCompleted(state: state) else { return .active }
         if (failedCount ?? 0) > 0 && (successfulCount ?? 0) == 0 { return .failed }
         return .succeeded
