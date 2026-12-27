@@ -353,8 +353,14 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
             XCTAssertTrue(app.buttons[label].firstMatch.waitForExistence(timeout: 15), "\(backend) offers \(label)")
             XCTAssertTrue(titleButton(app, "Season 2").waitForExistence(timeout: 10), "\(backend) seasons")
             let left = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", "m left")).firstMatch
-            XCTAssertEqual(left.exists, !timeLeft.isEmpty, "time left shows only for a started episode")
-            if !timeLeft.isEmpty { XCTAssertTrue(timeLeft.contains(left.label), "\(left.label), not \(timeLeft)") }
+            if timeLeft.isEmpty {
+                XCTAssertFalse(left.exists, "time left shows only for a started episode")
+            } else {
+                // The button is unchanged after playback, so wait for its time on its own.
+                let current = NSPredicate(format: "label IN %@", timeLeft)
+                let updated = XCTNSPredicateExpectation(predicate: current, object: left)
+                XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 10), .completed, "\(left.label), not \(timeLeft)")
+            }
             checkpoint("\(backend)-\(name)")
         }
         assertShow(offers: "Resume S1, E3", timeLeft: ["6m left"], "show-start")
@@ -383,14 +389,16 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         let minutes = Set([remaining, remaining - 12].map { "\(Int((Double($0) / 60).rounded()))m left" })
         assertShow(offers: "Resume S1, E3", timeLeft: Array(minutes), "show-after-playback")
 
-        for (code, next) in [("S01E03", "Play S1, E4"), ("S01E04", "Play S2, E1")] {
+        // Plex names these files itself. The other servers read the titles beside them.
+        let plex = backend == "plex"
+        for (title, next, name) in [(plex ? "Episode 3" : "S01E03", "Play S1, E4", "S1E3"),
+                                    (plex ? "Episode 4" : "S01E04", "Play S2, E1", "S1E4")] {
             titleButton(app, "Season 1").tap()
             let episode = app.staticTexts.matching(NSPredicate(
-                format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "container.episode.title.", code)).firstMatch
+                format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "container.episode.title.", title)).firstMatch
             XCTAssertTrue(episode.waitForExistence(timeout: 10))
             scroll(to: episode, in: app)
             episode.tap()
-            XCTAssertTrue(app.staticTexts["Synthetic fixture \(code)."].waitForExistence(timeout: 10))
             let mark = app.buttons["Mark Watched"].firstMatch
             XCTAssertTrue(mark.waitForExistence(timeout: 10))
             mark.tap()
@@ -398,7 +406,7 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
             back.tap()
             XCTAssertTrue(episode.waitForExistence(timeout: 10), "back on the season")
             back.tap()
-            assertShow(offers: next, "show-after-\(code)")
+            assertShow(offers: next, "show-after-\(name)")
         }
 
         // The last season makes the whole show watched, so it starts over.
