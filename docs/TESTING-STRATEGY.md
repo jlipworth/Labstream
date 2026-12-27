@@ -605,6 +605,15 @@ unlocked screen. It keeps the display awake while it runs, and stops if the scre
 | `scripts/codec-check.py --update` | Record the results as the expected ones. Look at the screenshots first. |
 | `scripts/codec-check.py --down` | Delete its servers. The clips stay in the cache. |
 
+Runs from several worktrees take turns, and `--down` and `scripts/codec_media.py` wait too. A waiting run
+names the one it waits for. A run builds its app first, then keeps the lock until its last clip has played,
+because another run could otherwise replace or delete the servers under it. A second run's build can
+therefore load the Mac while the first one plays, so repeat any changed result. The lock is a file in the
+`codecs` folder of the cache and ends with its run, also after a crash. It is separate from the fixture
+servers' lock, so those commands never wait for a codec check. Runs with different cache directories do not
+wait for each other, although they use the same containers and ports. Do not start two runs in one
+checkout: the second build replaces the app that the first one is playing.
+
 The repository holds only the recipe, `scripts/codec_media.py`. It makes the clips on each machine with
 pinned tools, checks the format and the length of picture and sound with ffprobe, and decodes it in
 full. Formats that free tools cannot make come from FFmpeg's public test samples, pinned by checksum.

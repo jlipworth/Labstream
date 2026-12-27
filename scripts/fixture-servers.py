@@ -24,10 +24,8 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
-import contextlib
 import datetime
 import difflib
-import fcntl
 import functools
 import hashlib
 import inspect
@@ -45,6 +43,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import fixture_media as media
+from cache_lock import lock
 
 CACHE = Path(os.environ.get("LABSTREAM_FIXTURE_CACHE", "~/.cache/labstream/fixture-servers")).expanduser()
 MANIFEST = Path(__file__).with_name("fixture-servers-manifest.json")
@@ -414,34 +413,6 @@ def verify(state: dict, update: bool = False) -> int:
 
 # MARK: lifecycle
 
-@contextlib.contextmanager
-def lock(command: str):
-    """Let one command at a time change the servers and the cache.
-
-    The system drops the lock when this process ends, however it ends. Python does not pass the open
-    file on to child processes, so a Docker command that outlives this one cannot keep the lock.
-    """
-    CACHE.mkdir(parents=True, exist_ok=True)
-    with (CACHE / "lock").open("a+") as file:
-        try:
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            try:
-                file.seek(0)
-                print(f"Waiting for {file.read() or 'another fixture-servers.py command'} to finish.", file=sys.stderr, flush=True)
-                fcntl.flock(file, fcntl.LOCK_EX)
-            except KeyboardInterrupt:
-                print("Stopped waiting. Nothing was changed.", file=sys.stderr)
-                raise SystemExit(130) from None
-        file.truncate(0)
-        file.write(f"fixture-servers.py {command} (process {os.getpid()}, {Path(__file__).resolve().parents[1]})")
-        file.flush()
-        try:
-            yield
-        finally:
-            file.truncate(0)
-
-
 def create(backend: str, root: Path) -> None:
     host, inner = PORTS[backend]
     cpus = min(SERVER_CPUS, int(docker("info", "--format", "{{.NCPU}}")))
@@ -644,7 +615,7 @@ def main() -> int:
         if not load_state():
             raise SystemExit("Run scripts/fixture-servers.py up first.")
         return verify(load_state(), args.update)
-    with lock(args.command):
+    with lock(CACHE, f"fixture-servers.py {args.command}"):
         if args.command == "rewind":
             state = load_state()
             if not state:
