@@ -68,7 +68,8 @@ final class AuthManager {
     private let keychain: KeychainStore
     private let authDataLoader: (URLRequest) async throws -> (Data, URLResponse)
     private let plexSessionDiscoverer: ((String) async throws -> PlexSessionDiscovery)?
-    private let plexConnectionResolver: (([PlexConnection], String, String?) async -> (url: URL, isLocal: Bool)?)?
+    private let plexConnectionResolver: (([PlexConnection], String) async -> (url: URL, isLocal: Bool)?)?
+    private let plexIdentityLoader: @Sendable (URLRequest) async throws -> (Data, URLResponse)
     private let plexProfileLoader: ((String) async -> PlexAccountProfile?)?
     private let authNow: () -> ContinuousClock.Instant
     private let authSleep: (Duration) async throws -> Void
@@ -97,12 +98,18 @@ final class AuthManager {
     private var authAttemptAuthority = AuthAttemptAuthority()
     private var plexSessionGeneration = UUID()
     private var downloadHydrationTasks: [MediaBackendKind: DownloadAuthHydrationWork] = [:]
+    /// Decides when the selected Plex server's addresses are tested again (#687).
+    @ObservationIgnored private var addressChecks: ServerAddressCheckCoordinator?
+    @ObservationIgnored private var networkWatcher: NetworkPathWatcher?
 
     init(appModel: AppModel,
          keychain: KeychainStore = KeychainStore(),
          authDataLoader: ((URLRequest) async throws -> (Data, URLResponse))? = nil,
          plexSessionDiscoverer: ((String) async throws -> PlexSessionDiscovery)? = nil,
-         plexConnectionResolver: (([PlexConnection], String, String?) async -> (url: URL, isLocal: Bool)?)? = nil,
+         plexConnectionResolver: (([PlexConnection], String) async -> (url: URL, isLocal: Bool)?)? = nil,
+         plexIdentityLoader: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = {
+             try await AuthSharedTransport.probeSession.data(for: $0)
+         },
          plexProfileLoader: ((String) async -> PlexAccountProfile?)? = nil,
          authNow: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
          authSleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
@@ -114,12 +121,67 @@ final class AuthManager {
         self.authDataLoader = resolvedAuthDataLoader
         self.plexSessionDiscoverer = plexSessionDiscoverer
         self.plexConnectionResolver = plexConnectionResolver
+        self.plexIdentityLoader = plexIdentityLoader
         self.plexProfileLoader = plexProfileLoader
         self.authNow = authNow
         self.authSleep = authSleep
         self.embyConnectFlow = EmbyConnectAuthFlow(appModel: appModel,
                                                    keychain: keychain,
                                                    dataLoader: resolvedAuthDataLoader)
+        addressChecks = ServerAddressCheckCoordinator(now: authNow, sleep: authSleep) { [weak self] in
+            await self?.recheckPlexServerAddress() ?? .noSession
+        }
+        appModel.onPlexConnectionFailed = { [weak self] in
+            self?.addressChecks?.connectionFailed()
+            await self?.addressChecks?.waitForCheck()
+        }
+    }
+}
+
+// MARK: - Plex address changes
+
+extension AuthManager {
+    /// Test the Plex server's addresses again whenever the device's network changes.
+    func watchNetwork() {
+        networkWatcher = NetworkPathWatcher { [weak self] in self?.networkChanged($0) }
+    }
+
+    func networkChanged(_ snapshot: NetworkPathSnapshot) {
+        addressChecks?.networkChanged(snapshot)
+    }
+
+    /// Test the selected server's known addresses and move to another only if the current one fails or
+    /// a better one answers. The account, server and tokens never change here, and the current address
+    /// stays when nothing answers.
+    private func recheckPlexServerAddress() async -> ServerAddressCheckCoordinator.Outcome {
+        // Restoring or signing in picks an address itself.
+        guard authAttemptAuthority.isIdle else { return .retryLater }
+        guard let accountToken = appModel.token,
+              let session = appModel.backendSession(for: .plex),
+              let server = appModel.selectedServer else { return .noSession }
+        let generation = plexSessionGeneration
+        let order = ResourceDiscovery.recheckOrder(server.connections,
+                                                   current: session.baseURL,
+                                                   currentIsLocal: appModel.selectedServerConnectionIsLocal)
+        let found = await resolvePlexConnection(order,
+                                                expectedMachineIdentifier: server.clientIdentifier,
+                                                inUse: session.baseURL)
+        // A sign-out, server change, rediscovery or newer check during the test wins over it.
+        guard isCurrentPlexSession(token: accountToken, generation: generation),
+              appModel.backendSession(for: .plex) == session else { return .retryLater }
+        let outcome: ServerAddressCheckCoordinator.Outcome
+        if let found, found.url != session.baseURL {
+            appModel.movePlexServerAddress(to: found.url, isLocal: found.isLocal)
+            outcome = .moved
+        } else {
+            outcome = found == nil ? .unreachable : .kept
+        }
+        recordAuthDiagnostic("auth.plex.address_check", fields: [
+            "outcome": .label("\(outcome)"),
+            "address_count": .int(order.count),
+            "is_local": .bool(appModel.selectedServerConnectionIsLocal),
+        ])
+        return outcome
     }
 }
 
@@ -1177,7 +1239,6 @@ extension AuthManager {
             let server = candidates[index]
             let ranked = ResourceDiscovery.rankedConnections(server.connections)
             return await self?.resolvePlexConnection(ranked,
-                                                     token: server.accessToken ?? accountToken,
                                                      expectedMachineIdentifier: server.clientIdentifier)
         }
         guard isPlexAuthorityCurrent(attemptID: attemptID, token: accountToken,
@@ -1210,6 +1271,7 @@ extension AuthManager {
                                         baseURL: discovery.baseURL,
                                         isLocal: discovery.isLocal,
                                         accountProfile: discovery.accountProfile)
+        addressChecks?.resetBackoff()
         plexSessionGeneration = UUID()
     }
 
@@ -1235,7 +1297,6 @@ extension AuthManager {
         let serverToken = server.accessToken ?? accountToken
         let ranked = ResourceDiscovery.rankedConnections(server.connections)
         guard let connection = await resolvePlexConnection(ranked,
-                                                           token: serverToken,
                                                            expectedMachineIdentifier: server.clientIdentifier) else {
             throw PlexError.serverUnreachable
         }
@@ -1249,6 +1310,7 @@ extension AuthManager {
                                          serverToken: serverToken,
                                          baseURL: connection.url,
                                          isLocal: connection.isLocal)
+        addressChecks?.resetBackoff()
         plexSessionGeneration = UUID()
     }
 
@@ -1275,21 +1337,17 @@ extension AuthManager {
         }
     }
 
-    /// Short-timeout session used only for connection reachability probes.
-    private static var probeSession: URLSession { AuthSharedTransport.probeSession }
-
     /// Probe every candidate connection in parallel by hitting `<uri>/identity`
     /// and return the highest-priority one (lowest index in `ranked`) that
-    /// responds with a 2xx within the timeout. When `expectedMachineIdentifier`
-    /// is supplied, the identity payload must also identify that exact Plex
-    /// server; this prevents selecting a stale/reverse-proxy URL that answers as
-    /// some other server and then browsing the wrong libraries. Returns nil if
-    /// no candidate matches. The answer is returned as soon as it is decided and
-    /// the remaining probes are cancelled, so an unreachable lower-priority
-    /// interface no longer holds a preferred success behind its probe timeout.
+    /// responds with a 2xx within the timeout. The request carries no token, and the
+    /// answer must identify the expected Plex server; this prevents selecting a
+    /// stale/reverse-proxy URL that answers as some other server and then browsing the
+    /// wrong libraries. Returns nil if no candidate matches. The answer is returned as
+    /// soon as it is decided and the remaining probes are cancelled, so an unreachable
+    /// lower-priority interface no longer holds a preferred success behind its probe timeout.
     private func firstReachable(_ ranked: [PlexConnection],
-                                token: String,
-                                expectedMachineIdentifier: String?) async -> (url: URL, isLocal: Bool)? {
+                                expectedMachineIdentifier: String,
+                                inUse: URL? = nil) async -> (url: URL, isLocal: Bool)? {
         let candidates: [(base: URL, isLocal: Bool, relay: Bool)] = ranked.compactMap { conn in
             URL(string: conn.uri).map { ($0, conn.local, conn.relay) }
         }
@@ -1297,25 +1355,21 @@ extension AuthManager {
         // routable from this network hold every launch for the full probe timeout: once a
         // direct connection answers, better-ranked ones get a short grace to answer too.
         // A working LAN answers well inside it. Relays (bandwidth-limited) never win early.
-        let relayFlags = candidates.map(\.relay)
+        // While an address is in use, a worse one also waits until that one has failed.
+        let mayWinEarly = inUse.map { inUse in
+            ResourceDiscovery.recheckEarlyWinners(ranked.filter { URL(string: $0.uri) != nil }, current: inUse)
+        } ?? candidates.map { !$0.relay }
         let earlyAcceptance = PreferredProbe.EarlyAcceptance(grace: Self.plexConnectionProbeGrace) { index in
-            !relayFlags[index]
+            mayWinEarly[index]
         }
+        let load = plexIdentityLoader
         let winner = await PreferredProbe.firstSuccess(count: candidates.count,
                                                        earlyAcceptance: earlyAcceptance) { index -> (URL, Bool)? in
             let (base, isLocal, _) = candidates[index]
-            var req = URLRequest(url: base.appendingPathComponent("identity"))
-            req.setValue(token, forHTTPHeaderField: "X-Plex-Token")
-            req.setValue("application/json", forHTTPHeaderField: "Accept")
             do {
-                let (data, resp) = try await AuthSharedTransport.probeSession.data(for: req)
-                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                    return nil
-                }
-                if let expectedMachineIdentifier,
-                   Self.plexMachineIdentifier(in: data) != expectedMachineIdentifier {
-                    return nil
-                }
+                let (data, response) = try await load(PlexIdentityCheck.request(at: base))
+                guard PlexIdentityCheck.confirms(serverID: expectedMachineIdentifier, at: base,
+                                                 data: data, response: response) else { return nil }
                 return (base, isLocal)
             } catch { /* unreachable / timed out / cancelled */ }
             return nil
@@ -1325,42 +1379,24 @@ extension AuthManager {
     }
 
     private func resolvePlexConnection(_ ranked: [PlexConnection],
-                                       token: String,
-                                       expectedMachineIdentifier: String?) async -> (url: URL, isLocal: Bool)? {
+                                       expectedMachineIdentifier: String,
+                                       inUse: URL? = nil) async -> (url: URL, isLocal: Bool)? {
         if let plexConnectionResolver {
-            return await plexConnectionResolver(ranked, token, expectedMachineIdentifier)
+            return await plexConnectionResolver(ranked, expectedMachineIdentifier)
         }
-        return await firstReachable(ranked, token: token,
-                                    expectedMachineIdentifier: expectedMachineIdentifier)
-    }
-
-    nonisolated private static func plexMachineIdentifier(in data: Data) -> String? {
-        guard let body = String(data: data, encoding: .utf8) else { return nil }
-        let patterns = [
-            #"machineIdentifier\s*=\s*[\"']([^\"']+)"#,
-            #"\"machineIdentifier\"\s*:\s*\"([^\"]+)"#
-        ]
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
-            let range = NSRange(body.startIndex..<body.endIndex, in: body)
-            guard let match = regex.firstMatch(in: body, range: range),
-                  match.numberOfRanges > 1,
-                  let valueRange = Range(match.range(at: 1), in: body) else { continue }
-            return String(body[valueRange])
-        }
-        return nil
+        return await firstReachable(ranked,
+                                    expectedMachineIdentifier: expectedMachineIdentifier,
+                                    inUse: inUse)
     }
 
     /// One-shot reachability check for a discovered Plex server. Used by the Settings picker
     /// to show healthy/unreachable state without exposing candidate connection URLs.
     func probePlexServer(id serverID: String) async -> Bool {
         guard let server = appModel.plexServers.first(where: { $0.clientIdentifier == serverID }),
-              let accountToken = appModel.token else {
+              appModel.token != nil else {
             return false
         }
-        let serverToken = server.accessToken ?? accountToken
         return await firstReachable(ResourceDiscovery.rankedConnections(server.connections),
-                                    token: serverToken,
                                     expectedMachineIdentifier: server.clientIdentifier) != nil
     }
 
@@ -1448,6 +1484,8 @@ extension AuthManager {
     }
 
     private func signOutPlex() {
+        addressChecks?.cancel()
+        addressChecks?.resetBackoff()
         plexSessionGeneration = UUID()
         keychain.token = nil
         keychain.selectedPlexServerID = nil

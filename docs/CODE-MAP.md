@@ -59,6 +59,9 @@ vary presentation.
 - `Labstream/Shared/Auth/AuthManager.swift` owns sign-in, restore, server selection, backend
   switching, and sign-out. It covers Plex PIN auth, Jellyfin credentials/Quick Connect,
   Emby credentials/Connect PIN, selected-lane-first restore, and demand-driven download hydration.
+- `PMSKit/Sources/PMSKit/Auth/ServerAddressCheckCoordinator.swift` decides when the Plex server's
+  addresses are tested again, `Labstream/Shared/Networking/NetworkPathWatcher.swift` reports network
+  changes, and `Labstream/Shared/App/AppModel+PlexAddress.swift` owns the move and browse retry.
 - `Labstream/Shared/Auth/EmbyConnectAuthFlow.swift` privately owns pending Emby Connect secrets,
   exact server-selection state, backend exchange, and session commit. It never owns a polling task
   or authorization generation; `AuthManager` fences every follow-up through the global authority.

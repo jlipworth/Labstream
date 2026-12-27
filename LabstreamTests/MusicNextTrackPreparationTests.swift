@@ -17,6 +17,8 @@ struct MusicNextTrackPreparationTests {
         let reports = TestLockedBox<[String]>([])
         private let stub: TestURLProtocolStub
         let missing = TestLockedBox<Set<String>>([])
+        /// Plex addresses where nothing listens. A song from one of them really fails to connect.
+        let unreachable = TestLockedBox<Set<URL>>([])
         /// The play sessions the player asked to stop, in order.
         let stops = TestLockedBox<[MusicPlaySession]>([])
 
@@ -55,14 +57,18 @@ struct MusicNextTrackPreparationTests {
             model.embyServerBaseURL = URL(string: "https://emby.example.internal")
             model.embyAccessToken = "token-A"
             model.embyUserID = "user-A"
-            let folder = folder, missing = missing, stops = stops
+            let folder = folder, missing = missing, stops = stops, unreachable = unreachable
             player = MusicPlayerController(
                 appModel: model, artworkPipeline: ArtworkPipeline(),
                 resolveStream: { track, model in
                     let name = missing.value.contains(track.ratingKey) ? "missing" : track.ratingKey
                     let session = model.activeBackend == .plex
                         ? nil : try MusicStreamResolver.stream(for: track, appModel: model).playSession
-                    return .init(url: folder.appendingPathComponent("\(name).wav"), headers: [:], playSession: session)
+                    let server = model.activeBackend == .plex ? model.serverBaseURL : nil
+                    let isDead = server.map { unreachable.value.contains($0) } ?? false
+                    return .init(url: isDead ? URL(string: "http://127.0.0.1:9/\(name).wav")!
+                                     : folder.appendingPathComponent("\(name).wav"),
+                                 headers: [:], playSession: session, plexServer: server)
                 },
                 stopConversion: { session, _ in
                     stops.withValue { $0.append(session) }
@@ -229,6 +235,296 @@ struct MusicNextTrackPreparationTests {
         #expect(f.player.playbackErrorMessage == nil)
         #expect(await until { f.player.current?.ratingKey == "c" })
         #expect(await until { f.plays == ["play a", "play c"] })
+    }
+
+    // MARK: A server that moves to another address (#687)
+
+    private static let remote = URL(string: "https://remote.example.internal")!
+
+    /// Sign in to a server with an identity, so another address is still the same server. `check`
+    /// stands in for the test of its addresses. It waits for the gate and then moves or stays.
+    private func expectMove(_ f: Fixture, moves: Bool = true) throws -> (gate: TestGate, checks: TestLockedBox<Int>) {
+        let server = PlexDevice(name: "One", clientIdentifier: "server-1", provides: "server", connections: [])
+        f.model.applyPlexBrowseSession(accountToken: "account", servers: [server], selectedServer: server,
+                                       serverToken: "test-token",
+                                       baseURL: try #require(URL(string: "https://plex.example.internal")),
+                                       isLocal: true, accountProfile: nil)
+        let gate = TestGate(), checks = TestLockedBox(0)
+        let model = f.model
+        model.onPlexConnectionFailed = { [weak model] in
+            checks.withValue { $0 += 1 }
+            await gate.wait()
+            if moves { model?.movePlexServerAddress(to: Self.remote, isLocal: false) }
+        }
+        return (gate, checks)
+    }
+
+    private func preparedAddress(_ f: Fixture) -> URL? { f.player.preparation.prepared?.stream.plexServer }
+
+    @Test func aNextSongPreparedAtTheOldAddressIsPreparedAgain() async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        _ = try expectMove(f)
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { prepared(f) == "b" })
+        let old = try #require(f.player.items.next)
+        let current = f.player.items.current
+        f.model.movePlexServerAddress(to: Self.remote, isLocal: false)
+        #expect(await until { preparedAddress(f) == Self.remote })
+        #expect(f.player.items.next !== old)
+        #expect(f.player.items.current === current, "the song that is playing is not restarted")
+        #expect(f.player.isPlaying)
+    }
+
+    /// The player goes on by itself, or the listener skips, before the next tick sees the new address.
+    @Test(arguments: [true, false])
+    func aSongPreparedAtTheOldAddressIsNeverStarted(byItself: Bool) async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        _ = try expectMove(f)
+        f.player.play(tracks: Fixture.tracks(["a", "b", "c"]), startingAt: 0)
+        #expect(await until { prepared(f) == "b" })
+        let old = try #require(f.player.items.next)
+        f.model.movePlexServerAddress(to: Self.remote, isLocal: false)
+        if byItself {
+            f.player.items.player.advanceToNextItem()
+            f.player.cycleRepeatMode() // any action first catches up with the player
+        } else {
+            f.player.next()
+        }
+        #expect(f.player.current?.ratingKey == "b")
+        #expect(f.player.items.current !== old)
+        #expect(f.player.isPlaying)
+        #expect(await until { f.player.elapsedSeconds > 0.3 })
+    }
+
+    /// The player has already gone on to the prepared song when the failure is handled.
+    @Test(arguments: [true, false])
+    func aFailedSongContinuesFromTheNewAddress(movedOn: Bool) async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        let (gate, checks) = try expectMove(f)
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { prepared(f) == "b" && f.player.elapsedSeconds > 1.2 })
+        let failed = try #require(f.player.items.current), old = try #require(f.player.items.next)
+        let position = f.player.elapsedSeconds
+        f.player.handleTrackFailure(URLError(.networkConnectionLost))
+        if movedOn { f.player.items.player.advanceToNextItem() }
+        #expect(await until { checks.value == 1 })
+        // Nothing sounds during the wait, and the listener still sees the same song.
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(f.player.items.player.rate == 0)
+        #expect(f.player.current?.ratingKey == "a")
+        #expect(f.player.isPlaying)
+        #expect(f.player.elapsedSeconds == position)
+
+        await gate.open()
+        #expect(await until { f.player.items.current !== failed })
+        #expect(f.player.current?.ratingKey == "a")
+        #expect(f.player.items.current !== old)
+        #expect(await until { f.player.elapsedSeconds > position + 0.3 })
+        #expect(await until { preparedAddress(f) == Self.remote && prepared(f) == "b" })
+        #expect(checks.value == 1)
+        #expect(f.plays.isEmpty)
+    }
+
+    @Test func aFailedSongGivesWayToThePreparedOneWhenTheServerStays() async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        let (gate, checks) = try expectMove(f, moves: false)
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { prepared(f) == "b" })
+        let next = try #require(f.player.items.next)
+        f.player.handleTrackFailure(URLError(.timedOut))
+        await gate.open()
+        #expect(await until { f.player.current?.ratingKey == "b" })
+        #expect(f.player.items.current === next, "it is loaded already")
+        #expect(f.player.isPlaying)
+        #expect(await until { f.player.elapsedSeconds > 0.3 })
+        #expect(checks.value == 1)
+    }
+
+    /// "a" fails while "b" is prepared, and the listener removes the song before "a".
+    @Test func aQueueEditDuringTheWaitKeepsTheFailedSong() async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        let (gate, _) = try expectMove(f)
+        f.player.play(tracks: Fixture.tracks(["c", "a", "b"]), startingAt: 1)
+        #expect(await until { prepared(f) == "b" })
+        let failed = f.player.items.current
+        f.player.handleTrackFailure(URLError(.timedOut))
+        f.player.remove(at: 0)
+        await gate.open()
+        #expect(await until { f.player.items.current !== failed })
+        #expect(f.player.current?.ratingKey == "a")
+        #expect(f.player.queue.map(\.ratingKey) == ["a", "b"])
+    }
+
+    @Test(arguments: [true, false])
+    func aPauseDuringTheWaitKeepsEverySongSilent(moves: Bool) async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        let (gate, _) = try expectMove(f, moves: moves)
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { prepared(f) == "b" })
+        f.player.handleTrackFailure(URLError(.timedOut))
+        f.player.togglePlayPause()
+        await gate.open()
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(!f.player.isPlaying)
+        #expect(f.player.items.player.rate == 0)
+        #expect(f.player.current?.ratingKey == "a")
+        #expect(prepared(f) == nil)
+        f.player.togglePlayPause()
+        #expect(f.player.isPlaying)
+        #expect(f.player.current?.ratingKey == "a")
+    }
+
+    @Test func aVideoStartedDuringTheWaitKeepsMusicSilent() async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        let (gate, _) = try expectMove(f)
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { prepared(f) == "b" })
+        f.player.handleTrackFailure(URLError(.timedOut))
+        f.player.pauseForVideo()
+        await gate.open()
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(!f.player.isPlaying)
+        #expect(f.player.items.player.rate == 0)
+        #expect(f.player.current?.ratingKey == "a")
+    }
+
+    /// The real failure, as the system reports it, starts the check and the song plays at the new address.
+    @Test func aSongThatReallyCannotConnectPlaysFromTheNewAddress() async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        let (gate, checks) = try expectMove(f)
+        f.unreachable.withValue { $0 = [URL(string: "https://plex.example.internal")!] }
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { checks.value == 1 })
+        #expect(f.player.items.current?.status == .failed)
+        #expect(f.player.current?.ratingKey == "a")
+        await gate.open()
+        #expect(await until { f.player.elapsedSeconds > 0.3 })
+        #expect(f.player.current?.ratingKey == "a")
+        #expect(f.player.isPlaying)
+        #expect(f.player.playbackErrorMessage == nil)
+    }
+
+    /// The player is empty after the wait. The report must still name where the listener was.
+    @Test func stoppingAfterAFailedWaitReportsTheListenersPosition() async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        let (gate, checks) = try expectMove(f, moves: false)
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { prepared(f) == "b" && f.player.elapsedSeconds > 1.2 })
+        f.player.handleTrackFailure(URLError(.timedOut))
+        f.player.items.player.advanceToNextItem()
+        f.player.togglePlayPause()
+        #expect(await until { checks.value == 1 })
+        await gate.open()
+        #expect(await until { prepared(f) == nil })
+        f.player.stop()
+        #expect(await until { f.reports.value.contains { $0.hasPrefix("stop") } })
+        let stop = try #require(f.reports.value.first { $0.hasPrefix("stop") }).split(separator: " ")
+        #expect(stop[1] == "a")
+        #expect((1200...3000).contains(Int(stop[2]) ?? 0))
+        #expect(f.plays.isEmpty)
+    }
+
+    #if !os(macOS)
+    /// Headphones disconnect while a failed song waits. Music must not come out of the speaker.
+    @Test(arguments: [true, false])
+    func disconnectedHeadphonesDuringTheWaitKeepMusicSilent(moves: Bool) async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        let (gate, checks) = try expectMove(f, moves: moves)
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { prepared(f) == "b" })
+        f.player.handleTrackFailure(URLError(.timedOut))
+        #expect(await until { checks.value == 1 })
+        f.player.audioSession.handleRouteChange(
+            reasonRaw: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue)
+        #expect(!f.player.isPlaying)
+        await gate.open()
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(!f.player.isPlaying)
+        #expect(f.player.items.player.rate == 0)
+        #expect(f.player.current?.ratingKey == "a")
+    }
+
+    /// A call has already stopped the player when the failure arrives. Nothing may start during the call.
+    @Test func aFailureDuringACallStaysSilent() async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        let (gate, checks) = try expectMove(f)
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { prepared(f) == "b" })
+        f.player.items.player.pause()
+        f.player.audioSession.handleInterruption(
+            typeRaw: AVAudioSession.InterruptionType.began.rawValue, optionsRaw: nil)
+        f.player.handleTrackFailure(URLError(.timedOut))
+        #expect(await until { checks.value == 1 })
+        await gate.open()
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(!f.player.isPlaying)
+        #expect(f.player.items.player.rate == 0)
+        #expect(f.player.current?.ratingKey == "a")
+    }
+
+    /// A call during the wait holds the song back, and its end lets it play.
+    @Test(arguments: [true, false])
+    func aCallDuringTheWaitIsRespected(endsDuringTheWait: Bool) async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        let (gate, checks) = try expectMove(f)
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { prepared(f) == "b" })
+        let failed = f.player.items.current
+        f.player.handleTrackFailure(URLError(.timedOut))
+        #expect(await until { checks.value == 1 })
+        let session = f.player.audioSession
+        session.handleInterruption(typeRaw: AVAudioSession.InterruptionType.began.rawValue, optionsRaw: nil)
+        #expect(!f.player.isPlaying)
+        func endCall() {
+            session.handleInterruption(typeRaw: AVAudioSession.InterruptionType.ended.rawValue,
+                                       optionsRaw: AVAudioSession.InterruptionOptions.shouldResume.rawValue)
+        }
+        if endsDuringTheWait {
+            endCall()
+            #expect(f.player.items.player.rate == 0, "the song is still waiting")
+        }
+        await gate.open()
+        #expect(await until { f.player.items.current !== failed })
+        if !endsDuringTheWait {
+            #expect(!f.player.isPlaying)
+            #expect(f.player.items.player.rate == 0)
+            endCall()
+        }
+        #expect(await until { f.player.isPlaying })
+        #expect(f.player.current?.ratingKey == "a")
+    }
+    #endif
+
+    /// Jellyfin and Emby have one address. A failed song is skipped at once, as before, and the
+    /// prepared song keeps the session it was prepared under.
+    @Test(arguments: [MediaBackendKind.jellyfin, .emby])
+    func aFailedConvertedSongIsSkippedAndSessionsStaySeparate(backend: MediaBackendKind) async throws {
+        let f = try Fixture(seconds: 6, backend: backend)
+        defer { f.finish() }
+        let checks = TestLockedBox(0)
+        f.model.onPlexConnectionFailed = { checks.withValue { $0 += 1 } }
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { prepared(f) == "b" })
+        let a = try #require(f.player.items.currentSession?.id)
+        let b = try #require(f.player.items.nextSession?.id)
+        f.player.handleTrackFailure(URLError(.networkConnectionLost))
+        #expect(f.player.current?.ratingKey == "b")
+        #expect(f.player.items.currentSession?.id == b)
+        #expect(f.player.isPlaying)
+        #expect(await until { stopped(f) == [a] })
+        #expect(checks.value == 0)
     }
 
     // MARK: Conversions on Jellyfin and Emby

@@ -42,7 +42,8 @@ struct DownloadItemPlanner {
     func refreshedItem(_ item: MediaItem, backend: DownloadBackendKind) async throws -> MediaItem {
         switch backend {
         case .plex:
-            return try await PlexBrowseService(appModel: appModel).metadata(ratingKey: item.ratingKey)
+            return try await PlexBrowseService(appModel: appModel, timeout: PlexRequest.slowBrowseTimeout)
+                .metadata(ratingKey: item.ratingKey)
         case .jellyfin:
             return try await JellyfinBrowseService(appModel: appModel).metadata(itemId: item.ratingKey)
         case .emby:

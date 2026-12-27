@@ -108,7 +108,11 @@ final class AppModel {
     /// The resolved base URL for `selectedServer` (best-ranked connection).
     var serverBaseURL: URL? {
         didSet {
-            if serverBaseURL != oldValue { noteBrowseAuthorityChange(for: .plex) }
+            guard serverBaseURL != oldValue else { return }
+            // Another address of the same server is not another server (#687). Caches, navigation and
+            // music stay valid. A different server is noted by `selectedServer`.
+            if serverBaseURL != nil, oldValue != nil, selectedServer != nil { return }
+            noteBrowseAuthorityChange(for: .plex)
         }
     }
 
@@ -124,6 +128,10 @@ final class AppModel {
     /// Whether the resolved Plex connection is advertised as local/LAN. Used to choose
     /// between Home/Local and Internet/Remote quality caps without re-probing on playback.
     var selectedServerConnectionIsLocal = false
+
+    /// Asks for the server's addresses to be tested after a browse request could not reach it, and
+    /// returns once that test has ended. `AuthManager` sets this.
+    @ObservationIgnored var onPlexConnectionFailed: (@MainActor () async -> Void)?
 
     /// Jellyfin and Emby servers last found on the home network. They don't report this the way
     /// Plex does, so `refreshHomeNetwork(for:)` works it out. Until it answers they count as remote.

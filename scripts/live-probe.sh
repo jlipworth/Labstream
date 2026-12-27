@@ -14,7 +14,7 @@
 #
 # Probes:
 #   decision, download, download-status, offline-playback-decision, optimize,
-#   phase6-download-candidate, playqueue-mutation, plex-browse, plex-timeline,
+#   phase6-download-candidate, playqueue-mutation, plex-browse, plex-identity, plex-timeline,
 #   segment, sidecar-subtitle, subtitle-burn, subtitle-off,
 #   emby, emby-trickplay, jellyfin-browse-timeline, proxy-emby, proxy-plex
 set -euo pipefail
@@ -28,6 +28,7 @@ ALL_PROBES=(
   phase6-download-candidate
   playqueue-mutation
   plex-browse
+  plex-identity
   plex-timeline
   segment
   sidecar-subtitle
@@ -136,6 +137,12 @@ case "$probe" in
     skip_label="BROWSE"
     filter_pattern='^>>> BROWSE|error:|Test run'
     swift_filter='LivePlexBrowseProbe'
+    ;;
+  plex-identity)
+    missing_behavior="skip"
+    skip_label="IDENTITY"
+    filter_pattern='^>>> IDENTITY|error:|Test run'
+    swift_filter='LivePlexIdentityProbe'
     ;;
   plex-timeline)
     filter_pattern='^>>> TIMELINE|error:|Test run'
