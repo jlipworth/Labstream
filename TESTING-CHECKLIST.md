@@ -301,6 +301,10 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       reachable, then reveal the controls again. The status transitions should animate.
 - [ ] Stats reports source, decision/play method, rendered stream, bitrate, audio,
       and HDR facts without private server or media identifiers.
+- [ ] At Original quality, play a film that needs its video converted and open Stats behind the
+      "Allow video transcoding?" question: it says "Waiting for permission to transcode" in gray,
+      not "Direct play". Not Now changes it to "Not playing yet"; allowing it ends at
+      "Transcoding" (#654).
 - [ ] On Plex, Jellyfin and Emby, seek forward across a buffer gap, then backward. Reopen
       Stats and confirm Buffer follows the current position. Pause during a seek and verify
       the target releases on landing or after 12 seconds of active UI time. During rapid
