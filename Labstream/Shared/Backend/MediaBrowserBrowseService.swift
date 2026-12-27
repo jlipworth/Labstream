@@ -31,10 +31,6 @@ struct MediaBrowserBrowseService: Sendable {
         backend == .emby ? appModel.identity.emby : appModel.identity.jellyfin
     }
 
-    func userViewLinks() async throws -> [MediaBrowserLibraryLink] {
-        try await anyBrowseCore().userViewLinks()
-    }
-
     func itemCount(parentId: String?,
                    recursive: Bool,
                    nameStartsWith: String?,
@@ -105,10 +101,6 @@ struct MediaBrowserBrowseService: Sendable {
             parentID: parentId, startIndex: startIndex, limit: limit,
             nameStartsWith: nameStartsWith, sortBy: sortBy, sortOrder: sortOrder)
         return (page.items, page.total)
-    }
-
-    func playlistItems(playlistId: String) async throws -> [MediaItem] {
-        try await anyBrowseCore().playlistItems(playlistID: playlistId)
     }
 
     func playlistItemsPage(playlistId: String,
@@ -274,25 +266,6 @@ struct MediaBrowserBrowseService: Sendable {
     }
 
     func playbackOpen(item: MediaItem,
-                      maxVideoBitrateKbps: Int,
-                      resumeOffsetMs: Int? = nil,
-                      mediaSourceId: String? = nil,
-                      audioStreamIndex: Int? = nil,
-                      subtitleStreamIndex: Int? = nil) async throws -> MediaBrowserPlaybackOpenResult {
-        let ctx = try context()
-        let serverID = backend == .emby ? appModel.embyServerID : appModel.jellyfinServerID
-        let explicitSession = BackendSession(kind: backend, baseURL: ctx.server,
-                                             token: ctx.token, userID: ctx.userID,
-                                             serverID: serverID)
-        return try await playbackOpen(item: item, session: explicitSession, identity: appModel.identity,
-                                      maxVideoBitrateKbps: maxVideoBitrateKbps,
-                                      resumeOffsetMs: resumeOffsetMs,
-                                      mediaSourceId: mediaSourceId,
-                                      audioStreamIndex: audioStreamIndex,
-                                      subtitleStreamIndex: subtitleStreamIndex)
-    }
-
-    func playbackOpen(item: MediaItem,
                       session playbackSession: BackendSession,
                       identity: ClientIdentity,
                       maxVideoBitrateKbps: Int,
@@ -434,14 +407,6 @@ struct MediaBrowserBrowseService: Sendable {
 
     func setPlayed(itemId: String, played: Bool) async throws {
         try await anyBrowseCore().setPlayed(itemID: itemId, played: played)
-    }
-
-    @discardableResult
-    func stopActiveEncoding(playSessionId: String) async -> Bool {
-        guard let ctx = try? context() else { return false }
-        let explicitSession = BackendSession(kind: backend, baseURL: ctx.server,
-                                             token: ctx.token, userID: ctx.userID)
-        return await stopActiveEncoding(playSessionId: playSessionId, session: explicitSession)
     }
 
     @discardableResult

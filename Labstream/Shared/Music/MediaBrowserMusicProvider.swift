@@ -19,13 +19,6 @@ struct MediaBrowserMusicProvider: MusicProvider {
         return MediaBrowserBrowseService(backend: backend, appModel: appModel)
     }
 
-    func musicLibraries(catalogRepository: LibraryCatalogRepository,
-                        forceRefresh: Bool) async throws -> [MusicLibrary] {
-        let snapshot = try await catalogRepository.catalog(appModel: appModel,
-                                                           forceRefresh: forceRefresh)
-        return MusicCatalogPolicy.musicLibraries(from: snapshot.descriptors)
-    }
-
     func artists(libraryID: String, sort: MusicBrowseSort, start: Int, size: Int) async throws -> MusicPage {
         // Album artists come from the dedicated `/Artists/AlbumArtists` endpoint, not a
         // `MusicArtist` items browse — the latter only surfaces folder-derived stubs (#111).

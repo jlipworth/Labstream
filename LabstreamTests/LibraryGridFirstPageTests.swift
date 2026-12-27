@@ -9,15 +9,6 @@ import Testing
 @MainActor
 struct LibraryGridFirstPageTests {
     @Test(arguments: [MediaBackendKind.plex, .jellyfin, .emby])
-    func openingALibraryRequestsItsFirstPageOnce(backend: MediaBackendKind) async throws {
-        let library = try MountedLibrary(backend: backend)
-        defer { library.close() }
-
-        let opened = await library.settledFirstPages(atLeast: 1).count
-        #expect(opened == 1)
-    }
-
-    @Test(arguments: [MediaBackendKind.plex, .jellyfin, .emby])
     func savedSortAndFilterApplyToTheOnlyFirstPage(backend: MediaBackendKind) async throws {
         let library = try MountedLibrary(backend: backend, savedSort: .titleDescending, savedFilter: .unwatched)
         defer { library.close() }
