@@ -120,6 +120,39 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         checkpoint("\(backend)-similar")
     }
 
+    // MARK: Downloads
+
+    /// #688: the choices must not wait for the search for converted copies, which takes over five
+    /// seconds. The end of the search must not change the pick. Starts no download.
+    @MainActor
+    func testEmbyDownloadSheetIsUsableWhileItLooksForCopies() throws {
+        let app = try launch("emby")
+        defer { app.terminate() }
+        openLibrary("Movies", showing: "Basalt Ridge", in: app)
+        titleButton(app, "Basalt Ridge").tap()
+        let download = app.buttons["Download"].firstMatch
+        XCTAssertTrue(download.waitForExistence(timeout: 20), "detail offers Download")
+        scroll(to: download, in: app)
+        download.tap()
+
+        let choice = app.descendants(matching: .any)["download.option.1080p 8 Mbps"].firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 4), "choices appear before the search ends")
+        checkpoint("emby-download-choices")
+        scroll(to: choice, in: app)
+        choice.tap()
+        XCTAssertTrue(choice.isSelected, "the tapped choice is selected")
+        let frame = choice.frame
+        Thread.sleep(forTimeInterval: 8) // Outlast the search.
+        XCTAssertTrue(choice.isSelected, "the pick survives the search")
+        XCTAssertEqual(choice.frame, frame, "the row does not move")
+        checkpoint("emby-download-after-search")
+
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(choice.waitForNonExistence(timeout: 5), "the sheet closes")
+    }
+
+    // MARK: Home rows
+
     /// #360: Drift Harbor's poster is landscape and leads the rail. Every card must still have the
     /// same height, including those that only appear after scrolling sideways.
     @MainActor
@@ -505,6 +538,36 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         XCTAssertTrue(miniPlayer("Blue Hour Track 02", in: app).waitForExistence(timeout: 10))
         app.buttons["Stop music"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Open Now Playing"].firstMatch.waitForNonExistence(timeout: 5))
+    }
+
+    /// Leaves the last two 20-second songs alone, then checks the end of the queue. The
+    /// `music.track_started` diagnostics show the time between the songs.
+    @MainActor
+    func testAlbumContinuesByItselfAndStopsAtTheEnd() throws {
+        let app = try launch("jellyfin")
+        tab("Music", in: app).tap()
+        let album = titleButton(app, "First Light")
+        XCTAssertTrue(album.waitForExistence(timeout: 20))
+        scroll(to: album, in: app)
+        album.tap()
+        let song = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "First Light Track 04")).firstMatch
+        XCTAssertTrue(song.waitForExistence(timeout: 10))
+        scroll(to: song, in: app)
+        song.tap()
+        let now = miniPlayer("First Light Track 04", in: app)
+        XCTAssertTrue(now.waitForExistence(timeout: 15))
+        now.tap()
+        checkpoint("music-before-next-song")
+        let pause = app.buttons["Pause"].firstMatch
+        // Up Next lists the song too, so ask the title.
+        let next = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == %@ AND label == %@", "nowPlaying.title", "First Light Track 05")).firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 30))
+        XCTAssertTrue(pause.waitForExistence(timeout: 5), "the next song plays")
+        checkpoint("music-after-next-song")
+        XCTAssertTrue(pause.waitForNonExistence(timeout: 35), "playback stops after the last song")
+        app.buttons["Play"].firstMatch.tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 10), "Play starts the album again")
     }
 
     @MainActor
