@@ -75,16 +75,27 @@ recovery completion with bounded waits; do not widen heartbeat deadlines to hide
 Download file fixtures use `@Suite(.downloadTestFiles)` and
 `DownloadTestFiles.temporaryDirectory`. Each test case owns a fresh root; fixture bases
 must be children of that root so their hidden durable-authority siblings remain owned too.
+Create each base URL with `isDirectory: true`, as the app does: the store compares folder URLs, and
+without the trailing slash the same folder may not match.
 Create stores with `DownloadTestFiles.store` so startup, artifact workers and index writes
 are drained before removal, including stores created by detached probes. Use
 `DownloadTestFiles.manager` to stop callbacks and admission work before draining its stores.
 The scope awaits registered asynchronous cleanup before removing its exact root on success,
-throw or early return. XCTest side-asset fixtures use `DownloadFileTestCase`, with an
-instance-owned root and awaited teardown block for the same lifetime guarantee.
+throw or early return. The root is renamed first and then deleted, so a write that arrives late
+from any task or callback has nowhere to land. Do not add removal retries. XCTest side-asset
+fixtures use `DownloadFileTestCase`, with an instance-owned root and awaited teardown block for
+the same lifetime guarantee.
 Register resource teardown with `DownloadTestFiles.onCleanup` before
 throwing startup waits; do not rely on fixture `deinit` or launch an unawaited cleanup task.
-This also keeps fixture debris out of the app temporary-directory range-stash sweep. No
-host-wide temporary cleanup or macOS runner `TMPDIR` override is needed for these fixtures.
+This also keeps fixture debris out of the app temporary-directory range-stash sweep.
+
+`scripts/native-test-matrix.py` gives each `macos-hosted` run its own folder for
+`DownloadTestFiles` fixtures under `build/native-test-matrix/macos-hosted/` and removes it
+afterwards. The run fails if a passing suite leaves anything there or never used the folder. A
+killed run can leave its folder in the build output, but not in the shared temporary directory. Setting `TMPDIR` or `TEST_RUNNER_TMPDIR`
+does not work here, because macOS ignores it for `FileManager.temporaryDirectory`. Direct
+`xcodebuild` runs and simulator lanes use the normal temporary directory.
+
 Current-store startup inventories its base and authority, then schedules interrupted
 unsupported-root reclamation. That reclamation intentionally lists their parent to select only that root's exact pending quarantine and
 retired-root prefix; range-body recovery lists its configured temp directory, while durable
@@ -100,6 +111,8 @@ helpers. `SeasonPlannerIntegrationTests` commits real durable season rows, holds
 response through an injected URLSession protocol, and deletes through `DownloadManager` before
 releasing that response. It checks the reopened index, absent negotiation/transfer requests,
 later admitted-row deletion, stale errors, pause refusal, and exactly-once unchanged admission.
+It also pauses and resumes a held start. For Plex it then releases the older and newer replies in
+both orders. Jellyfin and Emby do not read the item again on Resume, so only the older reply is late.
 The successful control observes the real background transfer request but does not deliver media.
 
 `ArtistDiscographyIntegrationTests` calls the same provider-to-controller operation used by
@@ -292,6 +305,10 @@ deterministic app tests should use these helpers instead of adding file-local co
 local helpers can migrate when their own test files are touched; avoid a broad mechanical rewrite
 that obscures safety-test changes.
 
+`LabstreamTests/TestHTTPServer.swift` is a real loopback HTTP server. Use it where a stub would replace
+the thing being tested, such as URLSession's caching, cookies or connection reuse, and for code that
+owns its session.
+
 ## CI checks
 
 Woodpecker provides the repository's default public, portable CI surface:
@@ -299,7 +316,8 @@ Woodpecker provides the repository's default public, portable CI surface:
 - `.woodpecker/docs.yml` builds MkDocs strictly, runs `scripts/check-doc-links.py --site-dir site`
   and `scripts/check-docs-mermaid.py`, and deploys the static site on relevant pushes to `main`
   (or a manual run).
-- `.woodpecker/hygiene.yml` validates the trust boundary of both macOS pipelines with
+- `.woodpecker/hygiene.yml` first runs the [secret scan](DEVELOPMENT.md#secret-scan) and its rule
+  tests in the pinned Gitleaks image. It then validates the trust boundary of both macOS pipelines with
   `scripts/validate-macos-pipeline.py` (`.woodpecker/macos.yml` and `.woodpecker/tla.yml`,
   `--default-branch main`), then runs `scripts/ci-hygiene.sh` — including Python tooling tests,
   the strict MkDocs build, `scripts/check-doc-links.py --site-dir site`, and
@@ -489,6 +507,7 @@ library, so app checks need no private server, account or media. It needs Docker
 | `scripts/fixture-servers.py rewind` | Put only watched marks and resume positions back, in under a second. |
 | `scripts/fixture-servers.py verify` | Compare what the servers report with `scripts/fixture-servers-manifest.json`. |
 | `scripts/live-probe.sh --fixtures` | Run every PMSKit live probe against the servers. |
+| `swift test --package-path PMSKit --filter LivePlexRetryJobProbe` | Create, find, cancel and delete real Plex conversions (#478). Use a throwaway Plex container from the same image, never the shared fixture. The variables are listed at the top of the test. |
 | `scripts/fixture-app-check.py` | Play every film from every server in the real Mac app. |
 | `scripts/fixture-simulator-check.py PLATFORM --allow-simulator` | Run the [server-backed UI journeys](#server-backed-ui-journeys) on one simulator. Needs the simulator lease. |
 | `scripts/fixture-benchmark.py` | Count requests and time each step in the optimized Mac app. See [Benchmarks](#benchmarks). |
@@ -498,6 +517,12 @@ library, so app checks need no private server, account or media. It needs Docker
 transcode, AV1, and audio and subtitle selection. Every frame shows the film title and a running
 clock, so a screenshot shows which item is playing and where a seek landed. The Catalog library has
 1,500 titles for paging, search and scrolling.
+
+`up`, `reset`, `rewind` and `down` take turns when several run at once, for example from two
+worktrees. A waiting command names the one it waits for. The lock is a file in the cache directory and
+ends with its command, also after a crash. Runs with different cache directories do not wait for each
+other, although they use the same containers and ports. The lock does not reserve the servers: after
+`up` returns, a command from another worktree can still change or delete the servers your tests are using.
 
 The repository holds only the recipe (`scripts/fixture_media.py`), the pinned image digests and the
 small manifest. Media, server states and tokens stay in `~/.cache/labstream/fixture-servers`, or
@@ -519,7 +544,8 @@ Run `scripts/fixture-app-check.py --check-seeks` to check discontinuous seeks on
 servers. The Mac app opens Amber Coast, jumps to 8:00 and then 2:00, and opens Stats after
 each jump. The test requires the clock to advance near the target and the Network section
 to show a positive buffer within the remaining duration. Inspect the frame and Stats captures
-in `build/fixture-app-check/` and compare the burned-in clock with the timeline. The test
+in `build/fixture-app-check/` and compare the burned-in clock with the timeline. Eight more jumps
+follow in a row. On Plex the later ones wait up to ten seconds, and none may fail (#694). The test
 changes the fixture's resume position. Use `--backend` to limit it to one server.
 For Jellyfin, repeat with `--quality 8000` and confirm Stats shows transcoding. Start
 around 2:05 to exercise the reported resume followed by a seek past the initial buffer.
@@ -556,7 +582,7 @@ journeys and shutdown. Screenshots land in `build/fixture-simulator-check/PLATFO
 | Platform | Journeys |
 | --- | --- |
 | All | Jellyfin sign-in, browse and play |
-| iPhone and iPad | Play and close on each server, alphabet jump through 1,500 films, sort and filter, Plex collections, show to resumed episode, search editing and View All, album playback, the handoff between music and video, song search beyond 20 results, Play Next, shuffle and repeat, mixed artwork shapes, Settings and Report a problem |
+| iPhone and iPad | Play and close on each server, alphabet jump through 1,500 films, sort and filter, Plex collections, show to resumed episode, search editing and View All, album playback, converted songs on Jellyfin and Emby, the handoff between music and video, song search beyond 20 results, Play Next, shuffle and repeat, mixed artwork shapes, the Emby download sheet while it looks for copies, Settings, the Home quality limit on Jellyfin and Emby, and Report a problem |
 | iPhone Duo | The iPhone journeys, plus browse, detail and playback in folded portrait and both landscape rotations, the show grid, music controls and the Settings sheet beside the vertical bar |
 | Apple TV | Siri Remote focus through Home, View All, watched marks, file choice, alphabet jump, collections, sort and filter, episode stepping, typed search, Settings pickers, the mini player, Now Playing and the queue, the handoff between music and video, the search keyboard, Report a problem, Send log to iPhone, and [failed and slow requests](#failed-and-slow-requests) |
 | Vision Pro | A film from Home to the player and back, alphabet picker, music ornament and Now Playing |
@@ -567,7 +593,10 @@ depends on. Look titles up by name because item IDs differ between machines. The
 the sort and filter the app saved for these servers, so a failed test cannot change the next run.
 
 While writing a test, `--only testName` runs just that method, `--only Class/testName` runs one from
-another class, and `--skip-build` reuses the last build. The Emby library has no album covers, so check music artwork on Plex or Jellyfin.
+another class, and `--skip-build` reuses the last build. `LabstreamMobileLiveProxyUITests` runs only when
+named this way. It resumes a converted Emby film through the app's local playback proxy, seeks, changes
+quality and closes it while it waits for a segment, then checks that the server gets no more requests for
+it. The requests the server got and the app's diagnostic log are kept beside the screenshots. The Emby library has no album covers, so check music artwork on Plex or Jellyfin.
 
 ### Failed and slow requests
 
@@ -579,9 +608,12 @@ each rule fails or delays the requests whose path matches it:
 [{"path": "^/hubs/search", "fail": 503}, {"path": "/library/sections/.*/all", "delay": 5, "times": 1}]
 ```
 
-`times` limits how often a rule applies. An empty list restores normal service. The Apple TV tests use
-this to check Retry on Home and in Search, moving on while a library page loads, and Back and
-Play/Pause while a video prepares.
+`times` limits how often a rule applies. An empty list restores normal service. A GET
+returns the rules with the uses left, so a test can check that its fault happened. `GET /__requests` lists
+every request that arrived, and whether the app, AVPlayer or the app's local playback proxy sent it. The Apple TV tests use
+the rules to check Retry on Home and in Search, moving on while a library page loads, stepping to an episode
+that loads slowly or not at all, and Back and Play/Pause while a video prepares. The iPhone and iPad
+tests use them to fail Emby's first `PlaybackInfo`.
 
 ### Codec check
 
@@ -598,6 +630,15 @@ unlocked screen. It keeps the display awake while it runs, and stops if the scre
 | `scripts/codec-check.py --backend emby --clip hevc-hev1 --skip-build` | Repeat part of it with the app already built. |
 | `scripts/codec-check.py --update` | Record the results as the expected ones. Look at the screenshots first. |
 | `scripts/codec-check.py --down` | Delete its servers. The clips stay in the cache. |
+
+Runs from several worktrees take turns, and `--down` and `scripts/codec_media.py` wait too. A waiting run
+names the one it waits for. A run builds its app first, then keeps the lock until its last clip has played,
+because another run could otherwise replace or delete the servers under it. A second run's build can
+therefore load the Mac while the first one plays, so repeat any changed result. The lock is a file in the
+`codecs` folder of the cache and ends with its run, also after a crash. It is separate from the fixture
+servers' lock, so those commands never wait for a codec check. Runs with different cache directories do not
+wait for each other, although they use the same containers and ports. Do not start two runs in one
+checkout: the second build replaces the app that the first one is playing.
 
 The repository holds only the recipe, `scripts/codec_media.py`. It makes the clips on each machine with
 pinned tools, checks the format and the length of picture and sound with ffprobe, and decodes it in

@@ -80,7 +80,21 @@ class AgentPlatformRunnerTests(unittest.TestCase):
         stub(scripts / "git", 'if [[ $2 == --show-toplevel ]]; then pwd; else echo stub; fi')
         stub(scripts / "worktree-sim.sh", "echo STUB-SIM")
         if arguments[0] == "duo":
-            stub(scripts / "sleep", 'exec /bin/sleep 0.2')
+            # A stand-in ignores the stop signal until it is ready, so wait for that instead of a fixed time.
+            stub(scripts / "sleep", r"""
+                ready() {
+                    case "$1" in
+                        3) [[ -f resizing ]] || { [[ -s resize-failed ]] && ! kill -0 "$(<resize-failed)" 2>/dev/null; } ;;
+                        1) compgen -G 'artifacts/*/*/screen-recording.mp4' >/dev/null ;;
+                        *) true ;;
+                    esac
+                }
+                for _ in {1..160}; do
+                    /bin/sleep 0.05
+                    if ready "$1"; then break; fi
+                done
+                rm -f resize-failed
+            """)
         (scripts / "xcodebuild-lease.py").write_text("raise SystemExit(0)\n")
         stub(scripts / "run-bounded-command.py", r"""
             if [[ $6 == xcrun ]]; then
@@ -116,10 +130,12 @@ class AgentPlatformRunnerTests(unittest.TestCase):
                 "devicectl device")
                     [[ $3 == appResize && $4 == start ]] || exit 1
                     echo attempt >> resize-attempts
-                    if [[ $RESIZE_ERROR == other ]]; then exit 1; fi
-                    if [[ $RESIZE_ERROR == persistent ||
+                    if [[ $RESIZE_ERROR == other || $RESIZE_ERROR == persistent ||
                           ($RESIZE_ERROR == transient && $(wc -l < resize-attempts) -eq 1) ]]; then
-                        echo "There is no foreground application to move to the resizable display." >&2
+                        echo $$ > resize-failed
+                        if [[ $RESIZE_ERROR != other ]]; then
+                            echo "There is no foreground application to move to the resizable display." >&2
+                        fi
                         exit 1
                     fi
                     exec python3 scripts/record.py resizing ;;

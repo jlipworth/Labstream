@@ -583,8 +583,9 @@ def check_dropouts(app_path: Path, backends: list[str], quality: int, outage: in
 
 def rewind() -> None:
     """Put the watch state back, so every run starts the same."""
-    if (rewound := run("scripts/fixture-servers.py", "rewind", timeout=120)).returncode:
-        raise CheckFailed(f"rewind: {rewound.stderr[-300:]}")
+    # Errors stay visible, because rewind can wait for another worktree's command and says so there.
+    if subprocess.run([REPO / "scripts/fixture-servers.py", "rewind"], stdout=subprocess.DEVNULL).returncode:
+        raise CheckFailed("rewind failed")
 
 
 def launch(app_path: Path, backend: str, latency: float, mbps: float, quality: int, *extra: str) -> tuple[App, Proxy]:

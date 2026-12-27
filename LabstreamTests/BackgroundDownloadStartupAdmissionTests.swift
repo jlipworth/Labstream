@@ -1202,7 +1202,8 @@ struct UnverifiedRevalidationLifecycleTests {
     }
 
     @Test func pendingBackgroundHandlerDefersWithoutClaimingProbeAndDrainPublishesExactKeysOnce() async throws {
-        let directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent("wake-proof-\(UUID())")
+        let directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent(
+            "wake-proof-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         let store = DownloadTestFiles.store(baseDirectory: directory)

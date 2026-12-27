@@ -21,8 +21,10 @@ media details out of commits and public issues.
   `status` and `held` — shared host lock across worktrees (backed by the internal `xcode_lease.py`
   library module). Requests queue in registration order per lock path. The default wait
   is 3,600 seconds. `--wait-timeout 0` tries once without passing queued work. Timeout exits 75.
-  `status` includes hold time, queue positions and wait times. `held` exits 0 when the
-  calling process inherited the lease, so nested wrappers reuse the same turn. See
+  `status` includes hold time, queue positions and wait times. `status --today` summarizes the
+  day's waits and holds from a small local log beside the lock, and warns about long ones.
+  `held` exits 0 when the calling process inherited the lease, so nested wrappers reuse the
+  same turn. See
   [hosted checks and per-platform runs](../docs/DEVELOPMENT.md#shared-xcode-host-lease).
 - `workflow-state.py` — worktree-local validation/docs receipts, resume checkpoints and
   stable review finding IDs. `show` is read-only. Other subcommands explicitly write only
@@ -45,6 +47,8 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   newline-separated `CI_EXTRA_FORBIDDEN`. `publication-audit.py` also reads `ci-hygiene.local`.
   A source guard also fails any download status or lifecycle write that bypasses the lifecycle
   reducer (submit a `DownloadLifecycleEvent` instead).
+- `ci-gitleaks.sh` — secret scan of the new commits, or of all history on `main` and in local runs.
+  Needs `gitleaks` on `PATH`. See [Secret scan](../docs/DEVELOPMENT.md#secret-scan).
 - `tla_configs.py` — resolves and materializes TLA+ configs from per-folder `configs.json`
   manifests (or standalone `.cfg` files) into `build/tla/generated-cfgs/` for `check-tla-specs.sh`.
 - `check-tla-specs.sh` — parses (SANY) and model-checks (TLC) the TLA+ specs under `specs/`. With
@@ -94,7 +98,9 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
 - `testflight-release.py` — preflight, archive, validate, upload, status, `select-build`,
   `distribute` (to an internal TestFlight group via `--group`), `ship` (on-demand archive, validate,
   upload, wait, distribute, then prune), and `prune-archives` for the coordinated App Store targets.
-  `--build-number <n|auto>` overrides CFBundleVersion; `auto` stamps the HEAD commit count. Reads
+  `--build-number <n|auto>` overrides CFBundleVersion; `auto` stamps the HEAD commit count.
+  `--version` overrides the marketing version for every step. `--internal-only` on `upload` and
+  `ship` makes TestFlight Internal Only builds, and `distribute` accepts it to check the audience. Reads
   the App Store Connect API key from 1Password at run time (configured in the gitignored
   `asc.local.env`) and masks account identifiers. `--yes` is required for upload, build selection,
   distribution, `ship`, and archive deletion; without it those commands are dry runs or refusals.
@@ -155,7 +161,8 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   fixture lane (`iphone-ui-full`, `iphone69-ui-full`, `ipad-ui-full`, `duo-ui-full`,
   `tvos-ui-full` and `visionos-ui-full`) requires its worktree simulator, its
   `--<platform>-sim-id` flag and `--allow-simulator`. The Mac hosted lane runs natively
-  under development entitlements. Keep normal hosted test parallelism for the final gate.
+  under development entitlements and fails if `DownloadTestFiles` fixtures are left behind.
+  Keep normal hosted test parallelism for the final gate.
 - `run-ui-fixtures.sh PLATFORM --allow-simulator` — run one full fixture lane or specify
   `all` for six sequential simulator runs. The runner holds the host lease through shutdown,
   uses fresh DerivedData and saves test results and screenshots to `build/ui-fixtures/`.
@@ -361,14 +368,16 @@ See [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers) f
 
 - `fixture-servers.py` — `up`, `reset`, `rewind`, `status`, `verify`, `down` and `launch-args` for real Plex,
   Jellyfin and Emby servers in Docker. Media comes from `fixture_media.py` and is never committed.
-  `fixture-servers-manifest.json` records the library each server must report.
+  `fixture-servers-manifest.json` records the library each server must report. Commands that change
+  the servers or the cache wait for each other.
 - `fixture-app-check.py` — plays every film from every server in an isolated Mac build. Limit it with
   `--backend` and `--film`. Use `--check-seeks` for the Amber Coast chapter and buffer checks.
   `--vm` runs it in a throwaway macOS VM, so the screen can stay locked. See
   [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers).
 - `codec-check.py` — plays a clip of each film, TV and music codec in the real Mac app from its own
   servers, and compares picture, sound, seek and delivery with `codec-check-expected.json`. The clips
-  come from `codec_media.py`. See [Codec check](../docs/TESTING-STRATEGY.md#codec-check).
+  come from `codec_media.py`. Runs wait for each other. See [Codec check](../docs/TESTING-STRATEGY.md#codec-check).
+- `cache_lock.py` — the lock that `fixture-servers.py`, `codec-check.py` and `codec_media.py` use, one per cache directory.
 - `fixture-benchmark.py` — counts requests and times each step in the optimized Mac app. Use
   `--compare` with an earlier result to see what a change did.
 - `fixture-simulator-check.py` — runs the server-backed UI journeys on one worktree simulator. Needs
@@ -392,6 +401,7 @@ scripts/live-probe.sh --fixtures [probe-name]   # local fixture servers; every p
 
 - `decision` — universal-transcode decision wire shape.
 - `plex-browse` — sections, library browsing, and TV hierarchy decoding.
+- `plex-identity` — the server address test works without a token.
 - `plex-timeline` — progress round trip and transcode-session stop cleanup.
 - `playqueue-mutation` — ephemeral queue creation, play-next, and shuffle mutations.
 - `download` — direct-original versus optimizer route decision.
@@ -408,6 +418,12 @@ scripts/live-probe.sh --fixtures [probe-name]   # local fixture servers; every p
 - `subtitle-off` — selected-stream state and `subtitles=auto`/Off behavior; its opt-in mutation
   mode restores the original server selection.
 - `sidecar-subtitle` — real SRT/VTT fetch and offline parser coverage.
+- `proxy-emby`, `proxy-plex` — the real `MediaSessionProxy` with a plain HTTP client: segments are
+  identical through the proxy, and a stop while a segment is being sent or waited for leaves the
+  server with no request. They count requests with their own relay, so the server address must be
+  plain `http`. They end their own conversions and change no watch state. `proxy-plex` also opens
+  `PLEX_LIVE_HDR_METADATA_KEY` with a supplied Dolby Vision label. That covers the playlist, not
+  Dolby Vision media.
 
 ### Emby
 
@@ -450,6 +466,9 @@ them. Each no-ops when its environment is absent. Export the relevant ignored en
 - `swift test --package-path PMSKit --filter LiveHDRMetadataProbe` — HDR/color/Dolby Vision
   stream-metadata decoding against Plex, Jellyfin, and Emby; each backend runs only when its env
   file is exported. Item IDs/titles appear in local output, so never commit it.
+- `swift test --package-path PMSKit --filter LiveMusicConversionProbe` — two converted songs on
+  Jellyfin and Emby, each under its own play session and stopped by it. Each backend runs only when
+  its env file is exported. `scripts/live-probe.sh --fixtures` includes it.
 - `swift test --package-path PMSKit --filter LiveJellyfinDownloadKeepaliveProbe` — Jellyfin
   forward-only transcode stall A/B probe comparing no keepalive against Ping-only keepalive
   without mutating watch state; needs `JELLYFIN_KEEPALIVE_AB=1`, `JELLYFIN_SERVER_URL`, and either

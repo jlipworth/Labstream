@@ -12,9 +12,11 @@ import PMSKit
 ///     music library realistically holds (mp3/aac/alac/flac), so each track streams its
 ///     original file via `MusicRequest.trackStreamURL` — no `/video/:/transcode` decision,
 ///     no HLS session to manage, and seeking is instant within the buffered file.
-///   • ONE `AVPlayer`, `replaceCurrentItem` per track (mirroring `PlaybackController`,
-///     not `AVQueuePlayer`): a single-item player keeps the observer/reporting lifecycle
-///     simple and matches the rest of the app. Gapless playback is a later refinement.
+///   • ONE `AVQueuePlayer` holding the current song and, for its last seconds only, the
+///     prepared next one (`MusicItemQueue`). The player starts that song by itself, and the
+///     controller then catches up in `catchUpWithPlayer()`. Observers, reporter and
+///     `currentIndex` still describe exactly one song at a time. When to prepare and when
+///     to throw away is decided by PMSKit's `NextTrackPreparation`.
 ///   • ONE `TimelineReporter` PER TRACK: the reporter binds to a single `MediaItem` at
 ///     init (it's how the video path uses it too), so each track start creates a fresh
 ///     reporter and the outgoing track gets a final `.stopped` flush before the swap.
@@ -93,8 +95,23 @@ final class MusicPlayerController {
 
     // MARK: - Internals
 
-    /// The single player every track is loaded into.
-    @ObservationIgnored private let player = AVPlayer()
+    /// Holds the current item and the prepared next one.
+    @ObservationIgnored let items = MusicItemQueue()
+    private var player: AVQueuePlayer { items.player }
+
+    /// A song with its resolved stream. A new server, token or quality limit changes the
+    /// stream, so an item prepared before the change no longer matches. The play session is
+    /// new on every resolve and does not count.
+    struct PreparedTrack: Equatable {
+        let ratingKey: String
+        let stream: MusicStreamResolver.Stream
+
+        static func == (a: Self, b: Self) -> Bool {
+            a.ratingKey == b.ratingKey && a.stream.hasSameSource(as: b.stream)
+        }
+    }
+    @ObservationIgnored private(set) var preparation = NextTrackPreparation<PreparedTrack>()
+    @ObservationIgnored private var preparedItemStatus: NSKeyValueObservation?
 
     @ObservationIgnored private let appModel: AppModel
     @ObservationIgnored private let artworkPipeline: ArtworkPipeline
@@ -110,8 +127,16 @@ final class MusicPlayerController {
     /// Audio-session config + interruption / route-change handling, shared with the
     /// video path but configured for music: `.default` mode, and NO pause-on-background
     /// (audio keeps playing when the app loses the foreground).
-    @ObservationIgnored private lazy var audioSession =
-        AudioSessionCoordinator(player: player, mode: .default, pausesOnBackground: false)
+    @ObservationIgnored lazy var audioSession: AudioSessionCoordinator = {
+        let session = AudioSessionCoordinator(player: player, mode: .default, pausesOnBackground: false)
+        session.onSystemPause = { [weak self] in self?.pausedBySystem() }
+        session.onSystemResume = { [weak self] in self?.resumeAfterInterruption() ?? false }
+        session.isAboutToPlay = { [weak self] in
+            guard let self, self.isWaitingForAddress else { return false }
+            return self.addressRetry?.state.isPaused == false
+        }
+        return session
+    }()
 
     /// Browse-session identity that produced the current queue. Queue `MediaItem`s carry backend
     /// ids but no explicit origin session, so every transport/queue action verifies this before it
@@ -146,6 +171,13 @@ final class MusicPlayerController {
     /// Artwork for the current track, cached so play/pause/seek nowPlayingInfo refreshes
     /// don't drop the image while keeping the (async-fetched) artwork best-effort.
     @ObservationIgnored private var currentArtwork: MPMediaItemArtwork?
+    /// Where `currentArtwork` came from. `current` cannot tell: queue edits change it first.
+    private struct ArtworkSource {
+        let image: ArtworkTaskIdentity
+        let album: String?
+        let session: String?
+    }
+    @ObservationIgnored private var currentArtworkSource: ArtworkSource?
     @ObservationIgnored private var artworkTask: Task<Void, Never>?
     @ObservationIgnored private let artworkRequestAuthority = PlaybackArtworkRequestAuthority()
 
@@ -157,16 +189,37 @@ final class MusicPlayerController {
 
     // MARK: - Init
 
+    /// The Plex address the current item streams from (#687). `nil` for Jellyfin and Emby.
+    @ObservationIgnored private var trackServerAddress: URL?
+    /// Set while a failed track waits for the server's addresses to be tested. It counts only in the
+    /// generation it was made for, so a skip, stop or video start ends it.
+    @ObservationIgnored private var addressRetry: (generation: MusicPlaybackLifecycle.Generation,
+                                                   state: StreamAddressRetry)?
+    /// The listener paused, or the system did for a call or disconnected headphones. `isPlaying` can't
+    /// tell, because a failed track also stops by itself.
+    @ObservationIgnored private var pausedOnPurpose = false
+    /// The player's clock belongs to the current song. After a failure the player can be empty.
+    private var playerShowsCurrentItem: Bool {
+        items.current === player.currentItem && items.current?.status != .failed
+    }
+    private var currentPlexAddress: URL? { appModel.activeBackend == .plex ? appModel.serverBaseURL : nil }
+    private var isWaitingForAddress: Bool { addressRetry.map { lifecycle.isCurrent($0.generation) } ?? false }
+
     @ObservationIgnored private let resolveStream: @MainActor (MediaItem, AppModel) throws -> MusicStreamResolver.Stream
 
     init(appModel: AppModel,
          artworkPipeline: ArtworkPipeline,
          systemMediaSessionCoordinator: SystemMediaSessionCoordinator = .init(),
-         resolveStream: @escaping @MainActor (MediaItem, AppModel) throws -> MusicStreamResolver.Stream = MusicStreamResolver.stream) {
+         resolveStream: @escaping @MainActor (MediaItem, AppModel) throws -> MusicStreamResolver.Stream = MusicStreamResolver.stream,
+         stopConversion: @escaping @MainActor (MusicPlaySession, AppModel) async -> Void = {
+             await MusicStreamResolver.stopConversion($0, appModel: $1)
+         }) {
         self.resolveStream = resolveStream
         self.appModel = appModel
         self.artworkPipeline = artworkPipeline
         self.systemMediaSessionCoordinator = systemMediaSessionCoordinator
+        // Its own task, so a slow server never holds up the player or the next song.
+        items.onLeave = { session in Task { await stopConversion(session, appModel) } }
     }
 
     struct PendingQueueIntent: Equatable {
@@ -185,33 +238,29 @@ extension MusicPlayerController {
     }
 
     /// The track the listener will actually hear when the current one ends — the single
-    /// source of truth for any "up next" surface, mirroring `advance(auto:)` and
-    /// `handleTrackEnded` exactly so a label can't drift from real playback:
+    /// source of truth for any "up next" surface and for the prepared song, sharing its
+    /// traversal with `advance(auto:)` so a label can't drift from real playback:
     ///   • repeat-one → the current track (it replays in place; callers should present
     ///     this as "repeating", not "up next")
     ///   • end of `playOrder` + repeat-all → wraps to the first track in play order
     ///   • end of `playOrder` + repeat-off → `nil` (playback stops at the queue end)
     ///   • otherwise → the next entry in `playOrder` (so shuffle names its real traversal)
     var upNextTrack: MediaItem? {
+        guard let index = indexAfterTrackEnds, queue.indices.contains(index) else { return nil }
+        return queue[index]
+    }
+
+    private var indexAfterTrackEnds: Int? {
         guard let currentIndex, queue.indices.contains(currentIndex) else { return nil }
-        if repeatMode == .one { return queue[currentIndex] }
+        if repeatMode == .one { return currentIndex }
         guard let pos = currentPlayPosition else { return nil }
-        let nextPos = pos + 1
-        let nextIndex: Int
-        if nextPos < playOrder.count {
-            nextIndex = playOrder[nextPos]
-        } else if repeatMode == .all, let firstIdx = playOrder.first {
-            nextIndex = firstIdx
-        } else {
-            return nil
-        }
-        return queue.indices.contains(nextIndex) ? queue[nextIndex] : nil
+        return QueueMutation.nextIndex(after: pos, in: playOrder, wraps: repeatMode == .all)
     }
 
     /// Duration (seconds) of the current track: the live `AVPlayerItem` duration once
     /// known, falling back to the Plex metadata duration (ms) until then.
     var durationSeconds: Double {
-        if let secs = player.currentItem?.duration.seconds, secs.isFinite, secs > 0 {
+        if let secs = items.current?.duration.seconds, secs.isFinite, secs > 0 {
             return secs
         }
         if let ms = current?.duration { return Double(ms) / 1000 }
@@ -312,6 +361,10 @@ extension MusicPlayerController {
 
     private func startQueue(tracks: [MediaItem], startingAt index: Int) {
         pendingQueueIntent = nil
+        // The prepared track belongs to the old queue, and so does catching up.
+        if queueBrowseSessionKey == appModel.activeBrowseSessionKey { catchUpWithPlayer() }
+        if items.hasMovedOn { reportTrackPlayedThrough() }
+        discardPreparedTrack()
         lifecycle.advance()
         queueBrowseSessionKey = appModel.activeBrowseSessionKey
         queue = tracks
@@ -332,20 +385,57 @@ extension MusicPlayerController {
     /// at-end item can't resume with a plain `play()`.
     func togglePlayPause() {
         guard ensureCurrentQueueSession() else { return }
-        guard player.currentItem != nil else { return }
+        if isWaitingForAddress {
+            setWaitPaused(isPlaying)
+            return
+        }
         if atQueueEnd {
             if let firstIdx = playOrder.first { startTrack(at: firstIdx) }
             return
         }
+        // A failed item can't play again. Load the track anew.
+        if !isPlaying, items.current?.status == .failed, let currentIndex {
+            startTrack(at: currentIndex, resumingAt: elapsedSeconds, continuing: reporter)
+            return
+        }
+        guard player.currentItem != nil else { return }
         if isPlaying {
             player.pause()
             isPlaying = false
+            pausedOnPurpose = true
         } else {
             if suspendedForVideo { reclaimFromVideo() }
+            pausedOnPurpose = false
             player.play()
             isPlaying = true
         }
+        discardPreparedTrackIfStale()
         updateNowPlayingPlaybackState()
+    }
+
+    private func setWaitPaused(_ paused: Bool) {
+        isPlaying = !paused
+        pausedOnPurpose = paused
+        addressRetry?.state.setPaused(paused)
+        updateNowPlayingPlaybackState()
+    }
+
+    /// Disconnected headphones or a call. A failed song that is waiting must not start by itself.
+    private func pausedBySystem() {
+        pausedOnPurpose = true
+        if isWaitingForAddress { setWaitPaused(true) }
+    }
+
+    /// The call ended. Returns false when the player can simply play on.
+    private func resumeAfterInterruption() -> Bool {
+        pausedOnPurpose = false
+        if isWaitingForAddress {
+            setWaitPaused(false)
+            return true
+        }
+        guard items.current?.status == .failed, let currentIndex else { return false }
+        startTrack(at: currentIndex, resumingAt: elapsedSeconds, continuing: reporter)
+        return true
     }
 
     /// Yield to a video presentation: pause music AND detach from the system transport
@@ -356,17 +446,20 @@ extension MusicPlayerController {
         // item. Its completion must not claim the audio session back from video.
         pendingQueueIntent = nil
         queueAdditionIntent = nil
+        // Pause first, so the player cannot move on to the prepared track after the checks.
+        if isPlaying { player.pause() }
         guard ensureCurrentQueueSession() else { return }
-        guard sessionPrepared, player.currentItem != nil else { return }
+        // The player can be empty while a failed song waits to be tried again.
+        guard sessionPrepared, items.current != nil else { return }
         lifecycle.advance()
         removeTrackObservers()
         removePlayerObservers()
         audioSession.removeObservers()
-        if isPlaying {
-            player.pause()
-            isPlaying = false
-        }
+        // Catching up can start another song when the last one failed.
+        player.pause()
+        isPlaying = false
         suspendedForVideo = true
+        discardPreparedTrack()
         updateNowPlayingPlaybackState()
     }
 
@@ -382,7 +475,7 @@ extension MusicPlayerController {
                 self?.lifecycleCallbacks.accepts(.musicAudioSession, generation: generation) == true
             })
             installPlayerObservers(generation: generation)
-            if let playerItem = player.currentItem {
+            if let playerItem = items.current {
                 installTrackObservers(for: playerItem, generation: generation)
             }
         }
@@ -426,13 +519,20 @@ extension MusicPlayerController {
     /// where the user dropped it; `elapsedSeconds` updates eagerly so the UI doesn't snap
     /// back while the seek completes.
     func seek(to seconds: Double, ifCurrent generation: MusicPlaybackLifecycle.Generation? = nil) {
-        if let generation, !lifecycle.isCurrent(generation) { return }
         guard seconds.isFinite, ensureCurrentQueueSession(), current != nil else { return }
+        // After the session check, which can move on to the next song.
+        if let generation, !lifecycle.isCurrent(generation) { return }
         let duration = durationSeconds
         let clamped = max(0, duration > 0 ? min(seconds, duration) : seconds)
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
-        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
+        if isWaitingForAddress {
+            // The player may already hold the next song.
+            addressRetry?.state.seek(to: clamped)
+        } else {
+            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
+        }
         elapsedSeconds = clamped
+        discardPreparedTrackIfStale()
         updateNowPlayingPlaybackState()
     }
 
@@ -442,12 +542,14 @@ extension MusicPlayerController {
         guard ensureCurrentQueueSession() else { return }
         shuffleEnabled.toggle()
         rebuildPlayOrder(currentFirst: currentIndex ?? 0)
+        discardPreparedTrackIfStale()
     }
 
     /// Cycle off → all → one → off.
     func cycleRepeatMode() {
         guard ensureCurrentQueueSession() else { return }
         repeatMode = repeatMode.next
+        discardPreparedTrackIfStale()
     }
 
     /// Play a specific queue row (tapped in the NowPlaying queue list). With shuffle on,
@@ -478,6 +580,7 @@ extension MusicPlayerController {
             return
         }
         apply(QueueMutation.playNext(tracks, in: mutationState))
+        discardPreparedTrackIfStale()
     }
 
     /// "Add to Queue": append `tracks` to the END of the queue and of the
@@ -490,6 +593,7 @@ extension MusicPlayerController {
             return
         }
         apply(QueueMutation.addToQueue(tracks, in: mutationState))
+        discardPreparedTrackIfStale()
     }
 
     /// Remove the queue row at `queueIndex` (display order). Removing the
@@ -502,6 +606,7 @@ extension MusicPlayerController {
         switch effect {
         case .none:
             apply(state)
+            discardPreparedTrackIfStale()
         case .playTrack(let nextIndex):
             apply(state)
             startTrack(at: nextIndex)
@@ -531,6 +636,7 @@ extension MusicPlayerController {
         } else {
             queue.swapAt(position, position + step)
         }
+        discardPreparedTrackIfStale()
     }
 
     /// "Clear queue": drop everything except the current track.
@@ -539,6 +645,7 @@ extension MusicPlayerController {
         queueAdditionIntent = nil
         guard !queue.isEmpty else { return }
         apply(QueueMutation.clearUpcoming(in: mutationState))
+        discardPreparedTrackIfStale()
     }
 
     /// Snapshot of the bookkeeping for the pure mutation helpers.
@@ -559,13 +666,12 @@ extension MusicPlayerController {
     /// `jump(to:)`/`startTrack` and re-stands everything up).
     private func haltPlaybackKeepingQueue() {
         lifecycle.advance()
-        reporter?.report(state: .stopped, force: true)
-        reporter = nil
+        flushReporter()
         removeTrackObservers()
         removePlayerObservers()
         audioSession.removeObservers()
         player.pause()
-        player.replaceCurrentItem(with: nil)
+        unloadItems()
         isPlaying = false
         elapsedSeconds = 0
         currentArtwork = nil
@@ -586,7 +692,15 @@ extension MusicPlayerController {
         stop()
     }
 
+    /// The first step of every transport and queue action: refuse a queue from another
+    /// session, then act on the track that is really playing.
     private func ensureCurrentQueueSession() -> Bool {
+        guard isQueueSessionCurrent() else { return false }
+        catchUpWithPlayer()
+        return true
+    }
+
+    private func isQueueSessionCurrent() -> Bool {
         guard let queueBrowseSessionKey else { return true }
         guard queueBrowseSessionKey == appModel.activeBrowseSessionKey else {
             NSLog("MusicPlayerController: refusing stale music queue action after browse session change")
@@ -603,11 +717,11 @@ extension MusicPlayerController {
         pendingQueueIntent = nil
         queueAdditionIntent = nil
         lifecycle.advance()
-        reporter?.report(state: .stopped, force: true)
-        reporter = nil
+        // No catching up here: a new reporter could belong to a server just switched to.
+        flushReporter()
         removeTrackObservers()
         player.pause()
-        player.replaceCurrentItem(with: nil)
+        unloadItems()
         // Session-level teardown only when first play actually prepared it; stopping a
         // never-started controller shouldn't deactivate an audio session it never owned.
         if sessionPrepared {
@@ -656,13 +770,11 @@ extension MusicPlayerController {
     /// `next()` (always wraps). `wrapOnEnd` is forced off for failure-driven advances so
     /// a queue where every track fails can't loop forever.
     private func advance(auto: Bool, wrapOnEnd: Bool = true) {
-        guard ensureCurrentQueueSession() else { return }
+        guard isQueueSessionCurrent() else { return }
         guard let pos = currentPlayPosition else { return }
-        let nextPos = pos + 1
-        if nextPos < playOrder.count {
-            startTrack(at: playOrder[nextPos])
-        } else if wrapOnEnd, (!auto || repeatMode == .all), let firstIdx = playOrder.first {
-            startTrack(at: firstIdx)
+        if let index = QueueMutation.nextIndex(after: pos, in: playOrder,
+                                               wraps: wrapOnEnd && (!auto || repeatMode == .all)) {
+            startTrack(at: index)
         } else {
             finishQueue()
         }
@@ -672,11 +784,13 @@ extension MusicPlayerController {
     /// as `current`) visible so the user can replay or pick another row.
     private func finishQueue() {
         lifecycle.advance()
-        reporter?.report(state: .stopped, force: true)
+        flushReporter()
         removeTrackObservers()
         removePlayerObservers()
         audioSession.removeObservers()
         player.pause()
+        discardPreparedTrack()
+        items.endCurrentConversion()
         isPlaying = false
         atQueueEnd = true
         updateNowPlayingPlaybackState()
@@ -688,8 +802,12 @@ extension MusicPlayerController {
     /// direct-play stream URL, swap the player item, and stand up the per-track reporter
     /// + observers. First call also activates the audio session, installs the player-
     /// level observers, and registers the remote commands.
-    private func startTrack(at index: Int) {
-        guard ensureCurrentQueueSession() else { return }
+    ///
+    /// `continuing` is the reporter of the same track when it is loaded again, so that one listen is
+    /// not counted twice.
+    private func startTrack(at index: Int, resumingAt position: Double = 0, paused: Bool = false,
+                            continuing previousReporter: TimelineReporter? = nil) {
+        guard isQueueSessionCurrent() else { return }
         guard queue.indices.contains(index) else { return }
         let track = queue[index]
 
@@ -707,18 +825,35 @@ extension MusicPlayerController {
             // handleTrackFailure) instead of stranding the queue on a dead row.
             playbackErrorMessage = "\u{201C}\(track.title)\u{201D} has no playable file. Skipping."
             currentIndex = index
+            trackServerAddress = currentPlexAddress
             advance(auto: true, wrapOnEnd: false)
             return
         }
 
         if suspendedForVideo { reclaimFromVideo(rebindObservers: false) }
 
+        // The prepared item may be this very song (Next near the end, or a play-to-end the
+        // player has not acted on yet). It is buffered already, so use it.
+        let isPrepared = preparation.prepared == PreparedTrack(ratingKey: track.ratingKey, stream: stream)
+        pausedOnPurpose = paused
+        begin(track, at: index, item: isPrepared ? items.usableNext : nil, stream: stream, resume: !paused,
+              position: position, continuing: previousReporter)
+    }
+
+    /// Make `track` current. `item` is the prepared item when there is one, possibly already
+    /// playing. `resume` is false when the player moved on by itself, because it keeps its own
+    /// state then and a pause that arrived in between is not undone, and when a paused track is
+    /// loaded again.
+    private func begin(_ track: MediaItem, at index: Int, item: AVPlayerItem?,
+                       stream: MusicStreamResolver.Stream, resume: Bool,
+                       position: Double = 0, continuing previousReporter: TimelineReporter? = nil) {
+        trackServerAddress = stream.plexServer ?? currentPlexAddress
         // Item replacement is a new callback authority. Advance before teardown so work
         // already queued by the outgoing item cannot mutate the incoming one.
         let generation = lifecycle.advance()
 
         // Final flush for the outgoing track before its reporter is replaced.
-        reporter?.report(state: .stopped, force: true)
+        flushReporter()
         removeTrackObservers()
         removePlayerObservers()
         audioSession.reinstallObservers(isCurrent: { [weak self] in
@@ -727,29 +862,175 @@ extension MusicPlayerController {
 
         atQueueEnd = false
         currentIndex = index
-        elapsedSeconds = 0
-        currentArtwork = nil
+        elapsedSeconds = position > 1 ? position : 0
 
+        let playerItem = item ?? makeItem(stream)
+        if position > 1 {
+            // No completion handler: AVFoundation rejects one on an item that is not ready yet.
+            playerItem.seek(to: CMTime(seconds: position, preferredTimescale: 600),
+                            toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
+        }
+
+        reporter = makeReporter(for: track)
+        if let previousReporter { reporter?.continueListen(from: previousReporter) }
+
+        prepareSessionIfNeeded()
+        installTrackObservers(for: playerItem, generation: generation)
+        preparedItemStatus = nil
+        preparation.reset()
+        if item == nil { items.load(playerItem, session: stream.playSession) } else { items.promoteNext() }
+        // Install player-level observation only after replacement; otherwise the outgoing
+        // player's final paused transition can be mistaken for state of the incoming reporter.
+        installPlayerObservers(generation: generation)
+        if resume { player.play() }
+        isPlaying = resume || player.timeControlStatus != .paused
+
+        AppDiagnostics.record(.music, "music.track_started", fields: [
+            "prepared": .bool(item != nil),
+            "automatic": .bool(!resume),
+        ])
+        updateArtwork(for: track)
+        updateNowPlayingInfo(for: track)
+        // A prepared item is usually ready before its observer exists.
+        if item != nil, playerItem.status != .unknown {
+            handleItemStatus(playerItem)
+            // Its start is not a play/pause change either, so nothing else would report it
+            // before the next heartbeat.
+            if playerItem.status == .readyToPlay {
+                reporter?.report(state: isPlaying ? .playing : .paused, force: true)
+            }
+        }
+    }
+
+    private func makeItem(_ stream: MusicStreamResolver.Stream) -> AVPlayerItem {
         // Auth rides in the asset header for MediaBrowser (token not in URL); Plex bakes
         // its token into the URL and needs no header (see MusicStreamResolver).
         let assetOptions: [String: Any]? = stream.headers.isEmpty
             ? nil
             : ["AVURLAssetHTTPHeaderFieldsKey": stream.headers]
-        let playerItem = AVPlayerItem(asset: AVURLAsset(url: stream.url, options: assetOptions))
+        return AVPlayerItem(asset: AVURLAsset(url: stream.url, options: assetOptions))
+    }
 
-        reporter = makeReporter(for: track)
+    // MARK: - Preparing the next track
 
-        prepareSessionIfNeeded()
-        installTrackObservers(for: playerItem, generation: generation)
-        player.replaceCurrentItem(with: playerItem)
-        // Install player-level observation only after replacement; otherwise the outgoing
-        // player's final paused transition can be mistaken for state of the incoming reporter.
-        installPlayerObservers(generation: generation)
-        player.play()
-        isPlaying = true
+    /// Seconds left in the current track, or `nil` while its length is unknown.
+    private var remainingSeconds: Double? {
+        let duration = durationSeconds
+        return duration > 0 ? max(0, duration - elapsedSeconds) : nil
+    }
 
-        updateNowPlayingInfo(for: track)
-        fetchArtwork(for: track)
+    private var isCurrentTrackLoaded: Bool {
+        let ends = items.current?.loadedTimeRanges.map { $0.timeRangeValue.end.seconds } ?? []
+        return NextTrackPreparation<PreparedTrack>.isLoaded(bufferedEnd: ends.max(),
+                                                            duration: durationSeconds)
+    }
+
+    private var preparationActivity: NextTrackPreparation<PreparedTrack>.Activity {
+        guard isPlaying, !suspendedForVideo, !atQueueEnd else { return .paused }
+        return player.timeControlStatus == .playing ? .playing : .stalled
+    }
+
+    /// What would start at the end of this track. Repeat one replays the current item, so it
+    /// needs no second one.
+    private func trackWorthPreparing() -> PreparedTrack? {
+        guard repeatMode != .one, let track = upNextTrack,
+              queueBrowseSessionKey == appModel.activeBrowseSessionKey,
+              let stream = try? resolveStream(track, appModel) else { return nil }
+        return PreparedTrack(ratingKey: track.ratingKey, stream: stream)
+    }
+
+    /// Called on each tick. Queue changes only discard, so a burst of them near the end
+    /// starts at most one new load per tick.
+    private func updatePreparation() {
+        guard !isWaitingForAddress else { return }
+        discardPreparedTrackIfStale()
+        guard let track = preparation.trackToPrepare(remaining: remainingSeconds,
+                                                     activity: preparationActivity,
+                                                     currentIsLoaded: isCurrentTrackLoaded,
+                                                     next: trackWorthPreparing) else { return }
+        let item = makeItem(track.stream)
+        items.prepare(item, session: track.stream.playSession)
+        guard items.next === item else { return }
+        preparation.didPrepare(track)
+        preparedItemStatus = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard let self else { return }
+            Task { @MainActor in
+                guard item.status == .failed, self.items.next === item,
+                      !self.items.hasMovedOn else { return }
+                // The normal start loads it again, reports the error and skips it.
+                self.preparation.didFail()
+                self.preparedItemStatus = nil
+                self.items.discardNext()
+            }
+        }
+    }
+
+    private func discardPreparedTrackIfStale() {
+        if preparation.shouldDiscard(remaining: remainingSeconds, activity: preparationActivity,
+                                     next: trackWorthPreparing) {
+            discardPreparedTrack()
+        }
+    }
+
+    private func discardPreparedTrack() {
+        preparedItemStatus = nil
+        preparation.didDiscard()
+        items.discardNext()
+    }
+
+    private func unloadItems() {
+        preparedItemStatus = nil
+        preparation.reset()
+        items.clear()
+    }
+
+    /// The player starts the prepared track by itself. Bring the queue position, reports and
+    /// observers in line with it. Every transport and queue action does this first, so none
+    /// of them acts on a track that has already ended.
+    @discardableResult
+    private func catchUpWithPlayer() -> Bool {
+        // A failed song waits for its server's addresses, so the listener is still on it.
+        guard !isWaitingForAddress, items.hasMovedOn, let prepared = preparation.prepared else { return false }
+        if items.current?.status == .failed {
+            // It broke off instead of ending. Failures advance by their own rule.
+            handleTrackFailure(items.current?.error)
+            return true
+        }
+        reportTrackPlayedThrough()
+        guard let index = indexAfterTrackEnds, queue[index].ratingKey == prepared.ratingKey,
+              prepared.stream.plexServer == nil || prepared.stream.plexServer == appModel.serverBaseURL else {
+            // Queue edits discard a stale item at once, so this needs the player to move on
+            // during the edit itself, or just after the server moved to another address.
+            discardPreparedTrack()
+            if let index = indexAfterTrackEnds { startTrack(at: index) } else { finishQueue() }
+            return true
+        }
+        begin(queue[index], at: index, item: items.next, stream: prepared.stream, resume: false)
+        return true
+    }
+
+    /// Final `.stopped` for the current track.
+    private func flushReporter() {
+        if items.hasMovedOn { reportTrackPlayedThrough() }
+        if playerShowsCurrentItem {
+            reporter?.report(state: .stopped, force: true)
+        } else {
+            reporter?.report(state: .stopped, force: true, positionMs: Int(elapsedSeconds * 1000),
+                             durationMs: Int(durationSeconds * 1000))
+        }
+        reporter = nil
+    }
+
+    /// Final reports for a track the player has already left. Its position has to be given:
+    /// the player's own clock now belongs to the next track.
+    private func reportTrackPlayedThrough() {
+        let failed = items.current?.status == .failed
+        let durationMs = Int(durationSeconds * 1000)
+        if !failed { reporter?.scrobble(trigger: .playedToEnd) }
+        reporter?.report(state: .stopped, force: true,
+                         positionMs: failed ? Int(elapsedSeconds * 1000) : durationMs,
+                         durationMs: durationMs)
+        reporter = nil
     }
 
     /// Timeline/scrobble reporting uses the Plex PMS `/:/timeline` + scrobble endpoints,
@@ -789,25 +1070,8 @@ extension MusicPlayerController {
             Task { @MainActor in
                 // Ignore stale callbacks from an item we've already swapped out.
                 guard self.lifecycle.isCurrent(generation),
-                      pItem === self.player.currentItem else { return }
-                switch pItem.status {
-                case .readyToPlay:
-                    // Gate timeline/scrobble heartbeats until a real duration exists
-                    // (P8 #11), and clear the error surface — this is a successful start.
-                    let durSecs = pItem.duration.seconds
-                    if durSecs.isFinite && durSecs > 0 {
-                        self.reporter?.isReadyForReporting = true
-                    }
-                    self.playbackErrorMessage = nil
-                    // The live duration is now known; refresh the system Now Playing.
-                    if let track = self.current {
-                        self.updateNowPlayingInfo(for: track)
-                    }
-                case .failed:
-                    self.handleTrackFailure(pItem.error)
-                default:
-                    break
-                }
+                      pItem === self.items.current else { return }
+                self.handleItemStatus(pItem)
             }
         })
 
@@ -821,10 +1085,29 @@ extension MusicPlayerController {
                 guard let self,
                       self.lifecycle.isCurrent(generation),
                       let endedItem = playerItem,
-                      endedItem === self.player.currentItem else { return }
+                      endedItem === self.items.current else { return }
                 self.handleTrackEnded()
             }
         })
+    }
+
+    private func handleItemStatus(_ item: AVPlayerItem) {
+        switch item.status {
+        case .readyToPlay:
+            // Gate timeline/scrobble heartbeats until a real duration exists
+            // (P8 #11), and clear the error surface — this is a successful start.
+            let durSecs = item.duration.seconds
+            if durSecs.isFinite && durSecs > 0 {
+                reporter?.isReadyForReporting = true
+            }
+            playbackErrorMessage = nil
+            // The live duration is now known; refresh the system Now Playing.
+            if let track = current { updateNowPlayingInfo(for: track) }
+        case .failed:
+            handleTrackFailure(item.error)
+        default:
+            break
+        }
     }
 
     /// Generation-bound player observers: the 0.5s elapsed-time tick, the 10s timeline
@@ -836,8 +1119,10 @@ extension MusicPlayerController {
             let seconds = time.seconds
             Task { @MainActor in
                 guard let self, self.lifecycleCallbacks.accepts(.musicTick, generation: generation),
-                      seconds.isFinite else { return }
+                      seconds.isFinite, !self.catchUpWithPlayer(),
+                      !self.isWaitingForAddress, self.playerShowsCurrentItem else { return }
                 self.elapsedSeconds = seconds
+                self.updatePreparation()
             }
         })
 
@@ -846,7 +1131,8 @@ extension MusicPlayerController {
                                                                          queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.lifecycleCallbacks.accepts(.musicTick, generation: generation) else { return }
-                guard self.ensureCurrentQueueSession() else { return }
+                guard self.ensureCurrentQueueSession(), !self.isWaitingForAddress,
+                      self.playerShowsCurrentItem else { return }
                 let state: TimelineRequest.State =
                     self.player.timeControlStatus == .paused ? .paused : .playing
                 self.reporter?.report(state: state, force: false)
@@ -856,17 +1142,28 @@ extension MusicPlayerController {
             }
         })
 
+        // The player started the prepared track by itself.
+        playerObservers.store(player.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
+            guard let self else { return }
+            Task { @MainActor in
+                guard self.lifecycle.isCurrent(generation) else { return }
+                self.catchUpWithPlayer()
+            }
+        })
+
         // Mirror play/pause into observable state, report the flip to PMS, and keep the
         // system Now Playing rate in sync (covers remote-initiated changes too).
         playerObservers.store(player.observe(\.timeControlStatus, options: [.new]) { [weak self] avPlayer, _ in
             guard let self else { return }
             let status = avPlayer.timeControlStatus
             Task { @MainActor in
-                guard self.lifecycleCallbacks.accepts(.musicStatus, generation: generation) else { return }
+                guard self.lifecycleCallbacks.accepts(.musicStatus, generation: generation),
+                      !self.catchUpWithPlayer(), !self.isWaitingForAddress else { return }
                 let playing = status != .paused
                 guard playing != self.isPlaying else { return }
                 self.isPlaying = playing
                 self.reporter?.report(state: playing ? .playing : .paused, force: true)
+                self.discardPreparedTrackIfStale()
                 self.updateNowPlayingPlaybackState()
             }
         })
@@ -882,11 +1179,20 @@ extension MusicPlayerController {
 
     // MARK: - End / failure handling
 
-    /// Play-to-end: `.one` replays the same track in place (seek to zero — same item,
-    /// same reporter); otherwise scrobble and auto-advance (`.all` wraps at the queue
-    /// end, `.off` stops there with the queue kept visible).
+    /// Play-to-end: `.one` replays the same track with a new reporter. Plex seeks to zero in
+    /// the same item, Jellyfin and Emby load it again under a new play session. Otherwise
+    /// scrobble and auto-advance (`.all` wraps at the queue end, `.off` stops there with the
+    /// queue kept visible).
     private func handleTrackEnded() {
-        guard ensureCurrentQueueSession() else { return }
+        guard isQueueSessionCurrent(), !catchUpWithPlayer(), !isWaitingForAddress else { return }
+        if repeatMode == .one, let currentIndex,
+           player.currentItem !== items.current || items.currentSession != nil {
+            // Repeat one was chosen just as the player left this item, or the song streams
+            // under a play session. A replay is a new start and needs a new one.
+            reportTrackPlayedThrough()
+            startTrack(at: currentIndex)
+            return
+        }
         if repeatMode == .one {
             reporter?.scrobble(trigger: .playedToEnd)
             // Fresh reporter for the replay: scrobbling is one-shot per reporter, so
@@ -898,9 +1204,10 @@ extension MusicPlayerController {
             seek(to: 0)
             player.play()
             isPlaying = true
+            pausedOnPurpose = false
             return
         }
-        reporter?.scrobble(trigger: .playedToEnd)
+        reportTrackPlayedThrough()
         advance(auto: true)
     }
 
@@ -908,8 +1215,73 @@ extension MusicPlayerController {
     /// bad track. The advance deliberately does NOT wrap at the queue end, so a queue
     /// where every track fails terminates instead of looping; the message stays up until
     /// a later track reaches `.readyToPlay`.
-    private func handleTrackFailure(_ error: Error?) {
-        guard ensureCurrentQueueSession() else { return }
+    ///
+    /// When a Plex track fails because the server can't be reached, its addresses are tested first. If
+    /// the server moved, the same track continues from the new address. A skip, stop or video start
+    /// meanwhile wins, and a pause, scrub or queue edit is respected.
+    func handleTrackFailure(_ error: Error?) {
+        guard !isWaitingForAddress, isQueueSessionCurrent() else { return }
+        guard let address = trackServerAddress, appModel.activeBackend == .plex, currentIndex != nil,
+              Self.isConnectionFailure(error) else {
+            skipFailedTrack(error)
+            return
+        }
+        // The player goes on to a prepared next song when the current one fails. Hold that song. It may
+        // play only if this one is skipped, and then only from an address that is still in use.
+        player.pause()
+        let generation = lifecycle.current
+        addressRetry = (generation, StreamAddressRetry(seconds: elapsedSeconds, isPaused: pausedOnPurpose))
+        isPlaying = !pausedOnPurpose
+        Task { [weak self] in
+            if self?.appModel.serverBaseURL == address { await self?.appModel.onPlexConnectionFailed?() }
+            self?.finishAddressRetry(generation, failedAddress: address, error: error)
+        }
+    }
+
+    private func finishAddressRetry(_ generation: MusicPlaybackLifecycle.Generation,
+                                    failedAddress: URL, error: Error?) {
+        guard let retry = addressRetry, retry.generation == generation else { return }
+        addressRetry = nil
+        guard lifecycle.isCurrent(generation), isQueueSessionCurrent() else { return }
+        let moved = appModel.serverBaseURL.map { $0 != failedAddress } ?? false
+        switch retry.state.outcome(serverMoved: moved) {
+        case .resume(let seconds, let paused):
+            // The queue can have changed during the wait, so use the track's index as it is now. A next
+            // song prepared at the old address goes too.
+            guard let currentIndex else { return }
+            // The player's own clock may belong to the next song by now.
+            let failedReporter = reporter
+            failedReporter?.report(state: .stopped, force: true, positionMs: Int(seconds * 1000),
+                                   durationMs: Int(durationSeconds * 1000))
+            reporter = nil
+            discardPreparedTrack()
+            startTrack(at: currentIndex, resumingAt: seconds, paused: paused, continuing: failedReporter)
+        case .skip:
+            skipFailedTrack(error)
+        case .stayPaused:
+            discardPreparedTrack()
+            isPlaying = false
+            playbackErrorMessage = "Couldn't play \u{201C}\(current?.title ?? "track")\u{201D}."
+            updateNowPlayingPlaybackState()
+        }
+    }
+
+    /// AVFoundation wraps the network error, so look through the underlying ones too.
+    static func isConnectionFailure(_ error: Error?) -> Bool {
+        let codes: Set<Int> = [NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost,
+                               NSURLErrorNetworkConnectionLost, NSURLErrorDNSLookupFailed,
+                               NSURLErrorNotConnectedToInternet, NSURLErrorSecureConnectionFailed]
+        var next = error as NSError?
+        for _ in 0..<5 {
+            guard let current = next else { return false }
+            if current.domain == NSURLErrorDomain, codes.contains(current.code) { return true }
+            next = current.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
+    private func skipFailedTrack(_ error: Error?) {
+        guard isQueueSessionCurrent() else { return }
         let title = current?.title ?? "track"
         AppDiagnostics.record(.music, "music.item_failed", fields: [
             "error": .error(error),
@@ -940,17 +1312,33 @@ extension MusicPlayerController {
         updateNowPlayingInfo(for: track)
     }
 
+    /// Keep the image within an album, otherwise clear it and fetch the new one.
+    private func updateArtwork(for track: MediaItem) {
+        artworkTask?.cancel()
+        let artworkToken = artworkRequestAuthority.begin()
+        let descriptor = MediaArtwork.descriptor(path: track.musicArtPath,
+                                                 appModel: appModel,
+                                                 pixelWidth: 600,
+                                                 pixelHeight: 600)
+        let source = currentArtworkSource
+        switch NowPlayingArtworkPolicy.change(
+            hasArtwork: currentArtwork != nil,
+            sameImage: descriptor != nil && source?.image == descriptor?.taskIdentity,
+            sameAlbum: track.parentRatingKey != nil && source?.album == track.parentRatingKey
+                && source?.session == queueBrowseSessionKey) {
+        case .keep: return
+        case .keepUntilReplaced: break
+        case .clearAndFetch: currentArtwork = nil
+        }
+        if let descriptor { fetchArtwork(descriptor, for: track, token: artworkToken) }
+    }
+
     /// Best-effort 600×600 artwork fetch for the system Now Playing card, resolved by the
     /// shared `MediaArtwork` helper (Plex `/photo` transcode, or the authenticated
     /// Jellyfin/Emby image endpoint). Guards that the track is still current before
     /// assigning, so a quick skip can't attach stale art.
-    private func fetchArtwork(for track: MediaItem) {
-        artworkTask?.cancel()
-        let artworkToken = artworkRequestAuthority.begin()
-        guard let descriptor = MediaArtwork.descriptor(path: track.musicArtPath,
-                                                       appModel: appModel,
-                                                       pixelWidth: 600,
-                                                       pixelHeight: 600) else { return }
+    private func fetchArtwork(_ descriptor: ArtworkRequestDescriptor, for track: MediaItem,
+                              token artworkToken: PlaybackArtworkRequestAuthority.Token) {
         let ratingKey = track.ratingKey
         artworkTask = Task { [weak self, artworkPipeline = self.artworkPipeline] in
             do {
@@ -964,6 +1352,9 @@ extension MusicPlayerController {
                                               pixelHeight: 600)?.taskIdentity
                         == descriptor.taskIdentity else { return }
                 self.currentArtwork = Self.makeArtwork(response.image)
+                self.currentArtworkSource = ArtworkSource(image: descriptor.taskIdentity,
+                                                          album: track.parentRatingKey,
+                                                          session: self.queueBrowseSessionKey)
                 // Cache while video owns the shared media session. Reclaiming music
                 // republishes this image through the newly-acquired music lease.
                 if self.mediaLease?.isCurrent == true, let track = self.current {
@@ -989,21 +1380,21 @@ extension MusicPlayerController {
         -> SystemMediaSessionCoordinator.CommandConfiguration {
         .init(handlers: [
             .play: { [weak self] _ in
-                guard let self, self.player.currentItem != nil, !self.suspendedForVideo else {
+                guard let self, self.items.current != nil, !self.suspendedForVideo else {
                     return .noActionableItem
                 }
                 if !self.isPlaying { self.togglePlayPause() }
                 return .success
             },
             .pause: { [weak self] _ in
-                guard let self, self.player.currentItem != nil, !self.suspendedForVideo else {
+                guard let self, self.items.current != nil, !self.suspendedForVideo else {
                     return .noActionableItem
                 }
                 if self.isPlaying { self.togglePlayPause() }
                 return .success
             },
             .togglePlayPause: { [weak self] _ in
-                guard let self, self.player.currentItem != nil, !self.suspendedForVideo else {
+                guard let self, self.items.current != nil, !self.suspendedForVideo else {
                     return .noActionableItem
                 }
                 self.togglePlayPause()
@@ -1024,7 +1415,7 @@ extension MusicPlayerController {
                 return .success
             },
             .changePlaybackPosition: { [weak self] event in
-                guard let self, self.player.currentItem != nil, !self.suspendedForVideo,
+                guard let self, self.items.current != nil, !self.suspendedForVideo,
                       let positionTime = event.positionTime else { return .noActionableItem }
                 self.seek(to: positionTime)
                 return .success

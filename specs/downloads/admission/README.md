@@ -92,14 +92,31 @@ without making claims about actual server request times.
 ## Metadata after Pause and Resume
 
 `DownloadsSeasonRefresh.tla` follows one granted Plex episode up to backend dispatch or
-rejection. The first response contains the saved Part. A second lookup can return the same
-Part or report it missing. The model distinguishes replacing an attempt from resuming that
-same attempt under a new supervisor. The checks cover both reply orders.
+rejection. Either response can list the saved Part or report it missing, and the replies can
+arrive in either order. The model distinguishes replacing an attempt from resuming that
+same attempt under a new supervisor.
 
 `OnlyCurrentRefreshDecides` requires the response that decides the start to belong to the
 current supervisor. `RetryResolves` requires a valid retry to start and a missing Part to
 fail the row when replies are delivered. Separate mutations remove the attempt or status
-check, or suppress a valid retry. There is one free slot and no crash during the lookup.
+check, or suppress a valid retry. The first two run without the supervisor check, which would
+hide them. There is one free slot and no crash during the lookup.
+
+For A9 ([#622](https://github.com/jlipworth/Labstream/issues/622)), `startPlannedRecord` carries
+its supervision generation through the refresh and the later route probe.
+`SeasonRefresh-Current-A9-CheckGeneration` checks that rule. `SeasonRefresh-Faithful-A9-off`
+removes it, and an older reply then decides the resumed row.
+`SeasonPlannerIntegrationTests.supersededSeasonRefreshCannotStartAfterResume` covers both reply
+orders in Swift for a listed Part, a missing Part, a missing item and an outage.
+`supersededRouteProbeCannotDecideTheResumedRow` covers the route probe.
+
+Jellyfin and Emby first starts use the same refresh. Their Resume does not read the item again,
+so `supersededMediaBrowserRefreshCannotDecideTheResumedRow` holds the Resume write to keep the
+old attempt in place. The model stops at dispatch. Waits after that point, such as PlaybackInfo,
+are fenced by the start-attempt token. Pause clears it, including for a start that has not saved
+its replacement attempt yet (`pauseEndsAStartThatHasNotSavedItsAttempt`).
+`supersededNegotiationErrorLeavesTheRowAlone` checks a late PlaybackInfo failure, and
+`supersededAudioSelectionLeavesTheResumedPrepAlone` a late Plex audio selection.
 
 ## Foreground recovery after a row pause
 
@@ -143,7 +160,6 @@ inside `withKnownIssue` so a change in behavior requires review.
 | A6 [#615](https://github.com/jlipworth/Labstream/issues/615) | Confirm a retry, then a later plan. Only new rows get user order, so the retry can be overtaken. Save confirmed retries with user priority too. | `SeasonPlannerIntegrationTests.seasonRetryKeepsItsPlaceAheadOfALaterPlan` |
 | A7 [#616](https://github.com/jlipworth/Labstream/issues/616) | Grant two prep starts. An occupancy refresh grants a third before the timer. Retain the per-server budget across passes. | `SeasonPlannerIntegrationTests.prepSpacingSurvivesAnOccupancyRefresh` |
 | A8 [#621](https://github.com/jlipworth/Labstream/issues/621) | A refresh grants the same episode while its deferral write is pending. Keep the row ineligible through the backoff update. | `SeasonPlannerIntegrationTests.deferralWriteKeepsTheNextGrantBehindBackoff` |
-| A9 [#622](https://github.com/jlipworth/Labstream/issues/622) | Pause a first start while metadata is in flight, then resume the same attempt. The older reply can start a transfer before the newer one reports the Part missing. Recheck the supervisor across the lookup. | `SeasonPlannerIntegrationTests.supersededSeasonRefreshCannotStartAfterResume` |
 
 ## Limits
 

@@ -5,7 +5,12 @@ import PMSKit
 @MainActor
 struct JellyfinBrowseService: MediaBrowserBrowseFacade {
     let appModel: AppModel
-    var session: URLSession = .shared
+    var session: URLSession
+
+    nonisolated init(appModel: AppModel, session: URLSession? = nil) {
+        self.appModel = appModel
+        self.session = session ?? appModel.mediaBrowserSession
+    }
 
     private var service: MediaBrowserBrowseService {
         MediaBrowserBrowseService(backend: .jellyfin, appModel: appModel, session: session)

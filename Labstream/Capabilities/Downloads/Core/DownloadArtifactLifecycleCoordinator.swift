@@ -140,6 +140,13 @@ final class DownloadArtifactLifecycleCoordinator: @unchecked Sendable {
                     retireFailureLocked(sequence: sequence, failure: failure)
                 }
             }
+        } else if case .failed(let failure) = outcome, entries.contains(where: {
+            $0.value.intentID == ticket.intentID && $0.key > ticket.sequence
+        }) {
+            // A retry registered before this failure was reported. It now speaks for the intent, so
+            // this attempt keeps its exact failure for its own waiters but cannot fail a boundary.
+            entries.removeValue(forKey: ticket.sequence)
+            retireFailureLocked(sequence: ticket.sequence, failure: failure)
         } else {
             entry.outcome = outcome
             entries[ticket.sequence] = entry

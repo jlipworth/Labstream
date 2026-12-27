@@ -80,6 +80,9 @@ struct DetailView: View {
     #endif
     @State private var metadataLoadingRatingKey: String?
     @State private var playbackRequestID: UUID?
+    /// Leaving the page does not cancel a play request. Checking this stops it from asking the
+    /// server again or starting playback afterwards (#666).
+    @State private var isPageVisible = true
     #if os(iOS)
     @State private var mobilePlayerOrientationCoordinator = MobilePlayerOrientationCoordinator()
     #endif
@@ -748,6 +751,8 @@ struct DetailView: View {
         .task(id: item.ratingKey) {
             await resolveMovieVersionLabels()
         }
+        .onAppear { isPageVisible = true }
+        .onDisappear { isPageVisible = false }
         #if os(tvOS)
         // Keyed on the show as well: a trimmed list payload may only gain its show link once
         // full metadata hydrates.
@@ -1146,6 +1151,10 @@ struct DetailView: View {
                 // control and made the adjacent watched action jump into its place.
                 Label(resumeLabel, systemImage: "play.fill")
                     .opacity(isResolvingPlayback ? 0 : 1)
+                    #if os(tvOS)
+                    // The button stays enabled while metadata loads, so show that it is not ready.
+                    .opacity(isLoadingMetadata ? 0.5 : 1)
+                    #endif
 
                 if isResolvingPlayback {
                     ProgressView()
@@ -1165,11 +1174,12 @@ struct DetailView: View {
         // Episode titles contain links above the actions. Select on arrival should play.
         .focused($tvPlayFocused)
         .accessibilityLabel(resumeLabel)
-        .accessibilityValue(isResolvingPlayback ? "Preparing video" : "")
-        // Disabling the focused action during resolution forces the focus engine onto the
-        // watched button before the player appears. The action guard above already rejects
-        // repeat presses, so retain focus until presentation completes.
-        .disabled(!metadataReadyForActions)
+        .accessibilityValue(isResolvingPlayback ? "Preparing video" : isLoadingMetadata ? "Loading" : "")
+        // Disabling the focused action moves focus to another control: the watched button while
+        // playback resolves, or the show link while a Previous/Next page loads (#659). The action
+        // guard above already rejects those presses, so keep focus here from the start. Focus
+        // then never has to be moved back after the viewer may have chosen something else.
+        .disabled(!metadataReadyForActions && !isLoadingMetadata)
         #else
         .disabled(isResolvingPlayback || !metadataReadyForActions)
         #endif
@@ -1327,9 +1337,7 @@ struct DetailView: View {
                                      DetailPlaybackLauncher.playbackController(
                                         remote: remote,
                                         item: playing,
-                                        appModel: appModel,
-                                        maxVideoBitrateKbps: activeMaxVideoBitrateKbps,
-                                        qualityDefaultsKey: appModel.activeStreamingQualityDefaultsKey)
+                                        appModel: appModel)
                                  },
                                  trickPlayProvider: mediaBrowserTrickPlayProvider(remote: remote, item: playing),
                                  onClose: { presentingPlayer = false })
@@ -1561,6 +1569,10 @@ struct DetailView: View {
         return (item, result.snapshot)
     }
 
+    #if os(tvOS)
+    private var isLoadingMetadata: Bool { metadataLoadingRatingKey != nil }
+    #endif
+
     private var metadataReadyForActions: Bool {
         metadataLoadingRatingKey == nil && detailed.ratingKey == activeVersionRatingKey
     }
@@ -1599,6 +1611,14 @@ struct DetailView: View {
         // relevant when launching the page item itself.
         let launchUsesPageMediaSelection = target == nil
         let launchMediaIndex = launchUsesPageMediaSelection ? selectedMediaIndex : 0
+        let launchStillCurrent: @MainActor @Sendable () -> Bool = {
+            isPageVisible
+                && playbackRequestID == requestID
+                && metadataReadyForActions
+                && actionBackend == launchBackend
+                && detailed.ratingKey == launchDetailKey
+                && (!launchUsesPageMediaSelection || selectedMediaIndex == launchMediaIndex)
+        }
         let span = PerformanceInstrumentation.begin(.playbackResolve,
                                                      backend: actionBackend.performanceLabel,
                                                      fields: [
@@ -1622,6 +1642,7 @@ struct DetailView: View {
                 let capturedContext = try DetailPlaybackLauncher.context(
                     backend: launchBackend, appModel: appModel)
                 openContext = capturedContext
+                let quality = await appModel.settledStreamingQuality()
                 let playbackItem = await DetailPlaybackLauncher.metadataItem(
                     ratingKey: launchRatingKey,
                     fallback: subject,
@@ -1630,11 +1651,7 @@ struct DetailView: View {
                     context: capturedContext,
                     appModel: appModel,
                     resumeRewindSeconds: resumeRewindSeconds)
-                let metadataRequestStillCurrent = playbackRequestID == requestID
-                    && metadataReadyForActions
-                    && actionBackend == launchBackend
-                    && detailed.ratingKey == launchDetailKey
-                    && (!launchUsesPageMediaSelection || selectedMediaIndex == launchMediaIndex)
+                let metadataRequestStillCurrent = launchStillCurrent()
                 guard DetailPlaybackLauncher.shouldContinueAfterMetadata(
                     requestStillCurrent: metadataRequestStillCurrent,
                     context: capturedContext,
@@ -1648,12 +1665,9 @@ struct DetailView: View {
                     context: capturedContext,
                     appModel: appModel,
                     mediaIndex: launchMediaIndex,
-                    maxVideoBitrateKbps: activeMaxVideoBitrateKbps)
-                let requestStillCurrent = playbackRequestID == requestID
-                    && metadataReadyForActions
-                    && actionBackend == launchBackend
-                    && detailed.ratingKey == launchDetailKey
-                    && (!launchUsesPageMediaSelection || selectedMediaIndex == launchMediaIndex)
+                    quality: quality,
+                    requestStillCurrent: launchStillCurrent)
+                let requestStillCurrent = launchStillCurrent()
                 let accepted = await DetailPlaybackLauncher.acceptInitialOpen(
                     opened,
                     requestStillCurrent: requestStillCurrent,
@@ -1676,11 +1690,7 @@ struct DetailView: View {
                     "play_method": opened.playMethod,
                 ])
             } catch {
-                let requestStillCurrent = playbackRequestID == requestID
-                    && metadataReadyForActions
-                    && actionBackend == launchBackend
-                    && detailed.ratingKey == launchDetailKey
-                    && (!launchUsesPageMediaSelection || selectedMediaIndex == launchMediaIndex)
+                let requestStillCurrent = launchStillCurrent()
                 guard DetailPlaybackLauncher.shouldSurfaceOpenFailure(
                     requestStillCurrent: requestStillCurrent,
                     context: openContext,

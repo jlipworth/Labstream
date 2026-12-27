@@ -100,7 +100,7 @@ enum MediaArtwork {
                                                    imagePath: path,
                                                    width: pixelWidth,
                                                    height: pixelHeight) else { return nil }
-            return URLRequest(url: url)
+            return URLRequest(url: url, timeoutInterval: PlexRequest.browseTimeout)
         }
     }
 }

@@ -11,6 +11,8 @@ public enum PlaybackExplanationProvenance: String, Sendable, Equatable, CaseIter
 /// The active playback lane. These values deliberately describe media work rather than a
 /// backend endpoint or session so they are safe to include in diagnostics exports.
 public enum PlaybackExplanationLane: String, Sendable, Equatable {
+    /// Nothing has been negotiated yet, or the last answer no longer applies (#654).
+    case notChosen = "not_chosen"
     case directPlay = "direct_play"
     case directStream = "direct_stream"
     case audioOnlyTranscode = "audio_only_transcode"
@@ -174,6 +176,8 @@ public struct PlaybackExplanation: Sendable, Equatable {
 
     public var headline: String {
         switch lane {
+        case .notChosen:
+            "No playback method has been chosen"
         case .directPlay:
             "Playing the original file"
         case .directStream:
@@ -190,6 +194,8 @@ public struct PlaybackExplanation: Sendable, Equatable {
             "The server selected a transcode"
         }
     }
+
+    public static let notChosen = PlaybackExplanation(lane: .notChosen, evidence: [])
 
     /// The normal player UI intentionally shows no more than two useful reasons.
     public var conciseReasons: [PlaybackExplanationEvidence] {
@@ -221,6 +227,8 @@ public struct PlaybackExplanation: Sendable, Equatable {
         }
 
         switch lane {
+        case .notChosen:
+            break
         case .directPlay:
             facts.append(.init(reason: .originalFile, provenance: decision == nil ? .inferred : .serverReported))
         case .directStream:

@@ -11,6 +11,13 @@ enum PlaybackRestartIntent: CaseIterable, Sendable {
     /// on segment delivery after a long pause). Bounded by `PlexSessionExpiryReopenPolicy`.
     case sessionExpiredReopen
 
+    var isAskedByViewer: Bool {
+        switch self {
+        case .subtitleTrackChange, .audioTrackChange, .qualityChange, .explicitRetry: true
+        case .adaptiveBitrate, .sessionExpiredReopen: false
+        }
+    }
+
     var plan: PlaybackRestartPlan {
         switch self {
         case .subtitleTrackChange, .audioTrackChange, .qualityChange, .adaptiveBitrate, .sessionExpiredReopen:

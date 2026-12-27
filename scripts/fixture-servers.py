@@ -17,6 +17,8 @@ media from fixture_media.py with a pinned image, and `up` fails if a server then
 that differs from the checked-in manifest. Item IDs and tokens do differ between machines, so tests
 must read them from state.json or the env files. After an intended change to the media, run
 `reset`, then `verify --update`.
+
+`up`, `reset`, `rewind` and `down` take turns when several run at once with the same cache directory.
 """
 from __future__ import annotations
 
@@ -41,6 +43,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import fixture_media as media
+from cache_lock import lock
 
 CACHE = Path(os.environ.get("LABSTREAM_FIXTURE_CACHE", "~/.cache/labstream/fixture-servers")).expanduser()
 MANIFEST = Path(__file__).with_name("fixture-servers-manifest.json")
@@ -491,6 +494,7 @@ def running() -> dict[str, str]:
 
 
 def remove() -> None:
+    media.remove_encoder(CACHE)
     names = docker("ps", "-aq", "--filter", f"label={LABEL}").split()
     if names:
         docker("rm", "-f", "-v", *names)
@@ -498,9 +502,24 @@ def remove() -> None:
 
 
 def private_write(path: Path, content: str) -> None:
+    """Replace the file in one step, so a killed run cannot leave half of it."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.touch(mode=0o600)
-    path.write_text(content)
+    partial = path.with_name(f"{path.name}.partial")
+    partial.unlink(missing_ok=True)
+    partial.touch(mode=0o600)
+    partial.write_text(content)
+    os.replace(partial, path)
+
+
+def discard(folder: Path) -> None:
+    """Delete a generated folder. It loses its final name first, so a killed run cannot leave part of it there."""
+    partial = folder.with_suffix(".partial")
+    if folder != partial:
+        if partial.exists():
+            shutil.rmtree(partial)
+        folder.rename(partial)
+    if partial.exists():
+        shutil.rmtree(partial)
 
 
 def env_files(state: dict) -> dict[str, dict[str, str]]:
@@ -510,6 +529,7 @@ def env_files(state: dict) -> dict[str, dict[str, str]]:
         "plex": {
             "PLEX_LIVE_SERVER": plex["url"], "PLEX_LIVE_TOKEN": plex["token"],
             "PLEX_LIVE_METADATA_KEY": movie("Amber Coast"),
+            "PLEX_LIVE_HDR_METADATA_KEY": movie("Basalt Ridge"),
             "PLEX_LIVE_SUBTITLE_METADATA_KEY": movie("Fen Light"),
             "PLEX_LIVE_SIDECAR_SUBTITLE_METADATA_KEY": movie("Amber Coast"),
             "PLEX_LIVE_SUBTITLE_OFF_QUERY": "Fen Light", "PLEX_LIVE_SECTION_KEY": plex["sections"]["Movies"],
@@ -544,7 +564,7 @@ def up() -> int:
     keep = {root, *map(snapshot, IMAGES)}
     for stale in [*CACHE.glob("media-*"), *CACHE.glob("states/*")]:
         if stale not in keep:
-            shutil.rmtree(stale)
+            discard(stale)
     for backend, values in env_files(state).items():
         private_write(CACHE / f"{backend}-live.env", "".join(f"{k}={shlex.quote(v)}\n" for k, v in values.items()))
     private_write(state_file(), json.dumps(state, indent=2))
@@ -592,20 +612,21 @@ def main() -> int:
         return 0
     if args.command == "status":
         return status()
-    if args.command == "rewind":
-        state = load_state()
-        if not state:
-            raise SystemExit("Run scripts/fixture-servers.py up first.")
-        with concurrent.futures.ThreadPoolExecutor(len(IMAGES)) as pool:
-            list(pool.map(lambda backend: reset_progress(backend, state[backend]), IMAGES))
-        return 0
     if args.command == "verify":
         if not load_state():
             raise SystemExit("Run scripts/fixture-servers.py up first.")
         return verify(load_state(), args.update)
-    if args.command in ("down", "reset"):
-        remove()
-    return up() if args.command in ("up", "reset") else 0
+    with lock(CACHE, f"fixture-servers.py {args.command}"):
+        if args.command == "rewind":
+            state = load_state()
+            if not state:
+                raise SystemExit("Run scripts/fixture-servers.py up first.")
+            with concurrent.futures.ThreadPoolExecutor(len(IMAGES)) as pool:
+                list(pool.map(lambda backend: reset_progress(backend, state[backend]), IMAGES))
+            return 0
+        if args.command in ("down", "reset"):
+            remove()
+        return up() if args.command in ("up", "reset") else 0
 
 
 if __name__ == "__main__":

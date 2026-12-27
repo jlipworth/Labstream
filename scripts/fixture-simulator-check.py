@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -50,14 +51,15 @@ def active_simulators() -> dict[str, str]:
     return {device["udid"]: device["name"] for devices in runtimes for device in devices if device["state"] != "Shutdown"}
 
 
-def runner_environment() -> dict[str, str]:
+def runner_environment(proxies: dict[str, FaultProxy]) -> dict[str, str]:
     """xcodebuild passes TEST_RUNNER_ variables to the tests. These are throwaway local values."""
     arguments = {backend: output(SERVERS, "launch-args", backend).split() for backend in ("plex", "jellyfin", "emby")}
     jellyfin = arguments["jellyfin"]
     values = {f"LABSTREAM_FIXTURE_ARGS_{backend.upper()}": " ".join(parts) for backend, parts in arguments.items()}
     for backend, parts in arguments.items():  # Tests that need a failed or slow request use these addresses.
         upstream = urlsplit(parts[parts.index("--fixture-server-url") + 1]).port
-        values[f"LABSTREAM_FIXTURE_FAULTS_{backend.upper()}"] = f"http://127.0.0.1:{FaultProxy(upstream).server_port}"
+        proxies[backend] = FaultProxy(upstream)
+        values[f"LABSTREAM_FIXTURE_FAULTS_{backend.upper()}"] = f"http://127.0.0.1:{proxies[backend].server_port}"
     values |= {"LABSTREAM_LIVE_CATALOG_ALLOWED": "1", "LABSTREAM_LIVE_LIBRARY": "Movies", "LABSTREAM_LIVE_TITLE": "Amber Coast",
                "LABSTREAM_LIVE_AUTH_SERVER": jellyfin[jellyfin.index("--fixture-server-url") + 1],
                "LABSTREAM_LIVE_AUTH_USERNAME": "fixture", "LABSTREAM_LIVE_AUTH_PASSWORD": "fixture-password"}
@@ -124,14 +126,16 @@ def main() -> int:
                 if subprocess.run([*common, "build-for-testing"], cwd=REPO, stdout=log, stderr=log, pass_fds=(lease,)).returncode:
                     raise SystemExit(f"Build failed. See {log.name}")
     # Look for other simulators while holding the lease, so none can start in between.
-    with acquire(default_path(), lane, LEASE_WAIT_SECONDS):
+    result = {}
+    with acquire(default_path(), lane, LEASE_WAIT_SECONDS, result):
         active = active_simulators()
         if active.pop(simulator, None):  # Left on by an earlier step in this worktree.
             output("xcrun", "simctl", "shutdown", simulator)
         if active:
             raise SystemExit(f"{', '.join(active.values())} is active. Wait for its owner, then rerun with --skip-build.")
-        output(SERVERS, "rewind")
-        environment = runner_environment()
+        subprocess.run([SERVERS, "rewind"], check=True)  # Shows its message when it waits for another command.
+        proxies: dict[str, FaultProxy] = {}
+        environment = runner_environment(proxies)
         arguments = [environment[f"TEST_RUNNER_LABSTREAM_FIXTURE_ARGS_{name}"].split() for name in ("PLEX", "JELLYFIN", "EMBY")]
         containers = Path.home() / f"Library/Developer/CoreSimulator/Devices/{simulator}/data/Containers/Data/Application"
         for preferences in containers.glob("*/Library/Preferences/org.labstream.Labstream.plist"):  # Safe while shut down.
@@ -139,12 +143,18 @@ def main() -> int:
         if args.platform == "visionos":  # Screenshots taken inside a visionOS test are black.
             environment |= ui_checkpoint_driver.runner_environment({ui_checkpoint_driver.CHECKPOINT_ENV: str(checkpoints)})
         try:
-            code, _ = ui_checkpoint_driver.run(
+            result["exit_code"], _ = ui_checkpoint_driver.run(
                 [*common, "-resultBundlePath", str(results / "result.xcresult"), "test-without-building"],
                 checkpoint_dir=checkpoints, on_checkpoint=capture, log_path=results / "test-without-building.log",
                 env=environment, cwd=REPO)
         finally:
             subprocess.run(["xcrun", "simctl", "shutdown", simulator], capture_output=True)
+        for backend, proxy in proxies.items():
+            if proxy.requests:  # Only the tests that use these proxies.
+                log = "\n".join(map(json.dumps, proxy.requests))
+                (results / f"requests-{backend}.jsonl").write_text(re.sub(r"((?:api_key|Token)=)[^&\"]+", r"\1x", log))
+        for log in containers.glob("*/Library/Application Support/Labstream/Diagnostics/app-diagnostics.jsonl"):
+            shutil.copy2(log, results)  # Written only by tests that turn diagnostics on.
     if args.platform != "visionos":
         subprocess.run(["xcrun", "xcresulttool", "export", "attachments", "--path", str(results / "result.xcresult"),
                         "--output-path", str(screenshots)], capture_output=True)
@@ -154,7 +164,7 @@ def main() -> int:
         print(f"  {failure['testName']}: {failure['failureText']}")
     print(f"Screenshots and logs: {results}")
     # A skipped test means the servers or arguments never reached it.
-    return 1 if code or summary["skippedTests"] or not summary["passedTests"] else 0
+    return 1 if result["exit_code"] or summary["skippedTests"] or not summary["passedTests"] else 0
 
 
 if __name__ == "__main__":

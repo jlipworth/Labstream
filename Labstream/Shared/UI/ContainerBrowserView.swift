@@ -30,6 +30,8 @@ struct ContainerBrowserView: View {
     @State private var tvContentWidth: CGFloat = 0
     @FocusState private var seasonFocus: Int?
     #endif
+    /// Counts in-place refreshes, which only Apple TV does.
+    @State private var refreshCount = 0
     #if !os(tvOS)
     @State private var showingSeasonDownloadPlanner = false
     /// B70: the backend the season planner was opened for, captured at the tap.
@@ -205,7 +207,8 @@ struct ContainerBrowserView: View {
         #endif
         .id(collectionLoadIdentity)
         .task(id: collectionLoadIdentity) { await loadCollection() }
-        .refreshable { await loadCollection(force: true) }
+        // Unstructured, so a redraw that cancels the refresh task cannot leave the grid unloaded.
+        .refreshable { await Task { await loadCollection(force: true) }.value }
     }
 
     private var collectionColumns: [GridItem] {
@@ -254,7 +257,7 @@ struct ContainerBrowserView: View {
                 }
                 .cardLink()
                 .focused($seasonFocus, equals: index)
-                .videoCardContextMenu(for: child)
+                .videoCardContextMenu(for: child, refreshCount: refreshCount)
             }
         }
         .modifier(TVFirstCardFocus(focus: $seasonFocus))
@@ -304,7 +307,7 @@ struct ContainerBrowserView: View {
                     EpisodeRow(episode: episode)
                 }
                 .cardLink(cornerRadius: DS.Radius.card)
-                .videoCardContextMenu(for: episode)
+                .videoCardContextMenu(for: episode, refreshCount: refreshCount)
             }
         }
         .modifier(ContainerPagePadding(compactWidth: compactWidth))
@@ -331,7 +334,7 @@ struct ContainerBrowserView: View {
                                                                     collectionId: container.ratingKey,
                                                                     containerStart: start,
                                                                     containerSize: limit)
-                    let resp = try await appModel.client.send(req, as: MetadataResponse.self)
+                    let resp = try await appModel.sendPlexBrowse(req, as: MetadataResponse.self)
                     return LibraryPagingPage(items: resp.mediaContainer.metadata,
                                              reportedTotal: resp.mediaContainer.totalSize)
                 case .jellyfin, .emby:
@@ -370,6 +373,17 @@ struct ContainerBrowserView: View {
         // Always reload when this browser appears. Season/episode payloads are small, and this
         // avoids keeping a stale, duplicated child snapshot alive across navigation restoration
         // or backend/model changes.
+        #if os(tvOS)
+        // Back returns focus to the row the viewer left, so that row must still exist (#659).
+        // Refresh a loaded list in place, and keep it if the refresh fails.
+        if loadState == .loaded, !children.isEmpty {
+            if let refreshed = try? await Self.fetchChildren(of: container, appModel: appModel) {
+                children = refreshed
+                refreshCount += 1
+            }
+            return
+        }
+        #endif
         children = []
         loadState = .loading
         do {

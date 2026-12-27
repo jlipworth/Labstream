@@ -22,11 +22,14 @@ struct MediaSessionStatus: Sendable, Equatable {
     let isOpen: Bool
     /// How many times the upstream socket has been rotated this session (#33 recovery count).
     let rotateCount: Int
+    /// Loopback connections accepted and not finished yet.
+    let openConnections: Int
 
-    init(generation: Int, isOpen: Bool, rotateCount: Int) {
+    init(generation: Int, isOpen: Bool, rotateCount: Int, openConnections: Int) {
         self.generation = generation
         self.isOpen = isOpen
         self.rotateCount = rotateCount
+        self.openConnections = openConnections
     }
 }
 #endif

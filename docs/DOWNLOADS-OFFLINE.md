@@ -58,6 +58,13 @@ launch factory, with position saving and actual-playing verification as separate
 | Jellyfin | Original is static/range-resumable. Compatible remux and capped transcode are live forward-only streams. |
 | Emby | Original, reusable existing version, and completed Convert output are static. Compatible remux is live forward-only; a requested transcode is normally rerouted through persistent Convert-then-static. |
 
+The Emby download sheet shows its choices once the server has negotiated them, then looks for
+converted copies in the background: one look, an item refresh, a second look, and a last look five
+seconds later. A copy it finds is added below the other choices and does not change the current pick.
+Closing the sheet or starting a download stops the search. A Convert started before the search ends
+runs its own look, refresh and polling before it creates a job, so it reuses a matching copy.
+Season planning looks once and does not refresh or wait.
+
 ## Transfer lifecycle
 
 Each download row persists a **lifecycle** and an **attempt history**. Every change to them goes
@@ -176,6 +183,20 @@ Rules that follow from this:
     ([#627](https://github.com/jlipworth/Labstream/issues/627)).
   - The watchdog charges a restart after the verdict commits. Capture reserves the attempt
     before the filesystem move so the watchdog cannot cancel a finished body in that window.
+- **A whole-file response waits for the working path the same way.** A server can answer a range
+  request with HTTP 200 and the whole file, which replaces the working file.
+  - If another writer still holds the path when the wait ends, the body is parked in the ledger
+    that forward-only bodies use. The release of the lease or the five-second retry runs it
+    again, without another download
+    ([#516](https://github.com/jlipworth/labstream/issues/516)).
+  - Every retry repeats all the checks: attempt ownership, train, halt, validator and length.
+  - While it waits, the session reports the row as owned work, so refresh and reconcile neither
+    restart nor fail it. A pause takes effect at once and keeps the body, which is written when
+    the path is free. The row stays paused, and Resume then only has to validate the file.
+  - Delete, Cancel, a new attempt, or a sign-out that retires the train makes the body obsolete.
+    Its next retry deletes the file and its claim even if the path is still busy.
+  - The body waits in `tmp/` and does not survive the process. Launch sweeps it and the row
+    continues from its durable checkpoint.
 - **Reconcile asks the session what it owns when it decides.** Its live keys are a snapshot
   reattach took earlier. For an active row (never a paused one) reconcile also counts work the
   session owns at that moment: a finished body queued for its append, a delayed retry, a request
@@ -252,6 +273,16 @@ not a library rebuild every 15 s for as long as it transfers.
 A dip in a Range attempt's reported bytes resets its window only when bodies that finished but are
 not yet appended cannot explain the whole dip, so the total survives 512 MiB segment boundaries
 (#416; `DownloadLiveRangeProgressPolicy`). All measurement state is memory-only.
+
+Speed, ETA and stall decisions use the download clock (`DownloadElapsedTime`), which counts seconds
+since the process started reading it, so setting the system clock cannot change them (#510). It keeps
+counting while the device sleeps: that is how a callback after a wake is recognised as late. Stall
+checks do not count sleep. The first check after one gives each forward-only stream a full new 90 s
+interval, and so does the first check after a gap of 30 s or more, which means the app was suspended
+(checks normally run every 15 s). A dead stream on a device that keeps sleeping is therefore judged
+only after 90 s awake without a break. Restart counts are kept. A reading means nothing to the next
+process, so it is never saved, and a relaunch starts every interval again. Saved timestamps, server
+deadlines, retry-at times and log times stay on the system clock.
 
 For the shared pre-overhaul transport crawl reported in #409, static closed ranges have a
 bounded foreground experiment. After authoritative reconciliation and ten seconds of settling,
@@ -457,7 +488,12 @@ User-facing expectations worth setting (the "downloads disclaimer"):
   within ±16 px and container bitrate within ×1.10 of the video cap plus 768 kbps, and
   original-quality requests must land at the source height. `OptimizedVersionMatch` owns this
   rule, so a 1080p/8 Mbps retry never silently reuses an older 720p render.
-- Plex queue inspection distinguishes a present item, proven absence, and unavailable inspection.
+- Plex queue inspection distinguishes a present item, proven absence, and unavailable inspection
+  (`PlexOptimizeQueue`). Checked against Plex 1.43.6: an empty queue is `size: 0` with no `Item`
+  list and counts as proven absence, and a job stays `pending` while Plex converts it. A request
+  Plex cannot use ends as `failed`; a conversion that fails ends as `complete` with
+  `itemsFailedCount`, and cleanup leaves that entry in the list. A freshly started server waits
+  about two minutes before its first conversion.
   Only proven absence plus a successful metadata inspection can create a job. Immediately before
   dispatch, the row durably records a 3-minute visibility grace. Relaunch preserves that timestamp:
   absence during the grace keeps inspecting without another create; proven absence after it fails
@@ -467,6 +503,14 @@ User-facing expectations worth setting (the "downloads disclaimer"):
   nothing is rendered: a matching finished render (for example one that waited for a transfer
   slot across a relaunch) is adopted even past it (#414). Static handoff uses the live
   server lane on which the rendered Part was observed.
+- Retry of a failed Plex preparation looks its own job up by queue title (`PlexPrepJobPolicy`, #478).
+  A waiting or rendering job is picked up again under the same title, with a new 24-hour deadline.
+  So is a finished one, and one the app cannot look up because the queue is unreadable. A job that
+  failed, is gone, or finished but never listed its version within the indexing grace is replaced. A create sent less than three
+  minutes ago is given time to appear first. Retry on a different Plex server does nothing and says
+  the original server is needed. When a row adopts a matching version that its own job did not make,
+  its own unfinished job is cancelled through the cleanup journal. If a cancel cannot be saved, the
+  Retry or hand-off stops and the row keeps its job.
 - Fresh Plex and Emby preparation starts return after registering their poller tasks. Delete
   cancels those tasks. Emby reuse and completed conversions share one handoff that detaches its
   own poller before releasing prep bookkeeping, then starts the existing-version static lane.
@@ -519,7 +563,7 @@ Each intent records why it exists:
 | --- | --- | --- |
 | Row deletion | Delete, before the row is removed | the row's removal has committed |
 | Terminal release | Launch/backend-switch sweep for a terminal row's handles | the row is terminal and not protecting the job for Retry, or the row is gone |
-| Abandonment | Superseded negotiations, stale creates, duplicate jobs, the 24-hour Convert expiry, abandoned Plex seeds, stale optimize-job sweeps | whenever the ownership recheck passes |
+| Abandonment | Superseded negotiations, stale creates, duplicate jobs, the 24-hour Convert expiry, abandoned Plex seeds, stale optimize-job sweeps, a Plex job that Retry replaced or a hand-off did not use | whenever the ownership recheck passes |
 
 The runner executes nothing while a row's deletion is staged, in flight, or failed. Just before
 each server call it re-checks ownership: another row's PlaySessionId, Convert job, queue title,
@@ -774,7 +818,7 @@ instead of turning unknown side assets or reservations into false zeroes.
 Every download start goes through one admission window (`DownloadAdmissionPolicy`, driven by
 `DownloadAdmissionCoordinator`): single taps, season rows, Resume All, a row's Resume or Retry,
 automatic static range resumes and stalled-stream restarts. (A Jellyfin or Emby forward-only
-stream with no byte progress for 90 s is restarted from byte 0 at most twice before a replacement
+stream with no byte progress for 90 s, not counting sleep, is restarted from byte 0 at most twice before a replacement
 passes the most bytes any earlier attempt reached: bytes a replacement replays up to that
 high-water mark do not give the budget back. The next stall fails the row as stalled with a
 retryable reason and no admission request, so the user retries it, and a user Retry or Resume

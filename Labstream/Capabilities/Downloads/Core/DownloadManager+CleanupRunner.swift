@@ -133,7 +133,10 @@ extension DownloadManager {
 
     /// Submission is cheap; a bounded observation is the only durability receipt. Late completion
     /// remains replayable by the runner and never authorizes a caller's speculative DELETE.
-    func journalCleanupAbandonments(_ intents: [DurableDownloadCleanupIntent], reason: String) async -> Bool {
+    /// A caller whose row still names the resource passes `kicksRunner: false` and kicks once the row
+    /// lets go; a pass before that would only find the claim and wait.
+    func journalCleanupAbandonments(_ intents: [DurableDownloadCleanupIntent], reason: String,
+                                    kicksRunner: Bool = true) async -> Bool {
         guard !intents.isEmpty else { return true }
         let work = DownloadStoreWork { [cleanupIntentJournal] in cleanupIntentJournal.ensureAll(intents) }
         guard await work.resolve(deadline: .after(30), timedOut: { false }) else {
@@ -144,7 +147,7 @@ extension DownloadManager {
         }
         // Recheck the captured server/account after suspension. Row ownership is re-evaluated by
         // the runner immediately before cleanup, including newly adopted/replaced resources.
-        if !Task.isCancelled, intents.contains(where: { intent in
+        if kicksRunner, !Task.isCancelled, intents.contains(where: { intent in
             appModel.backendSession(for: intent.backend).map { intent.matches(session: $0) } == true
         }) { cleanupRunner?.kick(reason: reason) }
         return true
@@ -156,7 +159,7 @@ extension DownloadManager {
     func cleanupSession(kind: DownloadBackendKind, server: URL, token: String,
                         userID: String?) -> BackendSession {
         if let live = appModel.backendSession(for: kind),
-           BackendURLIdentity.sameBaseURL(live.baseURL, server) {
+           appModel.isServerAddress(server, for: kind) {
             let sameUser: Bool
             switch (userID, live.userID) {
             case (nil, _): sameUser = kind == .plex
@@ -442,7 +445,7 @@ extension DownloadManager {
             do {
                 let request = try EmbyConvertRequest.jobListRequest(
                     server: live.baseURL, token: live.token, identity: identityHeaders)
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await ServerSession.shared.data(for: request)
                 guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                     return .failed
                 }
@@ -488,7 +491,7 @@ extension DownloadManager {
                 let request = try EmbyConvertRequest.deleteJobRequest(
                     server: live.baseURL, token: live.token, identity: identityHeaders,
                     jobId: jobToCancel)
-                let (_, response) = try await URLSession.shared.data(for: request)
+                let (_, response) = try await ServerSession.shared.data(for: request)
                 guard let http = response as? HTTPURLResponse,
                       (200..<300).contains(http.statusCode) || [404, 410].contains(http.statusCode)
                 else { return .failed }

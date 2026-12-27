@@ -400,7 +400,7 @@ struct SettingsView: View {
         case .jellyfin, .emby:
             let backendName = appModel.activeBackend.displayName
             let skipNote = appModel.activeBackend == .jellyfin ? " Skip modes are honored when marker data exists." : ""
-            return "\(active) \(backendName) currently uses the Internet/Remote cap. Adaptive Bitrate may reopen transcoded streams at a lower or higher capped quality after sustained stalls or healthy playback. \(spotlightNote)\(skipNote)"
+            return "\(active) Home/Local applies when your \(backendName) server is on the same Wi-Fi or Ethernet network as this device; Internet/Remote applies otherwise, including over a VPN. Adaptive Bitrate may reopen transcoded streams at a lower or higher capped quality after sustained stalls or healthy playback. \(spotlightNote)\(skipNote)"
         }
     }
 
@@ -515,6 +515,7 @@ struct SettingsView: View {
                     LabeledContent("Connection", value: url.absoluteString)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .onChange(of: url) { connectionStatus = .unknown }
                     connectionStatusRow
                 }
                 Button {

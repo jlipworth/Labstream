@@ -122,6 +122,11 @@ struct ArtworkLocalAuthority: Hashable,
 /// becomes loggable pipeline identity.
 private struct ArtworkOriginIdentity: Hashable, Sendable {
     let digest: Data
+
+    /// For images whose bytes are already in memory. They need no server, so they have their own
+    /// slots and never wait for downloads.
+    static let memory = ArtworkOriginIdentity(digest: Data(SHA256.hash(
+        data: Data("labstream-memory-artwork-origin-v1".utf8))))
 }
 
 /// One resolved, authenticated artwork request.
@@ -267,8 +272,8 @@ struct ArtworkPipelineResponse: Sendable,
                                 CustomDebugStringConvertible,
                                 CustomReflectable {
     let image: DecodedImage
-    /// Original encoded bytes retained only for system AVMetadataItem artwork publication.
-    let encodedData: Data
+    /// The original bytes, only when the caller asked for them. The decoded cache never keeps them.
+    let encodedData: Data?
     /// ImageIO uniform type identifier for the original bytes (for example public.jpeg/png).
     let encodedTypeIdentifier: String?
     let byteCount: Int
@@ -307,6 +312,23 @@ struct ArtworkPipelineResponse: Sendable,
                    "encodedData": "<redacted>",
                ],
                displayStyle: .struct)
+        #endif
+    }
+
+    fileprivate func withEncodedData(_ encodedData: Data) -> ArtworkPipelineResponse {
+        #if DEBUG || PERFORMANCE_AUDIT
+        ArtworkPipelineResponse(image: image,
+                                encodedData: encodedData,
+                                encodedTypeIdentifier: encodedTypeIdentifier,
+                                byteCount: byteCount,
+                                statusCode: statusCode,
+                                delivery: delivery)
+        #else
+        ArtworkPipelineResponse(image: image,
+                                encodedData: encodedData,
+                                encodedTypeIdentifier: encodedTypeIdentifier,
+                                byteCount: byteCount,
+                                statusCode: statusCode)
         #endif
     }
 
@@ -414,9 +436,12 @@ final class ArtworkPipeline: Sendable {
     }
     #endif
 
+    /// `includeEncodedData` also returns the original bytes. If only the decoded image is still
+    /// cached, that loads the artwork again.
     func fetch(_ descriptor: ArtworkRequestDescriptor,
-               priority: ArtworkPriority = .visible) async throws -> ArtworkPipelineResponse {
-        try await core.fetch(descriptor, priority: priority)
+               priority: ArtworkPriority = .visible,
+               includeEncodedData: Bool = false) async throws -> ArtworkPipelineResponse {
+        try await core.fetch(descriptor, priority: priority, includeEncodedData: includeEncodedData)
     }
 
     /// Clear positive and negative memory state. Existing consumers are allowed to finish so a
@@ -468,6 +493,7 @@ private actor ArtworkPipelineCore {
 
     private struct Waiter {
         let continuation: CheckedContinuation<ArtworkPipelineResponse, Error>
+        let includeEncodedData: Bool
         #if DEBUG || PERFORMANCE_AUDIT
         let delivery: ArtworkDeliveryProvenance
         #endif
@@ -495,7 +521,7 @@ private actor ArtworkPipelineCore {
              compressedSeed: Data?) {
             self.descriptor = descriptor
             identity = descriptor.taskIdentity
-            origin = descriptor.origin
+            origin = compressedSeed == nil ? descriptor.origin : .memory
             self.priority = priority
             self.sequence = sequence
             self.cacheEpoch = cacheEpoch
@@ -541,7 +567,8 @@ private actor ArtworkPipelineCore {
     }
 
     func fetch(_ descriptor: ArtworkRequestDescriptor,
-               priority: ArtworkPriority) async throws -> ArtworkPipelineResponse {
+               priority: ArtworkPriority,
+               includeEncodedData: Bool) async throws -> ArtworkPipelineResponse {
         let waiterID = UUID()
         // Clear establishes a hard join boundary: consumers already waiting may finish, but a
         // post-clear consumer must not join their pre-clear bytes.
@@ -553,6 +580,7 @@ private actor ArtworkPipelineCore {
                          priority: priority,
                          waiterID: waiterID,
                          flightKey: flightKey,
+                         includeEncodedData: includeEncodedData,
                          continuation: continuation)
             }
         } onCancel: {
@@ -581,6 +609,7 @@ private actor ArtworkPipelineCore {
                           priority: ArtworkPriority,
                           waiterID: UUID,
                           flightKey: FlightKey,
+                          includeEncodedData: Bool,
                           continuation: CheckedContinuation<ArtworkPipelineResponse, Error>) {
         guard !Task.isCancelled else {
             continuation.resume(throwing: CancellationError())
@@ -588,13 +617,17 @@ private actor ArtworkPipelineCore {
         }
 
         let identity = descriptor.taskIdentity
-        if let cached = decodedCache.value(for: identity) {
-            #if DEBUG || PERFORMANCE_AUDIT
-            continuation.resume(returning: cached.withDelivery(.decodedCache))
-            #else
-            continuation.resume(returning: cached)
-            #endif
-            return
+        if var cached = decodedCache.value(for: identity) {
+            let encodedData = includeEncodedData ? compressedCache.value(for: identity) : nil
+            if let encodedData { cached = cached.withEncodedData(encodedData) }
+            if !includeEncodedData || encodedData != nil {
+                #if DEBUG || PERFORMANCE_AUDIT
+                continuation.resume(returning: cached.withDelivery(.decodedCache))
+                #else
+                continuation.resume(returning: cached)
+                #endif
+                return
+            }
         }
 
         if let negative = negativeCache.value(for: identity) {
@@ -609,9 +642,10 @@ private actor ArtworkPipelineCore {
             flight.priority = max(flight.priority, priority)
             #if DEBUG || PERFORMANCE_AUDIT
             flight.waiters[waiterID] = Waiter(continuation: continuation,
+                                              includeEncodedData: includeEncodedData,
                                               delivery: .inFlightJoin)
             #else
-            flight.waiters[waiterID] = Waiter(continuation: continuation)
+            flight.waiters[waiterID] = Waiter(continuation: continuation, includeEncodedData: includeEncodedData)
             #endif
             admit(origin: flight.origin)
             return
@@ -627,9 +661,10 @@ private actor ArtworkPipelineCore {
         let delivery: ArtworkDeliveryProvenance = flight.compressedSeed == nil
         ? descriptor.uncachedDelivery
         : .compressedCacheDecode
-        flight.waiters[waiterID] = Waiter(continuation: continuation, delivery: delivery)
+        flight.waiters[waiterID] = Waiter(continuation: continuation, includeEncodedData: includeEncodedData,
+                                          delivery: delivery)
         #else
-        flight.waiters[waiterID] = Waiter(continuation: continuation)
+        flight.waiters[waiterID] = Waiter(continuation: continuation, includeEncodedData: includeEncodedData)
         #endif
         flights[flightKey] = flight
         admit(origin: flight.origin)
@@ -719,10 +754,12 @@ private actor ArtworkPipelineCore {
                 negativeCache.removeValue(for: identity)
             }
             for waiter in flight.waiters.values {
+                let response = waiter.includeEncodedData
+                    ? loaded.response.withEncodedData(loaded.compressedData) : loaded.response
                 #if DEBUG || PERFORMANCE_AUDIT
-                waiter.continuation.resume(returning: loaded.response.withDelivery(waiter.delivery))
+                waiter.continuation.resume(returning: response.withDelivery(waiter.delivery))
                 #else
-                waiter.continuation.resume(returning: loaded.response)
+                waiter.continuation.resume(returning: response)
                 #endif
             }
 
@@ -792,14 +829,14 @@ private actor ArtworkPipelineCore {
         try Task.checkCancellation()
         #if DEBUG || PERFORMANCE_AUDIT
         let response = ArtworkPipelineResponse(image: decoded.image,
-                                               encodedData: data,
+                                               encodedData: nil,
                                                encodedTypeIdentifier: decoded.typeIdentifier,
                                                byteCount: data.count,
                                                statusCode: 200,
                                                delivery: descriptor.uncachedDelivery)
         #else
         let response = ArtworkPipelineResponse(image: decoded.image,
-                                               encodedData: data,
+                                               encodedData: nil,
                                                encodedTypeIdentifier: decoded.typeIdentifier,
                                                byteCount: data.count,
                                                statusCode: 200)
@@ -811,9 +848,7 @@ private actor ArtworkPipelineCore {
     private nonisolated static func decodedCost(_ response: ArtworkPipelineResponse) -> Int {
         let (pixelBytes, pixelOverflow) = response.image.cgImage.bytesPerRow
             .multipliedReportingOverflow(by: response.image.cgImage.height)
-        guard !pixelOverflow else { return Int.max }
-        let (total, totalOverflow) = pixelBytes.addingReportingOverflow(response.encodedData.count)
-        return totalOverflow ? Int.max : max(1, total)
+        return pixelOverflow ? Int.max : max(1, pixelBytes)
     }
 }
 
