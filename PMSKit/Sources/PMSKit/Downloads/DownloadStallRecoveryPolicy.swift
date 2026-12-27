@@ -31,8 +31,8 @@ public enum DownloadStallRecoveryPolicy {
 
     public static func shouldRestartForwardOnlyStream(record: DownloadRecord,
                                                       active: Bool,
-                                                      lastForwardProgressAt: Date?,
-                                                      now: Date,
+                                                      lastForwardProgressAt: DownloadElapsedTime?,
+                                                      now: DownloadElapsedTime,
                                                       restartAttempts: Int,
                                                       stallTimeout: TimeInterval = defaultForwardOnlyStallTimeout,
                                                       maxRestartAttempts: Int = defaultMaxAutomaticRestarts) -> Bool {
@@ -48,8 +48,8 @@ public enum DownloadStallRecoveryPolicy {
     /// "Updating speed…" up for the rows that move. It fails as stalled and waits for a user Retry.
     public static func shouldFailForwardOnlyStream(record: DownloadRecord,
                                                    active: Bool,
-                                                   lastForwardProgressAt: Date?,
-                                                   now: Date,
+                                                   lastForwardProgressAt: DownloadElapsedTime?,
+                                                   now: DownloadElapsedTime,
                                                    restartAttempts: Int,
                                                    stallTimeout: TimeInterval = defaultForwardOnlyStallTimeout,
                                                    maxRestartAttempts: Int = defaultMaxAutomaticRestarts) -> Bool {

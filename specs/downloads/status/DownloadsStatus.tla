@@ -62,6 +62,11 @@
 (*   A4  A row whose bytes flow calls back at least every 3.5 s (Expire),  *)
 (*       unless it is one of SlowRows (finding S6).                        *)
 (*                                                                         *)
+(* Every timer runs on the download clock (DownloadElapsedTime, #510).     *)
+(* Setting the system clock cannot move it, so no action changes a clock.  *)
+(* It counts sleep for the rate stages.  Stall checks do not: the first    *)
+(* one after a sleep starts the row's 90 s again.                          *)
+(*                                                                         *)
 (* Not modelled: server preparation and its captions, the percentage       *)
 (* arithmetic, side-asset bytes, background execution (a suspended app     *)
 (* runs nothing), Delete, a user retry of a forward-only row, what a       *)
@@ -831,7 +836,8 @@ WatchdogTick ==
 \* tracker's restart budget lasts it is a restart, and the tracker counts it at once.  At the cap
 \* shouldRestartForwardOnlyStream answers no; with StallCapFails (the code since #497)
 \* shouldFailForwardOnlyStream answers yes and the verdict is a failure, and without it nothing
-\* else looks at the row.
+\* else looks at the row.  `unrep = "none"` rests on the fresh interval after a sleep (#510): bytes
+\* written during it are reported (A1) long before the new 90 s can run out.
 StallObserve(r) ==
     /\ Observing /\ ~recovering
     /\ watchdog
