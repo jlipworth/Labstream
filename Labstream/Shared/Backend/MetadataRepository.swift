@@ -105,6 +105,9 @@ final class MetadataRepository {
 
     static let defaultFreshDisplayTTLNanoseconds: UInt64 = 10_000_000_000
     static let defaultStaleDisplayTTLNanoseconds: UInt64 = 60_000_000_000
+    /// A value can be shown for a minute at most. Nobody opens 64 titles in that time, so the limit
+    /// only drops values that would soon expire. A dropped value is read from the server again.
+    static let maximumValueCount = 64
 
     private struct Key: Hashable {
         let backend: MediaBackendKind
@@ -146,7 +149,11 @@ final class MetadataRepository {
     private let beforeNativeDelivery: BeforeNativeDelivery?
     private var values: [Key: CachedValue] = [:]
     private var flights: [Key: InFlight] = [:]
+    /// Watched changes that a read which began earlier could still overwrite. Each is kept until the
+    /// last such read has been delivered. A read that begins later already includes the change.
     private var watchedPatches: [Key: WatchedPatch] = [:]
+    /// Callers waiting for a native read. Its flight ends before they have all received the result.
+    private var waitingReads: [Key: Int] = [:]
     private var currentAuthorityByBackend: [MediaBackendKind: BrowseSessionAuthority] = [:]
     private var nextGeneration: UInt64 = 0
     private var nextWatchedPatchRevision: UInt64 = 0
@@ -239,6 +246,9 @@ final class MetadataRepository {
             values.removeValue(forKey: key)
         }
 
+        waitingReads[key, default: 0] += 1
+        defer { endWaitingRead(for: key) }
+
         // Both policies may join the exact native read already on the wire. A display caller with
         // a still-usable stale value returned above instead of waiting for this refresh.
         if let flight = flights[key] {
@@ -309,7 +319,9 @@ final class MetadataRepository {
         guard currentAuthorityByBackend[backend] == nil
                 || currentAuthorityByBackend[backend] == authority else { return }
         nextWatchedPatchRevision &+= 1
-        watchedPatches[key] = WatchedPatch(revision: nextWatchedPatchRevision, played: played)
+        if flights[key] != nil || waitingReads[key] != nil {
+            watchedPatches[key] = WatchedPatch(revision: nextWatchedPatchRevision, played: played)
+        }
         guard let cached = values[key] else { return }
         values[key] = CachedValue(item: MetadataItemCopy.withPlayed(cached.item, played: played),
                                   sourceRevision: cached.sourceRevision,
@@ -317,6 +329,10 @@ final class MetadataRepository {
                                   staleUntil: cached.staleUntil,
                                   watchedStatePatched: true)
     }
+
+    #if DEBUG
+    var retainedCountsForTesting: (values: Int, watchedPatches: Int) { (values.count, watchedPatches.count) }
+    #endif
 
     private func validate(_ request: MetadataRequest) throws {
         guard request.loaderBackend == request.context.backend else {
@@ -439,7 +455,31 @@ final class MetadataRepository {
             freshUntil: Self.deadline(after: freshDisplayTTLNanoseconds, from: instant),
             staleUntil: Self.deadline(after: staleDisplayTTLNanoseconds, from: instant),
             watchedStatePatched: loaded.watchedStatePatched)
+        limitValues(keeping: key, at: instant)
+        releaseWatchedPatchIfUnneeded(for: key)
         return loaded
+    }
+
+    /// Drops values that can no longer be shown, then the ones closest to that point.
+    private func limitValues(keeping newest: Key, at instant: UInt64) {
+        values = values.filter { $0.key == newest || instant < $0.value.staleUntil }
+        while values.count > Self.maximumValueCount,
+              let oldest = values.filter({ $0.key != newest }).min(by: {
+                  ($0.value.staleUntil, $0.value.sourceRevision) < ($1.value.staleUntil, $1.value.sourceRevision)
+              }) {
+            values.removeValue(forKey: oldest.key)
+        }
+    }
+
+    private func endWaitingRead(for key: Key) {
+        let remaining = waitingReads[key, default: 1] - 1
+        waitingReads[key] = remaining > 0 ? remaining : nil
+        releaseWatchedPatchIfUnneeded(for: key)
+    }
+
+    private func releaseWatchedPatchIfUnneeded(for key: Key) {
+        guard flights[key] == nil, waitingReads[key] == nil else { return }
+        watchedPatches.removeValue(forKey: key)
     }
 
     /// Close the publication-to-waiter hand-off race: a server-accepted watched mutation can
@@ -463,6 +503,7 @@ final class MetadataRepository {
         guard let current = flights[key], current.generation == generation else { return }
         flights.removeValue(forKey: key)
         if !preserveCachedValue { values.removeValue(forKey: key) }
+        releaseWatchedPatchIfUnneeded(for: key)
     }
 
     private static func deadline(after interval: UInt64, from instant: UInt64) -> UInt64 {

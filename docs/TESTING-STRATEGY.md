@@ -292,6 +292,10 @@ deterministic app tests should use these helpers instead of adding file-local co
 local helpers can migrate when their own test files are touched; avoid a broad mechanical rewrite
 that obscures safety-test changes.
 
+`LabstreamTests/TestHTTPServer.swift` is a real loopback HTTP server. Use it where a stub would replace
+the thing being tested, such as URLSession's caching, cookies or connection reuse, and for code that
+owns its session.
+
 ## CI checks
 
 Woodpecker provides the repository's default public, portable CI surface:
@@ -526,7 +530,8 @@ Run `scripts/fixture-app-check.py --check-seeks` to check discontinuous seeks on
 servers. The Mac app opens Amber Coast, jumps to 8:00 and then 2:00, and opens Stats after
 each jump. The test requires the clock to advance near the target and the Network section
 to show a positive buffer within the remaining duration. Inspect the frame and Stats captures
-in `build/fixture-app-check/` and compare the burned-in clock with the timeline. The test
+in `build/fixture-app-check/` and compare the burned-in clock with the timeline. Eight more jumps
+follow in a row. On Plex the later ones wait up to ten seconds, and none may fail (#694). The test
 changes the fixture's resume position. Use `--backend` to limit it to one server.
 For Jellyfin, repeat with `--quality 8000` and confirm Stats shows transcoding. Start
 around 2:05 to exercise the reported resume followed by a seek past the initial buffer.

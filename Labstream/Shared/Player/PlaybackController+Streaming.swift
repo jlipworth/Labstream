@@ -48,7 +48,7 @@ extension PlaybackController {
                 if let pendingTarget = self.finalTargetRebuildPolicy.consumePendingTarget(),
                    self.isStreaming,
                    !self.playbackError.isFailed {
-                    self.scheduleFinalTargetRebuild(toMs: pendingTarget)
+                    self.scheduleFinalTargetRebuild(pendingTarget)
                 }
             }
         }
@@ -688,7 +688,7 @@ extension PlaybackController {
                 var request = URLRequest(url: deliveryMaster)
                 request.timeoutInterval = 15
                 for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await ServerSession.shared.data(for: request)
                 guard !Task.isCancelled, generation == playbackGeneration else { return nil }
                 guard (response as? HTTPURLResponse)?.statusCode == 200,
                       response.url?.host == copyMaster.host, data.count < 2_000_000,

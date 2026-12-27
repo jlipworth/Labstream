@@ -271,7 +271,15 @@ may join the exact current native read. Provenance and repository admission prev
 expired, locally watched-patched, or superseded values from authorizing Play, Download, or watched
 mutation; an exact fresh native Detail value can therefore support immediate Play without a second
 read. A successful watched mutation patches only the exact presentation entry and never upgrades
-its authority.
+its authority. At most 64 values are kept, and expired ones are dropped when another arrives. A
+watched change is kept only while a read that began before it is still being delivered, so neither
+limit can lose one.
+
+Browse calls, playback decisions, HLS prewarming, progress reports and download control calls use
+`ServerSession.shared`, so they also share connections. It keeps no responses, and keeps cookies and
+credentials only in memory, while `URLSession.shared` saves requests, tokens included, in the app's
+web cache on disk (#609). The first launch of a version with this session clears that cache. Sign-in,
+recovery, artwork, side assets, the media proxy and download transfers have their own sessions.
 
 `AppRuntime` also owns one `ArtworkPipeline`. `MediaArtwork` keeps authenticated requests private
 behind token-free descriptors keyed by backend, opaque authority, purpose, source digest, and

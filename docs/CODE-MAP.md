@@ -116,7 +116,7 @@ not necessarily the backend currently visible in the UI.
   while per-surface query, visibility, ordering, and destination policy stay out.
 - `Labstream/Shared/Backend/MetadataRepository.swift` owns exact backend/opaque-authority/item
   metadata flights, ten-second fresh display reuse, bounded stale-while-revalidate through sixty
-  seconds, watched-state presentation patches, and provenance-based action admission.
+  seconds for at most 64 items, watched-state presentation patches, and provenance-based action admission.
   `DetailMetadataLoader.swift` and `DetailPlaybackLauncher.swift` consume that boundary: an exact
   fresh native Detail result can authorize immediate Play without a second read, while reused,
   stale, patched, expired, or superseded values require a native read.

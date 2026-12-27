@@ -8,7 +8,7 @@ scripts/check-tla-specs.sh specs/playback/restart
 
 ## What is modelled
 
-- **Swift coverage:** `PlaybackController`, `PlaybackSessionSource`, `PlaybackPositionModels` (`PlaybackSeekHold`), `SeekRestartBudget`, `FinalTargetRebuildPolicy`, `RemoteStreamLifecyclePolicy`, `AdaptiveBitratePolicy`, and `PlexSessionExpiryReopenPolicy` (PR #565 one-shot reopen + rearm after sustained playback).
+- **Swift coverage:** `PlaybackController`, `PlaybackSessionSource`, `PlaybackPositionModels` (`PlaybackSeekHold`), `FinalTargetRebuildPolicy`, `RemoteStreamLifecyclePolicy`, `AdaptiveBitratePolicy`, and `PlexSessionExpiryReopenPolicy` (PR #565 one-shot reopen + rearm after sustained playback).
 - **Cleanup shapes:** parameterized across Plex (shared session ID, `sentTranscodeStop` latch) and MediaBrowser (per-session `didStop` latch, `stopRejectedRemoteStream`).
 - **Bounds:** 1 controller, bounded `MaxGeneration`, `RestartBudget`, `AutoRestartBound`, `ExpiryRearms`, and `AbrMaxChanges`; `CloseStaysEnabled` confirms no open state exhausts `MaxGeneration`.
 
@@ -35,6 +35,15 @@ The focused run separates a five-rebuild allowance from four playback generation
 completion IDs have their own bound and never wrap. The tests in `PlaybackPositionModelsTests`
 check the Swift timer at 11.9 and 12 seconds. The mutants cover early release, a missing
 ceiling, an inherited deadline and an unintended Plex hold.
+
+## Jumps past the restart limit
+
+A jump past the limit waits instead of failing (#694). `RestartSpacingElapsed` stands for the time
+until one more restart is allowed. `Current-JumpsPastLimit` checks that the limit holds and playback
+never fails because of it. `Liveness-JumpsPastLimit` checks that the waiting jump then runs. Other
+restarts no longer hand back the limit (`Current-RestartsKeepSeekBudget`, #538). Two
+`Faithful-*-off` configs keep the old behavior of each. The model has no clock, so the real bound,
+ten restarts in any minute, is checked by the PMSKit tests of `FinalTargetRebuildPolicy`.
 
 ## Plex session expiry
 
@@ -66,13 +75,12 @@ model assumes a Plex stream with consent resolved when the session-gone failure 
 
 List all configs with `scripts/check-tla-specs.sh --list specs/playback/restart`.
 
-- `Current-*`, `Liveness-*`, `Faithful-RetryWedgedByAttach-off` (#526, fixed), `Faithful-RestartAfterFailureSkipsFinalStop-off` (#527, fixed), `Faithful-SeekDroppedByAttach-off` (#528, fixed), `Mutant-*`.
+- `Current-*`, `Liveness-*`, `Faithful-RetryWedgedByAttach-off` (#526, fixed), `Faithful-RestartAfterFailureSkipsFinalStop-off` (#527, fixed), `Faithful-SeekDroppedByAttach-off` (#528, fixed), `Faithful-JumpFailsAtLimit-off` (#694, fixed), `Faithful-RestartsRefillSeekBudget-off` (#538, fixed), `Mutant-*`.
 - **Open findings (plausible from code review, none reproduced in the app; each has a `Finding-*.cfg`):**
   - `Finding-ProxyEvictsPlayingItem` ([#524](https://github.com/jlipworth/Labstream/issues/524)) follows two restarts. A cancelled task can replace the proxy slot of the attached item. `Proposed-ProxyDoesNotEvict` checks the generation again after stopping the previous proxy.
   - `Finding-ProxyAfterCleanup*`: a task cancelled while suspended at `await oldProxy.stop` can install a stale proxy into the slot after cleanup.
   - `Finding-StopNoJoin*`: `stop()` cancels `playbackTask` without joining it, so unwinding work or a late start can reach the server after `waitForPendingStopRequests` returns.
   - `Finding-CancelledReopenLosesAnswer*`: a cancelled `reopenRemoteStream` whose request the server already acted on exits via `CancellationError` without sending a stop.
-  - `Finding-UnattendedRestartResetsSeekBudget`: an unattended restart resets the seek restart budget.
 
 `Mutant-NoStop-*` omits the final server stop with proxy races disabled. This tests the
 unconditional and scoped abandoned-session properties as well as Close's cleanup obligation.

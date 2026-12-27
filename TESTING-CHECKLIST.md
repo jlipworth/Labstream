@@ -255,6 +255,7 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
 | Resume begins at the expected offset and respects resume-rewind preference | [ ] | [ ] | [ ] | [ ] |
 | Play/pause, relative seek, scrub-to-final-target, and Close are deterministic | [ ] | [ ] | [ ] | [ ] |
 | Rapid opposite relative jumps compose against the newest held target, not stale player time | [ ] | [ ] | [ ] | [ ] |
+| Eight chapter jumps a few seconds apart in a converted film all play the right scene. On Plex the later ones may wait up to ten seconds with a spinner (#694) | [ ] | [ ] | [ ] | [ ] |
 | Jellyfin HLS copy and transcode both resume after a deep seek. Check moving video, advancing time, positive buffer and preservation of explicit pause | [ ] | [ ] | [ ] | [ ] |
 | Emby audio/quality/deep-seek reopen awaits old-session acknowledgement; failed stop blocks replacement and Retry preserves position | [ ] | [ ] | [ ] | [ ] |
 | Audio/subtitle selection matches the running stream and survives applicable reopen | [ ] | [ ] | [ ] | [ ] |
@@ -308,6 +309,10 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       reachable, then reveal the controls again. The status transitions should animate.
 - [ ] Stats reports source, decision/play method, rendered stream, bitrate, audio,
       and HDR facts without private server or media identifiers.
+- [ ] At Original quality, play a film that needs its video converted and open Stats behind the
+      "Allow video transcoding?" question: it says "Waiting for permission to transcode" in gray,
+      not "Direct play". Not Now changes it to "Not playing yet"; allowing it ends at
+      "Transcoding" (#654).
 - [ ] On Plex, Jellyfin and Emby, seek forward across a buffer gap, then backward. Reopen
       Stats and confirm Buffer follows the current position. Pause during a seek and verify
       the target releases on landing or after 12 seconds of active UI time. During rapid
