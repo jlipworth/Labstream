@@ -11,7 +11,6 @@ final class MetricKitDiagnostics: @unchecked Sendable {
     func register() {}
     func storedSummaries() -> [MetricKitDiagnosticSummary] { [] }
     func clear() {}
-    func invalidateCache() {}
 }
 #else
 import MetricKit
