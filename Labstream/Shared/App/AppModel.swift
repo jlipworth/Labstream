@@ -161,16 +161,22 @@ final class AppModel {
     /// Shared live executor for all Plex API requests.
     let client: PlexClient
 
+    /// The session `MediaBrowserBrowseService` uses for Jellyfin and Emby unless it is given another.
+    /// Tests supply their own to see each request the app starts.
+    let mediaBrowserSession: URLSession
+
     init(identity: ClientIdentity,
          activeBackend: MediaBackendKind = .plex,
          token: String? = nil,
          client: PlexClient? = nil,
+         mediaBrowserSession: URLSession = ServerSession.shared,
          isOnHomeNetwork: @escaping @Sendable (URL) async -> Bool = HomeNetworkResolver.isOnHomeNetwork) {
         self.activeBackend = activeBackend
         self.identity = identity
         self.token = token
         self.isOnHomeNetwork = isOnHomeNetwork
         self.client = client ?? PlexClient(identity: identity)
+        self.mediaBrowserSession = mediaBrowserSession
     }
 }
 
