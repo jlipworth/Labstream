@@ -17,7 +17,7 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
 
     /// iPhone shows tabs in a tab bar, iPad as plain buttons or sidebar cells.
     @MainActor
-    private func tab(_ name: String, in app: XCUIApplication) -> XCUIElement {
+    func tab(_ name: String, in app: XCUIApplication) -> XCUIElement {
         let kinds = [XCUIElement.ElementType.button.rawValue, XCUIElement.ElementType.cell.rawValue]
         return app.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@ AND elementType IN %@", name, kinds)).firstMatch
@@ -47,7 +47,7 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
     }
 
     @MainActor
-    private func scroll(to element: XCUIElement, in app: XCUIApplication) {
+    func scroll(to element: XCUIElement, in app: XCUIApplication) {
         // A card that is only partly on screen can be hittable and still ignore a tap at its center.
         // The iPhone's tab bar covers the bottom of the screen. The iPad's is at the top and the
         // Duo's is at the side.
@@ -64,7 +64,7 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
     }
 
     @MainActor
-    private func closePlayer(in app: XCUIApplication) {
+    func closePlayer(in app: XCUIApplication) {
         let surface = app.descendants(matching: .any)["playback.surface"].firstMatch
         for _ in 0..<6 where surface.exists {
             app.tapPlayerControl("Close")

@@ -72,6 +72,7 @@ struct DetailView: View {
     @State private var downloadOptionsItem: MediaItem?
     @State private var isPreparingDownloadOptions = false
     #endif
+    /// Shown under the actions. Also covers the other actions when details can't be loaded.
     @State private var playbackErrorMessage: String?
     @State private var isResolvingPlayback = false
     @State private var isTogglingWatched = false
@@ -80,8 +81,8 @@ struct DetailView: View {
     #endif
     @State private var metadataLoadingRatingKey: String?
     @State private var playbackRequestID: UUID?
-    /// Leaving the page does not cancel a play request. Checking this stops it from asking the
-    /// server again or starting playback afterwards (#666).
+    /// Leaving the page does not cancel an action. Checking this stops a play request from asking the
+    /// server again or starting playback afterwards (#666), and keeps a late failure silent (#736).
     @State private var isPageVisible = true
     #if os(iOS)
     @State private var mobilePlayerOrientationCoordinator = MobilePlayerOrientationCoordinator()
@@ -712,6 +713,8 @@ struct DetailView: View {
         #else
         .navigationTitle(detailed.title)
         #endif
+        // A message about one version must not stay on screen for another.
+        .onChange(of: activeVersionRatingKey) { playbackErrorMessage = nil }
         // Re-fetch when the chosen movie version changes (#108) as well as on first appear;
         // `activeVersionRatingKey` defaults to `item.ratingKey`, so single-version items run
         // exactly once as before. The autoplay token is one-shot, so a later version switch
@@ -996,11 +999,19 @@ struct DetailView: View {
     /// item used by Play/Download before handing anything to the coordinator.
     private func prepareWatchTogether() async {
         defer { isPreparingWatchTogether = false }
-        guard let action = await authoritativeItemForAction(),
-              !Task.isCancelled,
-              metadataReadyForActions,
-              watchTogetherCoordinator.canRequestWatchTogether else { return }
-        await watchTogetherCoordinator.requestWatchTogether(for: action.item)
+        switch await authoritativeItemForAction() {
+        case .ready(let item, _):
+            guard !Task.isCancelled,
+                  metadataReadyForActions,
+                  watchTogetherCoordinator.canRequestWatchTogether else { return }
+            playbackErrorMessage = nil
+            await watchTogetherCoordinator.requestWatchTogether(for: item)
+        case .failed(let failure):
+            // The coordinator's own status outlives this page and is matched by title.
+            showDetailsFailure(failure)
+        case .superseded:
+            return
+        }
     }
 
     @ViewBuilder
@@ -1444,9 +1455,13 @@ struct DetailView: View {
         guard !isResolvingPlayback else { return }
         let previousOverride = watchedOverride
         let previousOverrideItemID = watchedOverrideItemID
-        guard let action = await authoritativeItemForAction() else {
-            return
+        let action: AuthoritativeActionItem
+        switch await authoritativeItemForAction() {
+        case .ready(let item, let snapshot): action = (item, snapshot)
+        case .failed(let failure): return showDetailsFailure(failure)
+        case .superseded: return
         }
+        playbackErrorMessage = nil
         // The server-native state, not a stale or cache-painted presentation value, decides the
         // mutation direction. Apply optimism only after that native admission has completed.
         let targetPlayed = (action.item.viewCount ?? 0) == 0
@@ -1506,11 +1521,17 @@ struct DetailView: View {
     private func prepareDownloadOptions() async {
         defer { isPreparingDownloadOptions = false }
         downloadOptionsItem = nil
-        guard let action = await authoritativeItemForAction(),
-              !Task.isCancelled,
-              metadataReadyForActions else { return }
-        downloadOptionsItem = action.item
-        showDownloadOptions = true
+        switch await authoritativeItemForAction() {
+        case .ready(let item, _):
+            guard !Task.isCancelled, metadataReadyForActions else { return }
+            playbackErrorMessage = nil
+            downloadOptionsItem = item
+            showDownloadOptions = true
+        case .failed(let failure):
+            showDetailsFailure(failure)
+        case .superseded:
+            return
+        }
     }
     #endif
 
@@ -1520,7 +1541,7 @@ struct DetailView: View {
     /// admission gate is shared by Play, Download, and watched mutation, while their existing
     /// context-fenced launcher/planner/mutator paths retain ownership of each action.
     private func authoritativeItemForAction(itemID: String? = nil) async
-        -> AuthoritativeActionItem? {
+        -> DetailMetadataLoader.ActionResult {
         let expectedBackend = actionBackend
         let expectedDetailID = activeVersionRatingKey
         let expectedItemID = itemID ?? expectedDetailID
@@ -1533,40 +1554,32 @@ struct DetailView: View {
             ?? detailedMetadataSnapshot.mayAuthorizeAction(in: appModel,
                                                            backend: expectedBackend,
                                                            itemID: expectedItemID) {
-            return (detailedMetadataSnapshot.item, detailedMetadataSnapshot)
+            return .ready(item: detailedMetadataSnapshot.item, snapshot: detailedMetadataSnapshot)
         }
 
-        let authority = appModel.authenticatedBrowseSession(for: expectedBackend)?.authority
-        let result = await DetailMetadataLoader.load(ratingKey: expectedItemID,
-                                                     backend: expectedBackend,
-                                                     appModel: appModel,
-                                                     repository: metadataRepository,
-                                                     policy: .authoritative)
-        guard !Task.isCancelled,
-              actionBackend == expectedBackend,
-              activeVersionRatingKey == expectedDetailID,
-              appModel.authenticatedBrowseSession(for: expectedBackend)?.authority == authority,
-              let item = result.item else { return nil }
-        // Shipping RootView always injects the repository, so this is a native provenance value.
-        // The nil-snapshot path is retained only for isolated previews/fixtures and is still fenced
-        // by the exact authority captured above.
-        if let snapshot = result.snapshot {
-            guard metadataRepository?.mayAuthorizeAction(snapshot,
-                                                         appModel: appModel,
-                                                         backend: expectedBackend,
-                                                         itemID: expectedItemID)
-                ?? snapshot.mayAuthorizeAction(in: appModel,
-                                               backend: expectedBackend,
-                                               itemID: expectedItemID) else { return nil }
-            if expectedItemID == expectedDetailID {
-                detailed = item
-                detailedMetadataSnapshot = snapshot
-                if selectedMediaIndex >= (item.media?.count ?? 1) {
-                    selectedMediaIndex = 0
-                }
+        let result = await DetailMetadataLoader.loadForAction(
+            ratingKey: expectedItemID,
+            backend: expectedBackend,
+            appModel: appModel,
+            repository: metadataRepository,
+            isCurrent: { actionBackend == expectedBackend && activeVersionRatingKey == expectedDetailID })
+        if case .ready(let item, let snapshot?) = result, expectedItemID == expectedDetailID {
+            detailed = item
+            detailedMetadataSnapshot = snapshot
+            if selectedMediaIndex >= (item.media?.count ?? 1) {
+                selectedMediaIndex = 0
             }
         }
-        return (item, result.snapshot)
+        return result
+    }
+
+    private func showDetailsFailure(_ failure: PlaybackFailure) {
+        guard isPageVisible else { return }
+        AppDiagnostics.record(.playback, "playback.details_failed", fields: [
+            "failure_code": .label(failure.code.rawValue),
+            "http_status": .int(failure.httpStatus ?? 0),
+        ])
+        playbackErrorMessage = failure.detailsMessage
     }
 
     #if os(tvOS)
@@ -1595,10 +1608,16 @@ struct DetailView: View {
         // Presentation cache can paint this page, but it cannot select stream metadata. Reuse the
         // initial native Detail read when it is still exact-current; otherwise perform one native
         // authority-fenced read before any backend's playback path proceeds.
-        guard let action = await authoritativeItemForAction(itemID: displayedSubject.ratingKey),
-              playbackRequestID == requestID,
+        let details = await authoritativeItemForAction(itemID: displayedSubject.ratingKey)
+        guard playbackRequestID == requestID,
               metadataReadyForActions,
               !presentingPlayer else { return }
+        let action: AuthoritativeActionItem
+        switch details {
+        case .ready(let item, let snapshot): action = (item, snapshot)
+        case .failed(let failure): return showDetailsFailure(failure)
+        case .superseded: return
+        }
         let subject = action.item
         let launchRatingKey = subject.ratingKey
         // The page must still show the same item when an async resolve lands; comparing

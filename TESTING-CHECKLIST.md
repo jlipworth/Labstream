@@ -268,6 +268,15 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
 | Playback failure becomes a stable error with an explicit working Retry | [ ] | [ ] | [ ] | [ ] |
 | End of playback advances Up Next or closes cleanly when no next item exists | [ ] | [ ] | [ ] | [ ] |
 
+- [ ] Open a film or episode, then make requests for that one item's details fail. The fault proxy
+      that `scripts/fixture-simulator-check.py` starts can do this. Wait ten seconds, then press
+      Play. A red message under the actions says the details couldn't be loaded. Mark Watched,
+      Download (not on Apple TV) and Watch Together (Apple Vision Pro only) show the same message.
+      Restore the server and press Play again: the message clears and the video starts. If you
+      leave the page or pick another version before the request fails, no message appears. On Apple
+      TV, focus stays on the pressed button as the message appears and clears. Repeat on Plex,
+      Jellyfin and Emby. The live fixture tests cover Play on iPhone and Apple TV. Watch Together,
+      picking another version, iPad and Mac are open (#736).
 - [ ] Jellyfin and Emby quality setting (#691): on home Wi-Fi with a private address, a `.local`
       name and a home domain that resolves to a private address, the Settings footer says
       **Current Home/Local cap** and playback starts at that quality. With the server's public

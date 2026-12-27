@@ -1,0 +1,216 @@
+import XCTest
+
+/// Journeys that need a request to fail or take too long. The app reaches the fixture server through
+/// `scripts/fault_proxy.py`, and each test tells that proxy which requests to fail or delay.
+extension LabstreamMobileLiveFixtureServerUITests {
+    /// One item's own details, not a list such as /Items/Latest or a film's artwork.
+    private static let itemDetails = [
+        "plex": "/library/metadata/[0-9]+([?]|$)",
+        "jellyfin": "/Users/[^/]+/Items/(?!Latest|Resume)[^/?]+([?]|$)",
+        "emby": "/Users/[^/]+/Items/(?!Latest|Resume)[^/?]+([?]|$)",
+    ]
+
+    /// Opens a film's page through the proxy, with every request working.
+    @MainActor
+    private func openFilm(_ backend: String, _ arguments: String...) async throws -> (app: XCUIApplication, play: XCUIElement) {
+        try await setFaults([], for: backend)
+        let app = try fixtureServerApp(backend, ["--ui-testing-open-item", "Amber Coast"] + arguments)
+        let url = try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-url")) + 1
+        app.launchArguments[url] = try fixtureServerValue("FAULTS", backend)
+        app.launch()
+        let play = app.buttons.matching(NSPredicate(format: "label IN %@", ["Play", "Resume"])).firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 30), "\(backend) detail")
+        // The chapters come from the item's own details, so they have loaded.
+        XCTAssertTrue(app.staticTexts["5 chapters"].firstMatch.waitForExistence(timeout: 15), "\(backend) details")
+        return (app, play)
+    }
+
+    /// Fails the next requests for an item's details, once the page's own copy is too old to use.
+    @MainActor
+    private func failDetails(_ backend: String, _ extra: [String: Any] = [:]) async throws {
+        let path = try XCTUnwrap(Self.itemDetails[backend])
+        try await setFaults([["path": path, "fail": 503].merging(extra) { $1 }], for: backend)
+        try await Task.sleep(for: .seconds(11)) // MetadataRepository reuses details for ten seconds.
+    }
+
+    /// Posts new rules, or returns the current ones with the uses each has left.
+    @MainActor
+    @discardableResult
+    private func faults(_ backend: String, posting rules: [[String: Any]]? = nil) async throws -> [[String: Any]] {
+        var request = URLRequest(url: try XCTUnwrap(URL(string: fixtureServerValue("FAULTS", backend) + "/__faults")),
+                                 timeoutInterval: 5)
+        if let rules {
+            request.httpMethod = "POST"
+            request.httpBody = try JSONSerialization.data(withJSONObject: rules)
+        }
+        let (body, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, rules == nil ? 200 : 204, "the proxy accepts the request")
+        return rules == nil ? try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [[String: Any]]) : []
+    }
+
+    @MainActor
+    private func setFaults(_ rules: [[String: Any]], for backend: String) async throws {
+        try await faults(backend, posting: rules)
+    }
+
+    @MainActor
+    private func message(in app: XCUIApplication) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "This item’s details couldn’t be loaded.")).firstMatch
+    }
+
+    /// The code in the message shows that the request reached the server and failed there.
+    @MainActor
+    private func assertMessage(_ context: String, in app: XCUIApplication) {
+        let text = message(in: app)
+        XCTAssertTrue(text.waitForExistence(timeout: 15), "\(context) shows the message")
+        XCTAssertTrue(text.label.hasSuffix("[LS-PB-002 · HTTP 503]"), text.label)
+    }
+
+    /// The part of the page between the title bar and the tab bar. Both let the page show through,
+    /// so an element behind them still counts as on screen.
+    @MainActor
+    private func uncoveredArea(in app: XCUIApplication) -> CGRect {
+        let scene = app.sceneFrame, title = app.navigationBars.firstMatch, home = tab("Home", in: app)
+        let top = title.exists ? title.frame.maxY : scene.minY
+        // The iPad's tabs are at the top and the folded Duo's are at the side.
+        let tabsAtBottom = home.exists && home.frame.minY > scene.midY && app.verticalTabColumn(in: scene) == nil
+        let bottom = tabsAtBottom ? home.frame.minY : scene.maxY
+        return CGRect(x: scene.minX, y: top, width: scene.width, height: bottom - top)
+    }
+
+    @MainActor
+    private func assertFullyVisible(_ element: XCUIElement, in app: XCUIApplication) {
+        let area = uncoveredArea(in: app)
+        XCTAssertTrue(area.contains(element.frame), "\(element.frame) is inside \(area)")
+        XCTAssertTrue(element.isHittable, "nothing covers the message")
+    }
+
+    /// Drags by the distance that is missing. A swipe can carry a tall message behind the title bar.
+    @MainActor
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<6 {
+            let area = uncoveredArea(in: app), frame = element.frame
+            if area.contains(frame) { return }
+            let missing = frame.maxY > area.maxY ? frame.maxY - area.maxY + 12 : frame.minY - area.minY - 12
+            let distance = min(max(missing, -area.height / 3), area.height / 3)
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: area.midX - app.frame.minX, dy: area.midY - app.frame.minY))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -distance)),
+                        withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+    }
+
+    @MainActor
+    private func assertAdvances(_ timeline: XCUIElement, _ context: String) {
+        let start = timeline.value as? String
+        let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", start ?? ""), object: timeline)
+        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 30), .completed, context)
+    }
+
+    // MARK: #736: an item's details can't be loaded
+
+    @MainActor
+    func testPlexPlayReportsMissingDetailsThenPlays() async throws { try await playAfterFailure("plex") }
+
+    @MainActor
+    func testJellyfinPlayReportsMissingDetailsThenPlays() async throws { try await playAfterFailure("jellyfin") }
+
+    @MainActor
+    func testEmbyPlayReportsMissingDetailsThenPlays() async throws { try await playAfterFailure("emby") }
+
+    @MainActor
+    private func playAfterFailure(_ backend: String) async throws {
+        let (app, play) = try await openFilm(backend)
+        defer { app.terminate() }
+        try await failDetails(backend)
+        play.tap()
+        assertMessage("\(backend) Play", in: app)
+        assertFullyVisible(message(in: app), in: app)
+        XCTAssertFalse(app.descendants(matching: .any)["playback.surface"].exists, "nothing plays")
+        checkpoint("\(backend)-details-failed")
+
+        try await setFaults([], for: backend)
+        play.tap()
+        let timeline = app.descendants(matching: .any)["playback.timeline"].firstMatch
+        XCTAssertTrue(timeline.waitForExistence(timeout: 45), "\(backend) player controls")
+        assertAdvances(timeline, "\(backend) playback position moves")
+        checkpoint("\(backend)-details-recovered")
+        closePlayer(in: app)
+        XCTAssertTrue(play.waitForExistence(timeout: 10), "\(backend) returns to the film")
+        XCTAssertFalse(message(in: app).exists, "\(backend) clears the message")
+    }
+
+    @MainActor
+    func testMarkWatchedAndDownloadReportMissingDetails() async throws {
+        let (app, _) = try await openFilm("jellyfin")
+        defer { app.terminate() }
+        let watched = app.buttons["Mark Watched"].firstMatch
+        try await failDetails("jellyfin")
+        watched.tap()
+        assertMessage("Mark Watched", in: app)
+        XCTAssertTrue(watched.exists, "the film is still unwatched")
+        checkpoint("watched-details-failed")
+
+        try await setFaults([], for: "jellyfin")
+        watched.tap()
+        let undo = app.buttons["Mark Unwatched"].firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout: 10))
+        XCTAssertFalse(message(in: app).exists, "Mark Watched clears the message")
+        undo.tap()
+        XCTAssertTrue(watched.waitForExistence(timeout: 10), "the film is unwatched again")
+
+        let download = app.buttons["Download"].firstMatch
+        try await failDetails("jellyfin")
+        download.tap()
+        assertMessage("Download", in: app)
+        XCTAssertFalse(app.navigationBars["Download"].exists, "no download options without details")
+        checkpoint("download-details-failed")
+
+        try await setFaults([], for: "jellyfin")
+        download.tap()
+        XCTAssertTrue(app.navigationBars["Download"].waitForExistence(timeout: 10), "the download options open")
+        app.navigationBars["Download"].buttons["Close"].tap()
+        XCTAssertTrue(app.navigationBars["Download"].waitForNonExistence(timeout: 5))
+        XCTAssertFalse(message(in: app).exists, "Download clears the message")
+    }
+
+    /// Another tab keeps the film's page alive, so a late failure could still write to it.
+    @MainActor
+    func testLeavingThePageKeepsALateFailureSilent() async throws {
+        let (app, play) = try await openFilm("jellyfin")
+        defer { app.terminate() }
+        try await failDetails("jellyfin", ["delay": 6, "times": 1])
+        play.tap()
+        var left: Int?
+        for _ in 0..<20 {
+            left = try await faults("jellyfin").first?["times"] as? Int
+            if left == 0 { break }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTAssertEqual(left, 0, "the request that will fail has started")
+        tab("Music", in: app).tap()
+        XCTAssertTrue(titleButton(app, "Blue Hour").waitForExistence(timeout: 5), "Music opens before the failure")
+        try await Task.sleep(for: .seconds(8))
+        XCTAssertFalse(message(in: app).exists, "no message on another page")
+        tab("Home", in: app).tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 10) && play.isHittable, "the same film page")
+        XCTAssertTrue(play.isEnabled, "the request has ended")
+        XCTAssertFalse(message(in: app).waitForExistence(timeout: 2), "no message after coming back")
+        checkpoint("late-details-failure")
+    }
+
+    @MainActor
+    func testMissingDetailsMessageFitsAtTheLargestTextSize() async throws {
+        let (app, play) = try await openFilm("plex", "-UIPreferredContentSizeCategoryName",
+                                             "UICTContentSizeCategoryAccessibilityXXXL")
+        defer { app.terminate() }
+        try await failDetails("plex")
+        scroll(to: play, in: app)
+        play.tap()
+        assertMessage("Play", in: app)
+        checkpoint("largest-text-after-play")
+        reveal(message(in: app), in: app)
+        assertFullyVisible(message(in: app), in: app)
+        checkpoint("largest-text-message")
+    }
+}

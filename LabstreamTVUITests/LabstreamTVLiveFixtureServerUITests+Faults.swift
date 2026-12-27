@@ -214,4 +214,73 @@ extension LabstreamTVLiveFixtureServerUITests {
         XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 2))
         XCTAssertFalse(app.buttons["tv.player.timeline"].exists, "the film should still be preparing")
     }
+
+    /// #736: the page says so when an item's details can't be loaded, and focus stays on the button
+    /// that was pressed. Mark Watched clears the message without opening the player over it.
+    func testMissingDetailsShowAMessageAndKeepFocus() throws {
+        let app = try launch(makeApp("jellyfin", faults: []), "jellyfin")
+        try openLibrary("Movies", showing: "Amber Coast", in: app)
+        try select(button("Amber Coast", in: app), in: app)
+        let play = app.buttons.matching(NSPredicate(format: "label IN %@", ["Play", "Resume"])).firstMatch
+        assertFocus(play, in: app, "The film opens on its main action")
+        let message = app.staticTexts
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "This item’s details couldn’t be loaded.")).firstMatch
+        func failDetails() throws {
+            try setFaults([["path": "/Users/[^/]+/Items/(?!Latest|Resume)[^/?]+([?]|$)", "fail": 503]], for: "jellyfin")
+            sleep(11) // MetadataRepository reuses details for ten seconds.
+        }
+        /// The code shows that the request reached the server and failed there.
+        func assertMessage(_ context: String) {
+            XCTAssertTrue(message.waitForExistence(timeout: 15), "\(context) shows the message")
+            XCTAssertTrue(message.label.hasSuffix("[LS-PB-002 · HTTP 503]"), message.label)
+            XCTAssertTrue(app.frame.contains(message.frame), "the whole message is on screen: \(message.frame)")
+        }
+
+        try failDetails()
+        remote.press(.right)
+        let watched = app.buttons["Mark Watched"]
+        assertFocus(watched, in: app, "Right to Mark Watched")
+        remote.press(.select)
+        assertMessage("Mark Watched")
+        assertFocus(watched, in: app, "Mark Watched keeps focus when the message appears")
+        checkpoint("watched-details-failed")
+        try setFaults([], for: "jellyfin")
+        remote.press(.select)
+        let undo = app.buttons["Mark Unwatched"]
+        assertFocus(undo, in: app, "The same button keeps focus when the message clears")
+        XCTAssertFalse(message.exists, "Mark Watched clears the message")
+        checkpoint("watched-details-recovered")
+        remote.press(.select)
+        assertFocus(watched, in: app, "The film is unwatched again")
+
+        try failDetails()
+        remote.press(.left)
+        assertFocus(play, in: app, "Left to Play")
+        remote.press(.select)
+        assertMessage("Play")
+        assertFocus(play, in: app, "Play keeps focus when the message appears")
+        checkpoint("play-details-failed")
+        try setFaults([], for: "jellyfin")
+        remote.press(.select)
+        let timeline = app.buttons["tv.player.timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 45), "the film opens")
+        let start = timeline.value as? String
+        var advanced = false
+        for _ in 0..<10 where !advanced {
+            if !timeline.exists { remote.press(.down) } // The controls hide by themselves.
+            let moved = expectation(for: NSPredicate(format: "exists == true AND value != %@", start ?? ""),
+                                    evaluatedWith: timeline)
+            advanced = XCTWaiter().wait(for: [moved], timeout: 3) == .completed
+        }
+        XCTAssertTrue(advanced, "the film plays")
+        checkpoint("play-details-recovered")
+        // Menu first hides the controls if they are showing.
+        for _ in 0..<3 where !play.exists || !play.hasFocus {
+            remote.press(.menu)
+            if waitForFocus(play, timeout: 3) { break }
+        }
+        assertFocus(play, in: app, "Play has focus again after the film closes")
+        XCTAssertFalse(message.exists, "Play clears the message")
+        checkpoint("play-after-closing")
+    }
 }

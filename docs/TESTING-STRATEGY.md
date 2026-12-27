@@ -582,7 +582,7 @@ journeys and shutdown. Screenshots land in `build/fixture-simulator-check/PLATFO
 | Platform | Journeys |
 | --- | --- |
 | All | Jellyfin sign-in, browse and play |
-| iPhone and iPad | Play and close on each server, alphabet jump through 1,500 films, sort and filter, Plex collections, show to resumed episode, search editing and View All, album playback, converted songs on Jellyfin and Emby, the handoff between music and video, song search beyond 20 results, Play Next, shuffle and repeat, mixed artwork shapes, the Emby download sheet while it looks for copies, Settings, the Home quality limit on Jellyfin and Emby, and Report a problem |
+| iPhone and iPad | Play and close on each server, alphabet jump through 1,500 films, sort and filter, Plex collections, show to resumed episode, search editing and View All, album playback, converted songs on Jellyfin and Emby, the handoff between music and video, song search beyond 20 results, Play Next, shuffle and repeat, mixed artwork shapes, the Emby download sheet while it looks for copies, Settings, the Home quality limit on Jellyfin and Emby, Report a problem, and the message when an item's details can't be loaded |
 | iPhone Duo | The iPhone journeys, plus browse, detail and playback in folded portrait and both landscape rotations, the show grid, music controls and the Settings sheet beside the vertical bar |
 | Apple TV | Siri Remote focus through Home, View All, watched marks, file choice, alphabet jump, collections, sort and filter, episode stepping, typed search, Settings pickers and the options each server supports, the mini player, Now Playing and the queue, the handoff between music and video, the search keyboard, Report a problem, Send log to iPhone, and [failed and slow requests](#failed-and-slow-requests) |
 | Vision Pro | A film from Home to the player and back, alphabet picker, music ornament and Now Playing, Downloads settings |
@@ -614,6 +614,11 @@ every request that arrived, and whether the app, AVPlayer or the app's local pla
 the rules to check Retry on Home and in Search, moving on while a library page loads, stepping to an episode
 that loads slowly or not at all, and Back and Play/Pause while a video prepares. The iPhone and iPad
 tests use them to fail Emby's first `PlaybackInfo`.
+
+On iPhone, iPad and Apple TV they also check that Play and Mark Watched say when an item's details
+can't be loaded. The page reuses details for ten seconds, so those tests wait before pressing a button.
+The code in the message shows that the request failed. When no message should appear, a GET of
+`/__faults` shows that the request was made.
 
 ### Codec check
 

@@ -119,7 +119,9 @@ not necessarily the backend currently visible in the UI.
   seconds for at most 64 items, watched-state presentation patches, and provenance-based action admission.
   `DetailMetadataLoader.swift` and `DetailPlaybackLauncher.swift` consume that boundary: an exact
   fresh native Detail result can authorize immediate Play without a second read, while reused,
-  stale, patched, expired, or superseded values require a native read.
+  stale, patched, expired, or superseded values require a native read. When that read fails,
+  `DetailMetadataLoader.loadForAction` tells a failure the page must show from a cancelled or
+  outdated request, which stays silent.
 - `PMSKit/Sources/PMSKit/Search/SearchResults.swift` owns the pure grouped,
   deduplicated, library-aware search presentation model; `Labstream/Shared/UI/SearchView.swift`
   renders its backend-neutral sections and routes standard versus music results.
