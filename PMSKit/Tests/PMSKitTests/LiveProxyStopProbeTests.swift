@@ -166,8 +166,12 @@ struct LiveProxyStopProbeTests {
             let released = observer.count
             handle = try await proxy.standUpLoopback(forStream: upstream)
             let again = try await Playlist.load(handle.localURL)
-            #expect(try await get(again.segments[start]) == get(direct.segments[start], headers: headers),
-                    "the segment differs after re-opening")
+            // The abandoned request for an early segment makes Plex restart its conversion, which replaces
+            // this segment a moment later. So the proxy's copy must be the one from before or after.
+            let earlier = try await get(direct.segments[start], headers: headers)
+            let viaProxy = try await get(again.segments[start])
+            let later = try await get(direct.segments[start], headers: headers)
+            #expect(viaProxy == earlier || viaProxy == later, "the segment differs after re-opening")
             #expect(observer.count == released, "re-opening after a stop released a session")
         }
 
