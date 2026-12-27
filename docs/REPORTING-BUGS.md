@@ -99,10 +99,17 @@ titles. The bug form has a checkbox confirming you've done this.
 
 ## Using a coding agent?
 
-If an AI coding agent (Claude Code, Codex, or similar) is helping you, have it follow the
-[triage playbook](https://github.com/jlipworth/Labstream/blob/main/.github/triage/PLAYBOOK.md).
-It searches for duplicates, collects the fields above, keeps private data out, and asks for your
-approval before anything is posted.
+An AI coding agent (Claude Code, Codex, or similar) can help you write the report. You don't need
+the Labstream source code. Paste this into your agent:
+
+```text
+Help me report a problem with the Labstream app. Read and follow
+https://raw.githubusercontent.com/jlipworth/Labstream/main/.github/triage/PLAYBOOK.md
+Start by asking me what went wrong. Show me the full report and wait for my yes before posting.
+```
+
+The [triage playbook](https://github.com/jlipworth/Labstream/blob/main/.github/triage/PLAYBOOK.md)
+tells it to look for an existing report or fix, collect the details above and keep private data out.
 
 ## No diagnostic report? Still file it
 
