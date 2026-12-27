@@ -37,9 +37,7 @@ final class MetricKitDiagnostics: NSObject, MXMetricManagerSubscriber, @unchecke
     private let logger = Logger(subsystem: "org.labstream.Labstream", category: "Diagnostics")
     private let lock = NSLock()
     private let defaults: UserDefaults
-    private var cachedRawData: Data?
-    private var hasCachedValue = false
-    private var cachedSummaries: [MetricKitDiagnosticSummary] = []
+    private var cache: (data: Data, summaries: [MetricKitDiagnosticSummary])?
     private(set) var decodeCountForTesting = 0
 
     init(defaults: UserDefaults = .standard) {
@@ -56,26 +54,18 @@ final class MetricKitDiagnostics: NSObject, MXMetricManagerSubscriber, @unchecke
 
     /// The redacted summaries, newest last, for folding into the feedback report.
     func storedSummaries() -> [MetricKitDiagnosticSummary] {
-        lock.lock()
-        defer { lock.unlock() }
-        return loadLocked()
+        lock.withLock { loadLocked() }
     }
 
     func clear() {
-        lock.lock()
-        defaults.removeObject(forKey: Self.defaultsKey)
-        cachedRawData = nil
-        cachedSummaries = []
-        hasCachedValue = false
-        lock.unlock()
+        lock.withLock {
+            defaults.removeObject(forKey: Self.defaultsKey)
+            cache = nil
+        }
     }
 
     func invalidateCache() {
-        lock.lock()
-        cachedRawData = nil
-        cachedSummaries = []
-        hasCachedValue = false
-        lock.unlock()
+        lock.withLock { cache = nil }
     }
 
     // MARK: MXMetricManagerSubscriber
@@ -94,14 +84,14 @@ final class MetricKitDiagnostics: NSObject, MXMetricManagerSubscriber, @unchecke
         guard !inputs.isEmpty else { return }
         let newSummaries = inputs.map { MetricKitDiagnosticSummarizer.summarize($0) }
 
-        lock.lock()
-        var stored = loadLocked()
-        stored.append(contentsOf: newSummaries)
-        if stored.count > Self.maxStored {
-            stored.removeFirst(stored.count - Self.maxStored)
+        lock.withLock {
+            var stored = loadLocked()
+            stored.append(contentsOf: newSummaries)
+            if stored.count > Self.maxStored {
+                stored.removeFirst(stored.count - Self.maxStored)
+            }
+            saveLocked(stored)
         }
-        saveLocked(stored)
-        lock.unlock()
 
         // Already-redacted headline; %@ guards any stray %.
         for summary in newSummaries {
@@ -112,43 +102,26 @@ final class MetricKitDiagnostics: NSObject, MXMetricManagerSubscriber, @unchecke
     // MARK: Persistence (caller holds `lock`)
 
     private func loadLocked() -> [MetricKitDiagnosticSummary] {
-        let rawData = defaults.data(forKey: Self.defaultsKey)
-        if hasCachedValue, rawData == cachedRawData {
-            return cachedSummaries
-        }
-        guard let rawData else {
-            cachedRawData = nil
-            cachedSummaries = []
-            hasCachedValue = true
+        guard let data = defaults.data(forKey: Self.defaultsKey) else {
+            cache = nil
             return []
         }
+        if let cache, cache.data == data { return cache.summaries }
         decodeCountForTesting += 1
-        guard let decoded = try? JSONDecoder.iso8601.decode([MetricKitDiagnosticSummary].self, from: rawData) else {
-            cachedRawData = rawData
-            cachedSummaries = []
-            hasCachedValue = true
-            return []
-        }
-        cachedRawData = rawData
-        cachedSummaries = decoded
-        hasCachedValue = true
-        return decoded
+        let summaries = (try? JSONDecoder.iso8601.decode([MetricKitDiagnosticSummary].self, from: data)) ?? []
+        cache = (data, summaries)
+        return summaries
     }
 
     private func saveLocked(_ summaries: [MetricKitDiagnosticSummary]) {
         guard let data = try? JSONEncoder.iso8601.encode(summaries) else {
-            cachedRawData = nil
-            cachedSummaries = []
-            hasCachedValue = false
+            cache = nil
             return
         }
         defaults.set(data, forKey: Self.defaultsKey)
-        cachedRawData = data
-        // Cache the canonical persisted representation (ISO 8601 1-second timestamp precision)
-        // so writer and reader instances agree identically on fractional timestamps.
-        cachedSummaries = (try? JSONDecoder.iso8601.decode([MetricKitDiagnosticSummary].self, from: data))
-            ?? summaries
-        hasCachedValue = true
+        // Match a fresh reader's ISO 8601 timestamp precision.
+        let persisted = try? JSONDecoder.iso8601.decode([MetricKitDiagnosticSummary].self, from: data)
+        cache = (data, persisted ?? summaries)
     }
 
     // MARK: MetricKit → pure input

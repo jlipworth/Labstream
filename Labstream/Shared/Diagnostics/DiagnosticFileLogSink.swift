@@ -87,37 +87,32 @@ final class DiagnosticFileLogSink: @unchecked Sendable {
     }
 
     private func flushBufferedLines() {
-        guard !bufferedLines.isEmpty else {
-            isFlushScheduled = false
-            return
-        }
-        let lines = bufferedLines
-        bufferedLines.removeAll(keepingCapacity: true)
-        bufferedBytes = 0
         isFlushScheduled = false
+        guard !bufferedLines.isEmpty else { return }
+        defer {
+            bufferedLines.removeAll(keepingCapacity: true)
+            bufferedBytes = 0
+        }
         do {
             // Stat the live file once per flush so external deletion, truncation, or growth
             // between flushes cannot cause stale rotation decisions or exceed `maxBytes`.
             var liveBytes = fileSize(fileURL)
             var batch = Data()
-            let totalIncoming = lines.reduce(0) { $0 + $1.count }
-            batch.reserveCapacity(min(Int(maxBytes), totalIncoming))
+            batch.reserveCapacity(min(Int(maxBytes), bufferedBytes))
 
-            for line in lines {
+            for line in bufferedLines {
                 let lineBytes = UInt64(line.count)
                 // One pathological event must not defeat the file bound. Diagnostics are
                 // best-effort, so discard an oversized JSONL record rather than corrupting it.
                 guard lineBytes <= maxBytes else { continue }
 
                 let projectedBytes = liveBytes + UInt64(batch.count)
-                if projectedBytes >= maxBytes
-                    || lineBytes > maxBytes - min(projectedBytes, maxBytes) {
+                if projectedBytes >= maxBytes || lineBytes > maxBytes - projectedBytes {
                     if !batch.isEmpty {
                         try writeBatch(batch, liveBytes: &liveBytes)
                         batch.removeAll(keepingCapacity: true)
                     }
-                    if liveBytes >= maxBytes
-                        || lineBytes > maxBytes - min(liveBytes, maxBytes) {
+                    if liveBytes >= maxBytes || lineBytes > maxBytes - liveBytes {
                         rotateFiles()
                         liveBytes = 0
                     }
@@ -145,15 +140,14 @@ final class DiagnosticFileLogSink: @unchecked Sendable {
         try ensureDirectoryIfNeeded()
         do {
             try appendDataToLiveFile(batch, liveBytes: liveBytes)
-            liveBytes += UInt64(batch.count)
         } catch {
             // Recover once if the directory or live file was removed externally between flushes.
             directoryCreated = false
             try ensureDirectoryIfNeeded()
             liveBytes = fileSize(fileURL)
             try appendDataToLiveFile(batch, liveBytes: liveBytes)
-            liveBytes += UInt64(batch.count)
         }
+        liveBytes += UInt64(batch.count)
     }
 
     private func appendDataToLiveFile(_ data: Data, liveBytes: UInt64) throws {

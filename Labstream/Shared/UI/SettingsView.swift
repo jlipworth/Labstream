@@ -114,12 +114,12 @@ struct SettingsView: View {
             switch result {
             case .success:
                 AppDiagnostics.record(.settingsUI, "diagnostics.report_export_completed", fields: [
-                    "events_in_buffer": .int(AppDiagnostics.events().count),
+                    "events_in_buffer": .int(AppDiagnostics.eventCount),
                     "logging_enabled": .bool(diagnosticLoggingEnabled),
                 ])
             case .failure(let error):
                 AppDiagnostics.record(.settingsUI, "diagnostics.report_export_failed", fields: [
-                    "events_in_buffer": .int(AppDiagnostics.events().count),
+                    "events_in_buffer": .int(AppDiagnostics.eventCount),
                     "logging_enabled": .bool(diagnosticLoggingEnabled),
                     "error": .error(error),
                 ])
@@ -902,7 +902,7 @@ struct SettingsView: View {
             #if !os(tvOS)
             Button {
                 AppDiagnostics.record(.settingsUI, "diagnostics.report_copied", fields: [
-                    "events_in_buffer": .int(AppDiagnostics.events().count),
+                    "events_in_buffer": .int(AppDiagnostics.eventCount),
                     "logging_enabled": .bool(diagnosticLoggingEnabled),
                 ])
                 PlatformPasteboard.copy(diagnosticReportText)
@@ -922,7 +922,7 @@ struct SettingsView: View {
             #if !os(tvOS)
             Button {
                 AppDiagnostics.record(.settingsUI, "diagnostics.report_export_requested", fields: [
-                    "events_in_buffer": .int(AppDiagnostics.events().count),
+                    "events_in_buffer": .int(AppDiagnostics.eventCount),
                     "logging_enabled": .bool(diagnosticLoggingEnabled),
                 ])
                 diagnosticExportDocument = DiagnosticReportArtifact.Document(text: diagnosticReportText)
