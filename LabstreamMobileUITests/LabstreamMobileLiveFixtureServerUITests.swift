@@ -245,7 +245,7 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
     @MainActor
     func testSettingsAtTheLargestTextSize() throws {
         let shared: Set = ["Skip Intro", "Skip Credits", "Use cellular data for downloads"]
-        for (backend, extra) in [("plex", ["Up Next Countdown", "Burn Subtitles"]), ("jellyfin", [])] {
+        for (backend, extra) in [("plex", ["Up Next Countdown", "Burn Subtitles"]), ("jellyfin", []), ("emby", [])] {
             let app = try openPlaybackSettings(backend, "-UIPreferredContentSizeCategoryName",
                                                "UICTContentSizeCategoryAccessibilityXXXL")
             let rows = shared.union(extra)
