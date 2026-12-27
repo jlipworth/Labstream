@@ -95,12 +95,9 @@ not necessarily the backend currently visible in the UI.
   pins one immutable Plex session, and owns execution. Its `PlexBrowseResponseExecutor` moves JSON
   decoding and normalized-result mapping off the main actor while preserving the existing MainActor
   transport callback and typed errors.
-- `Labstream/Shared/Backend/MediaBrowserBrowseService.swift` is the unified MainActor Jellyfin/Emby
-  browse and playback facade, with `Labstream/Shared/Backend/Jellyfin/JellyfinBrowseService.swift`
-  and `Labstream/Shared/Backend/Emby/EmbyBrowseService.swift` as thin typed compatibility facades
-  over it. It snapshots MainActor session state into the Sendable browse-only
-  `Labstream/Shared/Backend/MediaBrowserBrowseCore.swift`, which performs browse transport, decode,
-  and DTO mapping off the main actor; playback and downloads stay outside the core.
+- `Labstream/Shared/Backend/MediaBrowserBrowseService.swift` handles Jellyfin and Emby browsing
+  and playback. `Labstream/Shared/Backend/MediaBrowserBrowseCore.swift` runs browse requests and
+  maps results off the main actor. The Jellyfin and Emby subfolders define the backend errors.
 - `Labstream/Shared/Backend/Paging/` owns backend-neutral paging sources/models and the
   Plex/Jellyfin/Emby grid and rail adapters. Sparse library pages join one model-owned task flight
   per page rather than polling or issuing duplicate fetches. Movie-version grids retain stable

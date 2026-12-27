@@ -56,8 +56,8 @@ struct LibraryGridFirstPageTests {
         model.embyServerBaseURL = server.baseURL
         model.embyUserID = "user"
         model.embyAccessToken = "first"
-        let source = LibraryPagingSource.emby(
-            view: MediaBrowserLibraryLink(id: "1", title: "Movies", collectionType: "movies"), appModel: model)
+        let view = MediaBrowserLibraryLink(id: "1", title: "Movies", collectionType: "movies")
+        let source = LibraryPagingSource(gridSource: .emby(view), appModel: model)
         let paging = LibraryPagingModel()
 
         await paging.load(source: source) { true }

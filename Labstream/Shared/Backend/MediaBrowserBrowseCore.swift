@@ -1,8 +1,7 @@
 import Foundation
 import PMSKit
 
-/// Authenticated values required by the shared Jellyfin/Emby browse core. Resolution from mutable
-/// app state stays in each thin facade so an inactive backend can never borrow another lane.
+/// Credentials and identity captured together for one Jellyfin or Emby session.
 struct MediaBrowserBrowseContext<Identity: Sendable>: Sendable {
     let server: URL
     let token: String
@@ -95,8 +94,7 @@ struct MediaBrowserCatalogClient: Sendable {
     }
 }
 
-/// Full items/paging/search query while the two public facades retain their existing parameter
-/// lists and defaults. Query order and backend casing remain owned by the existing PMSKit wrappers.
+/// PMSKit owns the query order and backend-specific casing.
 struct MediaBrowserItemsQuery: Sendable {
     let parentID: String?
     let recursive: Bool
@@ -178,10 +176,7 @@ protocol MediaBrowserBrowseCoreAdapter: Sendable {
                           itemID: String, played: Bool) throws -> URLRequest
 }
 
-/// Shared browse-only execution/decode/map core. The main-actor facades snapshot immutable
-/// authentication context before creating this Sendable value; request execution, response decode,
-/// and DTO mapping then stay off the main actor. PlaybackInfo, downloads, device profiles, and
-/// active-encoding cleanup deliberately remain outside this type so Phase 3 seams stay isolated.
+/// Executes browse requests and maps their results off the main actor using a session snapshot.
 struct MediaBrowserBrowseCore<Adapter: MediaBrowserBrowseCoreAdapter>: MediaBrowserBrowseCoreOperations, Sendable {
     typealias Send = @Sendable (URLRequest) async throws -> Data
 
@@ -199,10 +194,6 @@ struct MediaBrowserBrowseCore<Adapter: MediaBrowserBrowseCoreAdapter>: MediaBrow
         try await userViews().map {
             MediaBrowserLibraryLink(id: $0.id, title: $0.name, collectionType: $0.collectionType)
         }
-    }
-
-    func items(_ query: MediaBrowserItemsQuery) async throws -> [MediaItem] {
-        try await itemsPage(query).items
     }
 
     func itemsPage(_ query: MediaBrowserItemsQuery) async throws -> MediaBrowserBrowsePage {
@@ -271,7 +262,7 @@ struct MediaBrowserBrowseCore<Adapter: MediaBrowserBrowseCoreAdapter>: MediaBrow
             limitPerLibrary: limitPerLibrary,
             backendID: adapter.backendID
         ) { view, query, limit, itemTypes in
-            try await items(MediaBrowserItemsQuery(
+            try await itemsPage(MediaBrowserItemsQuery(
                 parentID: view.id,
                 recursive: true,
                 limit: limit,
@@ -280,7 +271,7 @@ struct MediaBrowserBrowseCore<Adapter: MediaBrowserBrowseCoreAdapter>: MediaBrow
                 sortOrder: "Ascending",
                 includeItemTypes: itemTypes,
                 fields: MediaBrowserMetadataFieldProfiles.search.fields
-            ))
+            )).items
         }
     }
 

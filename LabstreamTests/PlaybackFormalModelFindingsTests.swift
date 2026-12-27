@@ -654,7 +654,8 @@ struct PlaybackFormalModelFindingsTests {
         let server = URL(string: "https://192.0.2.10")!
         let url = server.appendingPathComponent("fixture.mp4")
         let identity = PlatformClientIdentity.make(clientIdentifier: "stop-fixture")
-        let service = EmbyBrowseService(appModel: AppModel(identity: identity), session: route.session)
+        let service = MediaBrowserBrowseService(backend: .emby, appModel: AppModel(identity: identity),
+                                                session: route.session)
         let backend = BackendSession(kind: .emby, baseURL: server, token: "fixture", userID: "fixture")
         let item = MediaItem(ratingKey: "fixture", title: "Fixture", type: "movie")
         let session = MediaBrowserPlaybackSession(

@@ -2,6 +2,7 @@
 \* MODELS: Labstream/Shared/Player/PlaybackController.swift
 \* MODELS: Labstream/Shared/Player/EmbyReopenStopBarrier.swift
 \* MODELS: Labstream/Shared/Backend/Emby/EmbyBrowseService.swift
+\* MODELS: Labstream/Shared/Backend/MediaBrowserBrowseService.swift
 \* MODELS: PMSKit/Sources/PMSKit/RemoteStreamLifecyclePolicy.swift
 \* MODELS: PMSKit/Sources/PMSKit/Emby/EmbyPlayback.swift
 \* MODELS: Labstream/Shared/UI/DetailPlaybackLauncher.swift
