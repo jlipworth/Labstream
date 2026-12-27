@@ -205,8 +205,8 @@ final class DownloadTestFiles: Sendable {
         await manager.session.drainRangeIOForTesting()
         await scheduledRefresh?.value
         await manager.drainManagerOperationsForTesting()
-        // The admission order file is the one late write that creates its missing parent folders,
-        // so it could bring the root back. Point it where no folder can exist.
+        // Saving the admission order creates missing parent folders, so a late request could bring
+        // the root back after it is removed. Point the file where no folder can exist.
         manager.admission.attachOrderPersistence(directory: URL(fileURLWithPath: "/dev/null/closed"))
     }
 

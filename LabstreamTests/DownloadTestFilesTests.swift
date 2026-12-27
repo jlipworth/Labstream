@@ -107,6 +107,7 @@ struct DownloadTestFilesTests {
         let folder = owner.root.appendingPathComponent("store", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let stop = Mutex(false)
+        defer { stop.withLock { $0 = true } }
         let started = P6Acknowledgement<Bool>()
         let stopped = P6Acknowledgement<Bool>()
         Thread.detachNewThread {
@@ -128,10 +129,12 @@ struct DownloadTestFilesTests {
             atPath: DownloadTestFiles.temporaryDirectory.path).isEmpty)
     }
 
-    /// #518: deleting a row that owes server cleanup writes the journal from a task nothing
-    /// tracks. Hold that write until the root is gone; it must fail and must not bring it back.
+    /// #518: a deleted row, and a cancelled server-preparation task, write the cleanup journal
+    /// without anything waiting for it. This shows that cleanup does not wait either, and that
+    /// neither that write nor a late admission request brings the removed root back. The test
+    /// above covers removal while a write is landing.
     @MainActor
-    @Test func journalWriteFromDeleteCannotOutliveCleanup() async throws {
+    @Test func lateJournalAndAdmissionWritesDoNotBringRootBack() async throws {
         let entered = P6Acknowledgement<Bool>()
         let committed = P6Acknowledgement<Bool>()
         let release = DispatchSemaphore(value: 0)
@@ -177,7 +180,9 @@ struct DownloadTestFilesTests {
         release.signal()
         #expect(await committed.wait(seconds: 10) == false)
         #expect(!FileManager.default.fileExists(atPath: files.root.path))
-        withExtendedLifetime(manager) {}
+        // Saving the admission order creates missing folders, unlike the other late writes here.
+        manager.admission.noteRequest("late", origin: .user)
+        #expect(!FileManager.default.fileExists(atPath: files.root.path))
     }
 
     /// #518: a session pause lists its tasks, resolves a checkpoint, then writes the paused row
