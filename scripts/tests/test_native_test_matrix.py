@@ -239,6 +239,18 @@ class NativeTestMatrixTests(unittest.TestCase):
                     self.assertEqual(errors.getvalue(), "")
                 self.assertEqual(list(parent.iterdir()), [])
 
+    def test_only_the_mac_hosted_lane_runs_with_a_download_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(matrix, "run_with_download_root", return_value=7) as private, \
+                mock.patch.object(matrix, "run_command", return_value=8) as plain:
+            run = ["full", "--output-dir", directory, "--run", "--lane"]
+            self.assertEqual(matrix.main([*run, "macos-hosted"]), 7)
+            plain.assert_not_called()
+            self.assertEqual(private.call_args.args[1], Path(directory).resolve() / "macos-hosted")
+            private.reset_mock()
+            self.assertEqual(matrix.main([*run, "macos-build"]), 8)
+            private.assert_not_called()
+
     def test_full_ui_lanes_are_serial(self) -> None:
         for name, lane in self.manifest["lanes"].items():
             if lane["kind"] != "ui-full-manual":

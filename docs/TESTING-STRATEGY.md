@@ -87,7 +87,7 @@ Register resource teardown with `DownloadTestFiles.onCleanup` before
 throwing startup waits; do not rely on fixture `deinit` or launch an unawaited cleanup task.
 This also keeps fixture debris out of the app temporary-directory range-stash sweep.
 
-`scripts/native-test-matrix.py` gives each `macos-hosted` run its own fixture folder under
+`scripts/native-test-matrix.py` gives each `macos-hosted` run its own folder for `DownloadTestFiles` fixtures under
 `build/native-test-matrix/macos-hosted/` and removes it afterwards. The run fails if a passing
 suite leaves anything there or never used the folder. A killed run can leave its folder in the
 build output, but not in the shared temporary directory. Setting `TMPDIR` or `TEST_RUNNER_TMPDIR`
