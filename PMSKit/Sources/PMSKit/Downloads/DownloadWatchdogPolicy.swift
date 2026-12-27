@@ -30,7 +30,7 @@ public enum DownloadWatchdogPolicy {
     /// still ahead of `now` among the rows that show rate evidence, plus the slack. `nil` once
     /// every deadline has passed, so a row that stays silent costs one refresh, not a loop. A
     /// new forward byte moves the row's deadline and arms it again.
-    public static func nextRateEvidenceExpiry(staleDeadlines: some Sequence<Date>, now: Date) -> Date? {
+    public static func nextRateEvidenceExpiry(staleDeadlines: some Sequence<DownloadElapsedTime>, now: DownloadElapsedTime) -> DownloadElapsedTime? {
         staleDeadlines.filter { $0 > now }.min().map { $0.addingTimeInterval(rateExpirySlackSeconds) }
     }
 }

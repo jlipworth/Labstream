@@ -620,6 +620,10 @@ background-session registration, or migration/recovery work.
 
 ### Static segment train
 
+- [ ] Clock and sleep (#510): with a converted Jellyfin or Emby download running, set the device
+      clock two minutes forward, then back. The download keeps going and its speed stays plausible.
+      Lock the device for several minutes and wake it: the stream is not restarted as stalled.
+
 - [ ] Aggregate speed (#379): run multiple downloads, lock/remove the headset for a sustained
       interval, then wake it. The header shows **Updating speed…** until every transferring row
       has fresh observations in the same post-wake window; staggered callbacks never show a
