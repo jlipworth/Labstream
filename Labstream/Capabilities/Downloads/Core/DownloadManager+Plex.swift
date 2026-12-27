@@ -168,6 +168,8 @@ extension DownloadManager {
                 await selectPlexAudioForPreparedDownloadIfNeeded(
                     part: part, audioStreamIndex: audioStreamIndex,
                     server: server, token: token)
+                guard startAttemptStillCurrent(startAttempt, backend: "Plex",
+                                               phase: "audio_selection") else { return }
                 await triggerOptimizeAndDownload(item: item, targetName: fallback,
                                                  metadata: metadata, session: backendSession,
                                                  attemptKey: attemptKey)
@@ -194,6 +196,8 @@ extension DownloadManager {
             await selectPlexAudioForPreparedDownloadIfNeeded(
                 part: staticPart, audioStreamIndex: audioStreamIndex,
                 server: server, token: token)
+            guard startAttemptStillCurrent(startAttempt, backend: "Plex",
+                                           phase: "audio_selection") else { return }
             await triggerOptimizeAndDownload(item: item, targetName: targetName,
                                              metadata: metadata, session: backendSession,
                                              attemptKey: attemptKey)

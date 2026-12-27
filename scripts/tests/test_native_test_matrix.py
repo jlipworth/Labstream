@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import re
 import subprocess
@@ -210,6 +212,44 @@ class NativeTestMatrixTests(unittest.TestCase):
     def test_unsigned_mac_host_uses_development_entitlements(self) -> None:
         command = self.manifest["lanes"]["macos-hosted"]["command"]
         self.assertIn("CODE_SIGN_ENTITLEMENTS=Config/LabstreamMacDevelopment.entitlements", command)
+
+    def test_mac_hosted_run_checks_and_removes_its_download_folder(self) -> None:
+        self.assertTrue(self.manifest["lanes"]["macos-hosted"]["private_download_root"])
+        fixture = (ROOT / "LabstreamTests/DownloadTestFiles.swift").read_text()
+        self.assertIn(f'"{matrix.DOWNLOAD_ROOT_ENV.removeprefix("TEST_RUNNER_")}"', fixture)
+        self.assertIn(f'"{matrix.DOWNLOAD_ROOT_MARKER}"', fixture)
+        used = f'cd "${matrix.DOWNLOAD_ROOT_ENV}"; touch {matrix.DOWNLOAD_ROOT_MARKER}; '
+        cases = {
+            "clean": (used, 0, ""),
+            "leftover": (used + "mkdir -p download-test-1/p6-1", 1, "download-test-1: p6-1"),
+            "folder not used": ("true", 1, "did not use"),
+            "failed run keeps its exit code": (used + "mkdir download-test-1; exit 65", 65,
+                                               "download-test-1: empty"),
+            "failed before any test": ("exit 70", 70, ""),
+        }
+        for name, (script, expected, message) in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                parent = Path(directory) / "macos-hosted"
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors):
+                    code = matrix.run_with_download_root(["sh", "-c", script], parent)
+                self.assertEqual(code, expected)
+                self.assertIn(message, errors.getvalue())
+                if not message:
+                    self.assertEqual(errors.getvalue(), "")
+                self.assertEqual(list(parent.iterdir()), [])
+
+    def test_only_the_mac_hosted_lane_runs_with_a_download_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(matrix, "run_with_download_root", return_value=7) as private, \
+                mock.patch.object(matrix, "run_command", return_value=8) as plain:
+            run = ["full", "--output-dir", directory, "--run", "--lane"]
+            self.assertEqual(matrix.main([*run, "macos-hosted"]), 7)
+            plain.assert_not_called()
+            self.assertEqual(private.call_args.args[1], Path(directory).resolve() / "macos-hosted")
+            private.reset_mock()
+            self.assertEqual(matrix.main([*run, "macos-build"]), 8)
+            private.assert_not_called()
 
     def test_full_ui_lanes_are_serial(self) -> None:
         for name, lane in self.manifest["lanes"].items():

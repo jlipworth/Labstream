@@ -65,7 +65,7 @@
       "spec": "DownloadsSeasonRefresh",
       "specification": "FairSpec",
       "check_deadlock": false,
-      "constants": { "AllowResume": "FALSE", "FixRefreshFence": "FALSE", "Mutation": "\"none\"" },
+      "constants": { "AllowResume": "FALSE", "FixRefreshFence": "TRUE", "Mutation": "\"none\"" },
       "invariants": ["TypeOK"],
       "properties": ["OnlyCurrentRefreshDecides"]
     },
@@ -136,28 +136,28 @@
     "SeasonRefresh-Mutant-IgnoreID": {
       "preset": "DownloadsSeasonRefresh",
       "expect": "violation OnlyCurrentRefreshDecides",
-      "constants": { "Mutation": "\"ignoreID\"" }
+      "constants": { "FixRefreshFence": "FALSE", "Mutation": "\"ignoreID\"" }
     },
     "SeasonRefresh-Mutant-IgnoreStatus": {
       "preset": "DownloadsSeasonRefresh",
       "expect": "violation OnlyCurrentRefreshDecides",
-      "constants": { "Mutation": "\"ignoreStatus\"" }
+      "constants": { "FixRefreshFence": "FALSE", "Mutation": "\"ignoreStatus\"" }
     },
-    "SeasonRefresh-Finding-A9-Readmitted": {
+    "SeasonRefresh-Faithful-A9-off": {
       "preset": "DownloadsSeasonRefresh",
       "expect": "violation OnlyCurrentRefreshDecides",
-      "constants": { "AllowResume": "TRUE" }
+      "constants": { "AllowResume": "TRUE", "FixRefreshFence": "FALSE" }
     },
-    "SeasonRefresh-Proposed-A9-CheckGeneration": {
+    "SeasonRefresh-Current-A9-CheckGeneration": {
       "preset": "DownloadsSeasonRefresh",
       "expect": "pass",
-      "constants": { "AllowResume": "TRUE", "FixRefreshFence": "TRUE" },
+      "constants": { "AllowResume": "TRUE" },
       "properties": ["OnlyCurrentRefreshDecides", "RetryResolves"]
     },
     "SeasonRefresh-Mutant-DropRetry": {
       "preset": "DownloadsSeasonRefresh",
       "expect": "violation TEMPORAL RetryResolves",
-      "constants": { "AllowResume": "TRUE", "FixRefreshFence": "TRUE", "Mutation": "\"dropRetry\"" },
+      "constants": { "AllowResume": "TRUE", "Mutation": "\"dropRetry\"" },
       "properties": ["OnlyCurrentRefreshDecides", "RetryResolves"]
     },
     "SeasonQueue-Liveness-Static": {

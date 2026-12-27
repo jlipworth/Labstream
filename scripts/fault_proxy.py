@@ -7,7 +7,14 @@ app at this proxy and post rules to /__faults first:
 
 `path` is a regular expression matched against the path and query. `times` limits how many requests a
 rule applies to; without it the rule stays. Posting replaces the earlier rules. The first matching
-rule with uses left applies. Every other request passes through unchanged.
+rule with uses left applies. Every other request passes through unchanged. A delayed request whose
+client leaves meanwhile never reaches the server. GET /__faults returns the rules, with `times`
+counting the uses left.
+
+GET /__requests lists what arrived, oldest first, so a test can check what was asked for and when it
+stopped. `open` is true until the response has ended. `client` is `app` for the app's own requests,
+`player` for AVPlayer's, and `proxy` for AVPlayer's sent on by the app's local playback proxy, which
+drops the X-Playback-Session-Id header.
 """
 from __future__ import annotations
 
@@ -15,10 +22,13 @@ import http.client
 import http.server
 import json
 import re
+import select
+import socket
 import threading
 import time
 
 CONTROL = "/__faults"
+REQUESTS = "/__requests"
 HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "upgrade"}
 
 
@@ -27,6 +37,7 @@ class FaultProxy(http.server.ThreadingHTTPServer):
 
     def __init__(self, upstream_port: int):
         self.upstream, self.lock, self.rules = upstream_port, threading.Lock(), []
+        self.requests: list[dict] = []
         super().__init__(("127.0.0.1", 0), Relay)
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -38,6 +49,10 @@ class FaultProxy(http.server.ThreadingHTTPServer):
             prepared.append({**rule, "path": re.compile(rule["path"])})
         with self.lock:
             self.rules = prepared
+
+    def remaining(self) -> list[dict]:
+        with self.lock:
+            return [{**rule, "path": rule["path"].pattern} for rule in self.rules]
 
     def take(self, path: str) -> dict:
         """The rule for this request, using up one of its `times`."""
@@ -67,14 +82,37 @@ class Relay(http.server.BaseHTTPRequestHandler):
     def relay(self) -> None:
         self.close_connection = True
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)) or None
+        if self.path == CONTROL and self.command == "GET":
+            return self.answer(200, json.dumps(self.server.remaining()).encode())
         if self.path == CONTROL:
             try:
                 self.server.set_rules(json.loads(body or b"[]"))
             except (ValueError, KeyError, TypeError, AttributeError, re.error) as error:
                 return self.answer(400, str(error).encode())
             return self.answer(204)
+        if self.path == REQUESTS:
+            return self.answer(200, json.dumps(self.server.requests).encode())
+        entry = {"at": round(time.time(), 3), "method": self.command, "path": self.path, "client": self.client(), "open": True}
+        self.server.requests.append(entry)
+        try:
+            self.forward(body)
+        finally:
+            entry["open"] = False
+
+    def client(self) -> str:
+        if not self.headers.get("User-Agent", "").startswith("AppleCoreMedia"):
+            return "app"
+        return "player" if self.headers.get("X-Playback-Session-Id") else "proxy"
+
+    def client_left(self, seconds: float) -> bool:
+        """Wait, unless the client closes its connection first."""
+        readable, _, _ = select.select([self.connection], [], [], seconds)
+        return bool(readable) and not self.connection.recv(1, socket.MSG_PEEK)
+
+    def forward(self, body: bytes | None) -> None:
         rule = self.server.take(self.path)
-        time.sleep(rule.get("delay", 0))
+        if rule.get("delay") and self.client_left(rule["delay"]):
+            return
         if "fail" in rule:
             return self.answer(rule["fail"])
         headers = {key: value for key, value in self.headers.items() if key.lower() not in HOP_BY_HOP}

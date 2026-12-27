@@ -154,7 +154,11 @@ extension DownloadManager {
                 decide: { try EmbyPlayback.downloadDecision(response: $0,
                     preferredMediaSourceId: embyMediaSourceHint, audioStreamIndex: audioStreamIndex) })
         } catch {
-            guard mediaBrowserSessionIsCurrent(backendSession), store.ownsAttempt(attemptKey) else { return }
+            // Owning the attempt is not enough: Pause then Resume keeps it until the new start
+            // seeds its own, and this older failure must not decide that row (#622).
+            guard mediaBrowserSessionIsCurrent(backendSession),
+                  startAttemptStillCurrent(startAttempt, backend: "Emby",
+                                           phase: "negotiation_failed") else { return }
             recordDownloadDiagnostic("downloads.start_failed", for: ratingKey,
                 fields: ["backend": .label("Emby"), "phase": .label("playback_info"), "error": .error(error)])
             lastError[ratingKey] = (error as? DownloadError) ?? .transferFailed(

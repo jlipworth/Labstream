@@ -75,20 +75,25 @@ enum DetailPlaybackLauncher {
                      context: MediaBrowserPlaybackContext,
                      appModel: AppModel,
                      mediaIndex: Int = 0,
-                     quality: StreamingQualitySelection) async throws -> DetailRemotePlaybackOpen {
+                     quality: StreamingQualitySelection,
+                     urlSession: URLSession = ServerSession.shared,
+                     requestStillCurrent: @escaping @MainActor @Sendable () -> Bool = { true }
+    ) async throws -> DetailRemotePlaybackOpen {
         let selection = MediaBrowserPlaybackPreferencePolicy.initialSelection(for: item,
                                                                                mediaIndex: mediaIndex)
         let mediaSourceID = MediaBrowserPlaybackPreferencePolicy.mediaSourceID(for: item,
                                                                                mediaIndex: mediaIndex)
         guard context.backend.isMediaBrowser else { throw OpenError.unsupportedBackend }
-        let result = try await MediaBrowserBrowseService(backend: context.backend, appModel: appModel)
+        let result = try await MediaBrowserBrowseService(backend: context.backend, appModel: appModel,
+                                                         session: urlSession)
             .playbackOpen(item: item,
                           session: context.session,
                           identity: context.identity,
                           maxVideoBitrateKbps: quality.kbps,
                           mediaSourceId: mediaSourceID,
                           audioStreamIndex: selection.audioStreamIndex,
-                          subtitleStreamIndex: selection.subtitleStreamIndex)
+                          subtitleStreamIndex: selection.subtitleStreamIndex,
+                          mayRepeatRequest: { requestStillCurrent() && context.isCurrent(in: appModel) })
         return DetailRemotePlaybackOpen(
             playback: MediaBrowserRemotePlayback(context: context,
                                                   result: result,
@@ -181,15 +186,17 @@ enum DetailPlaybackLauncher {
         requestStillCurrent && context.isCurrent(in: appModel)
     }
 
-    private static func reopenStream(context: MediaBrowserPlaybackContext,
-                                     item: MediaItem,
-                                     appModel: AppModel,
-                                     mediaSourceId: String,
-                                     qualityDefaultsKey: String,
-                                     request: RemoteStreamReopenRequest) async throws -> RemoteStreamOpenResult {
+    static func reopenStream(context: MediaBrowserPlaybackContext,
+                             item: MediaItem,
+                             appModel: AppModel,
+                             mediaSourceId: String,
+                             qualityDefaultsKey: String,
+                             request: RemoteStreamReopenRequest,
+                             urlSession: URLSession = ServerSession.shared) async throws -> RemoteStreamOpenResult {
         guard context.isCurrent(in: appModel) else { throw OpenError.staleSession }
         guard context.backend.isMediaBrowser else { throw OpenError.unsupportedBackend }
-        let result = try await MediaBrowserBrowseService(backend: context.backend, appModel: appModel)
+        let result = try await MediaBrowserBrowseService(backend: context.backend, appModel: appModel,
+                                                         session: urlSession)
             .playbackOpen(item: item,
                           session: context.session,
                           identity: context.identity,
@@ -199,7 +206,8 @@ enum DetailPlaybackLauncher {
                           resumeOffsetMs: request.offsetMs,
                           mediaSourceId: mediaSourceId,
                           audioStreamIndex: request.audioStreamIndex,
-                          subtitleStreamIndex: request.subtitleStreamIndex)
+                          subtitleStreamIndex: request.subtitleStreamIndex,
+                          mayRepeatRequest: { context.isCurrent(in: appModel) })
         let reopened = MediaBrowserRemotePlayback(
             context: context, result: result,
             quality: StreamingQualitySelection(kbps: request.bitrateKbps, defaultsKey: qualityDefaultsKey))

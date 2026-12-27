@@ -223,6 +223,10 @@ layout code changed.
       and close/reopen. Confirm picture, sound, HDR output, and server-session cleanup.
 - [ ] Through a local compatibility proxy, Stats shows Observed as
       “Unavailable (local proxy)”, not localhost transfer speed.
+- [ ] Local proxy stop (#533, #534): on Emby, resume a transcoded HLS title partway through, seek,
+      change quality, then Close while it is buffering. Each restart plays from the right place, and
+      the server sees no segment request after Close. Repeat on Plex with the experimental Dolby
+      Vision signalling setting on and a Profile 8 title.
 - [ ] With manual/Off subtitle preferences, stale account-selected source metadata does not
       check a subtitle row. An explicit player selection still wins. If the chosen subtitle
       needs video encoding, consent remains required; switching Off can return to video copy.
@@ -551,6 +555,9 @@ background-session registration, or migration/recovery work.
       preparation does not use a transfer slot). A waiting row reads **Waiting for a download
       slot…** in Offline and the current-download sheets (**Queued** on iPhone/iPad), never "Downloading optimized…" with a
       spinner.
+- [ ] Plex Retry (#478): start an optimize download, sign out of Plex on the server side while it is
+      preparing so the row fails, sign in again and tap Retry. Plex's own list still shows one
+      conversion for the item, and the row goes on preparing and then downloads it.
 - [ ] Server jobs (#414): on Plex (and separately Emby), queue three optimize/Convert downloads,
       then lock or background the device for a few hours. The server shows all three jobs
       submitted straight away, and all three finish rendering while the app is suspended. On

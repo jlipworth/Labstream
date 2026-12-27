@@ -239,6 +239,83 @@ struct MediaBrowserRequestExecutorTests {
         }
     }
 
+    // MARK: Repeating a server error (#666)
+
+    private actor Script {
+        private var statuses: [Int]
+        private(set) var count = 0
+        init(_ statuses: [Int]) { self.statuses = statuses }
+        func next() -> Int {
+            count += 1
+            return statuses.isEmpty ? 599 : statuses.removeFirst()
+        }
+    }
+
+    private static let playbackInfo = URLRequest(url: URL(string: "https://media.example.test/PlaybackInfo")!)
+
+    private static func executor(_ script: Script) -> MediaBrowserRequestExecutor {
+        MediaBrowserRequestExecutor { _ in
+            let status = await script.next()
+            return (Data("\(status)".utf8), httpResponse(status: status))
+        }
+    }
+
+    @Test func serverErrorIsRepeatedOnceAndTheSecondAnswerIsReturned() async throws {
+        let script = Script([500, 200])
+        let data = try await Self.executor(script).sendRepeatingServerError(Self.playbackInfo)
+        #expect(data == Data("200".utf8))
+        #expect(await script.count == 2)
+    }
+
+    @Test func secondServerErrorIsFinal() async throws {
+        let script = Script([500, 500, 200])
+        await #expect(throws: MediaBrowserRequestError.httpStatus(500)) {
+            try await Self.executor(script).sendRepeatingServerError(Self.playbackInfo)
+        }
+        #expect(await script.count == 2)
+    }
+
+    @Test(arguments: [400, 401, 403, 404, 501, 502, 503, 504])
+    func otherStatusesAreNotRepeated(status: Int) async throws {
+        let script = Script([status, 200])
+        await #expect(throws: MediaBrowserRequestError.httpStatus(status)) {
+            try await Self.executor(script).sendRepeatingServerError(Self.playbackInfo)
+        }
+        #expect(await script.count == 1)
+    }
+
+    @Test func transportErrorsAreNotRepeated() async throws {
+        let script = Script([])
+        let executor = MediaBrowserRequestExecutor { _ in
+            _ = await script.next()
+            throw URLError(.timedOut)
+        }
+        await #expect(throws: URLError.self) {
+            try await executor.sendRepeatingServerError(Self.playbackInfo)
+        }
+        #expect(await script.count == 1)
+    }
+
+    @Test func unwantedRepeatReportsTheServerError() async throws {
+        let script = Script([500, 200])
+        await #expect(throws: MediaBrowserRequestError.httpStatus(500)) {
+            try await Self.executor(script).sendRepeatingServerError(Self.playbackInfo, mayRepeat: { false })
+        }
+        #expect(await script.count == 1)
+    }
+
+    @Test func cancellingBetweenAttemptsSendsNoSecond() async throws {
+        let script = Script([500, 200])
+        let executor = MediaBrowserRequestExecutor { _ in
+            let status = await script.next()
+            withUnsafeCurrentTask { $0?.cancel() }
+            return (Data(), Self.httpResponse(status: status))
+        }
+        let task = Task { try await executor.sendRepeatingServerError(Self.playbackInfo) }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(await script.count == 1)
+    }
+
     private static func httpResponse(status: Int) -> HTTPURLResponse {
         HTTPURLResponse(url: URL(string: "https://media.example.test/Items")!,
                         statusCode: status,

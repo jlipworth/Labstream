@@ -169,8 +169,8 @@ final class AppModel {
     /// Shared live executor for all Plex API requests.
     let client: PlexClient
 
-    /// The session `MediaBrowserBrowseService` uses for Jellyfin and Emby unless it is given another.
-    /// Tests supply their own to observe the requests made through that service.
+    /// The session the Jellyfin and Emby browse services, and Jellyfin download negotiation, use
+    /// unless they are given another. Tests supply their own to observe those requests.
     let mediaBrowserSession: URLSession
 
     init(identity: ClientIdentity,
