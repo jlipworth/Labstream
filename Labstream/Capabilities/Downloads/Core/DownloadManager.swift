@@ -361,8 +361,11 @@ public final class DownloadManager {
     /// #488 review: the one-shot refresh that removes a silent row's speed and ETA when its rate
     /// evidence goes stale, and the moment it is set for.
     @ObservationIgnored private var rateEvidenceExpiryTask: Task<Void, Never>?
-    @ObservationIgnored private var rateEvidenceExpiryAt: Date?
+    @ObservationIgnored private var rateEvidenceExpiryAt: DownloadElapsedTime?
     @ObservationIgnored private var forwardOnlyStallTracker = DownloadForwardOnlyStallTracker()
+    /// The clock for every stall and speed decision (#510). Setting the system clock cannot move it.
+    /// Its readings are never saved. Read it right before use, so observations stay in order.
+    @ObservationIgnored private let downloadClock: () -> DownloadClockReading
     @ObservationIgnored private var lastDownloadHealthDiagnosticAt: Date?
 
     /// Ephemeral live Range bytes. Persisted records stay pinned to durable checkpoints so storage
@@ -407,14 +410,14 @@ public final class DownloadManager {
     /// its first foreground callback. That is real byte progress, but it did not occur inside
     /// the foreground sampling interval; suppress and continually re-baseline the UI estimator
     /// until a fresh window is available (#224).
-    private var rateEstimatorForegroundGraceUntil: [String: Date] = [:]
+    private var rateEstimatorForegroundGraceUntil: [String: DownloadElapsedTime] = [:]
 
     /// Static rows awaiting their first live Range watermark after scene activation. The original
     /// #224 fix started a fixed four-second grace at the scene event, but current device evidence
     /// shows reattach/retry can deliver the first range callback 7-15 seconds later. Keep the
     /// activation time so that first callback can explicitly rebaseline the estimator at the data
     /// boundary rather than relying on a wall-clock guess.
-    private var rateEstimatorForegroundProgressPending: [String: Date] = [:]
+    private var rateEstimatorForegroundProgressPending: [String: DownloadElapsedTime] = [:]
 
     /// One-shot evidence marker: after the first post-foreground callback rebaselines a row, record
     /// the first rate the UI is allowed to publish. This makes physical validation compare the
@@ -472,7 +475,7 @@ public final class DownloadManager {
     var embyPlaySessionByAttempt: [DownloadAttemptKey: String] = [:]
     var jellyfinPlaySessionByAttempt: [DownloadAttemptKey: String] = [:]
     /// Last (progress 0…1, time) sample per ratingKey, used to derive `optimizeETA` rate.
-    private var optimizeProgressSamples: [String: (p: Double, time: Date)] = [:]
+    private var optimizeProgressSamples: [String: (p: Double, time: DownloadElapsedTime)] = [:]
     /// Smoothed %/sec rate per ratingKey (EMA), used to derive `optimizeETA`.
     private var optimizeRate: [String: Double] = [:]
 
@@ -511,7 +514,7 @@ public final class DownloadManager {
     #if DEBUG
     @ObservationIgnored var staticHandoffCheckInterval: Duration = DownloadManager.staticHandoffCheckInterval
     #endif
-    var embyConvertSession: URLSession = .shared
+    var embyConvertSession: URLSession = ServerSession.shared
 
     init(appModel: AppModel,
          store injectedStore: DownloadStore? = nil,
@@ -523,7 +526,8 @@ public final class DownloadManager {
          backgroundCompletionRegistry: BackgroundDownloadCompletionRegistry = .shared,
          registerForBackgroundEvents: Bool = true,
          preferencesDefaults: UserDefaults = .standard,
-         startupIndexDeadline: @escaping @Sendable () -> DownloadStoreDeadline = { .after(30) }) {
+         startupIndexDeadline: @escaping @Sendable () -> DownloadStoreDeadline = { .after(30) },
+         downloadClock: @escaping () -> DownloadClockReading = { .current() }) {
         #if DEBUG && os(tvOS)
         Self.debugConstructionCount += 1
         #endif
@@ -532,6 +536,7 @@ public final class DownloadManager {
         self.isQueuePaused = preferencesDefaults.bool(forKey: Self.queuePausedDefaultsKey)
         self.admission = DownloadAdmissionCoordinator(defaults: preferencesDefaults)
         self.startupIndexDeadline = startupIndexDeadline
+        self.downloadClock = downloadClock
         #if PERFORMANCE_AUDIT
         let downloadStoreSpan = PerformanceInstrumentation.begin(.runtimeDownloadStore,
                                                                   backend: "App")
@@ -722,19 +727,21 @@ public final class DownloadManager {
                 self?.receiveRangeProgress(update)
             }
         }
-        self.session.onOpaqueRateSample = { [weak self] key, bytes, time in
+        self.session.onOpaqueRateSample = { [weak self] key, bytes, _ in
             Task { @MainActor in
                 guard let self, self.store.ownsAttempt(key) else { return }
                 // Membership comes from snapshot publication; do not copy the entire library
                 // for every delegate tick. A newly admitted row warms up after that publication.
-                self.aggregateRateEstimator.sample(key, bytes: bytes, at: time)
+                // Timed here, not by the session's wall-clock stamp (#510).
+                self.aggregateRateEstimator.sample(key, bytes: bytes, at: self.downloadClock().time)
             }
         }
         self.session.onBackgroundWakeAuthorized = { [weak self] in
             Task { @MainActor in
-                self?.aggregateRateEstimator.resetAfterWake(at: Date())
-                self?.scheduleRefreshRecords(reason: "background_wake_speed")
-                self?.resumeStartupRecoveryAfterAuthorization()
+                guard let self else { return }
+                self.aggregateRateEstimator.resetAfterWake(at: self.downloadClock().time)
+                self.scheduleRefreshRecords(reason: "background_wake_speed")
+                self.resumeStartupRecoveryAfterAuthorization()
             }
         }
         // Register only after callbacks exist, but while the session is still dormant. If the app
@@ -2166,7 +2173,7 @@ extension DownloadManager {
     /// queued static rows captured before reconcile as well as rows already downloading; either can
     /// be the row whose first reattached/restarted callback exposes accumulated background bytes.
     private func beginDownloadRateForegroundRebaseline() {
-        let now = Date()
+        let now = downloadClock().time
         aggregateRateEstimator.resetAfterWake(at: now)
         let interruptedStaticKeys = Set(store.interruptedStaticByteRangeKeys())
         let downloadingRecords = store.records.filter { $0.status == .downloading }
@@ -4724,14 +4731,15 @@ extension DownloadManager {
         // #169: a background Range task can reset optimistic temp-byte progress back to the
         // durable partial checkpoint during promotion/pause/retry. Hide rate/ETA for one averaging
         // window after that backwards rebaseline instead of flashing a bogus high-speed provisional.
+        let clock = downloadClock()
         for record in fresh where record.status == .downloading {
             let sampleBytes = displayBytes(for: record, now: now) ?? record.bytes
-            if let graceUntil = rateEstimatorForegroundGraceUntil[record.ratingKey], now < graceUntil {
+            if let graceUntil = rateEstimatorForegroundGraceUntil[record.ratingKey], clock.time < graceUntil {
                 // Keep replacing the estimator during the grace, so the first sample after the
                 // grace starts from the latest post-wake byte watermark rather than a large
                 // background-delivered jump.
                 var estimator = DownloadRateEstimator(rebaselineSuppressWindow: 4.0)
-                _ = estimator.sample(bytes: sampleBytes, at: now)
+                _ = estimator.sample(bytes: sampleBytes, at: clock.time)
                 rateEstimators[record.ratingKey] = estimator
                 downloadSpeed.removeValue(forKey: record.ratingKey)
                 downloadETA.removeValue(forKey: record.ratingKey)
@@ -4740,7 +4748,7 @@ extension DownloadManager {
             rateEstimatorForegroundGraceUntil.removeValue(forKey: record.ratingKey)
             var estimator = rateEstimators[record.ratingKey]
                 ?? DownloadRateEstimator(rebaselineSuppressWindow: 4.0)
-            let rate = estimator.sample(bytes: sampleBytes, at: now)
+            let rate = estimator.sample(bytes: sampleBytes, at: clock.time)
             // Recover the expected final size for the ETA: the exact Content-Length path
             // (`bytes / progress`) when the server reported a size, the persisted static Part size
             // when a range/static row has bytes but progress is still zero, else the same
@@ -4760,7 +4768,7 @@ extension DownloadManager {
             }
         }
         let forwardOnlyRestarts = detectForwardOnlyStreamStalls(
-            in: recoveryEligibleFresh, now: now)
+            in: recoveryEligibleFresh, clock: clock)
         // Drop estimators/derived values for rows no longer downloading (complete / failed / removed).
         rateEstimators = rateEstimators.filter { activeKeys.contains($0.key) }
         rateEstimatorForegroundGraceUntil = rateEstimatorForegroundGraceUntil.filter { activeKeys.contains($0.key) }
@@ -4769,7 +4777,7 @@ extension DownloadManager {
         downloadSpeed = downloadSpeed.filter { activeKeys.contains($0.key) }
         downloadETA = downloadETA.filter { activeKeys.contains($0.key) }
         updateDownloadWatchdog(for: recoveryEligibleFresh)
-        scheduleRateEvidenceExpiry(now: now)
+        scheduleRateEvidenceExpiry(now: clock.time)
         recordDownloadHealthSnapshotIfNeeded(records: fresh, now: now)
 
         // Release the in-flight protection for any job whose download has reached a terminal
@@ -4814,8 +4822,8 @@ extension DownloadManager {
     }
 
     private func detectForwardOnlyStreamStalls(in records: [DownloadRecord],
-                                               now: Date) -> [DownloadForwardOnlyStallRestart] {
-        forwardOnlyStallTracker.detectRestarts(records: records, now: now) { [activeJobs, session] ratingKey in
+                                               clock: DownloadClockReading) -> [DownloadForwardOnlyStallRestart] {
+        forwardOnlyStallTracker.detectRestarts(records: records, clock: clock) { [activeJobs, session] ratingKey in
             activeJobs.contains(ratingKey) || session.isTrackingTransfer(ratingKey: ratingKey)
         }
     }
@@ -4945,8 +4953,8 @@ extension DownloadManager {
     /// earliest shown rate goes stale (`DownloadRateEstimator.staleDeadline`); that refresh removes
     /// it and, with nothing left to expire, arms nothing more. A silent static row therefore costs
     /// one refresh instead of a library rebuild every 15 s for as long as it stays transferring.
-    private func scheduleRateEvidenceExpiry(now: Date) {
-        let deadlines = rateEstimators.compactMap { key, estimator -> Date? in
+    private func scheduleRateEvidenceExpiry(now: DownloadElapsedTime) {
+        let deadlines = rateEstimators.compactMap { key, estimator -> DownloadElapsedTime? in
             guard downloadSpeed[key] != nil || downloadETA[key] != nil else { return nil }
             return estimator.staleDeadline
         }
@@ -4960,9 +4968,10 @@ extension DownloadManager {
         if rateEvidenceExpiryTask != nil, let armed = rateEvidenceExpiryAt, armed <= expiry, armed > now { return }
         rateEvidenceExpiryTask?.cancel()
         rateEvidenceExpiryAt = expiry
+        let delay = max(0, expiry.timeIntervalSince(now))
         rateEvidenceExpiryTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow)))
+                try await Task.sleep(for: .seconds(delay))
             } catch { return }
             guard let self, self.rateEvidenceExpiryAt == expiry else { return }
             self.rateEvidenceExpiryTask = nil
@@ -4971,16 +4980,20 @@ extension DownloadManager {
         }
     }
 
+    private func hasAggregateRate() -> Bool {
+        aggregateRateEstimator.rate(at: downloadClock().time) != nil
+    }
+
     private func updateDownloadWatchdog(for records: [DownloadRecord]) {
         if DownloadWatchdogPolicy.requiresWatchdog(records: records)
-            || aggregateRateEstimator.rate(at: Date()) != nil {
+            || hasAggregateRate() {
             guard downloadWatchdogTask == nil else { return }
             downloadWatchdogTask = Task { [weak self] in
                 while !Task.isCancelled {
                     do {
                         // Expire aggregate evidence even when a static transfer goes completely
                         // silent. UI refreshes never count as fresh delegate observations.
-                        let interval = self?.aggregateRateEstimator.rate(at: Date()) != nil
+                        let interval = self?.hasAggregateRate() == true
                             ? 1.0 : DownloadWatchdogPolicy.refreshIntervalSeconds
                         try await Task.sleep(for: .seconds(interval))
                     } catch { return }
@@ -5206,14 +5219,15 @@ extension DownloadManager {
         let key = update.attemptKey
         guard store.ownsAttempt(key), session.isCurrentRangeTrain(for: key, epoch: update.trainEpoch) else { return }
         let ratingKey = key.ratingKey
-        let now = Date()
+        let now = downloadClock().time
         let previous = liveRangeProgress[key]
         let merged = DownloadLiveRangeProgressPolicy.mergedSample(
             liveBytes: update.liveBytes, expectedBytes: update.expectedBytes,
             previous: previous?.epoch == update.trainEpoch ? previous?.sample : nil,
-            updatedAt: now)
+            updatedAt: Date())
         liveRangeProgress[key] = (update.trainEpoch, merged)
-        aggregateRateEstimator.sample(key, bytes: update.rateBytes, at: update.time)
+        // Timed here, not by the session's wall-clock stamp (#510).
+        aggregateRateEstimator.sample(key, bytes: update.rateBytes, at: now)
         if isAppSceneActive,
            let foregroundedAt = rateEstimatorForegroundProgressPending
             .removeValue(forKey: ratingKey) {
@@ -5285,11 +5299,11 @@ extension DownloadManager {
 
     func makeOfflineLibrarySnapshot(from records: [DownloadRecord]) -> OfflineLibrarySnapshot {
         refreshResumePresenceEvidence(records: records)
-        aggregateRateEstimator.setActiveTransfers(aggregateRateTransferKeys(records), at: Date())
+        aggregateRateEstimator.setActiveTransfers(aggregateRateTransferKeys(records), at: downloadClock().time)
         return OfflineLibrarySnapshotBuilder.make(
             records: records,
             isQueuePaused: isQueuePaused,
-            aggregateSpeedBytesPerSecond: aggregateRateEstimator.rate(at: Date()),
+            aggregateSpeedBytesPerSecond: aggregateRateEstimator.rate(at: downloadClock().time),
             phase: { record in publishedRowPhase(for: record) },
             displayFraction: { record in displayFraction(for: record) },
             displayBytes: { record in displayBytes(for: record) },
@@ -5888,7 +5902,7 @@ extension DownloadManager {
     /// speed EMA) to derive a smooth `~N min left`. Suppress the ETA when the instantaneous
     /// rate is non-positive (progress stalled or went backwards) or implausibly large.
     func updateOptimizeETA(ratingKey: String, progress p: Double) {
-        let now = Date()
+        let now = downloadClock().time
         guard let prev = optimizeProgressSamples[ratingKey] else {
             optimizeProgressSamples[ratingKey] = (p, now)
             return

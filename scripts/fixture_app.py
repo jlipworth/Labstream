@@ -8,6 +8,9 @@ import subprocess
 import time
 from pathlib import Path
 
+# What Stats says before the app has chosen how to play the film.
+NOT_DELIVERED = ("Not playing yet", "Waiting for permission to transcode")
+
 REPO = Path(__file__).resolve().parents[1]
 DRIVER = REPO / "build/agent-macos-ax-driver"
 

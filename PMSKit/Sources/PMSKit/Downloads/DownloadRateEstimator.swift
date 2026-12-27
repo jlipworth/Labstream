@@ -18,17 +18,18 @@ import Foundation
 /// 3. **Resume / non-monotonic bytes** — a sample whose `bytes < previous` (a 200 full-restart or a
 ///    stale-resume backwards jump) re-baselines the whole window instead of emitting a negative/garbage
 ///    rate or computing the next window against a byte count the task already passed.
-/// 4. **Upward bias vs Σbytes/elapsed** — the window average's denominator is wall-clock (it includes
+/// 4. **Upward bias vs Σbytes/elapsed** — the window average's denominator is elapsed time (it includes
 ///    the skipped sub-1s/quiet ticks), so the displayed value reconciles with the user's
 ///    Σbytes/elapsed mental model rather than reading high after a burst.
 ///
-/// `now` is always passed in (never `Date()` internally) so tests can drive a synthetic clock.
+/// `now` is always passed in, on the download clock (`DownloadElapsedTime`), so a change to the system
+/// clock cannot distort the rate (#510) and tests can drive a synthetic clock.
 public struct DownloadRateEstimator: Sendable, Equatable {
 
     /// One cumulative observation: total bytes transferred as of `time`.
     private struct Observation: Sendable, Equatable {
         var bytes: Int
-        var time: Date
+        var time: DownloadElapsedTime
     }
 
     /// Trailing window of observations, oldest first. The reported rate is Σdb / Σdt across this
@@ -39,13 +40,13 @@ public struct DownloadRateEstimator: Sendable, Equatable {
     /// explicitly (not scanned from `window`) so the stall cutoff is independent of window trimming —
     /// a forward tick can age out of the averaging window while we still need to know how long ago it
     /// was. `nil` until the first forward movement is observed.
-    private var lastForwardTime: Date? = nil
+    private var lastForwardTime: DownloadElapsedTime? = nil
 
     /// After a backwards byte-count rebaseline, optionally suppress speed/ETA for a short grace
     /// window. Static byte-range downloads can deliberately reset visible bytes from optimistic
     /// URLSession temp progress back to the durable checkpoint when promoting/cancelling a task;
     /// publishing the next tiny post-reset window reads as a bogus high-speed flash.
-    private var rebaselineSuppressUntil: Date? = nil
+    private var rebaselineSuppressUntil: DownloadElapsedTime? = nil
 
     /// Length of the trailing averaging window. ~4s of memory matches the old EMA's feel while
     /// still being a true time-weighted average rather than a quiet-window-skipping EMA.
@@ -80,15 +81,17 @@ public struct DownloadRateEstimator: Sendable, Equatable {
     ///
     /// - Parameters:
     ///   - bytes: cumulative bytes transferred so far (`DownloadRecord.bytes`).
-    ///   - now: the caller's clock (pass `Date()` from the actor; tests pass a synthetic time).
+    ///   - now: the caller's download clock (tests pass a synthetic time).
     /// - Returns: smoothed bytes/sec, or `nil` (baseline-only, stalled, or not yet enough span).
     @discardableResult
-    public mutating func sample(bytes: Int, at now: Date) -> Double? {
+    public mutating func sample(bytes: Int, at now: DownloadElapsedTime) -> Double? {
         // Re-baseline on a backwards byte count (200 full-restart / stale-resume): the window is
         // measured against a byte total the task already passed, so drop it entirely and start over
         // from this lower point rather than emit a negative/garbage rate. The stall clock also resets —
         // the restart IS forward progress relative to the new baseline.
-        if let last = window.last, bytes < last.bytes {
+        // Time that runs backwards is no better a baseline: dividing by the shortened span inflates
+        // the rate (#510), and a rate over a negative span is meaningless.
+        if let last = window.last, bytes < last.bytes || now < last.time {
             rebaseline(bytes: bytes, at: now)
             return nil
         }
@@ -137,7 +140,7 @@ public struct DownloadRateEstimator: Sendable, Equatable {
     ///   - suppressFor: optional override for the post-baseline grace. When omitted, uses
     ///     `rebaselineSuppressWindow`.
     public mutating func rebaseline(bytes: Int,
-                                    at now: Date,
+                                    at now: DownloadElapsedTime,
                                     suppressFor: TimeInterval? = nil) {
         window = [Observation(bytes: bytes, time: now)]
         lastForwardTime = now
@@ -150,7 +153,7 @@ public struct DownloadRateEstimator: Sendable, Equatable {
     /// When the readout goes stale: the moment `sample` starts answering `nil` because nothing has
     /// moved for `stallTimeout`. `nil` before the first sample. The owner schedules one refresh
     /// for it instead of polling a row whose callbacks stopped (#488 review).
-    public var staleDeadline: Date? {
+    public var staleDeadline: DownloadElapsedTime? {
         lastForwardTime.map { $0.addingTimeInterval(stallTimeout) }
     }
 
@@ -185,7 +188,7 @@ public struct DownloadRateEstimator: Sendable, Equatable {
     /// always keeping ≥2 samples so a rate can still be computed. The oldest is dropped only when it
     /// is itself older than the cutoff AND the second-oldest still anchors the window (so we don't
     /// shrink a sparse-tick window below `windowDuration`).
-    private mutating func trimWindow(asOf now: Date) {
+    private mutating func trimWindow(asOf now: DownloadElapsedTime) {
         guard let newest = window.last else { return }
         let cutoff = newest.time.addingTimeInterval(-windowDuration)
         while window.count > 2, window[0].time < cutoff, window[1].time <= cutoff {

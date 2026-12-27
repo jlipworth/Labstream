@@ -113,7 +113,19 @@ the coordinator inherited from the visionOS scene environment.
 ## Session and backend model
 
 `AppModel` keeps separate Plex, Jellyfin, and Emby session state. Switching the active
-backend does not overwrite another backend's credentials. At launch,
+backend does not overwrite another backend's credentials.
+
+`AppModel` also picks the streaming quality setting. The Home setting applies when the server is on
+the home network and the Internet / Remote setting applies otherwise. Plex reports whether its
+connection is local. For Jellyfin and Emby, `HomeNetworkPolicy` compares every address of the
+server with the route this device would use. It answers Home only for the same Wi-Fi or Ethernet
+subnet or this device itself, and Remote when it can't be sure. `refreshHomeNetwork(for:)` repeats
+the check on sign-in, session restore and backend switch. It starts from Remote and does not react
+to network changes yet ([#687](https://github.com/jlipworth/Labstream/issues/687)). Each playback
+waits up to two seconds for a check that is still running, then reads the quality once, so the stream request and the player that guards Original always agree.
+Chapter image and seek preview pacing never depends on this answer.
+
+At launch,
 `AuthManager.restoreSession()` runs under one global generation-scoped authorization authority and
 restores only the selected user-facing lane. After that completes, launch derives the distinct
 inactive backends that own durable active download rows and demand-hydrates only those lanes before
@@ -244,7 +256,15 @@ may join the exact current native read. Provenance and repository admission prev
 expired, locally watched-patched, or superseded values from authorizing Play, Download, or watched
 mutation; an exact fresh native Detail value can therefore support immediate Play without a second
 read. A successful watched mutation patches only the exact presentation entry and never upgrades
-its authority.
+its authority. At most 64 values are kept, and expired ones are dropped when another arrives. A
+watched change is kept only while a read that began before it is still being delivered, so neither
+limit can lose one.
+
+Browse calls, playback decisions, HLS prewarming, progress reports and download control calls use
+`ServerSession.shared`, so they also share connections. It keeps no responses, and keeps cookies and
+credentials only in memory, while `URLSession.shared` saves requests, tokens included, in the app's
+web cache on disk (#609). The first launch of a version with this session clears that cache. Sign-in,
+recovery, artwork, side assets, the media proxy and download transfers have their own sessions.
 
 `AppRuntime` also owns one `ArtworkPipeline`. `MediaArtwork` keeps authenticated requests private
 behind token-free descriptors keyed by backend, opaque authority, purpose, source digest, and
@@ -252,8 +272,11 @@ requested pixels; local descriptors replace auth authority with an opaque persis
 monotonic poster generation. The actor core joins exact requests, gives each waiter independent
 cancellation, schedules at most four active loads per canonical origin with priority, downsamples
 and eagerly decodes through ImageIO off the main actor, and bounds compressed, decoded, and
-definitive-4xx negative caches by cost. Its ephemeral remote transport disables URL cache, cookies,
-and credential storage. `PosterImage`, music/video system Now Playing (including visionOS scoped
+definitive-4xx negative caches by cost. The decoded cache keeps only pixels. The player's
+`AVPlayerItem` artwork asks for the original bytes, which come from the compressed cache or a new
+load. An image whose bytes are already in memory decodes in its own four slots, so it never waits for
+downloads. The ephemeral remote transport disables URL cache, cookies, and credential storage.
+`PosterImage`, music/video system Now Playing (including visionOS scoped
 metadata), `AVPlayerItem` external metadata, offline rows, and offline player artwork all use this
 pipeline; native framework bridges receive only completed `DecodedImage` or original encoded bytes.
 Asynchronous success and terminal-failure publication is fenced by the exact descriptor, pipeline

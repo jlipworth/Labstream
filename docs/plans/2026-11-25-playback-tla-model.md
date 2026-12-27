@@ -227,22 +227,26 @@ history); this section records the program-level outcome.
 | #528 | A seek just before a restart's item loads is dropped | unconditional | **fixed** |
 | #529 | Plex: a timed-out stop lets the replacement start beside the old transcode | unconditional (pile-up), conditional (kill) | open, pile-up pinned |
 | #530 | A restart from the error overlay skips Retry's pending-stop join | unconditional | **fixed** |
-| #531 | Jellyfin: a consent request marks a newer session stopped | unconditional | open, pinned |
+| #531 | Jellyfin: a consent request marks a newer session stopped | unconditional | **fixed** |
 | #532 | Jellyfin: two quick reopens leave three encoders | unconditional | narrowed by #683 to stops the server has not answered yet, open |
 | #533 | Proxy handlers keep fetching after the proxy stops | unconditional | open, pinned |
 | #534 | The proxy never invalidates its upstream URLSession | unconditional | open, pinned |
 | #535 | A reopen while the consent choice shows leaves it undismissable | needs repro | open, pinned |
 | #536 | Server behaviours that decide the conditional findings | checklist | open |
 | #537 | A reopen cancelled after the server minted its session leaks it | conditional on PlaybackInfo starting an encoder | open |
-| #538 | Unattended restarts reset the seek-rebuild budget | unconditional, low | open |
+| #538 | Unattended restarts reset the seek-rebuild budget | unconditional, low | **fixed** |
 | #539 | Retry's stop join gave up at the request timeout | unconditional (Jellyfin), conditional (Plex) | **fixed** |
 | #540 | Plex: the consent choice can show while the copy job runs | unconditional | open |
 
-### The fixes (#526, #527, #530, #539)
+### The fixes (#526, #527, #530, #531, #539)
 
 - **#527:** `beginStreaming` re-arms the Plex final-stop latch for every new transcode.
 - **#530:** a quality, audio or subtitle change from the error overlay joins the failed attempt's
   stop before minting a replacement.
+- **#531:** the Jellyfin consent request records the old session's stop as it hands it over, not
+  after its await, so it cannot mark a session a reopen attached meanwhile. The stop runs on its own
+  joined task, and a consent request that replaces the first waits for it. A later failure tracks
+  its answer, so #539's re-send covers it.
 - **#539:** on Plex the failed attempt's exact-session stop goes out on its own client bounded by
   `failedAttemptStopTimeout` (30 s); Jellyfin's acknowledged DELETE keeps its request timeout, and
   on both a timed-out or failed request is never counted as joined. A Retry or overlay restart

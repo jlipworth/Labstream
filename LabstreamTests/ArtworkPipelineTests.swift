@@ -263,7 +263,7 @@ struct ArtworkPipelineTests {
             remoteCalls.withValue { $0 += 1 }
             throw ArtworkTestTransportFailure.injected
         }
-        let result = try await pipeline.fetch(first)
+        let result = try await pipeline.fetch(first, includeEncodedData: true)
         #expect(remoteCalls.value == 0)
         #expect(result.delivery == .localFile)
         #expect(result.encodedData == Self.validPNG)
@@ -407,20 +407,100 @@ struct ArtworkPipelineTests {
         #expect(online != nil)
     }
 
-    @Test func decodedCacheChargesRetainedEncodedBytes() async throws {
+    /// #609: the decoded cache kept every poster's compressed bytes after the compressed cache had
+    /// dropped them. Only the pixels count against its limit now, because only they are kept.
+    @Test func decodedCacheKeepsPixelsWithoutTheCompressedBytes() async throws {
         let descriptor = try makePlexDescriptor(path: "/encoded-cost", pixels: 1)
         let calls = TestLockedBox(0)
         var configuration = ArtworkPipelineConfiguration()
         configuration.compressedCostLimit = 0
-        // A decoded 1x1 image alone fits; the decoded image plus retained PNG bytes does not.
-        configuration.decodedCostLimit = 16
+        // Fits a decoded 1x1 image even if ImageIO pads its row, but not the PNG bytes as well.
+        configuration.decodedCostLimit = 64
+        #expect(Self.validPNG.count > 60)
         let pipeline = ArtworkPipeline(configuration: configuration) { _ in
             calls.withValue { $0 += 1 }
             return (Self.validPNG, Self.response(status: 200))
         }
-        _ = try await pipeline.fetch(descriptor)
-        _ = try await pipeline.fetch(descriptor)
-        #expect(calls.value == 2)
+        #expect(try await pipeline.fetch(descriptor).encodedData == nil)
+        let cached = try await pipeline.fetch(descriptor)
+        #expect(cached.delivery == .decodedCache)
+        #expect(cached.encodedData == nil)
+        #expect(cached.byteCount == Self.validPNG.count)
+        #expect(calls.value == 1)
+    }
+
+    /// #609: the player's system artwork needs the original bytes, however the poster was cached.
+    @Test func playerArtworkGetsTheOriginalBytesFromEveryState() async throws {
+        let descriptor = try makePlexDescriptor(path: "/system-artwork", pixels: 80)
+        for keepsCompressed in [true, false] {
+            let probe = ControlledArtworkTransport()
+            var configuration = ArtworkPipelineConfiguration()
+            if !keepsCompressed { configuration.compressedCostLimit = 0 }
+            let pipeline = ArtworkPipeline(configuration: configuration) { try await probe.fetch($0) }
+
+            // Joined to a request that did not ask for the bytes.
+            let poster = Task { try await pipeline.fetch(descriptor) }
+            try await probe.waitUntilStarted(count: 1)
+            let player = Task { try await pipeline.fetch(descriptor, includeEncodedData: true) }
+            try await waitForWaiters(2, descriptor: descriptor, pipeline: pipeline)
+            await probe.succeed(at: 0, data: Self.squarePNG)
+            #expect(try await poster.value.encodedData == nil)
+            #expect(try await player.value.encodedData == Self.squarePNG)
+
+            // Decoded already. Without the compressed bytes the server has to be asked again.
+            let later = Task { try await pipeline.fetch(descriptor, includeEncodedData: true) }
+            if !keepsCompressed {
+                // Bounded, so that a regression fails here instead of waiting for a second download.
+                for _ in 0..<500 where await probe.startedCount < 2 { try await Task.sleep(for: .milliseconds(10)) }
+                try #require(await probe.startedCount == 2)
+                await probe.succeed(at: 1, data: Self.squarePNG)
+            }
+            let response = try await later.value
+            #expect(response.encodedData == Self.squarePNG)
+            #expect(response.encodedTypeIdentifier == "public.png")
+            #expect(response.delivery == (keepsCompressed ? .decodedCache : .networkDecode))
+            #expect(await probe.startedCount == (keepsCompressed ? 1 : 2))
+        }
+    }
+
+    /// #609: a poster whose bytes are in memory does not need the server, so slow downloads from it
+    /// must not hold the poster up.
+    @Test func cachedBytesDecodeWhileEveryServerSlotIsBusy() async throws {
+        var configuration = ArtworkPipelineConfiguration()
+        configuration.maxConcurrentPerOrigin = 1
+        let probe = ControlledArtworkTransport()
+        let pipeline = ArtworkPipeline(configuration: configuration) { try await probe.fetch($0) }
+        let cached = try makePlexDescriptor(path: "/cached", pixels: 80)
+        let first = Task { try await pipeline.fetch(cached) }
+        try await probe.waitUntilStarted(count: 1)
+        await probe.succeed(at: 0, data: Self.squarePNG)
+        _ = try await first.value
+        await pipeline.trimDecodedCache()
+
+        let slow = try makePlexDescriptor(path: "/slow", pixels: 80)
+        let downloading = Task { try await pipeline.fetch(slow) }
+        try await probe.waitUntilStarted(count: 2)
+        let queued = try makePlexDescriptor(path: "/queued", pixels: 80)
+        let waiting = Task { try await pipeline.fetch(queued) }
+        try await waitForWaiters(1, descriptor: queued, pipeline: pipeline)
+
+        let delivery = TestLockedBox<ArtworkDeliveryProvenance?>(nil)
+        let decoding = Task {
+            let response = try await pipeline.fetch(cached)
+            delivery.withValue { $0 = response.delivery }
+        }
+        // Bounded, so that a regression fails here instead of waiting for the slow download.
+        for _ in 0..<500 where delivery.value == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(delivery.value == .compressedCacheDecode)
+        #expect(await probe.activeCount == 1, "the slow download was still running")
+        #expect(await probe.startedCount == 2, "the server still gets one request at a time")
+
+        await probe.succeed(at: 1, data: Self.squarePNG)
+        _ = try await downloading.value
+        try await probe.waitUntilStarted(count: 3)
+        await probe.succeed(at: 2, data: Self.squarePNG)
+        try await decoding.value
+        _ = try await waiting.value
     }
 
     @Test func memoryPressureTrimKeepsCompressedBytesSoNextReadDecodesLocally() async throws {
@@ -1026,7 +1106,7 @@ struct ArtworkPipelineTests {
             return (Self.response(for: request, status: 200), Self.validPNG)
         }
         let pipeline = ArtworkPipeline(session: URLSession(configuration: stub.configuration))
-        let result = try await pipeline.fetch(descriptor)
+        let result = try await pipeline.fetch(descriptor, includeEncodedData: true)
         #expect(result.statusCode == 200)
         #expect(result.byteCount == Self.validPNG.count)
         #expect(result.encodedData == Self.validPNG)

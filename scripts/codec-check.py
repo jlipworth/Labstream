@@ -46,7 +46,7 @@ from pathlib import Path
 
 import cache_lock
 import codec_media as media
-from fixture_app import App, CheckFailed, build, player_seconds
+from fixture_app import NOT_DELIVERED, App, CheckFailed, build, player_seconds, quality_arguments
 
 REPO = Path(__file__).resolve().parents[1]
 OUTPUT = REPO / "build/codec-check"
@@ -475,7 +475,9 @@ def play(app: App, name: str, folder: Path) -> dict:
             app.ui("press", "--label", "Allow Video Transcoding", "--role", "AXButton", "--first")
             asked, summary = True, None
             continue
-        summary = value(lines, "playback.stats.summary") or summary
+        reading = value(lines, "playback.stats.summary")
+        if reading and reading.split(". ")[0] not in NOT_DELIVERED:
+            summary = reading
         app.ui("press", "--identifier", "playback.menu.close", "--timeout", 1, required=False)
         lines += app.lines()
         now = clock(lines)
@@ -658,7 +660,7 @@ def run(args: argparse.Namespace, app_path: Path) -> int:
         # The app adds Emby's /emby path itself.
         arguments = ["--fixture-server-backend", backend, "--fixture-server-url", f"http://127.0.0.1:{recorder.server_port}",
                      "--fixture-server-token", session["token"], "--fixture-server-id", session["server"],
-                     "-remoteMaxVideoBitrateKbps", "0", "-playback.stats.expandedSection", ""]
+                     *quality_arguments(0), "-playback.stats.expandedSection", ""]
         if "user" in session:
             arguments += ["--fixture-server-user", session["user"]]
         for clip in clips:

@@ -8,6 +8,8 @@ struct PlaybackExplanationPresentationTests {
         let diagnostics = PlaybackDiagnostics()
         diagnostics.sourceHDRFormat = .dolbyVision
         diagnostics.applyHDRDisplayEligibility(true)
+        #expect(diagnostics.renderedLabel == nil) // Nothing has been requested yet (#654).
+        diagnostics.playbackExplanation = .init(lane: .directStream, evidence: [])
         #expect(diagnostics.renderedLabel == "Unverified (video copy requested)")
         diagnostics.isTranscoding = true
         #expect(diagnostics.renderedLabel == "Unverified (video encoding requested)")
