@@ -43,15 +43,20 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
         try seek(app, to: 450)
         expectMoving(app, "seek", within: 400...520)
 
-        try choose(quality: 3000, in: app)
+        try choose(app.buttons["playback.quality.3000"].firstMatch, from: "Quality", in: app)
         expectMoving(app, "quality", within: 400...560)
 
-        // Hold every segment, seek back, and close once the proxy is waiting for one.
+        // Hold every segment, go back to 5:00, and close once the proxy is waiting for one.
         try setFaults([["path": "\\.ts", "delay": 15]])
-        try seek(app, to: 120)
+        let earlier = Set(try requests().compactMap { $0.query("PlaySessionId") })
+        try choose(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Chapter 2")).firstMatch,
+                   from: "Chapters", in: app)
         var waiting: Request?
         for _ in 0..<60 where waiting == nil {
-            waiting = try requests().last { $0.path.contains(".ts") && $0.client == "proxy" && $0.open }
+            waiting = try requests().last {
+                $0.path.contains(".ts") && $0.client == "proxy" && $0.open
+                    && $0.query("PlaySessionId").map(earlier.contains) == false
+            }
             if waiting == nil { usleep(500_000) }
         }
         XCTAssertNotNil(waiting, "the proxy is waiting for a segment")
@@ -114,22 +119,24 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
     }
 
     /// Drag the timeline. The controls stay for five seconds after they appear, so let old ones hide
-    /// and start with fresh ones. Try again if the clock did not follow.
+    /// and start with fresh ones. The clock already shows the target during a drag, so only a new
+    /// playback request proves the seek.
     @MainActor
     private func seek(_ app: XCUIApplication, to seconds: Int) throws {
+        func opens() throws -> Int { try requests().filter { $0.path.contains("PlaybackInfo") }.count }
         let timeline = app.sliders["playback.timeline"].firstMatch
+        let before = try opens()
         for _ in 0..<4 {
             _ = timeline.waitForNonExistence(timeout: 8)
             showControls(app)
             guard timeline.exists else { continue }
             timeline.adjust(toNormalizedSliderPosition: CGFloat(seconds) / 600)
-            for _ in 0..<5 {
-                showControls(app)
-                if let now = position(app), abs(now - seconds) < 60 { return }
+            for _ in 0..<10 {
+                if try opens() > before { return }
                 usleep(500_000)
             }
         }
-        XCTFail("the timeline moves to \(seconds) seconds")
+        XCTFail("the app asks the server to continue from \(seconds) seconds")
     }
 
     /// Two screenshots a few seconds apart, with the clock inside `range` and moving between them.
@@ -156,13 +163,12 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
     }
 
     @MainActor
-    private func choose(quality: Int, in app: XCUIApplication) throws {
-        let option = app.buttons["playback.quality.\(quality)"].firstMatch
+    private func choose(_ option: XCUIElement, from menu: String, in app: XCUIApplication) throws {
         for _ in 0..<6 where !option.exists {
-            app.tapPlayerControl("Quality")
+            app.tapPlayerControl(menu)
             _ = option.waitForExistence(timeout: 2)
         }
-        XCTAssertTrue(option.exists, "Quality menu")
+        XCTAssertTrue(option.exists, "\(menu) menu")
         option.tap()
         let close = app.buttons["playback.menu.close"].firstMatch
         if close.waitForExistence(timeout: 1) { close.tap() }
