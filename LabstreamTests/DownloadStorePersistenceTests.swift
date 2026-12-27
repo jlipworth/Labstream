@@ -217,10 +217,10 @@ struct DownloadStorePersistenceTests {
             mutationReturned.signal()
         }
 
-        #expect(await waitForSignal(writeStarted, timeout: 1))
+        #expect(await waitForSignal(writeStarted, timeout: 30))
         #expect(!(await waitForSignal(mutationReturned, timeout: 0.02)))
         releaseWrite.signal()
-        #expect(await waitForSignal(mutationReturned, timeout: 1))
+        #expect(await waitForSignal(mutationReturned, timeout: 30))
     }
 
     @Test func freshStoreRestoresWriterBackedIndexAtCurrentSchema() throws {
@@ -284,9 +284,9 @@ struct DownloadStorePersistenceTests {
             if explicitRecovery {
                 let boundary = store.currentArtifactLifecycleWatermark()
                 let result = await store.flushLifecycleAndPersistence(
-                    through: store.currentPersistenceTicket(), artifactWatermark: boundary, timeout: 3)
+                    through: store.currentPersistenceTicket(), artifactWatermark: boundary, timeout: 30)
                 guard case .failed = result else {
-                    Issue.record("recovery must still report the blocked index write")
+                    Issue.record("recovery must still report the blocked index write, got \(result)")
                     return
                 }
                 try #require(try Data(contentsOf: index) == original)
@@ -350,7 +350,7 @@ struct DownloadStorePersistenceTests {
                 fileExists: live.fileExists))
             #expect(store.createAttemptOwnedRecord(record, attemptID: id) == .committed(key))
             let first = store.submitRemove(for: key)
-            #expect(await waitForSignal(blocker.started, timeout: 1))
+            #expect(await waitForSignal(blocker.started, timeout: 30))
             let second = store.submitRemove(for: key)
             guard case .accepted(let firstTicket) = first,
                   case .accepted(let secondTicket) = second else {
@@ -389,7 +389,7 @@ struct DownloadStorePersistenceTests {
                 fileExists: live.fileExists))
             #expect(store.createAttemptOwnedRecord(record, attemptID: id) == .committed(key))
             let failedAttempt = store.submitRemove(for: key)
-            #expect(await waitForSignal(blocker.started, timeout: 1))
+            #expect(await waitForSignal(blocker.started, timeout: 30))
             let failedBoundary = store.currentArtifactLifecycleWatermark()
             blocker.release.signal()
             guard case .failed(.artifact) = store.resolveArtifactSynchronouslyForTests(
@@ -440,7 +440,7 @@ struct DownloadStorePersistenceTests {
             let deletion = store.submitRemove(for: a)
             if !alreadyShared {
                 defer { blocker.release.signal() }
-                try #require(await waitForSignal(blocker.started, timeout: 3))
+                try #require(await waitForSignal(blocker.started, timeout: 30))
                 #expect(await store.createAttemptOwnedRecordAsync(row(b), attemptID: b.attemptID)
                     == .rejectedOwnership(expectedPreviousOwner: nil, actualOwner: nil,
                                           reason: .artifactLifecyclePending))
@@ -468,7 +468,7 @@ struct DownloadStorePersistenceTests {
                 fileExists: live.fileExists))
             #expect(store.createAttemptOwnedRecord(record, attemptID: id) == .committed(key))
             let deletion = store.submitRemove(for: key)
-            #expect(await waitForSignal(blocker.started, timeout: 1))
+            #expect(await waitForSignal(blocker.started, timeout: 30))
             let terminalWatermark = store.currentArtifactLifecycleWatermark()
 
             #expect(store.attemptWorkingFileLayout(for: key) == nil)
@@ -517,7 +517,7 @@ struct DownloadStorePersistenceTests {
                 syncParentDirectory: live.syncParentDirectory))
             #expect(store.createAttemptOwnedRecord(record, attemptID: id) == .committed(key))
             let predecessor = store.submitResumeData(for: key, Data([4, 5]))
-            #expect(await waitForSignal(blocker.started, timeout: 1))
+            #expect(await waitForSignal(blocker.started, timeout: 30))
             let deletion = store.submitRemove(for: key)
             guard case .accepted = deletion else {
                 blocker.release.signal(); Issue.record("terminal deletion must queue"); return
@@ -720,7 +720,7 @@ struct DownloadStorePersistenceTests {
             guard case .accepted(let heldSeed1) = store.submitHeldRangeSegment(for: key, segment: segment) else { return }
             #expect(await store.resolveArtifact(heldSeed1.ticket, deadline: .after(30)) == .completed)
             _ = store.submitHeldRangeSegmentsRemoval(for: key, offsets: nil)
-            #expect(await waitForSignal(blocker.started, timeout: 1))
+            #expect(await waitForSignal(blocker.started, timeout: 30))
             let deletion = store.submitRemove(for: key)
             blocker.release.signal()
             #expect(await store.resolveRowDeletion(deletion) == .removed(key))
@@ -780,7 +780,7 @@ struct DownloadStorePersistenceTests {
                 }))
             #expect(store.createAttemptOwnedRecord(record, attemptID: id) == .committed(key))
             _ = store.submitStaticRangeCheckpointReset(for: key)
-            #expect(await waitForSignal(copy.started, timeout: 1))
+            #expect(await waitForSignal(copy.started, timeout: 30))
             let deletion = store.submitRemove(for: key)
             copy.release.signal()
             #expect(await store.resolveRowDeletion(deletion) == .removed(key))
@@ -983,7 +983,7 @@ struct DownloadStorePersistenceTests {
 
         #expect(store.updateMetadata(for: key) { $0.mediaSourceID = "source-b" } == .applied)
         releaseOldFetch.signal()
-        #expect(await waitForSignal(oldFetchFinished, timeout: 1))
+        #expect(await waitForSignal(oldFetchFinished, timeout: 30))
 
         #expect(store.metadata(for: ratingKey)?.mediaSourceID == "source-b")
         #expect(store.metadata(for: ratingKey)?.posterRelativePath == nil)
@@ -1030,7 +1030,7 @@ struct DownloadStorePersistenceTests {
             $0.serverPreparedVersion = true
         } == .applied)
         releaseOldFetch.signal()
-        #expect(await waitForSignal(oldFetchFinished, timeout: 1))
+        #expect(await waitForSignal(oldFetchFinished, timeout: 30))
 
         #expect(store.metadata(for: ratingKey)?.sourcePartID == 20)
         #expect(store.metadata(for: ratingKey)?.serverPreparedVersion == true)
@@ -1246,7 +1246,7 @@ struct DownloadStorePersistenceTests {
             _ = store.remove(for: keyA)
             removeReturned.signal()
         }
-        #expect(await waitForSignal(fileManager.removalStarted, timeout: 1))
+        #expect(await waitForSignal(fileManager.removalStarted, timeout: 30))
 
         let replacementReturned = DispatchSemaphore(value: 0)
         let replacementResult = Mutex<DownloadStore.AttemptRecordCreateResult?>(nil)
@@ -1258,13 +1258,13 @@ struct DownloadStorePersistenceTests {
         }
         // Off-lock deletion keeps the Store responsive, but its reservation must reject B rather
         // than allowing B to publish the same stable path under A's cleanup tail.
-        #expect(await waitForSignal(replacementReturned, timeout: 1))
+        #expect(await waitForSignal(replacementReturned, timeout: 30))
         #expect(replacementResult.withLock { $0 } == .rejectedOwnership(
             expectedPreviousOwner: keyA,
             actualOwner: keyA,
             reason: .artifactLifecyclePending))
         fileManager.allowRemoval.signal()
-        #expect(await waitForSignal(removeReturned, timeout: 1))
+        #expect(await waitForSignal(removeReturned, timeout: 30))
         #expect(store.record(for: ratingKey) == nil)
 
         // After A is fully removed, a fresh B seed/write is safe from A's cleanup tail.

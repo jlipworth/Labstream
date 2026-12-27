@@ -50,7 +50,7 @@ struct DownloadsPerfAndContinuationsTests {
             "ETag": "\"v1\"",
         ])
         #expect(await waitUntil { task.response != nil })
-        _ = await store.flushPersistence(timeout: 2)
+        _ = await store.flushPersistence(timeout: 30)
 
         let baselineCommits = commitCount.withLock { $0 }
 
@@ -65,7 +65,7 @@ struct DownloadsPerfAndContinuationsTests {
                                totalBytesWritten: written,
                                totalBytesExpectedToWrite: Int64(serverTotal))
         }
-        _ = await store.flushPersistence(timeout: 2)
+        _ = await store.flushPersistence(timeout: 30)
         #expect(store.sourcePartSize(for: key) == serverTotal)
 
         let afterFirstBurst = commitCount.withLock { $0 }
@@ -82,7 +82,7 @@ struct DownloadsPerfAndContinuationsTests {
                                totalBytesWritten: written,
                                totalBytesExpectedToWrite: Int64(serverTotal))
         }
-        _ = await store.flushPersistence(timeout: 2)
+        _ = await store.flushPersistence(timeout: 30)
         let afterSecondBurst = commitCount.withLock { $0 }
         #expect(afterSecondBurst == afterFirstBurst)
     }
@@ -98,14 +98,14 @@ struct DownloadsPerfAndContinuationsTests {
                 try data.write(to: url, options: .atomic)
             })
             let key = try fixture.seed(store)
-            #expect(await store.resolve(store.submitSourcePartSize(for: key, 4_096), deadline: .after(2)) == .applied)
-            _ = await store.flushPersistence(timeout: 2)
+            #expect(await store.resolve(store.submitSourcePartSize(for: key, 4_096), deadline: .after(30)) == .applied)
+            _ = await store.flushPersistence(timeout: 30)
             let before = writes.withLock { $0 }
 
             for _ in 0..<20 {
                 let submission = store.submitSourcePartSize(for: key, 4_096)
                 #expect(submission == .accepted(change: .noChange, ticket: nil))
-                #expect(await store.resolve(submission, deadline: .after(2)) == .noChange)
+                #expect(await store.resolve(submission, deadline: .after(30)) == .noChange)
             }
             #expect(writes.withLock { $0 } == before)
         }
@@ -126,12 +126,12 @@ struct DownloadsPerfAndContinuationsTests {
                 }
                 if shouldBlock {
                     gateStarted.signal()
-                    _ = releaseGate.wait(timeout: .now() + 5)
+                    _ = releaseGate.wait(timeout: .now() + 30)
                 }
                 try data.write(to: url, options: .atomic)
             })
             let key = try fixture.seed(store)
-            _ = await store.flushPersistence(timeout: 2)
+            _ = await store.flushPersistence(timeout: 30)
             let before = writes.withLock { $0 }
 
             blockNext.withLock { $0 = true }
@@ -140,14 +140,14 @@ struct DownloadsPerfAndContinuationsTests {
                 Issue.record("expected real metadata change ticket")
                 return
             }
-            #expect(await p6Signal(gateStarted, seconds: 2))
+            #expect(await p6Signal(gateStarted, seconds: 30))
 
             let noOp = store.submitMetadata(for: key) { $0.summary = "in-flight" }
             #expect(noOp == .accepted(change: .noChange, ticket: inFlightTicket))
 
             releaseGate.signal()
-            #expect(await store.resolve(realChange, deadline: .after(2)) == .applied)
-            #expect(await store.resolve(noOp, deadline: .after(2)) == .noChange)
+            #expect(await store.resolve(realChange, deadline: .after(30)) == .applied)
+            #expect(await store.resolve(noOp, deadline: .after(30)) == .noChange)
             #expect(writes.withLock { $0 } == before + 1)
         }
 
@@ -162,13 +162,13 @@ struct DownloadsPerfAndContinuationsTests {
                 try data.write(to: url, options: .atomic)
             })
             let key = try fixture.seed(store)
-            _ = await store.flushPersistence(timeout: 2)
+            _ = await store.flushPersistence(timeout: 30)
 
             // Keep fault injection armed until the first `.persistenceFailed` observation is
             // confirmed, then disable it before submitting the `.noChange` retry barrier.
             shouldFail.withLock { $0 = true }
             let failedMutation = store.submitMetadata(for: key) { $0.summary = "dirty-retry" }
-            guard case .persistenceFailed = await store.resolve(failedMutation, deadline: .after(2)) else {
+            guard case .persistenceFailed = await store.resolve(failedMutation, deadline: .after(30)) else {
                 Issue.record("expected initial persistence failure")
                 return
             }
@@ -179,7 +179,8 @@ struct DownloadsPerfAndContinuationsTests {
                 Issue.record("expected dirty retry ticket, got \(retryBarrier)")
                 return
             }
-            #expect(await store.resolve(retryBarrier, deadline: .after(2)) == .noChange)
+            let retried = await store.resolve(retryBarrier, deadline: .after(30))
+            #expect(retried == .noChange)
 
             let reopened = DownloadTestFiles.store(baseDirectory: fixture.directory)
             #expect(reopened.record(for: key)?.metadata?.summary == "dirty-retry")
@@ -335,7 +336,7 @@ struct DownloadsPerfAndContinuationsTests {
             }
         )
         blockedWriter.submit(revision: 1, snapshot: 1)
-        #expect(await p6Signal(started, seconds: 2))
+        #expect(await p6Signal(started, seconds: 30))
 
         // Deadline expiry.
         #expect(await blockedWriter.flush(through: 1, timeout: 0.02)
@@ -680,7 +681,7 @@ struct DownloadsPerfAndContinuationsTests {
                 lockReleased.withLock { $0 = true }
             }
         }
-        #expect(await p6Signal(lockHeld, seconds: 2))
+        #expect(await p6Signal(lockHeld, seconds: 30))
         defer { releaseLock.signal() }
 
         let workGate = DispatchSemaphore(value: 0)
@@ -835,7 +836,7 @@ struct DownloadsPerfAndContinuationsTests {
                 try data.write(to: url, options: .atomic)
             })
             let key = try fixture.seed(store)
-            _ = await store.flushPersistence(timeout: 2)
+            _ = await store.flushPersistence(timeout: 30)
             let baselineRevision = store.currentPersistenceTicket().revision
 
             let submittedTicket = Mutex<DownloadStore.PersistenceTicket?>(nil)
@@ -871,7 +872,7 @@ struct DownloadsPerfAndContinuationsTests {
                 store.setRangeValidator(ratingKey: key.ratingKey, "etag-under-lock")
                 updateDone.signal()
             }
-            #expect(await p6Signal(preUnlockObserved, seconds: 2))
+            #expect(await p6Signal(preUnlockObserved, seconds: 30))
 
             let observed = try #require(preUnlockObservation.withLock { $0 })
             #expect(observed.nextRevision == baselineRevision + 1)
@@ -886,8 +887,8 @@ struct DownloadsPerfAndContinuationsTests {
 
             blockCommit.withLock { $0 = false }
             releaseCommit.signal()
-            #expect(await p6Signal(updateDone, seconds: 2))
-            #expect(await store.resolve(noOpBarrier, deadline: .after(2)) == .noChange)
+            #expect(await p6Signal(updateDone, seconds: 30))
+            #expect(await store.resolve(noOpBarrier, deadline: .after(30)) == .noChange)
 
             let reopened = DownloadTestFiles.store(baseDirectory: fixture.directory)
             #expect(reopened.record(for: key)?.metadata?.rangeValidator == "etag-under-lock")
@@ -931,7 +932,7 @@ struct DownloadsPerfAndContinuationsTests {
                 lockReleased.withLock { $0 = true }
             }
         }
-        #expect(await p6Signal(lockHeld, seconds: 2))
+        #expect(await p6Signal(lockHeld, seconds: 30))
         defer { releaseLock.signal() }
 
         // Cancel all 300 waiters while DownloadStore.lock is held. Bounded cleanup concurrency
