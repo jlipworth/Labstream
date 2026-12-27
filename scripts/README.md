@@ -47,6 +47,8 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   newline-separated `CI_EXTRA_FORBIDDEN`. `publication-audit.py` also reads `ci-hygiene.local`.
   A source guard also fails any download status or lifecycle write that bypasses the lifecycle
   reducer (submit a `DownloadLifecycleEvent` instead).
+- `ci-gitleaks.sh` — secret scan of the new commits, or of all history on `main` and in local runs.
+  Needs `gitleaks` on `PATH`. See [Secret scan](../docs/DEVELOPMENT.md#secret-scan).
 - `tla_configs.py` — resolves and materializes TLA+ configs from per-folder `configs.json`
   manifests (or standalone `.cfg` files) into `build/tla/generated-cfgs/` for `check-tla-specs.sh`.
 - `check-tla-specs.sh` — parses (SANY) and model-checks (TLC) the TLA+ specs under `specs/`. With

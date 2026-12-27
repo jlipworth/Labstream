@@ -85,6 +85,10 @@ class AppSeekTests(unittest.TestCase):
         self.assertEqual(app_check.delivery([
             "AXUnknown AXIdentifier=playback.stats.summary AXDescription=Direct play. Playing the original file."
         ]), "Direct play")
+        for title in ("Not playing yet", "Waiting for permission to transcode"):
+            self.assertIsNone(app_check.delivery([
+                f"AXUnknown AXIdentifier=playback.stats.summary AXDescription={title}. No playback method has been chosen."
+            ]))
 
     @mock.patch.object(app_check.time, "sleep")
     def test_jump_waits_for_advancement_and_a_plausible_buffer(self, _sleep):

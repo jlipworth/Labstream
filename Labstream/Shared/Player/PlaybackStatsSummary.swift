@@ -14,9 +14,12 @@ import PMSKit
 struct PlaybackStatsSummary: Equatable {
     enum Path: String, Equatable {
         case direct, copy, encode
+        /// No delivery method has been chosen (#654).
+        case notPlaying, awaitingPermission
 
-        init(lane: PlaybackExplanationLane) {
+        init(lane: PlaybackExplanationLane, isAwaitingPermission: Bool = false) {
             switch lane {
+            case .notChosen: self = isAwaitingPermission ? .awaitingPermission : .notPlaying
             case .directPlay: self = .direct
             case .directStream, .audioOnlyTranscode: self = .copy
             case .videoTranscode, .unknownTranscode: self = .encode
@@ -28,6 +31,8 @@ struct PlaybackStatsSummary: Equatable {
             case .direct: "Direct play"
             case .copy: "Copying video"
             case .encode: "Transcoding"
+            case .notPlaying: "Not playing yet"
+            case .awaitingPermission: "Waiting for permission to transcode"
             }
         }
 
@@ -37,8 +42,11 @@ struct PlaybackStatsSummary: Equatable {
             case .direct: "Direct"
             case .copy: "Copy"
             case .encode: "Encode"
+            case .notPlaying, .awaitingPermission: "—"
             }
         }
+
+        var isChosen: Bool { self != .notPlaying && self != .awaitingPermission }
     }
 
     /// One value in a chain node. `converted` marks a value the server changed (and is drawn in
@@ -113,7 +121,9 @@ struct PlaybackStatsSummary: Equatable {
         parts.append("Server file: \(source.video.value), \(source.hdr.value), \(source.audio.value).")
         let changed = [("video", device.video), ("HDR", device.hdr), ("audio", device.audio)]
             .filter { $0.1.converted }
-        if changed.isEmpty {
+        if !path.isChosen {
+            parts.append("This device receives nothing yet.")
+        } else if changed.isEmpty {
             parts.append("This device receives the same streams.")
         } else {
             parts.append("This device receives " + changed.map { "\($0.0) \($0.1.value)" }
@@ -142,13 +152,15 @@ extension PlaybackStatsSummary {
     static func make(_ d: PlaybackDiagnostics, tracks: Tracks = Tracks(),
                      route resolvedRoute: PlaybackConnectionRoute? = nil) -> PlaybackStatsSummary {
         let explanation = d.playbackExplanation
-        let path = Path(lane: explanation.lane)
+        let path = Path(lane: explanation.lane,
+                        isAwaitingPermission: d.videoTranscodeConsent.isPending)
         let reasons = explanation.evidence.map(\.reason)
 
         // Source node
         let sourceVideo = Format.videoSummary(width: d.sourceWidth, height: d.sourceHeight,
                                               codec: d.videoCodec)
-        let sourceHDR = Format.shortHDR(d.sourceHDR)
+        // A missing HDR fact reads as SDR only for a file the panel knows something about.
+        let sourceHDR = path.isChosen || sourceVideo != "—" ? Format.shortHDR(d.sourceHDR) : "—"
         let sourceAudio = Format.shortAudio(codec: d.audioCodec, profile: d.sourceAudioProfile)
         let source = Node(video: Spec(value: sourceVideo), hdr: Spec(value: sourceHDR),
                           audio: Spec(value: sourceAudio))
@@ -162,10 +174,14 @@ extension PlaybackStatsSummary {
             let observed = Format.videoSummary(width: d.deliveredWidth, height: d.deliveredHeight,
                                                codec: Format.codecName(fourCC: d.runtimeVideoCodecFourCC))
             deviceVideo = Spec(value: observed, converted: true)
+        case .notPlaying, .awaitingPermission:
+            deviceVideo = Spec(value: "—")
         }
 
         let deviceHDR: Spec
-        if path == .direct {
+        if !path.isChosen {
+            deviceHDR = Spec(value: "—")
+        } else if path == .direct {
             deviceHDR = Spec(value: sourceHDR)
         } else if let observed = Format.observedHDR(containsHDR: d.runtimeContainsHDR,
                                                     transfer: d.runtimeTransferFunction,
@@ -181,7 +197,7 @@ extension PlaybackStatsSummary {
 
         let audioConverted: Bool
         switch path {
-        case .direct:
+        case .direct, .notPlaying, .awaitingPermission:
             audioConverted = false
         case .copy, .encode:
             if let decision = d.plexAudioDecision {
@@ -195,7 +211,7 @@ extension PlaybackStatsSummary {
                                                  channels: d.runtimeAudioChannels)
         let deviceAudio = audioConverted
             ? Spec(value: observedAudio?.short ?? "Converted", converted: true)
-            : Spec(value: sourceAudio)
+            : Spec(value: path.isChosen ? sourceAudio : "—")
         let device = Node(video: deviceVideo, hdr: deviceHDR, audio: deviceAudio)
 
         // Tiles
@@ -212,10 +228,13 @@ extension PlaybackStatsSummary {
         case .copy, .encode:
             d.indicatedBitrateKbps > 0 ? d.indicatedBitrateKbps
                 : (d.targetBitrateKbps > 0 ? Double(d.targetBitrateKbps) : sourceKbps)
+        case .notPlaying, .awaitingPermission: 0
         }
         let bitrateContext: String
         if path == .direct {
             bitrateContext = "Original"
+        } else if !path.isChosen {
+            bitrateContext = "—"
         } else if sourceKbps > 0 {
             bitrateContext = "from \(Format.bitrateNumber(sourceKbps))"
         } else {
@@ -224,6 +243,7 @@ extension PlaybackStatsSummary {
         let bitrate = Tile(label: "Bitrate", value: Format.bitrate(deliveredKbps),
                            context: bitrateContext,
                            accessibilityContext: path == .direct ? "Original"
+                               : !path.isChosen ? "Nothing delivered yet"
                                : sourceKbps > 0 ? "Source \(Format.bitrate(sourceKbps))" : "Source unknown")
 
         let route = resolvedRoute ?? PlaybackConnectionRoute.classify(host: d.connectionHost)
@@ -249,7 +269,7 @@ extension PlaybackStatsSummary {
             }
         }
 
-        let deliveredAudioFull: String = audioConverted
+        let deliveredAudioFull: String = !path.isChosen ? "—" : audioConverted
             ? (observedAudio?.full ?? "Converted")
             : Format.shortAudio(codec: d.audioCodec, profile: d.sourceAudioProfile,
                                 channels: d.sourceAudioChannels)
@@ -260,10 +280,10 @@ extension PlaybackStatsSummary {
         let subtitles: Tile = tracks.subtitlesOff
             ? Tile(label: "Subtitles", value: "Off", context: "None")
             : Tile(label: "Subtitles", value: tracks.subtitleName ?? "On",
-                   context: burned ? "Burned in" : "Separate track")
+                   context: !path.isChosen ? "—" : burned ? "Burned in" : "Separate track")
 
         // Expanded groups — every row the previous grid showed, regrouped.
-        var decisionRows = [Row(label: "Mode", value: d.modeText),
+        var decisionRows = [Row(label: "Mode", value: path.isChosen ? d.modeText : path.title),
                             Row(label: "Summary", value: explanation.headline)]
         if d.decisionText != "—" || d.dvGuardReason != nil {
             decisionRows.append(Row(label: "Decision", value: d.decisionDisplayText))
@@ -297,11 +317,11 @@ extension PlaybackStatsSummary {
         let subtitleRows = tracks.subtitlesOff
             ? [Row(label: "Track", value: "Off")]
             : [Row(label: "Track", value: tracks.subtitleName ?? "On"),
-               Row(label: "Delivery", value: burned ? "Burned into video" : "Separate track")]
+               Row(label: "Delivery", value: !path.isChosen ? "—" : burned ? "Burned into video" : "Separate track")]
         let audio = [Group(title: "Audio", rows: audioRows),
                      Group(title: "Subtitles", rows: subtitleRows)]
 
-        var bitrateRows = [Row(label: "Target", value: d.targetBitrateLabel),
+        var bitrateRows = [Row(label: "Target", value: path.isChosen ? d.targetBitrateLabel : "—"),
                            Row(label: "Source", value: Format.bitrate(sourceKbps)),
                            Row(label: "Observed", value: d.observedBitrateLabel),
                            Row(label: "Indicated", value: Format.bitrate(d.indicatedBitrateKbps))]

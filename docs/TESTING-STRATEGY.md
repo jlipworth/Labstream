@@ -292,6 +292,10 @@ deterministic app tests should use these helpers instead of adding file-local co
 local helpers can migrate when their own test files are touched; avoid a broad mechanical rewrite
 that obscures safety-test changes.
 
+`LabstreamTests/TestHTTPServer.swift` is a real loopback HTTP server. Use it where a stub would replace
+the thing being tested, such as URLSession's caching, cookies or connection reuse, and for code that
+owns its session.
+
 ## CI checks
 
 Woodpecker provides the repository's default public, portable CI surface:
@@ -299,7 +303,8 @@ Woodpecker provides the repository's default public, portable CI surface:
 - `.woodpecker/docs.yml` builds MkDocs strictly, runs `scripts/check-doc-links.py --site-dir site`
   and `scripts/check-docs-mermaid.py`, and deploys the static site on relevant pushes to `main`
   (or a manual run).
-- `.woodpecker/hygiene.yml` validates the trust boundary of both macOS pipelines with
+- `.woodpecker/hygiene.yml` first runs the [secret scan](DEVELOPMENT.md#secret-scan) and its rule
+  tests in the pinned Gitleaks image. It then validates the trust boundary of both macOS pipelines with
   `scripts/validate-macos-pipeline.py` (`.woodpecker/macos.yml` and `.woodpecker/tla.yml`,
   `--default-branch main`), then runs `scripts/ci-hygiene.sh` — including Python tooling tests,
   the strict MkDocs build, `scripts/check-doc-links.py --site-dir site`, and
@@ -525,7 +530,8 @@ Run `scripts/fixture-app-check.py --check-seeks` to check discontinuous seeks on
 servers. The Mac app opens Amber Coast, jumps to 8:00 and then 2:00, and opens Stats after
 each jump. The test requires the clock to advance near the target and the Network section
 to show a positive buffer within the remaining duration. Inspect the frame and Stats captures
-in `build/fixture-app-check/` and compare the burned-in clock with the timeline. The test
+in `build/fixture-app-check/` and compare the burned-in clock with the timeline. Eight more jumps
+follow in a row. On Plex the later ones wait up to ten seconds, and none may fail (#694). The test
 changes the fixture's resume position. Use `--backend` to limit it to one server.
 For Jellyfin, repeat with `--quality 8000` and confirm Stats shows transcoding. Start
 around 2:05 to exercise the reported resume followed by a seek past the initial buffer.
@@ -562,7 +568,7 @@ journeys and shutdown. Screenshots land in `build/fixture-simulator-check/PLATFO
 | Platform | Journeys |
 | --- | --- |
 | All | Jellyfin sign-in, browse and play |
-| iPhone and iPad | Play and close on each server, alphabet jump through 1,500 films, sort and filter, Plex collections, show to resumed episode, search editing and View All, album playback, converted songs on Jellyfin and Emby, the handoff between music and video, song search beyond 20 results, Play Next, shuffle and repeat, mixed artwork shapes, the Emby download sheet while it looks for copies, Settings and Report a problem |
+| iPhone and iPad | Play and close on each server, alphabet jump through 1,500 films, sort and filter, Plex collections, show to resumed episode, search editing and View All, album playback, converted songs on Jellyfin and Emby, the handoff between music and video, song search beyond 20 results, Play Next, shuffle and repeat, mixed artwork shapes, the Emby download sheet while it looks for copies, Settings, the Home quality limit on Jellyfin and Emby, and Report a problem |
 | iPhone Duo | The iPhone journeys, plus browse, detail and playback in folded portrait and both landscape rotations, the show grid, music controls and the Settings sheet beside the vertical bar |
 | Apple TV | Siri Remote focus through Home, View All, watched marks, file choice, alphabet jump, collections, sort and filter, episode stepping, typed search, Settings pickers and the options each server supports, the mini player, Now Playing and the queue, the handoff between music and video, the search keyboard, Report a problem, Send log to iPhone, and [failed and slow requests](#failed-and-slow-requests) |
 | Vision Pro | A film from Home to the player and back, alphabet picker, music ornament and Now Playing, Downloads settings |
@@ -586,8 +592,8 @@ each rule fails or delays the requests whose path matches it:
 ```
 
 `times` limits how often a rule applies. An empty list restores normal service. The Apple TV tests use
-this to check Retry on Home and in Search, moving on while a library page loads, and Back and
-Play/Pause while a video prepares.
+this to check Retry on Home and in Search, moving on while a library page loads, stepping to an episode
+that loads slowly or not at all, and Back and Play/Pause while a video prepares.
 
 ### Codec check
 

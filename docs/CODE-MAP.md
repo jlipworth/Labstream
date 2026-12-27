@@ -52,6 +52,10 @@ vary presentation.
 - `Labstream/Shared/App/AppModel.swift` owns live, separate Plex/Jellyfin/Emby server and
   credential lanes, the active backend, token-free UI session identities, exact opaque browse
   authorities, immutable authenticated browse contexts, and the shared `PlexClient`.
+- `PMSKit/Sources/PMSKit/HomeNetworkPolicy.swift` decides whether a Jellyfin or Emby server is on
+  the home network, which selects the Home or the Internet / Remote quality setting.
+  `Labstream/Shared/App/HomeNetworkResolver.swift` gives it the server's addresses and this
+  device's routes. `AppModel.refreshHomeNetwork(for:)` runs the check.
 - `Labstream/Shared/Auth/AuthManager.swift` owns sign-in, restore, server selection, backend
   switching, and sign-out. It covers Plex PIN auth, Jellyfin credentials/Quick Connect,
   Emby credentials/Connect PIN, selected-lane-first restore, and demand-driven download hydration.
@@ -109,7 +113,7 @@ not necessarily the backend currently visible in the UI.
   while per-surface query, visibility, ordering, and destination policy stay out.
 - `Labstream/Shared/Backend/MetadataRepository.swift` owns exact backend/opaque-authority/item
   metadata flights, ten-second fresh display reuse, bounded stale-while-revalidate through sixty
-  seconds, watched-state presentation patches, and provenance-based action admission.
+  seconds for at most 64 items, watched-state presentation patches, and provenance-based action admission.
   `DetailMetadataLoader.swift` and `DetailPlaybackLauncher.swift` consume that boundary: an exact
   fresh native Detail result can authorize immediate Play without a second read, while reused,
   stale, patched, expired, or superseded values require a native read.
@@ -458,6 +462,8 @@ Backend progress/scrobble support for music is described in [Music architecture]
 - `Labstream/Shared/SystemIntegration/MediaItemEntity.swift` defines backend/server-scoped
   AppEntity search and suggestions. Display values are snapshots; metadata is refetched
   before navigation.
+- `Labstream/Shared/SystemIntegration/SystemSuggestionRepository.swift` loads those suggestions
+  and shares one short-lived result per signed-in session.
 - `Labstream/Shared/SystemIntegration/SpotlightIndexer.swift` performs token-free,
   index-as-you-browse video indexing and shared-domain deletion.
 - `PMSKit/Sources/PMSKit/SystemEntryRouting.swift` contains pure identifier and routing

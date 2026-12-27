@@ -79,9 +79,12 @@ extension PlaybackController {
             "likely_to_keep_up": .bool(diagnostics.likelyToKeepUp),
             "stall_count": .int(diagnostics.stalls),
             "dropped_frames": .int(diagnostics.droppedFrames),
-            "is_transcoding": .bool(diagnostics.isTranscoding),
             "decision_summary": .text(diagnostics.decisionText),
         ]
+        // `isTranscoding` outlives a cleared delivery, so log it only beside a chosen method.
+        if diagnostics.playbackExplanation.lane != .notChosen {
+            fields["is_transcoding"] = .bool(diagnostics.isTranscoding)
+        }
         fields.merge(hdrSnapshotFields()) { current, _ in current }
         fields.merge(playbackExplanationDiagnosticFields()) { current, _ in current }
         return fields

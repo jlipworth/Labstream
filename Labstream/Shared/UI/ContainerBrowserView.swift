@@ -30,6 +30,8 @@ struct ContainerBrowserView: View {
     @State private var tvContentWidth: CGFloat = 0
     @FocusState private var seasonFocus: Int?
     #endif
+    /// Counts in-place refreshes, which only Apple TV does.
+    @State private var refreshCount = 0
     #if !os(tvOS)
     @State private var showingSeasonDownloadPlanner = false
     /// B70: the backend the season planner was opened for, captured at the tap.
@@ -255,7 +257,7 @@ struct ContainerBrowserView: View {
                 }
                 .cardLink()
                 .focused($seasonFocus, equals: index)
-                .videoCardContextMenu(for: child)
+                .videoCardContextMenu(for: child, refreshCount: refreshCount)
             }
         }
         .modifier(TVFirstCardFocus(focus: $seasonFocus))
@@ -305,7 +307,7 @@ struct ContainerBrowserView: View {
                     EpisodeRow(episode: episode)
                 }
                 .cardLink(cornerRadius: DS.Radius.card)
-                .videoCardContextMenu(for: episode)
+                .videoCardContextMenu(for: episode, refreshCount: refreshCount)
             }
         }
         .modifier(ContainerPagePadding(compactWidth: compactWidth))
@@ -371,6 +373,17 @@ struct ContainerBrowserView: View {
         // Always reload when this browser appears. Season/episode payloads are small, and this
         // avoids keeping a stale, duplicated child snapshot alive across navigation restoration
         // or backend/model changes.
+        #if os(tvOS)
+        // Back returns focus to the row the viewer left, so that row must still exist (#659).
+        // Refresh a loaded list in place, and keep it if the refresh fails.
+        if loadState == .loaded, !children.isEmpty {
+            if let refreshed = try? await Self.fetchChildren(of: container, appModel: appModel) {
+                children = refreshed
+                refreshCount += 1
+            }
+            return
+        }
+        #endif
         children = []
         loadState = .loading
         do {
