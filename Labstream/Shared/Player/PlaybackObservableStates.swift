@@ -47,7 +47,6 @@ final class PlaybackScrubStore {
 
     var durationMs: Int { state.durationMs }
     var draftPositionMs: Int? { state.draftPositionMs }
-    var committedTargetMs: Int? { state.committedTargetMs }
     var displayedPositionMs: Int { state.displayedPositionMs }
 
     /// Atomically sync duration and (when not dragging) live playhead in a single observable
