@@ -59,7 +59,9 @@ class FaultProxyTests(unittest.TestCase):
     def test_a_rule_fails_only_matching_requests_and_only_so_many_times(self):
         self.assertEqual(self.rules({"path": "^/hubs", "fail": 503, "times": 1}), 204)
         self.assertEqual(self.fetch("/library/hubs")[0], 200)
+        self.assertEqual(json.loads(self.fetch(CONTROL)[1])[0]["times"], 1)
         self.assertEqual([self.fetch("/hubs")[0] for _ in range(2)], [503, 200])
+        self.assertEqual(json.loads(self.fetch(CONTROL)[1]), [{"path": "^/hubs", "fail": 503, "times": 0}])
 
     def test_a_delayed_request_still_gets_the_real_answer(self):
         self.rules({"path": "start=60", "delay": 0.3})

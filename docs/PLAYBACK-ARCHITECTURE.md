@@ -191,6 +191,14 @@ playback state only; it does **not** stop an encoder. A source whose open result
 server encoding must also call Emby's active-encoding delete endpoint. Keep those two teardown
 operations separate.
 
+When a client drops a request, Emby can answer another one that is running with HTTP 500 (#666).
+Streaming `PlaybackInfo` is therefore sent once more after a 500, and only a 500. The repeat happens
+inside one negotiation, below the controller's own recovery, so an open or reopen sends at most two.
+It is skipped after a cancel, an account change, or when the detail page or request that asked for
+it is gone. On Jellyfin and Emby, an answer that arrives after the detail page is gone is rejected and
+its session cleaned up instead of starting playback. The failed answer has no play session and starts no encoder, so there is nothing to stop.
+Jellyfin did not show this and is asked once. Diagnostics record `playback.playback_info_repeated`.
+
 Emby Original uses a server-accepted static/direct-play result when available instead of
 silently accepting video encoding. If that file stalls, one bounded retry requests video-copy HLS with AAC audio
 conversion before asking to encode video. Ordinary copy HLS uses Emby's `m4s` dialect, validates
