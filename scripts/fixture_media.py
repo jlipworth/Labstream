@@ -361,17 +361,32 @@ def _encode(root: Path, jobs: list[list[str]], store: Path, image: str) -> None:
         available = int(subprocess.run(["docker", "info", "--format", "{{.NCPU}}"], capture_output=True, text=True,
                                        check=True).stdout)
         # On Linux the files would otherwise belong to root, and linking them would fail.
-        subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
-                        "--cpus", str(max(1, available * ENCODE_CPU_SHARE)), "-e", "SVT_LOG=1", "--entrypoint", "sh", "-v", f"{root}:/out:ro",
-                        "-v", f"{store}:/store", image, "-c",
-                        f"ls /out/work/jobs/*.sh | xargs -P {ENCODE_JOBS} -n 1 sh -e"], check=True)
+        try:
+            subprocess.run(["docker", "run", "--rm", "--name", encoder(root.parent), "--user", f"{os.getuid()}:{os.getgid()}",
+                            "--cpus", str(max(1, available * ENCODE_CPU_SHARE)), "-e", "SVT_LOG=1", "--entrypoint", "sh", "-v", f"{root}:/out:ro",
+                            "-v", f"{store}:/store", image, "-c",
+                            f"ls /out/work/jobs/*.sh | xargs -P {ENCODE_JOBS} -n 1 sh -e"], check=True)
+        finally:
+            remove_encoder(root.parent)  # Ctrl-C ends the docker command, but not always the container.
     for stored, output in links:
         output.parent.mkdir(parents=True, exist_ok=True)
         os.link(stored, output)
 
 
+def encoder(cache: Path) -> str:
+    return f"labstream-fixture-encode-{hashlib.sha256(str(cache.resolve()).encode()).hexdigest()[:12]}"
+
+
+def remove_encoder(cache: Path) -> None:
+    """Stop an encode that a killed run left behind."""
+    subprocess.run(["docker", "rm", "-f", encoder(cache)], capture_output=True)
+
+
 def ensure(cache: Path, image: str) -> Path:
-    """Return the generated media directory, building it once per recipe."""
+    """Return the generated media directory, building it once per recipe. The caller holds the cache's lock."""
+    remove_encoder(cache)  # First, because it writes to the same temporary files.
+    for leftover in (cache / "encoded").glob("tmp-*"):
+        leftover.unlink()
     final = cache / f"media-{recipe_hash()}"
     if final.is_dir():
         return final

@@ -120,6 +120,39 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         checkpoint("\(backend)-similar")
     }
 
+    // MARK: Downloads
+
+    /// #688: the choices must not wait for the search for converted copies, which takes over five
+    /// seconds. The end of the search must not change the pick. Starts no download.
+    @MainActor
+    func testEmbyDownloadSheetIsUsableWhileItLooksForCopies() throws {
+        let app = try launch("emby")
+        defer { app.terminate() }
+        openLibrary("Movies", showing: "Basalt Ridge", in: app)
+        titleButton(app, "Basalt Ridge").tap()
+        let download = app.buttons["Download"].firstMatch
+        XCTAssertTrue(download.waitForExistence(timeout: 20), "detail offers Download")
+        scroll(to: download, in: app)
+        download.tap()
+
+        let choice = app.descendants(matching: .any)["download.option.1080p 8 Mbps"].firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 4), "choices appear before the search ends")
+        checkpoint("emby-download-choices")
+        scroll(to: choice, in: app)
+        choice.tap()
+        XCTAssertTrue(choice.isSelected, "the tapped choice is selected")
+        let frame = choice.frame
+        Thread.sleep(forTimeInterval: 8) // Outlast the search.
+        XCTAssertTrue(choice.isSelected, "the pick survives the search")
+        XCTAssertEqual(choice.frame, frame, "the row does not move")
+        checkpoint("emby-download-after-search")
+
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(choice.waitForNonExistence(timeout: 5), "the sheet closes")
+    }
+
+    // MARK: Home rows
+
     /// #360: Drift Harbor's poster is landscape and leads the rail. Every card must still have the
     /// same height, including those that only appear after scrolling sideways.
     @MainActor

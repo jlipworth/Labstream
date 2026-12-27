@@ -378,7 +378,7 @@ App files below are under `Labstream/Capabilities/Downloads/`; pure policy files
 | `Core/DownloadFileStat.swift` | Metadata-only file observations for diagnostics and recovery, separate from body readers. |
 | `DownloadStorageAdmissionPolicy.swift` | Shared physical free-space and self-excluding storage-cap accounting. |
 | `DownloadAuthAndNetworkPolicies.swift` (`DownloadNetworkAccessPolicy`) | One cellular/constrained/expensive network preference for new requests. |
-| `DownloadPlanningAndSelectionPolicies.swift` (`DownloadExistingVersionDiscovery`) | Distinguishes interactive existing-version discovery from season planning. |
+| `DownloadPlanningAndSelectionPolicies.swift` (`DownloadExistingVersionDiscovery`) | Distinguishes interactive existing-version discovery, a cancellable background search, from season planning. |
 | `PlexOptimizePrepPolicy.swift` | Proven absence, create visibility grace and existing-render adoption decisions. |
 | `Core/MediaBrowserDownloadNegotiator.swift` | Shared PlaybackInfo transport/decode/verdict boundary with captured-session currency checks. |
 | `DownloadRoutersAndSourcePlans.swift` (`MediaBrowserDownloadContainer`) | First trimmed, lowercased container token shared by eligibility, requests and destinations. |

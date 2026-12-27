@@ -21,8 +21,10 @@ media details out of commits and public issues.
   `status` and `held` — shared host lock across worktrees (backed by the internal `xcode_lease.py`
   library module). Requests queue in registration order per lock path. The default wait
   is 3,600 seconds. `--wait-timeout 0` tries once without passing queued work. Timeout exits 75.
-  `status` includes hold time, queue positions and wait times. `held` exits 0 when the
-  calling process inherited the lease, so nested wrappers reuse the same turn. See
+  `status` includes hold time, queue positions and wait times. `status --today` summarizes the
+  day's waits and holds from a small local log beside the lock, and warns about long ones.
+  `held` exits 0 when the calling process inherited the lease, so nested wrappers reuse the
+  same turn. See
   [hosted checks and per-platform runs](../docs/DEVELOPMENT.md#shared-xcode-host-lease).
 - `workflow-state.py` — worktree-local validation/docs receipts, resume checkpoints and
   stable review finding IDs. `show` is read-only. Other subcommands explicitly write only
@@ -361,14 +363,16 @@ See [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers) f
 
 - `fixture-servers.py` — `up`, `reset`, `rewind`, `status`, `verify`, `down` and `launch-args` for real Plex,
   Jellyfin and Emby servers in Docker. Media comes from `fixture_media.py` and is never committed.
-  `fixture-servers-manifest.json` records the library each server must report.
+  `fixture-servers-manifest.json` records the library each server must report. Commands that change
+  the servers or the cache wait for each other.
 - `fixture-app-check.py` — plays every film from every server in an isolated Mac build. Limit it with
   `--backend` and `--film`. Use `--check-seeks` for the Amber Coast chapter and buffer checks.
   `--vm` runs it in a throwaway macOS VM, so the screen can stay locked. See
   [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers).
 - `codec-check.py` — plays a clip of each film, TV and music codec in the real Mac app from its own
   servers, and compares picture, sound, seek and delivery with `codec-check-expected.json`. The clips
-  come from `codec_media.py`. See [Codec check](../docs/TESTING-STRATEGY.md#codec-check).
+  come from `codec_media.py`. Runs wait for each other. See [Codec check](../docs/TESTING-STRATEGY.md#codec-check).
+- `cache_lock.py` — the lock that `fixture-servers.py`, `codec-check.py` and `codec_media.py` use, one per cache directory.
 - `fixture-benchmark.py` — counts requests and times each step in the optimized Mac app. Use
   `--compare` with an earlier result to see what a change did.
 - `fixture-simulator-check.py` — runs the server-backed UI journeys on one worktree simulator. Needs

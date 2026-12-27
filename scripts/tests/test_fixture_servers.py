@@ -1,13 +1,18 @@
 import contextlib
+import fcntl
 import io
 import json
+import os
 import pathlib
 import plistlib
 import re
+import signal
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -179,6 +184,144 @@ exit 7
                 self.assertRaisesRegex(SystemExit, "No test VM here"):
             app_check.main()
         build.assert_not_called()
+
+
+class LockTests(unittest.TestCase):
+    """Runs the real command against a temporary cache and a stand-in for Docker."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = pathlib.Path(folder.name)
+        self.cache = self.root / "cache"
+        docker = self.root / "bin/docker"
+        docker.parent.mkdir()
+        # With HOLD set, it runs until the test creates the `release` file.
+        docker.write_text(f"""#!/bin/sh
+echo "$@" >> '{self.root}/calls'
+while [ -n "$HOLD" ] && [ -d '{self.root}' ] && [ ! -e '{self.root}/release' ]; do sleep 0.05; done
+""")
+        docker.chmod(0o755)
+
+    def start(self, *command: str, hold: bool = False) -> subprocess.Popen:
+        # Only the stand-in and the system tools are on PATH, and the stand-in comes first.
+        environment = os.environ | {"LABSTREAM_FIXTURE_CACHE": str(self.cache), "HOLD": "1" if hold else "",
+                                    "PATH": f"{self.root / 'bin'}:/usr/bin:/bin"}
+        errors = tempfile.TemporaryFile("w+", dir=self.root)
+        process = subprocess.Popen([sys.executable, SCRIPTS / "fixture-servers.py", *command], env=environment,
+                                   stdout=subprocess.DEVNULL, stderr=errors,
+                                   # A test run in the background can ignore Ctrl-C, and children inherit that.
+                                   preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        process.errors = lambda: os.pread(errors.fileno(), 100_000, 0).decode()
+        self.addCleanup(errors.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def until(self, check, what: str):
+        deadline = time.monotonic() + 20
+        while not (result := check()):
+            self.assertLess(time.monotonic(), deadline, f"timed out: {what}")
+            time.sleep(0.02)
+        return result
+
+    def calls(self) -> list[str]:
+        path = self.root / "calls"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_a_second_run_waits_and_names_the_first(self):
+        first = self.start("down", hold=True)
+        self.until(self.calls, "the first run reaches Docker")
+        second = self.start("down")
+        self.until(lambda: "Waiting for" in second.errors() or second.poll() is not None, "the second run waits")
+        self.assertIsNone(second.poll(), "the second run did not wait")
+        self.assertIn(f"fixture-servers.py down (process {first.pid}", second.errors())
+        self.assertEqual(len(self.calls()), 1, "the second run must not touch Docker yet")
+        (self.root / "release").touch()
+        self.assertEqual((first.wait(20), second.wait(20)), (0, 0))
+        self.assertGreater(len(self.calls()), 1)
+
+    def test_every_changing_command_waits_and_ctrl_c_ends_the_wait_cleanly(self):
+        self.cache.mkdir()
+        with (self.cache / "lock").open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            for command in ("up", "reset", "rewind", "down"):
+                with self.subTest(command):
+                    waiting = self.start(command)
+                    self.until(lambda: "Waiting for" in waiting.errors() or waiting.poll() is not None, "waiting")
+                    waiting.send_signal(signal.SIGINT)
+                    self.assertEqual(waiting.wait(20), 130, waiting.errors())
+                    self.assertNotIn("Traceback", waiting.errors())
+            # Runners read the servers while another command may hold the lock.
+            for command in (["status"], ["verify"], ["launch-args", "plex"]):
+                self.assertEqual(self.start(*command).wait(20), 1)
+        self.assertFalse([call for call in self.calls() if not call.startswith("ps ")])
+
+    def test_a_killed_run_frees_the_lock_while_its_docker_command_lives_on(self):
+        first = self.start("down", hold=True)
+        self.until(self.calls, "the first run reaches Docker")
+        first.kill()
+        first.wait()
+        second = self.start("down")
+        self.assertEqual(second.wait(20), 0)
+        self.assertEqual(second.errors(), "")
+        self.assertIn(f"rm -f {media.encoder(self.cache)}", self.calls(), "down also stops a leftover encode")
+
+
+class KilledRunTests(unittest.TestCase):
+    def test_leftovers_of_a_killed_encode_go_before_the_next_one_starts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache = pathlib.Path(folder)
+            (cache / "encoded").mkdir()
+            (cache / "encoded/tmp-a.mp4").touch()
+            (cache / "encoded/b.mp4").touch()
+            partial = cache / f"media-{media.recipe_hash()}.partial"
+            partial.mkdir()
+            (partial / "old").touch()
+            events = []
+
+            def run(command, **_):
+                events.append((command[1], (cache / "encoded/tmp-a.mp4").exists(), command))
+                if command[1] == "run":
+                    raise KeyboardInterrupt
+                return mock.Mock(stdout="4")
+
+            job = ["-i", "color=d=3", "x.mp4"]
+            with mock.patch.object(media.subprocess, "run", side_effect=run), \
+                    mock.patch.object(media, "_plan", return_value=[job]), self.assertRaises(KeyboardInterrupt):
+                media.ensure(cache, "image")
+            # The old container goes first, or it could still write. Ctrl-C does not stop a container either.
+            self.assertEqual([event[:2] for event in events],
+                             [("rm", True), ("info", False), ("run", False), ("rm", False)])
+            name = events[0][2][-1]
+            self.assertEqual(events[2][2][events[2][2].index("--name") + 1], name)
+            self.assertEqual(events[3][2][-1], name)
+            self.assertFalse((partial / "old").exists())
+            self.assertTrue((cache / "encoded/b.mp4").exists())
+
+    def test_an_interrupted_delete_never_leaves_part_of_a_folder_under_its_final_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stale = pathlib.Path(folder) / "media-old"
+            for path in (stale, stale.with_suffix(".partial")):
+                path.mkdir()
+                (path / "film").touch()
+            with mock.patch.object(servers.shutil, "rmtree", wraps=servers.shutil.rmtree) as rmtree:
+                servers.discard(stale)
+                servers.discard(stale.with_suffix(".partial"))  # Listed before the first call removed it.
+            self.assertNotIn(mock.call(stale), rmtree.call_args_list)
+            self.assertEqual(list(pathlib.Path(folder).iterdir()), [])
+
+    def test_an_interrupted_write_keeps_the_old_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / "state.json"
+            servers.private_write(path, "old")
+            with mock.patch.object(servers.os, "replace", side_effect=KeyboardInterrupt), \
+                    self.assertRaises(KeyboardInterrupt):
+                servers.private_write(path, "new")
+            self.assertEqual(path.read_text(), "old")
+            servers.private_write(path, "new")
+            self.assertEqual([p.name for p in pathlib.Path(folder).iterdir()], ["state.json"])
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
 
 class ServerTests(unittest.TestCase):

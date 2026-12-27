@@ -30,7 +30,7 @@ amends this file, anything not listed under **Allowed actions** is forbidden.
 | --- | --- |
 | `needs-triage` | Applied by the issue forms; the bot also adds it to new items that lack it. Remove only when the maintainer has applied `accepted` or a `status:*` label. |
 | `needs-info` | Required bug-form facts are missing (version/build, platform, OS, backend, steps). |
-| `via-triage` | The body carries the [playbook](PLAYBOOK.md) footer (filed with a reporter's agent). |
+| `via-triage` | Applied by the agent-assisted report form. Add it if the body says an agent filed it following the [playbook](PLAYBOOK.md). |
 | `duplicate` | A clearly matching earlier issue exists; always link it. |
 | `upstream` | Evidence points at Plex, Jellyfin, or Emby server behavior or an Apple OS bug. Suggest only; do not dismiss the report. |
 | `bug`, `enhancement`, `question`, `documentation` | Correct a misfiled type. |
