@@ -194,9 +194,9 @@ private final class MountedLibrary {
 
 /// A media server with one film.
 ///
-/// It is a stub on a session of its own, so it sees each request when the app starts it. A real server
-/// such as `TestHTTPServer` only sees one that was sent, and missed the duplicate load of #652, which
-/// is cancelled at once.
+/// It is a stub on a session of its own, so it sees a request once loading starts, before anything is
+/// sent. A real server such as `TestHTTPServer` missed the duplicate load of #652, which is cancelled
+/// at once.
 private final class LibraryServer: Sendable {
     let baseURL: URL
     let session: URLSession
@@ -236,7 +236,8 @@ private final class LibraryServer: Sendable {
     var requests: [URL] { started.value }
 
     func stop() {
-        // The view can still start a request, and on an invalidated session that raises an exception.
+        // Removes only the stub's answers. The view can still start a request, and on an invalidated
+        // session that raises an exception.
         stub.invalidate()
     }
 

@@ -162,7 +162,7 @@ final class AppModel {
     let client: PlexClient
 
     /// The session `MediaBrowserBrowseService` uses for Jellyfin and Emby unless it is given another.
-    /// Tests supply their own to see each request the app starts.
+    /// Tests supply their own to observe the requests made through that service.
     let mediaBrowserSession: URLSession
 
     init(identity: ClientIdentity,
