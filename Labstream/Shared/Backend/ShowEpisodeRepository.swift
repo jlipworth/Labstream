@@ -56,6 +56,7 @@ final class ShowEpisodeRepository {
 
     private struct Flight {
         let id: UInt64
+        let address: URL
         let revision: UInt64
         let task: Task<[MediaItem], Error>
     }
@@ -93,7 +94,7 @@ final class ShowEpisodeRepository {
             let revision = watchState.value
             do {
                 episodes = try await SharedTaskWaiter.awaitWithoutCancelling(
-                    flight(for: key, revision: revision, isCurrent: isCurrent, load: load))
+                    flight(for: key, address: context.session.baseURL, revision: revision, isCurrent: isCurrent, load: load))
             } catch where !episodes.isEmpty && !(error is CancellationError) {
                 break // The first answer is better than none.
             }
@@ -131,10 +132,11 @@ final class ShowEpisodeRepository {
         return list.episodes
     }
 
-    private func flight(for key: Key, revision: UInt64,
+    private func flight(for key: Key, address: URL, revision: UInt64,
                         isCurrent: @escaping @MainActor @Sendable () -> Bool,
                         load: @escaping Load) -> Task<[MediaItem], Error> {
-        if let flight = flights[key], flight.revision == revision { return flight.task }
+        // A Plex server can move (#687) while a request hangs at its old address. Ask the new one then.
+        if let flight = flights[key], flight.revision == revision, flight.address == address { return flight.task }
         nextFlightID &+= 1
         let id = nextFlightID
         let requestedAt = now()
@@ -147,7 +149,7 @@ final class ShowEpisodeRepository {
             }
             return episodes
         }
-        flights[key] = Flight(id: id, revision: revision, task: task)
+        flights[key] = Flight(id: id, address: address, revision: revision, task: task)
         return task
     }
 

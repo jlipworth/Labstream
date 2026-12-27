@@ -315,6 +315,31 @@ struct ShowEpisodeRepositoryTests {
         #expect(await open() == "2", "another server with the same address and show ID asks again")
     }
 
+    /// #687: a page opened after a move must not wait for a request that hangs at the old address.
+    @Test func aPageOpenedAfterAMoveAsksTheNewAddress() async throws {
+        let model = AppModel(identity: Self.identity, activeBackend: .plex, watchState: WatchStateRevision())
+        signInToPlex(model)
+        let reads = Reads()
+        func open() throws -> Task<[MediaItem], Error> {
+            let context = try #require(model.authenticatedBrowseSession(for: .plex))
+            return Task {
+                try await model.showEpisodes.episodes(ofShow: "show", context: context, isCurrent: { true },
+                                                      load: { try await reads.call() })
+            }
+        }
+        let before = try open()
+        await reads.waitUntilStarted(count: 1)
+        model.movePlexServerAddress(to: URL(string: "https://away.test.invalid")!, isLocal: false)
+        let after = try open()
+        await reads.waitUntilStarted(count: 2)
+        await reads.succeed(at: 1, with: Self.episodes("show", count: 2))
+        #expect(try await after.value.count == 2)
+        // The old request ends later and must not replace the newer list.
+        await reads.succeed(at: 0, with: Self.episodes("show", count: 1))
+        #expect(try await before.value.count == 1)
+        #expect(model.showEpisodes.keptEpisodeCounts == [2])
+    }
+
     @Test func showPageRequestsRunTogetherAndFailAlone() async throws {
         let started = ControlledAsyncCall<String, [MediaItem]>()
         var arrived: [String] = []
