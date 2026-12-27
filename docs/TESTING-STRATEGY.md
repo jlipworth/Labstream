@@ -593,7 +593,10 @@ depends on. Look titles up by name because item IDs differ between machines. The
 the sort and filter the app saved for these servers, so a failed test cannot change the next run.
 
 While writing a test, `--only testName` runs just that method, `--only Class/testName` runs one from
-another class, and `--skip-build` reuses the last build. The Emby library has no album covers, so check music artwork on Plex or Jellyfin.
+another class, and `--skip-build` reuses the last build. `LabstreamMobileLiveProxyUITests` runs only when
+named this way. It resumes a converted Emby film through the app's local playback proxy, seeks, changes
+quality and closes it while it waits for a segment, then checks that the server gets no more requests for
+it. The requests the server got and the app's diagnostic log are kept beside the screenshots. The Emby library has no album covers, so check music artwork on Plex or Jellyfin.
 
 ### Failed and slow requests
 
@@ -606,10 +609,11 @@ each rule fails or delays the requests whose path matches it:
 ```
 
 `times` limits how often a rule applies. An empty list restores normal service. A GET
-returns the rules with the uses left, so a test can check that its fault happened. The Apple TV tests use
-this to check Retry on Home and in Search, moving on while a library page loads, stepping to an episode
+returns the rules with the uses left, so a test can check that its fault happened. `GET /__requests` lists
+every request that arrived, and whether the app, AVPlayer or the app's local playback proxy sent it. The Apple TV tests use
+the rules to check Retry on Home and in Search, moving on while a library page loads, stepping to an episode
 that loads slowly or not at all, and Back and Play/Pause while a video prepares. The iPhone and iPad
-tests use it to fail Emby's first `PlaybackInfo`.
+tests use them to fail Emby's first `PlaybackInfo`.
 
 ### Codec check
 

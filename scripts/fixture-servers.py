@@ -529,6 +529,7 @@ def env_files(state: dict) -> dict[str, dict[str, str]]:
         "plex": {
             "PLEX_LIVE_SERVER": plex["url"], "PLEX_LIVE_TOKEN": plex["token"],
             "PLEX_LIVE_METADATA_KEY": movie("Amber Coast"),
+            "PLEX_LIVE_HDR_METADATA_KEY": movie("Basalt Ridge"),
             "PLEX_LIVE_SUBTITLE_METADATA_KEY": movie("Fen Light"),
             "PLEX_LIVE_SIDECAR_SUBTITLE_METADATA_KEY": movie("Amber Coast"),
             "PLEX_LIVE_SUBTITLE_OFF_QUERY": "Fen Light", "PLEX_LIVE_SECTION_KEY": plex["sections"]["Movies"],
