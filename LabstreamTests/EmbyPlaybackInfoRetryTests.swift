@@ -62,11 +62,12 @@ struct EmbyPlaybackInfoRetryTests {
             switch route {
             case .open:
                 return try await DetailPlaybackLauncher.open(item: Self.item, context: context, appModel: model,
-                                                      maxVideoBitrateKbps: 2000, urlSession: server.session)
+                                                      quality: Self.quality, urlSession: server.session)
                     .playback.playSessionId
             case .reopen:
                 return try await DetailPlaybackLauncher.reopenStream(
                     context: context, item: Self.item, appModel: model, mediaSourceId: "wanted",
+                    qualityDefaultsKey: Self.quality.defaultsKey,
                     request: RemoteStreamReopenRequest(offsetMs: 0, bitrateKbps: 2000), urlSession: server.session)
                     .playSessionId
             }
@@ -141,6 +142,7 @@ struct EmbyPlaybackInfoRetryTests {
 
     static let identity = PlatformClientIdentity.make(clientIdentifier: "playbackinfo-retry")
     static let item = MediaItem(ratingKey: "fixture", title: "Fixture", type: "movie")
+    static let quality = StreamingQualitySelection(kbps: 2000, defaultsKey: "playbackinfo-retry")
     static let url = URL(string: "https://192.0.2.10")!
 
     static func backend(_ kind: MediaBackendKind) -> BackendSession {
