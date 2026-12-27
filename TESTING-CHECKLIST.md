@@ -387,6 +387,8 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       the same unsupported source still requires approval. Decline again and press Down to reach Close.
       Only the focused button lights up as you move between Retry, Close and Report a problem. See the
       [simulator scenarios](docs/TVOS.md#player-focus-for-on-screen-actions).
+- [ ] **tvOS:** After Next or Previous on an episode page, Play or Resume has focus while the page
+      loads and after it loads. Moving away during a slow load keeps the new focus (#659).
 - [ ] **tvOS hardware:** system Play/Pause (no video Now Playing is published, by design),
       interruptions, routes, HDR/DV, HDMI audio, background behavior, and long-play
       thermal/memory behavior are proven on a physical Apple TV.
