@@ -209,7 +209,8 @@ struct SeasonPlannerIntegrationTests {
         let transport = URLSession(configuration: stub.configuration)
         let identity = PlatformClientIdentity.make(clientIdentifier: "admission-\(label)")
         let model = AppModel(identity: identity, token: "fixture-token",
-                             client: PlexClient(session: transport, identity: identity))
+                             client: PlexClient(session: transport, identity: identity),
+                             mediaBrowserSession: transport)
         model.serverToken = "fixture-token"
         model.serverBaseURL = URL(string: "https://\(host)")
         let events = self.events
@@ -223,6 +224,7 @@ struct SeasonPlannerIntegrationTests {
         let manager = DownloadTestFiles.manager(appModel: model, store: store, session: session,
                                       registerForBackgroundEvents: false, preferencesDefaults: defaults)
         manager.setQueuePausedForTesting(false)
+        manager.embyConvertSession = transport
         configureManager?(manager)
         let harness = Harness(directory: directory, host: host, gate: gate, stub: stub, transport: transport,
                               store: store, session: session, manager: manager,
@@ -1058,14 +1060,12 @@ struct SeasonPlannerIntegrationTests {
 
     // MARK: - Jellyfin and Emby (#622)
 
-    /// Both read the item through `URLSession.shared`, so their requests reach the gate through
-    /// a protocol registered only for this suite's hosts.
+    /// Adds Jellyfin and Emby accounts on the fixture host. Every request they make here goes
+    /// through the harness's own session, so it reaches the gate.
     private func makeMediaBrowserHarness(
         _ label: String, beforeIndexCommit: @escaping @Sendable () throws -> Void
     ) async throws -> Harness {
-        URLProtocol.registerClass(SeasonHostProtocol.self)
-        DownloadTestFiles.onCleanup { URLProtocol.unregisterClass(SeasonHostProtocol.self) }
-        return try await makeHarness(label, beforeIndexCommit: beforeIndexCommit, configureManager: { manager in
+        try await makeHarness(label, beforeIndexCommit: beforeIndexCommit, configureManager: { manager in
             let model = manager.appModel
             model.jellyfinServerBaseURL = model.serverBaseURL
             model.jellyfinAccessToken = "fixture-token"
@@ -1474,13 +1474,6 @@ struct SeasonPlannerIntegrationTests {
 
     private func waitUntil(_ condition: () -> Bool) async -> Bool {
         await events.wait(until: condition)
-    }
-}
-
-/// Routes `URLSession.shared` to this suite's fixture hosts and nothing else.
-private final class SeasonHostProtocol: TestURLProtocol, @unchecked Sendable {
-    override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host?.hasSuffix(".season.test.invalid") == true
     }
 }
 
