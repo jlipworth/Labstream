@@ -131,7 +131,7 @@ transport behavior for that run, so its results are not evidence for the default
 | `--vp-probe-p7-hdr10-candidate` (macOS; needs `--vp-probe-allow-live`) | `Shared/Player/PlaybackController+Streaming.swift` | Plex DV Profile 7 copy opened as an HDR10 base-layer candidate through the loopback proxy. | Yes |
 | `--vp-probe-plex-download`, `--vp-probe-jellyfin-download`, `--vp-probe-emby-download` and their lifecycle options (`start-download`, `start-optimize`, `download-preset`, `observe-*`, `pause-*`, `resume-observed`, `delete-*`, `keep-record`, `refresh-existing`, `existing-version`, `list-versions`, `range-check`, `dump-search`, `part-index`) | `Capabilities/Downloads/Debug/Debug*DownloadProbe.swift` | Download probes. | No |
 | `--vp-probe-download-fault`, `--vp-probe-range-drop-after-bytes`, `--vp-probe-range-segment-bytes` | `Capabilities/Downloads/Debug/BackgroundDownloadSession+DebugTesting.swift`, `StaticRangeTransferConfiguration.swift` | Download fault injection and range-segment sizing. | Yes |
-| `--vp-probe-background-download-session` (simulator builds, not DEBUG-gated) | `Capabilities/Downloads/Core/BackgroundDownloadSession.swift` | Forces the background `URLSession` in the simulator. | Yes |
+| `--vp-probe-background-download-session` (simulator only) | `Capabilities/Downloads/Core/BackgroundDownloadSession.swift` | Forces the background `URLSession` in the simulator. | Yes |
 
 ## Playback failure codes
 

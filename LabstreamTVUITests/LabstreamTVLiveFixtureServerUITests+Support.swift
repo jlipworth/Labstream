@@ -13,6 +13,36 @@ extension LabstreamTVLiveFixtureServerUITests {
         assertFocus(resume, in: app, "The primary action is directly reachable")
     }
 
+    /// #345: Settings hides what the active server can't do. Apple TV has no downloads, so the skip
+    /// options go too.
+    func testSettingsShowOnlyWhatTheServerSupports() throws {
+        let plexOnly: Set = ["Auto Play Up Next", "Up Next Countdown", "Skip Intro", "Skip Credits", "Burn Subtitles"]
+        for backend in ["plex", "jellyfin"] {
+            let app = try launch(fixtureServerApp(backend), backend)
+            try openTab("Settings", in: app)
+            var found: Set<String> = [], reachedEnd = false
+            for step in 0..<30 where !reachedEnd {
+                remote.press(.down)
+                usleep(400_000)
+                let labels = try visibleLabels(in: app)
+                found.formUnion(plexOnly.filter { title in labels.contains { $0.hasPrefix(title) } })
+                reachedEnd = labels.contains { $0.hasPrefix("Clear image cache") }  // After Audio & Subtitles.
+                if step % 3 == 2 || reachedEnd { checkpoint(String(format: "settings-%@-%02d", backend, step)) }
+            }
+            XCTAssertTrue(reachedEnd, "\(backend) scrolls past Audio & Subtitles")
+            XCTAssertEqual(found, backend == "plex" ? plexOnly : [], backend)
+            app.terminate()
+        }
+    }
+
+    private func visibleLabels(in app: XCUIApplication) throws -> [String] {
+        let screen = app.frame
+        func labels(_ element: any XCUIElementSnapshot) -> [String] {
+            (element.frame.intersects(screen) ? [element.label] : []) + element.children.flatMap(labels)
+        }
+        return try labels(app.snapshot())
+    }
+
     /// Walks the real form. The diagnostics list is lazy, so this queries again after each step and
     /// presses Select only once the requested button itself has focus.
     private func openSupportScreen(_ label: String) throws -> (XCUIApplication, XCUIElement) {

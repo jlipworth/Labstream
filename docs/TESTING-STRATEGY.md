@@ -556,10 +556,10 @@ journeys and shutdown. Screenshots land in `build/fixture-simulator-check/PLATFO
 | Platform | Journeys |
 | --- | --- |
 | All | Jellyfin sign-in, browse and play |
-| iPhone and iPad | Play and close on each server, alphabet jump through 1,500 films, sort and filter, Plex collections, show to resumed episode, search editing and View All, album playback, the handoff between music and video, song search beyond 20 results, Play Next, shuffle and repeat, mixed artwork shapes, Settings and Report a problem |
+| iPhone and iPad | Play and close on each server, alphabet jump through 1,500 films, sort and filter, Plex collections, show to resumed episode, search editing and View All, album playback, the handoff between music and video, song search beyond 20 results, Play Next, shuffle and repeat, mixed artwork shapes, Settings (including the options each server supports, and the largest text size) and Report a problem |
 | iPhone Duo | The iPhone journeys, plus browse, detail and playback in folded portrait and both landscape rotations, the show grid, music controls and the Settings sheet beside the vertical bar |
-| Apple TV | Siri Remote focus through Home, View All, watched marks, file choice, alphabet jump, collections, sort and filter, episode stepping, typed search, Settings pickers, the mini player, Now Playing and the queue, the handoff between music and video, the search keyboard, Report a problem, Send log to iPhone, and [failed and slow requests](#failed-and-slow-requests) |
-| Vision Pro | A film from Home to the player and back, alphabet picker, music ornament and Now Playing |
+| Apple TV | Siri Remote focus through Home, View All, watched marks, file choice, alphabet jump, collections, sort and filter, episode stepping, typed search, Settings pickers and the options each server supports, the mini player, Now Playing and the queue, the handoff between music and video, the search keyboard, Report a problem, Send log to iPhone, and [failed and slow requests](#failed-and-slow-requests) |
+| Vision Pro | A film from Home to the player and back, alphabet picker, music ornament and Now Playing, Downloads settings |
 
 A wide iPad also rotates the show test into its split view and back. The tests share one server state,
 so a new test that plays or marks something should use a title that no other test on that server

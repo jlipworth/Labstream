@@ -697,7 +697,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             downloadLog.info("using injected FOREGROUND URLSession for download transport tests")
         } else {
         #if targetEnvironment(simulator)
-        if ProcessInfo.processInfo.arguments.contains("--vp-probe-background-download-session") {
+        if Self.forcesBackgroundSessionInSimulator {
             config = URLSessionConfiguration.background(withIdentifier: Self.identifier)
             config.isDiscretionary = false
             config.sessionSendsLaunchEvents = true
@@ -748,6 +748,14 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         config.allowsConstrainedNetworkAccess = true
         config.allowsExpensiveNetworkAccess = true
         return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }
+
+    private static var forcesBackgroundSessionInSimulator: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("--vp-probe-background-download-session")
+        #else
+        false
+        #endif
     }
 
     /// Per-request stamps EVERY `downloadTask(with:)` creation site needs (opaque and range lanes
