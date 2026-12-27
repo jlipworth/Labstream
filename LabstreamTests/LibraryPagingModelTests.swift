@@ -537,6 +537,47 @@ struct LibraryPagingModelTests {
         #expect(model.alphabetBuckets.map(\.display) == ["A", "B", "C", "D"])
     }
 
+    /// A server can answer a request whose load was cancelled with an error of its own, so neither
+    /// that nor a plain cancellation may put "Couldn't load" on screen (#652).
+    @Test(arguments: [false, true], [false, true])
+    func cancelledFirstPageNeverShowsAnErrorAndTheNextLoadStartsAgain(collapses: Bool,
+                                                                      serverAnswers: Bool) async {
+        let entered = MainActorSignal()
+        var cancelPhase = true
+        let source = LibraryPagingSource(
+            title: "Movies",
+            identity: "cancelled-first-page",
+            backendLabel: "Test",
+            pageSize: 2,
+            cacheEmptyFirstPage: true,
+            collapsesMovieVersions: collapses,
+            fetchPage: { _, _ in
+                if cancelPhase {
+                    entered.signal()
+                    do {
+                        try await Task.sleep(for: .seconds(60))
+                    } catch {
+                        throw serverAnswers ? EmbyBrowseService.ServiceError.http(500) : error
+                    }
+                }
+                return LibraryPagingPage(items: [Self.item("a")], reportedTotal: 1)
+            },
+            fetchAlphabetCounts: { [] }
+        )
+        let model = LibraryPagingModel()
+
+        let load = Task { await model.load(source: source) { true } }
+        await entered.wait()
+        load.cancel()
+        await load.value
+        #expect(model.loadState == .idle)
+
+        cancelPhase = false
+        await model.load(source: source) { true }
+        #expect(model.loadState == .loaded)
+        #expect(model.slots.count == 1)
+    }
+
     @Test func fullyLoadedCollapsingShortCircuitsReentryButForceRefetches() async {
         var pageFetches = 0
         let source = LibraryPagingSource(

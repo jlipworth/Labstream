@@ -56,6 +56,44 @@ import Testing
     #expect(queue.isEmpty)
 }
 
+@Test func timelineSendCoalescerReportsAgainForANewAttempt() {
+    var queue = TimelineSendCoalescer<String>()
+    let reopenedBeforeStop = queue.beginAttempt()
+    #expect(!reopenedBeforeStop)
+    queue.enqueue("stopped-1", kind: .timeline(.stopped))
+
+    let reopened = queue.beginAttempt()
+    let acceptedPlaying = queue.enqueue("playing-2", kind: .timeline(.playing))
+    let acceptedStopped = queue.enqueue("stopped-2", kind: .timeline(.stopped))
+    let acceptedLatePlaying = queue.enqueue("late-playing-2", kind: .timeline(.playing))
+    let acceptedDuplicateStopped = queue.enqueue("duplicate-stopped-2", kind: .timeline(.stopped))
+    #expect(reopened)
+    #expect(acceptedPlaying)
+    #expect(acceptedStopped)
+    #expect(!acceptedLatePlaying)
+    #expect(!acceptedDuplicateStopped)
+
+    // The second stop replaces its own attempt's heartbeat, never the first attempt's stop.
+    #expect(queue.popFirst()?.event == "stopped-1")
+    #expect(queue.popFirst()?.event == "stopped-2")
+    #expect(queue.isEmpty)
+}
+
+@Test func timelineSendCoalescerRetriesAScrobbleBeforeTheNextAttemptsStop() {
+    var queue = TimelineSendCoalescer<String>()
+    queue.enqueue("stopped-1", kind: .timeline(.stopped))
+    queue.enqueue("scrobble", kind: .scrobble)
+    _ = queue.popFirst()
+    _ = queue.popFirst()
+
+    queue.beginAttempt()
+    queue.enqueue("stopped-2", kind: .timeline(.stopped))
+    queue.retryScrobbleFirst("scrobble-retry")
+    #expect(queue.popFirst()?.event == "scrobble-retry")
+    #expect(queue.popFirst()?.event == "stopped-2")
+    #expect(queue.isEmpty)
+}
+
 // MARK: - TrickPlayPreviewGeometryTests
 
 struct TrickPlayPreviewGeometryTests {
