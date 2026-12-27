@@ -100,6 +100,8 @@ helpers. `SeasonPlannerIntegrationTests` commits real durable season rows, holds
 response through an injected URLSession protocol, and deletes through `DownloadManager` before
 releasing that response. It checks the reopened index, absent negotiation/transfer requests,
 later admitted-row deletion, stale errors, pause refusal, and exactly-once unchanged admission.
+It also pauses and resumes a held start. For Plex it then releases the older and newer replies in
+both orders. Jellyfin and Emby do not read the item again on Resume, so only the older reply is late.
 The successful control observes the real background transfer request but does not deliver media.
 
 `ArtistDiscographyIntegrationTests` calls the same provider-to-controller operation used by

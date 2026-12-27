@@ -272,7 +272,11 @@ extension DownloadManager {
                 return
             }
         } catch {
-            guard mediaBrowserSessionIsCurrent(backendSession), store.ownsAttempt(attemptKey) else {
+            // Owning the attempt is not enough: Pause then Resume keeps it until the new start
+            // seeds its own, and this older failure must not decide that row (#622).
+            guard mediaBrowserSessionIsCurrent(backendSession),
+                  startAttemptStillCurrent(startAttempt, backend: "Jellyfin",
+                                           phase: "negotiation_failed") else {
                 jellyfinPlaySessionByAttempt.removeValue(forKey: attemptKey)
                 await stopSupersededMediaBrowserEncoder(attemptKey: attemptKey, ratingKey: ratingKey,
                                                   playSessionID: mintedPlaySessionId,
