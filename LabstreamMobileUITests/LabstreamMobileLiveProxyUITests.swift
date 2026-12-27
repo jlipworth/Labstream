@@ -1,0 +1,206 @@
+import XCTest
+
+/// Real playback through the app's local playback proxy (#533, #534), from the Emby fixture server.
+/// Emby uses that proxy when a converted film resumes partway through. Run it with
+///
+///     scripts/fixture-simulator-check.py iphone --allow-simulator --only LabstreamMobileLiveProxyUITests/testEmbyResumedConversionStopsWithThePlayer
+///
+/// The film plays by way of `scripts/fault_proxy.py`, which lists every request the server gets and
+/// says which of them came through the app's proxy. An advancing clock does not prove the picture is
+/// right, so look at the screenshots: each frame shows the film's title and a clock.
+final class LabstreamMobileLiveProxyUITests: XCTestCase {
+    private struct Request: Decodable {
+        let path: String
+        let client: String
+        let open: Bool
+        var isMedia: Bool { path.contains(".ts") || path.contains(".m3u8") || path.contains(".mp4") }
+        func query(_ name: String) -> String? {
+            URLComponents(string: path)?.queryItems?.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
+        }
+    }
+
+    @MainActor
+    func testEmbyResumedConversionStopsWithThePlayer() throws {
+        try setFaults([])
+        // Drift Harbor is MPEG-2, so the server always converts it, and it starts at 4:00 of 10:00.
+        let app = try fixtureServerApp("emby", [
+            "--ui-testing-capture", "--ui-testing-open-item", "Drift Harbor",
+            "-homeMaxVideoBitrateKbps", "8000", "-remoteMaxVideoBitrateKbps", "8000", "-diagnosticLoggingEnabled", "YES"])
+        let url = try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-url")) + 1
+        let direct = try XCTUnwrap(URL(string: app.launchArguments[url]))
+        let token = try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-token")) + 1
+        app.launchArguments[url] = try fixtureServerValue("FAULTS", "emby") + direct.path
+        app.launch()
+        defer { app.terminate() }
+
+        let resume = app.buttons["Resume"].firstMatch
+        XCTAssertTrue(resume.waitForExistence(timeout: 45), "Drift Harbor opens partly watched")
+        resume.tap()
+        try expectMoving(app, "resume", within: 225...300)
+        let proxied = try requests().filter { $0.isMedia && $0.client == "proxy" }
+        XCTAssertFalse(proxied.isEmpty, "the film plays through the app's proxy")
+
+        app.sliders["playback.timeline"].firstMatch.adjust(toNormalizedSliderPosition: 0.75)
+        try expectMoving(app, "seek", within: 400...520)
+
+        try choose(quality: 3000, in: app)
+        try expectMoving(app, "quality", within: 400...560)
+
+        // Hold every segment, seek back, and close once the proxy is waiting for one.
+        try setFaults([["path": "\\.ts", "delay": 15]])
+        try showControls(app)
+        app.sliders["playback.timeline"].firstMatch.adjust(toNormalizedSliderPosition: 0.2)
+        var waiting: Request?
+        for _ in 0..<60 where waiting == nil {
+            waiting = try requests().last { $0.path.contains(".ts") && $0.client == "proxy" && $0.open }
+            if waiting == nil { usleep(500_000) }
+        }
+        XCTAssertNotNil(waiting, "the proxy is waiting for a segment")
+        checkpoint("emby-proxy-buffering")
+        closePlayer(app)
+        let closed = try requests()
+        let ended = Set(closed.filter(\.isMedia).compactMap { $0.query("PlaySessionId") })
+        XCTAssertFalse(ended.isEmpty)
+        let closedAt = Date()
+        try setFaults([])
+
+        // Straight on to another film.
+        app.navigationBars.buttons.firstMatch.tap()
+        let next = titleButton(app, "Amber Coast")
+        XCTAssertTrue(next.waitForExistence(timeout: 15))
+        next.tap()
+        let play = app.buttons.matching(NSPredicate(format: "label IN %@", ["Play", "Resume"])).firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 20))
+        play.tap()
+        try expectMoving(app, "next-film", within: 0...60)
+        while Date().timeIntervalSince(closedAt) < 20 { sleep(1) }
+        let after = try requests()
+        let late = after.dropFirst(closed.count).filter { $0.isMedia && $0.query("PlaySessionId").map(ended.contains) == true }
+        XCTAssertTrue(late.isEmpty, "\(late.count) media requests for the closed film after Close")
+        XCTAssertFalse(after.prefix(closed.count).contains { $0.isMedia && $0.open }, "a request of the closed film is still open")
+
+        closePlayer(app)
+        let count = try requests().filter(\.isMedia).count
+        sleep(5)
+        let final = try requests()
+        XCTAssertEqual(final.filter(\.isMedia).count, count, "media requests after the last Close")
+        let devices = Set(final.compactMap { $0.query("DeviceId") })
+        XCTAssertFalse(devices.isEmpty)
+        let busy = try sessions(direct, token: app.launchArguments[token]).filter {
+            devices.contains($0.DeviceId ?? "") && ($0.NowPlayingItem != nil || $0.TranscodingInfo != nil)
+        }
+        XCTAssertTrue(busy.isEmpty, "\(busy.count) of the app's sessions still play or convert")
+    }
+
+    // MARK: - Player
+
+    /// The controls hide by themselves. A tap on the picture brings them back.
+    @MainActor
+    private func showControls(_ app: XCUIApplication) throws {
+        let timeline = app.sliders["playback.timeline"].firstMatch
+        for _ in 0..<5 where !timeline.exists {
+            app.descendants(matching: .any)["playback.surface"].firstMatch.tap()
+            _ = timeline.waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(timeline.exists, "player controls")
+    }
+
+    /// The film runs ten minutes.
+    @MainActor
+    private func position(_ app: XCUIApplication) throws -> Int {
+        try showControls(app)
+        return try 600 - app.playbackRemainingSeconds()
+    }
+
+    /// Two screenshots a few seconds apart, with the clock inside `range` and moving between them.
+    @MainActor
+    private func expectMoving(_ app: XCUIApplication, _ step: String, within range: ClosedRange<Int>) throws {
+        XCTAssertTrue(app.sliders["playback.timeline"].firstMatch.waitForExistence(timeout: 45), "\(step): player")
+        let deadline = Date().addingTimeInterval(60)
+        var first: Int?, moved = false
+        while Date() < deadline, !moved {
+            let now = try position(app)
+            if range.contains(now) {
+                if let start = first { moved = now > start } else { first = now }
+            } else {
+                first = nil // Still showing the time from before a seek.
+            }
+            if !moved { sleep(1) }
+        }
+        XCTAssertTrue(moved, "\(step): the clock moves inside \(range)")
+        checkpoint("emby-proxy-\(step)-1")
+        sleep(3)
+        checkpoint("emby-proxy-\(step)-2")
+        XCTAssertTrue(range.contains(try position(app)), "\(step): the clock stays inside \(range)")
+    }
+
+    @MainActor
+    private func choose(quality: Int, in app: XCUIApplication) throws {
+        let option = app.buttons["playback.quality.\(quality)"].firstMatch
+        for _ in 0..<6 where !option.exists {
+            app.tapPlayerControl("Quality")
+            _ = option.waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(option.exists, "Quality menu")
+        option.tap()
+        let close = app.buttons["playback.menu.close"].firstMatch
+        if close.waitForExistence(timeout: 1) { close.tap() }
+    }
+
+    @MainActor
+    private func closePlayer(_ app: XCUIApplication) {
+        let surface = app.descendants(matching: .any)["playback.surface"].firstMatch
+        for _ in 0..<6 where surface.exists {
+            app.tapPlayerControl("Close")
+            _ = surface.waitForNonExistence(timeout: 2)
+        }
+        XCTAssertFalse(surface.exists, "the player closes")
+    }
+
+    // MARK: - Server
+
+    private struct Session: Decodable {
+        struct Present: Decodable { init(from decoder: any Decoder) throws {} }
+        let DeviceId: String?
+        let NowPlayingItem: Present?
+        let TranscodingInfo: Present?
+    }
+
+    @MainActor
+    private func sessions(_ server: URL, token: String) throws -> [Session] {
+        try JSONDecoder().decode([Session].self, from: fetch(server.appendingPathComponent("Sessions"),
+                                                             headers: ["X-Emby-Token": token]).body)
+    }
+
+    @MainActor
+    private func requests() throws -> [Request] {
+        try JSONDecoder().decode([Request].self, from: fetch(control("/__requests")).body)
+    }
+
+    @MainActor
+    private func setFaults(_ rules: [[String: Any]]) throws {
+        let answer = try fetch(control("/__faults"), posting: JSONSerialization.data(withJSONObject: rules))
+        XCTAssertEqual(answer.status, 204, "the proxy accepts the rules")
+    }
+
+    private func control(_ path: String) throws -> URL {
+        try XCTUnwrap(URL(string: fixtureServerValue("FAULTS", "emby") + path))
+    }
+
+    @MainActor
+    private func fetch(_ url: URL, posting body: Data? = nil,
+                       headers: [String: String] = [:]) -> (status: Int?, body: Data) {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        request.httpMethod = body == nil ? "GET" : "POST"
+        request.allHTTPHeaderFields = headers
+        request.httpBody = body
+        let done = expectation(description: "fetch \(url.lastPathComponent)")
+        nonisolated(unsafe) var result: (status: Int?, body: Data) = (nil, Data())
+        URLSession(configuration: .ephemeral).dataTask(with: request) { data, response, _ in
+            result = ((response as? HTTPURLResponse)?.statusCode, data ?? Data())
+            done.fulfill()
+        }.resume()
+        wait(for: [done], timeout: 10)
+        return result
+    }
+}

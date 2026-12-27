@@ -1,6 +1,7 @@
 import http.server
 import json
 import pathlib
+import socket
 import sys
 import threading
 import time
@@ -9,7 +10,7 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from fault_proxy import CONTROL, FaultProxy  # noqa: E402
+from fault_proxy import CONTROL, REQUESTS, FaultProxy  # noqa: E402
 
 
 class Echo(http.server.BaseHTTPRequestHandler):
@@ -17,6 +18,7 @@ class Echo(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        self.server.reached.append(self.path)
         self.reply(self.path.encode())
 
     def do_POST(self):
@@ -33,6 +35,7 @@ class Echo(http.server.BaseHTTPRequestHandler):
 class FaultProxyTests(unittest.TestCase):
     def setUp(self):
         self.upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Echo)
+        self.reached = self.upstream.reached = []
         threading.Thread(target=self.upstream.serve_forever, daemon=True).start()
         self.proxy = FaultProxy(self.upstream.server_port)
         for server in (self.upstream, self.proxy):
@@ -74,6 +77,30 @@ class FaultProxyTests(unittest.TestCase):
         self.assertEqual(self.fetch("/hubs")[0], 500)
         self.rules()
         self.assertEqual(self.fetch("/hubs")[0], 200)
+
+    def log(self):
+        return json.loads(self.fetch(REQUESTS)[1])
+
+    def test_requests_are_listed_with_who_sent_them(self):
+        self.fetch("/hubs")
+        self.fetch("/1.ts", headers={"User-Agent": "AppleCoreMedia/1.0", "X-Playback-Session-Id": "a"})
+        self.fetch("/2.ts", headers={"User-Agent": "AppleCoreMedia/1.0"})
+        self.assertEqual([(r["path"], r["client"], r["open"]) for r in self.log()],
+                         [("/hubs", "app", False), ("/1.ts", "player", False), ("/2.ts", "proxy", False)])
+
+    def test_a_client_that_leaves_during_a_delay_never_reaches_the_server(self):
+        self.rules({"path": "slow", "delay": 30})
+        with socket.create_connection(("127.0.0.1", self.proxy.server_port)) as client:
+            client.sendall(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+            self.wait(lambda: [r["open"] for r in self.log()] == [True])
+        self.wait(lambda: [r["open"] for r in self.log()] == [False])
+        self.assertEqual(self.reached, [])
+
+    def wait(self, check):
+        deadline = time.monotonic() + 5
+        while not check():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
 
 
 if __name__ == "__main__":
