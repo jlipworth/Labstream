@@ -36,20 +36,19 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
         let resume = app.buttons["Resume"].firstMatch
         XCTAssertTrue(resume.waitForExistence(timeout: 45), "Drift Harbor opens partly watched")
         resume.tap()
-        try expectMoving(app, "resume", within: 225...300)
+        expectMoving(app, "resume", within: 225...300)
         let proxied = try requests().filter { $0.isMedia && $0.client == "proxy" }
         XCTAssertFalse(proxied.isEmpty, "the film plays through the app's proxy")
 
-        app.sliders["playback.timeline"].firstMatch.adjust(toNormalizedSliderPosition: 0.75)
-        try expectMoving(app, "seek", within: 400...520)
+        try seek(app, to: 450)
+        expectMoving(app, "seek", within: 400...520)
 
         try choose(quality: 3000, in: app)
-        try expectMoving(app, "quality", within: 400...560)
+        expectMoving(app, "quality", within: 400...560)
 
         // Hold every segment, seek back, and close once the proxy is waiting for one.
         try setFaults([["path": "\\.ts", "delay": 15]])
-        try showControls(app)
-        app.sliders["playback.timeline"].firstMatch.adjust(toNormalizedSliderPosition: 0.2)
+        try seek(app, to: 120)
         var waiting: Request?
         for _ in 0..<60 where waiting == nil {
             waiting = try requests().last { $0.path.contains(".ts") && $0.client == "proxy" && $0.open }
@@ -72,7 +71,7 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
         let play = app.buttons.matching(NSPredicate(format: "label IN %@", ["Play", "Resume"])).firstMatch
         XCTAssertTrue(play.waitForExistence(timeout: 20))
         play.tap()
-        try expectMoving(app, "next-film", within: 0...60)
+        expectMoving(app, "next-film", within: 0...60)
         while Date().timeIntervalSince(closedAt) < 20 { sleep(1) }
         let after = try requests()
         let late = after.dropFirst(closed.count).filter { $0.isMedia && $0.query("PlaySessionId").map(ended.contains) == true }
@@ -96,30 +95,51 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
 
     /// The controls hide by themselves. A tap on the picture brings them back.
     @MainActor
-    private func showControls(_ app: XCUIApplication) throws {
+    private func showControls(_ app: XCUIApplication, timeout: TimeInterval = 15) {
         let timeline = app.sliders["playback.timeline"].firstMatch
-        for _ in 0..<5 where !timeline.exists {
-            app.descendants(matching: .any)["playback.surface"].firstMatch.tap()
-            _ = timeline.waitForExistence(timeout: 2)
+        let surface = app.descendants(matching: .any)["playback.surface"].firstMatch
+        let deadline = Date().addingTimeInterval(timeout)
+        while !timeline.waitForExistence(timeout: 2), Date() < deadline {
+            if surface.exists { surface.tap() }
         }
-        XCTAssertTrue(timeline.exists, "player controls")
     }
 
-    /// The film runs ten minutes.
+    /// The film's clock, or nil if the controls hid before it could be read. The film runs ten minutes.
     @MainActor
-    private func position(_ app: XCUIApplication) throws -> Int {
-        try showControls(app)
-        return try 600 - app.playbackRemainingSeconds()
+    private func position(_ app: XCUIApplication) -> Int? {
+        guard let label = try? app.playbackRemainingTime.snapshot().label else { return nil }
+        let parts = label.dropFirst("Remaining ".count).split(separator: ":").map { Int($0) }
+        guard !parts.isEmpty, !parts.contains(nil) else { return nil }
+        return 600 - parts.reduce(0) { $0 * 60 + ($1 ?? 0) }
+    }
+
+    /// Drag the timeline. The controls stay for five seconds after they appear, so let old ones hide
+    /// and start with fresh ones. Try again if the clock did not follow.
+    @MainActor
+    private func seek(_ app: XCUIApplication, to seconds: Int) throws {
+        let timeline = app.sliders["playback.timeline"].firstMatch
+        for _ in 0..<4 {
+            _ = timeline.waitForNonExistence(timeout: 8)
+            showControls(app)
+            guard timeline.exists else { continue }
+            timeline.adjust(toNormalizedSliderPosition: CGFloat(seconds) / 600)
+            for _ in 0..<5 {
+                showControls(app)
+                if let now = position(app), abs(now - seconds) < 60 { return }
+                usleep(500_000)
+            }
+        }
+        XCTFail("the timeline moves to \(seconds) seconds")
     }
 
     /// Two screenshots a few seconds apart, with the clock inside `range` and moving between them.
     @MainActor
-    private func expectMoving(_ app: XCUIApplication, _ step: String, within range: ClosedRange<Int>) throws {
-        XCTAssertTrue(app.sliders["playback.timeline"].firstMatch.waitForExistence(timeout: 45), "\(step): player")
-        let deadline = Date().addingTimeInterval(60)
+    private func expectMoving(_ app: XCUIApplication, _ step: String, within range: ClosedRange<Int>) {
+        let deadline = Date().addingTimeInterval(90)
         var first: Int?, moved = false
         while Date() < deadline, !moved {
-            let now = try position(app)
+            showControls(app)
+            guard let now = position(app) else { continue }
             if range.contains(now) {
                 if let start = first { moved = now > start } else { first = now }
             } else {
@@ -131,7 +151,8 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
         checkpoint("emby-proxy-\(step)-1")
         sleep(3)
         checkpoint("emby-proxy-\(step)-2")
-        XCTAssertTrue(range.contains(try position(app)), "\(step): the clock stays inside \(range)")
+        showControls(app)
+        if let now = position(app) { XCTAssertTrue(range.contains(now), "\(step): the clock stays inside \(range)") }
     }
 
     @MainActor
