@@ -326,7 +326,9 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       streams the server converted; Buffer shows red only after a stall. At accessibility text
       sizes, tiles stack instead of wrapping. VoiceOver reads the chain as one sentence and each
       tile as label plus value. Copy diagnostics pastes without track titles. On tvOS, focus
-      reaches See more, the section picker, and Show less with the Siri Remote.
+      reaches See more, the section picker, and Show less with the Siri Remote. See more moves
+      focus to the section picker and Show less returns it to See more; Back from either view
+      closes only Stats and focuses the Stats button (#668).
 - [ ] **Stats palette and route (1.8.0 build 1653):** on every platform only the direct-play path
       is green; copy and encode paths are neutral gray. Over Tailscale or another VPN (including a
       100.64.0.0/10 address), Connection reads VPN, and a resolvable custom domain is never

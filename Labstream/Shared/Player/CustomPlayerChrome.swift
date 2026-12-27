@@ -272,12 +272,13 @@ struct CustomPlayerChrome: View {
                             .padding(.bottom, menuBottomClearance)
                     }
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
                 #if os(tvOS)
-                // Menu/Back with a submenu open must close the submenu (restoring focus to its
-                // originating button), not fall through to the presentation and exit playback.
-                .onExitCommand { closeMenu() }
+                .environment(\.tvPlayerOpenMenu, $selectedMenu)
+                #if DEBUG
+                .disabled(DebugUITestLaunchConfiguration.playerFixtureMenusRefuseFocus)
                 #endif
+                #endif
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             #endif
 
@@ -308,6 +309,13 @@ struct CustomPlayerChrome: View {
         .defaultFocus($tvPlayerFocus, tvDefaultChromeFocus)
         // onMoveCommand fires once per press; a held Left/Right arrives here as repeats.
         .background(TVDirectionHoldMonitor { tvTimelineHoldRepeat($0) })
+        // Menu/Back with a submenu open must close the submenu (restoring focus to its
+        // originating button), not fall through to the presentation and exit playback. The
+        // handler is nil without a submenu so Back still closes the player.
+        .onExitCommand(perform: selectedMenu == nil ? nil : { closeMenu() })
+        // onExitCommand needs focus inside this view. A submenu that replaces its focused
+        // control can briefly leave nothing focused, and Back would then exit playback (#668).
+        .background(TVUnfocusedBackMonitor(isActive: selectedMenu != nil) { closeMenu() })
         .onMoveCommand { direction in
             tvEvidenceLog("onMoveCommand \(direction) chromeVisible=\(shouldShowChrome)")
             guard shouldShowChrome else {
