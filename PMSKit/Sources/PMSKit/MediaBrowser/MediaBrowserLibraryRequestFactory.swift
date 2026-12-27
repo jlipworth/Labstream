@@ -285,11 +285,14 @@ public struct MediaBrowserLibraryRequestFactory: Sendable {
         )
     }
 
+    /// `playSessionId` names the conversion this request may start, so
+    /// `activeEncodingStop` can end that one alone. Emby cannot convert without it.
     public func audioStream(userId: String,
                             deviceId: String,
                             itemId: String,
                             maxStreamingBitrate: Int,
-                            containers: String) -> MediaBrowserLibraryRequestShape {
+                            containers: String,
+                            playSessionId: String) -> MediaBrowserLibraryRequestShape {
         MediaBrowserLibraryRequestShape(
             path: dialect.path(.audio(itemId: itemId)),
             queryItems: [
@@ -300,6 +303,9 @@ public struct MediaBrowserLibraryRequestFactory: Sendable {
                 dialect.queryItem(.transcodingContainer, value: "ts"),
                 dialect.queryItem(.transcodingProtocol, value: "hls"),
                 dialect.queryItem(.audioCodec, value: "aac"),
+                // Title case like the rest of this endpoint. The dialect's own spelling
+                // of this name belongs to the stop request.
+                URLQueryItem(name: "PlaySessionId", value: playSessionId),
             ]
         )
     }

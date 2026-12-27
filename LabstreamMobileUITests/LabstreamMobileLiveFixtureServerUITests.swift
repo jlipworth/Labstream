@@ -545,18 +545,7 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
     @MainActor
     func testAlbumContinuesByItselfAndStopsAtTheEnd() throws {
         let app = try launch("jellyfin")
-        tab("Music", in: app).tap()
-        let album = titleButton(app, "First Light")
-        XCTAssertTrue(album.waitForExistence(timeout: 20))
-        scroll(to: album, in: app)
-        album.tap()
-        let song = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "First Light Track 04")).firstMatch
-        XCTAssertTrue(song.waitForExistence(timeout: 10))
-        scroll(to: song, in: app)
-        song.tap()
-        let now = miniPlayer("First Light Track 04", in: app)
-        XCTAssertTrue(now.waitForExistence(timeout: 15))
-        now.tap()
+        startSecondToLastSong(in: app).tap()
         checkpoint("music-before-next-song")
         let pause = app.buttons["Pause"].firstMatch
         // Up Next lists the song too, so ask the title.
@@ -568,6 +557,45 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         XCTAssertTrue(pause.waitForNonExistence(timeout: 35), "playback stops after the last song")
         app.buttons["Play"].firstMatch.tap()
         XCTAssertTrue(pause.waitForExistence(timeout: 10), "Play starts the album again")
+    }
+
+    /// At 320 kbps both servers convert these FLAC songs. The server's log shows whether each
+    /// conversion also ended.
+    @MainActor
+    func testEmbyPlaysConvertedSongsInARow() throws { try playConvertedSongs(on: "emby") }
+
+    @MainActor
+    func testJellyfinPlaysConvertedSongsInARow() throws { try playConvertedSongs(on: "jellyfin") }
+
+    @MainActor
+    private func playConvertedSongs(on backend: String) throws {
+        let app = try launch(backend, "-remoteMaxVideoBitrateKbps", "320")
+        startSecondToLastSong(in: app)
+        checkpoint("music-converted-first-\(backend)")
+        XCTAssertTrue(miniPlayer("First Light Track 05", in: app).waitForExistence(timeout: 30))
+        // A song that cannot play is skipped, which would end the queue here.
+        XCTAssertFalse(app.buttons["Pause"].firstMatch.waitForNonExistence(timeout: 5), "the second song keeps playing")
+        checkpoint("music-converted-second-\(backend)")
+        app.buttons["Stop music"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Open Now Playing"].firstMatch.waitForNonExistence(timeout: 5))
+    }
+
+    /// Starts First Light's fourth song of five and returns its mini player.
+    @discardableResult
+    @MainActor
+    private func startSecondToLastSong(in app: XCUIApplication) -> XCUIElement {
+        tab("Music", in: app).tap()
+        let album = titleButton(app, "First Light")
+        XCTAssertTrue(album.waitForExistence(timeout: 20))
+        scroll(to: album, in: app)
+        album.tap()
+        let song = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "First Light Track 04")).firstMatch
+        XCTAssertTrue(song.waitForExistence(timeout: 10))
+        scroll(to: song, in: app)
+        song.tap()
+        let now = miniPlayer("First Light Track 04", in: app)
+        XCTAssertTrue(now.waitForExistence(timeout: 15))
+        return now
     }
 
     @MainActor
