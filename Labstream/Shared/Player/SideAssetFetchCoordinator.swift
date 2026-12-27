@@ -324,7 +324,7 @@ actor SideAssetFetchCoordinator {
             let data: Data
             let response: URLResponse
             do {
-                (data, response) = try await session.data(for: transportRequest)
+                (data, response) = try await session.serverData(for: transportRequest)
             } catch is CancellationError {
                 throw CancellationError()
             } catch let error as URLError where error.code == .cancelled {

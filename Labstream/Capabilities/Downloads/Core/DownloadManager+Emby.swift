@@ -149,7 +149,7 @@ extension DownloadManager {
                     audioStreamIndex: audioStreamIndex)
             }
             decision = try await MediaBrowserDownloadNegotiator.negotiate(
-                request: { infoReq }, send: { try await self.embyConvertSession.data(for: $0) },
+                request: { infoReq }, send: { try await self.embyConvertSession.serverData(for: $0) },
                 decode: EmbyPlaybackInfoResponse.decode,
                 decide: { try EmbyPlayback.downloadDecision(response: $0,
                     preferredMediaSourceId: embyMediaSourceHint, audioStreamIndex: audioStreamIndex) })

@@ -101,6 +101,7 @@ final class AuthManager {
     /// Decides when the selected Plex server's addresses are tested again (#687).
     @ObservationIgnored private var addressChecks: ServerAddressCheckCoordinator?
     @ObservationIgnored private var networkWatcher: NetworkPathWatcher?
+    private let addressGate: ServerAddressGate
 
     init(appModel: AppModel,
          keychain: KeychainStore = KeychainStore(),
@@ -111,18 +112,23 @@ final class AuthManager {
              try await AuthSharedTransport.probeSession.data(for: $0)
          },
          plexProfileLoader: ((String) async -> PlexAccountProfile?)? = nil,
+         addressGate: ServerAddressGate = .shared,
          authNow: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
          authSleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.appModel = appModel
         self.keychain = keychain
         let resolvedAuthDataLoader = authDataLoader ?? { request in
-            try await AuthSharedTransport.mediaBrowserAuthSession.data(for: request)
+            // Signing in can be about to replace the server the gate knows, so only restoring and
+            // signing out ask it.
+            try await AuthSharedTransport.mediaBrowserAuthSession.data(for: request,
+                                                                       delegate: ServerRedirectPolicy.shared)
         }
         self.authDataLoader = resolvedAuthDataLoader
         self.plexSessionDiscoverer = plexSessionDiscoverer
         self.plexConnectionResolver = plexConnectionResolver
         self.plexIdentityLoader = plexIdentityLoader
         self.plexProfileLoader = plexProfileLoader
+        self.addressGate = addressGate
         self.authNow = authNow
         self.authSleep = authSleep
         self.embyConnectFlow = EmbyConnectAuthFlow(appModel: appModel,
@@ -143,10 +149,19 @@ final class AuthManager {
 extension AuthManager {
     /// Test the Plex server's addresses again whenever the device's network changes.
     func watchNetwork() {
-        networkWatcher = NetworkPathWatcher { [weak self] in self?.networkChanged($0) }
+        // Downloads can continue before a session is restored, so the saved servers are known at once.
+        for backend in [MediaBackendKind.jellyfin, .emby] {
+            guard let saved = readMediaBrowserSessionSnapshot(for: backend) else { continue }
+            addressGate.addServer(saved.serverID, backend: backend, addresses: [saved.server])
+        }
+        addressGate.activate()
+        networkWatcher = NetworkPathWatcher(
+            onChange: { [weak self] in self?.networkChanged($0) },
+            onReturn: { [addressGate] in addressGate.networkMayHaveChanged() })
     }
 
     func networkChanged(_ snapshot: NetworkPathSnapshot) {
+        addressGate.networkMayHaveChanged()
         addressChecks?.networkChanged(snapshot)
     }
 
@@ -465,6 +480,12 @@ extension AuthManager {
         }
         if isEmby { recordAuthDiagnostic("auth.emby.restore.start", fields: restoreFields()) }
         do {
+            // Only the user's own server can say whether the saved sign-in is still valid.
+            addressGate.addServer(snapshot.serverID, backend: backend, addresses: [snapshot.server])
+            // A sleeping server can need longer than one question allows.
+            if (try? await addressGate.check(snapshot.server)) == nil {
+                try await addressGate.check(snapshot.server)
+            }
             try await validateMediaBrowserSession(backend: backend,
                                                   server: snapshot.server,
                                                   token: snapshot.token,
@@ -1218,6 +1239,7 @@ extension AuthManager {
         // Only devices that act as a media server.
         let servers = resources.devices.filter {
             ($0.provides ?? "").contains("server")
+                && $0.serverToken(accountToken: accountToken) != nil
         }
         let preferredID = keychain.selectedPlexServerID
             ?? appModel.selectedServer?.clientIdentifier
@@ -1245,9 +1267,10 @@ extension AuthManager {
                                      sessionGeneration: sessionGeneration) else { throw CancellationError() }
         guard let winner else { throw PlexError.serverUnreachable }
         let server = candidates[winner.index]
+        guard let serverToken = server.serverToken(accountToken: accountToken) else { throw PlexError.serverUnreachable }
         return PlexSessionDiscovery(servers: servers,
                                     selectedServer: server,
-                                    serverToken: server.accessToken ?? accountToken,
+                                    serverToken: serverToken,
                                     baseURL: winner.value.url,
                                     isLocal: winner.value.isLocal,
                                     accountProfile: nil)
@@ -1294,7 +1317,9 @@ extension AuthManager {
         }
         guard let accountToken = appModel.token else { throw PlexError.unauthorized }
         let generation = plexSessionGeneration
-        let serverToken = server.accessToken ?? accountToken
+        guard let serverToken = server.serverToken(accountToken: accountToken) else {
+            throw PlexError.serverUnreachable
+        }
         let ranked = ResourceDiscovery.rankedConnections(server.connections)
         guard let connection = await resolvePlexConnection(ranked,
                                                            expectedMachineIdentifier: server.clientIdentifier) else {
@@ -1480,7 +1505,11 @@ extension AuthManager {
             identity: mediaBrowserIdentity(for: backend),
             userId: isEmby ? userID : nil
         ) else { return }
-        Task { _ = try? await AuthSharedTransport.mediaBrowserAuthSession.data(for: request) }
+        let serverID = snapshot?.serverID ?? (isEmby ? appModel.embyServerID : appModel.jellyfinServerID)
+        Task { [addressGate, authDataLoader] in
+            guard await addressGate.confirms(serverID: serverID, backend: backend, at: server) else { return }
+            _ = try? await authDataLoader(request)
+        }
     }
 
     private func signOutPlex() {

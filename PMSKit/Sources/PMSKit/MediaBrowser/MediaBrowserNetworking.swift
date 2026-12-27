@@ -408,7 +408,7 @@ public struct MediaBrowserRequestExecutor: Sendable {
 
     public init(session: URLSession = .shared) {
         self.init { request in
-            try await session.data(for: request)
+            try await session.serverData(for: request)
         }
     }
 

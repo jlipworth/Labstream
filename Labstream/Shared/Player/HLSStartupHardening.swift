@@ -346,7 +346,7 @@ enum HLSSessionPrewarmer {
     private static func jellyfinSegmentURL(childURL: URL, targetMs: Int, durationMs: Int?,
                                            headers: [String: String], timeout: Double) async -> URL? {
         guard timeout > 0,
-              let (bytes, response) = try? await ServerSession.shared.bytes(
+              let (bytes, response) = try? await ServerSession.shared.serverBytes(
                   for: request(childURL, headers: headers, timeout: timeout)) else { return nil }
         defer { bytes.task.cancel() }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
@@ -362,10 +362,10 @@ enum HLSSessionPrewarmer {
                 } else if !trimmed.isEmpty, !trimmed.hasPrefix("#"), let duration = pendingDuration {
                     if last == nil, let durationMs, let address = convertedJellyfinSegment(
                         first: trimmed, firstMs: duration, targetMs: targetMs, durationMs: durationMs) {
-                        return URL(string: address, relativeTo: childURL)?.absoluteURL
+                        return serverURL(address, baseURL: childURL)
                     }
                     pendingDuration = nil
-                    last = URL(string: trimmed, relativeTo: childURL)?.absoluteURL
+                    last = serverURL(trimmed, baseURL: childURL)
                     if Double(max(0, targetMs)) < segmentStartMs + duration { return last }
                     segmentStartMs += duration
                 }
@@ -404,6 +404,13 @@ enum HLSSessionPrewarmer {
 
     // MARK: - Playlist parsing (line-oriented; PMS output is simple)
 
+    /// A playlist entry's address, if it is on the playlist's own server.
+    static func serverURL(_ entry: String, baseURL: URL) -> URL? {
+        guard let url = URL(string: entry, relativeTo: baseURL)?.absoluteURL,
+              ServerRedirectPolicy.allows(from: baseURL, to: url) else { return nil }
+        return url
+    }
+
     /// The media segment whose `#EXTINF` span contains `targetMs`, clamped to the last segment.
     /// Only a media playlist with valid durations qualifies; a master playlist returns nil.
     static func segmentURL(containingMs targetMs: Int, inMediaPlaylist playlist: String, baseURL: URL) -> URL? {
@@ -418,7 +425,7 @@ enum HLSSessionPrewarmer {
                 pendingDuration = duration
             } else if !trimmed.isEmpty, !trimmed.hasPrefix("#"), let duration = pendingDuration {
                 pendingDuration = nil
-                last = URL(string: trimmed, relativeTo: baseURL)?.absoluteURL
+                last = serverURL(trimmed, baseURL: baseURL)
                 if Double(max(0, targetMs)) < segmentStartMs + duration { return last }
                 segmentStartMs += duration
             }
@@ -437,7 +444,7 @@ enum HLSSessionPrewarmer {
         for line in playlist.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { continue }
-            return URL(string: trimmed, relativeTo: baseURL)?.absoluteURL
+            return serverURL(trimmed, baseURL: baseURL)
         }
         return nil
     }
@@ -448,7 +455,7 @@ enum HLSSessionPrewarmer {
             guard let range = line.range(of: "URI=\"") else { continue }
             let rest = line[range.upperBound...]
             guard let end = rest.firstIndex(of: "\"") else { continue }
-            return URL(string: String(rest[..<end]), relativeTo: baseURL)?.absoluteURL
+            return serverURL(String(rest[..<end]), baseURL: baseURL)
         }
         return nil
     }
@@ -457,7 +464,7 @@ enum HLSSessionPrewarmer {
         for line in playlist.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { continue }
-            return URL(string: trimmed, relativeTo: baseURL)?.absoluteURL
+            return serverURL(trimmed, baseURL: baseURL)
         }
         return nil
     }
@@ -482,7 +489,7 @@ enum HLSSessionPrewarmer {
         defer { observe?(observation(phase: phase, started: started, url: url, status: status,
                                     error: errorCode, success: playlist != nil, playlist: playlist)) }
         do {
-            let (data, response) = try await ServerSession.shared.data(for: request(url, headers: headers, timeout: timeout))
+            let (data, response) = try await ServerSession.shared.serverData(for: request(url, headers: headers, timeout: timeout))
             status = (response as? HTTPURLResponse)?.statusCode
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
             playlist = String(data: data, encoding: .utf8)
@@ -508,12 +515,12 @@ enum HLSSessionPrewarmer {
                                     error: errorCode, success: success)) }
         do {
             if fully {
-                let (_, response) = try await ServerSession.shared.data(for: request(url, headers: headers, timeout: timeout))
+                let (_, response) = try await ServerSession.shared.serverData(for: request(url, headers: headers, timeout: timeout))
                 status = (response as? HTTPURLResponse)?.statusCode
                 success = status == 200
                 return success
             }
-            let (bytes, response) = try await ServerSession.shared.bytes(for: request(url, headers: headers, timeout: timeout))
+            let (bytes, response) = try await ServerSession.shared.serverBytes(for: request(url, headers: headers, timeout: timeout))
             status = (response as? HTTPURLResponse)?.statusCode
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return false }
             for try await _ in bytes { success = true; return true } // first byte is enough; dropping the sequence cancels the task

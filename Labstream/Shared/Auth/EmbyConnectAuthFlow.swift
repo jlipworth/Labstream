@@ -332,7 +332,7 @@ final class EmbyConnectAuthFlow {
             }
             return false
         }
-        guard info.id == expectedSystemID else {
+        guard info.id == expectedSystemID, http.url?.host?.lowercased() == base.host?.lowercased() else {
             record("auth.emby_connect.identity_probe_mismatch",
                    fields: merging(baseFields(), "status", .int(http.statusCode)))
             return false

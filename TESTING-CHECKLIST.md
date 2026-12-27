@@ -102,6 +102,11 @@ skipping them.
       connection does not restart either one. The next track and the next video use the new
       connection. Repeat with a VPN turned on and off, and with Airplane Mode for a minute.
 
+- [ ] Server address check (untested, needs a physical iPhone and a Jellyfin or Emby server on a local
+      `http` address): start a film, a song and a download at home, then join another Wi-Fi network and
+      return to the app. It reports that the server can't be reached and stays signed in. Back home,
+      browsing, music and the download continue without signing in again.
+
 ## 3. Browse, search, and detail
 
 - [ ] In light and dark appearances, detail metadata remains readable over the artwork.

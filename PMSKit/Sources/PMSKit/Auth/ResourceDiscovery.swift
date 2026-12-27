@@ -22,7 +22,8 @@ public enum ResourceDiscovery {
     }
 
     /// Rank candidate connections by *preference priority*: local first, then
-    /// non-relay, then relay. Sort is stable on (local desc, non-relay desc).
+    /// non-relay, then relay. Within one kind, `https` comes before `http`. Otherwise the
+    /// server's own order stays.
     ///
     /// NOTE: priority is not reachability. A server advertises every interface it
     /// has as a "local" connection — including container/VPN/virtual interfaces
@@ -36,6 +37,7 @@ public enum ResourceDiscovery {
                 let a = lhs.element, b = rhs.element
                 if a.local != b.local { return a.local && !b.local }
                 if a.relay != b.relay { return !a.relay && b.relay }
+                if a.isSecure != b.isSecure { return a.isSecure }
                 return lhs.offset < rhs.offset
             }
             .map(\.element)
@@ -84,6 +86,8 @@ public struct PlexDevice: Decodable, Sendable, Identifiable {
     public let clientIdentifier: String
     public let provides: String?
     public let accessToken: String?
+    /// Whether the signed-in account owns this server. `nil` when plex.tv does not say.
+    public let owned: Bool?
     /// PMS version string (e.g. "1.40.2.8395-abcdef123"), as advertised in the
     /// resources payload. Display-only (#26 Settings); absent for non-server devices.
     public let productVersion: String?
@@ -91,22 +95,31 @@ public struct PlexDevice: Decodable, Sendable, Identifiable {
 
     public var id: String { clientIdentifier }
 
+    /// The token for requests to this server. plex.tv issues one for each server. On a server the
+    /// account owns, the account token works too.
+    public func serverToken(accountToken: String) -> String? {
+        if let accessToken, !accessToken.isEmpty { return accessToken }
+        return owned == true ? accountToken : nil
+    }
+
     enum CodingKeys: String, CodingKey {
         case name
         case clientIdentifier
         case provides
         case accessToken
+        case owned
         case productVersion
         case connections = "connections"
     }
 
     public init(name: String, clientIdentifier: String, provides: String? = nil,
-                accessToken: String? = nil, productVersion: String? = nil,
+                accessToken: String? = nil, owned: Bool? = nil, productVersion: String? = nil,
                 connections: [PlexConnection]) {
         self.name = name
         self.clientIdentifier = clientIdentifier
         self.provides = provides
         self.accessToken = accessToken
+        self.owned = owned
         self.productVersion = productVersion
         self.connections = connections
     }
@@ -117,6 +130,7 @@ public struct PlexDevice: Decodable, Sendable, Identifiable {
         self.clientIdentifier = try c.decodeIfPresent(String.self, forKey: .clientIdentifier) ?? ""
         self.provides = try c.decodeIfPresent(String.self, forKey: .provides)
         self.accessToken = try c.decodeIfPresent(String.self, forKey: .accessToken)
+        self.owned = try c.decodeIfPresent(Bool.self, forKey: .owned)
         self.productVersion = try c.decodeIfPresent(String.self, forKey: .productVersion)
         self.connections = try c.decodeIfPresent([PlexConnection].self, forKey: .connections) ?? []
     }
@@ -127,6 +141,8 @@ public struct PlexConnection: Decodable, Sendable, Equatable {
     public let uri: String
     public let local: Bool
     public let relay: Bool
+
+    var isSecure: Bool { uri.lowercased().hasPrefix("https:") }
 
     enum CodingKeys: String, CodingKey {
         case uri

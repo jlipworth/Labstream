@@ -36,6 +36,17 @@ final class MediaSessionProxyTests: XCTestCase {
         await proxy.stop(generation: handle.generation)
     }
 
+    func testARefusedRedirectIsAnErrorForThePlayer() async throws {
+        let proxy = MediaSessionProxy(upstreamFetch: { request in
+            (Data(), HTTPURLResponse(url: request.url!, statusCode: 302, httpVersion: nil,
+                                     headerFields: ["Location": "http://media.example.internal/start.m3u8"])!)
+        })
+        let handle = try await proxy.standUpLoopback(forStream: URL(string: "http://127.0.0.1:9/start.m3u8")!)
+        let (_, response) = try await loopbackTestSession().data(from: handle.localURL)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 502)
+        await proxy.stop(generation: handle.generation)
+    }
+
     func testTransparentlyRecoversFromWedgedFirstRequest() async throws {
         // First fetch wedges; the proxy must rotate and the retry must succeed —
         // surfaced as rotateCount == 1 and a 200 to the client.

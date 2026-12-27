@@ -142,6 +142,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     #endif
 
     private let store: DownloadStore
+    /// Checks a server address again before a download uses it. Set only before the first download.
+    var addressGate = ServerAddressGate.shared
     /// Production releases through the process-wide app-delegate registry. Keeping this edge
     /// injectable lets tests exercise one session's completion gate without sharing global
     /// handler state with every concurrently constructed DownloadManager.
@@ -165,6 +167,9 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     }
     /// taskIdentifier -> exact attempt-owned opaque transfer.
     private var inflight: [Int: OpaqueTransfer] = [:]
+    /// What a task will continue from, until it starts. A pause before then may get no resume data from
+    /// the task itself.
+    private var unstartedResumeData: [DownloadAttemptKey: (taskID: Int, data: Data)] = [:]
     /// taskIdentifier -> in-flight static byte-range task state. Current closed segments form the
     /// bounded train; an open-ended task is retained only as the current unknown-total fallback.
     private var rangeInflight: [Int: RangeTransfer] = [:]
@@ -1131,6 +1136,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 }
                 return
             }
+            self.rememberDownloadServers()
             let opened = self.lock.withLock { () -> Bool in
                 guard self.startupAdmissionState == .purging else { return false }
                 self.startupAdmissionState = .active
@@ -1141,6 +1147,16 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             }
             completion(.activated(
                 cancelledTaskCount: cancelledTaskIdentifiers.count))
+        }
+    }
+
+    /// Unfinished downloads can continue before their server's session is restored, or belong to a server
+    /// that is not selected.
+    private func rememberDownloadServers() {
+        for record in store.records where record.status != .complete {
+            guard let metadata = record.metadata, let backend = metadata.backendKind,
+                  let address = metadata.backendBaseURLString.flatMap(URL.init(string:)) else { continue }
+            addressGate.addServer(metadata.backendServerID, backend: backend, addresses: [address])
         }
     }
 
@@ -1921,16 +1937,23 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     /// owner, halt, train and retry generation. Handler presence never selects durability semantics.
     private func resumeAfterPersistence(_ task: URLSessionTask, for key: DownloadAttemptKey,
                                         currency: DelayedRangeRetryCurrency? = nil,
-                                        healthAuthorization: UInt64? = nil) {
+                                        healthAuthorization: UInt64? = nil,
+                                        resumeData: Data? = nil) {
         let boundary = DownloadWakePersistenceBoundary(
             index: store.currentPersistenceTicket(), artifacts: store.currentArtifactLifecycleWatermark())
         let epoch = lock.withLock { rangeTrainEpochs[key] ?? 0 }
         let operation = beginPendingBackgroundCompletionOperation(kind: .heldLifecycle)
         let deadline = persistenceDeadline
-        DownloadStoreCallback.resolve(returningOn: rangeIOQueue, operation: { [store] in
-            await store.flushPersistence(through: boundary.index, timeout: deadline.remaining)
-        }, completion: { [self] result in
+        if let resumeData { lock.withLock { unstartedResumeData[key] = (task.taskIdentifier, resumeData) } }
+        DownloadStoreCallback.resolve(returningOn: rangeIOQueue, operation: { [store, addressGate] in
+            let result = await store.flushPersistence(through: boundary.index, timeout: deadline.remaining)
+            // The request was made earlier, perhaps on another network. One round fits a background wake.
+            let isServerReady = (try? await addressGate.check(
+                (task.originalRequest ?? task.currentRequest)?.url, rounds: 1)) != nil
+            return (result, isServerReady)
+        }, completion: { [self] result, isServerReady in
             defer { endPendingBackgroundCompletionOperation(operation) }
+            dropUnstartedResumeData(of: task, for: key)
             let cancelUnresumed = { [self] in
                 if let healthAuthorization {
                     lock.withLock {
@@ -1950,7 +1973,20 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             }
             guard case .committed = result, store.attemptAdmitsWork(key),
                   lock.withLock({ rangeHaltKinds[key] == nil && (rangeTrainEpochs[key] ?? 0) == epoch }),
-                  currency.map({ isDelayedRetryCurrent($0) }) ?? true else { cancelUnresumed(); return }
+                  currency.map({ isDelayedRetryCurrent($0) }) ?? true else {
+                cancelUnresumed()
+                return
+            }
+            guard isServerReady else {
+                if healthAuthorization != nil {
+                    cancelUnresumed()
+                } else if let resumeData {
+                    pauseUnreachable(task, for: key, resumeData: resumeData)
+                } else {
+                    failUnreachable(task)
+                }
+                return
+            }
             // Serialize the final foreground/wake check and resume with the aggregate activity edge.
             let resumed = healthAuthorization.map { authorization in
                 lock.withLock { () -> Bool in
@@ -1979,6 +2015,45 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             }
             if healthAuthorization != nil { beginHealthResult(task) }
         })
+    }
+
+    private func dropUnstartedResumeData(of task: URLSessionTask, for key: DownloadAttemptKey) {
+        lock.withLock {
+            if unstartedResumeData[key]?.taskID == task.taskIdentifier { unstartedResumeData[key] = nil }
+        }
+    }
+
+    /// End a task that never started the way URLSession ends one whose server can't be reached, so the
+    /// usual retry and pause rules apply.
+    private func failUnreachable(_ task: URLSessionTask) {
+        let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost)
+        let operation = beginPendingBackgroundCompletionOperation(kind: .heldLifecycle)
+        urlSession.delegateQueue.addOperation { [self] in
+            defer { endPendingBackgroundCompletionOperation(operation) }
+            urlSession(urlSession, task: task, didCompleteWithError: error)
+            // Nothing tracks the task any more, so its own cancellation is ignored.
+            task.cancel()
+        }
+    }
+
+    /// Resume data holds everything downloaded so far, and using it up on quick retries would lose that.
+    /// Save it again and wait for the next Resume.
+    private func pauseUnreachable(_ task: URLSessionTask, for key: DownloadAttemptKey, resumeData: Data) {
+        let wasTracked = lock.withLock {
+            let range = rangeInflight.removeValue(forKey: task.taskIdentifier)
+            let opaque = inflight.removeValue(forKey: task.taskIdentifier)
+            return range != nil || opaque != nil
+        }
+        task.cancel()
+        guard wasTracked, store.ownsAttempt(key) else { return }
+        resolveLifecycleSubmission(store.submitResumeData(
+            for: key, resumeData, displayBytes: store.resumeDisplayBytes(for: key)))
+        _ = resolveLifecycleSubmission(submitLifecycleEvent(
+            .transferInterrupted(.network), for: key, phase: "server_unreachable_blob"))
+        DownloadDiagnostics.record("downloads.resume_server_unreachable", for: key.ratingKey,
+            fields: ["resume_blob_bytes": .bytes(resumeData.count)])
+        onError?(key, .interruptedResumable)
+        onChange?()
     }
 
     private func fileSize(at url: URL) -> Int? {
@@ -3605,7 +3680,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         downloadLog.info("resume ratingKey=\(ratingKey, privacy: .public) bytes=\(resumeData.count, privacy: .public)")
         DownloadDiagnostics.record("downloads.transfer_resume", for: ratingKey,
             fields: ["resume_blob_bytes": .bytes(resumeData.count)])
-        resumeAfterPersistence(task, for: attemptKey, currency: currency)
+        resumeAfterPersistence(task, for: attemptKey, currency: currency, resumeData: resumeData)
         return true
     }
 
@@ -3654,7 +3729,12 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         // deleting the partial, and preserving a body onto it would resurrect deleted bytes.
         installPauseHaltLocked(for: attemptKey, cause: .user)
         healthRefills.removeValue(forKey: attemptKey)
+        let unstarted = unstartedResumeData.removeValue(forKey: attemptKey)
         lock.unlock()
+        if let unstarted {
+            resolveLifecycleSubmission(store.submitResumeData(
+                for: attemptKey, unstarted.data, displayBytes: store.resumeDisplayBytes(for: attemptKey)))
+        }
         stopHealthResults(for: attemptKey, outcome: "paused")
         // Capture transfer shape before cancellation mutates the live set. Closed trains clear any
         // stale blob authority; the single open-ended fallback retains resumable OS-temp progress.
@@ -8087,7 +8167,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             "error": .error(error),
             "bytes_received": .bytes(Int(task.countOfBytesReceived)),
         ])
-        resumeAfterPersistence(retryTask, for: entry.attemptKey)
+        resumeAfterPersistence(retryTask, for: entry.attemptKey, resumeData: resumeData)
         onChange?()
         return true
     }
@@ -8391,6 +8471,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             loggedProgressMilestones[task.taskIdentifier] = []
             lastRangeProgressDiagnostic.removeValue(forKey: task.taskIdentifier)
             rangeInflight[task.taskIdentifier] = entry
+            unstartedResumeData[attemptKey] = (task.taskIdentifier, resumeData)
             lock.unlock()
             for identifier in superseded {
                 cancelURLSessionTask(identifier: identifier)
@@ -8399,10 +8480,20 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             guard acceptedAttemptSubmission(resolveLifecycleSubmission(submitLifecycleEvent(.taskAdopted, for: entry.attemptKey, liveTask: true, phase: "blob_resume_status")),
                                           key: entry.attemptKey,
                                           phase: "blob_resume_status") else {
+                dropUnstartedResumeData(of: task, for: attemptKey)
                 task.cancel()
                 return .unusableOrStaleBlob
             }
-            let clear = store.submitClearResumeData(for: attemptKey, clearDisplayBytes: false)
+            // A pause takes the data and saves it. Under the lock, either that already happened and the
+            // saved copy stays, or the pause saves it again after this clear.
+            let clear = lock.withLock { () -> DownloadStore.AttemptArtifactMutationSubmission? in
+                guard unstartedResumeData[attemptKey]?.taskID == task.taskIdentifier else { return nil }
+                return store.submitClearResumeData(for: attemptKey, clearDisplayBytes: false)
+            }
+            guard let clear else {
+                task.cancel()
+                return .staleOrCancelled
+            }
             DownloadDiagnostics.record("downloads.range_blob_resume", for: ratingKey, fields: [
                 "task_id": .int(task.taskIdentifier),
                 "base_offset": .int(baseOffset),
@@ -8418,8 +8509,9 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 defer { endPendingBackgroundCompletionOperation(operation) }
                 switch result {
                 case .applied, .noChange:
-                    resumeAfterPersistence(task, for: attemptKey, currency: currency)
+                    resumeAfterPersistence(task, for: attemptKey, currency: currency, resumeData: resumeData)
                 case .staleOrMissing, .persistenceFailed:
+                    dropUnstartedResumeData(of: task, for: attemptKey)
                     task.cancel()
                 }
             })

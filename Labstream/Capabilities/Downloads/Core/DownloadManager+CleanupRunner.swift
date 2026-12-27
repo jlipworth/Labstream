@@ -445,7 +445,7 @@ extension DownloadManager {
             do {
                 let request = try EmbyConvertRequest.jobListRequest(
                     server: live.baseURL, token: live.token, identity: identityHeaders)
-                let (data, response) = try await ServerSession.shared.data(for: request)
+                let (data, response) = try await ServerSession.shared.serverData(for: request)
                 guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                     return .failed
                 }
@@ -491,7 +491,7 @@ extension DownloadManager {
                 let request = try EmbyConvertRequest.deleteJobRequest(
                     server: live.baseURL, token: live.token, identity: identityHeaders,
                     jobId: jobToCancel)
-                let (_, response) = try await ServerSession.shared.data(for: request)
+                let (_, response) = try await ServerSession.shared.serverData(for: request)
                 guard let http = response as? HTTPURLResponse,
                       (200..<300).contains(http.statusCode) || [404, 410].contains(http.statusCode)
                 else { return .failed }
