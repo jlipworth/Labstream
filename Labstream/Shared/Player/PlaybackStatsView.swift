@@ -403,7 +403,7 @@ extension PlaybackStatsSummary.Path {
         switch (self, scheme) {
         case (.direct, .dark): .green
         case (.direct, _): Color(red: 0.05, green: 0.45, blue: 0.18)
-        case (.copy, _), (.encode, _): .gray
+        case (.copy, _), (.encode, _), (.notPlaying, _), (.awaitingPermission, _): .gray
         }
     }
 }

@@ -58,6 +58,13 @@ launch factory, with position saving and actual-playing verification as separate
 | Jellyfin | Original is static/range-resumable. Compatible remux and capped transcode are live forward-only streams. |
 | Emby | Original, reusable existing version, and completed Convert output are static. Compatible remux is live forward-only; a requested transcode is normally rerouted through persistent Convert-then-static. |
 
+The Emby download sheet shows its choices once the server has negotiated them, then looks for
+converted copies in the background: one look, an item refresh, a second look, and a last look five
+seconds later. A copy it finds is added below the other choices and does not change the current pick.
+Closing the sheet or starting a download stops the search. A Convert started before the search ends
+runs its own look, refresh and polling before it creates a job, so it reuses a matching copy.
+Season planning looks once and does not refresh or wait.
+
 ## Transfer lifecycle
 
 Each download row persists a **lifecycle** and an **attempt history**. Every change to them goes
@@ -176,6 +183,20 @@ Rules that follow from this:
     ([#627](https://github.com/jlipworth/Labstream/issues/627)).
   - The watchdog charges a restart after the verdict commits. Capture reserves the attempt
     before the filesystem move so the watchdog cannot cancel a finished body in that window.
+- **A whole-file response waits for the working path the same way.** A server can answer a range
+  request with HTTP 200 and the whole file, which replaces the working file.
+  - If another writer still holds the path when the wait ends, the body is parked in the ledger
+    that forward-only bodies use. The release of the lease or the five-second retry runs it
+    again, without another download
+    ([#516](https://github.com/jlipworth/labstream/issues/516)).
+  - Every retry repeats all the checks: attempt ownership, train, halt, validator and length.
+  - While it waits, the session reports the row as owned work, so refresh and reconcile neither
+    restart nor fail it. A pause takes effect at once and keeps the body, which is written when
+    the path is free. The row stays paused, and Resume then only has to validate the file.
+  - Delete, Cancel, a new attempt, or a sign-out that retires the train makes the body obsolete.
+    Its next retry deletes the file and its claim even if the path is still busy.
+  - The body waits in `tmp/` and does not survive the process. Launch sweeps it and the row
+    continues from its durable checkpoint.
 - **Reconcile asks the session what it owns when it decides.** Its live keys are a snapshot
   reattach took earlier. For an active row (never a paused one) reconcile also counts work the
   session owns at that moment: a finished body queued for its append, a delayed retry, a request
