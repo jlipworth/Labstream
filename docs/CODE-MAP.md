@@ -408,7 +408,8 @@ the documented foreground substitute.
 - `PlexMusicProvider.swift` supplies Plex-native and richer artist data.
 - `MediaBrowserMusicProvider.swift` is shared by Jellyfin and Emby.
 - `MusicStreamResolver.swift` is the single backend-aware stream resolver.
-- `MusicPlayerController.swift` owns the app-lifetime AVPlayer queue, shuffle/repeat,
+- `MusicItemQueue.swift` holds the player's current item and the prepared next one.
+- `MusicPlayerController.swift` owns the app-lifetime `AVQueuePlayer`, the song queue, shuffle/repeat,
   audio-session behavior, remote commands, and Now Playing metadata.
 - `MusicPlaybackLifecycle.swift` generation-guards per-track observers and queued work;
   music acquires the shared `SystemMediaSessionCoordinator` lease rather than mutating
@@ -421,8 +422,8 @@ the documented foreground substitute.
   surround tap and the explicit leading-edge close control use the same dismissal path
   without activating obscured content. `RootView` only forwards artist/album navigation
   requests.
-- `PMSKit/Sources/PMSKit/Music/` contains Plex music request builders and pure queue
-  mutation behavior.
+- `PMSKit/Sources/PMSKit/Music/` contains Plex music request builders, pure queue
+  mutation behavior and the rules for preparing the next song.
 
 Backend progress/scrobble support for music is described in [Music architecture](MUSIC-DESIGN.md#playback-and-queue).
 

@@ -14,7 +14,7 @@ import PMSKit
 @MainActor
 enum MusicStreamResolver {
 
-    struct Stream {
+    struct Stream: Equatable {
         let url: URL
         /// Headers to attach to the `AVURLAsset` (empty for Plex).
         let headers: [String: String]
