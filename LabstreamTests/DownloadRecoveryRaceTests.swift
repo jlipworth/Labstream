@@ -630,7 +630,7 @@ struct DownloadRecoveryRaceTests {
             wakeBudget: .init(wholeWake: 25, operation: 1, persistenceReserve: 5))
         defer { session.invalidateInjectedSessionForTesting() }
         try prepare(session, fixture)
-        session.parkedOpaquePublicationBackstop = wake == "backstop" ? 0.2 : 3_600
+        session.parkedPublicationBackstop = wake == "backstop" ? 0.2 : 3_600
         if wake != "lease_release" {
             // No wake from the release: another reservation of the path ended without one.
             store.setPathLeaseReleaseHandler { _ in }
@@ -649,7 +649,7 @@ struct DownloadRecoveryRaceTests {
         var leased = true
         defer { if leased { store.releasePathLease(lease) } }
         let parked = P6Acknowledgement<Bool>()
-        session.opaquePublicationDidParkForTesting = { parked.signal(true) }
+        session.publicationDidParkForTesting = { parked.signal(true) }
 
         #expect(session.finalizeCompletedStaticRangeFile(
             ratingKey: key.ratingKey, validationLabel: "forward_only_recovered"))
@@ -675,6 +675,189 @@ struct DownloadRecoveryRaceTests {
         #expect(store.lifecycleState(for: key)?.lifecycle == .finalizing)
         #expect(session.opaquePublicationOwnerForTesting(key) == nil)
         #expect(session.claimedRangeBodiesForTesting().isEmpty)
+    }
+
+    // MARK: 3b. The same timeout for a whole-file replacement (#516)
+
+    /// The server answers a range request with the whole file (HTTP 200) while another writer
+    /// holds the working path past the wait's deadline. The finished body used to keep its claim
+    /// with nothing queued, so the release of the lease did nothing.
+    @Test("A whole-file body whose lease wait runs out is written once the path is free",
+          arguments: ["lease_release", "backstop"])
+    func replacementLeaseTimeoutDoesNotStrandTheBody(wake: String) async throws {
+        let parked = try await receiveReplacementBehindLease(backstop: wake == "backstop" ? 0.2 : 3_600)
+        #expect(parked.finalizers.count == 0)
+        #expect((try? Data(contentsOf: parked.working)) == Data())
+        // Another reservation of the path can end without a release notification.
+        if wake == "backstop" { parked.store.setPathLeaseReleaseHandler { _ in } }
+
+        parked.releaseLease()
+
+        try #require(await wait { parked.finalizers.count == 1 }, "the finished body was written")
+        await parked.session.drainRangeIOForTesting()
+        #expect((try? Data(contentsOf: parked.working)) == body)
+        #expect(parked.store.lifecycleState(for: parked.key)?.lifecycle == .finalizing)
+        #expect(parked.finalizers.count == 1)
+        expectNothingLeftOver(parked)
+        #expect(parked.requests.count == 1, "nothing was downloaded again")
+    }
+
+    /// The restart here is of the same attempt. A Resume in the app replaces the attempt, which
+    /// needs the busy path too, so the store refuses it until the lease is free.
+    @Test("Pausing keeps a parked whole-file body, and restarting its attempt sends no request",
+          arguments: [false, true])
+    func pausedReplacementIsKept(resumesWhileParked: Bool) async throws {
+        let parked = try await receiveReplacementBehindLease()
+        // A row with no live task: the manager records the pause, then halts the session.
+        guard case .accepted = parked.store.submitLifecycleEvent(.pause(.user), for: parked.key) else {
+            Issue.record("Expected Pause to apply"); return
+        }
+        parked.session.pause(ratingKey: parked.key.ratingKey)
+        if resumesWhileParked {
+            guard case .accepted = parked.store.submitLifecycleEvent(.retry(.freshAttempt), for: parked.key) else {
+                Issue.record("Expected Resume to apply"); return
+            }
+            // The lease also keeps the start from reading its checkpoint, so it sends no request.
+            #expect(throws: CancellationError.self) {
+                try parked.session.start(
+                    ratingKey: parked.key.ratingKey, from: URL(string: "https://\(host)/body")!,
+                    expectedBytes: body.count, byteRangeCheckpoint: true)
+            }
+        }
+
+        parked.releaseLease()
+
+        try #require(await wait { (try? Data(contentsOf: parked.working)) == body })
+        #expect(await wait { parked.finalizers.count == (resumesWhileParked ? 1 : 0) })
+        await parked.session.drainRangeIOForTesting()
+        if !resumesWhileParked {
+            #expect(parked.store.record(for: parked.key)?.status == .paused)
+            #expect(parked.store.lifecycleState(for: parked.key)?.history.pauseCause == .user)
+        }
+        expectNothingLeftOver(parked)
+        #expect(parked.requests.count == 1)
+    }
+
+    enum ParkedReplacementEnd: CaseIterable { case signedOut, cancelled, deleted }
+
+    /// None of these can use the body any more. Its file and claim go without waiting for a
+    /// lease that something else may hold for a long time.
+    @Test("A parked whole-file body that lost its download is dropped while the path is busy",
+          arguments: ParkedReplacementEnd.allCases)
+    func obsoleteReplacementIsDropped(_ end: ParkedReplacementEnd) async throws {
+        let parked = try await receiveReplacementBehindLease(backstop: 0.2)
+        switch end {
+        case .signedOut:
+            // A 401 on a sibling after sign-out retires the train. The row waits for a session.
+            parked.session.quiesceStaticRangeForDeferredResume(attemptKey: parked.key)
+        case .cancelled:
+            parked.session.cancel(attemptKey: parked.key)
+        case .deleted:
+            parked.session.haltForDeletion(attemptKey: parked.key)
+            _ = await parked.store.resolveRowDeletion(parked.store.submitRemove(for: parked.key))
+        }
+
+        try #require(await wait { parked.stashes.isEmpty })
+        await parked.session.drainRangeIOForTesting()
+        expectNothingLeftOver(parked)
+        parked.releaseLease()
+        await parked.session.drainRangeIOForTesting()
+        #expect((try? Data(contentsOf: parked.working)) != body)
+        #expect(parked.finalizers.count == 0)
+        #expect(parked.requests.count == 1)
+    }
+
+    @Test("A parked whole-file body never reaches the attempt that replaced its own")
+    func parkedReplacementCannotOverwriteANewerAttempt() async throws {
+        let parked = try await receiveReplacementBehindLease()
+        let newer = Data([1, 2, 3])
+        // The release wakes the old body. Its retry runs only after the new attempt owns the row.
+        parked.session.holdRangeIOForTesting()
+        let successor: DownloadAttemptKey
+        let working: URL
+        do {
+            defer { parked.session.releaseRangeIOForTesting() }
+            parked.releaseLease()
+            var row = try #require(parked.store.record(for: parked.key))
+            successor = DownloadAttemptKey(ratingKey: parked.key.ratingKey, attemptID: .init(uuid: UUID()))
+            row.attemptID = successor.attemptID
+            try #require(await parked.store.createAttemptOwnedRecordAsync(
+                row, attemptID: successor.attemptID, replacing: parked.key.attemptID) == .committed(successor))
+            working = try #require(parked.store.attemptWorkingFileURL(for: successor))
+            try newer.write(to: working)
+            #expect(!parked.session.ownsInProgressStaticRangeWork(ratingKey: successor.ratingKey),
+                    "the old body is not work for the new attempt")
+        }
+        try #require(await wait { parked.stashes.isEmpty })
+        await parked.session.drainRangeIOForTesting()
+        expectNothingLeftOver(parked)
+        #expect(try Data(contentsOf: working) == newer)
+        #expect(parked.store.record(for: successor)?.status == .downloading)
+        #expect(parked.finalizers.count == 0)
+    }
+
+    @Test("A parked whole-file body still has to pass the length check")
+    func parkedReplacementIsValidatedAgain() async throws {
+        let short = body.prefix(body.count / 2)
+        let parked = try await receiveReplacementBehindLease(payload: Data(short))
+        parked.releaseLease()
+        // The rejected body leaves the checkpoint alone and asks for the range again.
+        try #require(await parked.requests.waitForCount(2).count == 2)
+        await parked.session.drainRangeIOForTesting()
+        #expect((try? Data(contentsOf: parked.working)) == Data())
+        #expect(parked.finalizers.count == 0)
+        expectNothingLeftOver(parked)
+    }
+
+    /// A `tmp/` body does not survive its process: the claim dies with it, launch sweeps the file
+    /// and the row continues from its durable checkpoint.
+    @Test("A relaunch sweeps the file of a parked whole-file body")
+    func relaunchSweepsAParkedReplacement() async throws {
+        let parked = try await receiveReplacementBehindLease()
+        let relaunched = BackgroundDownloadSession(store: parked.fixture.store(), protocolClasses: [])
+        defer { relaunched.invalidateInjectedSessionForTesting() }
+        try prepare(relaunched, parked.fixture)
+        await activate(relaunched)
+        _ = await withCheckedContinuation { continuation in
+            relaunched.reattach { continuation.resume(returning: $0) }
+        }
+        #expect(await wait { parked.stashes.isEmpty })
+        #expect(relaunched.claimedRangeBodiesForTesting().isEmpty)
+        #expect(!relaunched.ownsInProgressStaticRangeWork(ratingKey: parked.key.ratingKey))
+        #expect((try? Data(contentsOf: parked.working)) == Data())
+    }
+
+    /// The row has no task and no queued work while the body is parked. Refresh and foreground
+    /// recovery must still see that the session owns it, or they restart or fail the row.
+    @MainActor
+    @Test("Recovery leaves a row alone while its whole-file body is parked")
+    func recoveryKeepsAParkedReplacement() async throws {
+        let (manager, store, session, key, requests, finalizers) = try await startManagedRange(
+            total: body.count, wakeBudget: Self.shortWait)
+        let lease = try await parkReplacement(body, store: store, session: session, key: key,
+                                              requests: requests, backstop: 3_600)
+        defer { if let held = lease.value { store.releasePathLease(held) } }
+        let recovered = P6Acknowledgement<Bool>()
+        manager.foregroundRecoveryDidResolveForTesting = { recovered.signal($0) }
+        manager.noteAppSceneRecovery(.aggregateSceneBecameActive)
+        try #require(await recovered.wait(seconds: 10) == true)
+        await manager.drainManagerOperationsForTesting()
+        manager.refreshRecords()
+        #expect(store.record(for: key)?.status == .downloading)
+        #expect(session.ownsInProgressStaticRangeWork(ratingKey: key.ratingKey))
+        #expect(session.claimedRangeBodiesForTesting().count == 1, "the sweep left the parked body")
+        #expect(requests.count == 1)
+        #expect(finalizers.count == 0)
+
+        store.releasePathLease(try #require(lease.withValue { value in
+            defer { value = nil }
+            return value
+        }))
+        try #require(await wait { finalizers.count == 1 })
+        await session.drainRangeIOForTesting()
+        let working = try #require(store.attemptWorkingFileURL(for: key))
+        #expect((try? Data(contentsOf: working)) == body)
+        #expect(requests.count == 1)
     }
 
     // MARK: 4. A row that changes during the foreground task listing
@@ -743,10 +926,108 @@ struct DownloadRecoveryRaceTests {
 
     // MARK: Fixture
 
+    /// A lease wait of one second, so a test can outlast it.
+    private static let shortWait = DownloadWakeBudget(wholeWake: 25, operation: 1, persistenceReserve: 5)
+
+    /// A finished whole-file body whose wait for the working path has run out.
+    private struct ReplacementBehindLease {
+        let fixture: P6Fixture
+        let store: DownloadStore
+        let session: BackgroundDownloadSession
+        let key: DownloadAttemptKey
+        let working: URL
+        let requests: TestHeldURLRequests
+        let finalizers: FinalizerRequests
+        let lease: TestLockedBox<DownloadPathLease?>
+
+        /// Finished bodies still on disk outside the working path.
+        var stashes: [String] {
+            let directory = fixture.directory.appendingPathComponent("NetworkTemps").path
+            return ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [])
+                .filter { $0.hasPrefix("vp-range-body-") }
+        }
+
+        func releaseLease() {
+            guard let held = lease.withValue({ value in
+                defer { value = nil }
+                return value
+            }) else { return }
+            store.releasePathLease(held)
+        }
+    }
+
+    private func expectNothingLeftOver(_ parked: ReplacementBehindLease,
+                                       sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(parked.stashes.isEmpty, sourceLocation: sourceLocation)
+        #expect(parked.session.claimedRangeBodiesForTesting().isEmpty, sourceLocation: sourceLocation)
+        #expect(parked.session.parkedPublicationCountForTesting == 0, sourceLocation: sourceLocation)
+    }
+
+    private func receiveReplacementBehindLease(
+        payload: Data? = nil, backstop: TimeInterval = 3_600
+    ) async throws -> ReplacementBehindLease {
+        let fixture = try P6Fixture()
+        let store = fixture.store()
+        var row = fixture.record()
+        row.metadata?.sourcePartSize = body.count
+        let key = DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: try #require(row.attemptID))
+        try #require(await store.createAttemptOwnedRecordAsync(row, attemptID: key.attemptID) == .committed(key))
+        let requests = TestHeldURLRequests()
+        let stub = TestURLProtocolStub(route: .host(host), holding: requests)
+        let session = BackgroundDownloadSession(
+            store: store, protocolClasses: [TestURLProtocol.self], wakeBudget: Self.shortWait)
+        try prepare(session, fixture)
+        await activate(session)
+        let finalizers = FinalizerRequests()
+        session.onFinalizerRequest = { finalizers.append($0) }
+        try session.start(ratingKey: key.ratingKey, from: URL(string: "https://\(host)/body")!,
+                          expectedBytes: body.count, byteRangeCheckpoint: true)
+        let lease = try await parkReplacement(payload ?? body, store: store, session: session, key: key,
+                                              requests: requests, backstop: backstop)
+        let result = ReplacementBehindLease(
+            fixture: fixture, store: store, session: session, key: key,
+            working: try #require(store.attemptWorkingFileURL(for: key)),
+            requests: requests, finalizers: finalizers, lease: lease)
+        DownloadTestFiles.onCleanup { @MainActor in
+            result.releaseLease()
+            finalizers.all.forEach { session.abandonFinalizerRequest($0) }
+            session.cancel(ratingKey: key.ratingKey)
+            await session.drainInjectedSessionForTesting()
+            stub.invalidate()
+        }
+        try #require(result.stashes.count == 1)
+        return result
+    }
+
+    /// Drives the production delegate: the row's range request is answered with HTTP 200 and the
+    /// whole file, behind a lease another writer holds. Returns once the wait has run out.
+    private func parkReplacement(
+        isolation: isolated (any Actor)? = #isolation,
+        _ payload: Data, store: DownloadStore, session: BackgroundDownloadSession,
+        key: DownloadAttemptKey, requests: TestHeldURLRequests, backstop: TimeInterval
+    ) async throws -> TestLockedBox<DownloadPathLease?> {
+        session.parkedPublicationBackstop = backstop
+        let parked = P6Acknowledgement<Bool>()
+        session.publicationDidParkForTesting = { parked.signal(true) }
+        let request = try #require(await requests.waitForFirst())
+        let working = try #require(store.attemptWorkingFileURL(for: key))
+        guard case .acquired(let lease) = store.tryAcquirePathLease(
+            for: key, relativePaths: [working.lastPathComponent], purpose: .reconcile) else {
+            throw CocoaError(.fileLocking)
+        }
+        request.finish(status: 200, body: payload, headers: [
+            "Content-Type": "video/mp4", "Content-Length": "\(payload.count)",
+        ])
+        try #require(await parked.wait(seconds: 10) == true, "the lease wait ran out")
+        #expect(session.claimedRangeBodiesForTesting().count == 1)
+        return TestLockedBox(lease)
+    }
+
     /// A real static request held at the test transport, with manager,
     /// store and session ready for recovery or validator responses.
     @MainActor
-    private func startManagedRange(total: Int, segmentBytes: Int = StaticRangeTransferConfiguration.segmentBytes) async throws
+    private func startManagedRange(total: Int, segmentBytes: Int = StaticRangeTransferConfiguration.segmentBytes,
+                                   wakeBudget: DownloadWakeBudget = .application) async throws
         -> (DownloadManager, DownloadStore, BackgroundDownloadSession, DownloadAttemptKey,
             TestHeldURLRequests, FinalizerRequests) {
         let fixture = try P6Fixture()
@@ -754,7 +1035,7 @@ struct DownloadRecoveryRaceTests {
         let requests = TestHeldURLRequests()
         let stub = TestURLProtocolStub(route: .host(host), holding: requests)
         let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self],
-                                                rangeSegmentBytes: segmentBytes)
+                                                rangeSegmentBytes: segmentBytes, wakeBudget: wakeBudget)
         try prepare(session, fixture)
         let manager = DownloadTestFiles.manager(appModel: AppModel(identity: PlatformClientIdentity.make(
             clientIdentifier: "range-recovery")), store: store, session: session,

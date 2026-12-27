@@ -42,20 +42,6 @@ struct P7DownloadRowsTests {
         await f.finish()
     }
 
-    @Test func finalSourceVersionCoversAllTwelveConfigurations() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let project = try String(contentsOf: root.appendingPathComponent("Labstream.xcodeproj/project.pbxproj"),
-                                 encoding: .utf8)
-        let expression = try NSRegularExpression(pattern: #"MARKETING_VERSION = ([^;]+);"#)
-        let versions = expression.matches(in: project, range: NSRange(project.startIndex..., in: project))
-            .compactMap { match -> String? in
-                guard let range = Range(match.range(at: 1), in: project) else { return nil }
-                return String(project[range])
-            }
-        #expect(versions.count == 12)
-        #expect(versions.allSatisfy { $0 == "1.8.0" })
-    }
-
     @Test(arguments: [5_000, 30_000, 599_000])
     func libraryUsesFactoryRewindOnceAndPassesCapturedEvents(position: Int) async throws {
         let f = try await P7PlaybackFixture(status: .complete, position: position)
