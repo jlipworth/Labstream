@@ -218,6 +218,10 @@ layout code changed.
 - [ ] With manual/Off subtitle preferences, stale account-selected source metadata does not
       check a subtitle row. An explicit player selection still wins. If the chosen subtitle
       needs video encoding, consent remains required; switching Off can return to video copy.
+- [ ] Jellyfin encoding choice during a slow stop (#531): with Original quality and a video that
+      needs encoding, delay the server's answer to `DELETE /Videos/ActiveEncodings`, then pick a
+      lower quality before "Allow video transcoding?" appears. After the new stream plays and the
+      delayed answer arrives, playback continues. Close ends its encoder on the server.
 - [ ] Error-overlay recovery (#526, #527, #530, #539), on Plex, Jellyfin and Emby: force a
       playback failure (drop the server or network mid-play), then change quality from the
       overlay and Close. Confirm on the server that the replacement session ends at once, that
