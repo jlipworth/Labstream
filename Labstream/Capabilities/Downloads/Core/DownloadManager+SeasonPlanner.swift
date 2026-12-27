@@ -187,9 +187,12 @@ extension DownloadManager {
         scheduleAdmissionPump()
     }
 
-    private func seasonAdmissionStillCurrent(_ record: DownloadRecord) -> Bool {
+    /// The attempt and status alone cannot tell two starts of one row apart: Pause then Resume
+    /// returns the same attempt to `.queued` under a new grant (#622). `generation` can.
+    private func seasonAdmissionStillCurrent(_ record: DownloadRecord, generation: UUID) -> Bool {
         let current = store.record(for: record.ratingKey)
         return !Task.isCancelled
+            && admission.isCurrent(record.ratingKey, generation: generation)
             && SeasonPlanAdmissionAuthority.accepts(
                 expected: record.attemptID, current: current?.attemptID,
                 status: current?.status)
@@ -200,22 +203,23 @@ extension DownloadManager {
 
     /// A granted planned first start (a season episode or a waiting tap): refresh the item, re-find
     /// the exact persisted source, then run the backend entry point. A refresh outage returns
-    /// without failing the row; admission defers it with backoff (B67).
-    func startPlannedRecord(_ record: DownloadRecord) async {
+    /// without failing the row; admission defers it with backoff (B67). Only the grant that owns
+    /// `generation` may start, replace or fail the row, whatever its reply says.
+    func startPlannedRecord(_ record: DownloadRecord, generation: UUID) async {
         guard let metadata = record.metadata,
-              seasonAdmissionStillCurrent(record) else { return }
+              seasonAdmissionStillCurrent(record, generation: generation) else { return }
         let backend = metadata.resolvedBackendKind(ratingKey: record.ratingKey)
         let snapshotItem = metadata.makeMediaItem()
         let planner = DownloadItemPlanner(appModel: appModel, downloadManager: self)
         let item: MediaItem
         do {
             guard let refreshed = try await SeasonPlanAdmissionAuthority.refresh(
-                isCurrent: { self.seasonAdmissionStillCurrent(record) },
+                isCurrent: { self.seasonAdmissionStillCurrent(record, generation: generation) },
                 operation: { try await planner.refreshedItem(snapshotItem, backend: backend) }) else { return }
             item = refreshed
         } catch {
             // The item is gone: a visible source-missing failure, not an endless wait.
-            if Self.isDefinitiveMissingItem(error), seasonAdmissionStillCurrent(record),
+            if Self.isDefinitiveMissingItem(error), seasonAdmissionStillCurrent(record, generation: generation),
                let attemptID = record.attemptID {
                 _ = await applyLifecycleEvent(
                     .transferFailed(.sourceMissing),
@@ -228,7 +232,7 @@ extension DownloadManager {
         }
         // Refresh suspends before a start-attempt exists. Deletion/replacement must
         // revoke admission instead of letting the public enqueue API recreate the row.
-        guard seasonAdmissionStillCurrent(record) else { return }
+        guard seasonAdmissionStillCurrent(record, generation: generation) else { return }
         var choice: DownloadIntentChoice = {
             if metadata.isServerPreparedVersion == true { return .existingVersion }
             switch metadata.resolvedDownloadLane() {
@@ -242,7 +246,8 @@ extension DownloadManager {
         if metadata.admissionRouteUnresolved == true {
             // B69: the planner's probe failed, so resolve the Original-quality route now.
             guard let resolved = await resolveUnresolvedOriginalRoute(
-                record, item: item, backend: backend, planner: planner) else { return }
+                record, item: item, backend: backend, planner: planner,
+                generation: generation) else { return }
             choice = resolved
         }
         var mediaIndex = metadata.mediaIndex ?? 0

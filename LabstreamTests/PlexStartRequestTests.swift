@@ -11,58 +11,50 @@ struct PlexStartRequestTests {
     private nonisolated static let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nsession/a/base/index.m3u8\n"
     private nonisolated static let child = "#EXTM3U\n#EXT-X-MAP:URI=\"header\"\n#EXTINF:10,\n00000.m4s\n#EXTINF:10,\n00001.m4s\n"
 
-    private nonisolated static func answer(_ held: TestHeldURLRequest, videoDecision: String = "transcode") {
-        guard let url = held.url,
-              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else { return }
-        let body = switch url.lastPathComponent {
+    private nonisolated static func body(for name: String, videoDecision: String = "transcode") -> String {
+        switch name {
         case "start.m3u8": master
         case "index.m3u8": child
         case "decision":
             #"{"MediaContainer":{"generalDecisionCode":1001,"Metadata":[{"Media":[{"Part":[{"Stream":[{"streamType":1,"decision":"\#(videoDecision)"}]}]}]}]}}"#
         default: "{}"
         }
-        held.finish(response: response, data: Data(body.utf8))
     }
 
-    /// The header and the first segment are both held, so this finishes only when they overlap.
-    @Test func prewarmReusesTheMasterAndPollsHeaderAndSegmentTogether() async throws {
-        let host = TestURLProtocolStub.uniqueHost("prewarm")
-        let names = TestLockedBox<[String]>([])
-        let waiting = TestLockedBox<[TestHeldURLRequest]>([])
-        let stub = TestURLProtocolStub(route: .host(host), onStart: { held in
-            let name = held.url?.lastPathComponent ?? ""
-            names.withValue { $0.append(name) }
-            guard name == "header" || name == "00000.m4s" else { return Self.answer(held) }
-            let both = waiting.withValue { list -> [TestHeldURLRequest] in
-                list.append(held)
-                return list.count == 2 ? list : []
-            }
-            both.forEach { Self.answer($0) }
-        })
-        URLProtocol.registerClass(PrewarmHostProtocol.self)
-        defer { URLProtocol.unregisterClass(PrewarmHostProtocol.self); stub.invalidate() }
+    private nonisolated static func answer(_ held: TestHeldURLRequest) {
+        guard let url = held.url,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else { return }
+        held.finish(response: response, data: Data(body(for: url.lastPathComponent).utf8))
+    }
 
-        let start = try #require(URL(string: "https://\(host)/video/:/transcode/universal/start.m3u8"))
-        let result = await HLSSessionPrewarmer.prewarm(startURL: start, headers: [:], master: Self.master,
-                                                       together: true, budgetSeconds: 5)
+    /// The header and the first segment each wait for the other, so this finishes only when they overlap.
+    @Test func prewarmReusesTheMasterAndPollsHeaderAndSegmentTogether() async throws {
+        let headerAsked = TestGate(), segmentAsked = TestGate()
+        let server = try await TestHTTPServer { request in
+            switch request.name {
+            case "header": await headerAsked.open(); await segmentAsked.wait()
+            case "00000.m4s": await segmentAsked.open(); await headerAsked.wait()
+            default: break
+            }
+            return .init(Self.body(for: request.name))
+        }
+        defer { server.stop() }
+
+        let result = await HLSSessionPrewarmer.prewarm(startURL: server.url("/video/:/transcode/universal/start.m3u8"),
+                                                       headers: [:], master: Self.master, together: true, budgetSeconds: 5)
         #expect(result.outcome == .ready)
         #expect(result.polls == 2)
-        #expect(names.value.first == "index.m3u8")
-        #expect(names.value.sorted() == ["00000.m4s", "header", "index.m3u8"])
+        let names = server.requests.map(\.name)
+        #expect(names.first == "index.m3u8")
+        #expect(names.sorted() == ["00000.m4s", "header", "index.m3u8"])
     }
 
     /// #678: opening at 0 and seeking later left the first frame on screen for seconds. The retry
     /// after AVPlayer gives up still opens at 0.
     @Test(arguments: [false, true])
     func originalQualityOpensAtTheResumePointExceptOnTheRetry(isRetry: Bool) async throws {
-        let host = TestURLProtocolStub.uniqueHost("prewarm")
-        let urls = TestLockedBox<[URL]>([])
-        let stub = TestURLProtocolStub(route: .host(host), onStart: { held in
-            if let url = held.url { urls.withValue { $0.append(url) } }
-            Self.answer(held, videoDecision: "copy")
-        })
-        URLProtocol.registerClass(PrewarmHostProtocol.self)
-        defer { URLProtocol.unregisterClass(PrewarmHostProtocol.self); stub.invalidate() }
+        let server = try await TestHTTPServer { .init(Self.body(for: $0.name, videoDecision: "copy")) }
+        defer { server.stop() }
         let identity = ClientIdentity(clientIdentifier: "fixture", product: "Labstream", version: "1", deviceName: "Test")
         let preferences = TestUserDefaults()
         preferences.defaults.set(SubtitleAutoSelectMode.manual.rawValue,
@@ -71,10 +63,8 @@ struct PlexStartRequestTests {
             item: MediaItem(ratingKey: "fixture", title: "Fixture", type: "movie", media: [
                 Media(id: 1, part: [Part(id: 10, key: "/part/10", streams: [])]),
             ]),
-            sessionSource: .plex(PlexPlaybackSession(server: try #require(URL(string: "https://\(host)")),
-                                                     token: "fixture-token")),
-            identity: identity,
-            client: PlexClient(session: URLSession(configuration: stub.configuration), identity: identity),
+            sessionSource: .plex(PlexPlaybackSession(server: server.baseURL, token: "fixture-token")),
+            identity: identity, client: PlexClient(identity: identity),
             maxVideoBitrateKbps: 0, trackPreferenceDefaults: preferences.defaults)
         defer { controller.stop() }
         controller.startupDeadlineRetryAttempted = isRetry
@@ -82,14 +72,15 @@ struct PlexStartRequestTests {
         await controller.startStreaming(resumeOffsetMsOverride: 15_250, stoppingPreviousTranscode: false,
                                         generation: controller.playbackGeneration)
         let item = try #require(controller.player.currentItem)
-        let requested = urls.value
+        let requested = server.requests
         func offset(_ name: String) throws -> String? {
-            let url = try #require(requested.first { $0.lastPathComponent == name })
-            return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "offset" }?.value
+            let request = try #require(requested.first { $0.name == name })
+            return URLComponents(url: server.url(request.target), resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "offset" }?.value
         }
         #expect(try offset("decision") == (isRetry ? nil : "15"))
         #expect(try offset("start.m3u8") == (isRetry ? nil : "15"))
-        let segments = requested.map(\.lastPathComponent).filter { $0.hasSuffix(".m4s") }
+        let segments = requested.map(\.name).filter { $0.hasSuffix(".m4s") }
         #expect(segments.first == (isRetry ? "00000.m4s" : "00001.m4s"))
         #expect(item.currentTime().seconds == (isRetry ? 0 : 15.25))
     }
@@ -128,12 +119,5 @@ struct PlexStartRequestTests {
         #expect(controller.acceptedPlexSubtitle == nil)
         await controller.startStreaming(generation: controller.playbackGeneration)
         #expect(count("PUT 10") == 2)
-    }
-}
-
-/// The prewarmer uses the shared session, so this must not claim other tests' requests.
-private final class PrewarmHostProtocol: TestURLProtocol, @unchecked Sendable {
-    override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host?.hasPrefix("prewarm-") == true
     }
 }

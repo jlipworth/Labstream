@@ -421,6 +421,25 @@ public struct MediaBrowserRequestExecutor: Sendable {
         return data
     }
 
+    /// Send `request`, and once more if the server answers HTTP 500.
+    ///
+    /// When a client drops a request, Emby can answer a different one that is running with HTTP 500
+    /// and the body `interrupted` or `not an error` (#666, #709). Asking again clears it. Only for
+    /// Emby requests that are safe to repeat. Other statuses, transport errors and cancellation are
+    /// final. `mayRepeat` is asked after the 500; if it says no, the caller gets that 500.
+    public func sendRepeatingServerError(
+        _ request: URLRequest,
+        mayRepeat: @MainActor @Sendable () -> Bool = { true }
+    ) async throws -> Data {
+        do {
+            return try await send(request)
+        } catch let error as MediaBrowserRequestError where error == .httpStatus(500) {
+            try Task.checkCancellation()
+            guard await mayRepeat() else { throw error }
+            return try await send(request)
+        }
+    }
+
     public func send<T: Decodable>(_ request: URLRequest,
                                    as type: T.Type,
                                    decoder: JSONDecoder = JSONDecoder()) async throws -> T {

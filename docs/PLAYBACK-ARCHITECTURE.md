@@ -191,6 +191,14 @@ playback state only; it does **not** stop an encoder. A source whose open result
 server encoding must also call Emby's active-encoding delete endpoint. Keep those two teardown
 operations separate.
 
+When a client drops a request, Emby can answer another one that is running with HTTP 500 (#666).
+Streaming `PlaybackInfo` is therefore sent once more after a 500, and only a 500. The repeat happens
+inside one negotiation, below the controller's own recovery, so an open or reopen sends at most two.
+It is skipped after a cancel, an account change, or when the detail page or request that asked for
+it is gone. On Jellyfin and Emby, an answer that arrives after the detail page is gone is rejected and
+its session cleaned up instead of starting playback. The failed answer has no play session and starts no encoder, so there is nothing to stop.
+Jellyfin did not show this and is asked once. Diagnostics record `playback.playback_info_repeated`.
+
 Emby Original uses a server-accepted static/direct-play result when available instead of
 silently accepting video encoding. If that file stalls, one bounded retry requests video-copy HLS with AAC audio
 conversion before asking to encode video. Ordinary copy HLS uses Emby's `m4s` dialect, validates
@@ -664,8 +672,8 @@ offline rows, offline player art, and `AVPlayerItem` external metadata on platfo
 is available, from the same exact authenticated/local flight and cost-cache boundary. macOS
 publishes Now Playing artwork through `VideoNowPlayingCore` rather than `AVPlayerItem.externalMetadata`.
 Completed image values cross the immutable
-CGImage-backed `DecodedImage` boundary; original encoded bytes are retained only for
-`AVMetadataItem` artwork, and AppKit/UIKit images are created only at native publication bridges.
+CGImage-backed `DecodedImage` boundary; original encoded bytes are returned only for
+`AVMetadataItem` artwork, which asks for them, and AppKit/UIKit images are created only at native publication bridges.
 Video and visionOS metadata completion additionally requires the exact descriptor, pipeline,
 playback generation, and current `AVPlayerItem`; stale success/failure callbacks cannot overwrite a
 replacement item.
@@ -753,6 +761,13 @@ Local otherwise; a public address is Remote. A custom domain is therefore Unknow
 cannot be resolved. This row is only a label. The Home or Remote quality setting for Jellyfin and
 Emby uses the stricter `HomeNetworkPolicy`, so a server on another subnet at home can show Local
 here and still use the Internet / Remote setting.
+
+Until a start path chooses a delivery method the panel is neutral (#654): "Waiting for permission
+to transcode" while the "Allow video transcoding?" question is open, otherwise "Not playing yet".
+The path is gray, the device side shows "—", and Mode, the copied text and VoiceOver say the same.
+`PlaybackDiagnostics.clearDelivery()` returns to this state on a failure, when the question is
+asked, on Retry or an automatic retry, and on a quality or track change. A seek restart keeps the method it had. The log
+field `playback_explanation_lane` is `not_chosen` in this state, and `is_transcoding` is left out.
 
 The reason line and the expanded Decision rows come from `PlaybackExplanation`: one lane
 headline and at most two useful reasons, with provenance (backend-reported, app-requested, or

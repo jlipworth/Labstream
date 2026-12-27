@@ -899,7 +899,8 @@ func p6Signal(_ signal: DispatchSemaphore, seconds: Double = 10) async -> Bool {
 final class P6Fixture: @unchecked Sendable {
     let directory: URL
     init() throws {
-        directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent("p6-\(UUID())")
+        directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent(
+            "p6-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
     func store(filesystem: DownloadStoreFilesystem = .live,

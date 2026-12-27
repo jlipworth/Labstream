@@ -27,7 +27,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import fixture_media as media
-from fixture_app import DRIVER, App, CheckFailed, build, player_seconds, quality_arguments, run
+from fixture_app import DRIVER, NOT_DELIVERED, App, CheckFailed, build, player_seconds, quality_arguments, run
 
 REPO = Path(__file__).resolve().parents[1]
 OUTPUT = REPO / "build/fixture-app-check"
@@ -79,7 +79,8 @@ def delivery(lines: list[str]) -> str | None:
     found = [m.group(1) for line in lines
              if (m := re.search(r"AXIdentifier=playback\.stats\.summary AXDescription=(.+?)(?: \[|$)", line))]
     if found:
-        return found[0].split(". ")[0]
+        how = found[0].split(". ")[0]
+        return None if how in NOT_DELIVERED else how
     # Expanded Stats keeps the path heading but hides the compact signal chain.
     if any("AXIdentifier=playback.stats.sections" in line for line in lines):
         for line in lines:

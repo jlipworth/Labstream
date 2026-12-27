@@ -161,7 +161,8 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   fixture lane (`iphone-ui-full`, `iphone69-ui-full`, `ipad-ui-full`, `duo-ui-full`,
   `tvos-ui-full` and `visionos-ui-full`) requires its worktree simulator, its
   `--<platform>-sim-id` flag and `--allow-simulator`. The Mac hosted lane runs natively
-  under development entitlements. Keep normal hosted test parallelism for the final gate.
+  under development entitlements and fails if `DownloadTestFiles` fixtures are left behind.
+  Keep normal hosted test parallelism for the final gate.
 - `run-ui-fixtures.sh PLATFORM --allow-simulator` — run one full fixture lane or specify
   `all` for six sequential simulator runs. The runner holds the host lease through shutdown,
   uses fresh DerivedData and saves test results and screenshots to `build/ui-fixtures/`.

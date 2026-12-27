@@ -8,7 +8,8 @@ app at this proxy and post rules to /__faults first:
 `path` is a regular expression matched against the path and query. `times` limits how many requests a
 rule applies to; without it the rule stays. Posting replaces the earlier rules. The first matching
 rule with uses left applies. Every other request passes through unchanged. A delayed request whose
-client leaves meanwhile never reaches the server.
+client leaves meanwhile never reaches the server. GET /__faults returns the rules, with `times`
+counting the uses left.
 
 GET /__requests lists what arrived, oldest first, so a test can check what was asked for and when it
 stopped. `open` is true until the response has ended. `client` is `app` for the app's own requests,
@@ -49,6 +50,10 @@ class FaultProxy(http.server.ThreadingHTTPServer):
         with self.lock:
             self.rules = prepared
 
+    def remaining(self) -> list[dict]:
+        with self.lock:
+            return [{**rule, "path": rule["path"].pattern} for rule in self.rules]
+
     def take(self, path: str) -> dict:
         """The rule for this request, using up one of its `times`."""
         with self.lock:
@@ -77,6 +82,8 @@ class Relay(http.server.BaseHTTPRequestHandler):
     def relay(self) -> None:
         self.close_connection = True
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)) or None
+        if self.path == CONTROL and self.command == "GET":
+            return self.answer(200, json.dumps(self.server.remaining()).encode())
         if self.path == CONTROL:
             try:
                 self.server.set_rules(json.loads(body or b"[]"))

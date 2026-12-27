@@ -3,6 +3,18 @@ import Testing
 @testable import PMSKit
 
 struct PlaybackExplanationTests {
+    @Test func anUnchosenMethodIsNotDirectPlay() {
+        let explanation = PlaybackExplanation.notChosen
+        #expect(explanation.lane.rawValue == "not_chosen")
+        #expect(explanation.evidence.isEmpty)
+        #expect(explanation.headline == "No playback method has been chosen")
+        #expect(explanation.refinedWithRuntimeVideoCopy() == explanation)
+        #expect(explanation.refinedWithRuntimeAudioConversion() == explanation)
+        // Plex without a decision still means direct play when a start path says so.
+        #expect(PlaybackExplanation.plex(decision: nil, maxVideoBitrateKbps: 0, subtitleBurnRequested: false,
+                                         dolbyVisionGuardActive: false).lane == .directPlay)
+    }
+
     @Test func plexUsesStructuredStreamDecisionsInsteadOfBackendProse() {
         let decision = DecisionResponse(generalDecisionCode: 1001,
                                         generalDecisionText: "https://private.example/media?token=secret",

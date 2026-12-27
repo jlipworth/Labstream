@@ -352,7 +352,7 @@ struct DownloadStallRecoveryPolicyTests {
 
     @Test("restart waits for timeout, active work, and attempt budget")
     func restartRequiresTimeoutAndBudget() {
-        let now = Date(timeIntervalSince1970: 1_000)
+        let now = DownloadElapsedTime(seconds: 1_000)
         let stalled = record(ratingKey: "jellyfin:1", lane: .optimize)
 
         #expect(!DownloadStallRecoveryPolicy.shouldRestartForwardOnlyStream(

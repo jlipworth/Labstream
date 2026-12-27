@@ -632,6 +632,7 @@ extension PlaybackController {
               !videoTranscodeApprovedForCurrentItem, !preferEmbyVideoCopyHLS,
               remotePlayMethod == .directPlay || remotePlayMethod == .directStream else { return false }
         preferEmbyVideoCopyHLS = true
+        diagnostics.clearDelivery()
         let resume = playheadSnapshotForRestart(cause: .directPlayRuntimeFallback).positionMs
         playbackLog.notice("remote.emby_static_fallback video_copy=true audio_conversion=true")
         playbackError.clear()
@@ -659,6 +660,7 @@ extension PlaybackController {
             "target": .millisecondsBucket(resume),
             "failure": .label(failure.code.rawValue),
         ])
+        diagnostics.clearDelivery()
         playbackError.clear()
         endReconnectStatus()
         reopenRemoteStream(offsetMs: resume, bitrateKbps: 0, isEmbyCopyRetry: true)
@@ -731,6 +733,7 @@ extension PlaybackController {
             stampPlaybackTarget(resumeMs, cause: .directPlayRuntimeFallback)
             finalTargetRebuildPolicy.reset()
             removeObservers()
+            diagnostics.clearDelivery()
             beginStreaming(resumeOffsetMsOverride: resumeMs)
             return
         }
@@ -783,6 +786,7 @@ extension PlaybackController {
         }
         let failure = PlaybackFailure.classify(error, signals: signals)
         maybeRecordDiagnosticSnapshot(force: true)
+        diagnostics.clearDelivery() // After the snapshot, which records the stream that failed.
         playbackError.set(failure)
         acceptedPlexSubtitle = nil
         cancelPausedKeepalive(reason: "failure")
@@ -1112,6 +1116,7 @@ extension PlaybackController {
             NSLog("PlaybackController: startup deadlines missed (%@); reopening remote stream once (#196)",
                   codesLabel)
             finalTargetRebuildPolicy.reset()
+            diagnostics.clearDelivery()
             reopenRemoteStream(offsetMs: resumeMs, bitrateKbps: maxVideoBitrateKbps)
             return true
         }
@@ -1136,6 +1141,7 @@ extension PlaybackController {
         // disturb the warm session the retry is about to reuse.
         captionAppearance.stopPreview()
         player.replaceCurrentItem(with: nil)
+        diagnostics.clearDelivery()
         beginStreaming(resumeOffsetMsOverride: resumeMs, stoppingPreviousTranscode: false)
         return true
     }
@@ -1416,6 +1422,9 @@ extension PlaybackController {
     func performRestartAtCurrentPosition(offsetMs: Int,
                                                  bitrateKbps: Int,
                                                  intent: PlaybackRestartIntent) {
+        // Retry and a quality or track change may be delivered differently. A seek restart keeps
+        // its method, so it does not come through here.
+        diagnostics.clearDelivery()
         stampPlaybackTarget(offsetMs, cause: .restartTarget)
         refreshVideoNowPlayingMetadata(elapsedMillisecondsOverride: offsetMs,
                                        playbackRateOverride: 0)

@@ -10,13 +10,13 @@ import PMSKit
 struct MediaBrowserBrowseService: Sendable {
     let backend: MediaBackendKind
     let appModel: AppModel
-    var session: URLSession = .shared
+    var session: URLSession
 
-    nonisolated init(backend: MediaBackendKind, appModel: AppModel, session: URLSession = .shared) {
+    nonisolated init(backend: MediaBackendKind, appModel: AppModel, session: URLSession? = nil) {
         precondition(backend.isMediaBrowser, "MediaBrowserBrowseService only supports Jellyfin and Emby")
         self.backend = backend
         self.appModel = appModel
-        self.session = session
+        self.session = session ?? appModel.mediaBrowserSession
     }
 
     var dialect: MediaBrowserLibraryQueryDialect {
@@ -301,7 +301,9 @@ struct MediaBrowserBrowseService: Sendable {
                       resumeOffsetMs: Int? = nil,
                       mediaSourceId: String? = nil,
                       audioStreamIndex: Int? = nil,
-                      subtitleStreamIndex: Int? = nil) async throws -> MediaBrowserPlaybackOpenResult {
+                      subtitleStreamIndex: Int? = nil,
+                      mayRepeatRequest: @escaping @MainActor @Sendable () -> Bool = { true }
+    ) async throws -> MediaBrowserPlaybackOpenResult {
         guard playbackSession.kind == backend,
               let userID = playbackSession.userID else { throw serviceError(.notAuthenticated) }
         let ctx = (server: playbackSession.baseURL, token: playbackSession.token, userID: userID)
@@ -343,7 +345,22 @@ struct MediaBrowserBrowseService: Sendable {
                                                            forcePlaybackTranscode: forceTranscode,
                                                            preferVideoCopyHLS: preferVideoCopyHLS,
                                                            advertiseDolbyVision: advertiseDV)
-            let info = try await send(req, as: EmbyPlaybackInfoResponse.self)
+            // A failed answer carries no play session and starts no encoder, so only the answer
+            // decoded here owns one. Jellyfin does not fail this way and is asked once (#666).
+            let data: Data
+            do {
+                data = try await MediaBrowserRequestExecutor(session: session).sendRepeatingServerError(req) {
+                    guard mayRepeatRequest() else { return false }
+                    AppDiagnostics.record(.playback, "playback.playback_info_repeated", fields: [
+                        "backend": .label(backend.rawValue),
+                        "http_status": .int(500),
+                    ])
+                    return true
+                }
+            } catch MediaBrowserRequestError.httpStatus(let status) {
+                throw serviceError(.http(status))
+            }
+            let info = try MediaBrowserRequestExecutor.decode(data, as: EmbyPlaybackInfoResponse.self)
             do {
                 return try EmbyPlayback.resolveMediaBrowserStream(
                     response: info,

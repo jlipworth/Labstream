@@ -80,6 +80,9 @@ struct DetailView: View {
     #endif
     @State private var metadataLoadingRatingKey: String?
     @State private var playbackRequestID: UUID?
+    /// Leaving the page does not cancel a play request. Checking this stops it from asking the
+    /// server again or starting playback afterwards (#666).
+    @State private var isPageVisible = true
     #if os(iOS)
     @State private var mobilePlayerOrientationCoordinator = MobilePlayerOrientationCoordinator()
     #endif
@@ -748,6 +751,8 @@ struct DetailView: View {
         .task(id: item.ratingKey) {
             await resolveMovieVersionLabels()
         }
+        .onAppear { isPageVisible = true }
+        .onDisappear { isPageVisible = false }
         #if os(tvOS)
         // Keyed on the show as well: a trimmed list payload may only gain its show link once
         // full metadata hydrates.
@@ -1606,6 +1611,14 @@ struct DetailView: View {
         // relevant when launching the page item itself.
         let launchUsesPageMediaSelection = target == nil
         let launchMediaIndex = launchUsesPageMediaSelection ? selectedMediaIndex : 0
+        let launchStillCurrent: @MainActor @Sendable () -> Bool = {
+            isPageVisible
+                && playbackRequestID == requestID
+                && metadataReadyForActions
+                && actionBackend == launchBackend
+                && detailed.ratingKey == launchDetailKey
+                && (!launchUsesPageMediaSelection || selectedMediaIndex == launchMediaIndex)
+        }
         let span = PerformanceInstrumentation.begin(.playbackResolve,
                                                      backend: actionBackend.performanceLabel,
                                                      fields: [
@@ -1638,11 +1651,7 @@ struct DetailView: View {
                     context: capturedContext,
                     appModel: appModel,
                     resumeRewindSeconds: resumeRewindSeconds)
-                let metadataRequestStillCurrent = playbackRequestID == requestID
-                    && metadataReadyForActions
-                    && actionBackend == launchBackend
-                    && detailed.ratingKey == launchDetailKey
-                    && (!launchUsesPageMediaSelection || selectedMediaIndex == launchMediaIndex)
+                let metadataRequestStillCurrent = launchStillCurrent()
                 guard DetailPlaybackLauncher.shouldContinueAfterMetadata(
                     requestStillCurrent: metadataRequestStillCurrent,
                     context: capturedContext,
@@ -1656,12 +1665,9 @@ struct DetailView: View {
                     context: capturedContext,
                     appModel: appModel,
                     mediaIndex: launchMediaIndex,
-                    quality: quality)
-                let requestStillCurrent = playbackRequestID == requestID
-                    && metadataReadyForActions
-                    && actionBackend == launchBackend
-                    && detailed.ratingKey == launchDetailKey
-                    && (!launchUsesPageMediaSelection || selectedMediaIndex == launchMediaIndex)
+                    quality: quality,
+                    requestStillCurrent: launchStillCurrent)
+                let requestStillCurrent = launchStillCurrent()
                 let accepted = await DetailPlaybackLauncher.acceptInitialOpen(
                     opened,
                     requestStillCurrent: requestStillCurrent,
@@ -1684,11 +1690,7 @@ struct DetailView: View {
                     "play_method": opened.playMethod,
                 ])
             } catch {
-                let requestStillCurrent = playbackRequestID == requestID
-                    && metadataReadyForActions
-                    && actionBackend == launchBackend
-                    && detailed.ratingKey == launchDetailKey
-                    && (!launchUsesPageMediaSelection || selectedMediaIndex == launchMediaIndex)
+                let requestStillCurrent = launchStillCurrent()
                 guard DetailPlaybackLauncher.shouldSurfaceOpenFailure(
                     requestStillCurrent: requestStillCurrent,
                     context: openContext,

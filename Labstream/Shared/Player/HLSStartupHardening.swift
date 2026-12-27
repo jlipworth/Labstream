@@ -346,7 +346,7 @@ enum HLSSessionPrewarmer {
     private static func jellyfinSegmentURL(childURL: URL, targetMs: Int, durationMs: Int?,
                                            headers: [String: String], timeout: Double) async -> URL? {
         guard timeout > 0,
-              let (bytes, response) = try? await URLSession.shared.bytes(
+              let (bytes, response) = try? await ServerSession.shared.bytes(
                   for: request(childURL, headers: headers, timeout: timeout)) else { return nil }
         defer { bytes.task.cancel() }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
@@ -482,7 +482,7 @@ enum HLSSessionPrewarmer {
         defer { observe?(observation(phase: phase, started: started, url: url, status: status,
                                     error: errorCode, success: playlist != nil, playlist: playlist)) }
         do {
-            let (data, response) = try await URLSession.shared.data(for: request(url, headers: headers, timeout: timeout))
+            let (data, response) = try await ServerSession.shared.data(for: request(url, headers: headers, timeout: timeout))
             status = (response as? HTTPURLResponse)?.statusCode
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
             playlist = String(data: data, encoding: .utf8)
@@ -508,12 +508,12 @@ enum HLSSessionPrewarmer {
                                     error: errorCode, success: success)) }
         do {
             if fully {
-                let (_, response) = try await URLSession.shared.data(for: request(url, headers: headers, timeout: timeout))
+                let (_, response) = try await ServerSession.shared.data(for: request(url, headers: headers, timeout: timeout))
                 status = (response as? HTTPURLResponse)?.statusCode
                 success = status == 200
                 return success
             }
-            let (bytes, response) = try await URLSession.shared.bytes(for: request(url, headers: headers, timeout: timeout))
+            let (bytes, response) = try await ServerSession.shared.bytes(for: request(url, headers: headers, timeout: timeout))
             status = (response as? HTTPURLResponse)?.statusCode
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return false }
             for try await _ in bytes { success = true; return true } // first byte is enough; dropping the sequence cancels the task

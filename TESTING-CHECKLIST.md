@@ -305,6 +305,10 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       reachable, then reveal the controls again. The status transitions should animate.
 - [ ] Stats reports source, decision/play method, rendered stream, bitrate, audio,
       and HDR facts without private server or media identifiers.
+- [ ] At Original quality, play a film that needs its video converted and open Stats behind the
+      "Allow video transcoding?" question: it says "Waiting for permission to transcode" in gray,
+      not "Direct play". Not Now changes it to "Not playing yet"; allowing it ends at
+      "Transcoding" (#654).
 - [ ] On Plex, Jellyfin and Emby, seek forward across a buffer gap, then backward. Reopen
       Stats and confirm Buffer follows the current position. Pause during a seek and verify
       the target releases on landing or after 12 seconds of active UI time. During rapid
@@ -543,6 +547,9 @@ background-session registration, or migration/recovery work.
       preparation does not use a transfer slot). A waiting row reads **Waiting for a download
       slot…** in Offline and the current-download sheets (**Queued** on iPhone/iPad), never "Downloading optimized…" with a
       spinner.
+- [ ] Plex Retry (#478): start an optimize download, sign out of Plex on the server side while it is
+      preparing so the row fails, sign in again and tap Retry. Plex's own list still shows one
+      conversion for the item, and the row goes on preparing and then downloads it.
 - [ ] Server jobs (#414): on Plex (and separately Emby), queue three optimize/Convert downloads,
       then lock or background the device for a few hours. The server shows all three jobs
       submitted straight away, and all three finish rendering while the app is suspended. On
@@ -619,6 +626,10 @@ background-session registration, or migration/recovery work.
       encoder is stopped once that backend's session is available, including after a relaunch.
 
 ### Static segment train
+
+- [ ] Clock and sleep (#510): with a converted Jellyfin or Emby download running, set the device
+      clock two minutes forward, then back. The download keeps going and its speed stays plausible.
+      Lock the device for several minutes and wake it: the stream is not restarted as stalled.
 
 - [ ] Aggregate speed (#379): run multiple downloads, lock/remove the headset for a sustained
       interval, then wake it. The header shows **Updating speed…** until every transferring row

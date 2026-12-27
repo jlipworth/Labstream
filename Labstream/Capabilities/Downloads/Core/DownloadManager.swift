@@ -321,6 +321,9 @@ public final class DownloadManager {
     /// The queue title must stay protected for the REAL download lifetime (until the file
     /// finishes/fails), not merely until optimize kickoff returns.
     var serverPrepAttempts = ServerPrepAttemptTracker()
+    /// #478: attempts whose finished Plex job never listed its part within the indexing grace. Not
+    /// saved: after a relaunch, one more Retry polls the job and reaches the same verdict.
+    @ObservationIgnored var plexPrepOutputMissing: Set<DownloadAttemptKey> = []
     /// Per-key entry-point start-attempt tokens (lens 6 F1–F3). Minted when a download entry point
     /// accepts the in-flight slot, cleared by `releaseInFlight` (terminal/pause/delete). Entry
     /// chains re-check their token after every negotiation await that precedes a store write or
@@ -361,8 +364,11 @@ public final class DownloadManager {
     /// #488 review: the one-shot refresh that removes a silent row's speed and ETA when its rate
     /// evidence goes stale, and the moment it is set for.
     @ObservationIgnored private var rateEvidenceExpiryTask: Task<Void, Never>?
-    @ObservationIgnored private var rateEvidenceExpiryAt: Date?
+    @ObservationIgnored private var rateEvidenceExpiryAt: DownloadElapsedTime?
     @ObservationIgnored private var forwardOnlyStallTracker = DownloadForwardOnlyStallTracker()
+    /// The clock for every stall and speed decision (#510). Setting the system clock cannot move it.
+    /// Its readings are never saved. Read it right before use, so observations stay in order.
+    @ObservationIgnored private let downloadClock: () -> DownloadClockReading
     @ObservationIgnored private var lastDownloadHealthDiagnosticAt: Date?
 
     /// Ephemeral live Range bytes. Persisted records stay pinned to durable checkpoints so storage
@@ -407,14 +413,14 @@ public final class DownloadManager {
     /// its first foreground callback. That is real byte progress, but it did not occur inside
     /// the foreground sampling interval; suppress and continually re-baseline the UI estimator
     /// until a fresh window is available (#224).
-    private var rateEstimatorForegroundGraceUntil: [String: Date] = [:]
+    private var rateEstimatorForegroundGraceUntil: [String: DownloadElapsedTime] = [:]
 
     /// Static rows awaiting their first live Range watermark after scene activation. The original
     /// #224 fix started a fixed four-second grace at the scene event, but current device evidence
     /// shows reattach/retry can deliver the first range callback 7-15 seconds later. Keep the
     /// activation time so that first callback can explicitly rebaseline the estimator at the data
     /// boundary rather than relying on a wall-clock guess.
-    private var rateEstimatorForegroundProgressPending: [String: Date] = [:]
+    private var rateEstimatorForegroundProgressPending: [String: DownloadElapsedTime] = [:]
 
     /// One-shot evidence marker: after the first post-foreground callback rebaselines a row, record
     /// the first rate the UI is allowed to publish. This makes physical validation compare the
@@ -472,7 +478,7 @@ public final class DownloadManager {
     var embyPlaySessionByAttempt: [DownloadAttemptKey: String] = [:]
     var jellyfinPlaySessionByAttempt: [DownloadAttemptKey: String] = [:]
     /// Last (progress 0…1, time) sample per ratingKey, used to derive `optimizeETA` rate.
-    private var optimizeProgressSamples: [String: (p: Double, time: Date)] = [:]
+    private var optimizeProgressSamples: [String: (p: Double, time: DownloadElapsedTime)] = [:]
     /// Smoothed %/sec rate per ratingKey (EMA), used to derive `optimizeETA`.
     private var optimizeRate: [String: Double] = [:]
 
@@ -511,7 +517,7 @@ public final class DownloadManager {
     #if DEBUG
     @ObservationIgnored var staticHandoffCheckInterval: Duration = DownloadManager.staticHandoffCheckInterval
     #endif
-    var embyConvertSession: URLSession = .shared
+    var embyConvertSession: URLSession = ServerSession.shared
 
     init(appModel: AppModel,
          store injectedStore: DownloadStore? = nil,
@@ -523,7 +529,8 @@ public final class DownloadManager {
          backgroundCompletionRegistry: BackgroundDownloadCompletionRegistry = .shared,
          registerForBackgroundEvents: Bool = true,
          preferencesDefaults: UserDefaults = .standard,
-         startupIndexDeadline: @escaping @Sendable () -> DownloadStoreDeadline = { .after(30) }) {
+         startupIndexDeadline: @escaping @Sendable () -> DownloadStoreDeadline = { .after(30) },
+         downloadClock: @escaping () -> DownloadClockReading = { .current() }) {
         #if DEBUG && os(tvOS)
         Self.debugConstructionCount += 1
         #endif
@@ -532,6 +539,7 @@ public final class DownloadManager {
         self.isQueuePaused = preferencesDefaults.bool(forKey: Self.queuePausedDefaultsKey)
         self.admission = DownloadAdmissionCoordinator(defaults: preferencesDefaults)
         self.startupIndexDeadline = startupIndexDeadline
+        self.downloadClock = downloadClock
         #if PERFORMANCE_AUDIT
         let downloadStoreSpan = PerformanceInstrumentation.begin(.runtimeDownloadStore,
                                                                   backend: "App")
@@ -722,19 +730,21 @@ public final class DownloadManager {
                 self?.receiveRangeProgress(update)
             }
         }
-        self.session.onOpaqueRateSample = { [weak self] key, bytes, time in
+        self.session.onOpaqueRateSample = { [weak self] key, bytes, _ in
             Task { @MainActor in
                 guard let self, self.store.ownsAttempt(key) else { return }
                 // Membership comes from snapshot publication; do not copy the entire library
                 // for every delegate tick. A newly admitted row warms up after that publication.
-                self.aggregateRateEstimator.sample(key, bytes: bytes, at: time)
+                // Timed here, not by the session's wall-clock stamp (#510).
+                self.aggregateRateEstimator.sample(key, bytes: bytes, at: self.downloadClock().time)
             }
         }
         self.session.onBackgroundWakeAuthorized = { [weak self] in
             Task { @MainActor in
-                self?.aggregateRateEstimator.resetAfterWake(at: Date())
-                self?.scheduleRefreshRecords(reason: "background_wake_speed")
-                self?.resumeStartupRecoveryAfterAuthorization()
+                guard let self else { return }
+                self.aggregateRateEstimator.resetAfterWake(at: self.downloadClock().time)
+                self.scheduleRefreshRecords(reason: "background_wake_speed")
+                self.resumeStartupRecoveryAfterAuthorization()
             }
         }
         // Register only after callbacks exist, but while the session is still dormant. If the app
@@ -2002,6 +2012,11 @@ extension DownloadManager {
         clearOptimizeProgress(ratingKey: ratingKey)
         setOptionalSideAssetHydrationParked(true, for: releaseKey)
         releaseInFlight(for: releaseKey, cancellationMode: .preservingSideCache)
+        // A start still saving its replacement attempt holds the slot under that new attempt.
+        // End it too, or its token outlives the pause and passes for the resumed start (#622).
+        if let unsaved = inFlightAttempts.owner(forRatingKey: ratingKey), store.record(for: unsaved) == nil {
+            releaseInFlight(for: unsaved, cancellationMode: .preservingSideCache)
+        }
         refreshRecords()
     }
 
@@ -2166,7 +2181,7 @@ extension DownloadManager {
     /// queued static rows captured before reconcile as well as rows already downloading; either can
     /// be the row whose first reattached/restarted callback exposes accumulated background bytes.
     private func beginDownloadRateForegroundRebaseline() {
-        let now = Date()
+        let now = downloadClock().time
         aggregateRateEstimator.resetAfterWake(at: now)
         let interruptedStaticKeys = Set(store.interruptedStaticByteRangeKeys())
         let downloadingRecords = store.records.filter { $0.status == .downloading }
@@ -3043,6 +3058,16 @@ extension DownloadManager {
             }
             let server = backendSession.baseURL
             let token = backendSession.token
+            // #478: a prep row's job lives on its own server. Never look it up, or start it over,
+            // on a different one.
+            let namesPrepJob = DownloadDeletePolicy.plexOptimizeCleanupQueueTitle(for: record) != nil
+            if namesPrepJob, let metadata, !backendSession.matchesPersistedServer(metadata) {
+                self.recordDownloadDiagnostic("downloads.retry_deferred", for: ratingKey,
+                    fields: DownloadDiagnostics.backend("Plex", reason: "plex_session_mismatch"))
+                await self.rejectPlexPrepRetry(for: retryAttemptKey, reason: .server,
+                    error: .transferFailed("Waiting for the original Plex server session."))
+                return
+            }
             if self.activeJobs.contains(ratingKey) {
                 self.recordDownloadDiagnostic("downloads.inflight_recovered", for: ratingKey,
                     fields: DownloadDiagnostics.backend("Plex", reason: "retry_failed_row"))
@@ -3053,6 +3078,26 @@ extension DownloadManager {
                                                                token: token,
                                                                identity: self.appModel.identity) ?? item
             guard self.retryAttemptCanContinue(for: retryAttemptKey, token: retryToken) else { return }
+
+            // #478: the server may still be rendering for this row. Pick that job up again unless
+            // it is proven unusable.
+            var prepJob: PlexPrepJobPolicy.Job?
+            if namesPrepJob, let queueTitle = metadata?.optimizeQueueTitle {
+                let job = await self.lookUpPlexPrepJob(queueTitle: queueTitle, server: server, token: token)
+                guard self.retryAttemptCanContinue(for: retryAttemptKey, token: retryToken) else { return }
+                prepJob = job
+                if let targetName = self.plexPrepRetryTarget(for: retryAttemptKey, job: job, item: currentItem) {
+                    guard await self.restartPlexPrepDeadline(for: retryAttemptKey) else {
+                        await self.rejectPlexPrepRetry(for: retryAttemptKey, reason: .internalError,
+                            error: .transferFailed("The download could not be saved safely. Check storage and try again."))
+                        return
+                    }
+                    guard self.retryAttemptCanContinue(for: retryAttemptKey, token: retryToken) else { return }
+                    // Persists `.retry(.prepReattach)` and attaches a poller to the same queue title.
+                    await self.resumePausedPlexServerPrep(record: record, targetName: targetName)
+                    return
+                }
+            }
 
             // #131/#184: static retries must preserve the exact Part identity whenever possible,
             // not only when a durable partial exists. Plex optimized/final static rows keep
@@ -3125,11 +3170,22 @@ extension DownloadManager {
             // Drop the stale `.failed` row only once we know the replacement can be seeded.
             // This also removes any leftover invalid/partial file from the failed attempt.
             guard self.retryAttemptCanContinue(for: retryAttemptKey, token: retryToken) else { return }
+            // #478: the row is about to forget its queue title, so its cancel must be durable first.
+            if let prepJob {
+                guard await self.journalReplacedPlexPrepJob(for: retryAttemptKey, job: prepJob) else {
+                    await self.rejectPlexPrepRetry(for: retryAttemptKey, reason: .internalError,
+                        error: .transferFailed("The download could not be saved safely. Check storage and try again."))
+                    return
+                }
+                guard self.retryAttemptCanContinue(for: retryAttemptKey, token: retryToken) else { return }
+            }
             self.releaseInFlight(for: retryAttemptKey)
             if !DownloadRetryPolicy.shouldPromotePausedStaticPartial(record, durablePartialURL: self.durableStaticPartialURL(for: record)) {
                 guard await self.removeAttempt(retryAttemptKey, context: "retry_replace",
                                                retainingTruncationForRetry: true) else { return }
             }
+            // The removal ended the old row's claim on its job.
+            if prepJob != nil { self.cleanupRunner?.kick(reason: "plex_prep_replaced") }
             await self.download(currentItem, choice: choice, mediaIndex: mediaIndex, partIndex: partIndex,
                                 audioStreamIndex: metadata?.audioStreamIndex,
                                 allowReplacingExistingActiveRow: allowActiveRowReplacement)
@@ -3175,7 +3231,19 @@ extension DownloadManager {
                 target.partIndex)
     }
 
-    /// Resume a paused Plex server-prep row by reattaching to its existing optimize queue item.
+    /// End a Plex prep Retry that could not go ahead. The row, its queue title and its job stay.
+    private func rejectPlexPrepRetry(for key: DownloadAttemptKey, reason: DownloadFailureReason,
+                                     error: DownloadError) async {
+        clearRetryHandoff(ratingKey: key.ratingKey)
+        retryState.removeRetrying(key.ratingKey)
+        lastError[key.ratingKey] = error
+        let fence = managerActionGenerations[key.ratingKey, default: 0]
+        _ = await applyLifecycleEvent(.retryRejected(reason), for: key, context: "retry_plex_prep")
+        guard managerContinuationIsCurrent(key, fence: fence) else { return }
+        refreshRecords()
+    }
+
+    /// Resume a paused or failed Plex server-prep row by reattaching to its existing optimize queue item.
     ///
     /// The persisted queue identity and dispatch evidence are reconciled before any create.
     private func resumePausedPlexServerPrep(record: DownloadRecord, targetName: String) async {
@@ -4724,14 +4792,15 @@ extension DownloadManager {
         // #169: a background Range task can reset optimistic temp-byte progress back to the
         // durable partial checkpoint during promotion/pause/retry. Hide rate/ETA for one averaging
         // window after that backwards rebaseline instead of flashing a bogus high-speed provisional.
+        let clock = downloadClock()
         for record in fresh where record.status == .downloading {
             let sampleBytes = displayBytes(for: record, now: now) ?? record.bytes
-            if let graceUntil = rateEstimatorForegroundGraceUntil[record.ratingKey], now < graceUntil {
+            if let graceUntil = rateEstimatorForegroundGraceUntil[record.ratingKey], clock.time < graceUntil {
                 // Keep replacing the estimator during the grace, so the first sample after the
                 // grace starts from the latest post-wake byte watermark rather than a large
                 // background-delivered jump.
                 var estimator = DownloadRateEstimator(rebaselineSuppressWindow: 4.0)
-                _ = estimator.sample(bytes: sampleBytes, at: now)
+                _ = estimator.sample(bytes: sampleBytes, at: clock.time)
                 rateEstimators[record.ratingKey] = estimator
                 downloadSpeed.removeValue(forKey: record.ratingKey)
                 downloadETA.removeValue(forKey: record.ratingKey)
@@ -4740,7 +4809,7 @@ extension DownloadManager {
             rateEstimatorForegroundGraceUntil.removeValue(forKey: record.ratingKey)
             var estimator = rateEstimators[record.ratingKey]
                 ?? DownloadRateEstimator(rebaselineSuppressWindow: 4.0)
-            let rate = estimator.sample(bytes: sampleBytes, at: now)
+            let rate = estimator.sample(bytes: sampleBytes, at: clock.time)
             // Recover the expected final size for the ETA: the exact Content-Length path
             // (`bytes / progress`) when the server reported a size, the persisted static Part size
             // when a range/static row has bytes but progress is still zero, else the same
@@ -4760,7 +4829,7 @@ extension DownloadManager {
             }
         }
         let forwardOnlyRestarts = detectForwardOnlyStreamStalls(
-            in: recoveryEligibleFresh, now: now)
+            in: recoveryEligibleFresh, clock: clock)
         // Drop estimators/derived values for rows no longer downloading (complete / failed / removed).
         rateEstimators = rateEstimators.filter { activeKeys.contains($0.key) }
         rateEstimatorForegroundGraceUntil = rateEstimatorForegroundGraceUntil.filter { activeKeys.contains($0.key) }
@@ -4769,7 +4838,7 @@ extension DownloadManager {
         downloadSpeed = downloadSpeed.filter { activeKeys.contains($0.key) }
         downloadETA = downloadETA.filter { activeKeys.contains($0.key) }
         updateDownloadWatchdog(for: recoveryEligibleFresh)
-        scheduleRateEvidenceExpiry(now: now)
+        scheduleRateEvidenceExpiry(now: clock.time)
         recordDownloadHealthSnapshotIfNeeded(records: fresh, now: now)
 
         // Release the in-flight protection for any job whose download has reached a terminal
@@ -4814,8 +4883,8 @@ extension DownloadManager {
     }
 
     private func detectForwardOnlyStreamStalls(in records: [DownloadRecord],
-                                               now: Date) -> [DownloadForwardOnlyStallRestart] {
-        forwardOnlyStallTracker.detectRestarts(records: records, now: now) { [activeJobs, session] ratingKey in
+                                               clock: DownloadClockReading) -> [DownloadForwardOnlyStallRestart] {
+        forwardOnlyStallTracker.detectRestarts(records: records, clock: clock) { [activeJobs, session] ratingKey in
             activeJobs.contains(ratingKey) || session.isTrackingTransfer(ratingKey: ratingKey)
         }
     }
@@ -4945,8 +5014,8 @@ extension DownloadManager {
     /// earliest shown rate goes stale (`DownloadRateEstimator.staleDeadline`); that refresh removes
     /// it and, with nothing left to expire, arms nothing more. A silent static row therefore costs
     /// one refresh instead of a library rebuild every 15 s for as long as it stays transferring.
-    private func scheduleRateEvidenceExpiry(now: Date) {
-        let deadlines = rateEstimators.compactMap { key, estimator -> Date? in
+    private func scheduleRateEvidenceExpiry(now: DownloadElapsedTime) {
+        let deadlines = rateEstimators.compactMap { key, estimator -> DownloadElapsedTime? in
             guard downloadSpeed[key] != nil || downloadETA[key] != nil else { return nil }
             return estimator.staleDeadline
         }
@@ -4960,9 +5029,10 @@ extension DownloadManager {
         if rateEvidenceExpiryTask != nil, let armed = rateEvidenceExpiryAt, armed <= expiry, armed > now { return }
         rateEvidenceExpiryTask?.cancel()
         rateEvidenceExpiryAt = expiry
+        let delay = max(0, expiry.timeIntervalSince(now))
         rateEvidenceExpiryTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow)))
+                try await Task.sleep(for: .seconds(delay))
             } catch { return }
             guard let self, self.rateEvidenceExpiryAt == expiry else { return }
             self.rateEvidenceExpiryTask = nil
@@ -4971,16 +5041,20 @@ extension DownloadManager {
         }
     }
 
+    private func hasAggregateRate() -> Bool {
+        aggregateRateEstimator.rate(at: downloadClock().time) != nil
+    }
+
     private func updateDownloadWatchdog(for records: [DownloadRecord]) {
         if DownloadWatchdogPolicy.requiresWatchdog(records: records)
-            || aggregateRateEstimator.rate(at: Date()) != nil {
+            || hasAggregateRate() {
             guard downloadWatchdogTask == nil else { return }
             downloadWatchdogTask = Task { [weak self] in
                 while !Task.isCancelled {
                     do {
                         // Expire aggregate evidence even when a static transfer goes completely
                         // silent. UI refreshes never count as fresh delegate observations.
-                        let interval = self?.aggregateRateEstimator.rate(at: Date()) != nil
+                        let interval = self?.hasAggregateRate() == true
                             ? 1.0 : DownloadWatchdogPolicy.refreshIntervalSeconds
                         try await Task.sleep(for: .seconds(interval))
                     } catch { return }
@@ -5206,14 +5280,15 @@ extension DownloadManager {
         let key = update.attemptKey
         guard store.ownsAttempt(key), session.isCurrentRangeTrain(for: key, epoch: update.trainEpoch) else { return }
         let ratingKey = key.ratingKey
-        let now = Date()
+        let now = downloadClock().time
         let previous = liveRangeProgress[key]
         let merged = DownloadLiveRangeProgressPolicy.mergedSample(
             liveBytes: update.liveBytes, expectedBytes: update.expectedBytes,
             previous: previous?.epoch == update.trainEpoch ? previous?.sample : nil,
-            updatedAt: now)
+            updatedAt: Date())
         liveRangeProgress[key] = (update.trainEpoch, merged)
-        aggregateRateEstimator.sample(key, bytes: update.rateBytes, at: update.time)
+        // Timed here, not by the session's wall-clock stamp (#510).
+        aggregateRateEstimator.sample(key, bytes: update.rateBytes, at: now)
         if isAppSceneActive,
            let foregroundedAt = rateEstimatorForegroundProgressPending
             .removeValue(forKey: ratingKey) {
@@ -5285,11 +5360,11 @@ extension DownloadManager {
 
     func makeOfflineLibrarySnapshot(from records: [DownloadRecord]) -> OfflineLibrarySnapshot {
         refreshResumePresenceEvidence(records: records)
-        aggregateRateEstimator.setActiveTransfers(aggregateRateTransferKeys(records), at: Date())
+        aggregateRateEstimator.setActiveTransfers(aggregateRateTransferKeys(records), at: downloadClock().time)
         return OfflineLibrarySnapshotBuilder.make(
             records: records,
             isQueuePaused: isQueuePaused,
-            aggregateSpeedBytesPerSecond: aggregateRateEstimator.rate(at: Date()),
+            aggregateSpeedBytesPerSecond: aggregateRateEstimator.rate(at: downloadClock().time),
             phase: { record in publishedRowPhase(for: record) },
             displayFraction: { record in displayFraction(for: record) },
             displayBytes: { record in displayBytes(for: record) },
@@ -5522,11 +5597,19 @@ extension DownloadManager {
             // detection and fall back to the legacy 24-hour metadata-only loop. Bounded: a server
             // that never exposes the type-42 playlist must not eat an extra failing request every
             // poll tick for the whole (up to 24h) window, and without a queueTitle the key could
-            // never be used anyway.
+            // never be used anyway. Only an answer spends a try: a server that is down or failing says
+            // nothing about its playlist, and the row's job must be found once it is back (#478).
             if resolvedBackgroundProcessingKey == nil, queueTitle != nil, bgKeyRetriesRemaining > 0 {
-                bgKeyRetriesRemaining -= 1
-                resolvedBackgroundProcessingKey = await bgKeyForPolling(
-                    server: server, token: token, identity: identity)
+                do {
+                    resolvedBackgroundProcessingKey = try await appModel.client.send(
+                        OptimizeRequest.backgroundProcessingRequest(server: server, token: token, identity: identity),
+                        as: BackgroundProcessingPlaylist.self).key
+                    if resolvedBackgroundProcessingKey == nil { bgKeyRetriesRemaining -= 1 }
+                } catch PlexError.unauthorized {
+                    bgKeyRetriesRemaining -= 1
+                } catch PlexError.http(let status) where (400..<500).contains(status) {
+                    bgKeyRetriesRemaining -= 1
+                } catch {}
             }
             let lookup: OptimizerQueueLookup
             if let backgroundProcessingKey = resolvedBackgroundProcessingKey, let queueTitle {
@@ -5598,7 +5681,11 @@ extension DownloadManager {
                     recordDownloadDiagnostic("downloads.optimize_status_failed", for: ratingKey, fields: [
                         "failed_count": .int(status.itemsFailedCount ?? -1),
                         "successful_count": .int(status.itemsSuccessfulCount ?? -1),
+                        "failure_code": .label(status.failureCode ?? "none"),
                     ])
+                    if status.failureCode != nil {
+                        throw DownloadError.optimizeFailed("Plex could not use the conversion request.")
+                    }
                     throw DownloadError.optimizeFailed("Plex server could not create an optimized version; optimized-version storage may be read-only.")
                 case .succeeded:
                     let now = Date().timeIntervalSince1970
@@ -5628,6 +5715,7 @@ extension DownloadManager {
                     ) == .failMissingOutput {
                         recordDownloadDiagnostic("downloads.optimize_completed_part_missing", for: ratingKey,
                             fields: ["target": .label(targetName)])
+                        plexPrepOutputMissing.insert(attemptKey)
                         throw DownloadError.optimizeFailed(
                             "Plex finished optimizing, but Labstream could not locate the resulting version.")
                     }
@@ -5735,49 +5823,8 @@ extension DownloadManager {
         return pl.key
     }
 
-    struct OptimizerQueueResponse: Decodable {
-        struct Container: Decodable {
-            let item: [Item]
-            enum CodingKeys: String, CodingKey { case item = "Item" }
-        }
-        struct Item: Decodable {
-            let id: Int?
-            let title: String?
-            let status: Status?
-            enum CodingKeys: String, CodingKey { case id; case title; case status = "Status" }
-
-            init(from decoder: Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                // The queue item id names the render's `Plex Versions/<label> <id>` folder. Decode it
-                // leniently (number or numeric string) so an unexpected shape never fails the lookup.
-                if let number = try? container.decodeIfPresent(Int.self, forKey: .id) {
-                    id = number
-                } else if let text = try? container.decodeIfPresent(String.self, forKey: .id) {
-                    id = Int(text)
-                } else {
-                    id = nil
-                }
-                title = try container.decodeIfPresent(String.self, forKey: .title)
-                status = try container.decodeIfPresent(Status.self, forKey: .status)
-            }
-        }
-        struct Status: Decodable {
-            let itemsSuccessfulCount: Int?
-            let itemsFailedCount: Int?
-            let state: String?
-            var outcome: PlexOptimizeCompletionPolicy.Outcome {
-                PlexOptimizeCompletionPolicy.outcome(
-                    state: state,
-                    successfulCount: itemsSuccessfulCount,
-                    failedCount: itemsFailedCount)
-            }
-        }
-        let mediaContainer: Container
-        enum CodingKeys: String, CodingKey { case mediaContainer = "MediaContainer" }
-    }
-
     enum OptimizerQueueLookup {
-        case present(OptimizerQueueResponse.Status?, itemID: Int?)
+        case present(PlexOptimizeQueue.Status?, itemID: Int?)
         case inspectedAbsent
         case unavailable
 
@@ -5798,9 +5845,9 @@ extension DownloadManager {
         let req = PlexRequest(url: server.appendingPathComponent(trimmed), method: "GET",
                               queryItems: [],
                               headers: PlexHeaders.standard(identity: identity, token: token))
-        guard let response = try? await appModel.client.send(req, as: OptimizerQueueResponse.self)
+        guard let queue = try? await appModel.client.send(req, as: PlexOptimizeQueue.self)
         else { return .unavailable }
-        guard let item = response.mediaContainer.item.last(where: { $0.title == queueTitle }) else {
+        guard let item = queue.item(titled: queueTitle) else {
             return .inspectedAbsent
         }
         return .present(item.status, itemID: item.id)
@@ -5888,7 +5935,7 @@ extension DownloadManager {
     /// speed EMA) to derive a smooth `~N min left`. Suppress the ETA when the instantaneous
     /// rate is non-positive (progress stalled or went backwards) or implausibly large.
     func updateOptimizeETA(ratingKey: String, progress p: Double) {
-        let now = Date()
+        let now = downloadClock().time
         guard let prev = optimizeProgressSamples[ratingKey] else {
             optimizeProgressSamples[ratingKey] = (p, now)
             return
