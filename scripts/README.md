@@ -21,8 +21,10 @@ media details out of commits and public issues.
   `status` and `held` — shared host lock across worktrees (backed by the internal `xcode_lease.py`
   library module). Requests queue in registration order per lock path. The default wait
   is 3,600 seconds. `--wait-timeout 0` tries once without passing queued work. Timeout exits 75.
-  `status` includes hold time, queue positions and wait times. `held` exits 0 when the
-  calling process inherited the lease, so nested wrappers reuse the same turn. See
+  `status` includes hold time, queue positions and wait times. `status --today` summarizes the
+  day's waits and holds from a small local log beside the lock, and warns about long ones.
+  `held` exits 0 when the calling process inherited the lease, so nested wrappers reuse the
+  same turn. See
   [hosted checks and per-platform runs](../docs/DEVELOPMENT.md#shared-xcode-host-lease).
 - `workflow-state.py` — worktree-local validation/docs receipts, resume checkpoints and
   stable review finding IDs. `show` is read-only. Other subcommands explicitly write only
