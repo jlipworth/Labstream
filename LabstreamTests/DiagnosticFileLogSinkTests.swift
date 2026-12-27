@@ -6,32 +6,36 @@ import XCTest
 
 @Suite("Buffered diagnostic file sink")
 struct DiagnosticFileLogSinkTests {
+    private let files: TestTemporaryDirectory
+    private let maxBytes: UInt64 = 64_000
+    private var directory: URL { files.url.appendingPathComponent("Diagnostics", isDirectory: true) }
+    private var live: URL { directory.appendingPathComponent("app-diagnostics.jsonl") }
+    private var archive1: URL { directory.appendingPathComponent("app-diagnostics.jsonl.1") }
+    private var archive2: URL { directory.appendingPathComponent("app-diagnostics.jsonl.2") }
+
+    init() throws {
+        files = try TestTemporaryDirectory(prefix: "diagnostic")
+    }
+
+    private func makeSink(archiveCount: Int = 1, flushByteThreshold: Int = 64_000) -> DiagnosticFileLogSink {
+        DiagnosticFileLogSink(maxBytes: maxBytes, archiveCount: archiveCount,
+                              flushInterval: 60, flushByteThreshold: flushByteThreshold,
+                              directoryURL: directory)
+    }
+
     @Test
     func bestEffortEventsStayBufferedUntilExplicitLifecycleFlush() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diagnostic-buffer-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let sink = DiagnosticFileLogSink(
-            maxBytes: 64_000,
-            archiveCount: 1,
-            flushInterval: 60,
-            flushByteThreshold: 64_000,
-            directoryURL: directory
-        )
+        let sink = makeSink()
 
         sink.append(DiagnosticEvent(category: .downloads, name: "buffered"))
         sink.flush()
 
-        let file = directory.appendingPathComponent("app-diagnostics.jsonl")
-        let contents = try String(contentsOf: file, encoding: .utf8)
+        let contents = try String(contentsOf: live, encoding: .utf8)
         #expect(contents.contains("buffered"))
     }
 
     @Test
     func clearDiscardsQueuedEventsAndCannotResurrectThem() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diagnostic-clear-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
         let sink = DiagnosticFileLogSink(
             flushInterval: 0.01,
             flushByteThreshold: 64_000,
@@ -43,25 +47,14 @@ struct DiagnosticFileLogSinkTests {
         Thread.sleep(forTimeInterval: 0.03)
         sink.flush()
 
-        #expect(!FileManager.default.fileExists(
-            atPath: directory.appendingPathComponent("app-diagnostics.jsonl").path
-        ))
+        #expect(!FileManager.default.fileExists(atPath: live.path))
     }
 
     @Test
     func lifecycleFlushRotatesBeforeCrossingTheLiveFileBound() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diagnostic-cross-boundary-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let live = directory.appendingPathComponent("app-diagnostics.jsonl")
         try Data(repeating: 1, count: 63_990).write(to: live)
-        let sink = DiagnosticFileLogSink(
-            maxBytes: 64_000,
-            archiveCount: 1,
-            flushInterval: 60,
-            flushByteThreshold: 64_000,
-            directoryURL: directory)
+        let sink = makeSink()
 
         sink.append(DiagnosticEvent(category: .downloads, name: "crosses-boundary"))
         sink.flush()
@@ -69,20 +62,16 @@ struct DiagnosticFileLogSinkTests {
         let liveBytes = try #require(
             FileManager.default.attributesOfItem(atPath: live.path)[.size] as? NSNumber)
             .uint64Value
-        #expect(liveBytes <= 64_000)
-        #expect(FileManager.default.fileExists(
-            atPath: directory.appendingPathComponent("app-diagnostics.jsonl.1").path))
+        #expect(liveBytes <= maxBytes)
+        #expect(FileManager.default.fileExists(atPath: archive1.path))
     }
 
     @Test
     func snapshotReturnsArchivesOldestFirstIncludingBufferedEvents() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diagnostic-snapshot-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data("oldest\n".utf8).write(to: directory.appendingPathComponent("app-diagnostics.jsonl.2"))
-        try Data("older\n".utf8).write(to: directory.appendingPathComponent("app-diagnostics.jsonl.1"))
-        try Data("live\n".utf8).write(to: directory.appendingPathComponent("app-diagnostics.jsonl"))
+        try Data("oldest\n".utf8).write(to: archive2)
+        try Data("older\n".utf8).write(to: archive1)
+        try Data("live\n".utf8).write(to: live)
         let sink = DiagnosticFileLogSink(
             archiveCount: 3,
             flushInterval: 60,
@@ -100,25 +89,12 @@ struct DiagnosticFileLogSinkTests {
 
     @Test
     func snapshotIsEmptyWhenNothingWasRecorded() {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diagnostic-empty-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
         #expect(DiagnosticFileLogSink(directoryURL: directory).snapshot().isEmpty)
     }
 
     @Test
     func multiLineBatchFlushRotatesAcrossBoundariesInFIFOOrder() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diagnostic-batch-rotate-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let maxBytes: UInt64 = 64_000
-        let sink = DiagnosticFileLogSink(
-            maxBytes: maxBytes,
-            archiveCount: 2,
-            flushInterval: 60,
-            flushByteThreshold: 512_000,
-            directoryURL: directory
-        )
+        let sink = makeSink(archiveCount: 2, flushByteThreshold: 512_000)
 
         let pad = String(repeating: "a", count: 220)
         var expectedLines: [String] = []
@@ -135,9 +111,6 @@ struct DiagnosticFileLogSinkTests {
         }
         sink.flush()
 
-        let live = directory.appendingPathComponent("app-diagnostics.jsonl")
-        let archive1 = directory.appendingPathComponent("app-diagnostics.jsonl.1")
-        let archive2 = directory.appendingPathComponent("app-diagnostics.jsonl.2")
         for url in [live, archive1, archive2] {
             #expect(FileManager.default.fileExists(atPath: url.path))
             let size = try #require(
@@ -157,20 +130,10 @@ struct DiagnosticFileLogSinkTests {
 
     @Test
     func externalDirectoryRemovalRecoversOnNextFlush() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diagnostic-dir-removed-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let sink = DiagnosticFileLogSink(
-            maxBytes: 64_000,
-            archiveCount: 1,
-            flushInterval: 60,
-            flushByteThreshold: 64_000,
-            directoryURL: directory
-        )
+        let sink = makeSink()
 
         sink.append(DiagnosticEvent(category: .downloads, name: "before.removal"))
         sink.flush()
-        let live = directory.appendingPathComponent("app-diagnostics.jsonl")
         #expect(FileManager.default.fileExists(atPath: live.path))
 
         try FileManager.default.removeItem(at: directory)
@@ -186,16 +149,7 @@ struct DiagnosticFileLogSinkTests {
 
     @Test
     func oversizedEventIsSkippedWithoutCorruptingNeighboringBatchedLines() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diagnostic-oversized-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let sink = DiagnosticFileLogSink(
-            maxBytes: 64_000,
-            archiveCount: 1,
-            flushInterval: 60,
-            flushByteThreshold: 512_000,
-            directoryURL: directory
-        )
+        let sink = makeSink(flushByteThreshold: 512_000)
 
         sink.append(DiagnosticEvent(category: .playback, name: "first.normal"))
         sink.append(DiagnosticEvent(
@@ -214,35 +168,23 @@ struct DiagnosticFileLogSinkTests {
         #expect(lines[1].contains("second.normal"))
     }
 
-    @Test
-    func externalLiveFileDeletionBetweenFlushesPreservesArchivesWithoutSpuriousRotation() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diagnostic-live-deleted-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
+    private func sinkWithNearlyFullLog() throws -> DiagnosticFileLogSink {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        let live = directory.appendingPathComponent("app-diagnostics.jsonl")
-        let archive1 = directory.appendingPathComponent("app-diagnostics.jsonl.1")
-        let archive2 = directory.appendingPathComponent("app-diagnostics.jsonl.2")
         try Data("archive-one\n".utf8).write(to: archive1)
         try Data("archive-two\n".utf8).write(to: archive2)
         try Data(repeating: UInt8(ascii: "x"), count: 63_800).write(to: live)
+        return makeSink(archiveCount: 2)
+    }
 
-        let sink = DiagnosticFileLogSink(
-            maxBytes: 64_000,
-            archiveCount: 2,
-            flushInterval: 60,
-            flushByteThreshold: 64_000,
-            directoryURL: directory
-        )
+    @Test
+    func externalLiveFileDeletionBetweenFlushesPreservesArchivesWithoutSpuriousRotation() throws {
+        let sink = try sinkWithNearlyFullLog()
 
-        // Flush once so the live file sits just below maxBytes.
         sink.append(DiagnosticEvent(category: .playback, name: "initial.near.limit"))
         sink.flush()
         #expect(try String(contentsOf: archive1, encoding: .utf8) == "archive-one\n")
         #expect(try String(contentsOf: archive2, encoding: .utf8) == "archive-two\n")
 
-        // Delete ONLY the live file externally; next flush must stat 0 bytes and NOT rotate archives.
         try FileManager.default.removeItem(at: live)
         sink.append(DiagnosticEvent(
             category: .playback,
@@ -259,30 +201,11 @@ struct DiagnosticFileLogSinkTests {
 
     @Test
     func externalLiveFileTruncationBetweenFlushesPreservesArchivesWithoutSpuriousRotation() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diagnostic-live-truncated-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        let live = directory.appendingPathComponent("app-diagnostics.jsonl")
-        let archive1 = directory.appendingPathComponent("app-diagnostics.jsonl.1")
-        let archive2 = directory.appendingPathComponent("app-diagnostics.jsonl.2")
-        try Data("archive-one\n".utf8).write(to: archive1)
-        try Data("archive-two\n".utf8).write(to: archive2)
-        try Data(repeating: UInt8(ascii: "x"), count: 63_800).write(to: live)
-
-        let sink = DiagnosticFileLogSink(
-            maxBytes: 64_000,
-            archiveCount: 2,
-            flushInterval: 60,
-            flushByteThreshold: 64_000,
-            directoryURL: directory
-        )
+        let sink = try sinkWithNearlyFullLog()
 
         sink.append(DiagnosticEvent(category: .playback, name: "before.truncate"))
         sink.flush()
 
-        // Externally truncate the live file down to 32 bytes; next flush must NOT rotate archives.
         try Data(repeating: UInt8(ascii: "t"), count: 32).write(to: live)
         sink.append(DiagnosticEvent(
             category: .playback,
@@ -300,23 +223,11 @@ struct DiagnosticFileLogSinkTests {
 
     @Test
     func externalLiveFileGrowthBetweenFlushesRotatesBeforeExceedingMaxBytes() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diagnostic-live-growth-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
-        let live = directory.appendingPathComponent("app-diagnostics.jsonl")
-        let archive1 = directory.appendingPathComponent("app-diagnostics.jsonl.1")
-        let archive2 = directory.appendingPathComponent("app-diagnostics.jsonl.2")
         try Data("older-archive\n".utf8).write(to: archive1)
 
-        let sink = DiagnosticFileLogSink(
-            maxBytes: 64_000,
-            archiveCount: 2,
-            flushInterval: 60,
-            flushByteThreshold: 64_000,
-            directoryURL: directory
-        )
+        let sink = makeSink(archiveCount: 2)
 
         // First flush leaves the live file small (~100 bytes).
         sink.append(DiagnosticEvent(category: .playback, name: "small.initial"))
@@ -331,7 +242,7 @@ struct DiagnosticFileLogSinkTests {
         let liveSize = try #require(
             FileManager.default.attributesOfItem(atPath: live.path)[.size] as? NSNumber
         ).uint64Value
-        #expect(liveSize <= 64_000)
+        #expect(liveSize <= maxBytes)
         #expect(try String(contentsOf: live, encoding: .utf8).contains("after.external.growth"))
         #expect(try Data(contentsOf: archive1) == grownPayload)
         #expect(try String(contentsOf: archive2, encoding: .utf8) == "older-archive\n")
@@ -341,6 +252,24 @@ struct DiagnosticFileLogSinkTests {
 #if !os(tvOS)
 @Suite("MetricKit diagnostics cache")
 struct MetricKitDiagnosticsCacheTests {
+    @Test
+    func malformedDataIsCachedUntilTheStoredValueChanges() {
+        let testDefaults = TestUserDefaults()
+        let diagnostics = MetricKitDiagnostics(defaults: testDefaults.defaults)
+        let key = "metricKitDiagnosticSummaries"
+        let invalid = Data("invalid".utf8)
+        testDefaults.defaults.set(invalid, forKey: key)
+        #expect(diagnostics.storedSummaries().isEmpty)
+        #expect(diagnostics.storedSummaries().isEmpty)
+        #expect(diagnostics.decodeCountForTesting == 1)
+
+        testDefaults.defaults.removeObject(forKey: key)
+        #expect(diagnostics.storedSummaries().isEmpty)
+        testDefaults.defaults.set(invalid, forKey: key)
+        #expect(diagnostics.storedSummaries().isEmpty)
+        #expect(diagnostics.decodeCountForTesting == 2)
+    }
+
     @Test
     func cachesDecodedSummariesAndStaysCoherentAcrossMultipleInstances() throws {
         let testDefaults = TestUserDefaults()
