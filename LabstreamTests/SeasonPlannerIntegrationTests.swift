@@ -1060,8 +1060,8 @@ struct SeasonPlannerIntegrationTests {
 
     // MARK: - Jellyfin and Emby (#622)
 
-    /// Adds Jellyfin and Emby accounts on the fixture host. Every request they make here goes
-    /// through the harness's own session, so it reaches the gate.
+    /// Adds Jellyfin and Emby accounts on the fixture host. Their item, PlaybackInfo and
+    /// encoder-stop requests go through the harness's own session, so they reach the gate.
     private func makeMediaBrowserHarness(
         _ label: String, beforeIndexCommit: @escaping @Sendable () throws -> Void
     ) async throws -> Harness {
