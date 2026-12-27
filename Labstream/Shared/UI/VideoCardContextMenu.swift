@@ -18,6 +18,7 @@ import PMSKit
 ///     (the browse tabs do) and the episode carries its show's grandparent keys.
 private struct VideoCardContextMenu: ViewModifier {
     let item: MediaItem
+    let refreshCount: Int
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.pushMediaItem) private var pushMediaItem
@@ -47,6 +48,10 @@ private struct VideoCardContextMenu: ViewModifier {
                         Label("Go to Show", systemImage: "tv")
                     }
                 }
+            }
+            .onChange(of: refreshCount) {
+                // The refreshed item now carries the server's state.
+                if !isToggling { watchedOverride = nil }
             }
         }
     }
@@ -87,9 +92,10 @@ private struct VideoCardContextMenu: ViewModifier {
 
 extension View {
     /// Attach the shared video-card context menu (Mark Watched / Go to Show). No-op for
-    /// music items. See ``VideoCardContextMenu``.
-    func videoCardContextMenu(for item: MediaItem) -> some View {
-        modifier(VideoCardContextMenu(item: item))
+    /// music items. A list that refreshes its rows in place passes a new `refreshCount` each time,
+    /// so a row's earlier Mark Watched cannot hide a later change. See ``VideoCardContextMenu``.
+    func videoCardContextMenu(for item: MediaItem, refreshCount: Int = 0) -> some View {
+        modifier(VideoCardContextMenu(item: item, refreshCount: refreshCount))
     }
 }
 

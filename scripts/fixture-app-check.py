@@ -67,8 +67,9 @@ def run_in_vm(args: argparse.Namespace, app: Path) -> int:
                    *(part for port in ports for part in ("--forward", port)), "--",
                    "python3", f"scripts/{Path(__file__).name}", "--inside-vm", *options]
         # The servers' watch state is shared, so keep other checks away until this one ends.
-        with acquire(default_path(), "fixture-app-check-vm", LEASE_WAIT_SECONDS):
-            code = subprocess.run([str(part) for part in command]).returncode
+        result = {}
+        with acquire(default_path(), "fixture-app-check-vm", LEASE_WAIT_SECONDS, result):
+            code = result["exit_code"] = subprocess.run([str(part) for part in command]).returncode
     print(f"Copied screenshots to {OUTPUT}")
     return code
 
