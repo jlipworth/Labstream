@@ -84,13 +84,40 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
     @MainActor
     func testEmbyPlaysAndCloses() throws { try playAndClose("emby") }
 
+    /// #666: Emby can fail one `PlaybackInfo` because the app dropped another request. One press of
+    /// Play must still start the film. The app reaches Emby through `scripts/fault_proxy.py` here.
+    @MainActor
+    func testEmbyStartsWhenTheFirstPlaybackInfoFails() async throws {
+        let proxy = try fixtureServerValue("FAULTS", "emby")
+        let control = try XCTUnwrap(URL(string: proxy + "/__faults"))
+        var rules = URLRequest(url: control, timeoutInterval: 5)
+        rules.httpMethod = "POST"
+        rules.httpBody = Data(#"[{"path": "/PlaybackInfo", "fail": 500, "times": 1}]"#.utf8)
+        let (_, response) = try await URLSession.shared.data(for: rules)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204, "the proxy accepts the rule")
+
+        let app = try fixtureServerApp("emby")
+        let url = try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-url")) + 1
+        app.launchArguments[url] = proxy
+        app.launch()
+        try playAndClose("emby", in: app, checkpoints: "emby-one-failure")
+
+        let (left, _) = try await URLSession(configuration: .ephemeral).data(from: control)
+        let used = try XCTUnwrap(JSONSerialization.jsonObject(with: left) as? [[String: Any]])
+        XCTAssertEqual(used.first?["times"] as? Int, 0, "the first PlaybackInfo failed")
+    }
+
     @MainActor
     private func playAndClose(_ backend: String) throws {
-        let app = try launch(backend)
+        try playAndClose(backend, in: launch(backend), checkpoints: backend)
+    }
+
+    @MainActor
+    private func playAndClose(_ backend: String, in app: XCUIApplication, checkpoints name: String) throws {
         defer { app.terminate() }
         let film = titleButton(app, "Amber Coast")
         XCTAssertTrue(film.waitForExistence(timeout: 30), "\(backend) Home shows the film")
-        checkpoint("\(backend)-home")
+        checkpoint("\(name)-home")
         film.tap()
         let play = app.buttons.matching(NSPredicate(format: "label IN %@", ["Play", "Resume"])).firstMatch
         XCTAssertTrue(play.waitForExistence(timeout: 20), "\(backend) detail")
@@ -102,7 +129,7 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         where viewport.frame.width > 0 && app.verticalTabColumn(in: app.sceneFrame) == nil {
             XCTAssertLessThanOrEqual(chapters.frame.maxX, viewport.frame.maxX + 0.5, "\(backend) chapters clipped")
         }
-        checkpoint("\(backend)-detail")
+        checkpoint("\(name)-detail")
         play.tap()
 
         let timeline = app.descendants(matching: .any)["playback.timeline"].firstMatch
@@ -111,13 +138,13 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         let advanced = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value != %@", start ?? ""), object: timeline)
         XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 30), .completed, "\(backend) playback position moves")
-        checkpoint("\(backend)-playback")
+        checkpoint("\(name)-playback")
 
         closePlayer(in: app)
         XCTAssertTrue(play.waitForExistence(timeout: 10), "\(backend) returns to the film")
         guard backend != "plex" else { return } // An offline Plex server suggests nothing similar.
         scroll(to: app.staticTexts["More Like This"], in: app)
-        checkpoint("\(backend)-similar")
+        checkpoint("\(name)-similar")
     }
 
     // MARK: Downloads

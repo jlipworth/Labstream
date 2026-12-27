@@ -634,3 +634,22 @@ extension PlayQueue {
                     headers: PlexHeaders.standard(identity: identity, token: token))
     }
 }
+
+#if canImport(Network)
+/// Counts how many upstream `URLSession`s have become invalid. One observer is shared by every
+/// session its proxy makes, so the count shows both a leak and a double release.
+final class InvalidationObserver: NSObject, URLSessionDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var invalidated: [ObjectIdentifier: Int] = [:]
+    /// Kept alive so that a later session cannot reuse an earlier one's address.
+    private var sessions: [URLSession] = []
+    var count: Int { lock.withLock { invalidated.values.reduce(0, +) } }
+    var distinctSessions: Int { lock.withLock { invalidated.count } }
+    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+        lock.withLock {
+            sessions.append(session)
+            invalidated[ObjectIdentifier(session), default: 0] += 1
+        }
+    }
+}
+#endif

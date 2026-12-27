@@ -182,7 +182,7 @@ final class MetadataRepository {
         case .plex:
             let service = try PlexBrowseService(session: context.session,
                                                 identity: context.clientIdentity,
-                                                client: appModel.client)
+                                                appModel: appModel)
             load = { try await service.metadata(ratingKey: itemID) }
         case .jellyfin, .emby:
             let service = MediaBrowserBrowseService(backend: backend, appModel: appModel)

@@ -69,10 +69,11 @@ server is on the same Wi-Fi or Ethernet network as your device, or on the device
 - a server whose address can't be looked up, or leads to several places.
 
 If you use one of these at home and want full quality, raise **Internet / Remote Quality**.
-Labstream decides again when you sign in, switch servers, or start the app after it was fully
-closed. Returning to an app that is still running doesn't check again, so after moving to another
-network it can keep the earlier answer. An address such as `localhost` always counts as this device,
-even if you forward that port to a server elsewhere.
+With Plex, Labstream checks the connection again when your network changes, and the next video uses the
+matching setting. With Jellyfin and Emby it decides again when you sign in, switch servers, or start
+the app after it was fully closed. Returning to an app that is still running doesn't check again, so
+after moving to another network it can keep the earlier answer. An address such as `localhost` always
+counts as this device, even if you forward that port to a server elsewhere.
 
 ## Audio & Subtitles
 

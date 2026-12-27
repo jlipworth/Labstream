@@ -384,6 +384,29 @@ struct CleanupRunnerManagerTests {
         #expect(same.serverID == "server-1", "the live session is reused for the same user")
     }
 
+    /// #687: cleanup owed since before the server's address changed still belongs to that server.
+    @Test func plexCleanupFollowsTheServerToAnotherAddress() async throws {
+        let directory = try makeDirectory("session-address")
+        let store = DownloadTestFiles.store(baseDirectory: directory)
+        let (manager, _, session) = makeManager(store: store, directory: directory)
+        defer { session.invalidateInjectedSessionForTesting() }
+        let lan = URL(string: "https://lan.example.test:32400")!
+        let remote = URL(string: "https://remote.example.test:32400")!
+        let server = PlexDevice(name: "One", clientIdentifier: "server-1", provides: "server",
+                                connections: [.init(uri: lan.absoluteString, local: true, relay: false),
+                                              .init(uri: remote.absoluteString, local: false, relay: false)])
+        manager.appModel.applyPlexBrowseSession(accountToken: "account", servers: [server], selectedServer: server,
+                                                serverToken: "token", baseURL: remote, isLocal: false,
+                                                accountProfile: nil)
+        let moved = manager.cleanupSession(kind: .plex, server: lan, token: "token", userID: nil)
+        #expect(moved.serverID == "server-1")
+        #expect(moved.baseURL == remote)
+        let foreign = manager.cleanupSession(kind: .plex, server: URL(string: "https://other.example.test")!,
+                                             token: "old", userID: nil)
+        #expect(foreign.serverID == nil)
+        #expect(foreign.token == "old")
+    }
+
     // MARK: - Fixtures
 
     private func crashWindowMetadata(

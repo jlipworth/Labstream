@@ -6,24 +6,18 @@ import Network
 import Testing
 @testable import PMSKit
 
-/// Orderings the TLA+ model of the playback proxy found on the current design
-/// (`specs/playback/proxy/Finding-*.cfg`, `docs/plans/2026-11-25-playback-tla-model.md`).
+/// Orderings the TLA+ model of the playback proxy found (`specs/playback/proxy/`,
+/// `docs/plans/2026-11-25-playback-tla-model.md`). Both are fixed; each test holds the behaviour the
+/// matching `Faithful-*-off.cfg` shows failing with its fix turned off.
 ///
-/// Each test states the behaviour the design wants. A test for an open finding is wrapped in
-/// `withKnownIssue`, so the suite stays green while the finding is open. When a fix lands the
-/// expectations hold, no issue is recorded, and `withKnownIssue` fails the test: delete the
-/// wrapper then, and turn the matching `Finding-*.cfg` into a `Faithful-*-off.cfg`.
-///
-/// Both pins here drive the real `MediaSessionProxy` and `LoopbackOrigin`; no production seam
-/// was added. The controller findings (#524-#532, #535) are pinned in
-/// `LabstreamTests/PlaybackFormalModelFindingsTests.swift`.
+/// They drive the real `MediaSessionProxy` and `LoopbackOrigin`. The controller findings
+/// (#524-#532, #535) are in `LabstreamTests/PlaybackFormalModelFindingsTests.swift`.
 @Suite("Playback formal-model findings (proxy)", .serialized)
 struct PlaybackFormalModelFindingsTests {
-    /// Proxy-HandlerOutlivesListener (#533). AVPlayer opens a connection to the proxy; Close
-    /// stops the proxy; the connection's request head then completes. `LoopbackOrigin.stop()`
-    /// only cancels the listener, and the per-connection handler `Task` is untracked, so the
-    /// head is still served and the proxy fetches upstream after `stop(generation:)` returned
-    /// (`proxy/Finding-HandlerOutlivesListener.cfg`, `NoFetchAfterStop`).
+    /// Proxy-HandlerOutlivesListener (#533, fixed). AVPlayer opens a connection to the proxy; Close
+    /// stops the proxy; the connection's request head then completes. Stop used to cancel only the
+    /// listener, so the head was still served and fetched upstream
+    /// (`proxy/Faithful-HandlerOutlivesListener-off.cfg`, `NoFetchAfterStop`).
     @Test("#533: a stopped proxy never fetches upstream for a connection accepted before stop")
     func stoppedProxyDoesNotFetchUpstream() async throws {
         let fetches = LockedCount()
@@ -43,26 +37,26 @@ struct PlaybackFormalModelFindingsTests {
         let queue = DispatchQueue(label: "playback-formal-model.client")
         try await Self.waitUntilReady(client, queue: queue)
         defer { client.cancel() }
-        // Let the listener hand the accepted connection to its handler.
-        try await Task.sleep(for: .milliseconds(50))
+        try #require(await eventually { await proxy.status().openConnections == 1 },
+                     "the proxy never accepted the connection")
         await proxy.stop(generation: handle.generation)
         #expect(await proxy.status().isOpen == false)
 
+        let closed = LockedCount()
+        client.receive(minimumIncompleteLength: 1, maximumLength: 1024) { data, _, _, _ in
+            if data == nil { closed.increment() }
+        }
         let head = "GET /start.m3u8 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
         client.send(content: Data(head.utf8), completion: .contentProcessed { _ in })
-        // Wait for the fetch event (sub-millisecond on loopback) with a bounded ceiling so a
-        // future fix that stops serving does not block longer than needed.
-        _ = await fetches.waitForPositive(timeout: .milliseconds(250))
-
-        withKnownIssue("TLA+ finding Proxy-HandlerOutlivesListener (#533): a stopped proxy still serves a connection accepted before stop") {
-            #expect(fetches.value == 0, "the proxy fetched upstream \(fetches.value) time(s) after stop(generation:) returned")
-        }
+        // The client seeing its connection close, without a byte of response, is the end of this
+        // exchange: nothing is left that could still fetch.
+        #expect(await eventually { closed.value == 1 }, "the accepted connection stayed open after stop")
+        #expect(fetches.value == 0, "the proxy fetched upstream \(fetches.value) time(s) after stop(generation:) returned")
     }
 
-    /// Proxy-UpstreamSessionNeverInvalidated (#534). `MediaSessionProxy` invalidates only a
-    /// rotated-out upstream `URLSession`; stop never invalidates the current one, so every
-    /// proxied playback leaves a session (and its delegate) retained until process exit
-    /// (`proxy/Finding-UpstreamSessionNeverInvalidated.cfg`, `UpstreamSessionReleased`).
+    /// Proxy-UpstreamSessionNeverInvalidated (#534, fixed). Only a rotated-out upstream
+    /// `URLSession` was ever invalidated, so every proxied playback left one retained until process
+    /// exit (`proxy/Faithful-UpstreamSessionNeverInvalidated-off.cfg`, `UpstreamSessionReleased`).
     /// Observed through the production initializer's trust delegate, which URLSession tells
     /// when its session becomes invalid.
     @Test("#534: stopping the proxy invalidates its upstream URLSession")
@@ -71,13 +65,10 @@ struct PlaybackFormalModelFindingsTests {
         let proxy = MediaSessionProxy(trustDelegate: delegate)
         let handle = try await proxy.standUpLoopback(
             forStream: try #require(URL(string: "https://upstream.example.invalid/start.m3u8")))
+        #expect(delegate.count == 0)
         await proxy.stop(generation: handle.generation)
-        // Invalidation is reported asynchronously on the session's delegate queue.
-        _ = await delegate.waitForInvalidation(timeout: .milliseconds(100))
-
-        withKnownIssue("TLA+ finding Proxy-UpstreamSessionNeverInvalidated (#534): stop leaves the upstream URLSession valid") {
-            #expect(delegate.invalidated, "the upstream URLSession was not invalidated by stop(generation:)")
-        }
+        #expect(await eventually { delegate.count == 1 },
+                "the upstream URLSession was not invalidated by stop(generation:)")
     }
 
     private static func waitUntilReady(_ connection: NWConnection, queue: DispatchQueue) async throws {
@@ -103,72 +94,8 @@ struct PlaybackFormalModelFindingsTests {
 private final class LockedCount: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
-    private var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     var value: Int { lock.withLock { count } }
     @discardableResult
-    func increment() -> Int {
-        let (updated, pending) = lock.withLock { () -> (Int, [CheckedContinuation<Bool, Never>]) in
-            count += 1
-            let pending = Array(waiters.values)
-            waiters.removeAll()
-            return (count, pending)
-        }
-        for waiter in pending { waiter.resume(returning: true) }
-        return updated
-    }
-    func waitForPositive(timeout: Duration) async -> Bool {
-        let id = UUID()
-        return await withCheckedContinuation { continuation in
-            let alreadyPositive = lock.withLock { () -> Bool in
-                if count > 0 { return true }
-                waiters[id] = continuation
-                return false
-            }
-            if alreadyPositive {
-                continuation.resume(returning: true)
-                return
-            }
-            Task {
-                try? await Task.sleep(for: timeout)
-                let waiter = self.lock.withLock { self.waiters.removeValue(forKey: id) }
-                waiter?.resume(returning: false)
-            }
-        }
-    }
-}
-
-private final class InvalidationObserver: NSObject, URLSessionDelegate, @unchecked Sendable {
-    private let lock = NSLock()
-    private var didInvalidate = false
-    private var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
-    var invalidated: Bool { lock.withLock { didInvalidate } }
-    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
-        let pending = lock.withLock { () -> [CheckedContinuation<Bool, Never>] in
-            didInvalidate = true
-            let pending = Array(waiters.values)
-            waiters.removeAll()
-            return pending
-        }
-        for waiter in pending { waiter.resume(returning: true) }
-    }
-    func waitForInvalidation(timeout: Duration) async -> Bool {
-        let id = UUID()
-        return await withCheckedContinuation { continuation in
-            let alreadyInvalidated = lock.withLock { () -> Bool in
-                if didInvalidate { return true }
-                waiters[id] = continuation
-                return false
-            }
-            if alreadyInvalidated {
-                continuation.resume(returning: true)
-                return
-            }
-            Task {
-                try? await Task.sleep(for: timeout)
-                let waiter = self.lock.withLock { self.waiters.removeValue(forKey: id) }
-                waiter?.resume(returning: false)
-            }
-        }
-    }
+    func increment() -> Int { lock.withLock { count += 1; return count } }
 }
 #endif

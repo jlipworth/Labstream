@@ -51,7 +51,17 @@ final class DownloadTestFiles: Sendable {
         try await body(try makeDirectory(label, downloadsSubdirectory: downloadsSubdirectory))
     }
 
-    init(parent: URL = FileManager.default.temporaryDirectory) throws {
+    /// `native-test-matrix.py` names a folder for each Mac hosted run, checks that it ends up
+    /// empty and removes it. The marker tells it the tests really used that folder.
+    private static let defaultParent: URL = {
+        guard let path = ProcessInfo.processInfo.environment["LABSTREAM_DOWNLOAD_TEST_ROOT"],
+              !path.isEmpty else { return FileManager.default.temporaryDirectory }
+        let parent = URL(fileURLWithPath: path, isDirectory: true)
+        try? Data().write(to: parent.appendingPathComponent(".used"))
+        return parent
+    }()
+
+    init(parent: URL = DownloadTestFiles.defaultParent) throws {
         root = parent.appendingPathComponent("download-test-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         Self.scopes.withLock { $0[root.standardizedFileURL.path] = self }
@@ -74,17 +84,28 @@ final class DownloadTestFiles: Sendable {
             return Array(result)
         }
         for action in actions { await action() }
-        // Detached filesystem handles (e.g. background availability scans or URLSession teardown)
-        // can briefly race `rmdir` on APFS, which Foundation surfaces as Cocoa error 513.
-        for attempt in 0..<5 {
-            guard FileManager.default.fileExists(atPath: root.path) else { break }
-            do {
-                try FileManager.default.removeItem(at: root)
-                break
-            } catch {
-                if attempt == 4 { throw error }
-                try? await Task.sleep(for: .milliseconds(50))
-            }
+        // A task or session callback can still write after the actions above: the index, the
+        // cleanup journal, side assets, range bodies. Removing the root in place then fails when
+        // a folder gains a file while it is being emptied. Foundation reports that ENOTEMPTY as
+        // "Operation not permitted". Every writer uses absolute paths, so renaming the root first
+        // leaves a late write nowhere to land, whichever writer it comes from (#518).
+        guard FileManager.default.fileExists(atPath: root.path) else { return }
+        let removed = root.deletingLastPathComponent()
+            .appendingPathComponent(root.lastPathComponent + "-removed", isDirectory: true)
+        try FileManager.default.moveItem(at: root, to: removed)
+        do {
+            try FileManager.default.removeItem(at: removed)
+        } catch {
+            throw CleanupFailure(
+                leftovers: FileManager.default.subpaths(atPath: removed.path) ?? [], underlying: error)
+        }
+    }
+
+    struct CleanupFailure: Error, CustomStringConvertible {
+        let leftovers: [String]
+        let underlying: any Error
+        var description: String {
+            "Download test root could not be removed. Left behind: \(leftovers). \(underlying)"
         }
     }
 
@@ -195,6 +216,9 @@ final class DownloadTestFiles: Sendable {
         await manager.session.drainRangeIOForTesting()
         await scheduledRefresh?.value
         await manager.drainManagerOperationsForTesting()
+        // Saving the admission order creates missing parent folders, so a late request could bring
+        // the root back after it is removed. Point the file where no folder can exist.
+        manager.admission.attachOrderPersistence(directory: URL(fileURLWithPath: "/dev/null/closed"))
     }
 
     static func withScope(_ body: @Sendable () async throws -> Void) async throws {

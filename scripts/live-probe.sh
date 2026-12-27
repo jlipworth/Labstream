@@ -14,9 +14,9 @@
 #
 # Probes:
 #   decision, download, download-status, offline-playback-decision, optimize,
-#   phase6-download-candidate, playqueue-mutation, plex-browse, plex-timeline,
+#   phase6-download-candidate, playqueue-mutation, plex-browse, plex-identity, plex-timeline,
 #   segment, sidecar-subtitle, subtitle-burn, subtitle-off,
-#   emby, emby-trickplay, jellyfin-browse-timeline
+#   emby, emby-trickplay, jellyfin-browse-timeline, proxy-emby, proxy-plex
 set -euo pipefail
 
 ALL_PROBES=(
@@ -28,6 +28,7 @@ ALL_PROBES=(
   phase6-download-candidate
   playqueue-mutation
   plex-browse
+  plex-identity
   plex-timeline
   segment
   sidecar-subtitle
@@ -36,6 +37,8 @@ ALL_PROBES=(
   emby
   emby-trickplay
   jellyfin-browse-timeline
+  proxy-emby
+  proxy-plex
 )
 
 usage() {
@@ -135,6 +138,12 @@ case "$probe" in
     filter_pattern='^>>> BROWSE|error:|Test run'
     swift_filter='LivePlexBrowseProbe'
     ;;
+  plex-identity)
+    missing_behavior="skip"
+    skip_label="IDENTITY"
+    filter_pattern='^>>> IDENTITY|error:|Test run'
+    swift_filter='LivePlexIdentityProbe'
+    ;;
   plex-timeline)
     filter_pattern='^>>> TIMELINE|error:|Test run'
     swift_filter='LivePlexTimelineProbe'
@@ -181,6 +190,17 @@ case "$probe" in
     skip_label="JELLYFIN"
     filter_pattern='^>>> JELLYFIN|error:|warning: .*Live|Test run'
     swift_filter='LiveJellyfinBrowseTimelineProbe'
+    ;;
+  proxy-emby)
+    env_var="EMBY_LIVE_ENV"
+    default_env="scripts/emby-live.env"
+    example_env="scripts/emby-live.env.example"
+    filter_pattern='^>>> PROXY-EMBY|error:|issue at|Test run'
+    swift_filter='LiveProxyStopProbeTests/emby'
+    ;;
+  proxy-plex)
+    filter_pattern='^>>> PROXY-PLEX|error:|issue at|Test run'
+    swift_filter='LiveProxyStopProbeTests/plex'
     ;;
   *)
     echo "ERROR: unknown live probe '$probe'. Run 'scripts/live-probe.sh --list' for valid names." >&2

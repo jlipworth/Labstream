@@ -16,16 +16,44 @@
       "RotateCAS": "TRUE",
       "CallerCancels": "TRUE",
       "CallerRechecks": "TRUE",
-      "FixCancelHandlers": "FALSE",
-      "FixInvalidateOnStop": "FALSE"
+      "FixCancelHandlers": "TRUE",
+      "FixInvalidateOnStop": "TRUE",
+      "FixOwnPerOpen": "TRUE"
     },
     "invariants": ["TypeOK"]
   },
   "configs": {
+    "Current-ConcurrentStandUp": {
+      "expect": "pass",
+      "constants": {
+        "Controllers": "{c1, c2}",
+        "MaxConns": "1",
+        "AllowReopen": "FALSE"
+      },
+      "invariants": [
+        "TypeOK",
+        "TeardownNotLost",
+        "SingleReachableListener",
+        "CancelHitsOwnListener",
+        "StaleStopIgnored",
+        "RotateRetiresFailedGeneration",
+        "NoFetchAfterStop",
+        "NoAcceptAfterStop",
+        "UpstreamSessionReleased"
+      ]
+    },
     "Current-Controller": {
       "expect": "pass",
       "constants": { "MaxOpens": "1", "RotateBudget": "2", "AllowReopen": "FALSE" },
-      "invariants_add": ["TeardownNotLost", "SingleReachableListener", "CancelHitsOwnListener"]
+      "invariants": [
+        "TypeOK",
+        "TeardownNotLost",
+        "SingleReachableListener",
+        "CancelHitsOwnListener",
+        "NoFetchAfterStop",
+        "NoAcceptAfterStop",
+        "UpstreamSessionReleased"
+      ]
     },
     "Current-Reopen": {
       "expect": "pass",
@@ -35,7 +63,10 @@
         "SingleReachableListener",
         "CancelHitsOwnListener",
         "StaleStopIgnored",
-        "RotateRetiresFailedGeneration"
+        "RotateRetiresFailedGeneration",
+        "NoFetchAfterStop",
+        "NoAcceptAfterStop",
+        "UpstreamSessionReleased"
       ]
     },
     "Deep-Reopen": {
@@ -48,37 +79,70 @@
         "SingleReachableListener",
         "CancelHitsOwnListener",
         "StaleStopIgnored",
-        "RotateRetiresFailedGeneration"
+        "RotateRetiresFailedGeneration",
+        "NoFetchAfterStop",
+        "NoAcceptAfterStop",
+        "UpstreamSessionReleased"
       ]
+    },
+    "Faithful-AcceptAfterStop-off": {
+      "expect": "violation NoAcceptAfterStop",
+      "constants": { "MaxOpens": "1", "RotateBudget": "2", "AllowReopen": "FALSE", "FixCancelHandlers": "FALSE" },
+      "invariants_add": ["NoAcceptAfterStop"]
+    },
+    "Faithful-ConcurrentStandUpCancelsOther-off": {
+      "expect": "violation CancelHitsOwnListener",
+      "constants": {
+        "Controllers": "{c1, c2}",
+        "MaxConns": "1",
+        "AllowReopen": "FALSE",
+        "FixOwnPerOpen": "FALSE"
+      },
+      "invariants_add": ["CancelHitsOwnListener"]
+    },
+    "Faithful-ConcurrentStandUpLeaksListener-off": {
+      "expect": "violation SingleReachableListener",
+      "constants": {
+        "Controllers": "{c1, c2}",
+        "MaxConns": "1",
+        "AllowReopen": "FALSE",
+        "FixOwnPerOpen": "FALSE"
+      },
+      "invariants_add": ["SingleReachableListener"]
+    },
+    "Faithful-HandlerOutlivesListener-SessionOnly-off": {
+      "expect": "violation NoFetchAfterStop",
+      "note": "Invalidating a shared session is not enough: after a re-open the old handler fetches on the new one.",
+      "constants": { "FixCancelHandlers": "FALSE", "FixOwnPerOpen": "FALSE" },
+      "invariants_add": ["NoFetchAfterStop"]
+    },
+    "Faithful-HandlerOutlivesListener-off": {
+      "expect": "violation NoFetchAfterStop",
+      "note": "The code before #533 and #534.",
+      "constants": {
+        "MaxOpens": "1",
+        "RotateBudget": "2",
+        "AllowReopen": "FALSE",
+        "FixCancelHandlers": "FALSE",
+        "FixInvalidateOnStop": "FALSE",
+        "FixOwnPerOpen": "FALSE"
+      },
+      "invariants_add": ["NoFetchAfterStop"]
     },
     "Faithful-RotateFenced-off": {
       "expect": "violation RotateRetiresFailedGeneration",
-      "constants": { "RotateFenced": "FALSE" },
+      "note": "Needs the shared SessionBox the code had then: another session's handler does the stale rotate.",
+      "constants": { "RotateFenced": "FALSE", "FixOwnPerOpen": "FALSE" },
       "invariants_add": ["RotateRetiresFailedGeneration"]
     },
-    "Finding-AcceptAfterStop": {
-      "expect": "violation NoAcceptAfterStop",
-      "constants": { "MaxOpens": "1", "RotateBudget": "2", "AllowReopen": "FALSE" },
-      "invariants_add": ["NoAcceptAfterStop"]
-    },
-    "Finding-ConcurrentStandUpCancelsOther": {
-      "expect": "violation CancelHitsOwnListener",
-      "constants": { "Controllers": "{c1, c2}", "MaxConns": "1", "AllowReopen": "FALSE" },
-      "invariants_add": ["CancelHitsOwnListener"]
-    },
-    "Finding-ConcurrentStandUpLeaksListener": {
-      "expect": "violation SingleReachableListener",
-      "constants": { "Controllers": "{c1, c2}", "MaxConns": "1", "AllowReopen": "FALSE" },
-      "invariants_add": ["SingleReachableListener"]
-    },
-    "Finding-HandlerOutlivesListener": {
-      "expect": "violation NoFetchAfterStop",
-      "constants": { "MaxOpens": "1", "RotateBudget": "2", "AllowReopen": "FALSE" },
-      "invariants_add": ["NoFetchAfterStop"]
-    },
-    "Finding-UpstreamSessionNeverInvalidated": {
+    "Faithful-UpstreamSessionNeverInvalidated-off": {
       "expect": "violation UpstreamSessionReleased",
-      "constants": { "MaxOpens": "1", "RotateBudget": "2", "AllowReopen": "FALSE" },
+      "constants": {
+        "MaxOpens": "1",
+        "RotateBudget": "2",
+        "AllowReopen": "FALSE",
+        "FixInvalidateOnStop": "FALSE"
+      },
       "invariants_add": ["UpstreamSessionReleased"]
     },
     "Liveness-Controller": {
@@ -98,14 +162,6 @@
       "constants": { "ReopenStopsPrior": "FALSE" },
       "invariants_add": ["SingleReachableListener"]
     },
-    "Mutant-SilentPeer": {
-      "expect": "violation TEMPORAL",
-      "note": "Withdraw only the assumption that the client sends a head or closes.",
-      "specification": "SilentPeerSpec",
-      "constants": { "MaxOpens": "1", "MaxConns": "1" },
-      "invariants": ["TypeOK"],
-      "properties": ["HandlersFinish"]
-    },
     "Mutant-ReopenKeepsListener-Liveness": {
       "expect": "violation TEMPORAL",
       "specification": "FairSpec",
@@ -114,8 +170,17 @@
     },
     "Mutant-RotateUnconditional": {
       "expect": "violation RotateRetiresFailedGeneration",
-      "constants": { "RotateCAS": "FALSE" },
-      "invariants_add": ["RotateRetiresFailedGeneration"]
+      "constants": { "RotateCAS": "FALSE", "FixOwnPerOpen": "FALSE" },
+      "invariants_add": ["RotateRetiresFailedGeneration"],
+      "note": "Needs a shared SessionBox: with one per open, the connection actor alone already orders the rotates."
+    },
+    "Mutant-SilentPeer": {
+      "expect": "violation TEMPORAL",
+      "note": "Withdraw only the assumption that the client sends a head or closes.",
+      "specification": "SilentPeerSpec",
+      "constants": { "MaxOpens": "1", "MaxConns": "1" },
+      "invariants": ["TypeOK"],
+      "properties": ["HandlersFinish"]
     },
     "Mutant-StaleStopCancelsListener": {
       "expect": "violation CancelHitsOwnListener",
@@ -150,52 +215,9 @@
       },
       "properties": ["TeardownCompletes"]
     },
-    "Proposed-Controller": {
-      "expect": "pass",
-      "constants": {
-        "MaxOpens": "1",
-        "RotateBudget": "2",
-        "AllowReopen": "FALSE",
-        "FixCancelHandlers": "TRUE",
-        "FixInvalidateOnStop": "TRUE"
-      },
-      "invariants": [
-        "TypeOK",
-        "TeardownNotLost",
-        "SingleReachableListener",
-        "CancelHitsOwnListener",
-        "NoFetchAfterStop",
-        "NoAcceptAfterStop",
-        "UpstreamSessionReleased"
-      ]
-    },
-    "Proposed-Fixes": {
-      "expect": "pass",
-      "constants": { "FixCancelHandlers": "TRUE", "FixInvalidateOnStop": "TRUE" },
-      "invariants": [
-        "TypeOK",
-        "TeardownNotLost",
-        "SingleReachableListener",
-        "CancelHitsOwnListener",
-        "StaleStopIgnored",
-        "RotateRetiresFailedGeneration",
-        "NoFetchAfterStop",
-        "NoAcceptAfterStop",
-        "UpstreamSessionReleased"
-      ]
-    },
-    "Proposed-Liveness": {
-      "expect": "pass",
-      "specification": "FairSpec",
-      "constants": { "MaxConns": "2", "FixCancelHandlers": "TRUE", "FixInvalidateOnStop": "TRUE" },
-      "properties": ["HandlersFinish", "StoppedListenerDies", "TeardownCompletes"]
-    },
     "Witness-RetryAfterRotation": {
       "expect": "violation NoStaleRetry",
-      "constants": {
-        "MaxConns": "2",
-        "MaxOpens": "1"
-      },
+      "constants": { "MaxConns": "2", "MaxOpens": "1" },
       "invariants": ["TypeOK", "NoStaleRetry"]
     }
   }

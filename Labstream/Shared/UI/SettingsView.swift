@@ -535,6 +535,7 @@ struct SettingsView: View {
                     LabeledContent("Connection", value: url.absoluteString)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .onChange(of: url) { connectionStatus = .unknown }
                     connectionStatusRow
                 }
                 Button {

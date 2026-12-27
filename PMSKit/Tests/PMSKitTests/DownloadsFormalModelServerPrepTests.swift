@@ -8,10 +8,7 @@ import Testing
 /// The first tests hold today: each one ties a branch of the model to the policy that decides it,
 /// so a policy change that the model does not follow fails here as well as in the drift guard.
 ///
-/// The last test is finding S1. It states the behaviour the design wants and is wrapped in
-/// `withKnownIssue`, so the suite stays green while the finding is open. When a fix lands the
-/// expectation holds, no issue is recorded, and `withKnownIssue` fails the test: delete the
-/// wrapper then, and flip the `server-prep/Finding-S1-*.cfg` configs to `EXPECT: pass`.
+/// The last tests pin the fix for finding S1 (#478). `Faithful-S1-*.cfg` turns each half off.
 @Suite("Downloads formal model: server preparation")
 struct DownloadsFormalModelServerPrepTests {
     private typealias R = DownloadLifecycleReducer
@@ -257,51 +254,55 @@ struct DownloadsFormalModelServerPrepTests {
         }
     }
 
-    // MARK: - Finding S1
+    // MARK: - S1 (#478)
 
-    /// S1. A Plex optimize job is rendering. The prep row fails while the job runs on: three
-    /// rejected credentials (`PlexOptimizePollHealthPolicy.failAuthDead`), or a create whose
-    /// response was lost. The user signs in again and taps Retry. Retry removes the row
-    /// (`retry_replace`) and starts a new attempt under a new queue title, and journals nothing
-    /// for the old title. The new attempt finds no finished render and no item under its own
-    /// title, so it creates a second job. The first job is cancelled only if that create's
-    /// best-effort stale sweep lists the queue; until then it has no durable cancel, and if it
-    /// finishes first the replacement adopts its render and leaves the second job rendering.
-    ///
-    /// The Emby lane already avoids this: a failed row that still names a job resumes polling it.
+    /// `UserRetry`. A Plex optimize job is rendering. The prep row fails while the job runs on:
+    /// three rejected credentials (`PlexOptimizePollHealthPolicy.failAuthDead`), or a create whose
+    /// response was lost. Retry used to remove the row and its queue title with nothing recorded,
+    /// and the new attempt created a second job. It now goes on polling the job, as Emby does, and
+    /// replaces it only when it is proven unusable, after journaling any cancel still owed.
     @Test("S1: Retry of a failed Plex prep row does not abandon its running job without a durable cancel")
     func retryOfFailedPlexPrepKeepsOrCancelsItsJob() throws {
+        typealias P = PlexPrepJobPolicy
         let failed = plexPrepRecord(status: .failed)
-
-        // Holds today: the failed row still owes the cancel of its queue item on Delete, the
-        // Emby lane resumes a failed row's job, and once the row is gone its running item is
-        // "stale" to the next create's sweep.
         #expect(DownloadDeletePolicy.plexOptimizeCleanupQueueTitle(for: failed) == Self.queueTitle)
-        #expect(DownloadRetryPreparationPolicy.shouldResumePausedEmbyConvert(
-            status: .failed, resumeMode: .serverPrepThenStatic, isEmbyRecord: true,
-            hasEmbyConvertJobID: true))
-        let queue = BackgroundProcessingItems(items: [
-            .init(id: "1", title: Self.queueTitle, state: "processing"),
-        ])
-        #expect(queue.staleItemIDs(marker: "[Labstream ", protectedTitles: []) == ["1"])
 
-        // The decision is inline in app code, with no PMSKit policy to call. Until the fix
-        // extracts one, pin the shape of the Plex retry branch: everything between the choice
-        // of the optimize target and the removal of the failed row.
+        // PlexReattach / PlexReplaces.
+        for job in [P.Job.unfinished(itemID: 1), .unavailable] {
+            #expect(P.retry(job: job, outputProvenMissing: false, createDispatchedAt: 0,
+                            now: 1_000_000) == .reattach)
+        }
+        #expect(P.retry(job: .failed, outputProvenMissing: false, createDispatchedAt: 0,
+                        now: 1_000_000) == .replace)
+        #expect(P.replacementOwesCancel(job: .failed, createWasDispatched: true))
+        #expect(P.replacementOwesCancel(job: .absent, createWasDispatched: true))
+        #expect(R.reduce(DownloadLifecycleState(lifecycle: .failed), .retry(.prepReattach),
+                         facts: DownloadRowFacts(route: .plexPrep)).state?.lifecycle == .admitted)
+
+        // The app asks before it replaces, and journals before it removes the row.
         let branch = try #require(Self.appSource(
             in: "Labstream/Capabilities/Downloads/Core/DownloadManager.swift",
-            from: "DownloadBackendRetryIntentPolicy.plexPersistedOptimizeTarget(for: record)",
+            from: "    private func retryRecordAsync(",
             through: "context: \"retry_replace\""))
+        let lookup = try #require(branch.range(of: "self.lookUpPlexPrepJob("))
+        let reattach = try #require(branch.range(of: "self.resumePausedPlexServerPrep(record: record"))
+        let journal = try #require(branch.range(of: "guard await self.journalReplacedPlexPrepJob("))
+        let removal = try #require(branch.range(of: "self.removeAttempt(retryAttemptKey"))
+        #expect(lookup.lowerBound < reattach.lowerBound)
+        #expect(reattach.lowerBound < journal.lowerBound)
+        #expect(journal.lowerBound < removal.lowerBound)
+    }
 
-        withKnownIssue("TLA+ finding S1 (#478): Plex Retry orphans the failed attempt's running optimize job") {
-            // Either remedy satisfies the model: reattach to the job the row still names, or
-            // journal its cancel before the row and its queue title are removed.
-            let reattaches = branch.contains(".prepReattach")
-            let journalsCancel = branch.contains("makePlexOptimizeCleanupIntent")
-                || branch.contains("journalCleanupAbandonment")
-            #expect(reattaches || journalsCancel,
-                    "the failed row is removed with nothing recorded for its optimize queue item")
-        }
+    /// `Handoff`: a row that adopts another client's render journals the cancel of its own
+    /// unfinished job before the write that turns it into a static download.
+    @Test("S1: A hand-off that adopts another render journals the cancel of the row's own job first")
+    func handoffJournalsItsUnusedJob() throws {
+        let body = try #require(Self.appSource(
+            in: "Labstream/Capabilities/Downloads/Core/DownloadManager+PlexOptimize.swift",
+            from: "    func startOptimizedPartDownload(", through: "\n    }\n"))
+        let journal = try #require(body.range(of: "try await journalUnusedPlexPrepJob("))
+        let commit = try #require(body.range(of: "try await replacePlexOptimizeRecord("))
+        #expect(journal.lowerBound < commit.lowerBound)
     }
 
     private static func appSource(in relativePath: String, from: String, through: String) -> String? {

@@ -533,7 +533,8 @@ struct P5SessionTransportTests {
     }
 
     private func withSession(_ body: (BackgroundDownloadSession, DownloadStore, TestHeldURLRequests) async throws -> Void) async throws {
-        let directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent("p5-\(UUID().uuidString)")
+        let directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent(
+            "p5-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         let requests = TestHeldURLRequests()

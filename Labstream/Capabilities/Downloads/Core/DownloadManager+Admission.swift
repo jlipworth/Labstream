@@ -214,7 +214,7 @@ extension DownloadManager {
               await applyLifecycleEvent(.admissionGranted, for: key, context: "admission_granted"),
               let granted = store.record(for: key),
               admission.isCurrent(record.ratingKey, generation: generation), store.attemptAdmitsWork(key) else { return }
-        await startPlannedRecord(granted)
+        await startPlannedRecord(granted, generation: generation)
     }
 
     /// Classify a supervised start after its async work finished (P4.4). Never rewrites a row the
@@ -544,15 +544,15 @@ extension DownloadManager {
     /// original is definitively unsupported (the row fails visibly), or the resolved lane is full.
     func resolveUnresolvedOriginalRoute(_ record: DownloadRecord, item: MediaItem,
                                         backend: DownloadBackendKind,
-                                        planner: DownloadItemPlanner) async -> DownloadIntentChoice? {
-        let generation = admission.supervised[record.ratingKey]?.generation
+                                        planner: DownloadItemPlanner,
+                                        generation: UUID) async -> DownloadIntentChoice? {
         let options = await planner.options(
             for: item, preferredAudioLanguage: preferencesDefaults.string(
                 forKey: PlaybackPreferences.Keys.preferredAudioLanguage),
             existingVersionDiscovery: .fetchOnce, backend: backend)
         // The probe suspended: a pause, delete or newer grant since then wins.
         guard let key = attemptKey(for: record), store.attemptAdmitsWork(key),
-              let generation, admission.isCurrent(record.ratingKey, generation: generation),
+              admission.isCurrent(record.ratingKey, generation: generation),
               store.lifecycleState(for: key)?.lifecycle == .admitted else { return nil }
         let choice: DownloadIntentChoice
         switch SeasonDownloadOriginalQualityPolicy.resolve(

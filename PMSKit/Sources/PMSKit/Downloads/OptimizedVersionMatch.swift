@@ -29,13 +29,20 @@ public enum OptimizedVersionMatch {
     /// trailing id proves the render belongs to the job this attempt created — independent of how
     /// closely the encoder honoured the requested bitrate.
     public static func isOwnJobPart(_ part: Part, jobID: Int) -> Bool {
-        guard let file = part.file else { return false }
+        renderJobToken(of: part).map { $0 == String(jobID) } ?? false
+    }
+
+    /// The queue item id in the part's render folder, or nil when the folder does not carry one.
+    public static func renderJobID(of part: Part) -> Int? {
+        renderJobToken(of: part).flatMap { Int($0) }
+    }
+
+    private static func renderJobToken(of part: Part) -> Substring? {
+        guard let file = part.file else { return nil }
         let components = file.split(whereSeparator: { $0 == "/" || $0 == "\\" })
         guard components.count >= 3,
-              components[components.count - 3].lowercased() == "plex versions",
-              let trailingToken = components[components.count - 2].split(separator: " ").last
-        else { return false }
-        return trailingToken == String(jobID)
+              components[components.count - 3].lowercased() == "plex versions" else { return nil }
+        return components[components.count - 2].split(separator: " ").last
     }
 
     /// The NEW, locally playable part rendered by this attempt's own queue item, if present.

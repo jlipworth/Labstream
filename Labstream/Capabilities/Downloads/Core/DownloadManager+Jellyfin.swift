@@ -156,7 +156,7 @@ extension DownloadManager {
                     maxStaticBitrate: max(profile.videoBitrateBps, 200_000_000),
                     audioStreamIndex: audioStreamIndex)
                 let decision = try await MediaBrowserDownloadNegotiator.negotiate(
-                    request: { infoReq }, send: { try await ServerSession.shared.data(for: $0) },
+                    request: { infoReq }, send: { try await appModel.mediaBrowserSession.data(for: $0) },
                     decode: JellyfinPlaybackInfoResponse.decode,
                     decide: { try JellyfinPlayback.downloadDecision(response: $0,
                         preferredMediaSourceId: jellyfinMediaSourceID, audioStreamIndex: audioStreamIndex) })
@@ -204,7 +204,7 @@ extension DownloadManager {
                     maxStaticBitrate: 200_000_000,
                     audioStreamIndex: audioStreamIndex)
                 let decision = try await MediaBrowserDownloadNegotiator.negotiate(
-                    request: { infoReq }, send: { try await ServerSession.shared.data(for: $0) },
+                    request: { infoReq }, send: { try await appModel.mediaBrowserSession.data(for: $0) },
                     decode: JellyfinPlaybackInfoResponse.decode,
                     decide: { try JellyfinPlayback.downloadDecision(response: $0,
                         preferredMediaSourceId: jellyfinMediaSourceID, audioStreamIndex: audioStreamIndex) })
@@ -272,7 +272,11 @@ extension DownloadManager {
                 return
             }
         } catch {
-            guard mediaBrowserSessionIsCurrent(backendSession), store.ownsAttempt(attemptKey) else {
+            // Owning the attempt is not enough: Pause then Resume keeps it until the new start
+            // seeds its own, and this older failure must not decide that row (#622).
+            guard mediaBrowserSessionIsCurrent(backendSession),
+                  startAttemptStillCurrent(startAttempt, backend: "Jellyfin",
+                                           phase: "negotiation_failed") else {
                 jellyfinPlaySessionByAttempt.removeValue(forKey: attemptKey)
                 await stopSupersededMediaBrowserEncoder(attemptKey: attemptKey, ratingKey: ratingKey,
                                                   playSessionID: mintedPlaySessionId,

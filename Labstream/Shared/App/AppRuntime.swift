@@ -60,6 +60,7 @@ struct AppRuntime {
         #else
         let authManager = AuthManager(appModel: model, keychain: keychain)
         #endif
+        if !AppLaunchMode.isUnitTestHost { authManager.watchNetwork() }
         let artworkPipeline = ArtworkPipeline()
         Task.detached(priority: .utility) { ServerSession.clearSavedRequestsOnce() }
 
