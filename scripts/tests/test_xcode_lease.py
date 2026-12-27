@@ -4,14 +4,17 @@ import json
 import os
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
+import xcode_lease
 from xcode_lease import FD_ENV, TOKEN_ENV, acquire, status
 
 CLI = [sys.executable, str(SCRIPTS / "xcodebuild-lease.py")]
@@ -25,6 +28,16 @@ with Path("inside").open("x"):
     sys.stdin.read()
 Path("inside").unlink()
 """
+# Run the CLI as Apple's Python 3.9 would: time.monotonic() starts near zero in each process.
+PRIVATE_CLOCK = """
+import runpy, sys, time
+real, base = time.monotonic_ns, time.monotonic_ns()
+time.monotonic_ns = lambda: real() - base
+time.monotonic = lambda: (real() - base) / 1e9
+sys.argv = sys.argv[1:]
+sys.path.insert(0, str(__import__("pathlib").Path(sys.argv[0]).parent))
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
 
 
 class LeaseQueueTests(unittest.TestCase):
@@ -35,11 +48,17 @@ class LeaseQueueTests(unittest.TestCase):
         self.order = self.root / "order"
         self.order.touch()
 
-    def request(self, lane, timeout=None):
+    def enterContext(self, cm):  # Python 3.9 and 3.10 don't have it.
+        value = cm.__enter__()
+        self.addCleanup(cm.__exit__, None, None, None)
+        return value
+
+    def request(self, lane, timeout=None, private_clock=False):
         options = [] if timeout is None else ["--wait-timeout", str(timeout)]
         env = {k: v for k, v in os.environ.items() if k not in (FD_ENV, TOKEN_ENV)}
         proc = self.enterContext(subprocess.Popen(
-            [*CLI, "--lock", self.lock, "run", "--lane", lane, *options,
+            [sys.executable, *(["-c", PRIVATE_CLOCK] if private_clock else []), CLI[1],
+             "--lock", self.lock, "run", "--lane", lane, *options,
              "--", sys.executable, "-c", COMMAND, lane, "private-argument"],
             cwd=self.root, env=env, text=True, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE))
@@ -174,3 +193,190 @@ class LeaseQueueTests(unittest.TestCase):
         self.finish(first)
         self.finish(second)
         self.assertEqual(status(self.lock), {"active": False, "owner": None, "queue": []})
+
+    def test_waiters_with_different_monotonic_starts_keep_their_order(self):
+        with acquire(self.lock, "holder", 0):
+            waiters = []
+            for lane, private in (("first", False), ("second", True), ("third", False), ("fourth", True)):
+                waiters.append(self.request(lane, private_clock=private))
+                snapshot = self.queued(*waiters)
+            time.sleep(.3)
+            snapshot = status(self.lock)
+            self.assertTrue(all(w["waited_seconds"] >= .3 for w in snapshot["queue"]), snapshot)
+        for proc in waiters:
+            self.finish(proc)
+        self.assertEqual(self.order.read_text().split(), ["first", "second", "third", "fourth"])
+
+    def test_ticket_from_an_older_copy_on_python_3_9_keeps_its_place(self):
+        with acquire(self.lock, "holder", 0):
+            newer = self.request("newer")
+            self.queued(newer)
+            # The older copy counts from its own start, so its deadline looks long past.
+            ticket = self.directory / f"{20_000_000:020d}-old.wait"
+            with ticket.open("w") as old:
+                fcntl.flock(old, fcntl.LOCK_EX)
+                json.dump({"pid": 1, "lane": "old", "started": .02, "deadline": 60.02}, old)
+                old.flush()
+                last = self.request("last")
+                deadline = time.monotonic() + 5
+                while len(status(self.lock)["queue"]) < 3 and time.monotonic() < deadline:
+                    time.sleep(.01)
+                queue = status(self.lock)["queue"]
+                self.assertEqual([w["lane"] for w in queue], ["newer", "old", "last"])
+                self.assertLess(queue[1]["waited_seconds"], 10)
+                # It still expires once it has really waited past its timeout.
+                os.utime(ticket, (time.time() - 61,) * 2)
+                self.assertEqual([w["lane"] for w in status(self.lock)["queue"]], ["newer", "last"])
+                self.assertFalse(ticket.exists())
+        self.finish(newer)
+        self.finish(last)
+
+
+class LeaseLogTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.lock = self.root / "xcode.lease"
+        self.log = self.root / "xcode-lease-log.jsonl"
+        self.env = {k: v for k, v in os.environ.items() if k not in (FD_ENV, TOKEN_ENV)}
+
+    def start(self, code, *options):
+        proc = subprocess.Popen([*CLI, "--lock", self.lock, "run", "--lane", "job", *options,
+                                 "--", sys.executable, "-c", code, "private-argument"],
+                                env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: (proc.kill(), proc.wait()) if proc.poll() is None else None)
+        return proc
+
+    def run_job(self, code="pass", *options):
+        return self.start(code, *options).wait(timeout=15)
+
+    def records(self):
+        return [json.loads(line) for line in self.log.read_text().split("\n") if line]
+
+    def summary(self):
+        return subprocess.check_output([*CLI, "--lock", self.lock, "status", "--today"],
+                                       env=self.env, text=True, timeout=5)
+
+    def test_jobs_timeouts_and_cancelled_waits_are_logged(self):
+        self.assertEqual(self.run_job("raise SystemExit(7)"), 7)
+        self.assertEqual(self.run_job("import os; os.kill(os.getpid(), 9)"), 137)
+        with acquire(self.lock, "holder", 0):
+            self.assertEqual(self.run_job("pass", "--wait-timeout", "0"), 75)
+            self.assertEqual(self.run_job("pass", "--wait-timeout", ".2"), 75)
+            cancelled = self.start("pass")
+            deadline = time.monotonic() + 5
+            while not status(self.lock)["queue"] and time.monotonic() < deadline:
+                time.sleep(.01)
+            cancelled.terminate()
+            self.assertEqual(cancelled.wait(timeout=5), 130)
+            # A nested wrapper reuses the lease, so it isn't a separate job.
+            subprocess.run([*CLI, "--lock", self.lock, "run", "--", sys.executable, "-c", "pass"],
+                           pass_fds=(int(os.environ[FD_ENV]),), check=True, timeout=5)
+        records = self.records()
+        self.assertEqual([(r["lane"], r["exit_code"], r["started"] is not None) for r in records],
+                         [("job", 7, True), ("job", 137, True), ("job", 75, False), ("job", 130, False),
+                          ("holder", None, True)])
+        for record in records:
+            self.assertEqual(set(record), {"lane", "asked", "started", "ended", "exit_code"})
+            self.assertLessEqual(record["asked"], record["started"] or record["ended"])
+            self.assertLessEqual(record["started"] or record["asked"], record["ended"])
+        self.assertNotIn("private-argument", self.log.read_text())
+        self.assertNotIn(str(self.root), self.log.read_text())
+        self.assertEqual(stat.S_IMODE(self.log.stat().st_mode), 0o600)
+
+    def test_unusable_log_never_changes_a_job(self):
+        elsewhere = self.root / "elsewhere"
+        for make in (self.log.mkdir, lambda: self.log.symlink_to(elsewhere), lambda: os.mkfifo(self.log)):
+            make()
+            self.assertEqual(self.run_job("raise SystemExit(7)"), 7)
+            self.assertIn("Held today", self.summary())
+            self.log.rmdir() if self.log.is_dir() else self.log.unlink()
+        self.assertFalse(elsewhere.exists())
+        with mock.patch.object(xcode_lease.os, "write", side_effect=OSError), acquire(self.lock, "full", 0):
+            pass
+        self.log.write_bytes(b'\xff\n[]\n{"lane": 1}\n{"lane": "cut sho')
+        self.assertEqual(self.run_job(), 0)
+        self.assertIn("by 1 job(s)", self.summary())
+        with mock.patch.object(Path, "read_text", side_effect=PermissionError):
+            self.assertIn("can't be read (PermissionError)", xcode_lease.today(self.lock))
+
+    def test_interrupt_while_logging_keeps_the_jobs_exit_code(self):
+        def interrupt(*_):
+            raise KeyboardInterrupt
+
+        previous = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, previous)
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(xcode_lease, "_log", side_effect=interrupt):
+            for code in (0, 7):
+                self.assertEqual(xcode_lease.main(["--lock", str(self.lock), "run", "--", sys.executable,
+                                                   "-c", f"raise SystemExit({code})"]), code)
+
+    def test_python_callers_log_failures(self):
+        for error, code in ((SystemExit("failed"), 1), (SystemExit(3), 3), (SystemExit(), 0), (RuntimeError(), 1)):
+            with self.assertRaises(type(error)), acquire(self.lock, "caller", 0):
+                raise error
+            self.assertEqual(self.records()[-1]["exit_code"], code)
+        with acquire(self.lock, "caller", 0, {"exit_code": 65}):
+            pass
+        self.assertEqual(self.records()[-1]["exit_code"], 65)
+
+    def test_today_ignores_the_owner_file_of_an_ended_job(self):
+        with acquire(self.lock, "ended", 0):
+            pass
+        with self.lock.open("r+") as probe:  # As a concurrent status call would.
+            fcntl.flock(probe, fcntl.LOCK_EX)
+            self.assertTrue(status(self.lock)["active"])
+            self.assertNotIn("still running", self.summary())
+
+    def test_concurrent_lines_stay_whole_and_rotation_bounds_the_log(self):
+        code = """
+import sys
+from pathlib import Path
+import xcode_lease
+xcode_lease.LOG_BYTES = int(sys.argv[2])
+for number in range(200):
+    xcode_lease._log(Path(sys.argv[1]), {"writer": sys.argv[3], "number": number})
+"""
+        older = Path(f"{self.log}.1")
+        for limit in (1_000_000, 20_000, 2_000):
+            writers = [subprocess.Popen([sys.executable, "-c", code, self.lock, str(limit), str(n)],
+                                        env={**self.env, "PYTHONPATH": str(SCRIPTS)}) for n in range(4)]
+            self.assertEqual([w.wait(timeout=20) for w in writers], [0] * 4)
+            files = [f for f in (self.log, older) if f.exists()]
+            records = [json.loads(line) for f in files for line in f.read_text().split("\n") if line]
+            if limit > 20_000:  # Nothing is lost before the older file is replaced.
+                self.assertEqual(len({(r["writer"], r["number"]) for r in records}), 800)
+            for file in files:
+                self.assertLess(file.stat().st_size, limit + 1_000)
+                file.unlink()
+
+    def test_today_reports_totals_and_warnings(self):
+        now = time.mktime((2026, 1, 15, 12, 0, 0, 0, 0, -1))
+        midnight, minute = now - 12 * 3600, 60
+
+        def write(*jobs):
+            self.log.write_text("".join(json.dumps(dict(zip(
+                ("lane", "asked", "started", "ended", "exit_code"), (*job, 0)))) + "\n" for job in jobs))
+            with mock.patch.object(xcode_lease.time, "time", return_value=now):
+                return xcode_lease.today(self.lock)
+
+        self.assertEqual(write(), "Held today: 0m 00s by 0 job(s)\nWaits: none logged")
+        text = write(("yesterday", midnight - 7200, midnight - 7000, midnight - 10),
+                     ("iphone-ui-full", midnight - 600, midnight - 600, midnight + 10 * minute),
+                     ("build", now - 3600, now - 3600 + 2 * minute, now - 3600 + 22 * minute),
+                     ("gave-up", now - 1200, None, now - 600))
+        self.assertIn("Held today: 30m 00s by 2 job(s)", text)  # Only the part after midnight.
+        self.assertIn("Waits: median 6m 00s, longest 10m 00s, from 2 request(s)", text)
+        self.assertIn("  20m 00s  build  (11:02 to 11:22)", text)
+        self.assertIn("Warning: held longer than 15m 00s: 20m 00s  build", text)
+        self.assertIn("Warning: the median wait is longer than 5m 00s.", text)
+        self.assertNotIn("held longer than 25m", text)
+        self.assertNotIn("yesterday", text)
+        self.assertIn("Warning: held longer than 25m 00s", write(("tvos-ui-full", now - 1600, now - 1600, now)))
+        self.assertNotIn("Warning", write(("fixture-simulator-iphone", now - 1200, now - 1200, now)))
+        self.assertNotIn("Warning", write(("build", now - 600, now - 600, now)))
+
+        with acquire(self.lock, "current", 0):
+            self.assertRegex(xcode_lease.today(self.lock), r"current  \(\d\d:\d\d to still running\)")

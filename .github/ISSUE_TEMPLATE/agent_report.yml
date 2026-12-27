@@ -1,0 +1,80 @@
+name: Agent-assisted report
+description: Filed by your coding agent after it followed the triage playbook. Writing it yourself? Use the bug report form.
+labels: ["bug", "needs-triage", "via-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is the layout the
+        [triage playbook](https://github.com/jlipworth/Labstream/blob/main/.github/triage/PLAYBOOK.md)
+        asks agents to follow. Report one problem per issue. Everything here is public, so remove
+        tokens, server names and addresses, usernames, media titles and file paths.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The problem in the user's own words, and what they expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The shortest steps that show it, how often it happens, and whether it started after an update.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: One item per line. Write "unknown" instead of guessing.
+      value: |
+        - Labstream version, build and install source:
+        - Device and OS version:
+        - Backend and server version:
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Area and impact
+      description: Which part of the app is affected, how badly, and any workaround.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnosis
+    attributes:
+      label: Diagnosis
+      description: What the agent found. Say what was reproduced, what was only read from code, and what is a guess.
+    validations:
+      required: false
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence (redacted)
+      description: The redacted diagnostic report or the few lines that matter. No raw logs or crash files.
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: related
+    attributes:
+      label: Related issues
+      description: Similar issues, and why this is not a duplicate.
+    validations:
+      required: false
+  - type: input
+    id: agent
+    attributes:
+      label: Filed by
+      description: The agent and model that helped write this report.
+      placeholder: Claude Code (model name), following the triage playbook
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy-ack
+    attributes:
+      label: Privacy check
+      options:
+        - label: I read the whole report, approve posting it publicly, and have removed anything private.
+          required: true
