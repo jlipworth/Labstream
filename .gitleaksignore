@@ -1,4 +1,18 @@
-# Exact fingerprints for two reviewed synthetic tvOS debug fixture values.
-# Re-keyed after the pre-publication history rewrite; do not broaden these ignores.
+# Findings reviewed as false positives. Each needs a reason and the full fingerprint that
+# scripts/ci-gitleaks.sh prints (commit:file:rule:line). Never list a path or a real secret, even a
+# rotated one. A value that stays in the tree belongs in the .gitleaks.toml allowlist instead.
+
+# Made-up ratingKey of a tvOS UI fixture episode, since removed. Not an API key.
+208c1bbdeb822fbf69309188564720b9f62c3f8f:Labstream/Shared/Debug/DebugUIFixtureCatalog.swift:generic-api-key:36
+
+# Made-up ratingKey of a tvOS UI fixture episode, since removed. Not an API key.
+208c1bbdeb822fbf69309188564720b9f62c3f8f:Labstream/Shared/Debug/DebugUIFixtureCatalog.swift:generic-api-key:40
+
+# Made-up access token of the Emby browse benchmark server, since removed.
+9153fd6fc0f3b60afcd01168de21f3f77d053b16:scripts/perf-emby-browse-fixture.py:labstream-plex-token:34
+
+# Made-up ratingKey of a tvOS UI fixture episode, since removed. Not an API key.
 cb28335fde2dd0194b1beaddcab62183268f2d6e:Labstream/Platforms/tvOS/Debug/TVUIFixtureCatalog.swift:generic-api-key:36
+
+# Made-up ratingKey of a tvOS UI fixture episode, since removed. Not an API key.
 cb28335fde2dd0194b1beaddcab62183268f2d6e:Labstream/Platforms/tvOS/Debug/TVUIFixtureCatalog.swift:generic-api-key:40

@@ -92,7 +92,8 @@ UserDefaults is for non-secret settings and lightweight state, such as:
 - Up Next, skip, and Cinema placement preferences;
 - feature toggles;
 - diagnostic logging enabled/disabled and privacy-reduced MetricKit summaries;
-- queue-paused and display state.
+- queue-paused and display state;
+- whether the web cache of earlier versions was cleared (see [Architecture](ARCHITECTURE.md)).
 
 Selected backend is **not** a UserDefaults value; it is restored from the device-local
 Keychain item described above.

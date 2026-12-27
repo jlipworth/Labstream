@@ -220,16 +220,54 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let stash: URL
         let currency: DelayedRangeRetryCurrency
     }
-    /// Who publishes a finished forward-only body: one worker, or one parked retry. Keyed by
-    /// the path the body waits at (an attempt's capture path, or a task's `tmp/` stash).
-    /// Claimed BEFORE the body is moved to its capture path, where launch recovery looks for
-    /// it, and released only when the publication ends. `claimedRangeBodyURLs` still carries the
-    /// body's file claim for the sweeps and the storage estimate.
-    private let opaquePublications = ForwardOnlyPublicationLedger<URL, ParkedOpaquePublication>()
+    /// A finished whole-file body (HTTP 200 on the static lane) waiting to replace the working
+    /// file, with the response facts its checks need when it runs again (#516).
+    private struct ParkedStaticReplacement {
+        let entry: RangeTransfer
+        let stash: URL
+        let validator: String?
+        let contentRangeStart: Int?
+        let contentRangeTotal: Int?
+        let responseContentLength: Int?
+        let bodyTrainEpoch: Int
+    }
+    private enum ParkedPublication {
+        case opaque(ParkedOpaquePublication)
+        case staticReplacement(ParkedStaticReplacement)
+
+        var attemptKey: DownloadAttemptKey {
+            switch self {
+            case .opaque(let body): body.entry.attemptKey
+            case .staticReplacement(let body): body.entry.attemptKey
+            }
+        }
+        var workingURL: URL {
+            switch self {
+            case .opaque(let body): body.entry.workingURL
+            case .staticReplacement(let body): body.entry.workingURL
+            }
+        }
+        var stash: URL {
+            switch self {
+            case .opaque(let body): body.stash
+            case .staticReplacement(let body): body.stash
+            }
+        }
+    }
+    /// Who publishes a finished body that replaces the working file: one worker, or one parked
+    /// retry. Keyed by the path the body waits at (an attempt's capture path, or a task's `tmp/`
+    /// stash). A forward-only body is claimed BEFORE it is moved to its capture path, where
+    /// launch recovery looks for it. The claim is released only when the publication ends.
+    /// `claimedRangeBodyURLs` still carries the body's file claim for the sweeps, the range
+    /// planner and the storage estimate.
+    private let finishedBodyPublications = FinishedBodyPublicationLedger<URL, ParkedPublication>()
     /// A parked publication is woken by the release of the lease it waited for. Other
     /// reservations of the working path end without a lease release, so it also asks again
     /// after this long.
-    var parkedOpaquePublicationBackstop: TimeInterval = 5
+    var parkedPublicationBackstop: TimeInterval = 5
+    /// Bodies with a backstop pending, so a body that parks again does not add a second timer.
+    /// Confined to `rangeIOQueue`.
+    private var scheduledPublicationBackstops: Set<URL> = []
     /// Last aggregate-rate sample per live Range attempt and the train epoch it belongs to (#416).
     private var rangeRateSamples: [DownloadAttemptKey: (bytes: Int, trainEpoch: Int)] = [:]
     /// RatingKeys whose static Range lane must not create replacement work — inserted by
@@ -640,6 +678,13 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             || rangeInflight.values.contains { $0.ratingKey == ratingKey }
             || (pendingStaticRangeWorkCounts[ratingKey] ?? 0) > 0
             || healthRefills.keys.contains { $0.ratingKey == ratingKey }
+            // A body parked on the working path's lease has no task and no queued work, but it
+            // will still be written (#516). A stale attempt's body is not work for this row.
+            // Only static claims carry an offset: a captured forward-only row is finalizing.
+            || claimedRangeBodyURLs.contains { url, claim in
+                claim.offset != nil && claim.key.ratingKey == ratingKey && finishedBodyPublications.owner(of: url) != nil
+                    && store.attemptAdmitsWork(claim.key)
+            }
     }
 
     private func beginPendingStaticRangeWork(ratingKey: String) {
@@ -798,7 +843,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         store.setPathLeaseReleaseHandler { [weak self] lease in
             self?.rangeIOQueue.async { [weak self] in
                 self?.resumeDeferredHealthRefill(releasedPaths: lease.relativePaths)
-                self?.resumeParkedOpaquePublications(releasedPaths: lease.relativePaths)
+                self?.resumeParkedPublications(releasedPaths: lease.relativePaths)
             }
         }
         backgroundWakeCoordinator.setEffectHandler { [weak self] drain in
@@ -830,7 +875,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     /// path or its stash, and the delegate has not queued its publication yet.
     var opaqueBodyDidReachStashForTesting: (() -> Void)?
     /// A publication's lease wait ran out and it was parked.
-    var opaquePublicationDidParkForTesting: (() -> Void)?
+    var publicationDidParkForTesting: (() -> Void)?
     var rangeBodyDirectoryForTesting: URL?
     var availableStorageBytesForTesting: Int64?
     var diagnosticsEnabledOverrideForTesting: Bool?
@@ -956,9 +1001,11 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         get { heldRangeSegments }
         set { heldRangeSegments = newValue }
     }
-    func debugOpaquePublicationOwner(of url: URL) -> ForwardOnlyPublicationOwner? {
-        opaquePublications.owner(of: url)
+    func debugOpaquePublicationOwner(of url: URL) -> FinishedBodyPublicationOwner? {
+        finishedBodyPublications.owner(of: url)
     }
+    /// Finished bodies whose publication timed out on the lease and waits to be asked again.
+    var parkedPublicationCountForTesting: Int { finishedBodyPublications.parkedKeys.count }
     func debugCheckpointCurrency(for key: DownloadAttemptKey) -> DelayedRangeRetryCurrency {
         checkpointCurrency(for: key)
     }
@@ -4385,14 +4432,14 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         // between, and the two publications then deleted it (#472 review). A capture path that
         // already has a publication keeps that one: this finish is a second delivery of the
         // attempt's body. (A `tmp/` stash is named by its task, so its claim always succeeds.)
-        guard opaquePublications.claim(stash.standardizedFileURL) else {
+        guard finishedBodyPublications.claim(stash.standardizedFileURL) else {
             try? fileManager.removeItem(at: location)
             DownloadDiagnostics.record("downloads.opaque_duplicate_finish_ignored", for: entry.ratingKey,
                 fields: ["task_id": .int(downloadTask.taskIdentifier)])
             return
         }
         if capturePath != nil, !store.beginForwardOnlyCapture(for: entry.attemptKey) {
-            opaquePublications.release(stash.standardizedFileURL)
+            finishedBodyPublications.release(stash.standardizedFileURL)
             return
         }
         defer { if capturePath != nil { store.endForwardOnlyCapture(for: entry.attemptKey) } }
@@ -4400,7 +4447,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let savedBytes = capturePath.flatMap { fileSize(at: $0) } ?? 0
         if existingBytes > 0, savedBytes == 0 {
             // Another publisher consumed the surviving capture while we were acquiring the claim.
-            opaquePublications.release(stash.standardizedFileURL)
+            finishedBodyPublications.release(stash.standardizedFileURL)
             return
         }
         claimRangeBody(stash, for: entry.attemptKey, bytes: savedBytes > 0 ? savedBytes : fileSize(at: location) ?? 0)
@@ -4414,7 +4461,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 }
             }
         } catch {
-            releaseOpaqueBodyClaims(stash: stash)
+            releaseFinishedBodyClaims(stash: stash)
             let outOfSpace = DownloadDiskSpacePolicy.isOutOfSpace(error)
             DownloadDiagnostics.record("downloads.move_failed", for: entry.ratingKey,
                 fields: ["error": .error(error), "storage_full": .bool(outOfSpace)])
@@ -4458,7 +4505,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                                   acquiredLease: DownloadPathLease? = nil) {
         guard opaquePublication(for: currency) == .publish else {
             if let acquiredLease { store.releasePathLease(acquiredLease) }
-            releaseOpaqueBodyClaims(stash: stash)
+            releaseFinishedBodyClaims(stash: stash)
             return
         }
         let lease: DownloadPathLease
@@ -4473,24 +4520,24 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     finishOpaqueBody(entry: entry, response: response, requestURL: requestURL,
                         stash: stash, currency: currency, acquiredLease: lease)
                 case .staleOrMissing, .invalidPath:
-                    releaseOpaqueBodyClaims(stash: stash)
+                    releaseFinishedBodyClaims(stash: stash)
                 case .busy, .timedOut:
                     // The wait ran out with the working path still busy. Leaving here with the
                     // claim and nothing queued stranded the body: every later recovery pass saw
                     // the claim and scheduled nothing (#472 review). Park the publication.
-                    publishOpaqueBodyWithoutWaiting(ParkedOpaquePublication(
+                    publishWithoutWaiting(.opaque(ParkedOpaquePublication(
                         entry: entry, response: response, requestURL: requestURL,
-                        stash: stash, currency: currency))
+                        stash: stash, currency: currency)))
                 }
             }
             return
         case .invalidPath, .staleOrMissing, .timedOut:
-            releaseOpaqueBodyClaims(stash: stash)
+            releaseFinishedBodyClaims(stash: stash)
             return
         }
         defer {
             store.releasePathLease(lease)
-            releaseOpaqueBodyClaims(stash: stash)
+            releaseFinishedBodyClaims(stash: stash)
         }
         guard opaquePublication(for: currency) == .publish,
               store.attemptWorkingFileURL(for: entry.attemptKey) == entry.workingURL else { return }
@@ -4640,10 +4687,10 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     private func requeueCapturedForwardOnlyBody(attemptKey: DownloadAttemptKey, destination: URL) -> Bool {
         guard let captured = store.forwardOnlyCapturedBodyURL(for: attemptKey),
               let bytes = fileSize(at: captured), bytes > 0 else { return false }
-        guard opaquePublications.claim(captured.standardizedFileURL) else {
+        guard finishedBodyPublications.claim(captured.standardizedFileURL) else {
             // This process already owns the body's publication: a worker, or a retry parked on
             // the working path's lease. Ask a parked one again instead of only reporting it.
-            rangeIOQueue.async { [self] in resumeParkedOpaquePublication(at: captured) }
+            rangeIOQueue.async { [self] in resumeParkedPublication(at: captured) }
             return true
         }
         claimRangeBody(captured, for: attemptKey, bytes: bytes)
@@ -4663,10 +4710,10 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         return true
     }
 
-    /// Both claims on a finished opaque body end together, when its publication ends.
-    private func releaseOpaqueBodyClaims(stash: URL) {
+    /// Both claims on a finished body end together, when its publication ends.
+    private func releaseFinishedBodyClaims(stash: URL) {
         releaseRangeBodyClaim(stash)
-        opaquePublications.release(stash.standardizedFileURL)
+        finishedBodyPublications.release(stash.standardizedFileURL)
     }
 
     /// Runs on `rangeIOQueue`. Publish if the working path is free now; otherwise park the
@@ -4676,48 +4723,94 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     /// Trying once more before parking closes the gap between the wait's last poll and this
     /// call: a lease released in that gap has already sent its wake, which found nothing
     /// parked. A release after this try queues its wake behind this call on the same queue.
-    private func publishOpaqueBodyWithoutWaiting(_ publication: ParkedOpaquePublication) {
-        let key = publication.entry.attemptKey
-        let path = publication.entry.workingURL.lastPathComponent
+    private func publishWithoutWaiting(_ publication: ParkedPublication) {
+        let key = publication.attemptKey
+        let path = publication.workingURL.lastPathComponent
+        let stash = publication.stash
         beginPendingStaticRangeWork(ratingKey: key.ratingKey)
         let operation = beginPendingBackgroundCompletionOperation(kind: .append)
         defer {
             endPendingStaticRangeWork(ratingKey: key.ratingKey)
             endPendingBackgroundCompletionOperation(operation)
         }
+        if case .staticReplacement(let body) = publication, !staticReplacementIsCurrent(body) {
+            // Its file is outside the leased path, so a body that can no longer be written does
+            // not wait for the lease to be dropped.
+            discardStaticReplacement(body)
+            return
+        }
         switch store.tryAcquirePathLease(for: key, relativePaths: [path], purpose: .append) {
         case .acquired(let lease):
-            finishOpaqueBody(entry: publication.entry, response: publication.response,
-                requestURL: publication.requestURL, stash: publication.stash,
-                currency: publication.currency, acquiredLease: lease)
+            switch publication {
+            case .opaque(let body):
+                finishOpaqueBody(entry: body.entry, response: body.response,
+                    requestURL: body.requestURL, stash: stash,
+                    currency: body.currency, acquiredLease: lease)
+            case .staticReplacement(let body):
+                applyStaticReplacement(body, lease: lease)
+            }
         case .busy, .timedOut:
-            let stash = publication.stash
-            guard opaquePublications.park(stash.standardizedFileURL, waitingFor: path,
-                                          work: publication) else { return }
-            DownloadDiagnostics.record("downloads.opaque_publication_parked", for: key.ratingKey)
-            let backstop = parkedOpaquePublicationBackstop
-            rangeIOQueue.asyncAfter(deadline: .now() + backstop) { [weak self] in
-                self?.resumeParkedOpaquePublication(at: stash)
+            guard finishedBodyPublications.park(stash.standardizedFileURL, waitingFor: path,
+                                                work: publication) else { return }
+            switch publication {
+            case .opaque:
+                DownloadDiagnostics.record("downloads.opaque_publication_parked", for: key.ratingKey)
+            case .staticReplacement:
+                DownloadDiagnostics.record("downloads.range_replacement_parked", for: key.ratingKey)
+            }
+            if scheduledPublicationBackstops.insert(stash.standardizedFileURL).inserted {
+                rangeIOQueue.asyncAfter(deadline: .now() + parkedPublicationBackstop) { [weak self] in
+                    self?.scheduledPublicationBackstops.remove(stash.standardizedFileURL)
+                    self?.resumeParkedPublication(at: stash)
+                }
             }
             #if DEBUG
-            opaquePublicationDidParkForTesting?()
+            publicationDidParkForTesting?()
             #endif
         case .staleOrMissing, .invalidPath:
-            releaseOpaqueBodyClaims(stash: publication.stash)
+            switch publication {
+            case .opaque: releaseFinishedBodyClaims(stash: stash)
+            case .staticReplacement(let body): discardStaticReplacement(body)
+            }
         }
     }
 
     /// Runs on `rangeIOQueue`: a lease was released, so publications parked on its paths run.
-    private func resumeParkedOpaquePublications(releasedPaths: Set<String>) {
-        for resumed in opaquePublications.resume(releasedPaths: releasedPaths) {
-            publishOpaqueBodyWithoutWaiting(resumed.work)
+    private func resumeParkedPublications(releasedPaths: Set<String>) {
+        for resumed in finishedBodyPublications.resume(releasedPaths: releasedPaths) {
+            publishWithoutWaiting(resumed.work)
         }
     }
 
     /// Runs on `rangeIOQueue`: a recovery pass or the backstop asks for this body again.
-    private func resumeParkedOpaquePublication(at stash: URL) {
-        guard let publication = opaquePublications.resume(stash.standardizedFileURL) else { return }
-        publishOpaqueBodyWithoutWaiting(publication)
+    private func resumeParkedPublication(at stash: URL) {
+        guard let publication = finishedBodyPublications.resume(stash.standardizedFileURL) else { return }
+        publishWithoutWaiting(publication)
+    }
+
+    /// Whether a whole-file body may still be written: its attempt owns the row, its train has
+    /// not been torn down and nothing cancelled it. A pause keeps it (`writeThenPause`).
+    private func staticReplacementIsCurrent(_ body: ParkedStaticReplacement) -> Bool {
+        let key = body.entry.attemptKey
+        return store.attemptAdmitsWork(key) && lock.withLock {
+            (rangeTrainEpochs[key] ?? 0) == body.bodyTrainEpoch && rangeHaltKinds[key] != .cancel
+        }
+    }
+
+    /// The publication ends without writing: the claims and the body's file go together.
+    private func discardStaticReplacement(_ body: ParkedStaticReplacement) {
+        try? fileManager.removeItem(at: body.stash)
+        releaseFinishedBodyClaims(stash: body.stash)
+        DownloadDiagnostics.record("downloads.range_replacement_discarded", for: body.entry.ratingKey)
+    }
+
+    /// Run the finished body's normal checks and write with the lease it waited for.
+    private func applyStaticReplacement(_ body: ParkedStaticReplacement, lease: DownloadPathLease) {
+        applyFinishedRangeBody(entry: body.entry, write: .replaceWhole, stash: body.stash,
+            validator: body.validator, contentRangeStart: body.contentRangeStart,
+            contentRangeTotal: body.contentRangeTotal,
+            responseContentLength: body.responseContentLength,
+            bodyTrainEpoch: body.bodyTrainEpoch, acquiredLease: lease)
     }
 
     /// JF-F4: adopt a finished OPAQUE (forward-only) background task that this session is tracking
@@ -5110,6 +5203,13 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         // its lease survives waiter expiry and the completed network body must survive deferral.
         var replacementLease: DownloadPathLease?
         if write == .replaceWhole {
+            let body = ParkedStaticReplacement(
+                entry: entry, stash: stash, validator: validator,
+                contentRangeStart: contentRangeStart, contentRangeTotal: contentRangeTotal,
+                responseContentLength: responseContentLength, bodyTrainEpoch: bodyTrainEpoch)
+            // One publication per body, from here until it is written or discarded. A call that
+            // brings its lease continues the publication that already holds the claim.
+            guard acquiredLease != nil || finishedBodyPublications.claim(stash.standardizedFileURL) else { return }
             var paths: Set<String> = [entry.workingURL.lastPathComponent]
             if stash.deletingLastPathComponent().standardizedFileURL == store.directory.standardizedFileURL {
                 paths.insert(stash.lastPathComponent)
@@ -5120,24 +5220,21 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             case .busy:
                 awaitWorkingPathLease(for: entry.attemptKey, paths: paths) { [self] result in
                     switch result {
-                    case .acquired(let lease):
-                        applyFinishedRangeBody(entry: entry, write: write, stash: stash, validator: validator,
-                            contentRangeStart: contentRangeStart, contentRangeTotal: contentRangeTotal,
-                            responseContentLength: responseContentLength, bodyTrainEpoch: bodyTrainEpoch,
-                            acquiredLease: lease)
-                    case .staleOrMissing, .invalidPath: releaseRangeBodyClaim(stash)
-                    case .busy, .timedOut: break // preserve the completed body and its claim
+                    case .acquired(let lease): applyStaticReplacement(body, lease: lease)
+                    case .staleOrMissing, .invalidPath: discardStaticReplacement(body)
+                    // Leaving here with the claim and nothing queued stranded the body (#516).
+                    case .busy, .timedOut: publishWithoutWaiting(.staticReplacement(body))
                     }
                 }
                 return
             case .staleOrMissing, .invalidPath, .timedOut:
-                releaseRangeBodyClaim(stash)
+                discardStaticReplacement(body)
                 return
             }
         }
         defer {
             if let replacementLease { store.releasePathLease(replacementLease) }
-            releaseRangeBodyClaim(stash)
+            releaseFinishedBodyClaims(stash: stash)
         }
         guard stillOwnsAttempt(entry.attemptKey, phase: "range_apply") else {
             try? fileManager.removeItem(at: stash)
@@ -5278,7 +5375,10 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             guard store.attemptAdmitsWork(entry.attemptKey),
                   store.attemptWorkingFileURL(for: entry.attemptKey) == entry.workingURL,
                   lock.withLock({ (rangeTrainEpochs[entry.attemptKey] ?? 0) == bodyTrainEpoch
-                      && rangeHaltKinds[entry.attemptKey] != .cancel }) else { return }
+                      && rangeHaltKinds[entry.attemptKey] != .cancel }) else {
+                try? fileManager.removeItem(at: stash)
+                return
+            }
             do {
                 try? fileManager.removeItem(at: entry.workingURL)
                 try fileManager.moveItem(at: stash, to: entry.workingURL)

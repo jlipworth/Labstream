@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import PMSKit
 
 /// Classifies the stream route from the resolved server address, not the host name.
 ///
@@ -19,72 +20,8 @@ import Darwin
 /// When the lookup fails the host-only classification stands. The host name and address never
 /// leave this type: the panel and its Copy text show only the route title.
 enum PlaybackConnectionRouteResolver {
-    /// Raw network-order address bytes: 4 for IPv4, 16 for IPv6.
-    struct Address: Equatable, Sendable {
-        var bytes: [UInt8]
-
-        init(_ bytes: [UInt8]) { self.bytes = bytes }
-
-        init?(literal: String) {
-            var v4 = in_addr()
-            if inet_pton(AF_INET, literal, &v4) == 1 {
-                self.bytes = withUnsafeBytes(of: &v4) { Array($0) }
-                return
-            }
-            var v6 = in6_addr()
-            if inet_pton(AF_INET6, literal, &v6) == 1 {
-                self.bytes = withUnsafeBytes(of: &v6) { Array($0) }
-                return
-            }
-            return nil
-        }
-
-        var isV4: Bool { bytes.count == 4 }
-
-        var isLoopback: Bool {
-            isV4 ? bytes[0] == 127 : bytes == Array(repeating: 0, count: 15) + [1]
-        }
-
-        /// 100.64.0.0/10 (Tailscale and other overlays) or Tailscale's fd7a:115c:a1e0::/48.
-        var isOverlay: Bool {
-            isV4 ? bytes[0] == 100 && (64...127).contains(bytes[1])
-                : bytes.starts(with: [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0])
-        }
-
-        /// RFC 1918, IPv4 link-local, IPv6 unique-local and link-local.
-        var isPrivate: Bool {
-            if isV4 {
-                return bytes[0] == 10
-                    || (bytes[0] == 172 && (16...31).contains(bytes[1]))
-                    || (bytes[0] == 192 && bytes[1] == 168)
-                    || (bytes[0] == 169 && bytes[1] == 254)
-            }
-            return (bytes[0] & 0xfe) == 0xfc || (bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80)
-        }
-
-        var isLinkLocal: Bool {
-            isV4 ? bytes[0] == 169 && bytes[1] == 254
-                : bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80
-        }
-    }
-
-    struct Interface: Equatable, Sendable {
-        var name: String
-        var address: Address
-        var netmask: Address
-
-        /// utun (Tailscale, WireGuard, other Network Extension VPNs), ipsec, ppp and similar.
-        var isTunnel: Bool {
-            ["utun", "ipsec", "ppp", "tun", "tap", "wg"].contains(where: name.hasPrefix)
-        }
-
-        func contains(_ other: Address) -> Bool {
-            guard other.bytes.count == address.bytes.count,
-                  netmask.bytes.count == address.bytes.count else { return false }
-            return zip(zip(address.bytes, other.bytes), netmask.bytes)
-                .allSatisfy { pair, mask in pair.0 & mask == pair.1 & mask }
-        }
-    }
+    typealias Address = NetworkAddress
+    typealias Interface = NetworkInterface
 
     /// Resolves `rawHost` (`host`, `host:port`, or `[v6]:port`) off the main actor.
     static func resolve(host rawHost: String) async -> PlaybackConnectionRoute {
@@ -127,7 +64,7 @@ enum PlaybackConnectionRouteResolver {
         return nil
     }
 
-    private static func currentInterfaces() -> [Interface] {
+    static func currentInterfaces() -> [Interface] {
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0, let first = head else { return [] }
         defer { freeifaddrs(first) }
@@ -158,7 +95,7 @@ enum PlaybackConnectionRouteResolver {
         return Address(bytes)
     }
 
-    private static func address(of sockaddrPointer: UnsafeMutablePointer<sockaddr>) -> Address? {
+    static func address(of sockaddrPointer: UnsafeMutablePointer<sockaddr>) -> Address? {
         switch Int32(sockaddrPointer.pointee.sa_family) {
         case AF_INET:
             return sockaddrPointer.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
@@ -168,7 +105,10 @@ enum PlaybackConnectionRouteResolver {
         case AF_INET6:
             return sockaddrPointer.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) {
                 var raw = $0.pointee.sin6_addr
-                return Address(withUnsafeBytes(of: &raw) { Array($0) })
+                var address = Address(withUnsafeBytes(of: &raw) { Array($0) })
+                // The kernel may store the interface number inside a link-local address.
+                if address.isLinkLocal { address.bytes.replaceSubrange(2..<4, with: [0, 0]) }
+                return address
             }
         default:
             return nil
