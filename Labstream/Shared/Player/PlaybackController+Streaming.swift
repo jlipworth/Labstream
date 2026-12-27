@@ -1024,28 +1024,42 @@ extension PlaybackController {
               let pipeline = externalArtworkPipeline else { return }
 
         Task { [weak self, weak playerItem] in
-            guard let response = try? await pipeline.fetch(descriptor, priority: .visible),
-                  !Task.isCancelled,
+            #if os(visionOS)
+            // The system session needs only the picture, so it must not wait for the original bytes.
+            guard let image = try? await pipeline.fetch(descriptor, priority: .visible).image else { return }
+            if let self, let playerItem,
+               self.canPublishArtwork(descriptor, to: playerItem, generation: observedPlaybackGeneration) {
+                self.videoNowPlayingCoordinator?.applyInitialMetadata(
+                    to: playerItem,
+                    mediaItem: self.item,
+                    durationMilliseconds: self.knownDurationMs,
+                    elapsedMilliseconds: self.currentResumeMs,
+                    playbackRate: self.currentNowPlayingPlaybackRate,
+                    defaultPlaybackRate: Double(self.playbackSpeed),
+                    artworkImage: image)
+            }
+            #endif
+            guard let response = try? await pipeline.fetch(descriptor, priority: .visible, includeEncodedData: true),
+                  let encodedData = response.encodedData,
                   let self,
                   let playerItem,
-                  self.isCurrentPlaybackLifecycle(observedPlaybackGeneration),
-                  self.externalArtworkDescriptor?.taskIdentity == descriptor.taskIdentity,
-                  self.player.currentItem === playerItem else { return }
+                  self.canPublishArtwork(descriptor, to: playerItem, generation: observedPlaybackGeneration)
+            else { return }
             playerItem.externalMetadata = textItems + [Self.artworkMetadataItem(
-                data: response.encodedData,
+                data: encodedData,
                 typeIdentifier: response.encodedTypeIdentifier)]
-            #if os(visionOS)
-            self.videoNowPlayingCoordinator?.applyInitialMetadata(
-                to: playerItem,
-                mediaItem: self.item,
-                durationMilliseconds: self.knownDurationMs,
-                elapsedMilliseconds: self.currentResumeMs,
-                playbackRate: self.currentNowPlayingPlaybackRate,
-                defaultPlaybackRate: Double(self.playbackSpeed),
-                artworkImage: response.image)
-            #endif
         }
         #endif
+    }
+
+    /// Artwork can arrive after the player has moved to another item or stopped.
+    private func canPublishArtwork(_ descriptor: ArtworkRequestDescriptor,
+                                   to playerItem: AVPlayerItem,
+                                   generation: Int) -> Bool {
+        !Task.isCancelled
+            && isCurrentPlaybackLifecycle(generation)
+            && externalArtworkDescriptor?.taskIdentity == descriptor.taskIdentity
+            && player.currentItem === playerItem
     }
 
     /// Builds a request for a chapter thumbnail key, sized 16:9 landscape. Plex images
