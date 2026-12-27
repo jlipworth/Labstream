@@ -33,7 +33,8 @@
       "SeekHoldMutation": "\"none\"",
       "ResumeSeekGuarded": "TRUE",
       "RetryPreservesPause": "TRUE",
-      "EscalateOnExhaustedBudget": "TRUE",
+      "AtRestartLimit": "\"wait\"",
+      "RestartsRefillBudget": "FALSE",
       "StartupRetryOneShot": "TRUE",
       "CleanupClearsProxySlot": "TRUE",
       "CloseSendsFinalStop": "TRUE",
@@ -147,6 +148,43 @@
       "expect": "pass",
       "properties": ["BoundedRestarts"]
     },
+    "Current-JumpsPastLimit": {
+      "expect": "pass",
+      "note": "Three jumps against a limit of one, with room for every restart.",
+      "constants": {
+        "SessionIds": "{s1, s2, s3, s4}",
+        "MaxGeneration": "9",
+        "MaxUserActions": "3",
+        "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE",
+        "UsesProxy": "FALSE",
+        "EnvFails": "FALSE",
+        "RejectedResultStopped": "FALSE",
+        "StopLatchPerSession": "FALSE"
+      },
+      "invariants": ["TypeOK", "NoFailure", "SeekIntentSurvivesAttach"],
+      "properties": ["BoundedRestarts"]
+    },
+    "Current-RestartsKeepSeekBudget": {
+      "expect": "pass",
+      "note": "A jump, an unattended restart and another jump.",
+      "constants": {
+        "SessionIds": "{s1, s2, s3, s4}",
+        "MaxGeneration": "7",
+        "AbrRungs": "1",
+        "AbrMaxChanges": "1",
+        "AutoRestartBound": "9",
+        "AutoRecovery": "TRUE",
+        "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE",
+        "UsesProxy": "FALSE",
+        "EnvFails": "FALSE",
+        "RejectedResultStopped": "FALSE",
+        "StopLatchPerSession": "FALSE"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["BoundedRestarts"]
+    },
     "Current-RetryRetry": {
       "expect": "pass",
       "constants": {
@@ -245,6 +283,31 @@
       "constants": { "StopLatchPerSession": "FALSE", "FixRestartResetsStopLatch": "FALSE" },
       "invariants": ["TypeOK", "NoOrphansOutsideLostAnswer"]
     },
+    "Faithful-JumpFailsAtLimit-off": {
+      "expect": "violation NoFailure",
+      "constants": { "UsesProxy": "FALSE", "EnvFails": "FALSE", "AtRestartLimit": "\"fail\"" },
+      "invariants": ["TypeOK", "NoFailure"]
+    },
+    "Faithful-RestartsRefillSeekBudget-off": {
+      "expect": "violation BoundedRestarts",
+      "constants": {
+        "SessionIds": "{s1, s2, s3, s4}",
+        "MaxGeneration": "7",
+        "AbrRungs": "1",
+        "AbrMaxChanges": "1",
+        "AutoRestartBound": "9",
+        "AutoRecovery": "TRUE",
+        "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE",
+        "UsesProxy": "FALSE",
+        "EnvFails": "FALSE",
+        "RejectedResultStopped": "FALSE",
+        "StopLatchPerSession": "FALSE",
+        "RestartsRefillBudget": "TRUE"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["BoundedRestarts"]
+    },
     "Faithful-SeekDroppedByAttach-off": {
       "expect": "violation SeekIntentSurvivesAttach",
       "constants": {
@@ -326,22 +389,6 @@
       },
       "invariants": ["TypeOK", "NoOrphans"]
     },
-    "Finding-UnattendedRestartResetsSeekBudget": {
-      "expect": "violation BoundedRestarts",
-      "constants": {
-        "SessionIds": "{s1, s2, s3, s4}",
-        "MaxGeneration": "10",
-        "AbrRungs": "1",
-        "AutoRestartBound": "9",
-        "UserPauses": "FALSE",
-        "ResumeSeeks": "FALSE",
-        "UsesProxy": "FALSE",
-        "EnvFails": "FALSE",
-        "AutoRecovery": "TRUE"
-      },
-      "invariants": [],
-      "properties": ["BoundedRestarts"]
-    },
     "Liveness-Core": {
       "expect": "pass",
       "specification": "FairSpec",
@@ -353,6 +400,21 @@
         "RetryRuns",
         "SeekHoldReleased"
       ]
+    },
+    "Liveness-JumpsPastLimit": {
+      "expect": "pass",
+      "note": "The second jump waits for the limit and then runs.",
+      "specification": "FairSpec",
+      "constants": {
+        "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE",
+        "UsesProxy": "FALSE",
+        "EnvFails": "FALSE",
+        "RejectedResultStopped": "FALSE",
+        "StopLatchPerSession": "FALSE"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["WaitingJumpRuns", "SeekHoldReleased"]
     },
     "Liveness-Proxy": {
       "expect": "pass",
@@ -373,7 +435,7 @@
     },
     "Mutant-BudgetNotEnforced": {
       "expect": "violation BoundedRestarts",
-      "constants": { "UsesProxy": "FALSE", "EnvFails": "FALSE", "EscalateOnExhaustedBudget": "FALSE" },
+      "constants": { "UsesProxy": "FALSE", "EnvFails": "FALSE", "AtRestartLimit": "\"ignore\"" },
       "invariants": ["TypeOK"],
       "properties": ["BoundedRestarts"]
     },

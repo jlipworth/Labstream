@@ -57,7 +57,8 @@ extension PlaybackController {
     ///
     /// `mayRepeat` is for controls people press several times in a row. Those wait for the last
     /// press before the server restarts. A chapter, a skip marker or a released scrubber is final.
-    func performUserSeek(toMs targetMs: Int, mayRepeat: Bool = false) {
+    /// `askedByViewer` is false when the app skips an intro by itself.
+    func performUserSeek(toMs targetMs: Int, mayRepeat: Bool = false, askedByViewer: Bool = true) {
         // A newer user seek wins over captured initial resume while ready-to-play
         // track preparation is suspended. Do not seek back when those awaits finish.
         if usesEmbyNativeHLSTimeline { didSeek = true }
@@ -104,7 +105,8 @@ extension PlaybackController {
         // released by the post-rebuild `.readyToPlay` (clearSeekHoldIfLanded) or any failure.
         setSeeking(true, targetMs: clamped)
         refreshVideoNowPlayingMetadata(elapsedMillisecondsOverride: clamped)
-        scheduleFinalTargetRebuild(toMs: clamped, settles: mayRepeat || !canRestartWithoutSettling)
+        scheduleFinalTargetRebuild(.init(offsetMs: clamped, askedByViewer: askedByViewer),
+                                   settles: mayRepeat || !canRestartWithoutSettling)
     }
 
     /// App-owned relative seek hook for fixed transport jumps (±10/±30). It deliberately
@@ -448,6 +450,7 @@ extension PlaybackController {
             || (hasObservedTimeControlStatus
                 && currentTimeControlStatus == .waitingToPlayAtSpecifiedRate)
             || isAwaitingFreshItemObservation
+            || isJumpWaiting
 
         return PlaybackTransportPresentationPolicy.status(.init(
             source: sessionSource.kind == .offline ? .localFile : .remote,
@@ -674,7 +677,8 @@ extension PlaybackController {
                                        itemGeneration: Int? = nil,
                                        observedPlaybackGeneration: Int? = nil,
                                        contextFields: [String: DiagnosticFieldValue] = [:]) {
-        guard !playbackError.isFailed, !videoTranscodeConsent.isPending else { return }
+        // A waiting jump replaces the stream that failed, and the new one reports its own failures.
+        guard !playbackError.isFailed, !videoTranscodeConsent.isPending, !isJumpWaiting else { return }
         if let playerItem,
            let itemGeneration,
            let observedPlaybackGeneration,
@@ -978,6 +982,10 @@ extension PlaybackController {
         stallWatchdogObservers.reset()
         stallProgressBaseline = nil
         guard !playbackError.isFailed, let current = player.currentItem else { return }
+        guard !isJumpWaiting else {
+            armStallWatchdog()
+            return
+        }
         // Not waiting anymore → genuine resume or pause; the next `.waiting` KVO transition
         // re-arms. But still-waiting with `isPlaybackLikelyToKeepUp` is a transient AVFoundation
         // state (the flag usually flips just before `.playing`): if we bail WITHOUT re-arming
@@ -1266,6 +1274,9 @@ extension PlaybackController {
     /// HLS window, record the target and debounce so a drag collapses to one final-target rebuild.
     func handleSeekJump() {
         guard !playbackError.isFailed else { return }
+        // The old stream must not cancel or replace a jump the viewer asked for.
+        let mayBeViewer = isPictureInPictureActive()
+        if isJumpWaiting, !mayBeViewer, finalTargetRebuildPolicy.pendingTarget?.askedByViewer == true { return }
         let now = player.currentTime().seconds
         guard now.isFinite, now >= 0 else { return }
         let targetMs = Int(now * 1000)
@@ -1297,7 +1308,7 @@ extension PlaybackController {
             return
         }
 
-        scheduleFinalTargetRebuild(toMs: targetMs)
+        scheduleFinalTargetRebuild(.init(offsetMs: targetMs, askedByViewer: mayBeViewer))
     }
 
     /// True if `seconds` falls within (a small slack around) any of the item's loaded time
@@ -1323,15 +1334,24 @@ extension PlaybackController {
         return ProcessInfo.processInfo.systemUptime - lastRestartUptime >= Self.restartCooldownSeconds
     }
 
+    /// A jump on Plex has yet to restart the server, and the old scene keeps playing until it does.
+    /// That takes up to ten seconds after many jumps (`FinalTargetRebuildPolicy`).
+    var isJumpWaiting: Bool {
+        isStreaming && finalTargetSettleTask != nil
+            && finalTargetSettleGeneration == playbackGeneration
+            && finalTargetRebuildPolicy.pendingTarget != nil
+    }
+
     /// Arm (or re-arm) the final-target rebuild. Each out-of-buffer jump during a drag records the
     /// latest target; only the settled target gets a PMS restart or backend re-open. Without
     /// `settles` the rebuild starts on the next main-actor turn.
-    func scheduleFinalTargetRebuild(toMs targetMs: Int, settles: Bool = true) {
+    func scheduleFinalTargetRebuild(_ target: FinalTargetRebuildPolicy.Target, settles: Bool = true) {
+        let targetMs = target.offsetMs
         // Hold the scrubber on this target and make even the fallback branch of `currentResumeMs`
         // return it (instead of the stale pre-seek offset) for the whole rebuild window (GH #110).
         setSeeking(true, targetMs: targetMs)
         stampPlaybackTarget(targetMs, cause: .seekRebuildTarget)
-        finalTargetRebuildPolicy.recordFinalTarget(offsetMs: targetMs)
+        finalTargetRebuildPolicy.recordFinalTarget(target)
         finalTargetSettleTask?.cancel()
         let observedPlaybackGeneration = playbackGeneration
         finalTargetSettleGeneration = observedPlaybackGeneration
@@ -1351,13 +1371,13 @@ extension PlaybackController {
             }
             self.finalTargetSettleTask = nil
             // Keep the hold target aligned with the settled (possibly newer) target.
-            self.setSeeking(true, targetMs: target)
-            self.stampPlaybackTarget(target, cause: .seekRebuildSettledTarget)
+            self.setSeeking(true, targetMs: target.offsetMs)
+            self.stampPlaybackTarget(target.offsetMs, cause: .seekRebuildSettledTarget)
             if self.sessionSource.kind == .mediaBrowser {
-                self.reopenRemoteStream(offsetMs: target, bitrateKbps: self.maxVideoBitrateKbps)
+                self.reopenRemoteStream(offsetMs: target.offsetMs, bitrateKbps: self.maxVideoBitrateKbps)
             } else {
                 guard self.isStreaming else { self.setSeeking(false); return }
-                self.beginFinalTargetRebuild(toMs: target)
+                self.beginFinalTargetRebuild(target)
             }
         }
     }
@@ -1417,7 +1437,7 @@ extension PlaybackController {
         for step in plan.preparationSteps {
             switch step {
             case .resetFinalTarget:
-                finalTargetRebuildPolicy.reset()
+                finalTargetRebuildPolicy.reset(restoringUnattendedAllowance: intent.isAskedByViewer)
             case .resetAdaptiveBitrate:
                 adaptiveBitratePolicy.reset()
             case .rearmStartupDeadlineRetry:
@@ -1646,9 +1666,9 @@ extension PlaybackController {
         }
     }
 
-    func beginFinalTargetRebuild(toMs targetMs: Int) {
-        switch finalTargetRebuildPolicy.beginRebuild(offsetMs: targetMs,
-                                                     now: ProcessInfo.processInfo.systemUptime) {
+    func beginFinalTargetRebuild(_ target: FinalTargetRebuildPolicy.Target) {
+        let targetMs = target.offsetMs
+        switch finalTargetRebuildPolicy.beginRebuild(target, now: ProcessInfo.processInfo.systemUptime) {
         case .start(let generation, let offsetMs):
             lastPrimedOffsetMs = offsetMs
             // Hold the scrubber on the Plex rebuild target across the restart (GH #110).
@@ -1686,22 +1706,22 @@ extension PlaybackController {
                     self.setSeeking(false); return
                 }
                 self.finalTargetSettleTask = nil
-                self.beginFinalTargetRebuild(toMs: target)
+                self.beginFinalTargetRebuild(target)
             }
+            updateTransportStatus()                             // The wait shows as buffering.
         case .escalate:
             recordPlaybackDiagnostic("playback.seek_rebuild_escalated", fields: [
                 "target": .millisecondsBucket(targetMs),
             ])
-            surfaceFailure(NSError(
-                domain: "Labstream.Playback", code: -1002,
-                userInfo: [NSLocalizedDescriptionKey:
-                    "Playback keeps falling behind the server. Tap Retry to rebuild the stream, or lower the quality setting."]))
+            surfaceFailure(PlaybackFailure(code: .restartLimitReached))
         }
     }
 
     func cancelPendingFinalTargetRebuild() {
-        finalTargetSettleTask?.cancel()
+        guard let task = finalTargetSettleTask else { return }
+        task.cancel()
         finalTargetSettleTask = nil
+        updateTransportStatus()
     }
 
 }
