@@ -598,6 +598,10 @@ named this way. It resumes a converted Emby film through the app's local playbac
 quality and closes it while it waits for a segment, then checks that the server gets no more requests for
 it. The requests the server got and the app's diagnostic log are kept beside the screenshots. The Emby library has no album covers, so check music artwork on Plex or Jellyfin.
 
+On iPhone, `testShowResumeFollowsWatchingOn…` plays part of an episode, then marks episodes and a season
+watched, on each server. On Apple TV, `testSteppingThroughEpisodesLoadsTheListOnce` lets one episode list
+through the proxy below and fails any later one, so it notices a second download.
+
 ### Failed and slow requests
 
 A healthy server never fails on request, so these tests reach it through `scripts/fault_proxy.py`.

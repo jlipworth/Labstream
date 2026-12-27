@@ -77,4 +77,35 @@ struct TimelineReporterTests {
             #expect(request.url?.path == "/Sessions/Playing/Stopped")
         }
     }
+
+    /// #690: a kept episode list must not outlive a report that moved its resume point.
+    @Test(arguments: [("episode", true), ("track", false)])
+    func reportsDropKeptEpisodeLists(type: String, expected: Bool) async throws {
+        let identity = ClientIdentity(clientIdentifier: "timeline-test", product: "Labstream",
+                                      version: "1", deviceName: "Test")
+        let server = try #require(URL(string: "https://fixture.invalid"))
+        let watchState = WatchStateRevision()
+        let sends = TestLockedBox<[Bool]>([])
+        let session = MediaBrowserPlaybackProgressSession(
+            backend: .jellyfin, server: server, token: "fixture", userID: "user", identity: identity,
+            itemID: "item", mediaSourceID: "source", playSessionID: "play", playMethod: .directPlay)
+        let executor = MediaBrowserRequestExecutor { _ in
+            let isChanging = await watchState.isChanging
+            sends.withValue { $0.append(isChanging) }
+            throw URLError(.timedOut)
+        }
+        let reporter = TimelineReporter(
+            item: MediaItem(ratingKey: "item", title: "Fixture", type: type, duration: 60_000),
+            server: nil, token: nil, identity: identity, client: PlexClient(identity: identity),
+            player: AVPlayer(), mediaBrowserProgressSession: { session },
+            mediaBrowserProgressExecutor: executor, watchState: watchState)
+        // Closing in the credits: the position, then the watched mark, which is retried once.
+        reporter.report(state: .stopped, force: true, positionMs: 1_000)
+        reporter.scrobble(trigger: .exit)
+        #expect(watchState.isChanging == expected)
+        while sends.value.count < 3 || watchState.isChanging { await Task.yield() }
+        // No gap between the three, in which a page could read a half-updated list.
+        #expect(sends.value == [expected, expected, expected])
+        #expect(watchState.value == (expected ? 2 : 0))
+    }
 }

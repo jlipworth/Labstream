@@ -180,6 +180,9 @@ layout code changed.
       Specials from a regular episode, and are absent at the first/last episode. Stepping
       replaces the detail: Back returns to the page the episode was opened from, not to each
       episode visited.
+- [ ] iPhone and iPad show page: seasons and Resume appear independently. After watching part of an
+      episode, or Mark Watched on an episode or season, going back to the show gives the new Resume
+      episode and time left (#690). On Apple TV, the next episode's watched mark is also current.
 - [ ] Home refreshes Continue Watching / On Deck in place (no skeleton flash) about two seconds
       after the player closes and after the app returns from the background; a failed refresh
       keeps the existing rails. Applies on every platform.

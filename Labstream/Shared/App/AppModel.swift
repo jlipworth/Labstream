@@ -169,6 +169,9 @@ final class AppModel {
     /// Shared live executor for all Plex API requests.
     let client: PlexClient
 
+    /// Episode lists of recently opened shows. Owned here so every authority change drops them.
+    let showEpisodes: ShowEpisodeRepository
+
     /// The session the Jellyfin and Emby browse services, and Jellyfin download negotiation, use
     /// unless they are given another. Tests supply their own to observe those requests.
     let mediaBrowserSession: URLSession
@@ -177,8 +180,10 @@ final class AppModel {
          activeBackend: MediaBackendKind = .plex,
          token: String? = nil,
          client: PlexClient? = nil,
+         watchState: WatchStateRevision = .shared,
          mediaBrowserSession: URLSession = ServerSession.shared,
          isOnHomeNetwork: @escaping @Sendable (URL) async -> Bool = HomeNetworkResolver.isOnHomeNetwork) {
+        showEpisodes = ShowEpisodeRepository(watchState: watchState)
         self.activeBackend = activeBackend
         self.identity = identity
         self.token = token
@@ -671,6 +676,7 @@ extension AppModel {
 
     private func invalidateBrowseAuthorities(for kinds: Set<MediaBackendKind>) {
         for kind in kinds {
+            showEpisodes.removeAll(for: kind)
             switch kind {
             case .plex:
                 plexBrowseAuthority = BrowseSessionAuthority()

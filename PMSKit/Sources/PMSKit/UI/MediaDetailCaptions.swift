@@ -98,9 +98,11 @@ public struct ShowResumePlan: Equatable, Sendable {
         self.action = action
     }
 
-    /// Plans are equal when they act on the same episode the same way.
+    /// Equal plans must look the same, position included: SwiftUI skips the redraw when a new plan
+    /// equals the old one, so the page would keep the old time left (#690).
     public static func == (lhs: ShowResumePlan, rhs: ShowResumePlan) -> Bool {
-        lhs.episode.ratingKey == rhs.episode.ratingKey && lhs.action == rhs.action
+        lhs.episode.ratingKey == rhs.episode.ratingKey && lhs.label == rhs.label
+            && lhs.episode.viewOffset == rhs.episode.viewOffset && lhs.episode.duration == rhs.episode.duration
     }
 
     /// "Resume S1, E3" / "Play S1, E4"; bare "Resume"/"Play" without episode numbers.

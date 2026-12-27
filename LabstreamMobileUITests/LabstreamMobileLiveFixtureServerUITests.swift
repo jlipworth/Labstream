@@ -507,6 +507,100 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         XCTAssertTrue(resume.waitForExistence(timeout: 10) && resume.isHittable, "back on the same episode")
     }
 
+    /// #690: after playback or Mark Watched, the show page must offer the new episode, not the one from
+    /// its kept list. These change Atlas Station's watch state. They run after the test above, which
+    /// needs its starting state, because tests run in name order. The next run rewinds the servers.
+    @MainActor
+    func testShowResumeFollowsWatchingOnPlex() throws { try resumeFollowsWatching("plex") }
+
+    @MainActor
+    func testShowResumeFollowsWatchingOnJellyfin() throws { try resumeFollowsWatching("jellyfin") }
+
+    @MainActor
+    func testShowResumeFollowsWatchingOnEmby() throws { try resumeFollowsWatching("emby") }
+
+    @MainActor
+    private func resumeFollowsWatching(_ backend: String) throws {
+        let app = try launch(backend)
+        defer { app.terminate() }
+        openLibrary("TV Shows", showing: "Atlas Station", in: app)
+        titleButton(app, "Atlas Station").tap()
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        func assertShow(offers label: String, timeLeft: [String] = [], _ name: String) {
+            XCTAssertTrue(app.buttons[label].firstMatch.waitForExistence(timeout: 15), "\(backend) offers \(label)")
+            XCTAssertTrue(titleButton(app, "Season 2").waitForExistence(timeout: 10), "\(backend) seasons")
+            let left = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", "m left")).firstMatch
+            if timeLeft.isEmpty {
+                XCTAssertFalse(left.exists, "time left shows only for a started episode")
+            } else {
+                // The button is unchanged after playback, so wait for its time on its own.
+                let current = NSPredicate(format: "label IN %@", timeLeft)
+                let updated = XCTNSPredicateExpectation(predicate: current, object: left)
+                XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 10), .completed, "\(left.label), not \(timeLeft)")
+            }
+            checkpoint("\(backend)-\(name)")
+        }
+        assertShow(offers: "Resume S1, E3", timeLeft: ["6m left"], "show-start")
+
+        // Watch part of the episode, then close it well past where it started.
+        app.buttons["Resume S1, E3"].firstMatch.tap()
+        let pause = app.buttons["Pause"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 45), "\(backend) plays")
+        pause.tap()
+        XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(try app.playbackRemainingSeconds(), 360, accuracy: 20, "starts at the resume point")
+        for _ in 0..<12 where try app.playbackRemainingSeconds() > 230 {
+            app.tapPlayerControl("Skip forward 30 seconds")
+        }
+        let skipped = try app.playbackRemainingSeconds()
+        XCTAssertLessThanOrEqual(skipped, 230)
+        app.tapPlayerControl("Play")
+        for _ in 0..<30 where try app.playbackRemainingSeconds() >= skipped { usleep(500_000) }
+        let remaining = try app.playbackRemainingSeconds()
+        XCTAssertLessThan(remaining, skipped, "plays on after skipping")
+        checkpoint("\(backend)-show-playback")
+        closePlayer(in: app)
+        XCTAssertTrue(app.buttons["Mark Watched"].firstMatch.waitForExistence(timeout: 10), "back on the episode")
+        back.tap()
+        // The clock runs on until the player closes, and the page rounds to minutes.
+        let minutes = Set([remaining, remaining - 12].map { "\(Int((Double($0) / 60).rounded()))m left" })
+        assertShow(offers: "Resume S1, E3", timeLeft: Array(minutes), "show-after-playback")
+
+        // Plex names these files itself. The other servers read the titles beside them.
+        let plex = backend == "plex"
+        for (title, next, name) in [(plex ? "Episode 3" : "S01E03", "Play S1, E4", "S1E3"),
+                                    (plex ? "Episode 4" : "S01E04", "Play S2, E1", "S1E4")] {
+            titleButton(app, "Season 1").tap()
+            let episode = app.staticTexts.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "container.episode.title.", title)).firstMatch
+            XCTAssertTrue(episode.waitForExistence(timeout: 10))
+            scroll(to: episode, in: app)
+            episode.tap()
+            let mark = app.buttons["Mark Watched"].firstMatch
+            XCTAssertTrue(mark.waitForExistence(timeout: 10))
+            mark.tap()
+            XCTAssertTrue(app.buttons["Mark Unwatched"].firstMatch.waitForExistence(timeout: 10))
+            back.tap()
+            XCTAssertTrue(episode.waitForExistence(timeout: 10), "back on the season")
+            back.tap()
+            assertShow(offers: next, "show-after-\(name)")
+        }
+
+        // The last season makes the whole show watched, so it starts over.
+        let season = titleButton(app, "Season 2")
+        scroll(to: season, in: app)
+        season.press(forDuration: 1.2)
+        let mark = app.buttons["Mark Watched"].firstMatch
+        XCTAssertTrue(mark.waitForExistence(timeout: 5), "\(backend) season menu")
+        mark.tap()
+        XCTAssertTrue(mark.waitForNonExistence(timeout: 5))
+        back.tap()
+        let show = titleButton(app, "Atlas Station")
+        XCTAssertTrue(show.waitForExistence(timeout: 10))
+        show.tap()
+        assertShow(offers: "Play S1, E1", "show-after-season")
+    }
+
     // MARK: Search
 
     @MainActor

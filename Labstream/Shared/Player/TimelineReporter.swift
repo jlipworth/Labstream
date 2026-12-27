@@ -32,6 +32,7 @@ final class TimelineReporter {
     /// The Plex universal-transcode `session` id, sent as `X-Plex-Session-Identifier` on
     /// timelines so PMS can tie paused heartbeats to the job it must keep alive.
     private let plexSessionIdentifier: String?
+    private let watchState: WatchStateRevision
 
     /// True once the current item has reached `.readyToPlay` with a real duration.
     /// Set by the controller's status observer; reset on each item (re)load. Gates
@@ -96,7 +97,9 @@ final class TimelineReporter {
          player: AVPlayer,
          mediaBrowserProgressSession: (@MainActor () -> MediaBrowserPlaybackProgressSession?)? = nil,
          mediaBrowserProgressExecutor: MediaBrowserRequestExecutor = MediaBrowserRequestExecutor(session: ServerSession.shared),
-         plexSessionIdentifier: String? = nil) {
+         plexSessionIdentifier: String? = nil,
+         watchState: WatchStateRevision = .shared) {
+        self.watchState = watchState
         self.item = item
         self.server = server
         self.token = token
@@ -319,13 +322,18 @@ final class TimelineReporter {
     private func enqueue(_ send: PendingSend) {
         guard sendCoalescer.enqueue(send, kind: send.kind.coalescerKind) else { return }
         if !isSendInFlight {
+            if movesWatchState { watchState.beginChange() }
             sendNext()
         }
     }
 
+    /// Every report moves the resume point or the watched mark. Music has neither on a show page.
+    private var movesWatchState: Bool { !item.isMusic }
+
     private func sendNext() {
         guard let next = sendCoalescer.popFirst() else {
             isSendInFlight = false
+            if movesWatchState { watchState.endChange() }
             return
         }
         isSendInFlight = true

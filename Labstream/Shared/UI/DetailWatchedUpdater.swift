@@ -33,6 +33,9 @@ enum DetailWatchedUpdater {
                           backend: MediaBackendKind,
                           appModel: AppModel,
                           played: Bool) async throws {
+        let watchState = appModel.showEpisodes.watchState
+        watchState.beginChange()
+        defer { watchState.endChange() }
         switch backend {
         case .plex:
             guard let service = try? PlexBrowseService(appModel: appModel) else {
