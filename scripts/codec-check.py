@@ -18,6 +18,8 @@ scripts/fixture-servers.py, and compares each result with codec-check-expected.j
 
 Songs have no picture, and are not skipped through.
 
+Runs take turns when several start at once with the same cache directory, and --down waits for them too.
+
 A running clock is not proof of a picture, so it is never enough to pass. Sound is checked in what
 the server sends, not at the speakers. HDR output, Atmos and other devices still need hardware.
 """
@@ -42,8 +44,9 @@ import time
 import urllib.parse
 from pathlib import Path
 
+import cache_lock
 import codec_media as media
-from fixture_app import App, CheckFailed, build, player_seconds
+from fixture_app import NOT_DELIVERED, App, CheckFailed, build, player_seconds, quality_arguments
 
 REPO = Path(__file__).resolve().parents[1]
 OUTPUT = REPO / "build/codec-check"
@@ -146,10 +149,10 @@ def up(root: Path, backends: list[str]) -> dict:
         print(f"Starting {', '.join(needed)}", flush=True)
         # Forget the old logins first, so a failed start is not mistaken for a running server.
         state = {b: session for b, session in state.items() if b not in needed}
-        STATE.write_text(json.dumps(state))
+        servers.private_write(STATE, json.dumps(state))
         with concurrent.futures.ThreadPoolExecutor(len(needed)) as pool:
             state |= dict(zip(needed, pool.map(lambda b: start(b, root), needed)))
-        STATE.write_text(json.dumps(state))
+        servers.private_write(STATE, json.dumps(state))
     return state
 
 
@@ -160,6 +163,7 @@ def failed_downloads() -> int:
 
 
 def down() -> None:
+    media.remove_containers()
     names = servers.docker("ps", "-aq", "--filter", f"label={LABEL}").split()
     if names:
         servers.docker("rm", "-f", "-v", *names)
@@ -471,7 +475,9 @@ def play(app: App, name: str, folder: Path) -> dict:
             app.ui("press", "--label", "Allow Video Transcoding", "--role", "AXButton", "--first")
             asked, summary = True, None
             continue
-        summary = value(lines, "playback.stats.summary") or summary
+        reading = value(lines, "playback.stats.summary")
+        if reading and reading.split(". ")[0] not in NOT_DELIVERED:
+            summary = reading
         app.ui("press", "--identifier", "playback.menu.close", "--timeout", 1, required=False)
         lines += app.lines()
         now = clock(lines)
@@ -625,28 +631,41 @@ def main() -> int:
     parser.add_argument("--update", action="store_true", help="record these results as the expected ones")
     parser.add_argument("--down", action="store_true", help="delete the servers and stop")
     args = parser.parse_args()
+    turn = cache_lock.lock(media.CACHE, " ".join(["codec-check.py", *sys.argv[1:]]))
     if args.down:
-        down()
+        with turn:
+            down()
         return 0
     if screen_locked():
         raise SystemExit("Unlock this Mac's screen first. The check drives the app's windows.")
     subprocess.Popen(["caffeinate", "-di", "-w", str(os.getpid())])  # Or an idle Mac locks its screen part-way. Ends with this script.
+    # Before taking the lock, because a build waits for the Xcode lease. A run started inside that lease
+    # would otherwise wait for this one while this one waits for the lease.
+    app_path = build("codec-check", skip=args.skip_build)
+    with turn:  # Until the last clip has played, so nobody replaces or deletes the servers under it.
+        return run(args, app_path)
+
+
+def run(args: argparse.Namespace, app_path: Path) -> int:
+    """Make the clips, start the servers and play. The caller holds the cache's lock."""
     root, missing = media.ensure()
     for clip, reason in missing.items():
         print(f"NOT BUILT  {clip}: {reason}", flush=True)
     clips = [clip for clip in SETS["all" if args.clip else args.set] if (not args.clip or clip.id in args.clip) and clip.id not in missing]
     sessions = up(root, args.backend)
-    app_path = build("codec-check", skip=args.skip_build)
+    stopped = threading.Event()
 
     def check_backend(backend: str) -> dict[str, dict]:
         recorder, session, app, results = Recorder(servers.PORTS[backend][0]), sessions[backend], None, {}
         # The app adds Emby's /emby path itself.
         arguments = ["--fixture-server-backend", backend, "--fixture-server-url", f"http://127.0.0.1:{recorder.server_port}",
                      "--fixture-server-token", session["token"], "--fixture-server-id", session["server"],
-                     "-remoteMaxVideoBitrateKbps", "0", "-playback.stats.expandedSection", ""]
+                     *quality_arguments(0), "-playback.stats.expandedSection", ""]
         if "user" in session:
             arguments += ["--fixture-server-user", session["user"]]
         for clip in clips:
+            if stopped.is_set():
+                break
             began, tries = time.monotonic(), 0
             if len(results) > 1 and all(r["delivery"].startswith(f"{NOT_CHECKED}: the app") for r in list(results.values())[-2:]):
                 results[clip.id] = {"delivery": f"{NOT_CHECKED}: the app failed twice in a row, so gave up on {backend}"}
@@ -679,9 +698,20 @@ def main() -> int:
         recorder.shutdown()
         return results
 
+    def check_or_stop(backend: str) -> dict[str, dict]:
+        try:
+            return check_backend(backend)
+        except BaseException:  # The run fails anyway, so the other servers need not finish.
+            stopped.set()
+            raise
+
     busy = os.getloadavg()[1]
     with concurrent.futures.ThreadPoolExecutor(len(args.backend)) as pool:
-        found = dict(zip(args.backend, pool.map(check_backend, args.backend)))
+        try:
+            found = dict(zip(args.backend, pool.map(check_or_stop, args.backend)))
+        except BaseException:  # Ctrl-C too. The other servers' checks would go on to the end and keep the lock.
+            stopped.set()
+            raise
     (OUTPUT / "results.json").write_text(json.dumps(found, indent=1, sort_keys=True) + "\n")
     expected = json.loads(EXPECTED.read_text()) if EXPECTED.exists() else {}
     busy = max(busy, os.getloadavg()[1])

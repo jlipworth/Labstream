@@ -13,6 +13,7 @@ struct PlaybackFailure: LocalizedError, Equatable, Sendable {
         case connectionUnavailable = "LS-PB-006"
         case authenticationRequired = "LS-PB-007"
         case priorSessionStopUnconfirmed = "LS-PB-008"
+        case restartLimitReached = "LS-PB-009"
         case unknown = "LS-PB-999"
     }
 
@@ -50,6 +51,8 @@ struct PlaybackFailure: LocalizedError, Equatable, Sendable {
             explanation = "Sign in to the server before trying playback again."
         case .priorSessionStopUnconfirmed:
             explanation = "The previous stream could not be confirmed stopped. Check the server, then tap Retry to stop it again and resume."
+        case .restartLimitReached:
+            explanation = "Playback keeps falling behind the server. Tap Retry to rebuild the stream, or lower the quality setting."
         case .unknown:
             explanation = "Playback failed for an unknown reason. Tap Retry; if it fails again, tap Report a problem."
         }

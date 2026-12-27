@@ -80,4 +80,5 @@ List all configs with `scripts/check-tla-specs.sh --list --deep specs/downloads/
 
 ## Scope limits
 
+- System clock changes are not modelled: every timer runs on a clock they cannot move (#510). `DownloadClockChangeTests` covers clock changes, sleep and relaunch in Swift.
 - Time and estimator arithmetic are abstracted to stages (exact rate math is covered in `DownloadsFormalModelStatusTests`); `BytesMonotone` allows dropping optimistic bytes when leaving `downloading`.

@@ -309,13 +309,56 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
         checkpoint("episode")
         remote.press(.select)
         XCTAssertTrue(app.staticTexts["Synthetic fixture S01E04."].waitForExistence(timeout: 10))
-        XCTExpectFailure("#659: focus lands on the show link while the episode loads", options: .nonStrict()) {
-            assertFocus(app.buttons["Play"], in: app, "Play the chosen episode")
-        }
+        assertFocus(app.buttons["Play"], in: app, "Play the chosen episode")
         remote.press(.menu)
         assertFocus(third, in: app, "Return to the original row after stepping")
         remote.press(.menu)
         assertFocus(season, in: app, "Return to the season")
+    }
+
+    /// Show and season pages refresh when they reappear. Back must still land where the viewer left.
+    func testBackFromAnEpisodeReturnsToItsRowAndSeason() throws {
+        let app = try launch("jellyfin")
+        try openLibrary("TV Shows", showing: "Atlas Station", in: app)
+        try select(button("Atlas Station", in: app), in: app)
+        let season = button("Season 2", in: app)
+        try select(season, in: app)
+        let episode = button("S2E3", in: app)
+        try select(episode, in: app)
+        assertFocus(app.buttons["Play"], in: app, "Episode opens on Play")
+        remote.press(.menu)
+        assertFocus(episode, in: app, "Back to the episode's row")
+        remote.press(.menu)
+        assertFocus(season, in: app, "Back to the season")
+    }
+
+    /// The list keeps its rows while it refreshes, so a row's own Mark Watched must not outlive a later change.
+    func testRowMenuFollowsAWatchedChangeMadeOnTheEpisodePage() throws {
+        let app = try launch("jellyfin")
+        try openLibrary("TV Shows", showing: "Tidewater", in: app)
+        try select(button("Tidewater", in: app), in: app)
+        try select(button("Season 1", in: app), in: app)
+        let episode = button("S1E1", in: app)
+        try focus(episode, in: app)
+        let watch = labelled("Mark Watched", in: app), unwatch = labelled("Mark Unwatched", in: app)
+        remote.press(.select, forDuration: 1.2)
+        assertMenuFocus(watch, in: app, "Hold Select for the row's menu")
+        remote.press(.select)
+        XCTAssertTrue(watch.waitForNonExistence(timeout: 5), "choosing an action closes the menu")
+        assertFocus(episode, in: app, "Back on the row")
+
+        remote.press(.select)
+        assertFocus(app.buttons["Play"], in: app, "Open the episode")
+        try select(app.buttons["Mark Unwatched"], in: app)
+        assertFocus(app.buttons["Mark Watched"], in: app, "Mark it unwatched on its page")
+        remote.press(.menu)
+        assertFocus(episode, in: app, "Back to the row")
+        remote.press(.select, forDuration: 1.2)
+        XCTAssertTrue(watch.waitForExistence(timeout: 5), "the row's menu offers Mark Watched again")
+        XCTAssertFalse(unwatch.exists)
+        checkpoint("row-menu-after-change")
+        remote.press(.menu)
+        assertFocus(episode, in: app, "Closing the menu keeps the row")
     }
 
     // MARK: Search and Settings
@@ -742,6 +785,12 @@ final class LabstreamTVLiveFixtureServerUITests: XCTestCase {
         remote.press(.select)
         let timeline = app.buttons["tv.player.timeline"]
         XCTAssertTrue(timeline.waitForExistence(timeout: 45))
+        // This server is on the home network, so the film opens at Original and the app asks
+        // before Jellyfin converts its MPEG-2 video (#691).
+        let allow = app.buttons["playback.allowVideoTranscoding"]
+        assertFocus(allow, in: app, "Offer to convert the video")
+        remote.press(.select)
+        XCTAssertTrue(allow.waitForNonExistence(timeout: 10))
         remote.press(.playPause)
         // A paused film keeps its controls past the five-second auto-hide.
         XCTAssertFalse(timeline.waitForNonExistence(timeout: 7))
