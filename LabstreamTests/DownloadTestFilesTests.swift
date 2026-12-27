@@ -23,7 +23,7 @@ struct DownloadTestFilesTests {
             do {
                 try await DownloadTestFiles.$current.withValue(owner) {
                     let base = DownloadTestFiles.temporaryDirectory.appendingPathComponent(
-            "\(prefix)-fixture", isDirectory: true)
+                        "\(prefix)-fixture", isDirectory: true)
                     let store = DownloadTestFiles.store(baseDirectory: base)
                     try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
                     let authority = store.durableCleanupAuthorityDirectory
