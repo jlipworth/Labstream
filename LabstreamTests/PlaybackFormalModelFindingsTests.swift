@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreFoundation
 import Foundation
 import PMSKit
@@ -196,6 +197,77 @@ struct PlaybackFormalModelFindingsTests {
         try #require(await eventually { controller.player.currentItem != nil && !controller.restartInFlight })
         controller.performUserSeek(toMs: 120_000)
         #expect(await !eventually(within: 0.1) { route.count(.decision, .began) > 2 })
+    }
+
+    /// #694: the sixth jump within a minute ended playback. It waits now, for up to ten seconds, and
+    /// nothing the old scene does meanwhile may drop it (`restart/Faithful-JumpFailsAtLimit-off`).
+    @Test("#694: a jump past the restart limit waits, then goes to the latest target")
+    func aJumpPastTheRestartLimitWaitsForTheLatestTarget() async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        defer { controller.stop() }
+        var ended = false
+        controller.onPlaybackEnded = { ended = true }
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil && !controller.restartInFlight })
+        useUpRestarts(of: controller, askedByViewer: true, lastSecondsAgo: 5)
+        controller.lastRestartUptime = nil
+
+        controller.performUserSeek(toMs: 600_000)
+        try #require(await eventually { controller.isJumpWaiting && controller.finalTargetSettleTask != nil })
+        controller.performUserSeek(toMs: 60_000)
+        controller.handleSeekJump()
+        controller.releaseSeekHoldIfLanded()
+        controller.handleTimeControlTransport(status: .playing)
+        NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification,
+                                        object: controller.player.currentItem)
+        controller.handlePlaybackFailure(URLError(.timedOut))
+        controller.handleStallTimeout()
+        controller.upNext.setNextItem(MediaItem(ratingKey: "next", title: "Next", type: "episode"))
+        controller.upNext.show(countdown: 1)
+        controller.updateUpNext(at: 1)
+        #expect(!controller.playbackError.isFailed && !controller.upNext.isShown)
+        #expect(await !eventually(within: 0.3) { route.count(.decision, .began) > 1 || ended })
+        #expect(controller.isJumpWaiting && controller.seekHoldTargetMs == 60_000)
+        #expect(controller.currentResumeMs == 60_000)           // The timeline, not the old scene's clock.
+        #expect(controller.resolvedTransportStatus() == .buffering)
+
+        #expect(await eventually(within: 15) { route.count(.decision, .began) == 2 })
+        #expect(route.events.value.last { $0.kind == .decision && $0.phase == .began }?.offset == "60")
+        #expect(!controller.isJumpWaiting && !controller.playbackError.isFailed)
+        #expect(FinalTargetRebuildPolicy.longestWaitSeconds < controller.maxSeekHoldSeconds)
+    }
+
+    @Test("#694: restarts nobody asked for still end in an error that names the cause")
+    func unattendedRestartsStopWithTheirOwnError() async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        defer { controller.stop() }
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil && !controller.restartInFlight })
+        useUpRestarts(of: controller, askedByViewer: false, lastSecondsAgo: 15)
+        controller.beginFinalTargetRebuild(.init(offsetMs: 600_000, askedByViewer: false))
+        #expect(controller.playbackError.failure?.code == .restartLimitReached)
+        #expect(controller.playbackError.message?.contains("keeps falling behind the server") == true)
+
+        controller.makeRecoveryClient = { PlexClient(session: route.session, identity: $0) }
+        controller.retry()
+        try #require(await eventually { controller.player.currentItem != nil && !controller.playbackError.isFailed })
+        controller.beginFinalTargetRebuild(.init(offsetMs: 600_000, askedByViewer: false))
+        #expect(!controller.playbackError.isFailed)
+    }
+
+    private func useUpRestarts(of controller: PlaybackController, askedByViewer: Bool, lastSecondsAgo: Double) {
+        let last = ProcessInfo.processInfo.systemUptime - lastSecondsAgo
+        for age in [40.0, 30, 20, 10, 0] {
+            let decision = controller.finalTargetRebuildPolicy.beginRebuild(
+                .init(offsetMs: 1, askedByViewer: askedByViewer), now: last - age)
+            guard case .start(let generation, _) = decision else {
+                Issue.record("Setup restart was refused: \(decision)")
+                return
+            }
+            controller.finalTargetRebuildPolicy.finishRebuild(generation: generation)
+        }
     }
 
     /// Plex-LateStopPilesUp, pile-up half (#529). The restart's stop of the old transcode is

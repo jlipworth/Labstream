@@ -76,7 +76,7 @@ enum DetailPlaybackLauncher {
                      appModel: AppModel,
                      mediaIndex: Int = 0,
                      quality: StreamingQualitySelection,
-                     urlSession: URLSession = .shared,
+                     urlSession: URLSession = ServerSession.shared,
                      requestStillCurrent: @escaping @MainActor @Sendable () -> Bool = { true }
     ) async throws -> DetailRemotePlaybackOpen {
         let selection = MediaBrowserPlaybackPreferencePolicy.initialSelection(for: item,
@@ -192,7 +192,7 @@ enum DetailPlaybackLauncher {
                              mediaSourceId: String,
                              qualityDefaultsKey: String,
                              request: RemoteStreamReopenRequest,
-                             urlSession: URLSession = .shared) async throws -> RemoteStreamOpenResult {
+                             urlSession: URLSession = ServerSession.shared) async throws -> RemoteStreamOpenResult {
         guard context.isCurrent(in: appModel) else { throw OpenError.staleSession }
         guard context.backend.isMediaBrowser else { throw OpenError.unsupportedBackend }
         let result = try await MediaBrowserBrowseService(backend: context.backend, appModel: appModel,

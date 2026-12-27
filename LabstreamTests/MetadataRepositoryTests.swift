@@ -715,6 +715,109 @@ struct MetadataRepositoryTests {
         #expect(await fetch.startedCount == 0)
     }
 
+    /// #609: a long session opens thousands of titles. Only the newest stay, and one that was
+    /// dropped is read again.
+    @Test func keepsOnlyTheNewestValues() async throws {
+        let context = try makeContext()
+        let clock = ManualTestClock(nowNanoseconds: 0)
+        let repository = MetadataRepository(now: { clock.nowNanoseconds })
+        var reads: [String] = []
+        func open(_ id: String) async throws -> MetadataDeliveryProvenance {
+            let request = repository.request(context: context, itemID: id, load: { @MainActor in
+                reads.append(id)
+                return MediaItem(ratingKey: id, title: id, type: "movie")
+            })
+            return try await repository.metadata(for: request, policy: .display).provenance.delivery
+        }
+        let limit = MetadataRepository.maximumValueCount
+        for index in 0...limit { #expect(try await open("\(index)") == .nativeRead) }
+        #expect(repository.retainedCountsForTesting.values == limit)
+
+        #expect(try await open("\(limit)") == .freshDisplayReuse)
+        #expect(try await open("1") == .freshDisplayReuse)
+        #expect(try await open("0") == .nativeRead)
+        #expect(reads.count == limit + 2)
+    }
+
+    /// #609: a value is never shown after its stale deadline, so it must not wait for the limit.
+    @Test func dropsExpiredValuesWhenAnotherArrives() async throws {
+        let context = try makeContext()
+        let clock = ManualTestClock(nowNanoseconds: 0)
+        let repository = MetadataRepository(freshDisplayTTLNanoseconds: 10, staleDisplayTTLNanoseconds: 20,
+                                            now: { clock.nowNanoseconds })
+        func open(_ id: String) async throws {
+            _ = try await repository.metadata(for: repository.request(context: context, itemID: id, load: {
+                MediaItem(ratingKey: id, title: id, type: "movie")
+            }), policy: .display)
+        }
+        try await open("a")
+        clock.advance(toNanoseconds: 5)
+        try await open("b")
+        clock.advance(toNanoseconds: 20)
+        try await open("c")
+        #expect(repository.retainedCountsForTesting.values == 2)
+    }
+
+    /// #609: a watched change only matters to a read that began before it. Marking a whole library
+    /// must not leave an entry behind for each title.
+    @Test func watchedChangesWithNoReadUnderWayAreNotKept() async throws {
+        let context = try makeContext()
+        let repository = MetadataRepository()
+        for index in 0..<500 {
+            repository.patchWatchedState(backend: context.backend, authority: context.authority,
+                                         itemID: "\(index)", played: true)
+        }
+        #expect(repository.retainedCountsForTesting.watchedPatches == 0)
+    }
+
+    /// #609: neither the value limit nor other watched changes may drop one that a slow read still
+    /// needs. The server answered that read before it knew about the change.
+    @Test func watchedChangeOutlivesTheLimitWhileAnOlderReadIsUnderWay() async throws {
+        let context = try makeContext()
+        let fetch = ControlledMetadataFetch()
+        let repository = MetadataRepository()
+        let slow = request(repository, context: context, itemID: "slow", fetch: fetch)
+        let first = Task { try await repository.metadata(for: slow, policy: .display) }
+        let joined = Task { try await repository.metadata(for: slow, policy: .authoritative) }
+        await fetch.waitUntilStarted(count: 1)
+        repository.patchWatchedState(backend: context.backend, authority: context.authority,
+                                     itemID: "slow", played: true)
+
+        for index in 0..<(MetadataRepository.maximumValueCount * 2) {
+            let id = "\(index)"
+            _ = try await repository.metadata(for: repository.request(context: context, itemID: id, load: {
+                MediaItem(ratingKey: id, title: id, type: "movie")
+            }), policy: .display)
+            repository.patchWatchedState(backend: context.backend, authority: context.authority,
+                                         itemID: id, played: true)
+        }
+        #expect(repository.retainedCountsForTesting.watchedPatches == 1)
+
+        await fetch.succeed(attempt: 0, item: MediaItem(ratingKey: "slow", title: "slow", type: "movie", viewCount: 0))
+        for snapshot in [try await first.value, try await joined.value] {
+            #expect(snapshot.item.viewCount == 1)
+            #expect(!snapshot.provenance.mayAuthorizeActions)
+        }
+        #expect(repository.retainedCountsForTesting.watchedPatches == 0)
+        #expect(try await repository.metadata(for: slow, policy: .display).item.viewCount == 1)
+    }
+
+    /// #609: a read that fails must not leave its watched change behind either.
+    @Test func watchedChangeIsReleasedWhenTheOlderReadFails() async throws {
+        let context = try makeContext()
+        let fetch = ControlledMetadataFetch()
+        let repository = MetadataRepository()
+        let request = request(repository, context: context, itemID: "item", fetch: fetch)
+        let read = Task { try await repository.metadata(for: request, policy: .display) }
+        await fetch.waitUntilStarted(count: 1)
+        repository.patchWatchedState(backend: context.backend, authority: context.authority,
+                                     itemID: "item", played: true)
+        #expect(repository.retainedCountsForTesting.watchedPatches == 1)
+        await fetch.fail(attempt: 0, error: BackendFailure.http(500))
+        await #expect(throws: BackendFailure.http(500)) { try await read.value }
+        #expect(repository.retainedCountsForTesting.watchedPatches == 0)
+    }
+
     @Test func runtimeWiringMigratesOnlyDetailDisplayAndRouteKeySystemEntry() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let source: (String) throws -> String = { path in

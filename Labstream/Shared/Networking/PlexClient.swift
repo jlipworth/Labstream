@@ -26,8 +26,8 @@ public actor PlexClient {
     private let identity: ClientIdentity
     private let decoder: JSONDecoder
 
-    public init(session: URLSession = .shared, identity: ClientIdentity) {
-        self.session = session
+    public init(session: URLSession? = nil, identity: ClientIdentity) {
+        self.session = session ?? ServerSession.shared
         self.identity = identity
         self.decoder = JSONDecoder()
     }

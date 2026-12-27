@@ -274,6 +274,16 @@ A dip in a Range attempt's reported bytes resets its window only when bodies tha
 not yet appended cannot explain the whole dip, so the total survives 512 MiB segment boundaries
 (#416; `DownloadLiveRangeProgressPolicy`). All measurement state is memory-only.
 
+Speed, ETA and stall decisions use the download clock (`DownloadElapsedTime`), which counts seconds
+since the process started reading it, so setting the system clock cannot change them (#510). It keeps
+counting while the device sleeps: that is how a callback after a wake is recognised as late. Stall
+checks do not count sleep. The first check after one gives each forward-only stream a full new 90 s
+interval, and so does the first check after a gap of 30 s or more, which means the app was suspended
+(checks normally run every 15 s). A dead stream on a device that keeps sleeping is therefore judged
+only after 90 s awake without a break. Restart counts are kept. A reading means nothing to the next
+process, so it is never saved, and a relaunch starts every interval again. Saved timestamps, server
+deadlines, retry-at times and log times stay on the system clock.
+
 For the shared pre-overhaul transport crawl reported in #409, static closed ranges have a
 bounded foreground experiment. After authoritative reconciliation and ten seconds of settling,
 one 60-second continuously active counter window can select a known `background_wake` task
@@ -795,7 +805,7 @@ instead of turning unknown side assets or reservations into false zeroes.
 Every download start goes through one admission window (`DownloadAdmissionPolicy`, driven by
 `DownloadAdmissionCoordinator`): single taps, season rows, Resume All, a row's Resume or Retry,
 automatic static range resumes and stalled-stream restarts. (A Jellyfin or Emby forward-only
-stream with no byte progress for 90 s is restarted from byte 0 at most twice before a replacement
+stream with no byte progress for 90 s, not counting sleep, is restarted from byte 0 at most twice before a replacement
 passes the most bytes any earlier attempt reached: bytes a replacement replays up to that
 high-water mark do not give the budget back. The next stall fails the row as stalled with a
 retryable reason and no admission request, so the user retries it, and a user Retry or Resume

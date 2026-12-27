@@ -10,10 +10,10 @@ import Testing
 @Suite("Download rate estimator")
 struct DownloadRateEstimatorTests {
 
-    /// t0 + `seconds` as a `Date`, so each test drives a synthetic clock (the estimator never calls
-    /// `Date()` itself).
-    private static let t0 = Date(timeIntervalSinceReferenceDate: 0)
-    private static func t(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
+    /// t0 + `seconds` on the download clock, so each test drives a synthetic clock (the estimator never reads
+    /// a clock itself).
+    private static let t0 = DownloadElapsedTime(seconds: 0)
+    private static func t(_ seconds: TimeInterval) -> DownloadElapsedTime { t0.addingTimeInterval(seconds) }
 
     // MARK: - First-emit latency (Symptom 2)
 

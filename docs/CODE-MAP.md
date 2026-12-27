@@ -113,7 +113,7 @@ not necessarily the backend currently visible in the UI.
   while per-surface query, visibility, ordering, and destination policy stay out.
 - `Labstream/Shared/Backend/MetadataRepository.swift` owns exact backend/opaque-authority/item
   metadata flights, ten-second fresh display reuse, bounded stale-while-revalidate through sixty
-  seconds, watched-state presentation patches, and provenance-based action admission.
+  seconds for at most 64 items, watched-state presentation patches, and provenance-based action admission.
   `DetailMetadataLoader.swift` and `DetailPlaybackLauncher.swift` consume that boundary: an exact
   fresh native Detail result can authorize immediate Play without a second read, while reused,
   stale, patched, expired, or superseded values require a native read.
@@ -375,6 +375,7 @@ App files below are under `Labstream/Capabilities/Downloads/`; pure policy files
 | `Core/StaticRangeTransferConfiguration.swift` | Static-range train sizing: 512 MiB closed segments and per-row depth. |
 | `StaticRangeSupportPolicies.swift` (`StaticRangeTaskHealthPolicy`) | Process-local #409 foreground range-reissue experiment: settle, active window, rate and discard bounds. |
 | `DownloadAggregateRateEstimator.swift` | Header aggregate speed from common-interval delegate observations (#379/#406). `DownloadLiveRangeProgressPolicy.swift` keeps samples across Range segment boundaries (#416). |
+| `DownloadElapsedTime.swift` | The clock for download speed and stall decisions: unaffected by system clock changes, reports time asleep, never saved (#510). |
 | `Core/OrderedAsyncWorkCoordinator.swift` | Per-key serial async work with exactly-once, in-order completions. |
 | `Core/CompletedSideAssetInventory.swift` and `Core/DownloadManager+ResumePresence.swift` | Observation-only side-asset and resume-presence evidence; neither grants publication authority. |
 | `DownloadBackgroundTransferPolicies.swift` (`BackgroundReattachTaskGatePolicy`) | Rejects paused, halted or stale task adoption without reviving the row. |
