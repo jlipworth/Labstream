@@ -1024,6 +1024,7 @@ struct ArtworkPipelineTests {
         #expect(poster.contains("for attempt in 0..<3"))
         #expect(poster.contains("300 << attempt"))
         #expect(!poster.contains("URLSession.shared.data(for:"))
+        #expect(!poster.contains("ServerSession.shared"))
 
         let reset = try #require(poster.range(of: "loaded = nil"))
         let descriptorGuard = try #require(poster.range(of: "guard let descriptor = artworkDescriptor"))

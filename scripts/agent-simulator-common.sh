@@ -138,7 +138,10 @@ collect_tail_artifacts() {
 # Always allow xcresult export, even when independent screen or log capture failed.
 finish_recording() {
   local rc=0
-  stop_recording || rc=1
+  if ! stop_recording; then
+    printf 'The screen recording ended early or did not stop. See record-video.log.\n' >&2
+    rc=1
+  fi
   collect_tail_artifacts || rc=1
   return "$rc"
 }

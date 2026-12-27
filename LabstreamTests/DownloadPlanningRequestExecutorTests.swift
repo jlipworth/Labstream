@@ -89,6 +89,7 @@ struct DownloadPlanningRequestExecutorTests {
             "Labstream/Capabilities/Downloads/Core/DownloadItemPlanner.swift"), encoding: .utf8)
 
         #expect(!source.contains("URLSession.shared"))
+        #expect(!source.contains("ServerSession.shared"))
         #expect(source.contains("requestExecutor.data(for:"))
     }
 }

@@ -10,13 +10,13 @@ import PMSKit
 struct MediaBrowserBrowseService: Sendable {
     let backend: MediaBackendKind
     let appModel: AppModel
-    var session: URLSession = ServerSession.shared
+    var session: URLSession
 
-    nonisolated init(backend: MediaBackendKind, appModel: AppModel, session: URLSession = ServerSession.shared) {
+    nonisolated init(backend: MediaBackendKind, appModel: AppModel, session: URLSession? = nil) {
         precondition(backend.isMediaBrowser, "MediaBrowserBrowseService only supports Jellyfin and Emby")
         self.backend = backend
         self.appModel = appModel
-        self.session = session
+        self.session = session ?? appModel.mediaBrowserSession
     }
 
     var dialect: MediaBrowserLibraryQueryDialect {
