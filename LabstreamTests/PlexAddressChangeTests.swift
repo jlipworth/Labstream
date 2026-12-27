@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import PMSKit
 import Testing
@@ -127,6 +128,24 @@ struct PlexAddressChangeTests {
         _ = try? await PlexBrowseService(appModel: f.model, timeout: PlexRequest.slowBrowseTimeout)
             .metadata(ratingKey: "1")
         #expect(f.requests.value.map(\.timeout) == [60, 60])
+    }
+
+    /// A song loaded again is still one listen.
+    @Test func aReporterThatTakesOverDoesNotCountTheSongAgain() async throws {
+        let f = Fixture()
+        func reporter() -> TimelineReporter {
+            TimelineReporter(item: MediaItem(ratingKey: "a", title: "A", type: "track", duration: 60_000),
+                             server: f.remote, token: "server-token", identity: f.model.identity,
+                             client: f.model.client, player: AVPlayer())
+        }
+        func marks() -> Int { f.requests.value.filter { $0.path?.hasSuffix("scrobble") == true }.count }
+        let first = reporter(), second = reporter()
+        first.scrobble(trigger: .nearEnd)
+        second.continueListen(from: first)
+        second.scrobble(trigger: .playedToEnd)
+        for _ in 0..<500 where marks() == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(marks() == 1)
     }
 
     /// Siri and Shortcuts suggestions belong to a login. Another address is the same login.

@@ -127,8 +127,16 @@ final class MusicPlayerController {
     /// Audio-session config + interruption / route-change handling, shared with the
     /// video path but configured for music: `.default` mode, and NO pause-on-background
     /// (audio keeps playing when the app loses the foreground).
-    @ObservationIgnored private lazy var audioSession =
-        AudioSessionCoordinator(player: player, mode: .default, pausesOnBackground: false)
+    @ObservationIgnored lazy var audioSession: AudioSessionCoordinator = {
+        let session = AudioSessionCoordinator(player: player, mode: .default, pausesOnBackground: false)
+        session.onSystemPause = { [weak self] in self?.pausedBySystem() }
+        session.onSystemResume = { [weak self] in self?.resumeAfterInterruption() ?? false }
+        session.isAboutToPlay = { [weak self] in
+            guard let self, self.isWaitingForAddress else { return false }
+            return self.addressRetry?.state.isPaused == false
+        }
+        return session
+    }()
 
     /// Browse-session identity that produced the current queue. Queue `MediaItem`s carry backend
     /// ids but no explicit origin session, so every transport/queue action verifies this before it
@@ -187,8 +195,9 @@ final class MusicPlayerController {
     /// generation it was made for, so a skip, stop or video start ends it.
     @ObservationIgnored private var addressRetry: (generation: MusicPlaybackLifecycle.Generation,
                                                    state: StreamAddressRetry)?
-    /// The listener paused. `isPlaying` can't tell, because a failed track also stops by itself.
-    @ObservationIgnored private var pausedByListener = false
+    /// The listener paused, or the system did for a call or disconnected headphones. `isPlaying` can't
+    /// tell, because a failed track also stops by itself.
+    @ObservationIgnored private var pausedOnPurpose = false
     private var currentPlexAddress: URL? { appModel.activeBackend == .plex ? appModel.serverBaseURL : nil }
     private var isWaitingForAddress: Bool { addressRetry.map { lifecycle.isCurrent($0.generation) } ?? false }
 
@@ -372,35 +381,57 @@ extension MusicPlayerController {
     /// at-end item can't resume with a plain `play()`.
     func togglePlayPause() {
         guard ensureCurrentQueueSession() else { return }
+        if isWaitingForAddress {
+            setWaitPaused(isPlaying)
+            return
+        }
         if atQueueEnd {
             if let firstIdx = playOrder.first { startTrack(at: firstIdx) }
             return
         }
-        if isWaitingForAddress {
-            isPlaying.toggle()
-            pausedByListener = !isPlaying
-            addressRetry?.state.setPaused(!isPlaying)
-            updateNowPlayingPlaybackState()
-            return
-        }
         // A failed item can't play again. Load the track anew.
         if !isPlaying, items.current?.status == .failed, let currentIndex {
-            startTrack(at: currentIndex, resumingAt: elapsedSeconds)
+            startTrack(at: currentIndex, resumingAt: elapsedSeconds, continuing: reporter)
             return
         }
         guard player.currentItem != nil else { return }
         if isPlaying {
             player.pause()
             isPlaying = false
-            pausedByListener = true
+            pausedOnPurpose = true
         } else {
             if suspendedForVideo { reclaimFromVideo() }
-            pausedByListener = false
+            pausedOnPurpose = false
             player.play()
             isPlaying = true
         }
         discardPreparedTrackIfStale()
         updateNowPlayingPlaybackState()
+    }
+
+    private func setWaitPaused(_ paused: Bool) {
+        isPlaying = !paused
+        pausedOnPurpose = paused
+        addressRetry?.state.setPaused(paused)
+        updateNowPlayingPlaybackState()
+    }
+
+    /// Disconnected headphones or a call. A failed song that is waiting must not start by itself.
+    private func pausedBySystem() {
+        pausedOnPurpose = true
+        if isWaitingForAddress { setWaitPaused(true) }
+    }
+
+    /// The call ended. Returns false when the player can simply play on.
+    private func resumeAfterInterruption() -> Bool {
+        pausedOnPurpose = false
+        if isWaitingForAddress {
+            setWaitPaused(false)
+            return true
+        }
+        guard items.current?.status == .failed, let currentIndex else { return false }
+        startTrack(at: currentIndex, resumingAt: elapsedSeconds, continuing: reporter)
+        return true
     }
 
     /// Yield to a video presentation: pause music AND detach from the system transport
@@ -800,7 +831,7 @@ extension MusicPlayerController {
         // The prepared item may be this very song (Next near the end, or a play-to-end the
         // player has not acted on yet). It is buffered already, so use it.
         let isPrepared = preparation.prepared == PreparedTrack(ratingKey: track.ratingKey, stream: stream)
-        pausedByListener = paused
+        pausedOnPurpose = paused
         begin(track, at: index, item: isPrepared ? items.usableNext : nil, stream: stream, resume: !paused,
               position: position, continuing: previousReporter)
     }
@@ -977,7 +1008,13 @@ extension MusicPlayerController {
     /// Final `.stopped` for the current track.
     private func flushReporter() {
         if items.hasMovedOn { reportTrackPlayedThrough() }
-        reporter?.report(state: .stopped, force: true)
+        // After a failure the player can be empty, so its clock says nothing about this track.
+        if items.current?.status == .failed || items.current !== player.currentItem {
+            reporter?.report(state: .stopped, force: true, positionMs: Int(elapsedSeconds * 1000),
+                             durationMs: Int(durationSeconds * 1000))
+        } else {
+            reporter?.report(state: .stopped, force: true)
+        }
         reporter = nil
     }
 
@@ -1142,7 +1179,7 @@ extension MusicPlayerController {
     /// scrobble and auto-advance (`.all` wraps at the queue end, `.off` stops there with the
     /// queue kept visible).
     private func handleTrackEnded() {
-        guard isQueueSessionCurrent(), !catchUpWithPlayer() else { return }
+        guard isQueueSessionCurrent(), !catchUpWithPlayer(), !isWaitingForAddress else { return }
         if repeatMode == .one, let currentIndex,
            player.currentItem !== items.current || items.currentSession != nil {
             // Repeat one was chosen just as the player left this item, or the song streams
@@ -1187,8 +1224,8 @@ extension MusicPlayerController {
         // play only if this one is skipped, and then only from an address that is still in use.
         player.pause()
         let generation = lifecycle.current
-        addressRetry = (generation, StreamAddressRetry(seconds: elapsedSeconds, isPaused: pausedByListener))
-        isPlaying = !pausedByListener
+        addressRetry = (generation, StreamAddressRetry(seconds: elapsedSeconds, isPaused: pausedOnPurpose))
+        isPlaying = !pausedOnPurpose
         Task { [weak self] in
             if self?.appModel.serverBaseURL == address { await self?.appModel.onPlexConnectionFailed?() }
             self?.finishAddressRetry(generation, failedAddress: address, error: error)

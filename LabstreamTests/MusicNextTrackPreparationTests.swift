@@ -17,6 +17,8 @@ struct MusicNextTrackPreparationTests {
         let reports = TestLockedBox<[String]>([])
         private let stub: TestURLProtocolStub
         let missing = TestLockedBox<Set<String>>([])
+        /// Plex addresses where nothing listens. A song from one of them really fails to connect.
+        let unreachable = TestLockedBox<Set<URL>>([])
         /// The play sessions the player asked to stop, in order.
         let stops = TestLockedBox<[MusicPlaySession]>([])
 
@@ -55,15 +57,18 @@ struct MusicNextTrackPreparationTests {
             model.embyServerBaseURL = URL(string: "https://emby.example.internal")
             model.embyAccessToken = "token-A"
             model.embyUserID = "user-A"
-            let folder = folder, missing = missing, stops = stops
+            let folder = folder, missing = missing, stops = stops, unreachable = unreachable
             player = MusicPlayerController(
                 appModel: model, artworkPipeline: ArtworkPipeline(),
                 resolveStream: { track, model in
                     let name = missing.value.contains(track.ratingKey) ? "missing" : track.ratingKey
                     let session = model.activeBackend == .plex
                         ? nil : try MusicStreamResolver.stream(for: track, appModel: model).playSession
-                    return .init(url: folder.appendingPathComponent("\(name).wav"), headers: [:], playSession: session,
-                                 plexServer: model.activeBackend == .plex ? model.serverBaseURL : nil)
+                    let server = model.activeBackend == .plex ? model.serverBaseURL : nil
+                    let isDead = server.map { unreachable.value.contains($0) } ?? false
+                    return .init(url: isDead ? URL(string: "http://127.0.0.1:9/\(name).wav")!
+                                     : folder.appendingPathComponent("\(name).wav"),
+                                 headers: [:], playSession: session, plexServer: server)
                 },
                 stopConversion: { session, _ in
                     stops.withValue { $0.append(session) }
@@ -389,6 +394,99 @@ struct MusicNextTrackPreparationTests {
         #expect(f.player.items.player.rate == 0)
         #expect(f.player.current?.ratingKey == "a")
     }
+
+    /// The real failure, as the system reports it, starts the check and the song plays at the new address.
+    @Test func aSongThatReallyCannotConnectPlaysFromTheNewAddress() async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        let (gate, checks) = try expectMove(f)
+        f.unreachable.withValue { $0 = [URL(string: "https://plex.example.internal")!] }
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { checks.value == 1 })
+        #expect(f.player.items.current?.status == .failed)
+        #expect(f.player.current?.ratingKey == "a")
+        await gate.open()
+        #expect(await until { f.player.elapsedSeconds > 0.3 })
+        #expect(f.player.current?.ratingKey == "a")
+        #expect(f.player.isPlaying)
+        #expect(f.player.playbackErrorMessage == nil)
+    }
+
+    /// The player is empty after the wait. The report must still name where the listener was.
+    @Test func stoppingAfterAFailedWaitReportsTheListenersPosition() async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        let (gate, checks) = try expectMove(f, moves: false)
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { prepared(f) == "b" && f.player.elapsedSeconds > 1.2 })
+        f.player.handleTrackFailure(URLError(.timedOut))
+        f.player.items.player.advanceToNextItem()
+        f.player.togglePlayPause()
+        #expect(await until { checks.value == 1 })
+        await gate.open()
+        #expect(await until { prepared(f) == nil })
+        f.player.stop()
+        #expect(await until { f.reports.value.contains { $0.hasPrefix("stop") } })
+        let stop = try #require(f.reports.value.first { $0.hasPrefix("stop") }).split(separator: " ")
+        #expect(stop[1] == "a")
+        #expect((1200...3000).contains(Int(stop[2]) ?? 0))
+        #expect(f.plays.isEmpty)
+    }
+
+    #if !os(macOS)
+    /// Headphones disconnect while a failed song waits. Music must not come out of the speaker.
+    @Test(arguments: [true, false])
+    func disconnectedHeadphonesDuringTheWaitKeepMusicSilent(moves: Bool) async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        let (gate, checks) = try expectMove(f, moves: moves)
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { prepared(f) == "b" })
+        f.player.handleTrackFailure(URLError(.timedOut))
+        #expect(await until { checks.value == 1 })
+        f.player.audioSession.handleRouteChange(
+            reasonRaw: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue)
+        #expect(!f.player.isPlaying)
+        await gate.open()
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(!f.player.isPlaying)
+        #expect(f.player.items.player.rate == 0)
+        #expect(f.player.current?.ratingKey == "a")
+    }
+
+    /// A call during the wait holds the song back, and its end lets it play.
+    @Test(arguments: [true, false])
+    func aCallDuringTheWaitIsRespected(endsDuringTheWait: Bool) async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        let (gate, checks) = try expectMove(f)
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { prepared(f) == "b" })
+        let failed = f.player.items.current
+        f.player.handleTrackFailure(URLError(.timedOut))
+        #expect(await until { checks.value == 1 })
+        let session = f.player.audioSession
+        session.handleInterruption(typeRaw: AVAudioSession.InterruptionType.began.rawValue, optionsRaw: nil)
+        #expect(!f.player.isPlaying)
+        func endCall() {
+            session.handleInterruption(typeRaw: AVAudioSession.InterruptionType.ended.rawValue,
+                                       optionsRaw: AVAudioSession.InterruptionOptions.shouldResume.rawValue)
+        }
+        if endsDuringTheWait {
+            endCall()
+            #expect(f.player.items.player.rate == 0, "the song is still waiting")
+        }
+        await gate.open()
+        #expect(await until { f.player.items.current !== failed })
+        if !endsDuringTheWait {
+            #expect(!f.player.isPlaying)
+            #expect(f.player.items.player.rate == 0)
+            endCall()
+        }
+        #expect(await until { f.player.isPlaying })
+        #expect(f.player.current?.ratingKey == "a")
+    }
+    #endif
 
     /// Jellyfin and Emby have one address. A failed song is skipped at once, as before, and the
     /// prepared song keeps the session it was prepared under.

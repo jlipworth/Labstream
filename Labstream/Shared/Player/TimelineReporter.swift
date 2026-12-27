@@ -44,7 +44,13 @@ final class TimelineReporter {
     private var lastReportedSecond: Int = -1
     /// Watched-marker latch: latched only once a scrobble/mark-played send SUCCEEDS; a failed
     /// send is retried once, then gives up for the session (no heartbeat-driven loops).
-    private var scrobbleLatch = WatchedScrobbleLatch()
+    private var scrobbleLatch: WatchedScrobbleLatch {
+        get { listen.latch }
+        set { listen.latch = newValue }
+    }
+    /// Shared by the reporters of one listen, so a mark still being sent counts for both.
+    private final class Listen { var latch = WatchedScrobbleLatch() }
+    private var listen = Listen()
     private var isSendInFlight = false
     private var sendCoalescer = TimelineSendCoalescer<PendingSend>()
     private var mediaBrowserStartAuthority = MediaBrowserPlaybackStartAuthority()
@@ -212,13 +218,11 @@ final class TimelineReporter {
         }
     }
 
-    /// Take over from the reporter of the same item after it was loaded again. If that one already
-    /// marked the item watched, this one doesn't repeat it.
+    /// Take over from the reporter of the same item after it was loaded again. What that one marked or
+    /// is still marking is not repeated, and what it fails to mark is left to this one.
     func continueListen(from previous: TimelineReporter) {
         guard previous.item.ratingKey == item.ratingKey else { return }
-        if previous.scrobbleLatch.didSucceed || previous.scrobbleLatch.isInFlight {
-            scrobbleLatch = previous.scrobbleLatch
-        }
+        listen = previous.listen
     }
 
     /// Why a watched-marker send was requested; recorded in diagnostics.
