@@ -131,7 +131,7 @@ def main() -> int:
             output("xcrun", "simctl", "shutdown", simulator)
         if active:
             raise SystemExit(f"{', '.join(active.values())} is active. Wait for its owner, then rerun with --skip-build.")
-        output(SERVERS, "rewind")
+        subprocess.run([SERVERS, "rewind"], check=True)  # Shows its message when it waits for another command.
         environment = runner_environment()
         arguments = [environment[f"TEST_RUNNER_LABSTREAM_FIXTURE_ARGS_{name}"].split() for name in ("PLEX", "JELLYFIN", "EMBY")]
         containers = Path.home() / f"Library/Developer/CoreSimulator/Devices/{simulator}/data/Containers/Data/Application"

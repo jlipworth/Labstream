@@ -499,6 +499,12 @@ transcode, AV1, and audio and subtitle selection. Every frame shows the film tit
 clock, so a screenshot shows which item is playing and where a seek landed. The Catalog library has
 1,500 titles for paging, search and scrolling.
 
+`up`, `reset`, `rewind` and `down` take turns when several run at once, for example from two
+worktrees. A waiting command names the one it waits for. The lock is a file in the cache directory and
+ends with its command, also after a crash. Runs with different cache directories do not wait for each
+other, although they use the same containers and ports. The lock does not reserve the servers: after
+`up` returns, a command from another worktree can still change or delete the servers your tests are using.
+
 The repository holds only the recipe (`scripts/fixture_media.py`), the pinned image digests and the
 small manifest. Media, server states and tokens stay in `~/.cache/labstream/fixture-servers`, or
 `LABSTREAM_FIXTURE_CACHE`. Each machine generates its own copy, and `up` fails when a server reports a

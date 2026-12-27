@@ -363,7 +363,8 @@ See [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers) f
 
 - `fixture-servers.py` — `up`, `reset`, `rewind`, `status`, `verify`, `down` and `launch-args` for real Plex,
   Jellyfin and Emby servers in Docker. Media comes from `fixture_media.py` and is never committed.
-  `fixture-servers-manifest.json` records the library each server must report.
+  `fixture-servers-manifest.json` records the library each server must report. Commands that change
+  the servers or the cache wait for each other.
 - `fixture-app-check.py` — plays every film from every server in an isolated Mac build. Limit it with
   `--backend` and `--film`. Use `--check-seeks` for the Amber Coast chapter and buffer checks.
   `--vm` runs it in a throwaway macOS VM, so the screen can stay locked. See
