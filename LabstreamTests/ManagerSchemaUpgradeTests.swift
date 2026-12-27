@@ -257,33 +257,15 @@ struct ManagerSchemaUpgradeTests {
         #expect(try Data(contentsOf: indexURL) == originalBytes)
     }
 
-    @Test("A future v6 schema fails closed in the manager as blocked without modifying disk")
-    func futureSchemaBlocksManagerWithoutReset() async throws {
-        let directory = try makeDirectory("v6-blocked")
+    @Test("Future and corrupt indexes block the manager without modifying disk",
+          arguments: [
+            ("v6-blocked", #"{"rows":[],"schemaVersion":6}"#),
+            ("corrupt-blocked", "{not valid json"),
+          ])
+    func unreadableIndexBlocksManagerWithoutReset(label: String, payload: String) async throws {
+        let directory = try makeDirectory(label)
         let indexURL = directory.appendingPathComponent("index.json")
-        let bytes = Data(#"{"rows":[],"schemaVersion":6}"#.utf8)
-        try bytes.write(to: indexURL, options: .atomic)
-
-        let store = DownloadTestFiles.store(baseDirectory: directory)
-        #expect(store.startupIndexProbe == .unreadable)
-        #expect(store.startupIndexAdmission() == .unreadableIndex)
-
-        let (manager, session) = makeManager(store: store)
-        defer { session.invalidateInjectedSessionForTesting() }
-        #expect(await waitUntil {
-            if case .blocked = manager.startupRecoveryState { return true }
-            return false
-        })
-        #expect(manager.startupRecoveryState != .ready)
-        #expect(store.startupIndexAdmission() == .unreadableIndex)
-        #expect(try Data(contentsOf: indexURL) == bytes)
-    }
-
-    @Test("Corrupt JSON fails closed in the manager as blocked without modifying disk")
-    func corruptJSONBlocksManagerWithoutReset() async throws {
-        let directory = try makeDirectory("corrupt-blocked")
-        let indexURL = directory.appendingPathComponent("index.json")
-        let bytes = Data("{not valid json".utf8)
+        let bytes = Data(payload.utf8)
         try bytes.write(to: indexURL, options: .atomic)
 
         let store = DownloadTestFiles.store(baseDirectory: directory)

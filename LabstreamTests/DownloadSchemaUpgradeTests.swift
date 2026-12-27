@@ -85,21 +85,25 @@ struct DownloadSchemaUpgradeTests {
         }
     }
 
-    @Test("A v1 object envelope fails closed as requiresDestructiveReset(1) and resets to empty v5")
-    func v1ObjectEnvelopeRequiresDestructiveResetAndInstallsV5() throws {
+    @Test("A v1 or unversioned envelope requires a reset and installs an empty v5 index",
+          arguments: [
+            (#"{"rows":[],"schemaVersion":1}"#, 1 as Int?),
+            (#"{"rows":[]}"#, nil as Int?),
+          ])
+    func legacyEnvelopeRequiresDestructiveReset(payload: String, version: Int?) throws {
         try withDirectory { directory in
             let indexURL = directory.appendingPathComponent("index.json")
-            let raw = Data(#"{"rows":[],"schemaVersion":1}"#.utf8)
+            let raw = Data(payload.utf8)
             try raw.write(to: indexURL, options: .atomic)
 
             let store = DownloadTestFiles.store(baseDirectory: directory)
-            #expect(store.startupIndexProbe == .unsupported(schemaVersion: 1))
-            #expect(store.startupIndexAdmission() == .requiresDestructiveReset(schemaVersion: 1))
+            #expect(store.startupIndexProbe == .unsupported(schemaVersion: version))
+            #expect(store.startupIndexAdmission() == .requiresDestructiveReset(schemaVersion: version))
             #expect(store.records.isEmpty)
             #expect(try Data(contentsOf: indexURL) == raw)
 
             guard case .reset = store.replaceUnsupportedRootWithCurrentEmptyStore() else {
-                Issue.record("Expected destructive reset to succeed for v1 envelope")
+                Issue.record("Expected destructive reset to succeed for the legacy envelope")
                 return
             }
             #expect(store.startupIndexProbe == .current)
@@ -108,52 +112,15 @@ struct DownloadSchemaUpgradeTests {
         }
     }
 
-    @Test("An envelope missing schemaVersion fails closed as requiresDestructiveReset(nil)")
-    func missingSchemaVersionRequiresDestructiveReset() throws {
-        try withDirectory { directory in
-            let indexURL = directory.appendingPathComponent("index.json")
-            let raw = Data(#"{"rows":[]}"#.utf8)
-            try raw.write(to: indexURL, options: .atomic)
-
-            let store = DownloadTestFiles.store(baseDirectory: directory)
-            #expect(store.startupIndexProbe == .unsupported(schemaVersion: nil))
-            #expect(store.startupIndexAdmission() == .requiresDestructiveReset(schemaVersion: nil))
-            #expect(try Data(contentsOf: indexURL) == raw)
-
-            guard case .reset = store.replaceUnsupportedRootWithCurrentEmptyStore() else {
-                Issue.record("Expected destructive reset to succeed for missing schemaVersion")
-                return
-            }
-            try DownloadIndexFixture.checkV5(directory, rows: 0)
-        }
-    }
-
-    @Test("Future schemas fail closed as unreadableIndex and never trigger destructive reset",
-          arguments: [6, 99])
-    func futureSchemaFailsClosedAsUnreadable(futureVersion: Int) throws {
-        try withDirectory { directory in
-            let indexURL = directory.appendingPathComponent("index.json")
-            let bytes = try JSONSerialization.data(
-                withJSONObject: ["schemaVersion": futureVersion, "rows": []],
-                options: [.sortedKeys])
-            try bytes.write(to: indexURL, options: .atomic)
-
-            let store = DownloadTestFiles.store(baseDirectory: directory)
-            #expect(store.startupIndexProbe == .unreadable)
-            #expect(store.startupIndexAdmission() == .unreadableIndex)
-            #expect(store.records.isEmpty)
-            #expect(store.replaceUnsupportedRootWithCurrentEmptyStore() == .notRequired)
-            #expect(try Data(contentsOf: indexURL) == bytes)
-        }
-    }
-
-    @Test("Corrupt JSON and malformed v5 envelopes fail closed as unreadableIndex without reset",
+    @Test("Future schemas, corrupt JSON and malformed v5 envelopes stay unreadable without reset",
           arguments: [
+            #"{"rows":[],"schemaVersion":6}"#,
+            #"{"rows":[],"schemaVersion":99}"#,
             "not-json",
             #"{"schemaVersion":5,"rows":"not-an-array"}"#,
             #"{"schemaVersion":"5","rows":[]}"#,
           ])
-    func corruptIndexFailsClosedAsUnreadable(payload: String) throws {
+    func unreadableIndexIsPreserved(payload: String) throws {
         try withDirectory { directory in
             let indexURL = directory.appendingPathComponent("index.json")
             let bytes = Data(payload.utf8)
