@@ -45,43 +45,20 @@ final class PlaybackScrubStore {
         self.isDragging = initial.isDragging
     }
 
-    init(state: PlaybackScrubState) {
-        self.state = state
-        self.hasDuration = state.durationMs > 0
-        self.isDragging = state.isDragging
-    }
-
     var durationMs: Int { state.durationMs }
-    var livePositionMs: Int { state.livePositionMs }
     var draftPositionMs: Int? { state.draftPositionMs }
     var committedTargetMs: Int? { state.committedTargetMs }
     var displayedPositionMs: Int { state.displayedPositionMs }
-
-    func updateDuration(_ durationMs: Int) {
-        apply { $0.updateDuration(durationMs) }
-    }
-
-    func updateLivePosition(_ positionMs: Int,
-                            commitToleranceMs: Int = 2000,
-                            holdCommittedTarget: Bool = false) {
-        apply {
-            $0.updateLivePosition(positionMs,
-                                  commitToleranceMs: commitToleranceMs,
-                                  holdCommittedTarget: holdCommittedTarget)
-        }
-    }
 
     /// Atomically sync duration and (when not dragging) live playhead in a single observable
     /// equality check so a 500ms clock tick triggers at most one update and zero updates on no-op.
     func syncFromClock(durationMs: Int,
                        livePositionMs: Int,
-                       commitToleranceMs: Int = 2000,
                        holdCommittedTarget: Bool = false) {
         apply { state in
             state.updateDuration(durationMs)
             if !state.isDragging {
                 state.updateLivePosition(livePositionMs,
-                                         commitToleranceMs: commitToleranceMs,
                                          holdCommittedTarget: holdCommittedTarget)
             }
         }

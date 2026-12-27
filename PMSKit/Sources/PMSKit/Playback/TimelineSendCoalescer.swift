@@ -24,11 +24,6 @@ public struct TimelineSendCoalescer<Event: Sendable>: Sendable {
     public struct Queued: Sendable {
         public let event: Event
         public let kind: Kind
-
-        init(event: Event, kind: Kind) {
-            self.event = event
-            self.kind = kind
-        }
     }
 
     private var queued: [Queued] = []

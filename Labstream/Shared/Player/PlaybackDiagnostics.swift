@@ -744,10 +744,6 @@ struct AccessLogProgressSignature: Equatable {
         downloadedDurationMs = Int(max(0, event.segmentsDownloadedDuration) * 1000)
     }
 
-    var hasProgress: Bool {
-        transferredBytes > 0 || transferDurationMs > 0 || downloadedDurationMs > 0
-    }
-
     func isAhead(of previous: AccessLogProgressSignature?) -> Bool {
         guard let previous else { return false }
         return transferredBytes > previous.transferredBytes
