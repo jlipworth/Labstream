@@ -260,6 +260,9 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       video progress likewise updates Continue Watching after reopen.
 - [ ] On Jellyfin and Emby, play a film briefly without completing it. Verify one play-count
       increment per session, including when pausing during startup. Check a new session separately.
+- [ ] On Plex, Jellyfin and Emby, Retry after a playback failure, play on, then close. Separately,
+      let a film end, scrub back, play on, then close. Each time the server shows the film playing
+      again, keeps the new position and ends the session on close. Jellyfin and Emby add one play.
 - [ ] Long pause: pause a Plex transcode or Direct Stream session for 2+ minutes (Apple TV
       first, where 30–60 s used to fail), then press Play. Playback resumes at the paused position
       with no `LS-PB-002 · HTTP 404` card. Diagnostics show `playback.paused_keepalive_started`,
