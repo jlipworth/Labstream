@@ -458,6 +458,8 @@ Backend progress/scrobble support for music is described in [Music architecture]
 - `Labstream/Shared/SystemIntegration/MediaItemEntity.swift` defines backend/server-scoped
   AppEntity search and suggestions. Display values are snapshots; metadata is refetched
   before navigation.
+- `Labstream/Shared/SystemIntegration/SystemSuggestionRepository.swift` loads those suggestions
+  and shares one short-lived result per signed-in session.
 - `Labstream/Shared/SystemIntegration/SpotlightIndexer.swift` performs token-free,
   index-as-you-browse video indexing and shared-domain deletion.
 - `PMSKit/Sources/PMSKit/SystemEntryRouting.swift` contains pure identifier and routing
