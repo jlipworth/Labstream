@@ -1,6 +1,13 @@
 import Foundation
 import PMSKit
 
+/// One start of one song on Jellyfin or Emby. The context is the server and account it
+/// started on, so a stop still goes there after a sign-out or a switch.
+struct MusicPlaySession: Equatable, Sendable {
+    let id: String
+    let context: MediaBrowserPlaybackContext
+}
+
 /// Resolves a track `MediaItem` to a playable audio stream for the active backend (#111).
 /// This is the one place the music player asks "how do I stream this track", so the
 /// player itself carries no backend knowledge.
@@ -18,6 +25,20 @@ enum MusicStreamResolver {
         let url: URL
         /// Headers to attach to the `AVURLAsset` (empty for Plex).
         let headers: [String: String]
+        /// `nil` for Plex, which plays the original file.
+        var playSession: MusicPlaySession?
+
+        /// Every resolve names a new play session, so `==` never holds for two of them.
+        /// This compares what they play: server, song, quality limit and authorization.
+        func hasSameSource(as other: Stream) -> Bool {
+            addressWithoutSession == other.addressWithoutSession && headers == other.headers
+                && playSession?.context == other.playSession?.context
+        }
+
+        private var addressWithoutSession: String {
+            guard let playSession else { return url.absoluteString }
+            return url.absoluteString.replacingOccurrences(of: playSession.id, with: "")
+        }
     }
 
     enum ResolveError: LocalizedError {
@@ -53,36 +74,59 @@ enum MusicStreamResolver {
                           headers: [:])
 
         case .jellyfin:
-            guard let server = appModel.jellyfinServerBaseURL,
-                  let token = appModel.jellyfinAccessToken,
-                  let userID = appModel.jellyfinUserID else {
-                throw ResolveError.notConnected
-            }
+            let playSession = try newPlaySession(.jellyfin, appModel)
+            let session = playSession.context.session
+            guard let userID = session.userID else { throw ResolveError.notConnected }
             let identity = appModel.identity.jellyfin
-            let url = try JellyfinLibrary.audioStreamURL(server: server,
+            let url = try JellyfinLibrary.audioStreamURL(server: session.baseURL,
                                                          identity: identity,
                                                          userId: userID,
                                                          itemId: track.ratingKey,
+                                                         playSessionId: playSession.id,
                                                          maxStreamingBitrate: musicBitrate(appModel))
-            let req = JellyfinLibrary.authenticatedRequest(url: url, token: token, identity: identity)
-            return Stream(url: url, headers: req.allHTTPHeaderFields ?? [:])
+            let req = JellyfinLibrary.authenticatedRequest(url: url, token: session.token, identity: identity)
+            return Stream(url: url, headers: req.allHTTPHeaderFields ?? [:],
+                          playSession: playSession)
 
         case .emby:
-            guard let server = appModel.embyServerBaseURL,
-                  let token = appModel.embyAccessToken,
-                  let userID = appModel.embyUserID else {
-                throw ResolveError.notConnected
-            }
+            let playSession = try newPlaySession(.emby, appModel)
+            let session = playSession.context.session
+            guard let userID = session.userID else { throw ResolveError.notConnected }
             let identity = appModel.identity.emby
-            let url = try EmbyLibrary.audioStreamURL(server: server,
+            let url = try EmbyLibrary.audioStreamURL(server: session.baseURL,
                                                      identity: identity,
                                                      userId: userID,
                                                      itemId: track.ratingKey,
+                                                     playSessionId: playSession.id,
                                                      maxStreamingBitrate: musicBitrate(appModel))
-            let req = EmbyLibrary.authenticatedRequest(url: url, token: token,
+            let req = EmbyLibrary.authenticatedRequest(url: url, token: session.token,
                                                        identity: identity, userId: userID)
-            return Stream(url: url, headers: req.allHTTPHeaderFields ?? [:])
+            return Stream(url: url, headers: req.allHTTPHeaderFields ?? [:],
+                          playSession: playSession)
         }
+    }
+
+    private static func newPlaySession(_ backend: MediaBackendKind, _ appModel: AppModel) throws -> MusicPlaySession {
+        guard let context = try? DetailPlaybackLauncher.context(backend: backend, appModel: appModel) else {
+            throw ResolveError.notConnected
+        }
+        return MusicPlaySession(id: UUID().uuidString, context: context)
+    }
+
+    /// End the conversion of one song start. The client cannot tell whether the server
+    /// converted the song. Both servers accept a stop for a session that has no conversion.
+    static func stopConversion(_ playSession: MusicPlaySession, appModel: AppModel,
+                               urlSession: URLSession = .shared) async {
+        let context = playSession.context
+        let acknowledged = await MediaBrowserBrowseService(backend: context.backend, appModel: appModel,
+                                                           session: urlSession)
+            .stopActiveEncoding(playSessionId: playSession.id, session: context.session,
+                                identity: context.identity)
+        AppDiagnostics.record(.music, "music.conversion_stop_finished", fields: [
+            "backend": .label(context.backend.rawValue),
+            "play_session": .identifier(playSession.id),
+            "request_acknowledged": .bool(acknowledged),
+        ])
     }
 
     /// MediaBrowser `MaxStreamingBitrate` (bps). Honors the user's streaming-quality cap

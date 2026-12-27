@@ -454,6 +454,9 @@ them. Each no-ops when its environment is absent. Export the relevant ignored en
 - `swift test --package-path PMSKit --filter LiveHDRMetadataProbe` — HDR/color/Dolby Vision
   stream-metadata decoding against Plex, Jellyfin, and Emby; each backend runs only when its env
   file is exported. Item IDs/titles appear in local output, so never commit it.
+- `swift test --package-path PMSKit --filter LiveMusicConversionProbe` — two converted songs on
+  Jellyfin and Emby, each under its own play session and stopped by it. Each backend runs only when
+  its env file is exported. `scripts/live-probe.sh --fixtures` includes it.
 - `swift test --package-path PMSKit --filter LiveJellyfinDownloadKeepaliveProbe` — Jellyfin
   forward-only transcode stall A/B probe comparing no keepalive against Ping-only keepalive
   without mutating watch state; needs `JELLYFIN_KEEPALIVE_AB=1`, `JELLYFIN_SERVER_URL`, and either

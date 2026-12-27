@@ -12,6 +12,12 @@ final class MusicItemQueue {
     /// from the moment the player moves on until the controller catches up.
     private(set) var current: AVPlayerItem?
     private(set) var next: AVPlayerItem?
+    /// The play sessions the two items stream under. `nil` for Plex.
+    private(set) var currentSession: MusicPlaySession?
+    private(set) var nextSession: MusicPlaySession?
+    /// Called with the session of each item that leaves, after the item's requests are
+    /// cancelled. A request that arrives after the stop could start the conversion again.
+    var onLeave: (MusicPlaySession) -> Void = { _ in }
 
     init(player: AVQueuePlayer = AVQueuePlayer()) {
         self.player = player
@@ -30,18 +36,20 @@ final class MusicItemQueue {
         return next
     }
 
-    func load(_ item: AVPlayerItem) {
+    func load(_ item: AVPlayerItem, session: MusicPlaySession? = nil) {
         clear()
         player.insert(item, after: nil)
         current = item
+        currentSession = session
     }
 
-    func prepare(_ item: AVPlayerItem) {
+    func prepare(_ item: AVPlayerItem, session: MusicPlaySession? = nil) {
         discardNext()
         guard let current, player.currentItem === current,
               player.canInsert(item, after: current) else { return }
         player.insert(item, after: current)
         next = item
+        nextSession = session
         player.actionAtItemEnd = .advance
     }
 
@@ -49,8 +57,11 @@ final class MusicItemQueue {
     func discardNext() {
         player.actionAtItemEnd = .pause
         guard let next else { return }
+        let session = nextSession
         self.next = nil
+        nextSession = nil
         player.remove(next)
+        if let session { onLeave(session) }
     }
 
     /// Make the prepared item current. The player may be moving on at this very moment, so
@@ -59,14 +70,28 @@ final class MusicItemQueue {
         guard let next else { return }
         if let current, player.items().contains(current) { player.remove(current) }
         player.actionAtItemEnd = .pause
+        let left = currentSession
         current = next
+        currentSession = nextSession
         self.next = nil
+        nextSession = nil
+        if let left { onLeave(left) }
     }
 
     func clear() {
         player.actionAtItemEnd = .pause
         player.removeAllItems()
+        let left = [currentSession, nextSession].compactMap(\.self)
         current = nil
         next = nil
+        currentSession = nil
+        nextSession = nil
+        left.forEach(onLeave)
+    }
+
+    /// The queue ended and its last item stays parked. The session is kept, because seeking
+    /// in the parked item can start its conversion again.
+    func endCurrentConversion() {
+        if let currentSession { onLeave(currentSession) }
     }
 }

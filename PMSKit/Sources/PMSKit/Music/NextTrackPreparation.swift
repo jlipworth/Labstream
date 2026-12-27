@@ -38,8 +38,8 @@ public struct NextTrackPreparation<Track: Equatable> {
 
     /// The song to prepare now, if any. `next` is only evaluated close to the end.
     ///
-    /// The current song must be fully downloaded. Music requests carry no play session, so
-    /// Jellyfin stops the current conversion as soon as another one starts for this device.
+    /// The current song must be fully downloaded, so the next one does not compete with it
+    /// for the connection.
     public func trackToPrepare(remaining: Double?, activity: Activity, currentIsLoaded: Bool,
                                next: () -> Track?) -> Track? {
         guard prepared == nil, activity == .playing, currentIsLoaded,
