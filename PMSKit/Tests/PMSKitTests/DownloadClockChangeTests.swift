@@ -216,7 +216,7 @@ struct DownloadClockChangeTests {
         let refresh = try #require(DownloadsFormalModelStatusTests.appFunctionSource(named: "refreshRecords", in: path))
         #expect(!refresh.contains(".sample(bytes: sampleBytes, at: now)"))
         #expect(refresh.contains("detectForwardOnlyStreamStalls(\n            in: recoveryEligibleFresh, clock: clock)"))
-        let manager = try #require(DownloadsFormalModelStatusTests.repositoryText(path))
-        #expect(!manager.contains("aggregateRateEstimator.sample(key, bytes: update.rateBytes, at: update.time)"))
+        let progress = try #require(DownloadsFormalModelStatusTests.appFunctionSource(named: "receiveRangeProgress", in: path))
+        #expect(progress.contains("downloadClock().time"))
     }
 }

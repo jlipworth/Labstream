@@ -730,12 +730,11 @@ public final class DownloadManager {
                 self?.receiveRangeProgress(update)
             }
         }
-        self.session.onOpaqueRateSample = { [weak self] key, bytes, _ in
+        self.session.onOpaqueRateSample = { [weak self] key, bytes in
             Task { @MainActor in
                 guard let self, self.store.ownsAttempt(key) else { return }
                 // Membership comes from snapshot publication; do not copy the entire library
                 // for every delegate tick. A newly admitted row warms up after that publication.
-                // Timed here, not by the session's wall-clock stamp (#510).
                 self.aggregateRateEstimator.sample(key, bytes: bytes, at: self.downloadClock().time)
             }
         }
@@ -4794,7 +4793,7 @@ extension DownloadManager {
         // window after that backwards rebaseline instead of flashing a bogus high-speed provisional.
         let clock = downloadClock()
         for record in fresh where record.status == .downloading {
-            let sampleBytes = displayBytes(for: record, now: now) ?? record.bytes
+            let sampleBytes = displayBytes(for: record) ?? record.bytes
             if let graceUntil = rateEstimatorForegroundGraceUntil[record.ratingKey], clock.time < graceUntil {
                 // Keep replacing the estimator during the grace, so the first sample after the
                 // grace starts from the latest post-wake byte watermark rather than a large
@@ -5287,7 +5286,6 @@ extension DownloadManager {
             previous: previous?.epoch == update.trainEpoch ? previous?.sample : nil,
             updatedAt: Date())
         liveRangeProgress[key] = (update.trainEpoch, merged)
-        // Timed here, not by the session's wall-clock stamp (#510).
         aggregateRateEstimator.sample(key, bytes: update.rateBytes, at: now)
         if isAppSceneActive,
            let foregroundedAt = rateEstimatorForegroundProgressPending
@@ -5329,7 +5327,7 @@ extension DownloadManager {
             sample: liveRangeSample(for: record))
     }
 
-    private func displayBytes(for record: DownloadRecord, now: Date = Date()) -> Int? {
+    private func displayBytes(for record: DownloadRecord) -> Int? {
         let live = liveDisplayBytes(for: record)
         let resumeBytes = record.metadata?.resumeDisplayBytes
         let hasExactResumeData = attemptKey(for: record).map {

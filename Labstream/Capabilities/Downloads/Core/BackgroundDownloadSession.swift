@@ -596,7 +596,6 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let liveBytes: Int
         let expectedBytes: Int?
         let rateBytes: Int
-        let time: Date
     }
     var onRangeLiveProgress: ((RangeProgress) -> Void)?
 
@@ -605,7 +604,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     }
 
     /// Forward-only tasks have one body per attempt.
-    var onOpaqueRateSample: ((_ key: DownloadAttemptKey, _ bytes: Int, _ time: Date) -> Void)?
+    var onOpaqueRateSample: ((_ key: DownloadAttemptKey, _ bytes: Int) -> Void)?
 
     /// Finalization is owned by DownloadManager's exact-attempt work registry. This callback only
     /// brokers an already synchronously admitted request; it must either register the request or
@@ -4351,7 +4350,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             resolveLifecycleSubmission(progressSubmission)
             onRangeLiveProgress?(RangeProgress(attemptKey: rangeEntry.attemptKey, trainEpoch: trainEpoch,
                                                liveBytes: displayTotal, expectedBytes: effectiveExpectedBytes,
-                                               rateBytes: rateBytes, time: Date()))
+                                               rateBytes: rateBytes))
             recordRangeProgressIfNeeded(taskIdentifier: downloadTask.taskIdentifier,
                                         entry: rangeEntry,
                                         bodyBytes: Int(totalBytesWritten),
@@ -4397,7 +4396,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         _ = resolveLifecycleSubmission(store.submitProgress(for: entry.attemptKey,
                                  bytes: Int(totalBytesWritten),
                                  progress: progress))
-        onOpaqueRateSample?(entry.attemptKey, Int(totalBytesWritten), Date())
+        onOpaqueRateSample?(entry.attemptKey, Int(totalBytesWritten))
         notifyProgressChangeIfNeeded(ratingKey: entry.ratingKey, progress: progress)
     }
 

@@ -510,7 +510,7 @@ struct DownloadRecoveryRaceTests {
                 #expect(replacementSample.trainEpoch != stale.trainEpoch)
                 manager.receiveRangeProgress(stale)
                 manager.receiveRangeProgress(.init(attemptKey: key, trainEpoch: replacementSample.trainEpoch,
-                    liveBytes: size / 2, expectedBytes: total, rateBytes: size, time: Date()))
+                    liveBytes: size / 2, expectedBytes: total, rateBytes: size))
                 #expect(manager.makeOfflineLibrarySnapshot(from: store.records).aggregateStats.downloadedBytes == size)
             }
             head.complete()
