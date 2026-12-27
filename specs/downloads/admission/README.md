@@ -1,7 +1,7 @@
 # Downloads admission and recovery
 
 The manager makes two decisions before a transfer starts. Is a request safe to grant, and is
-there room for it? Check the folder to run all four models, including the expected counterexamples.
+there room for it? Check the folder to run all its models, including the expected counterexamples.
 
 ```sh
 TLC_WORKERS=2 TLC_HEAP=2g scripts/check-tla-specs.sh specs/downloads/admission

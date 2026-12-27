@@ -1,234 +1,37 @@
 # Playback and session-lifecycle formal models (TLA+)
 
-**Status (2026-11-26):** phase 1 (#519) is done; see [Phase 1 results](#phase-1-results-2026-11-26). Phase 2
-(#521) and phase 3 (#522) are filed; the progress-reporting latch is #523.
-
-**Scope:** model checking of the parts of Labstream outside downloads where independent
-asynchronous events race: playback restart and cleanup first (#519), then SharePlay, then
-audio and Now Playing ownership across music, video and sign-in. Specs live in `specs/<area>/`
-beside `specs/downloads/`, use the same runner (`scripts/check-tla-specs.sh`) and drift guard
-(`scripts/check-tla-drift.py`), and follow the conventions in `specs/README.md`.
-
-## Why
-
-The downloads model (#505) found dozens of real ordering defects in code that unit tests
-considered correct. The goal here is the same: find serious bugs in the other race-prone
-parts of the app. It is not to put the whole code base into TLA+.
-
-Playback has already shipped two such bugs
-([Emby reopen overlap](../evidence/audits/2026-10-04-emby-reopen-session-overlap.md),
-[Jellyfin terminal cleanup](../evidence/audits/2026-09-17-jellyfin-terminal-cleanup.md)), and
-its load-bearing rules exist only as prose in `docs/PLAYBACK-ARCHITECTURE.md`
-("Seeking and restart budgets", "Restart and cleanup principles").
-
-## Goals, non-goals, anti-goals
-
-- **Scope of fixes:** phase work finds and files defects; it does not fix them. Each fix lands
-  on its own branch with the cross-backend checks `CLAUDE.md` requires for playback changes.
-- **Goal:** each model checks the current design, can see the historical bug it is meant to
-  prevent (a `Faithful-*-off` config), and turns each real defect into a filed issue with a
-  `Finding-*` config and, where the Swift allows, a `withKnownIssue` test that pins it.
-- **Non-goal:** full coverage of `PlaybackController`, AVFoundation internals, codec, HDR or
-  Dolby Vision decisions, or the server's encoder-process exit (an acknowledgement does not
-  prove it).
-- **Anti-goals:** a model that passes because its abstraction hides the race (every abstraction
-  must be listed and justified, and every property must be shown to fail on a mutation); a
-  finding reported without re-checking it in the Swift; specs that drift from the Swift with no
-  guard.
-
-## Approaches considered
-
-- **A. One area at a time, playback first (chosen).** Build, run and triage one model before
-  starting the next. Findings are confirmed while the context is fresh, as downloads did.
-- **B. Three areas in parallel.** Faster, but three batches of unconfirmed findings land at
-  once for review.
-- **C. One combined session-lifecycle model.** Catches cross-area bugs (sign-out during
-  playback) but is much harder to keep equal to the Swift. A small cross-area model can follow
-  later if the separate models point at a seam.
-
-## How the work is done
-
-- **Spec authors:** Fable 5.2 agents wrote base, restart, plex and emby; to conserve Fable
-  usage the user moved jellyfin, proxy and every fix round to Opus agents (decided 2026-11-25).
-  Each task was reviewed by a fresh Opus reviewer before the next started. Spec-authoring agents
-  run TLC but do not run simulators.
-- The lead agent re-checks every finding in the Swift and in TLC before an issue is filed, and
-  an independent review agent reads each finished model against the Swift (round 2 in the
-  downloads plan) before merge.
-- Run one `scripts/check-tla-specs.sh` at a time in the worktree (shared `build/tla/` paths).
-- Pinning tests that need an app simulator follow the simulator lease rules in `CLAUDE.md`.
-  Prefer pure PMSKit policies or controller seams that `swift test` can reach.
-
-## Phase 1: playback restart and cleanup (#519)
-
-### Model boundary
-
-Model `PlaybackController`'s MainActor steps as atomic actions with each `await` as a yield
-point. Inside the boundary:
-
-- the playback generation, item generation, `PlaybackSeekHold` generation and deadline, and the
-  final-target rebuild generation;
-- `playbackTask` slots: the current task and cancelled tasks still unwinding;
-- `failureRetryTask`, `finalTargetSettleTask`, `pendingStopTasks`, deferred Jellyfin stops,
-  detached Plex stops, and the reconnect, stall, preparation and Dolby Vision watchdogs as
-  abstract timers;
-- `SeekRestartBudget`, `FinalTargetRebuildPolicy`, `PlaybackRestartIntent` and its plan;
-- the remote HLS proxy slot (`remoteHLSProxy`), proxy start/stop, and in-flight proxy request
-  handlers;
-- an abstract server per backend holding encoding sessions keyed by session id, with
-  nondeterministic acknowledgement, latency, failure and session-id reuse;
-- the Emby reopen transaction tail and `EmbyReopenStopBarrier`;
-- user events (seek, quality or track change, Retry, Close), playback failure, and the
-  player item attach, detach and fail.
-
-Each backend's replacement order is its own module over the shared controller and server
-vocabulary:
-
-- **Plex:** stop the superseded transcode with a bounded wait, then restart under the reused
-  session id.
-- **Emby:** detach, await an acknowledged exact-session stop, then negotiate; an unconfirmed
-  stop fails with `priorSessionStopUnconfirmed` and blocks the new encoder.
-- **Jellyfin:** detach, replace, attach, then defer the prior stop, skipping it if the session
-  id was reused.
-
-The builder chooses the exact module split, constants and bounds.
-
-### Properties
-
-- **One encoder:** at most one server encoding session the client still owns per playback,
-  except Jellyfin's documented replace-then-clean-up window; every session the client stops
-  owning eventually receives a stop.
-- **No orphans:** after Close, a surfaced failure or Retry, every negotiated session is
-  attached or stopped, and a rejected consent-boundary session is never attached.
-- **Proxy ownership:** at most one live proxy listener, and none after Close or a surfaced
-  failure.
-- **Stop never kills the successor:** a stop for a superseded session never ends the current
-  session, including with reused session ids and late acknowledgements.
-- **Generation fencing:** a stale seek completion never releases a newer seek hold; a stale
-  replacement never attaches over a newer intent.
-- **Bounded restarts:** an exhausted budget stops recovery and shows Retry; restarts with no
-  user action (stall, startup deadline, adaptive bitrate) are bounded.
-- **Pause intent:** a resume-seek completion resumes only if the item is still current and the
-  user has not paused; Retry preserves pause intent.
-- **Detach before stop:** on Close, the player item is detached before server stops go out.
-- **Unreachable traps:** the `precondition`s in `EmbyReopenStopBarrier.begin` are unreachable.
-
-### Faithfulness
-
-- `Faithful-EmbyOverlap-off`: Emby negotiates before the prior stop is acknowledged (the
-  2026-10-04 audit).
-- `Faithful-JellyfinReusedIdStop-off`: the deferred Jellyfin prior stop runs without the
-  reused-session-id skip (`94a9ca4e`), so it ends the replacement.
-- `Faithful-DetachBeforeStop-off`: terminal stop sends server stops before detaching the item
-  (the client ordering from #327).
-
-The 2026-09-17 audit describes a server race with no client fix: Jellyfin recreates a job from
-an HLS request it accepted before acknowledging the stop. The abstract server may do this. It
-counts against the server, not the client: properties judge what the client sent and owns,
-and the model records that such a job exists without failing on it.
-
-### Decisions made while writing this up
-
-- **"Receives a stop" means the client sends one.** Safety properties judge what the client
-  sent and owns. Liveness configs assume weak fairness on request delivery and acknowledgement;
-  a stop that fails or times out is allowed, and only a stop never sent is a violation.
-- **Back-to-back controllers are in scope.** Close does not block UI teardown, so a closing
-  controller can overlap the next playback against the same server. Phase 1 adds a deep-tier
-  config with two controller instances sharing the abstract server.
-- **Suspect 5 is in scope** as a small module for the proxy's per-request handler lifecycle
-  (`LoopbackOrigin`, `MediaSessionProxy`, `UpstreamConnection`), with its own `\* MODELS:`
-  lines.
-
-### Suspects to check first
-
-The pre-model survey (read-only, unconfirmed) named these; each becomes a `Finding-*` config if
-the model reproduces it, or is recorded as refuted with the reason:
-
-1. A new proxy is installed after `stop()` or `surfaceFailure` has already cleared the slot
-   (`PlaybackController.swift`, the Plex and MediaBrowser proxy stand-up after
-   `await oldProxy.stop`), leaking a loopback listener.
-2. `stopPreviousTranscode` gives up after 2 s and the restart reuses the session id, so a late
-   Plex stop can end the replacement (proxy review finding C, 2026-06-14).
-3. The deferred Jellyfin stop is unfenced, not cancelled by `stop()` and not joined by
-   `retry()`.
-4. `stop()` does not join the cancelled `playbackTask`, so a start already in flight can reach
-   the server after the stop; rejected MediaBrowser cleanup is not covered by
-   `waitForPendingStopRequests`.
-5. In-flight `LoopbackOrigin` handlers keep fetching upstream after the listener stops (proxy
-   review finding D).
-
-## Later phases
-
-Each has its own issue and gets its own design section here before it starts; phase 2 starts
-only after phase 1's findings are filed.
-
-- **Phase 2: SharePlay (visionOS), #521.** `WatchTogetherCoordinator` session, epoch, route, attach
-  and leave. Suspects: the player captures `playerLaunchEpoch` after launch, so a stale player
-  can attach or the real one never does; a `leave()` during `activate()` makes the user's own
-  share arrive as an incoming invite.
-- **Phase 3: audio and Now Playing ownership with sign-in, #522.** Both `AudioSessionCoordinator`s,
-  the lease stack, music's `suspendedForVideo` and pending queue intent, video stop and
-  Picture in Picture, sign-out and backend switch. Suspects: unowned `setActive(false)` from
-  either player; a queue fetch that lands after video starts plays music over it; overlapping
-  backend switches clear `isSwitchingBackend` early; sign-out does not stop a running video.
-
-## Outside TLA+
-
-- `TimelineSendCoalescer.hasFinalStoppedTimeline` was a one-way latch on a per-controller
-  timeline, so after a surfaced failure and Retry, or play-to-end followed by scrubbing back,
-  no progress or final stop was reported (#523, fixed). `PlaybackAttemptReportingTests` pins it.
-
-## Left to the builder
-
-Module split and names under `specs/playback/`, constants and bounds, which waits are modelled
-as nondeterministic versus bounded, the default/deep tier split, and how findings map to
-pinning tests.
-
-## Verification gates for this plan
-
-- `scripts/check-tla-specs.sh specs/playback` results match every config's `expect` entry in `configs.json`.
-- `scripts/check-tla-drift.py` passes with `\* MODELS:` headers on the new modules.
-- Hermetic PMSKit tests, and app tests for any pinned finding.
-- Strict MkDocs build, `scripts/check-doc-links.py`, `scripts/check-docs-mermaid.py` and
-  `scripts/ci-hygiene.sh` after doc changes.
+The [playback architecture](../PLAYBACK-ARCHITECTURE.md#formal-model-tla) describes the
+six models, the restart and cleanup rules they check and the limits of the server model.
+The [spec guide](../../specs/README.md) covers running the checks. Each module's README
+under `specs/playback/` gives its bounds, properties and counterexamples.
 
 ## Phase 1 results (2026-11-26)
 
-Phase 1 is done on `specs/playback-tla`: six modules under `specs/playback/` (base, restart,
-plex, emby, jellyfin, proxy), two review rounds, the findings filed and pinned, and the four
-error-recovery defects fixed on the same branch (decided by the user on 2026-11-25, after the
-design's "find and file only" scope). Each module's README summarizes scope, bounds, properties,
-and config/finding groups (full historical per-config results and finding traces live in Git
-history); this section records the program-level outcome.
+Playback restart and cleanup (#519) shipped in #547. Independent reviewers compared each
+module with the Swift and then reviewed the six together. The second round exposed missing
+behaviours around cancellation, timeouts, generation bounds and server responses. Correcting
+the models revealed #537–#540.
 
-### How it was built and reviewed
-
-- Each module was written by one agent and reviewed by a fresh Opus reviewer before the next
-  dependent module started; every reviewer finding was fixed or ruled on.
-- Round 2 (task 8): two independent Opus reviewers read all six models against the Swift. They
-  found nine Important model problems (a cancelled reopen always receiving its answer; the
-  generation bound disabling Close; restart-budget ghosts reset at the code's own reset points;
-  Jellyfin's timed-out-stop gate blocking Retry forever; Plex modelling a URLSession timeout as a
-  lost request; Emby's server-recreate switched off; Plex's consent boundary unmodelled; missing
-  `\* MODELS:` lines) and coverage gaps. All were fixed and re-reviewed; the fixes surfaced
-  #537 to #540.
-- Faithfulness: `emby/Faithful-EmbyOverlap-off` reproduces the 2026-10-04 overlap and
-  `jellyfin/Faithful-JellyfinReusedIdStop-off` the reused-id stop; every fixed finding keeps a
-  `Faithful-*-off` config that still fails with its fix turned off.
+`emby/Faithful-EmbyOverlap-off` reproduces the [Emby reopen overlap](../evidence/audits/2026-10-04-emby-reopen-session-overlap.md).
+`jellyfin/Faithful-JellyfinReusedIdStop-off` shows a late stop ending a replacement.
+The [Jellyfin cleanup audit](../evidence/audits/2026-09-17-jellyfin-terminal-cleanup.md)
+also found that an accepted HLS request can recreate a job after an acknowledged stop.
+The model checks which jobs the client owns and sends stops for. An acknowledgement
+does not prove that a server process exited.
 
 ### Findings
 
 | Issue | Finding | Kind | Status |
 | --- | --- | --- | --- |
-| #524 | A restart can install a proxy after cleanup (leaked listener; orphaned playing proxy) | unconditional | open, pinned |
-| #525 | Close does not join the cancelled start; a Plex transcode can start after the stop | unconditional | open, not pinnable hermetically |
+| #524 | A restart can install a proxy after cleanup, leaking a listener or leaving playback without an owner | unconditional | open, pinned |
+| #525 | A cancelled Plex start can outlive Close and start a transcode after the stop | unconditional | open, not pinnable hermetically |
 | #526 | Retry stops responding after a quality change from the error overlay | unconditional | **fixed** |
-| #527 | Plex: Close sends no stop after a restart from the error overlay | unconditional | **fixed** |
+| #527 | Close sends no Plex stop after a restart from the error overlay | unconditional | **fixed** |
 | #528 | A seek just before a restart's item loads is dropped | unconditional | **fixed** |
-| #529 | Plex: a timed-out stop lets the replacement start beside the old transcode | unconditional (pile-up), conditional (kill) | open, pile-up pinned |
+| #529 | A timed-out Plex stop lets the replacement start beside the old transcode | unconditional (pile-up), conditional (kill) | open, pile-up pinned |
 | #530 | A restart from the error overlay skips Retry's pending-stop join | unconditional | **fixed** |
-| #531 | Jellyfin: a consent request marks a newer session stopped | unconditional | **fixed** |
-| #532 | Jellyfin: two quick reopens leave three encoders | unconditional | narrowed by #683 to stops the server has not answered yet, open |
+| #531 | A Jellyfin consent request marks a newer session stopped | unconditional | **fixed** |
+| #532 | Two quick Jellyfin reopens leave three encoders | unconditional | narrowed by #683 to stops the server has not answered yet, open |
 | #533 | Proxy handlers keep fetching after the proxy stops | unconditional | **fixed** |
 | #534 | The proxy never invalidates its upstream URLSession | unconditional | **fixed** |
 | #535 | A reopen while the consent choice shows leaves it undismissable | needs repro | open, pinned |
@@ -236,61 +39,50 @@ history); this section records the program-level outcome.
 | #537 | A reopen cancelled after the server minted its session leaks it | conditional on PlaybackInfo starting an encoder | open |
 | #538 | Unattended restarts reset the seek-rebuild budget | unconditional, low | **fixed** |
 | #539 | Retry's stop join gave up at the request timeout | unconditional (Jellyfin), conditional (Plex) | **fixed** |
-| #540 | Plex: the consent choice can show while the copy job runs | unconditional | open |
+| #540 | The Plex consent choice can show while the copy job runs | unconditional | open |
 
-### The fixes (#526, #527, #530, #531, #539)
+### What still needs server evidence
 
-- **#527:** `beginStreaming` re-arms the Plex final-stop latch for every new transcode.
-- **#530:** a quality, audio or subtitle change from the error overlay joins the failed attempt's
-  stop before minting a replacement.
-- **#531:** the Jellyfin consent request records the old session's stop as it hands it over, not
-  after its await, so it cannot mark a session a reopen attached meanwhile. The stop runs on its own
-  joined task, and a consent request that replaces the first waits for it. A later failure tracks
-  its answer, so #539's re-send covers it.
-- **#539:** on Plex the failed attempt's exact-session stop goes out on its own client bounded by
-  `failedAttemptStopTimeout` (30 s); Jellyfin's acknowledged DELETE keeps its request timeout, and
-  on both a timed-out or failed request is never counted as joined. A Retry or overlay restart
-  that finds it unconfirmed re-sends it once on a 10 s bound and proceeds only on
-  confirmation, otherwise LS-PB-008, and the next attempt re-sends again. The outcome is keyed on
-  a failure epoch. A first draft made Retry permanently dead after LS-PB-008; review rejected it
-  because a network blip fails the stop at once, and the Emby barrier already re-runs its stop.
-- **#526:** the Retry task releases its slot on every uncancelled exit. After #530 no public-API
-  route to the wedge remains, so its regression test uses a DEBUG-only seam
-  (`advancePlaybackGenerationForTesting`).
-- Residual (conditional, #536): a confirmed re-sent stop does not fence a stop the client already
-  gave up on under a reused session id (`plex/Finding-RetryRestopDoesNotFence`,
-  `jellyfin/Finding-RetryRestopDoesNotFence-ReusedId`).
-- Residual (conditional, #536), found by the deep tier after the merges: with two controllers and
-  a server that reuses an id once nothing runs under it, a failure stop that failed but was applied
-  is re-sent by Retry for an already-ended job, the other playback can be given that id, and the
-  re-send ends it (`jellyfin/Finding-RetryRestopKillsOtherPlayback`). `jellyfin/Deep-BackToBack`
-  now sets this route aside (`CONSTRAINT NoRestop`).
+Two cases in #536 depend on how the server handles a reused session id.
 
-### The proxy fixes (#533, #534)
+- Confirming a second stop may leave the first, timed-out request free to arrive later and
+  end a replacement. See `plex/Finding-RetryRestopDoesNotFence` and
+  `jellyfin/Finding-RetryRestopDoesNotFence-ReusedId`.
+- A server might apply the first stop but lose its response, then give the id to another
+  controller. Retry can then end that other playback. `jellyfin/Finding-RetryRestopKillsOtherPlayback`
+  isolates this case. `jellyfin/Deep-BackToBack` excludes it with `CONSTRAINT NoRestop`.
 
-Each `standUpLoopback` now owns its own listener, handlers and upstream session, and ending it is
-synchronous. Per-open ownership also closes the two overlapping-start findings, which only an API
-caller could reach (`proxy/Faithful-ConcurrentStandUp*-off`). The tests that pinned #533 and #534
-are now plain regression tests in PMSKit.
+### Regression tests outside the models
 
-### Verification
-
-The counts below are from the change that added the models, when #533 and #534 were still open.
-
-- TLC: every config in `specs/playback/` and `specs/downloads/`, default and deep tiers, on the
-  final branch head (see the PR for the run summary); `scripts/check-tla-drift.py` clean.
-- Swift: hermetic PMSKit tests; `LabstreamMacTests` 1037 tests and `LabstreamTests` on the iPhone
-  simulator 1013 tests. The app targets record 8 known issues from 6 open controller pins (#524's
-  pin wraps three expectations, one per proxy stand-up); the two proxy pins (#533, #534) run in
-  PMSKit's `swift test`. That is 8 open pins in total; #525 is not pinned. visionOS, iPhone, tvOS and macOS
-  builds with Xcode 27.2; an iPhone simulator install and launch smoke (sign-in screen).
-- Not done here: live checks on Plex, Jellyfin and Emby (`TESTING-CHECKLIST.md`, "Error-overlay
-  recovery"), the #536 server probes, a visionOS simulator smoke (no signed-in golden simulator
-  recorded), and hardware.
+`PlaybackAttemptReportingTests` covers #523. Progress and final stops resume after a failure
+and Retry or a seek back from the end. The PMSKit proxy tests cover #533 and #534.
+The #526 test uses `advancePlaybackGenerationForTesting` because fixing #530 removed
+the public route to the stuck Retry task.
 
 ## Remaining phases
 
-- **Phase 2 — SharePlay (#521):** model session, launch epoch, attach, and leave ordering.
-- **Phase 3 — Audio & Now Playing (#522):** model audio session and Now Playing ownership across music, video, and sign-out.
+The scenarios below are **unconfirmed**. Check them against the Swift before filing findings.
 
-*(Completed Phase 1 step-by-step authoring tasks and round notes live in Git history; current model details live in `specs/playback/*/README.md` and `docs/PLAYBACK-ARCHITECTURE.md#formal-model-tla`.)*
+- **SharePlay on visionOS (#521).** Model session, route, launch epoch, attach and leave in
+  `WatchTogetherCoordinator`. Check whether a late `playerLaunchEpoch` capture lets a stale
+  player attach or prevents the current player from attaching. Check whether leaving during
+  `activate()` turns the user's own share into an incoming invite.
+- **Audio and Now Playing (#522).** Model both `AudioSessionCoordinator`s, leases, music's
+  `suspendedForVideo` and pending queue, video stop, Picture in Picture, sign-out and backend
+  changes. Check for an unowned `setActive(false)`, music starting over video after a late
+  queue fetch, overlapping switches clearing `isSwitchingBackend` early and video continuing
+  after sign-out.
+
+## Verification
+
+- Document the abstraction and bounds. Show each property can fail under a mutation.
+  Have an independent reviewer compare the model with the Swift. Confirm findings in both,
+  keep a `Finding-*` config and add a `withKnownIssue` test where possible. After a fix,
+  keep the failing `Faithful-*-off` case and run the test as a regression.
+- Run `scripts/check-tla-specs.sh specs/playback` for playback or select the relevant area.
+  Match every config's `expect` entry. Run one check at a time per worktree because the
+  default cache is shared. Declare owners with `\* MODELS:` and run `scripts/check-tla-drift.py`.
+- Run hermetic PMSKit tests and the app tests for pinned findings. Follow the simulator
+  leases and shutdown rules in [CLAUDE.md](../../CLAUDE.md). For documentation changes,
+  run the [core checks](../DEVELOPMENT.md#core-validation-commands), including strict
+  MkDocs, rendered links, Mermaid and repository hygiene.

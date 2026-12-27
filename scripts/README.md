@@ -49,52 +49,23 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   reducer (submit a `DownloadLifecycleEvent` instead).
 - `ci-gitleaks.sh` — secret scan of the new commits, or of all history on `main` and in local runs.
   Needs `gitleaks` on `PATH`. See [Secret scan](../docs/DEVELOPMENT.md#secret-scan).
-- `tla_configs.py` — resolves and materializes TLA+ configs from per-folder `configs.json`
-  manifests (or standalone `.cfg` files) into `build/tla/generated-cfgs/` for `check-tla-specs.sh`.
-- `check-tla-specs.sh` — parses (SANY) and model-checks (TLC) the TLA+ specs under `specs/`. With
-  no arguments it runs every module and every default-tier config discovered recursively under
-  `specs/<area>/<module>/` (layout in `specs/README.md`) from per-folder `configs.json` manifests
-  materialized through `tla_configs.py` (standalone `.cfg` files are also supported); pass
-  `configs.json`, logical `.cfg` or `.tla` paths, a module folder, or any directory to run a
-  subset, or `--list` to print the configs that would run. The runner uses the PMSKit tests to
-  generate `DownloadsReducerTable` and `DownloadsPresentationTable` on demand, then checks
-  each SHA-256 against its pinned digest. SANY and TLC run inside each
-  folder with `-DTLA-Library` set to the area's `base/` folder (plus `build/tla/generated` when
-  applicable), so shared modules resolve from any module folder. Each config's TLC log is kept at
-  `build/tla/<area>/<module>/<cfg>/tlc.log`. It downloads the
-  pinned `tla2tools.jar` (v1.7.4) into the gitignored `build/tla/` and refuses a jar whose SHA-256
-  differs. Java comes from Homebrew's keg-only `openjdk` unless `JAVA` is set (`/usr/bin/java` is a
-  stub); with no usable JDK it exits 2 with a message and never reports a pass. Each config
-  declares `spec` and `expect` (`"pass"` or `"violation <Property>"`) in `configs.json` (or
-  `\* SPEC:` / `\* EXPECT:` headers in a standalone `.cfg`); the script exits 1 on a parse error
-  or when a run ends differently, and prints the
-  counterexample. It fails a config unless TLC's exit status, banner and clean finish agree with
-  its expected outcome, so a crash or a truncated log after the expected banner is a failure for
-  `violation` configs too. The run's outcome kind (pass, violation, broken) and the violated
-  property are compared separately, so a broken run never matches any expectation, and the outcome
-  words (`pass`, `BROKEN`, `broken`, `violation`) are rejected as property names (exit 2). A
-  violated liveness property is `TEMPORAL` (TLC does not name it); a
-  liveness expectation over several properties names the failing one
-  (`violation TEMPORAL <Property>`) and is checked in two runs. Run one instance per worktree at
-  a time: two runs share the `build/tla/` log folders and report wrong results. A config with
-  `"tier": "deep"` (or `\* TIER: deep` in a standalone `.cfg`) is skipped unless `--deep` (run
-  everything), `--deep-only`, `TLC_TIER=deep|deep-only`, or that logical `.cfg` itself is named.
-  `TLC_WORKERS` (default `auto`) and `TLC_HEAP` (default `4g`) tune TLC; when several checks share
-  a machine use `TLC_WORKERS=2 TLC_HEAP=2g`. The downloads model is described in
-  `docs/DOWNLOADS-OFFLINE.md#formal-model-tla`.
-- `check-tla-drift.py` — fails when a Swift file that a spec models changed and the spec did not.
-  Each module under `specs/` lists the files it models on `\* MODELS: <repo-relative path>` lines.
-  For a commit range (default `origin/main...HEAD`; also `BASE..HEAD` or a bare base) a changed
-  modelled file needs an update for each owner. The declaring module, an imported helper
-  (`EXTENDS` or `INSTANCE`), or a config that runs the module counts. A README or a config
-  for a neighboring module does not. Alternatively, every commit that touches the file can
-  carry a `Spec-Unaffected: <reason>` trailer. It reads specs and modelled files from the range's head commit (never the checkout),
-  requires a trailer or a spec change for a merge commit's own edits (git 2.36 or later), and
-  counts a removed or moved config for the module it ran. It also fails on a `MODELS:` line that
-  names a missing file. `--list` prints the model map (from `HEAD`). Exit 2 means the range could not be read (for example `origin/main` is not fetched); that
-  is an error, not a pass. It is not part of `ci-hygiene.sh`, which checks the tree as it is and
-  runs in clones that have no base branch; CI runs it from `.woodpecker/tla-drift.yml` (pull
-  requests, measured from the pull request's own target branch) and `.woodpecker/tla.yml`.
+- `check-tla-specs.sh` — parse the TLA+ modules with SANY and run the default TLC configs.
+  See [running the checks](https://github.com/jlipworth/Labstream/blob/main/specs/README.md#running) for setup, generated tables and logs.
+  Run one instance per worktree when sharing `build/tla/`. Use `--list` to preview a selection,
+  `--deep` to include deep configs or `--deep-only` to run just those (`TLC_TIER=deep|deep-only`).
+  Naming a logical `.cfg` selects it regardless of tier. The runner verifies the SHA-256
+  of `tla2tools.jar` v1.7.4. A parse failure or unexpected [result](https://github.com/jlipworth/Labstream/blob/main/specs/README.md#what-counts-as-a-result)
+  exits 1. A missing JDK or invalid request exits 2. Reserved property names are `pass`, `PASS`,
+  `broken`, `BROKEN` and `violation`. See [liveness expectations](https://github.com/jlipworth/Labstream/blob/main/specs/README.md#liveness-expectations)
+  for configs checking multiple temporal properties.
+- `tla_configs.py` — resolve [manifest and standalone configs](https://github.com/jlipworth/Labstream/blob/main/specs/README.md#configs)
+  and materialize them under `build/tla/generated-cfgs/` for the runner. Standalone files use
+  `\* SPEC:`, `\* EXPECT:` and `\* TIER:` headers.
+- `check-tla-drift.py` — check [model ownership](https://github.com/jlipworth/Labstream/blob/main/specs/README.md#keeping-specs-and-code-together)
+  against committed changes. Use `--list` for the map and `origin/main...HEAD` (default),
+  `BASE..HEAD` or a bare base for a range. An unreadable range exits 2. CI runs this separately
+  from checkout hygiene in `.woodpecker/tla-drift.yml` against the PR target and in
+  `.woodpecker/tla.yml`.
 - `testflight-release.py` — preflight, archive, validate, upload, status, `select-build`,
   `distribute` (to an internal TestFlight group via `--group`), `ship` (on-demand archive, validate,
   upload, wait, distribute, then prune), and `prune-archives` for the coordinated App Store targets.
