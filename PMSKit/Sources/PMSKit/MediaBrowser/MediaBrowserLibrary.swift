@@ -343,13 +343,15 @@ public struct MediaBrowserLibrary: Sendable {
                                identity: MediaBrowserClientIdentity,
                                userId: String,
                                itemId: String,
+                               playSessionId: String,
                                maxStreamingBitrate: Int = 140_000_000) throws -> URL {
         let shape = requestFactory.audioStream(
             userId: userId,
             deviceId: identity.deviceId,
             itemId: itemId,
             maxStreamingBitrate: maxStreamingBitrate,
-            containers: MediaBrowserAudioStreamFacts.directPlayContainers
+            containers: MediaBrowserAudioStreamFacts.directPlayContainers,
+            playSessionId: playSessionId
         )
         return try MediaBrowserPlayback.trustedURL(server: server,
                                                    path: shape.path,

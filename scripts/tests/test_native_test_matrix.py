@@ -211,14 +211,26 @@ class NativeTestMatrixTests(unittest.TestCase):
         command = self.manifest["lanes"]["macos-hosted"]["command"]
         self.assertIn("CODE_SIGN_ENTITLEMENTS=Config/LabstreamMacDevelopment.entitlements", command)
 
-    def test_ui_lanes_are_serial_and_skip_diagnostic_collection(self) -> None:
+    def test_full_ui_lanes_are_serial(self) -> None:
         for name, lane in self.manifest["lanes"].items():
             if lane["kind"] != "ui-full-manual":
                 continue
             with self.subTest(lane=name):
                 command = lane["command"]
                 self.assertEqual(command[command.index("-parallel-testing-enabled") + 1], "NO")
+
+    def test_simulator_test_lanes_skip_diagnostic_collection(self) -> None:
+        # Collection can hold the shared Xcode lease for 10 minutes after the last test.
+        checked = set()
+        for name, lane in self.manifest["lanes"].items():
+            command = lane.get("command", [])
+            if "simulator" not in lane or "scripts/xcodebuild-versioned.sh" not in command:
+                continue
+            checked.add(name)
+            with self.subTest(lane=name):
+                self.assertIn("-collect-test-diagnostics", command)
                 self.assertEqual(command[command.index("-collect-test-diagnostics") + 1], "never")
+        self.assertLessEqual({"mobile-hosted", "tvos-hosted"}, checked)
 
     def test_ui_smoke_lanes_name_real_tests_on_the_fixture_servers(self) -> None:
         sources = "\n".join(path.read_text() for path in ROOT.glob("Labstream*UITests/*.swift"))

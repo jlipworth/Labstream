@@ -114,6 +114,8 @@ layout code changed.
 - [ ] Library roots open the correct backend, paging fills sparse grids without duplicate or
       missing cells, prefetch does not reorder content, and pull-to-refresh retains a valid
       state.
+- [ ] On Plex, Jellyfin and Emby, a library opens without an error, also when you change its sort
+      while it loads or leave it and open another at once. Its saved sort and filter apply (#652).
 - [ ] With alphabetical sorting on iPhone/iPad (and Mac when that surface is in play), the
       trailing A–Z rail lands near the requested section and does not cover or steal taps
       from the last poster column. Nonalphabetical sorts hide it. visionOS and tvOS use the
@@ -216,6 +218,10 @@ layout code changed.
 - [ ] With manual/Off subtitle preferences, stale account-selected source metadata does not
       check a subtitle row. An explicit player selection still wins. If the chosen subtitle
       needs video encoding, consent remains required; switching Off can return to video copy.
+- [ ] Jellyfin encoding choice during a slow stop (#531): with Original quality and a video that
+      needs encoding, delay the server's answer to `DELETE /Videos/ActiveEncodings`, then pick a
+      lower quality before "Allow video transcoding?" appears. After the new stream plays and the
+      delayed answer arrives, playback continues. Close ends its encoder on the server.
 - [ ] Error-overlay recovery (#526, #527, #530, #539), on Plex, Jellyfin and Emby: force a
       playback failure (drop the server or network mid-play), then change quality from the
       overlay and Close. Confirm on the server that the replacement session ends at once, that
@@ -260,6 +266,9 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       video progress likewise updates Continue Watching after reopen.
 - [ ] On Jellyfin and Emby, play a film briefly without completing it. Verify one play-count
       increment per session, including when pausing during startup. Check a new session separately.
+- [ ] On Plex, Jellyfin and Emby, Retry after a playback failure, play on, then close. Separately,
+      let a film end, scrub back, play on, then close. Each time the server shows the film playing
+      again, keeps the new position and ends the session on close. Jellyfin and Emby add one play.
 - [ ] Long pause: pause a Plex transcode or Direct Stream session for 2+ minutes (Apple TV
       first, where 30–60 s used to fail), then press Play. Playback resumes at the paused position
       with no `LS-PB-002 · HTTP 404` card. Diagnostics show `playback.paused_keepalive_started`,
@@ -475,6 +484,9 @@ background-session registration, or migration/recovery work.
 - [ ] The download sheet shows only routes valid for the selected backend, item, version,
       media source, and storage policy; a probe failure offers a safe fallback rather than a
       dead end.
+- [ ] For an Emby film without a converted copy, the download sheet shows its choices at once instead
+      of staying on "Checking compatibility…" for five seconds. Pick another quality right away: the
+      pick stays and the rows above do not move when a converted copy appears later (#688).
 - [ ] On Emby, the compatible-remux row discloses its possible 1080p Convert fallback. For a
       source above 1920×1080, Download requires confirmation and identifies the 4K preset as the
       resolution-preserving converted alternative; 1080p-or-lower and non-Emby choices do not
@@ -757,6 +769,12 @@ Run the common music rows against Plex and at least one Jellyfin and Emby librar
 - [ ] Select Clear Queue while an addition is loading. Only the current song remains,
       even after the late result arrives. Release a seek after the song changes and
       check that the new song starts at its own position.
+- [ ] Play an album whose songs run together. The next song follows without a loading gap,
+      and the lock screen artwork stays. Near the end of a song, change the queue, shuffle or
+      repeat. The song shown as next is the one that plays. Each song counts as one play.
+- [ ] Set a streaming quality limit below the songs' bit rate. On Jellyfin and Emby, two songs
+      play in a row, then stop. The server dashboard or log shows that each conversion ended
+      and that a video converting on another device kept running.
 - [ ] In expanded song results, tap tracks at positions 20 and 21. Both start the selected
       song. A missing Plex metadata row must not substitute a different track.
 - [ ] On iPhone, Duo and iPad, open Now Playing in both appearances. The five transport

@@ -1,0 +1,59 @@
+# Secret rules for scripts/ci-gitleaks.sh: the Gitleaks defaults plus the credentials this app handles.
+# Test them with scripts/tests/test_gitleaks.py.
+title = "Labstream secret rules"
+minVersion = "v8.30.1"
+
+[extend]
+useDefault = true
+
+# Shapes covered by this rule and the next: header lines, query items (also percent-encoded), Swift
+# and Python assignments and calls, JSON fields and name/value pairs, XML elements and plist entries.
+# Plain words like accessToken need a quote or tag before the value; X-Plex-Token does not.
+[[rules]]
+id = "labstream-plex-token"
+description = "Plex token"
+regex = '''(?i)(?:x[-_]plex[-_]token["'\\]{0,7}\]?(?:\s{0,40}(?:%3D|=>|[:=,])\s{0,40}(?:["'\\]{0,7}value["'\\]{0,7}\s{0,9}:\s{0,40}|String\??\s{0,9}=\s{0,9})?|</key>\s{0,40}<string>|>)(?:%22|["'\\]{0,7})|plex[-_]?token[= ]|(?:plex_?token|auth(?:entication)?_?token|access_?token)["'\\]{0,7}\]?(?:\s{0,40}(?:%3D|=>|[:=,])\s{0,40}(?:["'\\]{0,7}value["'\\]{0,7}\s{0,9}:\s{0,40}|String\??\s{0,9}=\s{0,9})?|</key>\s{0,40}<string>)\\{0,3}["']|(?:plex_?token|auth(?:entication)?_?token|access_?token)>)([a-z0-9_-]{16,})|["']([a-z0-9_-]{16,})["'],\s{0,40}forHTTPHeaderField:\s{0,9}["']x-plex-token'''
+entropy = 3
+keywords = ["token"]
+
+# The named headers take any long value. api_key and Token= are common words, so they only match the
+# 32 hex digits that Jellyfin and Emby issue.
+[[rules]]
+id = "labstream-mediabrowser-token"
+description = "Jellyfin or Emby access token or API key"
+regex = '''(?i)(?:x-(?:emby|mediabrowser)-token["'\\]{0,7}\]?(?:\s{0,40}(?:%3D|=>|[:=,])\s{0,40}(?:["'\\]{0,7}value["'\\]{0,7}\s{0,9}:\s{0,40}|String\??\s{0,9}=\s{0,9})?|</key>\s{0,40}<string>|>)(?:%22|["'\\]{0,7})([a-z0-9_-]{16,})|["']([a-z0-9_-]{16,})["'],\s{0,40}forHTTPHeaderField:\s{0,9}["']x-(?:emby|mediabrowser)-token|(?:api[-_]?key|token)["'\\]{0,7}\]?(?:\s{0,40}(?:%3D|=>|[:=,])\s{0,40}(?:["'\\]{0,7}value["'\\]{0,7}\s{0,9}:\s{0,40}|String\??\s{0,9}=\s{0,9})?|</key>\s{0,40}<string>|>)(?:%22|["'\\]{0,7})([0-9a-f]{32})\b)'''
+entropy = 3
+keywords = ["token", "api_key", "apikey", "api-key"]
+
+# The default private-key rule needs the closing line. The second half finds the body of a P-256 key
+# (the .p8 type) pasted without its header; that prefix is the same in every such key.
+[[rules]]
+id = "labstream-private-key"
+description = "PEM private key or App Store Connect .p8 body, even when cut short"
+regex = '''-----BEGIN (?:[A-Z0-9]{1,12} ){0,2}PRIVATE KEY-----(?:\\[rn]|[\s"'+,]){0,40}[A-Za-z0-9+/=]{32,}|MIG[A-Z]AgEAMBMGByqGSM49AgEGCCqGSM49AwEHB[A-Za-z0-9+/=]{8,}'''
+keywords = ["private key-----", "ageambmgbyqgsm49"]
+
+# The default rule needs 250 characters, so it misses a token that was cut short.
+[[rules]]
+id = "labstream-1password-service-account"
+description = "1Password service-account token, even when cut short"
+regex = '''\bops_eyJ[A-Za-z0-9+/_=-]{40,}'''
+entropy = 3.5
+keywords = ["ops_eyj"]
+
+# Made-up values in tests. Each must equal the whole secret, in any file; never allow a path here.
+[[allowlists]]
+description = "Exact synthetic tokens used by tests and fixtures"
+targetRules = ["labstream-plex-token", "labstream-mediabrowser-token", "generic-api-key"]
+regexes = [
+  '''^(?:authorized-token|replacement-token|replacement-fixture|connect-access-token|local-access-token)$''',
+  '''^(?:secretColonValue|secret-query-token)$''',
+  '''^(?:0123456789abcdef|c1d2e3f4a5b6c7d8|0f1e2d3c4b5a69788796a5b4c3d2e1f0)$''',
+  # The next header name in a list of names, not a value.
+  '''^X-(?:MediaBrowser-Token|Plex-Client-Identifier)$''',
+]
+
+[[allowlists]]
+description = "DUMMY_PEM in test_testflight_release.py: a key header with no key material"
+targetRules = ["labstream-private-key", "private-key"]
+regexes = ['''^-----BEGIN PRIVATE KEY-----\\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg(?:\\n-----END PRIVATE KEY-----)?$''']

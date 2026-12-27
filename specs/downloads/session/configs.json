@@ -62,7 +62,12 @@
         "RecheckBeforePark": "TRUE",
         "Backstop": "TRUE",
         "MaxRecovery": "1",
-        "MaxOther": "2"
+        "MaxOther": "2",
+        "Lane": "\"forward\"",
+        "FixParkedOwned": "TRUE",
+        "FixDropObsolete": "TRUE",
+        "RecheckOwner": "TRUE",
+        "MaxObsolete": "0"
       },
       "invariants": ["TypeOK", "BodyKept", "RowNotFailed", "ClaimHasOwner", "OnePublication", "SavedBodyKept", "RenameErrorRecoverable"]
     },
@@ -227,6 +232,52 @@
       "specification": "FairSpec",
       "constants": { "RecheckBeforePark": "FALSE", "Backstop": "FALSE", "MaxRecovery": "0", "MaxOther": "1" },
       "properties": ["EventuallyPublished"]
+    },
+    "CapturePublication-Current-Static": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "pass",
+      "constants": { "Lane": "\"static\"", "MaxObsolete": "1", "MaxRecovery": "2" },
+      "invariants": ["TypeOK", "BodyKept", "RowNotFailed", "ClaimHasOwner", "OnePublication", "NoNeedlessRestart"],
+      "properties": ["ObsoleteNeverPublished"]
+    },
+    "CapturePublication-Liveness-Static": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "pass",
+      "specification": "FairSpec",
+      "constants": { "Lane": "\"static\"", "Backstop": "FALSE" },
+      "properties": ["EventuallyPublished"]
+    },
+    "CapturePublication-Liveness-StaticObsolete": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "pass",
+      "specification": "HeldPathSpec",
+      "constants": { "Lane": "\"static\"", "MaxObsolete": "1" },
+      "properties": ["ObsoleteDropped"]
+    },
+    "CapturePublication-Faithful-516-off": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "violation ClaimHasOwner",
+      "constants": { "Lane": "\"static\"", "FixParkedRetry": "FALSE", "MaxRecovery": "0", "MaxOther": "1" },
+      "invariants": ["ClaimHasOwner"]
+    },
+    "CapturePublication-Mutant-StaticParkUnowned": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "violation NoNeedlessRestart",
+      "constants": { "Lane": "\"static\"", "FixParkedOwned": "FALSE" },
+      "invariants": ["NoNeedlessRestart"]
+    },
+    "CapturePublication-Mutant-StaticObsoleteWaits": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "violation TEMPORAL ObsoleteDropped",
+      "specification": "HeldPathSpec",
+      "constants": { "Lane": "\"static\"", "MaxObsolete": "1", "FixDropObsolete": "FALSE" },
+      "properties": ["ObsoleteDropped"]
+    },
+    "CapturePublication-Mutant-StaticSkipsRecheck": {
+      "preset": "DownloadsCapturePublication",
+      "expect": "violation ObsoleteNeverPublished",
+      "constants": { "Lane": "\"static\"", "MaxObsolete": "1", "FixDropObsolete": "FALSE", "RecheckOwner": "FALSE" },
+      "properties": ["ObsoleteNeverPublished"]
     },
     "Current-Forward": {
       "expect": "pass"
