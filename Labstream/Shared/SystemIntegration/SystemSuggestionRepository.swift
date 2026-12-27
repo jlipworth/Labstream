@@ -53,7 +53,7 @@ final class SystemSuggestionRepository {
         var expiresAt: ContinuousClock.Instant?
     }
 
-    private let urlSession: URLSession
+    private let urlSession: URLSession?
     private let isEnabled: @MainActor () -> Bool
     private let now: Now
     private var entry: Entry?
@@ -61,7 +61,7 @@ final class SystemSuggestionRepository {
     /// When the server should have recorded the last playback's final position.
     private var playbackRecordedAt: ContinuousClock.Instant?
 
-    init(urlSession: URLSession = .shared,
+    init(urlSession: URLSession? = nil,
          notificationCenter: NotificationCenter = .default,
          isEnabled: @escaping @MainActor () -> Bool = { PlaybackPreferences.systemMediaSuggestionsEnabled() },
          now: @escaping Now = { ContinuousClock.now }) {

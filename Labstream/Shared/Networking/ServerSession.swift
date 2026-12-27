@@ -18,7 +18,8 @@ enum ServerSession {
 
     /// Earlier versions sent these requests through `URLSession.shared`. This removes what it saved.
     static func clearSavedRequestsOnce(cache: URLCache = .shared, defaults: UserDefaults = .standard) {
-        let key = "server.sharedCacheCleared"
+        // Counts up when another request moves here, so that builds that cleared before do it again.
+        let key = "server.sharedCacheCleared.2"
         guard !defaults.bool(forKey: key) else { return }
         cache.removeAllCachedResponses()
         defaults.set(true, forKey: key)

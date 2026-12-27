@@ -406,7 +406,7 @@ public struct MediaBrowserRequestExecutor: Sendable {
         self.transport = transport
     }
 
-    public init(session: URLSession = .shared) {
+    public init(session: URLSession) {
         self.init { request in
             try await session.serverData(for: request)
         }
