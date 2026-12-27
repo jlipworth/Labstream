@@ -213,4 +213,130 @@ extension LabstreamMobileLiveFixtureServerUITests {
         assertFullyVisible(message(in: app), in: app)
         checkpoint("largest-text-message")
     }
+
+    // MARK: Sign-in and downloads
+
+    /// Signs in with the real form at an address that redirects to the server under another host name.
+    /// The app then uses that name, still has the session after a relaunch, and signs out.
+    @MainActor
+    func testSignInThroughARedirectSurvivesARelaunchAndSignsOut() async throws {
+        let arguments = try fixtureServerValue("ARGS", "jellyfin").split(separator: " ").map(String.init)
+        let direct = arguments[try XCTUnwrap(arguments.firstIndex(of: "--fixture-server-url")) + 1]
+        let server = direct.replacingOccurrences(of: "127.0.0.1", with: "localhost")
+        XCTAssertNotEqual(server, direct)
+        try await setFaults([["path": "", "redirect": server]], for: "jellyfin")
+
+        // Without the fixture arguments the app keeps its session as it does for a person.
+        let app = try fixtureServerApp("jellyfin")
+        app.launchArguments = []
+        app.launch()
+        defer { app.terminate() }
+        let backend = app.buttons["Jellyfin"].firstMatch, home = tab("Home", in: app)
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline, !backend.exists, !home.exists { try await Task.sleep(for: .milliseconds(250)) }
+        if home.exists { signOut(of: "Jellyfin", in: app) } // An earlier test signed in.
+        XCTAssertTrue(backend.waitForExistence(timeout: 10), "the sign-in screen")
+        backend.tap()
+        let address = app.textFields["https://jellyfin.example.com"]
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        replaceText(in: address, with: try fixtureServerValue("FAULTS", "jellyfin"))
+        app.buttons["Username / Password"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 5))
+        replaceText(in: username, with: "fixture")
+        let password = app.secureTextFields["Password"]
+        password.tap()
+        password.typeText("fixture-password")
+        app.buttons["Sign in with Jellyfin"].tap()
+        XCTAssertTrue(home.waitForExistence(timeout: 30), "sign-in reaches the browse UI")
+
+        // Nothing needs the redirect any more.
+        try await setFaults([["path": "", "fail": 503]], for: "jellyfin")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(home.waitForExistence(timeout: 30), "the session is restored")
+        XCTAssertTrue(titleButton(app, "Amber Coast").waitForExistence(timeout: 30), "Home loads from the server")
+        openSettings(in: app)
+        let connection = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", server, server)).firstMatch
+        find(connection, in: app)
+        checkpoint("redirected-connection")
+        signOut(of: "Jellyfin", in: app)
+        XCTAssertTrue(backend.waitForExistence(timeout: 10), "signing out returns to sign-in")
+        checkpoint("signed-out")
+    }
+
+    /// The proxy holds the file back, so there is time to pause before any of it arrives.
+    @MainActor
+    func testADownloadPausesAndResumes() async throws {
+        let (app, _) = try await openFilm("jellyfin")
+        defer { app.terminate() }
+        try await setFaults([["path": "(?i)static=true", "delay": 20]], for: "jellyfin")
+        let download = app.buttons["Download"].firstMatch
+        scroll(to: download, in: app)
+        download.tap()
+        let sheet = app.navigationBars["Download"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "the download options open")
+        let start = sheet.buttons["Download"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 10))
+
+        tab("Offline", in: app).tap()
+        let status = app.descendants(matching: .any).matching(identifier: "download.status").firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 20), "the download is listed")
+        func choose(_ action: String) {
+            app.staticTexts["Amber Coast"].firstMatch.tap()
+            let button = app.buttons[action].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 10), "the row offers \(action)")
+            button.tap()
+        }
+        func waitForStatus(_ text: String, _ seconds: TimeInterval) {
+            let matches = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value BEGINSWITH[c] %@", text), object: status)
+            XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: seconds), .completed,
+                           "\(text), but the status is \(String(describing: status.value))")
+        }
+        choose("Pause")
+        waitForStatus("Paused", 15)
+        checkpoint("download-paused")
+        try await setFaults([], for: "jellyfin")
+        choose("Resume")
+        let delete = app.buttons["Delete Download"].firstMatch
+        waitForStatus("Downloaded", 90)
+        checkpoint("download-finished")
+
+        app.staticTexts["Amber Coast"].firstMatch.press(forDuration: 1)
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        let confirm = app.buttons["Delete Download"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(status.waitForNonExistence(timeout: 15), "the download is removed")
+    }
+
+    @MainActor
+    private func openSettings(in app: XCUIApplication) {
+        let button = tab("Settings", in: app)
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        button.tap()
+    }
+
+    /// Settings creates its rows as they scroll into view.
+    @MainActor
+    private func find(_ element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<15 where !(element.exists && element.isHittable) { app.swipeUp() }
+        XCTAssertTrue(element.exists, "\(element) is in Settings")
+    }
+
+    @MainActor
+    private func signOut(of name: String, in app: XCUIApplication) {
+        let button = app.buttons["Sign Out of \(name)"].firstMatch
+        if !app.navigationBars["Settings"].exists { openSettings(in: app) }
+        find(button, in: app)
+        button.tap()
+        let confirm = app.buttons["Sign Out"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+    }
 }

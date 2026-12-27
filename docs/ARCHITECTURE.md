@@ -184,6 +184,12 @@ the user's servers were added at one address, either may answer.
 - A transfer that iOS continues while the app is suspended, and a stream AVPlayer already opened, keep
   going without a new question.
 
+Before a Jellyfin or Emby sign-in, PMSKit `MediaBrowserServerAddress` asks the entered address for the
+server's public details. If the answer comes from another address, the app signs in there and saves it,
+including a base path. It doesn't follow a redirect from `https` to `http`. If the address leads to
+another host that doesn't answer as a media server, sign-in stops and names that host. A saved sign-in is never moved.
+When its address leads to the same server on another host, the sign-in screen names the new address.
+
 The app uses the token plex.tv issues for each server, or the account token on a server the account owns.
 
 Plex browse requests go through `AppModel.sendPlexBrowse`. It fails after 20 seconds without any data

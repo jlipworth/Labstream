@@ -140,6 +140,9 @@ struct LoginView: View {
                     break
                 }
             }
+            .onAppear {
+                if errorMessage == nil { errorMessage = authManager.restoreFailure }
+            }
             .onDisappear {
                 authTasks.cancel()
                 webAuth.cancel()

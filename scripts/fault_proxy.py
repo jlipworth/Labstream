@@ -1,14 +1,15 @@
-"""A loopback proxy that fails or delays chosen requests to one fixture server.
+"""A loopback proxy that fails, delays or redirects chosen requests to one fixture server.
 
 A healthy server cannot be asked to time out or return an error, so UI tests that need one point the
 app at this proxy and post rules to /__faults first:
 
     [{"path": "^/hubs", "fail": 503, "times": 1}, {"path": "/decision", "delay": 6}]
+    [{"path": "", "redirect": "http://localhost:18096"}]
 
 `path` is a regular expression matched against the path and query. `times` limits how many requests a
 rule applies to; without it the rule stays. Posting replaces the earlier rules. The first matching
 rule with uses left applies. Every other request passes through unchanged. A delayed request whose
-client leaves meanwhile never reaches the server. GET /__faults returns the rules, with `times`
+client leaves meanwhile never reaches the server. A redirect keeps the path and query. GET /__faults returns the rules, with `times`
 counting the uses left.
 
 GET /__requests lists what arrived, oldest first, so a test can check what was asked for and when it
@@ -44,7 +45,7 @@ class FaultProxy(http.server.ThreadingHTTPServer):
     def set_rules(self, rules: list[dict]) -> None:
         prepared = []
         for rule in rules:
-            if unknown := set(rule) - {"path", "fail", "delay", "times"}:
+            if unknown := set(rule) - {"path", "fail", "delay", "redirect", "times"}:
                 raise ValueError(f"unknown keys {sorted(unknown)}")
             prepared.append({**rule, "path": re.compile(rule["path"])})
         with self.lock:
@@ -72,8 +73,10 @@ class Relay(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args) -> None:
         pass
 
-    def answer(self, status: int, body: bytes = b"") -> None:
+    def answer(self, status: int, body: bytes = b"", location: str | None = None) -> None:
         self.send_response(status)
+        if location:
+            self.send_header("Location", location)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Connection", "close")
         self.end_headers()
@@ -115,6 +118,8 @@ class Relay(http.server.BaseHTTPRequestHandler):
             return
         if "fail" in rule:
             return self.answer(rule["fail"])
+        if "redirect" in rule:
+            return self.answer(302, location=rule["redirect"] + self.path)
         headers = {key: value for key, value in self.headers.items() if key.lower() not in HOP_BY_HOP}
         upstream = http.client.HTTPConnection("127.0.0.1", self.server.upstream, timeout=120)
         try:

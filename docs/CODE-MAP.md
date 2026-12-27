@@ -64,6 +64,8 @@ vary presentation.
   changes, and `Labstream/Shared/App/AppModel+PlexAddress.swift` owns the move and browse retry.
 - `PMSKit/Sources/PMSKit/Auth/ServerAddressGate.swift` checks that an `http` address is still the user's
   server, and `PMSKit/Sources/PMSKit/ServerTransport.swift` applies it and the redirect rule to requests.
+- `PMSKit/Sources/PMSKit/Auth/MediaBrowserServerAddress.swift` finds the address behind a redirect before a
+  Jellyfin or Emby sign-in.
 - `Labstream/Shared/Auth/EmbyConnectAuthFlow.swift` privately owns pending Emby Connect secrets,
   exact server-selection state, backend exchange, and session commit. It never owns a polling task
   or authorization generation; `AuthManager` fences every follow-up through the global authority.

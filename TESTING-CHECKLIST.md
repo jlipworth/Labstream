@@ -106,6 +106,8 @@ skipping them.
       `http` address): start a film, a song and a download at home, then join another Wi-Fi network and
       return to the app. It reports that the server can't be reached and stays signed in. Back home,
       browsing, music and the download continue without signing in again.
+- [ ] Sign-in through a redirect (simulator test for Jellyfin; untested on a device): sign in to Jellyfin or Emby
+      with an address that redirects to another host name. Settings → Connection shows the final address.
 
 ## 3. Browse, search, and detail
 
