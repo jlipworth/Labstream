@@ -1435,6 +1435,7 @@ final class PlaybackController {
                                                                     didAlreadyStop: session.didStop) {
         case .stop:
             session.didStop = true
+            session.consentStop = nil
             if tracksFailedAttempt, let stop = session.onStopAcknowledged {
                 let sessionStop: @MainActor () async -> Bool = { await stop() }
                 failedAttemptSessionStop = sessionStop
@@ -1447,7 +1448,13 @@ final class PlaybackController {
                 session.onStop?()
             }
         case .skip:
-            return
+            // A consent request already sent this session's stop. Its answer is this failure's, so
+            // Retry re-sends it if it was not confirmed (#539).
+            guard tracksFailedAttempt, let sent = session.consentStop,
+                  let stop = session.onStopAcknowledged else { return }
+            session.consentStop = nil
+            failedAttemptSessionStop = { await stop() }
+            trackFailedAttemptStop { await sent.value }
         }
     }
 
@@ -1670,11 +1677,25 @@ final class PlaybackController {
                     surfaceFailure(PlaybackFailure(code: .priorSessionStopUnconfirmed))
                     return
                 }
-            } else if !session.didStop {
-                if let stop = session.onStopAndWait { await stop() }
-                else if let stop = session.onStopAcknowledged { _ = await stop() }
-                else { session.onStop?() }
-                session.didStop = true
+            } else {
+                if !session.didStop {
+                    // Record the stop now, not after the await: a reopen meanwhile attaches its
+                    // session to this same object (#531). The stop gets its own task because
+                    // cancelling this request would abort it, and nothing sends it again.
+                    session.didStop = true
+                    let andWait = session.onStopAndWait
+                    let acknowledged = session.onStopAcknowledged
+                    let onStop = session.onStop
+                    let stop = Task {
+                        if let acknowledged { return await acknowledged() }
+                        if let andWait { await andWait() } else { onStop?() }
+                        return true
+                    }
+                    session.consentStop = stop
+                    pendingStopTasks.append(Task { _ = await stop.value })
+                }
+                // A request that replaced this one waits for the same stop before its choice.
+                _ = await session.consentStop?.value
             }
         }
         guard !Task.isCancelled, generation == playbackGeneration else { return }
@@ -1719,6 +1740,7 @@ final class PlaybackController {
         // (didSeek), a fresh readiness gate, and a clean error surface (P2/P3/P8).
         didSeek = false
         timeline.isReadyForReporting = false
+        timeline.beginAttempt()
         didApplySavedSubtitle = false
         didApplyAudioPreference = false
         hdrProbeConclusive = false
@@ -2355,6 +2377,9 @@ final class PlaybackController {
                                                              cause: .periodicLive,
                                                              allowsNearZero: false)
                 }
+                // Read the player now: this callback may have been queued before the end.
+                self.timeline.continueAfterEndIfPlaying(status: self.player.timeControlStatus,
+                                                        positionMs: self.rawPlayerClockMs ?? 0)
                 self.updateSkipMarker(at: time.seconds)
                 // Drive the Up Next card (#15) off the same fine-grained observer.
                 self.updateUpNext(at: time.seconds)
@@ -2408,7 +2433,7 @@ final class PlaybackController {
                 self.recordPlaybackDiagnostic("playback.ended", fields: [
                     "resume": .millisecondsBucket(self.currentResumeMs),
                 ])
-                self.timeline.report(state: .stopped, force: true)
+                self.timeline.reportEnd()
                 self.recordLocalPlaybackPosition()
                 self.timeline.scrobble(trigger: .playedToEnd)
                 // Play-to-end with a resolved, un-cancelled next item: autoplay it (#15).

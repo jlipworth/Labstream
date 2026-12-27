@@ -31,10 +31,12 @@
       "RetryNeedsConfirmedStop": "TRUE",
       "FailureRestartJoinsPendingStops": "TRUE",
       "StopTimesOut": "TRUE",
+      "ConsentStopFenced": "TRUE",
+      "ConsentJoinsSentStop": "TRUE",
+      "FailureTracksConsentStop": "TRUE",
       "WindowEndsWithCleanup": "TRUE",
       "FixCloseJoinsTask": "FALSE",
-      "FixTracksDeferredStop": "FALSE",
-      "FixConsentStopFenced": "FALSE"
+      "FixTracksDeferredStop": "FALSE"
     },
     "invariants": [
       "TypeOK",
@@ -59,7 +61,33 @@
     "Current-Consent": {
       "expect": "pass",
       "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE" },
-      "invariants": ["TypeOK", "OneEncoder", "ConsentBoundary", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+      "invariants": ["TypeOK", "OneEncoder", "ConsentBoundary", "ConsentWaitsForStop", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+    },
+    "Current-ConsentLateStop": {
+      "expect": "pass",
+      "constraints": ["NoApproval"],
+      "constants": {
+        "MaxGeneration": "15",
+        "MaxUserActions": "1",
+        "ConsentPossible": "TRUE",
+        "StopsCanBeLate": "TRUE"
+      },
+      "invariants": ["TypeOK", "OneEncoder", "ConsentBoundary", "ConsentWaitsForStop", "NoOrphans"]
+    },
+    "Current-ConsentQuickReopen": {
+      "expect": "pass",
+      "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE", "QuickReopen": "TRUE" },
+      "invariants": ["TypeOK", "ConsentBoundary", "ConsentWaitsForStop", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
+    },
+    "Current-ConsentStopsOnce": {
+      "expect": "pass",
+      "constants": {
+        "MaxGeneration": "15",
+        "ConsentPossible": "TRUE",
+        "QuickReopen": "TRUE",
+        "StopsCanFail": "FALSE"
+      },
+      "invariants": ["TypeOK", "StopsNotRepeated"]
     },
     "Current-LateFail": {
       "expect": "pass",
@@ -152,6 +180,37 @@
         "IdReuse": "\"stopped\""
       }
     },
+    "Faithful-ConsentClobbersDidStop-off": {
+      "expect": "violation NoOrphans",
+      "constants": {
+        "MaxGeneration": "15",
+        "ConsentPossible": "TRUE",
+        "QuickReopen": "TRUE",
+        "ConsentStopFenced": "FALSE"
+      },
+      "invariants": ["TypeOK", "NoOrphans"]
+    },
+    "Faithful-ConsentClobbersDidStop-PlayerFailure-off": {
+      "expect": "violation NoOrphans",
+      "constraints": ["NoInitialConsent"],
+      "constants": {
+        "MaxGeneration": "15",
+        "ConsentPossible": "TRUE",
+        "QuickReopen": "TRUE",
+        "ConsentStopFenced": "FALSE"
+      },
+      "invariants": ["TypeOK", "NoOrphans"]
+    },
+    "Faithful-ConsentStopRepeated-off": {
+      "expect": "violation StopsNotRepeated",
+      "constants": {
+        "MaxGeneration": "15",
+        "ConsentPossible": "TRUE",
+        "StopsCanFail": "FALSE",
+        "ConsentStopFenced": "FALSE"
+      },
+      "invariants": ["TypeOK", "StopsNotRepeated"]
+    },
     "Faithful-JellyfinReusedIdStop-off": {
       "expect": "violation StopNeverKillsSuccessor",
       "constants": {
@@ -224,17 +283,6 @@
         "ReusedIdReplacesJob": "TRUE"
       },
       "invariants": ["TypeOK", "StopNeverKillsSuccessor"]
-    },
-    "Finding-ConsentClobbersDidStop": {
-      "expect": "violation NoOrphans",
-      "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE", "QuickReopen": "TRUE" },
-      "invariants": ["TypeOK", "NoOrphans"]
-    },
-    "Finding-ConsentClobbersDidStop-PlayerFailure": {
-      "expect": "violation NoOrphans",
-      "constraints": ["NoInitialConsent"],
-      "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE", "QuickReopen": "TRUE" },
-      "invariants": ["TypeOK", "NoOrphans"]
     },
     "Finding-DeferredStopNotJoined": {
       "expect": "violation JoinCoversCleanup",
@@ -371,6 +419,28 @@
       "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE", "ConsentRejectsNegotiated": "FALSE" },
       "invariants": ["TypeOK", "ConsentBoundary"]
     },
+    "Mutant-FailureDropsConsentStop": {
+      "expect": "violation OneEncoder",
+      "constraints": ["NoApproval"],
+      "constants": {
+        "MaxGeneration": "15",
+        "MaxUserActions": "1",
+        "ConsentPossible": "TRUE",
+        "StopsCanBeLate": "TRUE",
+        "FailureTracksConsentStop": "FALSE"
+      },
+      "invariants": ["TypeOK", "OneEncoder"]
+    },
+    "Mutant-ConsentIgnoresSentStop": {
+      "expect": "violation ConsentWaitsForStop",
+      "constants": {
+        "MaxGeneration": "15",
+        "ConsentPossible": "TRUE",
+        "QuickReopen": "TRUE",
+        "ConsentJoinsSentStop": "FALSE"
+      },
+      "invariants": ["TypeOK", "ConsentWaitsForStop"]
+    },
     "Mutant-ConsentSkipsStop": {
       "expect": "violation ConsentBoundary",
       "constants": { "MaxGeneration": "15", "ConsentPossible": "TRUE", "ConsentStopsSession": "FALSE" },
@@ -434,16 +504,6 @@
       "expect": "pass",
       "constants": { "FixCloseJoinsTask": "TRUE", "FixTracksDeferredStop": "TRUE" },
       "invariants": ["TypeOK", "OneEncoder", "NoOrphans", "JoinCoversCleanup", "GenerationsSuffice", "IdsSuffice"]
-    },
-    "Proposed-ConsentStopFenced": {
-      "expect": "pass",
-      "constants": {
-        "MaxGeneration": "15",
-        "ConsentPossible": "TRUE",
-        "QuickReopen": "TRUE",
-        "FixConsentStopFenced": "TRUE"
-      },
-      "invariants": ["TypeOK", "ConsentBoundary", "NoOrphans", "GenerationsSuffice", "IdsSuffice"]
     },
     "Proposed-TracksDeferredStop": {
       "expect": "pass",
