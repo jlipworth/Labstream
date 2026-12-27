@@ -75,6 +75,8 @@ recovery completion with bounded waits; do not widen heartbeat deadlines to hide
 Download file fixtures use `@Suite(.downloadTestFiles)` and
 `DownloadTestFiles.temporaryDirectory`. Each test case owns a fresh root; fixture bases
 must be children of that root so their hidden durable-authority siblings remain owned too.
+Create each base URL with `isDirectory: true`, as the app does: the store compares folder URLs, and
+without the trailing slash the same folder may not match.
 Create stores with `DownloadTestFiles.store` so startup, artifact workers and index writes
 are drained before removal, including stores created by detached probes. Use
 `DownloadTestFiles.manager` to stop callbacks and admission work before draining its stores.

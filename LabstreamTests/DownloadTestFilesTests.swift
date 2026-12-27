@@ -22,7 +22,8 @@ struct DownloadTestFilesTests {
             let owner = try DownloadTestFiles(parent: outer)
             do {
                 try await DownloadTestFiles.$current.withValue(owner) {
-                    let base = DownloadTestFiles.temporaryDirectory.appendingPathComponent("\(prefix)-fixture")
+                    let base = DownloadTestFiles.temporaryDirectory.appendingPathComponent(
+            "\(prefix)-fixture", isDirectory: true)
                     let store = DownloadTestFiles.store(baseDirectory: base)
                     try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
                     let authority = store.durableCleanupAuthorityDirectory
@@ -46,7 +47,7 @@ struct DownloadTestFilesTests {
 
     @Test func startupBoundsInventoryAndFiltersSiblingReclamation() async throws {
         let parent = DownloadTestFiles.temporaryDirectory
-        let base = parent.appendingPathComponent("store")
+        let base = parent.appendingPathComponent("store", isDirectory: true)
         let retired = parent.appendingPathComponent(".store-retired-fixture")
         let unrelated = parent.appendingPathComponent(".another-store-retired-fixture")
         for url in [retired, unrelated] {
