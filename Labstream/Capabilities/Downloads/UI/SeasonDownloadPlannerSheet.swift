@@ -388,7 +388,8 @@ struct SeasonDownloadPlannerSheet: View {
             let loaded: [MediaItem]
             switch backend {
             case .plex:
-                loaded = try await PlexBrowseService(appModel: appModel).children(ratingKey: season.ratingKey)
+                loaded = try await PlexBrowseService(appModel: appModel, timeout: PlexRequest.slowBrowseTimeout)
+                    .children(ratingKey: season.ratingKey)
             case .jellyfin:
                 loaded = try await JellyfinBrowseService(appModel: appModel)
                     .items(parentId: season.ratingKey, recursive: false)

@@ -62,6 +62,24 @@ final class LabstreamVisionLiveFixtureServerUITests: XCTestCase {
         checkpoint("alphabet-last-page")
     }
 
+    /// #345: Vision Pro has no cellular, so the switch names what it does control.
+    func testDownloadSettingsNameTheHotspotSwitch() throws {
+        let app = try launch("jellyfin")
+        app.buttons["gearshape"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Backend"].waitForExistence(timeout: 10))
+        let form = app.collectionViews.firstMatch
+        XCTAssertTrue(form.exists, "the Settings form scrolls")
+        let toggle = app.switches["Allow downloads on hotspots and in Low Data Mode"].firstMatch
+        for _ in 0..<20 where !(toggle.exists && toggle.isHittable) { form.swipeUp(velocity: .slow) }
+        XCTAssertTrue(toggle.exists && toggle.isHittable, "the hotspot switch is reachable")
+        checkpoint("settings-downloads-switch")
+        let footer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Download quality is the default")).firstMatch
+        for _ in 0..<10 where !(footer.exists && footer.isHittable) { form.swipeUp(velocity: .slow) }
+        XCTAssertTrue(footer.label.contains("personal hotspots"), "the footer explains the switch")
+        XCTAssertFalse(footer.label.localizedCaseInsensitiveContains("cellular"))
+        checkpoint("settings-downloads-footer")
+    }
+
     func testMusicOrnamentReturnsAfterClosingNowPlaying() throws {
         let app = try launch("jellyfin")
         app.buttons["music.note"].firstMatch.tap()

@@ -27,12 +27,14 @@ enum MusicStreamResolver {
         let headers: [String: String]
         /// `nil` for Plex, which plays the original file.
         var playSession: MusicPlaySession?
+        /// The address of the Plex server this streams from. `nil` for Jellyfin and Emby.
+        var plexServer: URL?
 
         /// Every resolve names a new play session, so `==` never holds for two of them.
         /// This compares what they play: server, song, quality limit and authorization.
         func hasSameSource(as other: Stream) -> Bool {
             addressWithoutSession == other.addressWithoutSession && headers == other.headers
-                && playSession?.context == other.playSession?.context
+                && playSession?.context == other.playSession?.context && plexServer == other.plexServer
         }
 
         private var addressWithoutSession: String {
@@ -71,7 +73,7 @@ enum MusicStreamResolver {
                 throw ResolveError.noPlayableFile
             }
             return Stream(url: MusicRequest.trackStreamURL(server: server, token: token, partKey: partKey),
-                          headers: [:])
+                          headers: [:], plexServer: server)
 
         case .jellyfin:
             let playSession = try newPlaySession(.jellyfin, appModel)

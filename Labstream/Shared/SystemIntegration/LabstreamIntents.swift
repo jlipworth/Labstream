@@ -86,11 +86,7 @@ struct ResumeContinueWatchingIntent: AppIntent {
         let items: [MediaItem]
         switch ctx.backend {
         case .plex:
-            let service = try? PlexBrowseService(
-                session: BackendSession(kind: .plex, baseURL: ctx.server, token: ctx.token),
-                identity: ctx.identity,
-                client: ctx.client
-            )
+            let service = try? PlexBrowseService(appModel: appModel)
             items = (try? await service?.onDeck()) ?? []
         case .jellyfin, .emby:
             let service = MediaBrowserBrowseService(backend: ctx.backend, appModel: appModel)

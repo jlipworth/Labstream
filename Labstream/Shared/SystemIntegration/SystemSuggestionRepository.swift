@@ -32,6 +32,15 @@ final class SystemSuggestionRepository {
             clientIdentity = context.clientIdentity
             authRevision = appModel.authSessionRevision(for: context.backend)
         }
+
+        /// A Plex server at another of its addresses is still the same login (#687).
+        static func == (a: Self, b: Self) -> Bool {
+            guard a.clientIdentity == b.clientIdentity, a.authRevision == b.authRevision else { return false }
+            if a.session == b.session { return true }
+            return a.session.kind == .plex && b.session.kind == .plex
+                && a.session.serverID != nil && a.session.serverID == b.session.serverID
+                && a.session.token == b.session.token
+        }
     }
 
     /// Finished tasks stay here as the shared result until `expiresAt`.
@@ -136,7 +145,7 @@ final class SystemSuggestionRepository {
         case .plex:
             let service = try PlexBrowseService(session: login.session,
                                                 identity: login.clientIdentity,
-                                                client: appModel.client)
+                                                appModel: appModel)
             items = { try await service.onDeck() }
         case .jellyfin, .emby:
             let core = try MediaBrowserBrowseService(backend: backend, appModel: appModel,

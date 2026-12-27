@@ -208,13 +208,12 @@ final class RootNavigationCoordinator {
       case .routeKey(let routeKey):
         let routeBackend = routeKey.backend
         guard runtime.appModel.activeBackend == routeBackend,
-          let session = runtime.appModel.backendSession(
-            for: routeBackend)
+          runtime.appModel.backendSession(for: routeBackend) != nil
         else {
           return
         }
         if let namespace = routeKey.serverNamespace,
-          namespace != BackendScopedMediaID.serverNamespace(session.baseURL)
+          !runtime.appModel.isServerNamespace(namespace, for: routeBackend)
         {
           return
         }

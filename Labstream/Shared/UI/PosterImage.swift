@@ -44,6 +44,8 @@ struct PosterImage: View {
 
     @State private var loaded: Image?
     @State private var failed = false
+    /// Raised when the server moved to another address after this image failed at the old one.
+    @State private var addressRetries = 0
     #if DEBUG || PERFORMANCE_AUDIT
     @State private var loadedMeasurementMilestone = false
     #endif
@@ -56,6 +58,7 @@ struct PosterImage: View {
         }
         // Retry transient image failures and restart when source, size, or authority changes.
         .task(id: loadKey) { await load() }
+        .onChange(of: appModel.serverBaseURL) { if failed { addressRetries += 1 } }
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
@@ -118,6 +121,7 @@ struct PosterImage: View {
         }
         #endif
 
+        var lastAddress = appModel.serverBaseURL
         for attempt in 0..<3 {
             #if DEBUG || PERFORMANCE_AUDIT
             attempts = attempt + 1
@@ -127,6 +131,9 @@ struct PosterImage: View {
             }
             guard !Task.isCancelled else { return }
             do {
+                // The server's address can change between attempts. The image's identity does not.
+                lastAddress = appModel.serverBaseURL
+                let descriptor = currentAddress(for: descriptor)
                 let response = try await artworkPipeline.fetch(descriptor)
                 try Task.checkCancellation()
                 // `.task(id:)` requests cancellation when identity changes, but the transport may
@@ -180,6 +187,8 @@ struct PosterImage: View {
             currentPipeline: self.artworkPipeline,
             isCancelled: Task.isCancelled) else { return }
         failed = true
+        // The server moved during the last attempt, before there was a failure to retry.
+        if appModel.serverBaseURL != lastAddress { addressRetries += 1 }
     }
 
     #if DEBUG || PERFORMANCE_AUDIT
@@ -214,7 +223,15 @@ struct PosterImage: View {
     /// Build the `/photo/:/transcode` URL for `path` at the requested size.
     private var loadKey: PosterLoadKey {
         PosterLoadKey(identity: artworkDescriptor?.taskIdentity,
-                      pipelineIdentity: artworkPipeline.map(ObjectIdentifier.init))
+                      pipelineIdentity: artworkPipeline.map(ObjectIdentifier.init),
+                      addressRetries: addressRetries)
+    }
+
+    /// The same image at the server's address right now.
+    private func currentAddress(for descriptor: ArtworkRequestDescriptor) -> ArtworkRequestDescriptor {
+        guard let latest = artworkDescriptor,
+              latest.taskIdentity == descriptor.taskIdentity else { return descriptor }
+        return latest
     }
 
     /// Authenticated, non-loggable descriptor for `path` at the requested pixel size.
@@ -255,6 +272,7 @@ private extension View {
 private struct PosterLoadKey: Hashable {
     let identity: ArtworkTaskIdentity?
     let pipelineIdentity: ObjectIdentifier?
+    let addressRetries: Int
 }
 
 /// Thread-safe process-lifetime admission for the single cold first-poster attempt. Claiming before

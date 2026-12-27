@@ -622,7 +622,7 @@ struct AuthSecureStorageTests {
                                 provides: "server", connections: [connection])
         model.plexServers = [server]
         let manager = AuthManager(appModel: model, keychain: store,
-                                  plexConnectionResolver: { _, _, _ in
+                                  plexConnectionResolver: { _, _ in
                                       (URL(string: "https://server.invalid")!, false)
                                   })
 
@@ -744,7 +744,7 @@ struct AuthSecureStorageTests {
         model.plexServers = [server]
         let gate = HeldContinuation<(url: URL, isLocal: Bool)?>()
         let manager = AuthManager(appModel: model, keychain: store,
-                                  plexConnectionResolver: { _, _, _ in await gate.hold() })
+                                  plexConnectionResolver: { _, _ in await gate.hold() })
         let selection = Task { try await manager.selectPlexServer(id: server.id) }
         await gate.waitUntilHeld()
         manager.signOut()

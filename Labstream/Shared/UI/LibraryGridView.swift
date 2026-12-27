@@ -910,13 +910,13 @@ struct LibraryGridView: View {
             return
         }
         do {
-            async let filterResponse = appModel.client.send(
+            async let filterResponse = appModel.sendPlexBrowse(
                 PlexLibraryBrowseRequest.sectionFilters(server: server,
                                                         token: token,
                                                         identity: appModel.identity,
                                                         sectionKey: section.key),
                 as: PlexLibrarySectionFiltersResponse.self)
-            async let sortResponse = appModel.client.send(
+            async let sortResponse = appModel.sendPlexBrowse(
                 PlexLibraryBrowseRequest.sectionSorts(server: server,
                                                       token: token,
                                                       identity: appModel.identity,

@@ -10,9 +10,12 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import os
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +34,9 @@ SIMULATOR_ID_FILES = {
     "tvos": ".simid-tvos",
     "visionos": ".simid",
 }
+# DownloadTestFiles.swift reads this name. xcodebuild strips TEST_RUNNER_ and passes on the rest.
+DOWNLOAD_ROOT_ENV = "TEST_RUNNER_LABSTREAM_DOWNLOAD_TEST_ROOT"
+DOWNLOAD_ROOT_MARKER = ".used"
 
 
 class MatrixError(RuntimeError):
@@ -80,6 +86,8 @@ def validate_manifest(data: dict[str, Any]) -> None:
         simulator = lane.get("simulator")
         if simulator not in {None, *SIMULATOR_ID_FILES}:
             raise MatrixError(f"lane {name} has unsupported simulator {simulator!r}")
+        if not isinstance(lane.get("private_download_root", False), bool):
+            raise MatrixError(f"lane {name} private_download_root must be true or false")
 
 
 def _validate_lane_names(names: Any, known: set[str], owner: str) -> None:
@@ -206,6 +214,39 @@ def render_lane(
     return entry
 
 
+def run_command(command: list[str], *, env: dict[str, str] | None = None) -> int:
+    lease_fd = inherited(default_path())
+    return subprocess.run(command, cwd=REPO_ROOT, env=env,
+                          pass_fds=() if lease_fd is None else (lease_fd,)).returncode
+
+
+def run_with_download_root(command: list[str], parent: Path) -> int:
+    """Give one hosted run its own download fixture folder, and fail if it leaves anything there.
+
+    macOS ignores TMPDIR for FileManager.temporaryDirectory, so the folder is passed by name.
+    It lives in the lane's build output: a killed run leaves it there, not in the shared
+    temporary directory.
+    """
+    parent.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="download-tests-", dir=parent))
+    try:
+        code = run_command(command, env={**os.environ, DOWNLOAD_ROOT_ENV: str(root)})
+        names = {path.name for path in root.iterdir()}
+        left = sorted(names - {DOWNLOAD_ROOT_MARKER})
+        if left:
+            shown = [f"{name}: {', '.join(sorted(p.name for p in (root / name).glob('*'))) or 'empty'}"
+                     for name in left[:20]]
+            print(f"native-test-matrix: the run left {len(left)} download test folder(s):\n  "
+                  + "\n  ".join(shown), file=sys.stderr)
+        if code == 0 and DOWNLOAD_ROOT_MARKER not in names:
+            print("native-test-matrix: the tests did not use the download folder they were given",
+                  file=sys.stderr)
+            return 1
+        return code or int(bool(left))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("tier", choices=("smoke", "affected", "full"))
@@ -269,9 +310,9 @@ def main(argv: list[str] | None = None) -> int:
                 assert simulator_id is not None
                 require_worktree_simulator(entry["simulator"], simulator_id)
             output_dir.mkdir(parents=True, exist_ok=True)
-            lease_fd = inherited(default_path())
-            return subprocess.run(entry["command"], cwd=REPO_ROOT,
-                                  pass_fds=() if lease_fd is None else (lease_fd,)).returncode
+            if manifest["lanes"][args.lane].get("private_download_root"):
+                return run_with_download_root(entry["command"], output_dir / args.lane)
+            return run_command(entry["command"])
 
         payload = {"tier": args.tier, "changed_paths": paths, "lanes": entries}
         if args.format == "json":

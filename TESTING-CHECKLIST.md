@@ -93,6 +93,14 @@ skipping them.
       - Sign-in screen: on iPhone, iPad, Vision Pro and Mac, Privacy Policy and Support open in the browser. On Apple TV, the privacy address is shown under the logo.
       - Settings ▸ About: Privacy Policy, Support and Email support@labstream.app open the right page or a new mail message. On Apple TV, Privacy Policy and Support each open a QR code that scans to the right page.
       - Mac: Help ▸ Labstream Support, Email Support… and Privacy Policy work.
+- [ ] #687 (untested, needs a physical iPhone and a Plex server with remote access): open the app on
+      home Wi-Fi, open a movie's page, then turn Wi-Fi off and return to the app on mobile data. Within
+      about 10 seconds Settings → Server shows a different Connection, the movie's page is still open,
+      browsing works, and the quality footer names Internet/Remote. Turn Wi-Fi on again: it returns to
+      the home connection and Home/Local.
+- [ ] #687 (untested, same setup): repeat with music playing and with a film playing. Changing the
+      connection does not restart either one. The next track and the next video use the new
+      connection. Repeat with a VPN turned on and off, and with Airplane Mode for a minute.
 
 ## 3. Browse, search, and detail
 
@@ -215,6 +223,10 @@ layout code changed.
       and close/reopen. Confirm picture, sound, HDR output, and server-session cleanup.
 - [ ] Through a local compatibility proxy, Stats shows Observed as
       “Unavailable (local proxy)”, not localhost transfer speed.
+- [ ] Local proxy stop (#533, #534): on Emby, resume a transcoded HLS title partway through, seek,
+      change quality, then Close while it is buffering. Each restart plays from the right place, and
+      the server sees no segment request after Close. Repeat on Plex with the experimental Dolby
+      Vision signalling setting on and a Profile 8 title.
 - [ ] With manual/Off subtitle preferences, stale account-selected source metadata does not
       check a subtitle row. An explicit player selection still wins. If the chosen subtitle
       needs video encoding, consent remains required; switching Off can return to video copy.
@@ -297,6 +309,9 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       before the next heartbeat each mark the episode watched and advance On Deck / Next Up on
       Plex, Jellyfin, and Emby. Exiting before the credits marker leaves it in progress, and
       backing out of an episode that is still loading never marks it watched.
+- [ ] With Jellyfin or Emby active, Settings hides Up Next and Burn Subtitles (and the skip
+      options on Apple TV); switching back to Plex restores them with their saved values. All
+      rows and footers wrap without clipping at the largest accessibility text size.
 - [ ] Skip Intro/Credits appears only inside valid marker ranges and automatic/manual
       preferences behave as configured.
 - [ ] Network loss or a starved stream shows buffering/reconnecting/failure status instead
@@ -323,7 +338,9 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       streams the server converted; Buffer shows red only after a stall. At accessibility text
       sizes, tiles stack instead of wrapping. VoiceOver reads the chain as one sentence and each
       tile as label plus value. Copy diagnostics pastes without track titles. On tvOS, focus
-      reaches See more, the section picker, and Show less with the Siri Remote.
+      reaches See more, the section picker, and Show less with the Siri Remote. See more moves
+      focus to the section picker and Show less returns it to See more; Back from either view
+      closes only Stats and focuses the Stats button (#668).
 - [ ] **Stats palette and route (1.8.0 build 1653):** on every platform only the direct-play path
       is green; copy and encode paths are neutral gray. Over Tailscale or another VPN (including a
       100.64.0.0/10 address), Connection reads VPN, and a resolvable custom domain is never
@@ -552,6 +569,9 @@ background-session registration, or migration/recovery work.
       preparation does not use a transfer slot). A waiting row reads **Waiting for a download
       slot…** in Offline and the current-download sheets (**Queued** on iPhone/iPad), never "Downloading optimized…" with a
       spinner.
+- [ ] Plex Retry (#478): start an optimize download, sign out of Plex on the server side while it is
+      preparing so the row fails, sign in again and tap Retry. Plex's own list still shows one
+      conversion for the item, and the row goes on preparing and then downloads it.
 - [ ] Server jobs (#414): on Plex (and separately Emby), queue three optimize/Convert downloads,
       then lock or background the device for a few hours. The server shows all three jobs
       submitted straight away, and all three finish rendering while the app is suspended. On
@@ -614,7 +634,8 @@ background-session registration, or migration/recovery work.
       remaining bytes but not the whole file. It resumes instead of reporting storage full.
 - [ ] Retry a failed Plex optimize row. It re-renders at the profile originally requested, not
       the default preset.
-- [ ] With **Use cellular data for downloads** off, a new download on a Low Data Mode or personal
+- [ ] With **Use cellular data for downloads** (**Allow downloads on hotspots and in Low Data Mode** on
+      Vision Pro and Mac) off, a new download on a Low Data Mode or personal
       hotspot network waits; it starts once an unconstrained, inexpensive network is available.
 - [ ] Planning an Emby season shows "Planning episode N of M…" and finishes without a per-episode
       server refresh delay.

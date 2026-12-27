@@ -151,7 +151,8 @@ struct P7CheckpointHandoffStorageTests {
 private final class HandoffStorageFixture {
     let directory: URL
     init() throws {
-        directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent("handoff-storage-\(UUID())")
+        directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent(
+            "handoff-storage-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
     func store(free: Int64? = nil, checkpoint: DownloadStaticCheckpointFilesystem = .live) -> DownloadStore {

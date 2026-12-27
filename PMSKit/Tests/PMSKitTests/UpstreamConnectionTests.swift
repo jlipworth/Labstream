@@ -102,6 +102,58 @@ final class UpstreamConnectionTests: XCTestCase {
         XCTAssertEqual(count, 1)
     }
 
+    /// #533: a stopped proxy cancels its handlers. The fetch can still end in a wedge-class error,
+    /// which must not rotate the session or start the retry.
+    func testCancelledRequestNeitherRotatesNorRetries() async throws {
+        let attempts = Counter()
+        let rebuilds = Counter()
+        let gate = ControlledAsyncCall<Int, Void>()
+        let conn = UpstreamConnection(
+            budget: SeekRestartBudget(cooldownSeconds: 0, burstLimit: 3, burstWindowSeconds: 60),
+            now: { 0 },
+            rebuild: { rebuilds.increment() },
+            fetch: { [wedge] _ in
+                attempts.increment()
+                try? await gate.call(0)
+                throw wedge
+            })
+        let request = Task { try await conn.send(URLRequest(url: URL(string: "https://x/")!)) }
+        await gate.waitUntilStarted(count: 1)
+        request.cancel()
+        await gate.succeed(0, with: ())
+
+        do {
+            _ = try await request.value
+            XCTFail("expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        XCTAssertEqual(attempts.value, 1)
+        XCTAssertEqual(rebuilds.value, 0)
+    }
+
+    func testClosedTransportStartsNothingAndRefusesToRotate() async throws {
+        let attempts = Counter()
+        let rebuilds = Counter()
+        let transport = ClosureUpstreamTransport(rebuild: { rebuilds.increment() }, fetch: { _ in
+            attempts.increment()
+            return (Data(), Self.http(200))
+        })
+        let captured = transport.makeAttempt()
+        transport.close()
+        for attempt in [captured, transport.makeAttempt()] {
+            do {
+                _ = try await attempt.fetch(URLRequest(url: URL(string: "https://x/")!))
+                XCTFail("expected cancellation")
+            } catch {
+                XCTAssertEqual((error as? URLError)?.code, .cancelled)
+            }
+        }
+        XCTAssertFalse(transport.rotate(ifCurrent: captured.generation))
+        XCTAssertEqual(attempts.value, 0)
+        XCTAssertEqual(rebuilds.value, 0)
+    }
+
     private static func http(_ status: Int) -> HTTPURLResponse {
         HTTPURLResponse(url: URL(string: "https://x/")!, statusCode: status,
                         httpVersion: "HTTP/1.1", headerFields: nil)!

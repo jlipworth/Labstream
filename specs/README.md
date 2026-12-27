@@ -61,11 +61,11 @@ queue and phase decisions with Swift in `DownloadsPresentationCheck.tla`.
 | The same bytes download repeatedly or progress stays near completion | [Changed resources R5–R6](downloads/range-train/README.md#a-changed-resource) and [published totals](downloads/status/README.md#published-values) |
 
 Each trace links the issue and the corresponding Swift check. Use the `Finding` case to see
-the failing sequence and `Proposed` to try the modeled change. For example, run both sides
-of the season refresh race with
+the failing sequence and `Proposed` to try the modeled change. Once fixed, the pair becomes
+`Faithful-…-off` and `Current`. For example, run both sides of the season refresh race with
 
 ```sh
-scripts/check-tla-specs.sh specs/downloads/admission/SeasonRefresh-{Finding-A9-Readmitted,Proposed-A9-CheckGeneration}.cfg
+scripts/check-tla-specs.sh specs/downloads/admission/SeasonRefresh-{Faithful-A9-off,Current-A9-CheckGeneration}.cfg
 ```
 
 ## Running

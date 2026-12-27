@@ -161,7 +161,8 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   fixture lane (`iphone-ui-full`, `iphone69-ui-full`, `ipad-ui-full`, `duo-ui-full`,
   `tvos-ui-full` and `visionos-ui-full`) requires its worktree simulator, its
   `--<platform>-sim-id` flag and `--allow-simulator`. The Mac hosted lane runs natively
-  under development entitlements. Keep normal hosted test parallelism for the final gate.
+  under development entitlements and fails if `DownloadTestFiles` fixtures are left behind.
+  Keep normal hosted test parallelism for the final gate.
 - `run-ui-fixtures.sh PLATFORM --allow-simulator` — run one full fixture lane or specify
   `all` for six sequential simulator runs. The runner holds the host lease through shutdown,
   uses fresh DerivedData and saves test results and screenshots to `build/ui-fixtures/`.
@@ -400,6 +401,7 @@ scripts/live-probe.sh --fixtures [probe-name]   # local fixture servers; every p
 
 - `decision` — universal-transcode decision wire shape.
 - `plex-browse` — sections, library browsing, and TV hierarchy decoding.
+- `plex-identity` — the server address test works without a token.
 - `plex-timeline` — progress round trip and transcode-session stop cleanup.
 - `playqueue-mutation` — ephemeral queue creation, play-next, and shuffle mutations.
 - `download` — direct-original versus optimizer route decision.
@@ -416,6 +418,12 @@ scripts/live-probe.sh --fixtures [probe-name]   # local fixture servers; every p
 - `subtitle-off` — selected-stream state and `subtitles=auto`/Off behavior; its opt-in mutation
   mode restores the original server selection.
 - `sidecar-subtitle` — real SRT/VTT fetch and offline parser coverage.
+- `proxy-emby`, `proxy-plex` — the real `MediaSessionProxy` with a plain HTTP client: segments are
+  identical through the proxy, and a stop while a segment is being sent or waited for leaves the
+  server with no request. They count requests with their own relay, so the server address must be
+  plain `http`. They end their own conversions and change no watch state. `proxy-plex` also opens
+  `PLEX_LIVE_HDR_METADATA_KEY` with a supplied Dolby Vision label. That covers the playlist, not
+  Dolby Vision media.
 
 ### Emby
 

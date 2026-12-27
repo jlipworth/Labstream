@@ -289,7 +289,20 @@ extension DownloadManager {
         try assertCurrentOptimizeAttempt(attemptKey: attemptKey,
                                          metadata: metadata,
                                          targetName: targetName)
+        // #478: a render this row did not order leaves the row's own job running.
+        let dropsQueueTitle = try await journalUnusedPlexPrepJob(for: attemptKey, adopted: part,
+                                                             server: server, token: token)
+        try Task.checkCancellation()
+        try assertCurrentOptimizeAttempt(attemptKey: attemptKey,
+                                         metadata: metadata,
+                                         targetName: targetName)
         var downloadMetadata = metadata
+        if dropsQueueTitle {
+            // The recorded cancel runs once no row names the job.
+            downloadMetadata.optimizeQueueTitle = nil
+            downloadMetadata.plexOptimizeCreateDispatchedAtEpochSeconds = nil
+            downloadMetadata.plexOptimizeCreateConfirmed = nil
+        }
         // Once server prep has handed off to a concrete static Plex Part, retry/relaunch should
         // resume the file bytes with Range rather than restart the optimize workflow. Persist the
         // final Part id as the static retry target.
@@ -320,6 +333,10 @@ extension DownloadManager {
                            title: title, localURL: destination, bytes: 0, progress: 0,
                            metadata: downloadMetadata),
             for: attemptKey)
+        if dropsQueueTitle {
+            serverPrepAttempts.releaseQueueTitle(for: attemptKey)
+            cleanupRunner?.kick(reason: "plex_prep_handoff")
+        }
         refreshRecords()
         try assertCurrentOptimizeAttempt(attemptKey: attemptKey,
                                          metadata: downloadMetadata,
@@ -349,6 +366,130 @@ extension DownloadManager {
                               expectedBytes: part.size,
                               byteRangeCheckpoint: true,
                               resetRangeRestartCounters: !consumeRangeRestartCounterPreservation(ratingKey: ratingKey))
+        }
+    }
+
+    // MARK: - A prep row's own job at Retry and hand-off (#478)
+
+    func lookUpPlexPrepJob(queueTitle: String, server: URL, token: String) async -> PlexPrepJobPolicy.Job {
+        let identity = appModel.identity
+        guard let key = await bgKeyForPolling(server: server, token: token, identity: identity) else {
+            return .unavailable
+        }
+        switch await optimizerQueueStatus(backgroundProcessingKey: key, queueTitle: queueTitle,
+                                          server: server, token: token, identity: identity) {
+        case .unavailable: return .unavailable
+        case .inspectedAbsent: return .absent
+        case .present(let status, let itemID):
+            return .init(itemID: itemID, state: status?.state,
+                         successfulCount: status?.itemsSuccessfulCount,
+                         failedCount: status?.itemsFailedCount)
+        }
+    }
+
+    /// The target to go on polling for when Retry should keep this row's job, else nil.
+    func plexPrepRetryTarget(for key: DownloadAttemptKey, job: PlexPrepJobPolicy.Job,
+                             item: MediaItem) -> String? {
+        guard let row = store.record(for: key), let metadata = row.metadata,
+              row.bytes == 0, row.progress == 0,
+              let targetName = metadata.optimizeTargetName, !targetName.isEmpty,
+              let state = store.lifecycleState(for: key),
+              state.lifecycle == .failed || state.lifecycle == .planned else { return nil }
+        var outputProvenMissing = plexPrepOutputMissing.contains(key)
+        if outputProvenMissing, case .finished(let itemID?) = job {
+            outputProvenMissing = OptimizedVersionMatch.ownJobCandidate(
+                from: item.media ?? [],
+                baselinePartIDs: DownloadOptimizeSourcePolicy.resumeBaselinePartIDs(metadata: metadata, item: item),
+                jobID: itemID) == nil
+        }
+        let decision = PlexPrepJobPolicy.retry(
+            job: job, outputProvenMissing: outputProvenMissing,
+            createDispatchedAt: metadata.plexOptimizeCreateDispatchedAtEpochSeconds,
+            now: Date().timeIntervalSince1970)
+        recordDownloadDiagnostic("downloads.optimize_retry_job", for: key.ratingKey, fields: [
+            "job": .label(Self.plexPrepJobLabel(job)),
+            "decision": .label(decision == .reattach ? "reattach" : "replace"),
+        ])
+        return decision == .reattach ? targetName : nil
+    }
+
+    /// A Retry waits a full day again. Otherwise a job that outlived the first deadline would be
+    /// failed by the first poll.
+    func restartPlexPrepDeadline(for key: DownloadAttemptKey) async -> Bool {
+        switch await store.updateMetadataAsync(for: key, mutate: { metadata in
+            metadata.plexOptimizeStartedAtEpochSeconds = Date().timeIntervalSince1970
+        }) {
+        case .applied, .noChange: return true
+        case .staleOrMissing, .persistenceFailed: return false
+        }
+    }
+
+    /// Record the cancel of the job a replaced attempt leaves behind. The runner waits until the
+    /// old row is gone and keeps a finished render. False only when the record is not durable.
+    func journalReplacedPlexPrepJob(for key: DownloadAttemptKey, job: PlexPrepJobPolicy.Job) async -> Bool {
+        guard let row = store.record(for: key), let metadata = row.metadata,
+              DownloadDeletePolicy.plexOptimizeCleanupQueueTitle(for: row) != nil,
+              PlexPrepJobPolicy.replacementOwesCancel(
+                job: job, createWasDispatched: Self.plexPrepCreateWasSent(metadata)) else { return true }
+        guard let intent = Self.abandonedPlexPrepIntent(for: key, metadata: metadata, job: job) else {
+            // A legacy row without a server identity. Nothing can address its job safely.
+            recordDownloadDiagnostic("downloads.optimize_abandon_unidentified", for: key.ratingKey)
+            return true
+        }
+        return await journalCleanupAbandonments([intent], reason: "plex_prep_replaced",
+                                                 kicksRunner: false)
+    }
+
+    /// Record the cancel of this row's own job when the hand-off uses another render. True when the
+    /// row should give up its queue title so the cancel can run. Throws when a cancel is owed but
+    /// not durable: the row then fails with its title, and Delete or Retry still finds the job.
+    private func journalUnusedPlexPrepJob(for key: DownloadAttemptKey, adopted part: Part,
+                                          server: URL, token: String) async throws -> Bool {
+        guard let metadata = store.record(for: key)?.metadata,
+              let queueTitle = metadata.optimizeQueueTitle, !queueTitle.isEmpty else { return false }
+        let job = await lookUpPlexPrepJob(queueTitle: queueTitle, server: server, token: token)
+        let decision = PlexPrepJobPolicy.handoff(
+            job: job, createWasDispatched: Self.plexPrepCreateWasSent(metadata), adopted: part)
+        guard decision != .nothingOwed, !Task.isCancelled, store.attemptAdmitsWork(key) else { return false }
+        recordDownloadDiagnostic("downloads.optimize_handoff_job", for: key.ratingKey, fields: [
+            "job": .label(Self.plexPrepJobLabel(job)),
+            "decision": .label(decision == .cancel ? "cancel" : "cancel_after_row"),
+        ])
+        guard let intent = Self.abandonedPlexPrepIntent(for: key, metadata: metadata, job: job) else {
+            recordDownloadDiagnostic("downloads.optimize_abandon_unidentified", for: key.ratingKey)
+            return false
+        }
+        guard await journalCleanupAbandonments([intent], reason: "plex_prep_handoff",
+                                               kicksRunner: false) else {
+            throw DownloadError.transferFailed(
+                "The download could not be saved safely. Check storage and try again.")
+        }
+        return decision == .cancel
+    }
+
+    private nonisolated static func plexPrepCreateWasSent(_ metadata: OfflineMetadata) -> Bool {
+        metadata.plexOptimizeCreateDispatchedAtEpochSeconds != nil
+            || metadata.plexOptimizeCreateConfirmed == true
+    }
+
+    private nonisolated static func abandonedPlexPrepIntent(
+        for key: DownloadAttemptKey, metadata: OfflineMetadata, job: PlexPrepJobPolicy.Job
+    ) -> DurableDownloadCleanupIntent? {
+        makePlexOptimizeCleanupIntent(
+            attemptKey: key, metadata: metadata,
+            // `confirmed` lets an empty queue retire the cancel, so claim it only for a job this
+            // account can see.
+            create: job.wasSeen ? .confirmed : .unresolved,
+            provenance: .abandonment(originAttempt: key))
+    }
+
+    private nonisolated static func plexPrepJobLabel(_ job: PlexPrepJobPolicy.Job) -> String {
+        switch job {
+        case .unavailable: return "unavailable"
+        case .absent: return "absent"
+        case .unfinished: return "unfinished"
+        case .failed: return "failed"
+        case .finished: return "finished"
         }
     }
 
@@ -525,8 +666,8 @@ extension DownloadManager {
         // B38: when the library source URI is unavailable, the fallback Location URI must name
         // the SERVER's machine identifier. Only trust the live Plex session's identity when it is
         // the same server this request targets.
-        let liveSession = appModel.backendSession(for: .plex)
-        let serverMachineIdentifier = liveSession?.baseURL == server ? liveSession?.serverID : nil
+        let serverMachineIdentifier = appModel.isServerAddress(server, for: .plex)
+            ? appModel.backendSession(for: .plex)?.serverID : nil
         let create: PlexRequest
         do {
             create = try OptimizeRequest.createOnPlaylist(

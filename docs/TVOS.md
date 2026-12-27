@@ -156,6 +156,11 @@ choice focused while SwiftUI finishes presenting a card.
   remains reachable without taking focus automatically.
 - Each sits in a full-width `focusSection()`, so Up from any strip button enters it. A dead Up off
   the strip falls back to Skip, then Up Next, then the dialog (`tvHandleUnresolvedMove`).
+- Back closes an open submenu and returns focus to its strip button. `onExitCommand` handles this
+  while something in the player has focus. If a submenu replaces its focused control and nothing
+  has focus, `TVUnfocusedBackMonitor` catches the press at the window so it cannot close the player.
+  It ignores the press while a dialog is presented over the menu.
+  Stats also moves focus itself: See more goes to the section picker and Show less to See more.
 - Skip and Up Next stay on screen while the chrome is hidden. While one is shown, the full-screen
   hidden-surface owner is not rendered, and auto-hide keeps focus on the action rather than parking
   it on that owner. Revealing the chrome does not move focus off a focused action.
@@ -163,13 +168,15 @@ choice focused while SwiftUI finishes presenting a card.
   on Allow Video Transcoding or Not Now. Play/Pause leaves the decision open. Decline and
   choose Retry to try the original source again. An unsupported source still needs approval.
 
-The standalone Debug player has four remote focus scenarios in `LabstreamTVPlayerTests`.
+The standalone Debug player has these remote focus scenarios. `LabstreamTVStatsTests` covers
+`--ui-testing-player-menu-unfocused`, and `LabstreamTVPlayerTests` covers the others.
 
 | Additional launch argument | What to check |
 | --- | --- |
 | `--ui-testing-player-skip-marker` | Skip Intro takes focus even with the controls hidden. Up from the menu strip returns to Skip. |
 | `--ui-testing-player-failed` | Retry takes focus. Press Down twice to reach Close and Report a problem, then Up twice to return. Only the focused button should look selected. Back from Stats restores the Stats button. |
 | `--ui-testing-player-up-next` | The clip starts with 25 seconds left. Choose Play Now or move left to Cancel and return to the timeline. The tests enable autoplay and set a 20-second countdown for that launch. |
+| `--ui-testing-player-menu-unfocused` | Open Stats. Nothing is highlighted, because the menu's controls are disabled. Back closes only Stats and highlights the Stats button. |
 | `--ui-testing-player-consent` | Allow starts a generated local clip. Down to Not Now leads to Retry and Close. Retry brings up the same prompt. |
 
 ## What simulator evidence cannot prove

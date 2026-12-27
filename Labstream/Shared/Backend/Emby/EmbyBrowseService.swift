@@ -5,7 +5,12 @@ import PMSKit
 @MainActor
 struct EmbyBrowseService: MediaBrowserBrowseFacade {
     let appModel: AppModel
-    var session: URLSession = ServerSession.shared
+    var session: URLSession
+
+    nonisolated init(appModel: AppModel, session: URLSession? = nil) {
+        self.appModel = appModel
+        self.session = session ?? appModel.mediaBrowserSession
+    }
 
     private var service: MediaBrowserBrowseService {
         MediaBrowserBrowseService(backend: .emby, appModel: appModel, session: session)
