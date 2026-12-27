@@ -114,6 +114,8 @@ layout code changed.
 - [ ] Library roots open the correct backend, paging fills sparse grids without duplicate or
       missing cells, prefetch does not reorder content, and pull-to-refresh retains a valid
       state.
+- [ ] On Plex, Jellyfin and Emby, a library opens without an error, also when you change its sort
+      while it loads or leave it and open another at once. Its saved sort and filter apply (#652).
 - [ ] With alphabetical sorting on iPhone/iPad (and Mac when that surface is in play), the
       trailing A–Z rail lands near the requested section and does not cover or steal taps
       from the last poster column. Nonalphabetical sorts hide it. visionOS and tvOS use the
