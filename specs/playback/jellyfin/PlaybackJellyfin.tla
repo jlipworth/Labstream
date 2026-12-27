@@ -114,6 +114,16 @@ CONSTANTS
         \* #530: a quality or track change while a failure shows joins
         \* pendingStopTasks first, as retry() does
     StopTimesOut,        \* an awaited stop request has a timeout
+    ConsentStopFenced,
+        \* #531: requestVideoTranscodeConsent marks the session stopped as
+        \* it hands the stop over, as a pendingStopTasks entry, not after
+        \* its await
+    ConsentJoinsSentStop,
+        \* #531: a consent request that finds the session's stop already
+        \* sent by the request it replaced waits for that stop
+    FailureTracksConsentStop,
+        \* #531 with #539: a failure that finds the session's stop already
+        \* sent by a consent request tracks that stop as its own
 
     \* The model's own judgement.
     WindowEndsWithCleanup,
@@ -124,13 +134,10 @@ CONSTANTS
     FixCloseJoinsTask,
         \* stop() appends every task it or an earlier reopen cancelled to
         \* pendingStopTasks, as surfaceFailure appends the current one
-    FixTracksDeferredStop,
+    FixTracksDeferredStop
         \* the prior session's stops (at once and deferred) are
         \* pendingStopTasks entries that await their requests, so stop()
         \* and retry() join them
-    FixConsentStopFenced
-        \* requestVideoTranscodeConsent marks the session stopped before
-        \* its await, not after
 
 ASSUME /\ MaxUserActions \in Nat
        /\ MaxGeneration >= 3
@@ -143,8 +150,10 @@ ASSUME /\ MaxUserActions \in Nat
                     ConsentRejectsNegotiated, CloseStopsSession,
                     RetryJoinsPendingStops, RetryNeedsConfirmedStop,
                     FailureRestartJoinsPendingStops, StopTimesOut,
+                    ConsentStopFenced, ConsentJoinsSentStop,
+                    FailureTracksConsentStop,
                     WindowEndsWithCleanup, FixCloseJoinsTask,
-                    FixTracksDeferredStop, FixConsentStopFenced} :
+                    FixTracksDeferredStop} :
               b \in BOOLEAN
 
 VARIABLES
@@ -212,13 +221,17 @@ IsJTask(t) ==
 \*   approved  videoTranscodeApprovedForCurrentItem
 \*   failStop  the current failure's tracked stop request, NoRq once it is
 \*             confirmed or when the failure sent none (#539)
+\*   consentStop  the stop a consent request sent for cur
+\*             (session.consentStop), NoRq once a failure tracks it.  The
+\*             Swift keeps it past an attach, but reads it only while
+\*             didStop, so an attach clears it here
 \*   restop    the stop a Retry tap re-sent and awaits, NoRq for none
 RqRecs == [sid : SessionIds \cup {NoSession}, gen : Gens, n : Nat]
 StRecords ==
     [life : {"new", "open", "closed"}, failed : BOOLEAN, retryGen : Gens,
      retryKind : {"retry", "restart"}, consent : Gens, cur : JobRefs, didStop : BOOLEAN,
      userLeft : 0..MaxUserActions, approved : BOOLEAN,
-     failStop : RqRecs, restop : RqRecs]
+     failStop : RqRecs, restop : RqRecs, consentStop : RqRecs]
 
 \* ghost[c].
 \*   rejected  sessions stopRejectedRemoteStream was given
@@ -250,7 +263,8 @@ Init ==
                 [life |-> "new", failed |-> FALSE, retryGen |-> 0,
                  retryKind |-> "retry", consent |-> 0, cur |-> NoJ, didStop |-> FALSE,
                  userLeft |-> MaxUserActions, approved |-> FALSE,
-                 failStop |-> NoRq, restop |-> NoRq]]
+                 failStop |-> NoRq, restop |-> NoRq,
+                 consentStop |-> NoRq]]
     /\ deferred = [c \in Controllers |-> {}]
     /\ wire = [c \in Controllers |-> {}]
     /\ minted = NoSession
@@ -411,7 +425,10 @@ SurfaceFailure(c, tin, next) ==
                               IF stops
                               THEN RqOf(NextStopReq(c, st[c].cur[1],
                                                     st[c].cur[2]))
-                              ELSE NoRq]
+                              ELSE IF FailureTracksConsentStop
+                              THEN st[c].consentStop
+                              ELSE NoRq,
+                          ![c].consentStop = NoRq]
     /\ IF stops THEN SendJ(c, st[c].cur) ELSE UNCHANGED serverVars
     /\ UNCHANGED <<itemGen, idleVars, deferred, minted, ghost, harm>>
 
@@ -699,6 +716,7 @@ TaskAttaches(c, t) ==
                                                        t.prior[2]))})
            ELSE pendingStops
     /\ st' = [st EXCEPT ![c].cur = new, ![c].didStop = FALSE,
+                        ![c].consentStop = NoRq,
                         ![c].failed = FALSE]
     /\ deferred' =
            IF stops /\ DefersPriorStop
@@ -707,10 +725,29 @@ TaskAttaches(c, t) ==
     /\ ghost' = [ghost EXCEPT ![c].skipped = @ \/ (skip /\ t.prior # NoJ)]
     /\ UNCHANGED <<wire, minted, harm>>
 
+\* requestVideoTranscodeConsent hands the playing session's stop over: it
+\* is a pendingStopTasks entry on its own Task, so cancelling the request
+\* does not take it back, and didStop is set in the same run (#531).
+ConsentTickets(c) ==
+    IF ConsentStopFenced
+    THEN Upd(pendingStops, c,
+             pendingStops[c]
+             \cup {ServerStopTicket(NextStopReq(c, st[c].cur[1],
+                                                st[c].cur[2]))})
+    ELSE pendingStops
+
+\* The playing session's stops, sent and not yet answered or timed out.
+\* Read by ConsentWaitsForStop only.
+ConsentStopInFlight(c) ==
+    IF st[c].cur = NoJ THEN {}
+    ELSE {r \in StopsFor(c, st[c].cur[1], st[c].cur[2]) :
+             r.status = "inFlight" /\ ~(StopTimesOut /\ r.late)}
+
 \* The answer reaches a current task and playableRemoteStreamURL calls
 \* requestVideoTranscodeConsent: it stops the playing session (its
-\* onStopAndWait, awaited) unless didStop, shows the choice, returns nil,
-\* and the task rejects the session it negotiated.
+\* onStopAndWait, awaited) unless didStop, or waits for the stop a request
+\* it replaced sent; then it shows the choice, returns nil, and the task
+\* rejects the session it negotiated.
 TaskNeedsConsent(c, t) ==
     /\ ConsentPossible
     /\ t.kind = "reopen" /\ t.pc = "negotiated"
@@ -719,15 +756,27 @@ TaskNeedsConsent(c, t) ==
        THEN /\ AttachCore(c, idleVars)
             /\ st' = [st EXCEPT ![c].consent = gen[c] + 1,
                                 ![c].cur = <<t.sid, t.inc>>,
+                                ![c].consentStop = NoRq,
                                 ![c].didStop = FALSE]
             /\ UNCHANGED <<serverVars, ghost>>
        ELSE IF StopsNow(c, ConsentStopsSession)
        THEN /\ SetTask(c, t, [t EXCEPT !.pc = "consentStop",
                                        !.rq = RqFor(c, st[c].cur)])
             /\ SendJ(c, st[c].cur)
+            /\ pendingStops' = ConsentTickets(c)
             /\ st' = [st EXCEPT ![c].didStop =
-                                    IF FixConsentStopFenced THEN TRUE ELSE @]
-            /\ UNCHANGED <<gen, itemGen, item, pendingStops, idleVars, ghost>>
+                                    IF ConsentStopFenced THEN TRUE ELSE @,
+                                ![c].consentStop =
+                                    IF ConsentStopFenced
+                                    THEN RqFor(c, st[c].cur) ELSE @]
+            /\ UNCHANGED <<gen, itemGen, item, idleVars, ghost>>
+       ELSE IF /\ ConsentJoinsSentStop
+               /\ st[c].consentStop # NoRq
+               /\ ~ReqDone(c, st[c].consentStop)
+       THEN /\ SetTask(c, t, [t EXCEPT !.pc = "consentStop",
+                                       !.rq = st[c].consentStop])
+            /\ UNCHANGED <<serverVars, st, gen, itemGen, item, pendingStops,
+                           idleVars, ghost>>
        ELSE /\ st' = [st EXCEPT ![c].consent = gen[c]]
             /\ RejectHeld(c, t, t)
             /\ UNCHANGED <<gen, itemGen, item, pendingStops, idleVars>>
@@ -796,24 +845,28 @@ InitialNeedsConsent(c, t) ==
        THEN /\ SetTask(c, t, [t EXCEPT !.pc = "consentStop",
                                        !.rq = RqFor(c, st[c].cur)])
             /\ SendJ(c, st[c].cur)
+            /\ pendingStops' = ConsentTickets(c)
             /\ st' = [st EXCEPT ![c].didStop =
-                                    IF FixConsentStopFenced THEN TRUE ELSE @]
+                                    IF ConsentStopFenced THEN TRUE ELSE @,
+                                ![c].consentStop =
+                                    IF ConsentStopFenced
+                                    THEN RqFor(c, st[c].cur) ELSE @]
        ELSE /\ EndTask(c, t)
             /\ st' = [st EXCEPT ![c].consent = gen[c]]
-            /\ UNCHANGED serverVars
-    /\ UNCHANGED <<gen, itemGen, pendingStops, idleVars, deferred, wire,
+            /\ UNCHANGED <<serverVars, pendingStops>>
+    /\ UNCHANGED <<gen, itemGen, idleVars, deferred, wire,
                    minted, ghost, harm>>
 
-\* `await stop()` returns.  `session.didStop = true` follows it with no
-\* check: the session object is the controller's one
-\* MediaBrowserPlaybackSession, whose callbacks a reopen may have replaced
-\* meanwhile.  Then the generation check: a current task shows the
+\* The awaited stop returns.  Without ConsentStopFenced (before #531),
+\* `session.didStop = true` followed it with no check, on the controller's
+\* one MediaBrowserPlaybackSession, whose callbacks a reopen may have
+\* replaced meanwhile.  Then the generation check: a current task shows the
 \* choice.  A reopen task then rejects the session it negotiated, current
 \* or not (playableRemoteStreamURL returned nil).
 ConsentStopDone(c, t) ==
     LET shows == IsCurrentTask(c, t)
         marked == [st EXCEPT ![c].didStop =
-                                IF FixConsentStopFenced THEN @ ELSE TRUE]
+                                IF ConsentStopFenced THEN @ ELSE TRUE]
         next == IF shows THEN [marked EXCEPT ![c].consent = gen[c]]
                 ELSE marked
     IN
@@ -991,6 +1044,20 @@ ConsentBoundary ==
               \/ SentStopFor(c, st[c].cur[1], st[c].cur[2])
            /\ \A j \in ghost[c].rejected : SentStopFor(c, j[1], j[2])
 
+\* The choice shows only once the playing session's stop was answered or
+\* timed out, whichever consent request sent it.
+ConsentWaitsForStop ==
+    \A c \in Controllers : ConsentShowing(c) => ConsentStopInFlight(c) = {}
+
+\* Each session is sent one stop.  A prior session replaced by an attach is
+\* sent two, at once and deferred, by design (#683).  A failure's stop that is
+\* not confirmed is re-sent on purpose (#539), so a config that checks this
+\* sets StopsCanFail and StopsCanBeLate to FALSE.
+StopsNotRepeated ==
+    \A c \in Controllers : \A j \in Jobs :
+        Cardinality(StopsFor(c, j[1], j[2]))
+        <= IF j \in deferred[c] \cup ghost[c].fired THEN 2 ELSE 1
+
 \* Once waitForPendingStopRequests would return after Close, nothing of
 \* this playback is left to happen on the server: no task holds a session
 \* to stop, no request is on the wire, no deferred stop sleeps, and every
@@ -1042,11 +1109,15 @@ WindowCloses ==
 -----------------------------------------------------------------------------
 (* Route constraints.  A Finding config that must show one route to a      *)
 (* violation, where a shorter route exists, names one of these as its      *)
-(* CONSTRAINT: states past it are not explored.  No other config uses      *)
-(* them.                                                                   *)
+(* CONSTRAINT: states past it are not explored.  NoRestop and NoApproval   *)
+(* also set a documented route aside for a config of another kind.         *)
 
 \* No result is ever rejected, so no rejected session's stop is sent.
 NoRejection == \A c \in Controllers : ghost[c].rejected = {}
+
+\* The user never allows encoding.  Allow does not check that the old stop was
+\* confirmed, so a late one can overlap the approved stream.
+NoApproval == \A c \in Controllers : ~st[c].approved
 
 \* No Retry tap re-sends the failure's stop (#539), so no state after a
 \* re-send is explored.  Deep-BackToBack uses it to set aside the route

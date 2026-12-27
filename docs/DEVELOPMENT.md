@@ -536,14 +536,14 @@ share applicable test sources from `LabstreamTests/`. UI test bundles exercise t
 
 On Xcode 27, a printed test-pass summary is not a completed hosted run: require the
 terminal `xcodebuild` result and a readable `.xcresult`. If the runner stops making
-progress, take a bounded process sample before termination. One observed iOS stall
-was inside `collectSimulatorDiagnostics` / `simCtlDiagnose` after the test host exited.
-A diagnostic repeat with `-collect-test-diagnostics never` can separate test execution
-from that ancillary verbose-diagnostics collection; retain the original non-green run
-and state the flag explicitly. It does not waive test failures, replace result bundles
-or prove every runner hang has the same cause. The
-[P7 decoder-boundary research note](https://github.com/jlipworth/Labstream/blob/main/docs/research/dv-p7-decoder-boundary.md)
-summarizes the bounded observation and its limitations (the full historical run log lives in Git history).
+progress, take a bounded process sample before termination.
+
+The simulator lanes pass `-collect-test-diagnostics never`. Without it, `xcodebuild` can wait
+10 minutes after the last test for simulator diagnostics that time out, and it holds the shared
+Xcode lease meanwhile. Pass the flag in direct simulator test commands too. A failed run then has
+no automatic simulator diagnostic bundle. Test results, logs and the `.xcresult` remain, and
+failures still fail the run. If a failure needs the bundle, repeat that test once without the
+flag. The flag does not rule out other causes of a runner hang.
 
 Use the [native matrix](TESTING-STRATEGY.md#native-apple-matrix-driver) for test selection.
 Run `scripts/native-test-matrix.py affected --include-working-tree` to include local edits.
@@ -1001,6 +1001,14 @@ Use the same path in every cooperating process. Use `--lock PATH` or
 order. Each new request joins the back of the queue, even from the previous holder.
 Older wrappers still share the exclusive kernel lock but do not observe queue order.
 
+Any Python from 3.9 keeps its place in the queue. Queue times use a clock that all processes
+share, not `time.monotonic()`, which Apple's Python 3.9 starts near zero in each process.
+On macOS that clock stops while the Mac sleeps, so sleep doesn't use up a waiter's timeout.
+Copies of the script from before this change can share the queue, and current copies keep their
+tickets. An older copy that runs on Python 3.9 can still lose its place to another older copy, or
+if the Mac sleeps or its clock jumps forward past the timeout while it waits. The kernel lock
+still allows only one job at a time.
+
 `run` waits up to 3,600 seconds by default, including registration. Override this with
 `--wait-timeout S`. A value of `0` tries once and yields to any queued work. A timeout
 exits 75 without starting the command. `status` shows the owner, seconds held and each
@@ -1009,6 +1017,25 @@ Command arguments and lease tokens stay out of status. The kernel lock decides o
 Waiters discard abandoned or expired queue entries automatically. On interruption the
 runner stops the command's process group before releasing the lease. Never delete the
 lock or its sibling `.queue` directory to break a lease.
+
+When a request ends, the script adds one line of JSON to `xcode-lease-log.jsonl` beside the
+lock: `lane`, `asked`, `started`, `ended` and `exit_code`. Times are Unix seconds.
+`started` is null if the wait timed out (75) or was cancelled (130). `exit_code` is null if
+a script that takes the lease from Python doesn't report one. Nested calls, a `--wait-timeout 0`
+try that finds the lease busy, killed wrappers and older copies of the script add no line.
+The log has no commands, environment variables or paths, and stays on the machine. It rotates
+at about 1 MB and keeps one older file, `xcode-lease-log.jsonl.1`. A log that can't be written
+or read never affects a job. Another `--lock` path gets its own log, named after that lock without `.lease`.
+
+```sh
+python3 scripts/xcodebuild-lease.py status --today
+```
+
+This prints the total time held since local midnight, the median and longest wait, and the
+longest holds, including a job that is still running. It warns when a hold passes 15 minutes
+(25 for UI lanes such as `iphone-ui-full` and `fixture-simulator-iphone`) or the day's median wait
+passes 5 minutes. Change these limits at the top of `scripts/xcode_lease.py`. Plain `status`
+still prints JSON.
 
 Keep a toolchain preflight and its hosted check in **one request**. A separate lease for
 `xcodebuild -version` would send the test back to the end of the queue.

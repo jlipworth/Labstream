@@ -85,7 +85,8 @@ struct MusicPagedGrid: View {
         .task(id: loadIdentity) { await load() }
         .onChange(of: loadIdentity) { alphabetJump.cancel() }
         .onDisappear { alphabetJump.cancel() }
-        .refreshable { await load(force: true) }
+        // Unstructured, so a redraw that cancels the refresh task cannot leave the grid unloaded.
+        .refreshable { await Task { await load(force: true) }.value }
     }
 
     private var loadedGrid: some View {

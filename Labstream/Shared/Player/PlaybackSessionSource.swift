@@ -142,6 +142,9 @@ final class MediaBrowserPlaybackSession {
     var onStopAndWait: (() async -> Void)?
     var onStopAcknowledged: (() async -> Bool)?
     var didStop = false
+    /// The stop a consent request sent for this session, and whether it was confirmed. A request
+    /// that replaces it waits for it, and a failure tracks it. Meaningful only while `didStop`.
+    var consentStop: Task<Bool, Never>?
 
     init(streamURL: URL,
          backend: MediaBackendID? = nil,

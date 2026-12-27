@@ -28,7 +28,11 @@ flowchart TD
 
 ## App Intents
 
-App Intents expose selected Labstream actions and media entities to system surfaces. `LabstreamIntents.swift` ships `PlayMediaIntent` ("Play Media"), `OpenMediaIntent` ("Open Media"), and `ResumeContinueWatchingIntent` ("Continue Watching"). `LabstreamShortcuts` registers Siri phrases such as "Play <item> on Labstream", "Open <item> in Labstream", and "Resume Labstream"; parameterized phrases draw their vocabulary from the entity query's suggestions, refreshed through `updateAppShortcutParameters()` at launch (non-tvOS), when Home hubs load, and when the Settings media-suggestions toggle changes. Intent handlers should:
+App Intents expose selected Labstream actions and media entities to system surfaces. `LabstreamIntents.swift` ships `PlayMediaIntent` ("Play Media"), `OpenMediaIntent` ("Open Media"), and `ResumeContinueWatchingIntent` ("Continue Watching"). `LabstreamShortcuts` registers Siri phrases such as "Play <item> on Labstream", "Open <item> in Labstream", and "Resume Labstream"; parameterized phrases draw their vocabulary from the entity query's suggestions, refreshed through `updateAppShortcutParameters()` at launch (non-tvOS), when Home hubs load, and when the Settings media-suggestions toggle changes.
+
+The system asks for suggestions several times during one launch. `SystemSuggestionRepository` lets calls that overlap, or follow within 10 seconds, share one server request on all three backends. The result belongs to the authenticated session that asked for it, so signing out or changing account or server drops it, and a request still running for the old session reports cancellation instead of its items. Stopping video playback also drops it. A failed or cancelled request throws, so it is never kept or shown as an empty list. "Continue Watching" does not use the shared result: someone asking to resume always gets the server's current answer.
+
+Intent handlers should:
 
 - avoid leaking server URLs, tokens, or private identifiers in logs, docs, and shared diagnostics;
 - fail clearly when signed out or when the active backend cannot satisfy the request;
