@@ -172,7 +172,8 @@ struct LiveProxyStopProbeTests {
         }
 
         // 3. Stop with a request running and open again with no pause at all.
-        let running = Task { try await get(handle.localURL.deletingLastPathComponent()) }
+        let busy = handle.localURL
+        let running = Task { try await get(busy) }
         await proxy.stop(generation: handle.generation)
         handle = try await proxy.standUpLoopback(forStream: upstream)
         let last = try await Playlist.load(handle.localURL)
