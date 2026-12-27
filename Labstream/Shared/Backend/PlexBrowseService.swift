@@ -118,11 +118,20 @@ struct PlexBrowseService {
     var session: BackendSession { executionSnapshot.session }
     var identity: ClientIdentity { executionSnapshot.identity }
 
-    init(appModel: AppModel) throws {
+    init(appModel: AppModel, timeout: TimeInterval = PlexRequest.browseTimeout) throws {
         guard let session = appModel.backendSession(for: .plex) else {
             throw ServiceError.missingSession
         }
-        try self.init(session: session, identity: appModel.identity, client: appModel.client)
+        try self.init(session: session, identity: appModel.identity, appModel: appModel, timeout: timeout)
+    }
+
+    /// Browse work for the app's selected server: it has the browse time limit and follows the server
+    /// to another address.
+    init(session: BackendSession, identity: ClientIdentity, appModel: AppModel,
+         timeout: TimeInterval = PlexRequest.browseTimeout) throws {
+        try self.init(session: session, identity: identity) { request in
+            try await appModel.sendPlexBrowse(request.withBrowseTimeout(timeout), session: session)
+        }
     }
 
     init(session: BackendSession,
@@ -194,6 +203,7 @@ struct PlexBrowseService {
                                         token: snapshot.session.token,
                                         identity: snapshot.identity,
                                         ratingKey: ratingKey)
+                .withBrowseTimeout(PlexRequest.slowBrowseTimeout)
         }, as: MetadataResponse.self) { response in
             response.mediaContainer.metadata.filter { $0.kind == .episode }
         }
@@ -331,6 +341,7 @@ struct PlexBrowseService {
                                    token: snapshot.session.token,
                                    identity: snapshot.identity,
                                    ratingKey: artistRatingKey)
+                .withBrowseTimeout(PlexRequest.slowBrowseTimeout)
         }, as: MetadataResponse.self) { response in
             response.mediaContainer.metadata.filter { $0.kind == .track }
         }
@@ -447,6 +458,7 @@ struct PlexBrowseService {
                                       token: snapshot.session.token,
                                       identity: snapshot.identity,
                                       sectionKey: sectionKey)
+                .withBrowseTimeout(PlexRequest.slowBrowseTimeout)
         }, as: MetadataResponse.self) { response in
             response.mediaContainer.metadata.filter { $0.kind == .track }
         }

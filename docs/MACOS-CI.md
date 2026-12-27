@@ -37,8 +37,8 @@ these files and `.woodpecker/codecs.yml` with `scripts/validate-macos-pipeline.p
 3. an unsigned iOS Simulator build of `LabstreamMobile`, the universal
    iPhone/iPad application target;
 4. the PMSKit unit suite (`--no-parallel`) with an isolated SwiftPM scratch
-   directory; live probe tests are compiled but self-skip because no opt-in
-   environment is provided.
+   directory, skipping the live probes (`--skip 'Live.*ProbeTests'`) like the
+   [core validation command](DEVELOPMENT.md#core-validation-commands).
 
 Each Xcode action receives its own DerivedData directory and `.xcresult`
 bundle. Logs, toolchain facts, and result bundles are written beneath

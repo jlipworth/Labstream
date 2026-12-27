@@ -1,6 +1,6 @@
 ---
 name: merge-worktree
-description: Merge, document, publish-status, and clean up a completed Labstream linked worktree. Use when the user asks to merge, land, integrate, or close out a Labstream issue branch/worktree. Covers rebasing onto local main, validation, documentation and plan lifecycle alignment, GitHub issue comments and conditional closure, simulator teardown, worktree-specific macOS host-app removal, worktree removal, and branch deletion.
+description: Merge, document, publish-status, and clean up a completed Labstream linked worktree. Use when the user asks to merge, land, integrate, or close out a Labstream issue branch/worktree. Covers landing through a pull request (or a local fast-forward), validation, documentation and plan lifecycle alignment, GitHub issue comments and conditional closure, simulator teardown, worktree-specific macOS host-app removal, worktree removal, and branch deletion.
 ---
 
 # Merge and close out a Labstream worktree
@@ -12,7 +12,7 @@ The main worktree is `/path/to/labstream`. Linked lanes normally live under `/pa
 ## Safety and authority
 
 - Read `CLAUDE.md` first; it remains canonical if this skill drifts.
-- Invocation authorizes the local rebase/merge and normal closeout writes described here. It does **not** authorize a push, force-push, deletion of unrelated branches/worktrees, or cleanup of unrelated dirt.
+- Invocation authorizes updating the branch locally and the normal closeout writes described here. It does **not** authorize a push, force-push, PR merge, deletion of unrelated branches/worktrees, or cleanup of unrelated dirt.
 - Never discard changes to make a worktree removable. Stop and report uncommitted or untracked files.
 - Preserve unrelated dirt in main, especially `Labstream.xcodeproj/project.pbxproj`. If it prevents a safe integration, stop instead of stashing or committing it.
 - Never infer completion from a green build alone. Physical Vision Pro, two-participant SharePlay, live-backend, App Store, or other external acceptance gates remain real gates.
@@ -82,19 +82,44 @@ whole tracked tree for old paths, including unpublished plans, research, evidenc
 links. For any docs edit run the [core checks](../../../docs/DEVELOPMENT.md#core-validation-commands)
 in order, including strict MkDocs, rendered links, Mermaid and `scripts/ci-hygiene.sh`.
 
-## 3. Rebase, revalidate, and integrate
+## 3. Update, revalidate, and integrate
 
-Use the current **local** `main`; do not reset it to `origin/main`. In the source worktree:
+Land through a pull request. Use the [local fast-forward](#local-fast-forward) only when the user
+asks for it.
+
+In the source worktree:
 
 1. require a clean status;
-2. rebase the source branch onto current local `main`;
+2. `git fetch origin main`, then update the source branch from `origin/main`. Rebase an unpublished
+   branch; merge into a published one, because a rebase would need a force-push;
 3. resolve conflicts by preserving both current-main behavior and the lane's intended change;
 4. rerun the issue-relevant tests and all gates affected by conflict resolution;
-5. if main advances, rebase and validate again.
+5. if main advances and the PR conflicts or a check depends on the new code, update and validate again.
 
 For app-code changes, follow `CLAUDE.md`'s clean build and worktree-owned simulator smoke requirements. Use only the lane's `.simid*`, never `booted`, hold the single simulator lease, and shut the leased simulator down immediately after verification. Do not substitute simulator evidence for a physical-device acceptance gate.
 
-Integrate into main without manufacturing an unnecessary merge commit:
+### Pull request
+
+Pushing, opening the PR and merging each need the user's authorization.
+
+1. Push the validated commit and open the PR, listing unresolved gates.
+2. Inspect CI to completion and fix failures the branch caused.
+3. For a PR from anyone else, run `scripts/check-sensitive-paths.py --pr "$PR"` first, report every match and review those files line by line.
+4. Merge only with the user's approval: `gh pr merge "$PR" --squash --match-head-commit "$SOURCE_TIP"`.
+
+GitHub squash-merges, so `$SOURCE_TIP` is never an ancestor of `main` or `origin/main`. Prove integration with:
+
+```sh
+gh pr view "$PR" --json state,mergeCommit,headRefOid   # state must be MERGED and headRefOid must equal $SOURCE_TIP
+git fetch origin main
+git -C "$WORKTREE" diff --quiet origin/main HEAD   # lane tree matches origin/main
+```
+
+The tree check is exact only while `origin/main` has not advanced past the squash commit; otherwise rely on the PR's `MERGED` state and `mergeCommit`. Then bring local `main` up with `git merge --ff-only origin/main`; if that fails because local main has diverged, stop and report rather than resetting it.
+
+### Local fast-forward
+
+Rebase the source branch onto current **local** `main`, do not reset it to `origin/main`, and validate as above. Integrate without manufacturing an unnecessary merge commit:
 
 ```sh
 cd /path/to/labstream
@@ -102,25 +127,15 @@ git merge --ff-only "$SOURCE_BRANCH"
 git merge-base --is-ancestor "$SOURCE_TIP" main
 ```
 
-If fast-forward fails, return to the lane, rebase onto the now-current local main, rerun affected gates, and retry. Do not silently switch to `git merge --no-ff` or squash away intentional commits.
+If fast-forward fails, return to the lane, rebase onto the now-current local main, rerun affected gates, and retry. Do not silently switch to `git merge --no-ff` or squash away intentional commits. Pushing remains a separate user-authorized action.
 
-After integration, inspect `git status`, the first-parent log, and the full integrated diff. Run any cheap final gates from main that can detect worktree-specific assumptions. Pushing remains a separate user-authorized action.
-
-**Landed via squash-merged PR.** When the lane instead follows `CLAUDE.md`'s PR route (push, inspect CI to completion, merge only with the user's approval), GitHub squash-merges it, so `$SOURCE_TIP` is never an ancestor of `main` or `origin/main`. Skip the local `--ff-only` step and prove integration instead with:
-
-```sh
-gh pr view "$PR" --json state,mergeCommit   # state must be MERGED
-git fetch origin main
-git -C "$WORKTREE" diff --quiet origin/main HEAD   # lane tree matches origin/main
-```
-
-Then bring local `main` up with `git merge --ff-only origin/main`; if that fails because local main has diverged, stop and report rather than resetting it. The tree check is exact only while `origin/main` has not advanced past the squash commit; otherwise rely on the PR's `MERGED` state and `mergeCommit`.
+After either route, inspect `git status`, the first-parent log, and the full integrated diff. Run any cheap final gates from main that can detect worktree-specific assumptions.
 
 ## 4. Comment on the GitHub issue and close only when true
 
 Every targeted issue receives a concise factual comment after integration. Include:
 
-- what landed and the local main commit range/tip;
+- what landed: the PR and its merge commit, or the local main commit range/tip;
 - validation actually run and its result;
 - documentation promoted, retained active, or archived;
 - every remaining acceptance gate or follow-up;
@@ -132,11 +147,9 @@ Close with reason `completed` only when all acceptance criteria are satisfied, n
 
 ```sh
 git fetch origin main
-git merge-base --is-ancestor "$SOURCE_TIP" origin/main
+git merge-base --is-ancestor "$MERGE_COMMIT" origin/main   # the PR's mergeCommit, or $SOURCE_TIP after a local fast-forward
 gh issue close "$ISSUE" --reason completed
 ```
-
-For a squash-merged PR, the `MERGED` PR state and its `mergeCommit` (reachable from `origin/main`) are the publication proof instead of the ancestor check above.
 
 Otherwise leave it open and say exactly why. A successful local merge is not by itself a reason to close a public issue. If several issues are referenced, assess and comment on each independently.
 
@@ -153,7 +166,7 @@ cd /path/to/labstream
 # Remove its simulator implementations.
 scripts/worktree-sim.sh closeout "$WORKTREE"
 git worktree remove "$WORKTREE"
-git branch -d "$SOURCE_BRANCH"
+git branch -D "$SOURCE_BRANCH"   # after a squash merge; use -d after a local fast-forward
 scripts/worktree-sim.sh prune
 xcrun simctl list devices | rg 'vpwt|iphonewt|iphone69wt|duowt|ipadwt|tvwt|<branch-fragment>' || true
 ```
@@ -162,7 +175,7 @@ Before removal, recheck the lane is clean. The Mac cleanup command is mandatory 
 
 This cleanup must not delete the canonical `/Applications/Labstream.app`, a Mac app staged from another active worktree, sandbox containers, or Keychain credentials. If `~/Library/Containers/org.labstream.Labstream.dev.*` contains an identity associated with the closing lane, classify it against all active worktrees before removal; delete only a confirmed stale development container, and never reset the production container during ordinary closeout.
 
-`closeout` must remove all of that linked worktree's visionOS/iPhone/iPhone 6.9-inch/iPhone Duo/iPad/tvOS simulators and `.simid*` ownership files without deleting main's golden visionOS simulator. Prefer `git branch -d`; use `-D` only after proving the exact source tip is an ancestor of main and only when Git's worktree/rebase bookkeeping makes `-d` reject an already-integrated branch. For a squash-merged PR, `-d` always refuses; use `git branch -D "$SOURCE_BRANCH"` once the PR's `MERGED` state (or the tree match above) is confirmed.
+`closeout` must remove all of that linked worktree's visionOS/iPhone/iPhone 6.9-inch/iPhone Duo/iPad/tvOS simulators and `.simid*` ownership files without deleting main's golden visionOS simulator. For a squash-merged PR, `git branch -d` always refuses; use `-D` once the PR's `MERGED` state (or the tree match above) is confirmed. After a local fast-forward prefer `-d`; use `-D` only after proving the exact source tip is an ancestor of main and only when Git's worktree/rebase bookkeeping makes `-d` reject an already-integrated branch.
 
 If the worktree was already removed, run `scripts/worktree-sim.sh prune` and verify no owned simulator remains. Also inspect the removed path's former `build/macos-host` identities and the live process list; if the path is gone, its staged apps are gone, but any matching stale development container still needs the active-worktree classification above.
 
@@ -170,7 +183,7 @@ If the worktree was already removed, run `scripts/worktree-sim.sh prune` and ver
 
 Report each closeout dimension separately:
 
-- **Merged:** source branch/tip and resulting local main tip.
+- **Merged:** source branch/tip, PR and merge commit, and resulting local main tip.
 - **Validated:** exact automated, simulator, physical-device, and live-backend gates; never blur them together.
 - **Docs:** canonical docs updated and plans/research archived or deliberately retained active.
 - **GitHub:** issue comment URL/status, closed or left open with the remaining gate.

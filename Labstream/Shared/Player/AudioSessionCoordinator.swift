@@ -33,6 +33,15 @@ final class AudioInterruptionResumeAuthority {
 /// feature slice.
 @MainActor
 final class AudioSessionCoordinator {
+    // Never called on the Mac.
+    /// The system, not the listener, paused playback: headphones were disconnected or a call began.
+    var onSystemPause: (@MainActor () -> Void)?
+    /// A call or other interruption ended and playback may go on. Return true if the owner did that
+    /// itself, because its player holds nothing that should simply play.
+    var onSystemResume: (@MainActor () -> Bool)?
+    /// True while the owner has stopped its player for a moment but means to play on.
+    var isAboutToPlay: @MainActor () -> Bool = { false }
+
     init(player: AVPlayer,
          mode: PlatformAudioSessionMode = .moviePlayback,
          pausesOnBackground: Bool = true,
@@ -60,6 +69,14 @@ final class AudioSessionCoordinator {
 /// loses the foreground). The interruption and route-change handling is identical for both.
 @MainActor
 final class AudioSessionCoordinator {
+
+    /// The system, not the listener, paused playback: headphones were disconnected or a call began.
+    var onSystemPause: (@MainActor () -> Void)?
+    /// A call or other interruption ended and playback may go on. Return true if the owner did that
+    /// itself, because its player holds nothing that should simply play.
+    var onSystemResume: (@MainActor () -> Bool)?
+    /// True while the owner has stopped its player for a moment but means to play on.
+    var isAboutToPlay: @MainActor () -> Bool = { false }
 
     private let player: AVPlayer
 
@@ -302,7 +319,7 @@ final class AudioSessionCoordinator {
     /// user-paused stream) and pause. `.ended`: if the system says `.shouldResume` AND we
     /// were the ones who paused (the user hadn't manually paused before the interruption),
     /// resume — otherwise leave it paused and respect the user's intent.
-    private func handleInterruption(typeRaw: UInt?, optionsRaw: UInt?) {
+    func handleInterruption(typeRaw: UInt?, optionsRaw: UInt?) {
         guard let typeRaw,
               let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
 
@@ -310,11 +327,13 @@ final class AudioSessionCoordinator {
         case .began:
             // Only flag for resume if playback was actually running; a paused player should
             // stay paused.
-            let wasPlaying = player.timeControlStatus != .paused
+            let wasPlaying = player.timeControlStatus != .paused || isAboutToPlay()
             interruptionResumeAuthority.interruptionBegan(wasPlaying: wasPlaying)
             if wasPlaying {
                 player.pause()
             }
+            // The system can have stopped the player already, so this doesn't depend on `wasPlaying`.
+            onSystemPause?()
         case .ended:
             let options: AVAudioSession.InterruptionOptions =
                 optionsRaw.map { AVAudioSession.InterruptionOptions(rawValue: $0) } ?? []
@@ -324,7 +343,7 @@ final class AudioSessionCoordinator {
                 // Re-activate the session (the interruption may have deactivated it) and
                 // resume only because WE paused while the user had it playing.
                 activate()
-                player.play()
+                if onSystemResume?() != true { player.play() }
             }
         @unknown default:
             break
@@ -334,11 +353,12 @@ final class AudioSessionCoordinator {
     /// Handle an `AVAudioSession.routeChangeNotification`. On `.oldDeviceUnavailable`
     /// (headphones / AirPods unplugged or disconnected) pause, so audio doesn't suddenly
     /// blast out of the speakers — the standard system behavior. Other reasons are ignored.
-    private func handleRouteChange(reasonRaw: UInt?) {
+    func handleRouteChange(reasonRaw: UInt?) {
         guard let reasonRaw,
               let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
         if reason == .oldDeviceUnavailable {
             player.pause()
+            onSystemPause?()
         }
     }
 

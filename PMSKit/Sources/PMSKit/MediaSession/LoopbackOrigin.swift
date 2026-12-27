@@ -9,83 +9,132 @@ import Network
 /// reads exactly one request head (GET, no body — HLS), hands it to `handler`, writes the
 /// serialized response, and closes. One request per connection keeps this trivial and is
 /// correct for HLS; keep-alive is a deferred refinement.
+///
+/// Single use: one `start`, then `stop`. Everything the origin has running (the listener, the
+/// accepted connections and their handler tasks) is recorded under `lock`, and each is recorded in
+/// the same critical section that checks `isStopped`. So once `stop()` returns, no connection is
+/// served, no handler starts, and every handler that was running has been cancelled (#533).
 final class LoopbackOrigin: @unchecked Sendable {
     typealias Handler = @Sendable (HTTPRequestHead) async -> HTTPResponse
 
-    private let queue = DispatchQueue(label: "media-session-proxy.loopback")
-    private var listener: NWListener?
+    private struct ActiveConnection {
+        let connection: NWConnection
+        var handler: Task<Void, Never>?
+    }
 
-    /// Start listening and resume with the bound port once ready.
+    private let queue = DispatchQueue(label: "media-session-proxy.loopback")
+    private let startState = ListenerStartState()
+
+    private let lock = NSLock()
+    private var isStopped = false
+    private var listener: NWListener?
+    private var connections: [ObjectIdentifier: ActiveConnection] = [:]
+
+    /// Accepted connections that have not finished yet.
+    var openConnectionCount: Int { lock.withLock { connections.count } }
+
+    /// Start listening and resume with the bound port once ready. Cancelling the caller, or
+    /// calling `stop()` first, fails the start with `CancellationError`.
     func start(handler: @escaping Handler) async throws -> Int {
-        let state = ListenerStartState()
-        return try await withTaskCancellationHandler {
+        try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
-                if let completed = state.install(cont) {
+                if let completed = startState.install(cont) {
                     cont.resume(with: completed)
                     return
                 }
-                queue.async {
-                    guard !state.isCompleted else { return }
-                    do {
-                        let params = NWParameters.tcp
-                        params.requiredInterfaceType = .loopback
-                        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-                        let listener = try NWListener(using: params, on: .any)
-                        guard !state.isCompleted else {
-                            listener.cancel()
-                            return
-                        }
-                        self.listener = listener
-                        listener.newConnectionHandler = { [weak self] conn in
-                            self?.handle(conn, handler: handler)
-                        }
-                        listener.stateUpdateHandler = { stateUpdate in
-                            switch stateUpdate {
-                            case .ready:
-                                if let port = listener.port?.rawValue {
-                                    state.complete(.success(Int(port)))
-                                } else {
-                                    state.complete(.failure(URLError(.cannotConnectToHost)))
-                                }
-                            case .failed(let err):
-                                state.complete(.failure(err))
-                            default:
-                                break
-                            }
-                        }
-                        listener.start(queue: self.queue)
-                    } catch {
-                        state.complete(.failure(error))
-                    }
-                }
+                queue.async { self.listen(handler: handler) }
             }
         } onCancel: {
-            state.complete(.failure(CancellationError()))
-            queue.async {
-                self.listener?.cancel()
-                self.listener = nil
-            }
+            stop()
         }
     }
 
+    /// Stop serving. Never waits: cancellation is signalled to the handlers, not joined, so a slow
+    /// server cannot hold up the caller. Safe to call more than once and at any point of a start.
     func stop() {
-        queue.async {
-            self.listener?.cancel()
-            self.listener = nil
+        lock.lock()
+        isStopped = true
+        let listener = listener
+        let connections = connections
+        self.listener = nil
+        self.connections = [:]
+        lock.unlock()
+
+        startState.complete(.failure(CancellationError()))
+        listener?.cancel()
+        for active in connections.values {
+            active.handler?.cancel()
+            // Not `cancel()`: that first flushes bytes a stalled client may never read.
+            active.connection.forceCancel()
+        }
+    }
+
+    private func listen(handler: @escaping Handler) {
+        guard !startState.isCompleted else { return }
+        do {
+            let params = NWParameters.tcp
+            params.requiredInterfaceType = .loopback
+            params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+            let listener = try NWListener(using: params, on: .any)
+            listener.newConnectionHandler = { [weak self] conn in
+                guard let self else { conn.cancel(); return }
+                self.handle(conn, handler: handler)
+            }
+            listener.stateUpdateHandler = { [startState, weak listener] stateUpdate in
+                switch stateUpdate {
+                case .ready:
+                    if let port = listener?.port?.rawValue {
+                        startState.complete(.success(Int(port)))
+                    } else {
+                        startState.complete(.failure(URLError(.cannotConnectToHost)))
+                    }
+                case .failed(let err):
+                    startState.complete(.failure(err))
+                default:
+                    break
+                }
+            }
+            let started = lock.withLock { () -> Bool in
+                guard !isStopped else { return false }
+                self.listener = listener
+                // Started inside the lock so `stop()` cannot cancel it before it starts. Its
+                // callbacks arrive on `queue`, which this method occupies.
+                listener.start(queue: queue)
+                return true
+            }
+            if !started { listener.cancel() }
+        } catch {
+            startState.complete(.failure(error))
         }
     }
 
     private func handle(_ conn: NWConnection, handler: @escaping Handler) {
-        conn.start(queue: queue)
+        let accepted = lock.withLock { () -> Bool in
+            guard !isStopped else { return false }
+            connections[ObjectIdentifier(conn)] = ActiveConnection(connection: conn)
+            conn.start(queue: queue)
+            return true
+        }
+        guard accepted else { conn.cancel(); return }
         readHead(conn, buffer: Data()) { head in
-            guard let head else { conn.cancel(); return }
-            Task {
-                let response = await handler(head)
-                conn.send(content: response.serialized(), completion: .contentProcessed { _ in
-                    conn.cancel()
-                })
+            guard let head else { self.finish(conn); return }
+            self.lock.withLock {
+                // A stop that got here first has already closed the connection.
+                guard !self.isStopped else { return }
+                self.connections[ObjectIdentifier(conn)]?.handler = Task {
+                    let response = await handler(head)
+                    guard !Task.isCancelled else { self.finish(conn); return }
+                    conn.send(content: response.serialized(), completion: .contentProcessed { _ in
+                        self.finish(conn)
+                    })
+                }
             }
         }
+    }
+
+    private func finish(_ conn: NWConnection) {
+        _ = lock.withLock { connections.removeValue(forKey: ObjectIdentifier(conn)) }
+        conn.cancel()
     }
 
     /// Accumulate bytes until the request head is complete (`\r\n\r\n`), then deliver it.

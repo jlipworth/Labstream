@@ -37,7 +37,7 @@ class LiveProbeScriptTests(unittest.TestCase):
         self.assertIn("decision", probes)
         self.assertIn("emby", probes)
         self.assertIn("jellyfin-browse-timeline", probes)
-        self.assertEqual(len(probes), 16)
+        self.assertEqual(len(probes), 19)
 
         helped = subprocess.run(
             [str(REPO / "scripts" / "live-probe.sh"), "--help"],

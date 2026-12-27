@@ -105,8 +105,10 @@ item's Plex markers, re-deriving them after the full metadata fetch when the lau
 a markerless listing copy. Only intro and credits markers with a valid start/end window become
 ranges; commercial and other markers are excluded. The per-kind Disabled/Manual/Automatic
 setting chooses between no button, a Skip button that seeks to the range end, and an automatic
-seek to the range end. Jellyfin/Emby markers or media segments are not mapped, so those
-backends never show a Skip button.
+seek to the range end. Jellyfin/Emby markers or media segments are not mapped, so titles from
+those backends never show a Skip button. A Plex download keeps its markers and can play while
+another backend is active; `SettingsOptionPolicy` therefore hides the skip settings only on
+Apple TV, which has no downloads.
 
 ## Jellyfin
 
@@ -190,6 +192,14 @@ request dialect. `POST /Sessions/Playing/Stopped` reports
 playback state only; it does **not** stop an encoder. A source whose open result says it used
 server encoding must also call Emby's active-encoding delete endpoint. Keep those two teardown
 operations separate.
+
+When a client drops a request, Emby can answer another one that is running with HTTP 500 (#666).
+Streaming `PlaybackInfo` is therefore sent once more after a 500, and only a 500. The repeat happens
+inside one negotiation, below the controller's own recovery, so an open or reopen sends at most two.
+It is skipped after a cancel, an account change, or when the detail page or request that asked for
+it is gone. On Jellyfin and Emby, an answer that arrives after the detail page is gone is rejected and
+its session cleaned up instead of starting playback. The failed answer has no play session and starts no encoder, so there is nothing to stop.
+Jellyfin did not show this and is asked once. Diagnostics record `playback.playback_info_repeated`.
 
 Emby Original uses a server-accepted static/direct-play result when available instead of
 silently accepting video encoding. If that file stalls, one bounded retry requests video-copy HLS with AAC audio
@@ -277,6 +287,14 @@ Current invariants:
   strip `starttimeticks` from the playlist and inject a playlist start-time offset, then
   attaches AVPlayer to the loopback URL. If proxy standup fails, it falls back to the original
   remote URL. Zero-offset starts skip the proxy; progressive/direct streams skip both.
+- Every open of `MediaSessionProxy` owns its own listener, connections, handler tasks and upstream
+  `URLSession`. Once `stop(generation:)` returns, no connection is served, no request goes to the
+  server, running handlers are cancelled, open connections are closed and the session is
+  invalidated. It does not wait for the server. A failed start and a re-open end their session the
+  same way, and a stop for an older generation does nothing. Because a stop cuts connections
+  mid-response, the controller detaches the player item first. The exception is the open race
+  in #524, which can stop the proxy of the item that is playing. A session replaced after a wedged
+  request still finishes the requests it has.
 - Failure handling scans the complete error log for the startup-deadline/variant-removal
   codes; a notification can cover more than its last appended event.
 - A startup-deadline abandonment gets at most one automatic warm retry. The allowance is

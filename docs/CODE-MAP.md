@@ -59,6 +59,9 @@ vary presentation.
 - `Labstream/Shared/Auth/AuthManager.swift` owns sign-in, restore, server selection, backend
   switching, and sign-out. It covers Plex PIN auth, Jellyfin credentials/Quick Connect,
   Emby credentials/Connect PIN, selected-lane-first restore, and demand-driven download hydration.
+- `PMSKit/Sources/PMSKit/Auth/ServerAddressCheckCoordinator.swift` decides when the Plex server's
+  addresses are tested again, `Labstream/Shared/Networking/NetworkPathWatcher.swift` reports network
+  changes, and `Labstream/Shared/App/AppModel+PlexAddress.swift` owns the move and browse retry.
 - `Labstream/Shared/Auth/EmbyConnectAuthFlow.swift` privately owns pending Emby Connect secrets,
   exact server-selection state, backend exchange, and session commit. It never owns a polling task
   or authorization generation; `AuthManager` fences every follow-up through the global authority.
@@ -116,7 +119,9 @@ not necessarily the backend currently visible in the UI.
   seconds for at most 64 items, watched-state presentation patches, and provenance-based action admission.
   `DetailMetadataLoader.swift` and `DetailPlaybackLauncher.swift` consume that boundary: an exact
   fresh native Detail result can authorize immediate Play without a second read, while reused,
-  stale, patched, expired, or superseded values require a native read.
+  stale, patched, expired, or superseded values require a native read. When that read fails,
+  `DetailMetadataLoader.loadForAction` tells a failure the page must show from a cancelled or
+  outdated request, which stays silent.
 - `Labstream/Shared/Backend/ShowEpisodeRepository.swift` keeps recent shows' episode lists for the
   show page and Apple TV's Previous/Next. `DetailRelatedContentLoader.swift` reads through it and runs
   the show page's three requests together. `DetailWatchedUpdater`, `TimelineReporter` and
@@ -389,6 +394,8 @@ App files below are under `Labstream/Capabilities/Downloads/`; pure policy files
 | `DownloadAuthAndNetworkPolicies.swift` (`DownloadNetworkAccessPolicy`) | One cellular/constrained/expensive network preference for new requests. |
 | `DownloadPlanningAndSelectionPolicies.swift` (`DownloadExistingVersionDiscovery`) | Distinguishes interactive existing-version discovery, a cancellable background search, from season planning. |
 | `PlexOptimizePrepPolicy.swift` | Proven absence, create visibility grace and existing-render adoption decisions. |
+| `Optimize/PlexOptimizeQueue.swift` | Reads Plex's conversion queue; tells an empty queue from an unreadable one. |
+| `PlexPrepJobPolicy.swift` | Whether Retry picks a failed Plex row's own job up again or replaces it, and when a hand-off owes that job a cancel (#478). |
 | `Core/MediaBrowserDownloadNegotiator.swift` | Shared PlaybackInfo transport/decode/verdict boundary with captured-session currency checks. |
 | `DownloadRoutersAndSourcePlans.swift` (`MediaBrowserDownloadContainer`) | First trimmed, lowercased container token shared by eligibility, requests and destinations. |
 | `DownloadAuthAndNetworkPolicies.swift` (`DownloadKeepaliveTransferGate`) | Ensures keepalive follows a tracked exact-attempt transfer rather than row status alone. |

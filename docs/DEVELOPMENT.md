@@ -439,7 +439,7 @@ for an existing linked worktree and prunes orphaned Labstream worktree simulator
 already removed, run `scripts/worktree-sim.sh prune` as the cleanup backstop. Neither command deletes
 the main worktree's golden simulator.
 
-The full merge-and-closeout procedure (rebase, validation, doc and plan lifecycle, issue status,
+The full merge-and-closeout procedure (pull request, validation, doc and plan lifecycle, issue status,
 simulator and macOS host-app teardown, worktree removal, and branch deletion) is the
 [`merge-worktree` skill](https://github.com/jlipworth/Labstream/blob/main/.agents/skills/merge-worktree/SKILL.md).
 

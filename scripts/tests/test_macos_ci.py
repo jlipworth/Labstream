@@ -23,6 +23,7 @@ class MacOSCIContractTests(unittest.TestCase):
         self.assertEqual(wrapper.count("CODE_SIGNING_ALLOWED=NO"), 2)
         self.assertIn("-resultBundlePath", wrapper)
         self.assertIn("--scratch-path", wrapper)
+        self.assertIn("--no-parallel --skip 'Live.*ProbeTests'", wrapper)
         self.assertIn("trap cleanup EXIT", wrapper)
         self.assertIn("check_result_bundle", wrapper)
 

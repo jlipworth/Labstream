@@ -40,6 +40,30 @@ public enum ResourceDiscovery {
             }
             .map(\.element)
     }
+
+    /// The order for testing a server again while `current` is in use. Only a better kind of address
+    /// (LAN, then remote, then relay) comes before it, so equally good ones never take turns.
+    public static func recheckOrder(_ connections: [PlexConnection],
+                                    current: URL,
+                                    currentIsLocal: Bool) -> [PlexConnection] {
+        func kind(_ connection: PlexConnection) -> Int {
+            connection.local ? 0 : connection.relay ? 2 : 1
+        }
+        let ranked = rankedConnections(connections)
+        guard let inUse = ranked.first(where: { URL(string: $0.uri) == current }) else {
+            // The server no longer lists this address. Keep it while it answers.
+            return [PlexConnection(uri: current.absoluteString, local: currentIsLocal, relay: false)] + ranked
+        }
+        let others = ranked.filter { $0 != inUse }
+        return others.filter { kind($0) < kind(inUse) } + [inUse] + others.filter { kind($0) >= kind(inUse) }
+    }
+
+    /// Which addresses in `recheckOrder` may win before every one ahead of them has failed: the current
+    /// one and better direct ones. The rest wait, because a slow current address has not failed.
+    public static func recheckEarlyWinners(_ order: [PlexConnection], current: URL) -> [Bool] {
+        let inUse = order.firstIndex { URL(string: $0.uri) == current } ?? order.startIndex
+        return order.indices.map { $0 <= inUse && !order[$0].relay }
+    }
 }
 
 /// Top-level response from `GET /api/v2/resources` (a JSON array of devices).

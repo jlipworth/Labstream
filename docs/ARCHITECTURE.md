@@ -144,7 +144,32 @@ is decided. Within one server, connections rank local, then remote, then relay, 
 concurrently through PMSKit `PreferredProbe`. A better-ranked connection gets a 500 ms grace after
 a direct (non-relay) connection answers, so an advertised LAN address that is not routable from the
 current network costs that grace rather than the 3 s probe timeout; a relay only wins once every
-better-ranked connection has failed. Losing probes are cancelled and never awaited.
+better-ranked connection has failed. Losing probes are cancelled and never awaited. A probe asks
+`/identity`, which needs no sign-in, so it sends no token. The answer must carry the server ID that
+plex.tv listed, or the address is not used.
+
+A Plex server's address can change while the app runs, for example when a phone leaves home.
+`NetworkPathWatcher` reports network changes and failed browse requests report an unreachable server.
+PMSKit `ServerAddressCheckCoordinator` decides when `AuthManager` tests the selected server's known
+addresses again:
+
+- A network change is checked after one quiet second, at most once every five seconds.
+- A failed browse request or music track is checked at once, then at most every 15 seconds. While no address answers
+  the gap doubles, up to five minutes. A network change resets it.
+- Nothing is checked while offline. A newer check cancels an older one, and a sign-out, server change
+  or rediscovery during a check discards its answer.
+
+The app moves only when the current address fails its probe or a better kind of address (LAN, then
+remote, then relay) answers. A worse address waits for the current one to fail, up to the 3 s probe
+timeout. A move changes only `serverBaseURL` and the Home or Remote quality choice. It keeps the server,
+account, tokens, browse authority and session key, so navigation, caches and music queues stay valid.
+Playback that already started keeps its address. The next video, or the next track, uses the new one.
+Jellyfin and Emby store one address and have no such check.
+
+Plex browse requests go through `AppModel.sendPlexBrowse`. It fails after 20 seconds without any data
+instead of 60, and repeats a request once if the server moved. Download planning and lists the server
+must assemble first (a whole show, a discography, random tracks) keep 60 seconds. Playback, downloads and server jobs call
+`PlexClient` directly and keep their own limits.
 
 Token-free identities serve two different purposes:
 
@@ -242,7 +267,7 @@ mints a new authority without placing credentials or raw server identity in cach
 `AppModel` owns one `ShowEpisodeRepository`, which keeps the full episode lists behind the show
 page's Resume and Apple TV's Previous/Next (#690). It keeps at most 8 shows and 5,000 episodes, for
 at most five minutes, and shares a request between callers. A new authority (sign-out, or a server or
-account change) removes that backend's lists. Every watched change, video progress report and Jellyfin
+account change) removes that backend's lists. A Plex server that only moves to another address keeps them. Every watched change, video progress report and Jellyfin
 download keepalive from this app goes through `WatchStateRevision`, which makes all kept lists
 unusable. So lists are not reused while a video plays in another window. A page waits up to two seconds
 for such requests to finish before it asks, and asks once more if one was sent meanwhile. The app keeps the full list because the servers' own answers differ

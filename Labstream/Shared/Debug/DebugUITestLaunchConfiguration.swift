@@ -108,6 +108,15 @@ enum DebugUITestLaunchConfiguration {
         fixtureKind == .player && ProcessInfo.processInfo.arguments.contains(playerFailedFlag)
     }
 
+    #if os(tvOS)
+    /// Player-fixture variant: disables every control in an open player menu, which holds the
+    /// "menu open, nothing focused" state that a real menu only passes through (#668).
+    static var playerFixtureMenusRefuseFocus: Bool {
+        fixtureKind == .player
+            && ProcessInfo.processInfo.arguments.contains("--ui-testing-player-menu-unfocused")
+    }
+    #endif
+
     #if os(tvOS) || os(macOS)
     static var playerFixtureRequestsConsent: Bool {
         fixtureKind == .player && ProcessInfo.processInfo.arguments.contains("--ui-testing-player-consent")

@@ -28,6 +28,7 @@ extension PlexRequest {
             request.setValue(value, forHTTPHeaderField: field)
         }
         request.httpBody = body
+        if let timeout { request.timeoutInterval = timeout }
         return request
     }
 }

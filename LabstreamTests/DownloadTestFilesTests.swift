@@ -1,5 +1,6 @@
 #if !os(tvOS)
 import Foundation
+import PMSKit
 import Synchronization
 import Testing
 @testable import Labstream
@@ -21,7 +22,8 @@ struct DownloadTestFilesTests {
             let owner = try DownloadTestFiles(parent: outer)
             do {
                 try await DownloadTestFiles.$current.withValue(owner) {
-                    let base = DownloadTestFiles.temporaryDirectory.appendingPathComponent("\(prefix)-fixture")
+                    let base = DownloadTestFiles.temporaryDirectory.appendingPathComponent(
+                        "\(prefix)-fixture", isDirectory: true)
                     let store = DownloadTestFiles.store(baseDirectory: base)
                     try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
                     let authority = store.durableCleanupAuthorityDirectory
@@ -45,7 +47,7 @@ struct DownloadTestFilesTests {
 
     @Test func startupBoundsInventoryAndFiltersSiblingReclamation() async throws {
         let parent = DownloadTestFiles.temporaryDirectory
-        let base = parent.appendingPathComponent("store")
+        let base = parent.appendingPathComponent("store", isDirectory: true)
         let retired = parent.appendingPathComponent(".store-retired-fixture")
         let unrelated = parent.appendingPathComponent(".another-store-retired-fixture")
         for url in [retired, unrelated] {
@@ -99,6 +101,108 @@ struct DownloadTestFilesTests {
         }
     }
 
+    /// #518: no list of drains covers every writer, so removal must not depend on one. This
+    /// writer never stops. It stands in for any late index, journal, side-asset or range write.
+    @Test func writerThatNeverStopsCannotBlockRemoval() async throws {
+        let owner = try DownloadTestFiles(parent: DownloadTestFiles.temporaryDirectory)
+        let folder = owner.root.appendingPathComponent("store", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stop = Mutex(false)
+        defer { stop.withLock { $0 = true } }
+        let started = P6Acknowledgement<Bool>()
+        let stopped = P6Acknowledgement<Bool>()
+        Thread.detachNewThread {
+            var count = 0
+            while !stop.withLock({ $0 }) {
+                count += 1
+                try? Data([1]).write(to: folder.appendingPathComponent("late-\(count)"))
+                if count == 100 { started.signal(true) }
+            }
+            stopped.signal(true)
+        }
+        try #require(await started.wait(seconds: 10) == true)
+        do { try await owner.cleanup() } catch { Issue.record(error) }
+        // Still writing here, so this also proves that no late write brings the root back.
+        #expect(!FileManager.default.fileExists(atPath: owner.root.path))
+        stop.withLock { $0 = true }
+        try #require(await stopped.wait(seconds: 10) == true)
+        #expect(try FileManager.default.contentsOfDirectory(
+            atPath: DownloadTestFiles.temporaryDirectory.path).isEmpty)
+    }
+
+    /// #518: a deleted row, and a cancelled server-preparation task, write the cleanup journal
+    /// without anything waiting for it. This shows that cleanup does not wait either, and that
+    /// neither that write nor a late admission request brings the removed root back. The test
+    /// above covers removal while a write is landing.
+    @MainActor
+    @Test func lateJournalAndAdmissionWritesDoNotBringRootBack() async throws {
+        let entered = P6Acknowledgement<Bool>()
+        let committed = P6Acknowledgement<Bool>()
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let live = DownloadCleanupIntentJournal.Persistence.live
+        let persistence = DownloadCleanupIntentJournal.Persistence(
+            read: live.read, encode: live.encode, commit: { data, url in
+                entered.signal(true)
+                _ = release.wait(timeout: .now() + 60)
+                do { try live.commit(data, url); committed.signal(true) }
+                catch { committed.signal(false); throw error }
+            }, syncDirectory: live.syncDirectory)
+        let files = try DownloadTestFiles(parent: DownloadTestFiles.temporaryDirectory)
+        let manager = try await DownloadTestFiles.$current.withValue(files) {
+            let store = try P6Fixture().store()
+            let manager = DownloadTestFiles.manager(
+                appModel: AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "late-journal")),
+                store: store, session: BackgroundDownloadSession(store: store, protocolClasses: []),
+                cleanupIntentJournal: DownloadCleanupIntentJournal(
+                    directory: store.durableCleanupAuthorityDirectory, persistence: persistence),
+                registerForBackgroundEvents: false)
+            try #require(await manager.awaitStartupRecoveryForTesting())
+            await manager.cleanupRunner?.waitUntilIdle()
+            let id = DownloadAttemptID.generated()
+            let key = DownloadAttemptKey(ratingKey: "optimize", attemptID: id)
+            let record = DownloadRecord(
+                ratingKey: key.ratingKey, attemptID: id, title: "Fixture",
+                localURL: store.destinationURL(ratingKey: key.ratingKey, ext: "mp4"), status: .paused,
+                metadata: OfflineMetadata(
+                    ratingKey: key.ratingKey, title: "Fixture", type: "movie",
+                    optimizeTargetName: "1080p", optimizeQueueTitle: "Fixture [Labstream test]",
+                    backendKind: .plex, backendBaseURLString: "https://plex.example.internal",
+                    downloadLane: .optimize, resumeMode: .serverPrepThenStatic))
+            try #require(await store.createAttemptOwnedRecordAsync(record, attemptID: id) == .committed(key))
+            manager.delete(ratingKey: key.ratingKey)
+            try #require(await entered.wait(seconds: 10) == true)
+            return manager
+        }
+        try await files.cleanup()
+        // Cleanup finished although the journal write is still held: no drain waits for it.
+        #expect(await committed.wait(seconds: 0) == nil)
+        #expect(!FileManager.default.fileExists(atPath: files.root.path))
+        release.signal()
+        #expect(await committed.wait(seconds: 10) == false)
+        #expect(!FileManager.default.fileExists(atPath: files.root.path))
+        // Saving the admission order creates missing folders, unlike the other late writes here.
+        manager.admission.noteRequest("late", origin: .user)
+        #expect(!FileManager.default.fileExists(atPath: files.root.path))
+    }
+
+    /// #518: a session pause lists its tasks, resolves a checkpoint, then writes the paused row
+    /// from that callback. Cleanup must finish the callback before it drains the store, or the
+    /// write lands while the root is being removed. This holds the checkpoint half; the task list
+    /// has already returned by then.
+    @MainActor
+    @Test func pendingPauseCallbackWritesBeforeStoreDrain() async throws {
+        let hold = P6Hold()
+        let statusAfterSessionDrain = Mutex<DownloadStatus?>(nil)
+        try await DownloadTestFiles.withScope {
+            try await P6Fixture().pauseWithHeldCheckpoint(
+                hold: hold, statusAfterSessionDrain: { status in
+                    statusAfterSessionDrain.withLock { $0 = status }
+                })
+        }
+        #expect(statusAfterSessionDrain.withLock { $0 } == .paused)
+    }
+
     @Test(arguments: [0, 1, 2])
     func scopeAwaitsCleanupAndDoesNotDependOnFixtureDeinit(exit: Int) async throws {
         let retained = Mutex<P6Fixture?>(nil)
@@ -128,6 +232,36 @@ struct DownloadTestFilesTests {
         }
     }
 }
+
+private extension P6Fixture {
+    /// Leaves the pause callback waiting on a held index write. Cleanup actions run newest first:
+    /// release the write shortly after cleanup starts, drain the manager, probe, drain the store.
+    @MainActor
+    func pauseWithHeldCheckpoint(
+        hold: P6Hold, statusAfterSessionDrain: @escaping @Sendable (DownloadStatus?) -> Void
+    ) async throws {
+        let store = self.store(index: .init { data, url in
+            hold.hit()
+            try DownloadIndexFileCommitter().commit(data, to: url)
+        })
+        DownloadTestFiles.onCleanup { statusAfterSessionDrain(store.records.first?.status) }
+        let session = BackgroundDownloadSession(store: store, protocolClasses: [])
+        let manager = DownloadTestFiles.manager(
+            appModel: AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "pause-cleanup")),
+            store: store, session: session, registerForBackgroundEvents: false)
+        DownloadTestFiles.onCleanup {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { hold.release.signal() }
+        }
+        try #require(await manager.awaitStartupRecoveryForTesting())
+        // Seed after startup recovery, which pauses a row that has no live task.
+        let key = try seed(store)
+        hold.arm()
+        session.pause(ratingKey: key.ratingKey)
+        try #require(await hold.acknowledgement.wait(seconds: 10) == true)
+        try #require(store.record(for: key)?.status == .downloading)
+    }
+}
+
 private final class StartupEnumerationRecorder: FileManager, @unchecked Sendable {
     let directories = Mutex<Set<String>>([])
     let retiredRemoved = P6Acknowledgement<Bool>()

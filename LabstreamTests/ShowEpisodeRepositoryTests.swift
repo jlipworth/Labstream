@@ -217,8 +217,8 @@ struct ShowEpisodeRepositoryTests {
         return model
     }
 
-    private func signInToPlex(_ model: AppModel) {
-        let server = PlexDevice(name: "Plex", clientIdentifier: "server", provides: "server", connections: [])
+    private func signInToPlex(_ model: AppModel, serverID: String = "server") {
+        let server = PlexDevice(name: "Plex", clientIdentifier: serverID, provides: "server", connections: [])
         model.applyPlexBrowseSession(accountToken: "account", servers: [server], selectedServer: server,
                                      serverToken: "token", baseURL: URL(string: "https://show.test.invalid")!,
                                      isLocal: true, accountProfile: nil)
@@ -272,6 +272,47 @@ struct ShowEpisodeRepositoryTests {
         signInToPlex(model)
         #expect(await open().count == 120)
         #expect(downloads() == 3)
+    }
+
+    /// #687: a server that moves to another address is still the same server, so its lists stay, even
+    /// one that was requested at the old address. Another server never sees them, not even at that address.
+    @Test func listsFollowAServerToAnotherAddressButNotToAnotherServer() async throws {
+        let hosts = TestLockedBox<[String]>([])
+        let stub = TestURLProtocolStub { request in
+            let host = request.url?.host ?? ""
+            hosts.withValue { $0.append(host) }
+            let body = Data(#"{"MediaContainer":{"Metadata":[{"ratingKey":"\#(hosts.value.count)","title":"E","type":"episode","parentIndex":1,"index":1}]}}"#.utf8)
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+        }
+        defer { stub.invalidate() }
+        let model = plexModel(stub)
+        let show = MediaItem(ratingKey: "show", title: "Show", type: "show")
+        func open() async -> String? {
+            await DetailRelatedContentLoader.episodes(ofShow: show, backend: .plex, appModel: model).first?.ratingKey
+        }
+        #expect(await open() == "1")
+        model.movePlexServerAddress(to: URL(string: "https://away.test.invalid")!, isLocal: false)
+        #expect(await open() == "1", "the list from the old address still counts")
+        #expect(hosts.value == ["show.test.invalid"])
+
+        // The server moves while a list is loading.
+        let context = try #require(model.authenticatedBrowseSession(for: .plex))
+        let reads = Reads()
+        let page = Task {
+            try await model.showEpisodes.episodes(
+                ofShow: "other", context: context,
+                isCurrent: { model.authenticatedBrowseSession(for: .plex)?.authority == context.authority },
+                load: { try await reads.call() })
+        }
+        await reads.waitUntilStarted(count: 1)
+        model.movePlexServerAddress(to: URL(string: "https://show.test.invalid")!, isLocal: true)
+        await reads.succeed(at: 0, with: Self.episodes("other", count: 3))
+        #expect(try await page.value.count == 3)
+        #expect(model.showEpisodes.keptEpisodeCounts == [1, 3])
+
+        signInToPlex(model, serverID: "another")
+        #expect(model.showEpisodes.keptEpisodeCounts.isEmpty)
+        #expect(await open() == "2", "another server with the same address and show ID asks again")
     }
 
     @Test func showPageRequestsRunTogetherAndFailAlone() async throws {

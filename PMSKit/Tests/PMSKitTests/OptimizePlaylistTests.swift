@@ -258,3 +258,56 @@ private let id = ClientIdentity(clientIdentifier: "CID", product: "Labstream",
     #expect(url.path == "/library/parts/55/file.mp4")
     #expect(url.host == "192.0.2.10")
 }
+
+// MARK: - The queue as Plex Media Server 1.43 really answers it (#478)
+
+/// PMS leaves `Item` out of an empty queue. Reading that as "unavailable" meant the first
+/// conversion on a server was never created, and a deleted job was never seen as gone.
+@Test func emptyOptimizeQueueProvesAbsence() throws {
+    func queue(_ json: String) throws -> PlexOptimizeQueue {
+        try JSONDecoder().decode(PlexOptimizeQueue.self, from: Data(json.utf8))
+    }
+    #expect(try queue(#"{"MediaContainer":{"size":0}}"#).job(titled: "Fixture") == .absent)
+    #expect(try queue(#"{"MediaContainer":{"size":0,"Item":[]}}"#).job(titled: "Fixture") == .absent)
+    for unproven in [#"{"MediaContainer":{"size":2}}"#, #"{"MediaContainer":{}}"#, "{}",
+                     #"{"MediaContainer":{"size":0,"Item":{}}}"#] {
+        #expect(throws: DecodingError.self) { try queue(unproven) }
+    }
+}
+
+@Test func recordedOptimizeQueueFindsTheJobByItsExactTitle() throws {
+    let json = #"""
+    {"MediaContainer":{"size":2,"Item":[
+     {"composite":"/playlists/9/items/1/composite/1","id":1,"type":42,"title":"Fixture [Labstream aaaa0001]","target":"Custom: Universal TV",
+      "Status":{"itemsCount":1,"itemsCompleteCount":0,"itemsSuccessfulCount":0,"totalSize":0,"state":"pending"},
+      "MediaSettings":{"videoQuality":60,"videoBitrate":8000,"maxVideoBitrate":8000,"subtitles":"auto","advancedSubtitles":"auto","videoResolution":"1920x1080"},
+      "Policy":{"scope":"all","unwatched":false},"Location":{"uri":"library://fixture/item/%2Flibrary%2Fmetadata%2F5","librarySectionID":1},"Device":{"profile":"Universal TV"}},
+     {"id":2,"type":42,"title":"Fixture [Labstream aaaa0002]","Status":{"itemsCount":1,"itemsCompleteCount":0,"itemsSuccessfulCount":0,"totalSize":0,"state":"pending"}}]}}
+    """#
+    let queue = try JSONDecoder().decode(PlexOptimizeQueue.self, from: Data(json.utf8))
+    #expect(queue.job(titled: "Fixture [Labstream aaaa0001]") == .unfinished(itemID: 1))
+    #expect(queue.job(titled: "Fixture [Labstream aaaa0002]") == .unfinished(itemID: 2))
+    #expect(queue.job(titled: "Fixture") == .absent)
+    let cleanup = try JSONDecoder().decode(BackgroundProcessingItems.self, from: Data(json.utf8))
+    #expect(cleanup.cleanupOutcome(queueTitle: "Fixture [Labstream aaaa0002]") == .cancellable(id: "2"))
+}
+
+/// Both ways Plex reports a failed job, as recorded.
+@Test func recordedFailedOptimizeJobsAreFailed() throws {
+    let json = #"""
+    {"MediaContainer":{"size":2,"Item":[
+     {"id":6,"type":42,"title":"refused","Status":{"itemsCount":0,"itemsCompleteCount":0,"itemsSuccessfulCount":0,"totalSize":0,"state":"failed","failureCode":"invalidPath","failure":"The path is invalid"}},
+     {"id":3,"type":42,"title":"unwritable","Status":{"itemsCount":1,"itemsCompleteCount":1,"itemsSuccessfulCount":0,"itemsFailedCount":1,"totalSize":0,"state":"complete"}}]}}
+    """#
+    let queue = try JSONDecoder().decode(PlexOptimizeQueue.self, from: Data(json.utf8))
+    for title in ["refused", "unwritable"] {
+        #expect(queue.item(titled: title)?.status?.outcome == .failed, "the poller stops at once")
+        #expect(queue.job(titled: title) == .failed)
+    }
+    #expect(queue.item(titled: "refused")?.status?.failureCode == "invalidPath")
+    #expect(queue.item(titled: "unwritable")?.status?.failureCode == nil)
+    // Only a refused job's entry is removed. The other looks finished, so cleanup leaves it.
+    let cleanup = try JSONDecoder().decode(BackgroundProcessingItems.self, from: Data(json.utf8))
+    #expect(cleanup.cleanupOutcome(queueTitle: "refused") == .cancellable(id: "6"))
+    #expect(cleanup.cleanupOutcome(queueTitle: "unwritable") == .completed)
+}

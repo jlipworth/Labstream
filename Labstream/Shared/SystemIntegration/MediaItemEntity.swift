@@ -76,7 +76,7 @@ struct MediaItemEntityQuery: EntityStringQuery {
             let routeKey = MediaSearchIdentifier.routeKey(from: identifier)
             guard routeKey.backend == ctx.backend else { continue }
             if let namespace = routeKey.serverNamespace,
-               namespace != BackendScopedMediaID.serverNamespace(ctx.server) {
+               !appModel.isServerNamespace(namespace, for: ctx.backend) {
                 continue
             }
             let result = await DetailMetadataLoader.load(ratingKey: routeKey.ratingKey,
@@ -139,9 +139,7 @@ struct MediaItemEntityQuery: EntityStringQuery {
 
 @MainActor
 private func plexBrowseService(context: SystemEntryRouter.BrowseContext) -> PlexBrowseService? {
-    try? PlexBrowseService(
-        session: BackendSession(kind: .plex, baseURL: context.server, token: context.token),
-        identity: context.identity,
-        client: context.client
-    )
+    guard let appModel = SystemEntryRouter.shared.appModel,
+          let session = appModel.backendSession(for: .plex) else { return nil }
+    return try? PlexBrowseService(session: session, identity: context.identity, appModel: appModel)
 }
