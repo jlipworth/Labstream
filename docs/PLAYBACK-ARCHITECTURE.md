@@ -656,8 +656,8 @@ offline rows, offline player art, and `AVPlayerItem` external metadata on platfo
 is available, from the same exact authenticated/local flight and cost-cache boundary. macOS
 publishes Now Playing artwork through `VideoNowPlayingCore` rather than `AVPlayerItem.externalMetadata`.
 Completed image values cross the immutable
-CGImage-backed `DecodedImage` boundary; original encoded bytes are retained only for
-`AVMetadataItem` artwork, and AppKit/UIKit images are created only at native publication bridges.
+CGImage-backed `DecodedImage` boundary; original encoded bytes are returned only for
+`AVMetadataItem` artwork, which asks for them, and AppKit/UIKit images are created only at native publication bridges.
 Video and visionOS metadata completion additionally requires the exact descriptor, pipeline,
 playback generation, and current `AVPlayerItem`; stale success/failure callbacks cannot overwrite a
 replacement item.

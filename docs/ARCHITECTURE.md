@@ -287,8 +287,11 @@ requested pixels; local descriptors replace auth authority with an opaque persis
 monotonic poster generation. The actor core joins exact requests, gives each waiter independent
 cancellation, schedules at most four active loads per canonical origin with priority, downsamples
 and eagerly decodes through ImageIO off the main actor, and bounds compressed, decoded, and
-definitive-4xx negative caches by cost. Its ephemeral remote transport disables URL cache, cookies,
-and credential storage. `PosterImage`, music/video system Now Playing (including visionOS scoped
+definitive-4xx negative caches by cost. The decoded cache keeps only pixels. The player's
+`AVPlayerItem` artwork asks for the original bytes, which come from the compressed cache or a new
+load. An image whose bytes are already in memory decodes in its own four slots, so it never waits for
+downloads. The ephemeral remote transport disables URL cache, cookies, and credential storage.
+`PosterImage`, music/video system Now Playing (including visionOS scoped
 metadata), `AVPlayerItem` external metadata, offline rows, and offline player artwork all use this
 pipeline; native framework bridges receive only completed `DecodedImage` or original encoded bytes.
 Asynchronous success and terminal-failure publication is fenced by the exact descriptor, pipeline

@@ -139,7 +139,8 @@ final class DownloadTestFiles: Sendable {
         backgroundCompletionRegistry: BackgroundDownloadCompletionRegistry = BackgroundDownloadCompletionRegistry(),
         registerForBackgroundEvents: Bool = true,
         preferencesDefaults: UserDefaults? = nil,
-        startupIndexDeadline: @escaping @Sendable () -> DownloadStoreDeadline = { .after(30) }
+        startupIndexDeadline: @escaping @Sendable () -> DownloadStoreDeadline = { .after(30) },
+        downloadClock: @escaping () -> DownloadClockReading = { .current() }
     ) -> DownloadManager {
         let ownedDefaults = preferencesDefaults == nil ? TestUserDefaults() : nil
         let resolvedDefaults = preferencesDefaults ?? ownedDefaults!.defaults
@@ -148,7 +149,7 @@ final class DownloadTestFiles: Sendable {
             cleanupIntentJournal: cleanupIntentJournal, sideAssetFetchCoordinator: sideAssetFetchCoordinator,
             backgroundCompletionRegistry: backgroundCompletionRegistry,
             registerForBackgroundEvents: registerForBackgroundEvents, preferencesDefaults: resolvedDefaults,
-            startupIndexDeadline: startupIndexDeadline)
+            startupIndexDeadline: startupIndexDeadline, downloadClock: downloadClock)
         let path = manager.store.directory.standardizedFileURL.path
         guard let owner = scopes.withLock({ scopes in
             scopes.filter { path.hasPrefix($0.key + "/") }

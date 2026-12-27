@@ -378,6 +378,7 @@ App files below are under `Labstream/Capabilities/Downloads/`; pure policy files
 | `Core/StaticRangeTransferConfiguration.swift` | Static-range train sizing: 512 MiB closed segments and per-row depth. |
 | `StaticRangeSupportPolicies.swift` (`StaticRangeTaskHealthPolicy`) | Process-local #409 foreground range-reissue experiment: settle, active window, rate and discard bounds. |
 | `DownloadAggregateRateEstimator.swift` | Header aggregate speed from common-interval delegate observations (#379/#406). `DownloadLiveRangeProgressPolicy.swift` keeps samples across Range segment boundaries (#416). |
+| `DownloadElapsedTime.swift` | The clock for download speed and stall decisions: unaffected by system clock changes, reports time asleep, never saved (#510). |
 | `Core/OrderedAsyncWorkCoordinator.swift` | Per-key serial async work with exactly-once, in-order completions. |
 | `Core/CompletedSideAssetInventory.swift` and `Core/DownloadManager+ResumePresence.swift` | Observation-only side-asset and resume-presence evidence; neither grants publication authority. |
 | `DownloadBackgroundTransferPolicies.swift` (`BackgroundReattachTaskGatePolicy`) | Rejects paused, halted or stale task adoption without reviving the row. |
