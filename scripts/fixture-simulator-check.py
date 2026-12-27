@@ -124,13 +124,14 @@ def main() -> int:
                 if subprocess.run([*common, "build-for-testing"], cwd=REPO, stdout=log, stderr=log, pass_fds=(lease,)).returncode:
                     raise SystemExit(f"Build failed. See {log.name}")
     # Look for other simulators while holding the lease, so none can start in between.
-    with acquire(default_path(), lane, LEASE_WAIT_SECONDS):
+    result = {}
+    with acquire(default_path(), lane, LEASE_WAIT_SECONDS, result):
         active = active_simulators()
         if active.pop(simulator, None):  # Left on by an earlier step in this worktree.
             output("xcrun", "simctl", "shutdown", simulator)
         if active:
             raise SystemExit(f"{', '.join(active.values())} is active. Wait for its owner, then rerun with --skip-build.")
-        output(SERVERS, "rewind")
+        subprocess.run([SERVERS, "rewind"], check=True)  # Shows its message when it waits for another command.
         environment = runner_environment()
         arguments = [environment[f"TEST_RUNNER_LABSTREAM_FIXTURE_ARGS_{name}"].split() for name in ("PLEX", "JELLYFIN", "EMBY")]
         containers = Path.home() / f"Library/Developer/CoreSimulator/Devices/{simulator}/data/Containers/Data/Application"
@@ -139,7 +140,7 @@ def main() -> int:
         if args.platform == "visionos":  # Screenshots taken inside a visionOS test are black.
             environment |= ui_checkpoint_driver.runner_environment({ui_checkpoint_driver.CHECKPOINT_ENV: str(checkpoints)})
         try:
-            code, _ = ui_checkpoint_driver.run(
+            result["exit_code"], _ = ui_checkpoint_driver.run(
                 [*common, "-resultBundlePath", str(results / "result.xcresult"), "test-without-building"],
                 checkpoint_dir=checkpoints, on_checkpoint=capture, log_path=results / "test-without-building.log",
                 env=environment, cwd=REPO)
@@ -154,7 +155,7 @@ def main() -> int:
         print(f"  {failure['testName']}: {failure['failureText']}")
     print(f"Screenshots and logs: {results}")
     # A skipped test means the servers or arguments never reached it.
-    return 1 if code or summary["skippedTests"] or not summary["passedTests"] else 0
+    return 1 if result["exit_code"] or summary["skippedTests"] or not summary["passedTests"] else 0
 
 
 if __name__ == "__main__":

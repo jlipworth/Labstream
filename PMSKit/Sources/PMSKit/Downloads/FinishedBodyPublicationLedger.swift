@@ -1,32 +1,34 @@
 import Foundation
 
-/// Who owns the publication of one finished forward-only body.
-public enum ForwardOnlyPublicationOwner: Sendable, Equatable {
+/// Who owns the publication of one finished body.
+public enum FinishedBodyPublicationOwner: Sendable, Equatable {
     /// A publication is queued, waiting for the lease or running.
     case worker
     /// A publication timed out on the lease and waits to be asked again.
     case parkedRetry
 }
 
-/// Who owns the publication of a finished forward-only body, per body.
+/// Who owns the publication of a finished body onto its attempt's working path, per body.
 ///
-/// Between the URLSession temp file and the working path a finished body has exactly one owner
-/// in the process: a worker (a publication that is queued, waiting for the working path's lease
-/// or running), or a parked retry (a publication that could not get the lease before its
-/// deadline and waits to be asked again). `Key` names the body: the path it waits at, which for
-/// a captured body is derived from its attempt. The ledger makes three things true:
+/// Two kinds of body replace the whole working file and so need its lease: a finished
+/// forward-only stream, and the whole file a server sends in answer to a range request
+/// (HTTP 200, #516). Between the URLSession temp file and the working path such a body has
+/// exactly one owner in the process: a worker (a publication that is queued, waiting for the
+/// working path's lease or running), or a parked retry (a publication that could not get the
+/// lease before its deadline and waits to be asked again). `Key` names the body: the path it
+/// waits at. The ledger makes three things true:
 ///
-/// - Only one publication of a body exists at a time. The delegate claims before it moves the
-///   body to its capture path, so launch recovery, which looks for a body at that path, can
-///   never claim the same body in between and queue a second publication.
+/// - Only one publication of a body exists at a time. For a forward-only body the delegate
+///   claims before it moves the body to its capture path, so launch recovery, which looks for a
+///   body at that path, can never claim the same body in between and queue a second publication.
 /// - A claim always has an owner that will act. A worker that times out on the lease parks its
 ///   work here instead of leaving the claim behind with nothing queued.
 /// - A parked retry is woken by the lease release it waited for, or by anyone asking for that
 ///   body again, and becomes a worker again in the same step.
 ///
 /// `Work` is whatever the owner needs to run the publication again. The ledger never runs it.
-public final class ForwardOnlyPublicationLedger<Key: Hashable, Work>: @unchecked Sendable {
-    public typealias Owner = ForwardOnlyPublicationOwner
+public final class FinishedBodyPublicationLedger<Key: Hashable, Work>: @unchecked Sendable {
+    public typealias Owner = FinishedBodyPublicationOwner
 
     private enum Entry {
         case worker
