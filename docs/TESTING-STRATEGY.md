@@ -79,8 +79,10 @@ Create stores with `DownloadTestFiles.store` so startup, artifact workers and in
 are drained before removal, including stores created by detached probes. Use
 `DownloadTestFiles.manager` to stop callbacks and admission work before draining its stores.
 The scope awaits registered asynchronous cleanup before removing its exact root on success,
-throw or early return. XCTest side-asset fixtures use `DownloadFileTestCase`, with an
-instance-owned root and awaited teardown block for the same lifetime guarantee.
+throw or early return. The root is renamed first and then deleted, so a write that arrives late
+from any task or callback has nowhere to land. Do not add removal retries. XCTest side-asset
+fixtures use `DownloadFileTestCase`, with an instance-owned root and awaited teardown block for
+the same lifetime guarantee.
 Register resource teardown with `DownloadTestFiles.onCleanup` before
 throwing startup waits; do not rely on fixture `deinit` or launch an unawaited cleanup task.
 This also keeps fixture debris out of the app temporary-directory range-stash sweep. No

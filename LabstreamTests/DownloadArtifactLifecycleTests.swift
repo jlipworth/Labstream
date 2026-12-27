@@ -33,6 +33,27 @@ struct DownloadArtifactLifecycleTests {
             through: .init(sequence: retry.sequence), timeout: 0.1) == .completed)
     }
 
+    /// A retry can register before the worker reports the older attempt's failure (#734).
+    @Test func failureReportedAfterItsRetryRegisteredDoesNotFailTheBoundary() async throws {
+        let coordinator = DownloadArtifactLifecycleCoordinator()
+        let id = try #require(DownloadAttemptID(rawValue: "a"))
+        let key = DownloadAttemptKey(ratingKey: "plex:late-failure", attemptID: id)
+        let first = coordinator.register(
+            key: key, generation: 1, intentID: UUID(),
+            preparedRevision: .init(revision: 1))
+        let retry = coordinator.register(
+            key: key, generation: 1, intentID: first.intentID,
+            preparedRevision: .init(revision: 2))
+        coordinator.failArtifact(first, errorType: "Late")
+        #expect(await coordinator.resolve(for: first, deadline: .after(1))
+                == .failed(.artifact(errorType: "Late")))
+        let watermark = coordinator.currentWatermark
+        #expect(await coordinator.flush(through: watermark, timeout: 0.01)
+                == .timedOut(sequence: watermark.sequence))
+        coordinator.complete(retry)
+        #expect(await coordinator.flush(through: watermark, timeout: 1) == .completed)
+    }
+
     @Test func concurrentBoundaryWaitersObserveSameFailure() async throws {
         let coordinator = DownloadArtifactLifecycleCoordinator()
         let id = try #require(DownloadAttemptID(rawValue: "a"))
