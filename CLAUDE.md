@@ -156,6 +156,12 @@ existing `NSLog` path) and read the log after the user exercises it — one buil
 two. If `NSLog` is used, never pass a dynamic raw string as its format; use a format such as
 `NSLog("%@", str)`.
 
+**Report unrelated bugs, don't fix them here.** When you confirm a bug outside the current task,
+follow the [triage playbook](.github/triage/PLAYBOOK.md): search for an existing issue, then draft
+a new issue or a comment with new evidence. Say whether you reproduced it or only read it from code.
+Ask before posting unless the maintainer has already authorized you to file. List what you filed
+or drafted in the close-out.
+
 **Keep growing the headless tooling.** Treat `scripts/` (and the in-app probes and hermetic
 tests they drive) as a continuously improved asset. Whenever a task needed a manual, ad hoc, or
 user-driven step that a script, probe, fixture, or hermetic test could have covered, or a bug
