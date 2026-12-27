@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreFoundation
 import Foundation
 import PMSKit
@@ -196,6 +197,77 @@ struct PlaybackFormalModelFindingsTests {
         try #require(await eventually { controller.player.currentItem != nil && !controller.restartInFlight })
         controller.performUserSeek(toMs: 120_000)
         #expect(await !eventually(within: 0.1) { route.count(.decision, .began) > 2 })
+    }
+
+    /// #694: the sixth jump within a minute ended playback. It waits now, for up to ten seconds, and
+    /// nothing the old scene does meanwhile may drop it (`restart/Faithful-JumpFailsAtLimit-off`).
+    @Test("#694: a jump past the restart limit waits, then goes to the latest target")
+    func aJumpPastTheRestartLimitWaitsForTheLatestTarget() async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        defer { controller.stop() }
+        var ended = false
+        controller.onPlaybackEnded = { ended = true }
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil && !controller.restartInFlight })
+        useUpRestarts(of: controller, askedByViewer: true, lastSecondsAgo: 5)
+        controller.lastRestartUptime = nil
+
+        controller.performUserSeek(toMs: 600_000)
+        try #require(await eventually { controller.isJumpWaiting && controller.finalTargetSettleTask != nil })
+        controller.performUserSeek(toMs: 60_000)
+        controller.handleSeekJump()
+        controller.releaseSeekHoldIfLanded()
+        controller.handleTimeControlTransport(status: .playing)
+        NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification,
+                                        object: controller.player.currentItem)
+        controller.handlePlaybackFailure(URLError(.timedOut))
+        controller.handleStallTimeout()
+        controller.upNext.setNextItem(MediaItem(ratingKey: "next", title: "Next", type: "episode"))
+        controller.upNext.show(countdown: 1)
+        controller.updateUpNext(at: 1)
+        #expect(!controller.playbackError.isFailed && !controller.upNext.isShown)
+        #expect(await !eventually(within: 0.3) { route.count(.decision, .began) > 1 || ended })
+        #expect(controller.isJumpWaiting && controller.seekHoldTargetMs == 60_000)
+        #expect(controller.currentResumeMs == 60_000)           // The timeline, not the old scene's clock.
+        #expect(controller.resolvedTransportStatus() == .buffering)
+
+        #expect(await eventually(within: 15) { route.count(.decision, .began) == 2 })
+        #expect(route.events.value.last { $0.kind == .decision && $0.phase == .began }?.offset == "60")
+        #expect(!controller.isJumpWaiting && !controller.playbackError.isFailed)
+        #expect(FinalTargetRebuildPolicy.longestWaitSeconds < controller.maxSeekHoldSeconds)
+    }
+
+    @Test("#694: restarts nobody asked for still end in an error that names the cause")
+    func unattendedRestartsStopWithTheirOwnError() async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        defer { controller.stop() }
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil && !controller.restartInFlight })
+        useUpRestarts(of: controller, askedByViewer: false, lastSecondsAgo: 15)
+        controller.beginFinalTargetRebuild(.init(offsetMs: 600_000, askedByViewer: false))
+        #expect(controller.playbackError.failure?.code == .restartLimitReached)
+        #expect(controller.playbackError.message?.contains("keeps falling behind the server") == true)
+
+        controller.makeRecoveryClient = { PlexClient(session: route.session, identity: $0) }
+        controller.retry()
+        try #require(await eventually { controller.player.currentItem != nil && !controller.playbackError.isFailed })
+        controller.beginFinalTargetRebuild(.init(offsetMs: 600_000, askedByViewer: false))
+        #expect(!controller.playbackError.isFailed)
+    }
+
+    private func useUpRestarts(of controller: PlaybackController, askedByViewer: Bool, lastSecondsAgo: Double) {
+        let last = ProcessInfo.processInfo.systemUptime - lastSecondsAgo
+        for age in [40.0, 30, 20, 10, 0] {
+            let decision = controller.finalTargetRebuildPolicy.beginRebuild(
+                .init(offsetMs: 1, askedByViewer: askedByViewer), now: last - age)
+            guard case .start(let generation, _) = decision else {
+                Issue.record("Setup restart was refused: \(decision)")
+                return
+            }
+            controller.finalTargetRebuildPolicy.finishRebuild(generation: generation)
+        }
     }
 
     /// Plex-LateStopPilesUp, pile-up half (#529). The restart's stop of the old transcode is
@@ -677,49 +749,158 @@ struct PlaybackFormalModelFindingsTests {
             onStopAcknowledged: { await acknowledged() })
     }
 
-    /// Jellyfin-ConsentClobbersDidStop (#531). The consent request awaits the old session's
+    /// Jellyfin-ConsentClobbersDidStop (#531, fixed). The consent request awaits the old session's
     /// stop; a quality change reopens and attaches a new session on the same shared session
-    /// object; the consent continuation then sets `didStop = true` before its generation guard,
-    /// and Close skips the new session's stop
-    /// (`jellyfin/Finding-ConsentClobbersDidStop.cfg`, `NoOrphans`).
-    @Test("#531: Close stops the session attached while consent awaited the old stop")
-    func closeStopsTheSessionAttachedWhileConsentAwaitedTheOldStop() async throws {
+    /// object. The consent continuation used to set `didStop = true` on that object after its
+    /// await, so Close skipped the new session's stop. The stop is now recorded as it is handed
+    /// over (`jellyfin/Faithful-ConsentClobbersDidStop-off.cfg` and its `-PlayerFailure` route,
+    /// `NoOrphans`), so the reopen does not send it again either (`StopsNotRepeated`).
+    @Test("#531: Close stops the session attached while consent awaited the old stop",
+          arguments: ConsentRoute.allCases)
+    func closeStopsTheSessionAttachedWhileConsentAwaitedTheOldStop(route: ConsentRoute) async throws {
         let log = EventLog()
         let gate = TestGate()
-        let streamURL = try #require(URL(string: "https://192.0.2.10/videos/fixture/master.m3u8"))
-        let session = MediaBrowserPlaybackSession(
-            streamURL: streamURL, backend: .jellyfin, backendLabel: "Jellyfin", httpHeaders: [:],
-            playSessionID: "session-0", sourceMetadata: .init(videoCodec: "unsupported"),
-            playMethod: .transcode, transcodeReasons: ["VideoCodecNotSupported"],
-            progressSession: nil, onStop: { log.append("legacy-stop-0") },
-            reopener: { request in
-                log.append("negotiate-\(request.bitrateKbps)")
-                return RemoteStreamOpenResult(url: streamURL, headers: [:], playSessionId: "session-1",
-                                              onStop: { log.append("legacy-stop-1") },
-                                              onStopAndWait: { log.append("stop-1") })
-            },
-            onStopAndWait: {
-                log.append("stop-0-begin")
-                await gate.wait()
-                log.append("stop-0-end")
-            })
+        let session = try consentSession(route: route, log: log, gate: gate)
         let controller = makeMediaBrowserController(session: session, maxVideoBitrateKbps: 0)
-        controller.finalTargetSettleNanos = 50_000_000
-        controller.start()
-        try #require(await eventually { log.items.contains("stop-0-begin") }, "consent never stopped the old session")
+        try await beginConsentStop(controller, route: route, log: log)
         controller.reload(bitrateKbps: 4000)
         try #require(await eventually { session.playSessionID == "session-1" && !session.didStop },
                      "the reopened session never attached")
         await gate.open()
         try #require(await eventually { log.items.contains("stop-0-end") })
-        // The consent continuation resumes on the main actor; today it marks the session
-        // stopped. Bounded so a fixed controller (which never writes it) is not held long.
-        _ = await eventually(within: 0.5) { session.didStop }
+        // The consent continuation resumes on the main actor after the stop. Give it time to run.
+        #expect(await !eventually(within: 0.5) { session.didStop },
+                "the old consent request marked the attached session stopped")
+        #expect(!log.items.contains("stop-1"), "the playing session was stopped: \(log.items)")
         controller.stop()
         await controller.waitForPendingStopRequests()
-        withKnownIssue("TLA+ finding Jellyfin-ConsentClobbersDidStop (#531): the consent request marks the newer session stopped, so Close never stops it") {
-            #expect(log.items.contains("stop-1"), "Close did not stop the attached session: \(log.items)")
+        #expect(log.stops == ["stop-0-begin", "stop-0-end", "stop-1"])
+    }
+
+    /// #531: Close while the consent request awaits the stop cancels the request. The stop it
+    /// handed over still reaches the server, uncancelled, once, and Close's cleanup joins it.
+    @Test("#531: Close during the consent stop joins it and sends no second one",
+          arguments: ConsentRoute.allCases)
+    func closeDuringTheConsentStopJoinsIt(route: ConsentRoute) async throws {
+        let log = EventLog()
+        let gate = TestGate()
+        let session = try consentSession(route: route, log: log, gate: gate)
+        let controller = makeMediaBrowserController(session: session, maxVideoBitrateKbps: 0)
+        try await beginConsentStop(controller, route: route, log: log)
+        controller.stop()
+        var joined = false
+        let join = Task { @MainActor in
+            await controller.waitForPendingStopRequests()
+            joined = true
         }
+        #expect(await !eventually(within: 0.2) { joined }, "Close did not join the consent request's stop")
+        await gate.open()
+        await join.value
+        #expect(log.stops == ["stop-0-begin", "stop-0-end"])
+        #expect(!controller.videoTranscodeConsent.isPending)
+    }
+
+    /// #531: a reopen that needs consent too replaces the waiting request. It sends no second
+    /// stop, and still shows its choice only once the old session's stop has finished.
+    @Test("#531: a replacing consent request waits for the stop already sent")
+    func aReplacingConsentRequestWaitsForTheStopAlreadySent() async throws {
+        let log = EventLog()
+        let gate = TestGate()
+        let session = try consentSession(route: .start, log: log, gate: gate)
+        let controller = makeMediaBrowserController(session: session, maxVideoBitrateKbps: 0)
+        try await beginConsentStop(controller, route: .start, log: log)
+        controller.reopenRemoteStream(offsetMs: 300_000, bitrateKbps: 0)
+        try #require(await eventually { log.items.contains("negotiate-0") })
+        #expect(await !eventually(within: 0.3) { controller.videoTranscodeConsent.isPending },
+                "the choice showed before the old session's stop finished")
+        await gate.open()
+        #expect(await eventually { controller.videoTranscodeConsent.isPending })
+        #expect(await eventually { log.stops == ["stop-0-begin", "stop-0-end", "stop-1"] })
+        controller.stop()
+        await controller.waitForPendingStopRequests()
+        #expect(log.stops == ["stop-0-begin", "stop-0-end", "stop-1"])
+    }
+
+    /// #531 with #539: a failure after the consent request sent the stop tracks that stop's answer.
+    /// If it was not confirmed, Retry re-sends it before it negotiates a replacement.
+    @Test("#531: Retry re-sends a consent request's unconfirmed stop", arguments: [false, true])
+    func retryResendsAnUnconfirmedConsentStop(declined: Bool) async throws {
+        let log = EventLog()
+        let gate = TestGate()
+        let streamURL = try #require(URL(string: "https://192.0.2.10/videos/fixture/master.m3u8"))
+        let session = jellyfinSession(streamURL: streamURL, log: log, reopen: { _ in
+            log.append("negotiate")
+            throw PlaybackFailure(code: .authenticationRequired)
+        }) {
+            log.append("stop-0")
+            guard log.count("stop-0") == 1 else { return true }
+            await gate.wait()
+            return false
+        }
+        session.sourceMetadata = .init(videoCodec: "unsupported")
+        session.transcodeReasons = ["VideoCodecNotSupported"]
+        let controller = makeMediaBrowserController(session: session, maxVideoBitrateKbps: 0)
+        defer { controller.stop() }
+        controller.start()
+        try #require(await eventually { log.count("stop-0") == 1 }, "consent never stopped the old session")
+        if declined {
+            await gate.open()
+            try #require(await eventually { controller.videoTranscodeConsent.isPending })
+            controller.declineVideoTranscoding(generation: try #require(controller.videoTranscodeConsent.generation))
+        } else {
+            // The change's own negotiation fails while the consent request's stop is unanswered.
+            controller.reload(bitrateKbps: 4000)
+        }
+        try #require(await eventually { controller.playbackError.isFailed })
+        await gate.open()
+        await controller.waitForPendingStopRequests()
+        let before = log.items
+        try #require(log.count("stop-0") == 1)
+        controller.retry()
+        #expect(await eventually { log.items.count >= before.count + 2 })
+        #expect(Array(log.items.dropFirst(before.count).prefix(2)) == ["stop-0", "negotiate"])
+    }
+
+    /// The two routes to a consent request: the first start's stream needs encoding, or the
+    /// attached stream fails to play (`handlePlaybackFailure`).
+    enum ConsentRoute: CaseIterable { case start, playbackFailure }
+
+    /// A Jellyfin session whose stop waits on `gate`. It records "stop-0-cancelled" if the
+    /// task sending it was cancelled, which would abort the real request.
+    private func consentSession(route: ConsentRoute, log: EventLog,
+                                gate: TestGate) throws -> MediaBrowserPlaybackSession {
+        let streamURL = try #require(URL(string: "https://192.0.2.10/videos/fixture/master.m3u8"))
+        return MediaBrowserPlaybackSession(
+            streamURL: streamURL, backend: .jellyfin, backendLabel: "Jellyfin", httpHeaders: [:],
+            playSessionID: "session-0", sourceMetadata: .init(videoCodec: "unsupported"),
+            playMethod: route == .start ? .transcode : .directPlay,
+            transcodeReasons: route == .start ? ["VideoCodecNotSupported"] : [],
+            progressSession: nil, onStop: { log.append("stop-0-legacy") },
+            reopener: { request in
+                log.append("negotiate-\(request.bitrateKbps)")
+                return RemoteStreamOpenResult(url: streamURL, headers: [:], playSessionId: "session-1",
+                                              playMethod: .transcode,
+                                              transcodeReasons: ["VideoCodecNotSupported"],
+                                              onStop: { log.append("stop-1-legacy") },
+                                              onStopAndWait: { log.append("stop-1") })
+            },
+            onStopAndWait: {
+                log.append("stop-0-begin")
+                await gate.wait()
+                log.append(Task.isCancelled ? "stop-0-cancelled" : "stop-0-end")
+            })
+    }
+
+    /// Start `controller` and hold its consent request at the old session's stop.
+    private func beginConsentStop(_ controller: PlaybackController, route: ConsentRoute,
+                                  log: EventLog) async throws {
+        controller.start()
+        if route == .playbackFailure {
+            try #require(await eventually { controller.player.currentItem != nil }, "the first stream never attached")
+            controller.handlePlaybackFailure(URLError(.cannotDecodeContentData))
+        }
+        try #require(await eventually { log.items.contains("stop-0-begin") },
+                     "consent never stopped the old session")
     }
 
     /// Jellyfin-ThirdEncoder (#532). Jellyfin replaces first. The prior session's stop used to wait
@@ -878,6 +1059,7 @@ private final class EventLog {
     private(set) var items: [String] = []
     func append(_ item: String) { items.append(item) }
     func count(_ item: String) -> Int { items.filter { $0 == item }.count }
+    var stops: [String] { items.filter { $0.hasPrefix("stop-") } }
 }
 
 /// Records every Plex control-plane request a controller sends and can hold the responses of

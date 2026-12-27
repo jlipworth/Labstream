@@ -431,6 +431,9 @@ final class PlaybackController {
     /// Labstream backgrounds/resigns active, but PiP/AirPlay sessions are allowed to continue.
     var shouldContinueOnBackground: @MainActor () -> Bool = { false }
 
+    /// The skip buttons of Picture in Picture seek the player directly, so the app sees only a time jump.
+    var isPictureInPictureActive: @MainActor () -> Bool = { false }
+
     /// Audio-session config + interruption / route-change / background handling (#17, P5).
     /// Activated and observer-registered once per controller lifetime (both idempotent
     /// across a Quality reload); torn down in `stop()`.
@@ -625,6 +628,8 @@ final class PlaybackController {
             }
             return
         }
+        // The old scene still plays, and its clock is past the target of every jump back.
+        guard !isJumpWaiting else { return }
         let secs = player.currentTime().seconds
         guard secs.isFinite, secs > 0 else { return }
         let liveMs = Int(secs * 1000)
@@ -648,6 +653,8 @@ final class PlaybackController {
     /// while `pendingResumeMs` still contains the old resume/seek target, and the chrome must not
     /// stay pinned to that stale value.
     var currentResumeMs: Int {
+        // The old scene still plays while a jump waits, but the viewer has already left it.
+        if isJumpWaiting, let seekHoldTargetMs { return seekHoldTargetMs }
         if let live = livePlaybackClockMs {
             rememberTrustworthyPlaybackPosition(live,
                                                 cause: .currentResumeLive,
@@ -1435,6 +1442,7 @@ final class PlaybackController {
                                                                     didAlreadyStop: session.didStop) {
         case .stop:
             session.didStop = true
+            session.consentStop = nil
             if tracksFailedAttempt, let stop = session.onStopAcknowledged {
                 let sessionStop: @MainActor () async -> Bool = { await stop() }
                 failedAttemptSessionStop = sessionStop
@@ -1447,7 +1455,13 @@ final class PlaybackController {
                 session.onStop?()
             }
         case .skip:
-            return
+            // A consent request already sent this session's stop. Its answer is this failure's, so
+            // Retry re-sends it if it was not confirmed (#539).
+            guard tracksFailedAttempt, let sent = session.consentStop,
+                  let stop = session.onStopAcknowledged else { return }
+            session.consentStop = nil
+            failedAttemptSessionStop = { await stop() }
+            trackFailedAttemptStop { await sent.value }
         }
     }
 
@@ -1669,11 +1683,25 @@ final class PlaybackController {
                     surfaceFailure(PlaybackFailure(code: .priorSessionStopUnconfirmed))
                     return
                 }
-            } else if !session.didStop {
-                if let stop = session.onStopAndWait { await stop() }
-                else if let stop = session.onStopAcknowledged { _ = await stop() }
-                else { session.onStop?() }
-                session.didStop = true
+            } else {
+                if !session.didStop {
+                    // Record the stop now, not after the await: a reopen meanwhile attaches its
+                    // session to this same object (#531). The stop gets its own task because
+                    // cancelling this request would abort it, and nothing sends it again.
+                    session.didStop = true
+                    let andWait = session.onStopAndWait
+                    let acknowledged = session.onStopAcknowledged
+                    let onStop = session.onStop
+                    let stop = Task {
+                        if let acknowledged { return await acknowledged() }
+                        if let andWait { await andWait() } else { onStop?() }
+                        return true
+                    }
+                    session.consentStop = stop
+                    pendingStopTasks.append(Task { _ = await stop.value })
+                }
+                // A request that replaced this one waits for the same stop before its choice.
+                _ = await session.consentStop?.value
             }
         }
         guard !Task.isCancelled, generation == playbackGeneration else { return }
@@ -1718,6 +1746,7 @@ final class PlaybackController {
         // (didSeek), a fresh readiness gate, and a clean error surface (P2/P3/P8).
         didSeek = false
         timeline.isReadyForReporting = false
+        timeline.beginAttempt()
         didApplySavedSubtitle = false
         didApplyAudioPreference = false
         hdrProbeConclusive = false
@@ -1861,7 +1890,7 @@ final class PlaybackController {
         // its settle timer, so start it again, or the jump is lost (#528).
         if finalTargetSettleTask != nil, finalTargetSettleGeneration == supersededGeneration,
            let target = finalTargetRebuildPolicy.consumePendingTarget() {
-            scheduleFinalTargetRebuild(toMs: target)
+            scheduleFinalTargetRebuild(target)
         }
     }
 
@@ -2263,6 +2292,7 @@ final class PlaybackController {
                 NSLog("PlaybackController: item error log %d (%@)",
                       event.errorStatusCode,
                       DiagnosticRedactor.errorDomainFamily(event.errorDomain))
+                guard !self.isJumpWaiting else { return }       // The jump replaces this stream.
                 let now = Date()
                 let recentSignals = (playerItem.errorLog()?.events ?? []).filter {
                     guard let date = $0.date else { return false }
@@ -2354,6 +2384,9 @@ final class PlaybackController {
                                                              cause: .periodicLive,
                                                              allowsNearZero: false)
                 }
+                // Read the player now: this callback may have been queued before the end.
+                self.timeline.continueAfterEndIfPlaying(status: self.player.timeControlStatus,
+                                                        positionMs: self.rawPlayerClockMs ?? 0)
                 self.updateSkipMarker(at: time.seconds)
                 // Drive the Up Next card (#15) off the same fine-grained observer.
                 self.updateUpNext(at: time.seconds)
@@ -2397,6 +2430,8 @@ final class PlaybackController {
                                                       observedPlaybackGeneration: observedPlaybackGeneration)
                     return
                 }
+                // The old scene ran out before a waiting jump could replace it. The film goes on there.
+                guard !self.isJumpWaiting else { return }
                 // FINDING 7: a seek landing at/near EOF can play straight to the end without the
                 // live clock crossing `target - slack` (and possibly without a distinct `.playing`
                 // transition the hold observer catches). Reaching end-of-time is a definitive
@@ -2407,7 +2442,7 @@ final class PlaybackController {
                 self.recordPlaybackDiagnostic("playback.ended", fields: [
                     "resume": .millisecondsBucket(self.currentResumeMs),
                 ])
-                self.timeline.report(state: .stopped, force: true)
+                self.timeline.reportEnd()
                 self.recordLocalPlaybackPosition()
                 self.timeline.scrobble(trigger: .playedToEnd)
                 // Play-to-end with a resolved, un-cancelled next item: autoplay it (#15).
@@ -2493,7 +2528,7 @@ final class PlaybackController {
         // resumed wherever it landed, so release the hold immediately. Independent of the clock
         // threshold; the ceiling remains only as a last-ditch backstop. Cheap no-op when not
         // seeking (clearSeekHold's own guard handles that).
-        if status == .playing, isSeeking {
+        if status == .playing, isSeeking, !isJumpWaiting {
             NSLog("PlaybackController: seek hold released by timeControlStatus=.playing (target=%@)",
                   seekHoldTargetMs.map { String($0) } ?? "nil")
             setSeeking(false)
@@ -2541,7 +2576,9 @@ final class PlaybackController {
             case .manual:
                 skipMarker.set(kind: match.kind, seekTargetSeconds: match.endSeconds)
             case .automatic:
-                performUserSeek(toMs: Int(match.endSeconds * 1000))
+                // The old scene can reach an intro while a jump waits.
+                guard !isJumpWaiting else { return }
+                performUserSeek(toMs: Int(match.endSeconds * 1000), askedByViewer: false)
                 skipMarker.clear()
             }
         } else if skipMarker.active != nil {
@@ -2634,6 +2671,14 @@ final class PlaybackController {
     /// present, else the last `upNextTailSeconds` — and ticks the countdown once per second
     /// while shown. At zero (or on play-to-end) it advances, unless the user cancelled.
     func updateUpNext(at seconds: Double) {
+        // The old scene can reach the credits after the viewer jumped away from them.
+        guard !isJumpWaiting else {
+            if upNext.isShown {
+                upNext.hide()
+                upNextLastCountdownSecond = -1
+            }
+            return
+        }
         // Nothing to show if there's no resolved next item or the user dismissed it.
         guard upNext.nextItem != nil, !upNext.isCancelled, autoPlayUpNextEnabled else { return }
         guard seconds.isFinite else { return }

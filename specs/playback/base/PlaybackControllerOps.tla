@@ -28,7 +28,7 @@
 (*   seekHold[c]      PlaybackSeekHold: its latest generation and whether  *)
 (*                    the scrubber is held.  This generation is the        *)
 (*                    hold's own, not gen[c].                              *)
-(*   budget[c]        restarts SeekRestartBudget still allows.             *)
+(*   budget[c]        jumps that may still restart without a longer wait.  *)
 (*   paused[c]        the user asked for pause.                            *)
 (*   proxy[c]         the remote HLS proxy: `slot` is the generation of    *)
 (*                    the proxy in remoteHLSProxy (0 for nil), `live`      *)
