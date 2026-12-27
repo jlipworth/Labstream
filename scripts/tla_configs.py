@@ -524,23 +524,19 @@ def resolve_targets(
             dir_modules = sorted(path.rglob("*.tla"))
             modules.extend(dir_modules)
             configs.extend(iter_configs(path))
-            # Shared base/ modules also pull in sibling-folder configs that target them.
+            # An area scan already includes sibling configs. Only a directly selected
+            # base/ directory needs to look outside the tree we just read.
             for mod in dir_modules:
-                if mod.parent.name == "base":
+                if mod.parent == path and path.name == "base":
                     configs.extend(_configs_for_module(mod))
         elif path.is_file() and path.name == MANIFEST_NAME:
             configs.extend(iter_folder_configs(path.parent))
-        elif path.is_file() and path.suffix == ".cfg":
-            # Also detect standalone/manifest conflict in the same folder.
+        elif path.suffix == ".cfg" and (path.is_file() or (path.parent / MANIFEST_NAME).is_file()):
+            # Resolve both standalone and manifest entries together to catch name conflicts.
             folder_cfgs = {c.name: c for c in iter_folder_configs(path.parent)}
-            cfg = folder_cfgs[path.stem]
-            configs.append(cfg)
-            named_logical.add(cfg.logical_path)
-        elif path.suffix == ".cfg" and (path.parent / MANIFEST_NAME).is_file():
-            manifest_cfgs = {c.name: c for c in iter_folder_configs(path.parent)}
-            if path.stem not in manifest_cfgs:
+            if path.stem not in folder_cfgs:
                 raise ConfigError(f"no such spec, config or directory: {raw}")
-            cfg = manifest_cfgs[path.stem]
+            cfg = folder_cfgs[path.stem]
             configs.append(cfg)
             named_logical.add(cfg.logical_path)
         elif path.is_file() and path.suffix == ".tla":
@@ -551,9 +547,7 @@ def resolve_targets(
 
     unique_cfgs: dict[str, ResolvedConfig] = {}
     for cfg in configs:
-        key = cfg.logical_path.as_posix()
-        if key not in unique_cfgs:
-            unique_cfgs[key] = cfg
+        unique_cfgs.setdefault(cfg.logical_path.as_posix(), cfg)
 
     # Collect referenced modules BEFORE tier filtering so e.g. --deep-only on a folder or
     # manifest with zero deep configs still parses its module and succeeds with empty list.

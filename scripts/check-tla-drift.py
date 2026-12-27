@@ -122,14 +122,15 @@ def config_module(tree: CommitTree, config: str) -> str:
 
 
 def _manifest_entries(tree: CommitTree, manifest: str) -> dict[str, tuple[str, str]]:
+    if not tree.exists(manifest):
+        return {}
     try:
         return tla_configs.manifest_effective_entries(manifest, tree.read(manifest), tree.exists)
     except tla_configs.ConfigError as exc:
         raise DriftError(str(exc)) from exc
 
 
-def spec_artifacts(head: CommitTree, base: CommitTree | None = None,
-                   changed: set[str] = frozenset()) -> dict[str, set[str]]:
+def spec_artifacts(head: CommitTree, base: CommitTree, changed: set[str]) -> dict[str, set[str]]:
     """Module (at the head commit) -> the paths whose change counts as changing it.
 
     Follow EXTENDS and INSTANCE from each owner in the head commit. Compare configs
@@ -143,30 +144,23 @@ def spec_artifacts(head: CommitTree, base: CommitTree | None = None,
         module = config_module(head, config)
         if module in artifacts:
             artifacts[module].add(config)
-    if base is not None:
-        for config in base.spec_files(".cfg"):
-            if config in changed:
-                module = config_module(base, config)
-                if module in artifacts:
-                    artifacts[module].add(config)
+    for config in base.spec_files(".cfg"):
+        if config in changed:
+            module = config_module(base, config)
+            if module in artifacts:
+                artifacts[module].add(config)
 
-    manifest_paths = set(head.spec_files("/configs.json"))
-    if base is not None:
-        manifest_paths |= set(base.spec_files("/configs.json"))
-    for manifest in sorted(manifest_paths):
-        if base is not None and manifest not in changed:
-            continue
-        head_entries = _manifest_entries(head, manifest) if head.exists(manifest) else {}
-        base_entries = _manifest_entries(base, manifest) if (base is not None and base.exists(manifest)) else {}
-        for logical in sorted(set(head_entries) | set(base_entries)):
-            h_val = head_entries.get(logical)
-            b_val = base_entries.get(logical)
-            if base is not None and h_val == b_val:
+    manifests = set(head.spec_files("/configs.json")) | set(base.spec_files("/configs.json"))
+    for manifest in sorted(manifests & changed):
+        after = _manifest_entries(head, manifest)
+        before = _manifest_entries(base, manifest)
+        for logical in sorted(before.keys() | after.keys()):
+            old, new = before.get(logical), after.get(logical)
+            if old == new:
                 continue
-            if h_val is not None and h_val[0] in artifacts:
-                artifacts[h_val[0]].add(manifest)
-            if b_val is not None and b_val[0] in artifacts:
-                artifacts[b_val[0]].add(manifest)
+            for entry in (old, new):
+                if entry is not None and entry[0] in artifacts:
+                    artifacts[entry[0]].add(manifest)
     return artifacts
 
 
