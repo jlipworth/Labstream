@@ -51,7 +51,17 @@ final class DownloadTestFiles: Sendable {
         try await body(try makeDirectory(label, downloadsSubdirectory: downloadsSubdirectory))
     }
 
-    init(parent: URL = FileManager.default.temporaryDirectory) throws {
+    /// `native-test-matrix.py` names a folder for each Mac hosted run, checks that it ends up
+    /// empty and removes it. The marker tells it the tests really used that folder.
+    private static let defaultParent: URL = {
+        guard let path = ProcessInfo.processInfo.environment["LABSTREAM_DOWNLOAD_TEST_ROOT"],
+              !path.isEmpty else { return FileManager.default.temporaryDirectory }
+        let parent = URL(fileURLWithPath: path, isDirectory: true)
+        try? Data().write(to: parent.appendingPathComponent(".used"))
+        return parent
+    }()
+
+    init(parent: URL = DownloadTestFiles.defaultParent) throws {
         root = parent.appendingPathComponent("download-test-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         Self.scopes.withLock { $0[root.standardizedFileURL.path] = self }

@@ -386,7 +386,8 @@ private final class PrepRunnerFixture {
         let events = self.events
         wire = TestLockedBox(Wire(), didChange: { events.signal() })
         transfers = TestLockedBox([], didChange: { events.signal() })
-        directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent("prep-runner-\(UUID().uuidString)")
+        directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent(
+            "prep-runner-\(UUID().uuidString)", isDirectory: true)
         let base = URL(string: "https://\(UUID().uuidString.lowercased()).prep.test.invalid")!
         plexLane = BackendSession(kind: .plex, baseURL: base, token: "initial-fixture", serverID: nil)
         embyLane = BackendSession(kind: .emby, baseURL: base, token: "fixture", userID: "fixture-user", serverID: "fixture-server")
