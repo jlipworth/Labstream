@@ -211,10 +211,14 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
     /// Screenshots only: look for text that is cut off.
     @MainActor
     func testSettingsAtTheLargestTextSize() throws {
-        let app = try openPlaybackSettings("jellyfin", "-UIPreferredContentSizeCategoryName",
-                                           "UICTContentSizeCategoryAccessibilityXXXL")
-        let rows: Set = ["Skip Intro", "Skip Credits", "Use cellular data for downloads"]
-        XCTAssertEqual(try settingsRows(rows, in: app, capturing: "jellyfin-largest-text"), rows)
+        let shared: Set = ["Skip Intro", "Skip Credits", "Use cellular data for downloads"]
+        for (backend, extra) in [("plex", ["Up Next Countdown", "Burn Subtitles"]), ("jellyfin", [])] {
+            let app = try openPlaybackSettings(backend, "-UIPreferredContentSizeCategoryName",
+                                               "UICTContentSizeCategoryAccessibilityXXXL")
+            let rows = shared.union(extra)
+            XCTAssertEqual(try settingsRows(rows, in: app, capturing: "\(backend)-largest-text"), rows)
+            app.terminate()
+        }
     }
 
     @MainActor

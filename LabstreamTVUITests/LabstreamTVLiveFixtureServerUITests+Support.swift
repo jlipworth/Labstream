@@ -20,25 +20,30 @@ extension LabstreamTVLiveFixtureServerUITests {
         for backend in ["plex", "jellyfin"] {
             let app = try launch(fixtureServerApp(backend), backend)
             try openTab("Settings", in: app)
-            var found: Set<String> = [], reachedEnd = false
-            for step in 0..<30 where !reachedEnd {
+            // Rows below the screen can already be in the tree, so move focus to the first row after
+            // Audio & Subtitles instead of stopping once it exists.
+            let end = button("Clear image cache", in: app)
+            var labels: Set<String> = []
+            for step in 0..<40 {
                 remote.press(.down)
                 usleep(400_000)
-                let labels = try visibleLabels(in: app)
-                found.formUnion(plexOnly.filter { title in labels.contains { $0.hasPrefix(title) } })
-                reachedEnd = labels.contains { $0.hasPrefix("Clear image cache") }  // After Audio & Subtitles.
+                labels.formUnion(try allLabels(in: app))
+                let reachedEnd = menuHasFocus(end, in: app)
                 if step % 3 == 2 || reachedEnd { checkpoint(String(format: "settings-%@-%02d", backend, step)) }
+                if reachedEnd { break }
             }
-            XCTAssertTrue(reachedEnd, "\(backend) scrolls past Audio & Subtitles")
+            assertMenuFocus(end, in: app, "\(backend) scrolls past Audio & Subtitles")
+            let found = plexOnly.filter { title in labels.contains { $0.hasPrefix(title) } }
             XCTAssertEqual(found, backend == "plex" ? plexOnly : [], backend)
+            XCTAssertTrue(labels.contains { $0.hasPrefix("Current ") }, "\(backend) Playback footer")
+            XCTAssertFalse(labels.contains { $0.contains("Plex downloads") }, "no skip note without downloads")
             app.terminate()
         }
     }
 
-    private func visibleLabels(in app: XCUIApplication) throws -> [String] {
-        let screen = app.frame
+    private func allLabels(in app: XCUIApplication) throws -> [String] {
         func labels(_ element: any XCUIElementSnapshot) -> [String] {
-            (element.frame.intersects(screen) ? [element.label] : []) + element.children.flatMap(labels)
+            [element.label] + element.children.flatMap(labels)
         }
         return try labels(app.snapshot())
     }
