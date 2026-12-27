@@ -164,11 +164,16 @@ final class AppModel {
     /// Episode lists of recently opened shows. Owned here so every authority change drops them.
     let showEpisodes: ShowEpisodeRepository
 
+    /// The session `MediaBrowserBrowseService` uses for Jellyfin and Emby unless it is given another.
+    /// Tests supply their own to observe the requests made through that service.
+    let mediaBrowserSession: URLSession
+
     init(identity: ClientIdentity,
          activeBackend: MediaBackendKind = .plex,
          token: String? = nil,
          client: PlexClient? = nil,
          watchState: WatchStateRevision = .shared,
+         mediaBrowserSession: URLSession = ServerSession.shared,
          isOnHomeNetwork: @escaping @Sendable (URL) async -> Bool = HomeNetworkResolver.isOnHomeNetwork) {
         showEpisodes = ShowEpisodeRepository(watchState: watchState)
         self.activeBackend = activeBackend
@@ -176,6 +181,7 @@ final class AppModel {
         self.token = token
         self.isOnHomeNetwork = isOnHomeNetwork
         self.client = client ?? PlexClient(identity: identity)
+        self.mediaBrowserSession = mediaBrowserSession
     }
 }
 
