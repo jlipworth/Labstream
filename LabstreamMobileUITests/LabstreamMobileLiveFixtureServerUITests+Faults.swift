@@ -66,10 +66,38 @@ extension LabstreamMobileLiveFixtureServerUITests {
         XCTAssertTrue(text.label.hasSuffix("[LS-PB-002 · HTTP 503]"), text.label)
     }
 
+    /// The part of the page between the title bar and the tab bar. Both let the page show through,
+    /// so an element behind them still counts as on screen.
+    @MainActor
+    private func uncoveredArea(in app: XCUIApplication) -> CGRect {
+        let scene = app.sceneFrame, title = app.navigationBars.firstMatch, home = tab("Home", in: app)
+        let top = title.exists ? title.frame.maxY : scene.minY
+        // The iPad's tabs are at the top and the folded Duo's are at the side.
+        let tabsAtBottom = home.exists && home.frame.minY > scene.midY && app.verticalTabColumn(in: scene) == nil
+        let bottom = tabsAtBottom ? home.frame.minY : scene.maxY
+        return CGRect(x: scene.minX, y: top, width: scene.width, height: bottom - top)
+    }
+
     @MainActor
     private func assertFullyVisible(_ element: XCUIElement, in app: XCUIApplication) {
-        XCTAssertTrue(app.sceneFrame.contains(element.frame), "\(element.frame) is inside \(app.sceneFrame)")
+        let area = uncoveredArea(in: app)
+        XCTAssertTrue(area.contains(element.frame), "\(element.frame) is inside \(area)")
         XCTAssertTrue(element.isHittable, "nothing covers the message")
+    }
+
+    /// Drags by the distance that is missing. A swipe can carry a tall message behind the title bar.
+    @MainActor
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<6 {
+            let area = uncoveredArea(in: app), frame = element.frame
+            if area.contains(frame) { return }
+            let missing = frame.maxY > area.maxY ? frame.maxY - area.maxY + 12 : frame.minY - area.minY - 12
+            let distance = min(max(missing, -area.height / 3), area.height / 3)
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: area.midX - app.frame.minX, dy: area.midY - app.frame.minY))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -distance)),
+                        withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
     }
 
     @MainActor
@@ -181,7 +209,7 @@ extension LabstreamMobileLiveFixtureServerUITests {
         play.tap()
         assertMessage("Play", in: app)
         checkpoint("largest-text-after-play")
-        scroll(to: message(in: app), in: app)
+        reveal(message(in: app), in: app)
         assertFullyVisible(message(in: app), in: app)
         checkpoint("largest-text-message")
     }
