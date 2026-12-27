@@ -157,7 +157,7 @@ struct PlexAddressChangeTests {
         #expect(!f.model.isServerNamespace(BackendScopedMediaID.serverNamespace(f.lan), for: .emby))
     }
 
-    @Test func artworkKeepsItsIdentityAndUsesTheNewAddress() throws {
+    @Test func artworkKeepsItsIdentityAndUsesTheNewAddress() async throws {
         let f = Fixture()
         func art() -> ArtworkRequestDescriptor? {
             MediaArtwork.descriptor(path: "/library/metadata/1/thumb/2", appModel: f.model,
@@ -167,7 +167,12 @@ struct PlexAddressChangeTests {
         f.model.movePlexServerAddress(to: f.remote, isLocal: false)
         let after = try #require(art())
         #expect(before.taskIdentity == after.taskIdentity)
-        #expect(before.origin != after.origin)
+        // The stub's answer is not an image, so only the addresses asked matter here.
+        let pipeline = ArtworkPipeline(session: f.session)
+        _ = try? await pipeline.fetch(before)
+        _ = try? await pipeline.fetch(after)
+        #expect(f.requests.value.map(\.host) == [f.lan.host, f.remote.host])
+        #expect(f.requests.value.allSatisfy { $0.timeout == PlexRequest.browseTimeout })
     }
 
     /// The resolver refuses every track, so nothing plays. It records the address each attempt used.
@@ -259,6 +264,7 @@ struct PlexAddressChangeTests {
         let otherServer = URL(string: "https://other.example.test:32400")!
         let answers = Answers()
         let requests = TestLockedBox<[Sent]>([])
+        let session: URLSession
         let model: AppModel
         let manager: AuthManager
         private let stub: TestURLProtocolStub
@@ -274,10 +280,11 @@ struct PlexAddressChangeTests {
                 let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
                 return (response, Data(#"{"MediaContainer":{"Directory":[]}}"#.utf8))
             }
+            session = URLSession(configuration: stub.configuration)
             let identity = ClientIdentity(clientIdentifier: "device", product: "Labstream", version: "1",
                                           deviceName: "Test")
             model = AppModel(identity: identity,
-                             client: PlexClient(session: URLSession(configuration: stub.configuration),
+                             client: PlexClient(session: session,
                                                 identity: identity))
             let answers = answers
             manager = AuthManager(
