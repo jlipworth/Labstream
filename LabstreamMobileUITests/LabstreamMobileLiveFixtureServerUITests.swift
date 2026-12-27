@@ -247,6 +247,40 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         checkpoint("settings-two-columns")
     }
 
+    /// #345: Settings hides what the active server can't do, and a hidden option keeps its value.
+    @MainActor
+    func testSettingsShowOnlyWhatTheServerSupports() throws {
+        let plexOnly: Set = ["Auto Play Up Next", "Up Next Countdown", "Burn Subtitles"]
+        let always: Set = ["Skip Intro", "Skip Credits", "Use cellular data for downloads"]
+        var app = try openPlaybackSettings("plex")
+        setCountdown("15s", in: app)
+        XCTAssertEqual(try settingsRows(plexOnly.union(always), in: app, capturing: "plex"), plexOnly.union(always))
+        app.terminate()
+        for backend in ["jellyfin", "emby"] {
+            app = try openPlaybackSettings(backend)
+            XCTAssertEqual(try settingsRows(plexOnly.union(always), in: app, capturing: backend), always, backend)
+            app.terminate()
+        }
+        app = try openPlaybackSettings("plex")
+        let countdown = settingsRow("Up Next Countdown", in: app)
+        XCTAssertTrue("\(countdown.label) \(countdown.value as? String ?? "")".contains("15s"), "the hidden value is kept")
+        checkpoint("settings-plex-restored")
+        setCountdown("10s", in: app)
+    }
+
+    /// Screenshots only: look for text that is cut off.
+    @MainActor
+    func testSettingsAtTheLargestTextSize() throws {
+        let shared: Set = ["Skip Intro", "Skip Credits", "Use cellular data for downloads"]
+        for (backend, extra) in [("plex", ["Up Next Countdown", "Burn Subtitles"]), ("jellyfin", []), ("emby", [])] {
+            let app = try openPlaybackSettings(backend, "-UIPreferredContentSizeCategoryName",
+                                               "UICTContentSizeCategoryAccessibilityXXXL")
+            let rows = shared.union(extra)
+            XCTAssertEqual(try settingsRows(rows, in: app, capturing: "\(backend)-largest-text"), rows)
+            app.terminate()
+        }
+    }
+
     /// #691: a Jellyfin or Emby server on this device's own network uses the Home setting.
     @MainActor
     func testSettingsNameTheHomeQualityLimitForJellyfinAndEmby() throws {
@@ -262,6 +296,72 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
             checkpoint("\(backend)-home-quality")
             app.terminate()
         }
+    }
+
+    @MainActor
+    private func openPlaybackSettings(_ backend: String, _ extra: String...) throws -> XCUIApplication {
+        let app = try fixtureServerApp(backend, ["--ui-testing-initial-tab", "settings"] + extra)
+        app.launch()
+        // The two-column layout opens on Account & Server.
+        let category = app.buttons["labstream.settings.category.playback"]
+        XCTAssertTrue(app.staticTexts["Backend"].waitForExistence(timeout: 30), "\(backend) Settings")
+        if category.exists { category.tap() }
+        return app
+    }
+
+    @MainActor
+    private func settingsRow(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        for _ in 0..<20 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(row.exists && row.isHittable, "Settings has no reachable \(title)")
+        return row
+    }
+
+    @MainActor
+    private func setCountdown(_ choice: String, in app: XCUIApplication) {
+        settingsRow("Up Next Countdown", in: app).tap()
+        let option = app.buttons[choice].firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 5), "\(choice) in the countdown menu")
+        option.tap()
+        XCTAssertTrue(option.waitForNonExistence(timeout: 5))
+    }
+
+    /// Scrolls from Playback to the end of Downloads, captures each screen, and returns which of
+    /// `titles` appeared. The form is lazy, so a row off screen may not exist yet.
+    @MainActor
+    private func settingsRows(_ titles: Set<String>, in app: XCUIApplication, capturing name: String) throws -> Set<String> {
+        var found: Set<String> = [], page = 0
+        func collect(until last: String, limit: Int) throws {
+            for _ in 0..<limit {
+                let labels = try visibleLabels(in: app)
+                found.formUnion(titles.filter { title in labels.contains { $0.hasPrefix(title) } })
+                page += 1
+                checkpoint(String(format: "settings-%@-%02d", name, page))
+                if labels.contains(where: { $0.hasPrefix(last) }) { return }
+                app.swipeUp(velocity: .slow)
+            }
+            XCTFail("\(name): never reached \(last)")
+        }
+        if app.buttons["labstream.settings.category.playback"].exists {
+            try collect(until: "Current ", limit: 20)  // The Playback footer.
+            app.buttons["labstream.settings.category.audioSubtitles"].tap()
+            try collect(until: "Auto-select Subtitles", limit: 5)
+            app.buttons["labstream.settings.category.downloads"].tap()
+            try collect(until: "Download quality is the default", limit: 20)
+        } else {
+            try collect(until: "Clear image cache", limit: 60)  // The first row after Downloads.
+        }
+        return found
+    }
+
+    /// One snapshot is far quicker than asking for each element.
+    @MainActor
+    private func visibleLabels(in app: XCUIApplication) throws -> [String] {
+        let scene = app.sceneFrame
+        func labels(_ element: any XCUIElementSnapshot) -> [String] {
+            (element.frame.intersects(scene) ? [element.label] : []) + element.children.flatMap(labels)
+        }
+        return try labels(app.snapshot())
     }
 
     /// Report a problem opens from Settings with the note field, the GitHub handoff and a report

@@ -105,8 +105,10 @@ item's Plex markers, re-deriving them after the full metadata fetch when the lau
 a markerless listing copy. Only intro and credits markers with a valid start/end window become
 ranges; commercial and other markers are excluded. The per-kind Disabled/Manual/Automatic
 setting chooses between no button, a Skip button that seeks to the range end, and an automatic
-seek to the range end. Jellyfin/Emby markers or media segments are not mapped, so those
-backends never show a Skip button.
+seek to the range end. Jellyfin/Emby markers or media segments are not mapped, so titles from
+those backends never show a Skip button. A Plex download keeps its markers and can play while
+another backend is active; `SettingsOptionPolicy` therefore hides the skip settings only on
+Apple TV, which has no downloads.
 
 ## Jellyfin
 

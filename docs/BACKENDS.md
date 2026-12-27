@@ -38,6 +38,8 @@ permission to reinterpret a persisted download owned by another server session.
 | Downloads | Direct originals, existing server versions, and server-rendered compatible copies. | Static original/range transfers or server-selected stream outputs. | Direct static, prepared static, compatible remux, or convert-then-static lanes. |
 | Music | Plex music provider. | MediaBrowser music provider. | MediaBrowser music provider. |
 | Skip Intro/Credits | Intro and credits ranges from Plex markers. | Not supported; markers/media segments are not mapped. | Not supported; markers are not mapped. |
+| Up Next autoplay | Next episode from the Plex play queue, when streaming. | Not supported; the settings are hidden. | Not supported; the settings are hidden. |
+| Burn Subtitles setting | Applied when a stream starts. | Not used; the setting is hidden. | Not used; the setting is hidden. |
 | Scrub previews | BIF index (online and offline). | Trickplay tile sheets (online and offline). | `ThumbnailSet` BIF, then per-position images, then chapter images. |
 
 Only the Plex account token may sync across canonical Keychain-backed installs; Jellyfin/Emby tokens are deliberately device-local

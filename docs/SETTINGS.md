@@ -42,16 +42,18 @@ What appears here depends on the active backend.
 | --- | --- | --- | --- |
 | **Home / Local Quality** | Maximum video quality when your server is on your home network ([how Labstream decides](#home-or-remote)). **Original (Direct Stream)** plays the source video without re-encoding when possible; **Maximum (Transcode)** asks the server to re-encode at the highest quality; the numbered choices (2 Mbps · 720p through 40 Mbps · 4K) cap the bitrate. | Original (Direct Stream) | All |
 | **Internet / Remote Quality** | The same choices, applied everywhere else, including over a VPN with Jellyfin and Emby. | 8 Mbps · 1080p | All |
-| **Auto Play Up Next** | When a TV episode ends, automatically starts the next one. Up Next is currently available for Plex episodes. | On | All |
-| **Up Next Countdown** | How long the Up Next card counts down before playing the next episode: Immediate, 5s, 10s, 15s, 30s, or 60s. Unavailable when Auto Play Up Next is off. | 10s | All |
+| **Auto Play Up Next** | When a TV episode ends, automatically starts the next one. Works only when streaming from Plex, not for downloads, so it is hidden while Jellyfin or Emby is active. | On | All |
+| **Up Next Countdown** | How long the Up Next card counts down before playing the next episode: Immediate, 5s, 10s, 15s, 30s, or 60s. Unavailable when Auto Play Up Next is off, and hidden with it for Jellyfin and Emby. | 10s | All |
 | **Rewind on Resume** | When you resume a partly watched title, starts this many seconds earlier than where you stopped: None, 5s, 10s, 15s, 30s, or 60s. | None | All |
-| **Skip Intro** | **Disabled** hides the Skip Intro button, **Manual** shows it, and **Automatic** skips the intro for you. Requires intro markers, which only Plex provides. | Manual | All |
-| **Skip Credits** | Same choices as Skip Intro, for end credits. Plex only. | Manual | All |
+| **Skip Intro** | **Disabled** hides the Skip Intro button, **Manual** shows it, and **Automatic** skips the intro for you. Requires intro markers, which Labstream reads only from Plex. Plex downloads keep them, so the option stays visible while Jellyfin or Emby is active, except on Apple TV, which has no downloads. | Manual | All |
+| **Skip Credits** | Same choices as Skip Intro, for end credits, with the same limits. | Manual | All |
 | **Adaptive Bitrate** | If playback keeps stalling, Labstream may reopen the stream at a lower quality, and step back up after a period of healthy playback. It never goes above your quality setting. | Off | All |
 | **Dolby Vision Signalling (Experimental)** | Tells the server this device can play Dolby Vision, so Dolby Vision titles may be sent without conversion. Experimental; turn it off if Dolby Vision titles look wrong or fail to play. | Off | All |
 | **Show Media in Spotlight & Siri** | Lets titles you browse appear in system search, Siri, and Shortcuts suggestions (Apple TV has no Spotlight index, so on tvOS this governs Siri and App Intents suggestions). Turning it off stops new suggestions and clears Labstream's existing Spotlight entries. | On | All |
 
 The footer under this section shows which quality cap is currently in effect.
+
+Hidden options keep their saved values and return when you switch back to Plex.
 
 ### Home or remote
 
@@ -80,9 +82,9 @@ counts as this device, even if you forward that port to a server elsewhere.
 | **Preferred Audio** | Audio language to pick automatically when a title has more than one: System Default or a specific language. | System Default | All |
 | **Preferred Subtitles** | Subtitle language to pick when subtitles are turned on automatically (see the next row). | System Default | All |
 | **Auto-select Subtitles** | **Manually Selected**: subtitles stay off until you choose them in the player. **Shown with Foreign Audio**: subtitles turn on when the audio isn't in your preferred audio language. **Always Enabled**: subtitles turn on whenever your preferred subtitle language is available. | Manually Selected | All |
-| **Burn Subtitles** | Controls whether subtitles are drawn into the video by the server. **Automatic** lets Plex decide; **Only Image Formats** burns image-based subtitles (such as PGS or VobSub); **Always** burns the selected subtitle. Burning applies only when subtitles are auto-selected and requires the server to re-encode the video; at Original quality Labstream asks before re-encoding. Plex only. | Automatic | All |
+| **Burn Subtitles** | Controls whether subtitles are drawn into the video by the server. **Automatic** lets Plex decide; **Only Image Formats** burns image-based subtitles (such as PGS or VobSub); **Always** burns the selected subtitle. Burning applies only when subtitles are auto-selected and requires the server to re-encode the video; at Original quality Labstream asks before re-encoding. Plex only, so it is hidden while Jellyfin or Emby is active. | Automatic | All |
 
-The footer under this section explains that subtitle-burn preferences apply only to Plex.
+While Plex is active, the footer under this section explains the selected subtitle options.
 
 ## Downloads
 
@@ -92,7 +94,7 @@ Apple TV is streaming-only, so this section does not appear there.
 | --- | --- | --- | --- |
 | **Default Quality** | Quality preselected for new downloads: Original when available, Original video quality, or a fixed preset from 4K 40 Mbps down to 480p 1.5 Mbps. Original is offered only when the server can provide it. | 1080p 8 Mbps | Vision, iOS, Mac |
 | **Storage Limit** | Maximum space downloads may use: Unlimited, 10 GB, 25 GB, 50 GB, 100 GB, or 250 GB. A new download that would exceed the limit is refused; existing downloads are never deleted automatically. | Unlimited | Vision, iOS, Mac |
-| **Use cellular data for downloads** | Allows new downloads to use cellular data, Low Data Mode networks and expensive networks such as a personal hotspot. Transfers already in progress keep their previous setting. | Off | Vision, iOS, Mac |
+| **Use cellular data for downloads** (iPhone and iPad) / **Allow downloads on hotspots and in Low Data Mode** (Vision Pro and Mac) | Allows new downloads to use cellular data, Low Data Mode networks and expensive networks such as a personal hotspot. Transfers already in progress keep their previous setting. | Off | Vision, iOS, Mac |
 | **Simultaneous downloads** | Maximum simultaneous transfers, from 1 to 5. Plex optimize and Emby Convert jobs on the server do not use a slot. Lowering it lets running transfers finish; raising it starts waiting rows when slots are available. The choice survives relaunch. | 3 | Vision, iOS, Mac |
 | **Queue Order** | **Respect server queue order** or **Prioritize quick downloads**. Prioritizing moves a new Plex server-side conversion ahead of other waiting conversions (never ahead of the one already running), when your Plex account is allowed to. Jellyfin and Emby are unaffected. | Respect server queue order | Vision, iOS, Mac |
 | **Items** / **Storage used** | Shows how many downloads are on this device and how much space they use. | — | Vision, iOS, Mac |
