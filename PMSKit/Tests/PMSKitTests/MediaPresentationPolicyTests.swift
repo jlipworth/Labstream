@@ -346,6 +346,14 @@ struct MediaDetailCaptionsTests {
         #expect(try #require(ShowResumePlan.plan(episodes: episodes)).label == "Resume S0, E2")
     }
 
+    /// #690: SwiftUI doesn't redraw for an equal value, so a new position must make a new plan.
+    @Test func plansDifferWhenOnlyThePositionMoved() {
+        let before = ShowResumePlan.plan(episodes: [episode(1, 3, offset: 240_000)])
+        #expect(before == ShowResumePlan.plan(episodes: [episode(1, 3, offset: 240_000)]))
+        #expect(before != ShowResumePlan.plan(episodes: [episode(1, 3, offset: 394_000)]))
+        #expect(before != ShowResumePlan.plan(episodes: [episode(1, 3)]))
+    }
+
     /// #690: the choices a server's own "next episode" would have to match.
     @Test func resumeChoiceAtTheEdges() throws {
         func label(_ episodes: [MediaItem]) throws -> String {
