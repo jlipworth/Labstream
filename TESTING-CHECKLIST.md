@@ -253,10 +253,11 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       that `scripts/fixture-simulator-check.py` starts can do this. Wait ten seconds, then press
       Play. A red message under the actions says the details couldn't be loaded. Mark Watched,
       Download (not on Apple TV) and Watch Together (Apple Vision Pro only) show the same message.
-      Restore the server and press Play again: the message
-      clears and the video starts. If you leave the page or pick another version before the request
-      fails, no message appears. On Apple TV, focus stays on the pressed button as the message appears
-      and clears. Repeat on Plex, Jellyfin and Emby. No one has checked this message by eye yet (#736).
+      Restore the server and press Play again: the message clears and the video starts. If you
+      leave the page or pick another version before the request fails, no message appears. On Apple
+      TV, focus stays on the pressed button as the message appears and clears. Repeat on Plex,
+      Jellyfin and Emby. The live fixture tests cover Play on iPhone and Apple TV. Watch Together,
+      picking another version, iPad and Mac are open (#736).
 - [ ] Changing quality rebuilds at the current final playhead, stops superseded server
       sessions/encoders, and does not create a hidden retry or transcode loop.
 - [ ] Jellyfin/Emby reopen sends the selected quality, audio, subtitle, play-session, and

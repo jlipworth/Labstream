@@ -556,7 +556,7 @@ journeys and shutdown. Screenshots land in `build/fixture-simulator-check/PLATFO
 | Platform | Journeys |
 | --- | --- |
 | All | Jellyfin sign-in, browse and play |
-| iPhone and iPad | Play and close on each server, alphabet jump through 1,500 films, sort and filter, Plex collections, show to resumed episode, search editing and View All, album playback, the handoff between music and video, song search beyond 20 results, Play Next, shuffle and repeat, mixed artwork shapes, Settings and Report a problem |
+| iPhone and iPad | Play and close on each server, alphabet jump through 1,500 films, sort and filter, Plex collections, show to resumed episode, search editing and View All, album playback, the handoff between music and video, song search beyond 20 results, Play Next, shuffle and repeat, mixed artwork shapes, Settings, Report a problem, and the message when an item's details can't be loaded |
 | iPhone Duo | The iPhone journeys, plus browse, detail and playback in folded portrait and both landscape rotations, the show grid, music controls and the Settings sheet beside the vertical bar |
 | Apple TV | Siri Remote focus through Home, View All, watched marks, file choice, alphabet jump, collections, sort and filter, episode stepping, typed search, Settings pickers, the mini player, Now Playing and the queue, the handoff between music and video, the search keyboard, Report a problem, Send log to iPhone, and [failed and slow requests](#failed-and-slow-requests) |
 | Vision Pro | A film from Home to the player and back, alphabet picker, music ornament and Now Playing |
@@ -582,6 +582,11 @@ each rule fails or delays the requests whose path matches it:
 `times` limits how often a rule applies. An empty list restores normal service. The Apple TV tests use
 this to check Retry on Home and in Search, moving on while a library page loads, and Back and
 Play/Pause while a video prepares.
+
+On iPhone, iPad and Apple TV they also check that Play and Mark Watched say when an item's details
+can't be loaded. The page reuses details for ten seconds, so those tests wait before pressing a button.
+The code in the message shows that the request failed. When no message should appear, a GET of
+`/__faults` shows that the request was made.
 
 ### Codec check
 
