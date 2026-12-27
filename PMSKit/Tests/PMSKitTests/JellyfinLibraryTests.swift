@@ -7,15 +7,33 @@ struct JellyfinLibraryTests {
     private let server = TestFixtures.jellyfinServer
     private let identity = TestFixtures.jellyfinIdentity
 
+    /// Without it Emby rejects every converted segment, and Jellyfin can only tell
+    /// conversions apart by device (#713).
+    @Test func audioStreamURLAndItsStopNameTheSamePlaySession() throws {
+        for id in ["play-1", "play &+2"] {
+            let url = try JellyfinLibrary.audioStreamURL(server: server, identity: identity, userId: "user-1",
+                                                   itemId: "track-9", playSessionId: id)
+            let stop = try JellyfinLibrary.activeEncodingStopRequest(server: server, token: "t", identity: identity,
+                                                               deviceId: identity.deviceId,
+                                                               playSessionId: id)
+            #expect(try queryMap(url)["PlaySessionId"] == id)
+            #expect(try queryMap(#require(stop.url)).first { $0.key.lowercased() == "playsessionid" }?.value == id)
+            #expect(try queryMap(#require(stop.url)).first { $0.key.lowercased() == "deviceid" }?.value
+                == queryMap(url)["DeviceId"])
+        }
+    }
+
     @Test func audioStreamURLTargetsUniversalEndpointTokenless() throws {
         let url = try JellyfinLibrary.audioStreamURL(server: server,
                                                      identity: identity,
                                                      userId: "user-1",
-                                                     itemId: "track-9")
+                                                     itemId: "track-9",
+                                                     playSessionId: "play-1")
         let expectedURL = "https://jellyfin.example.test/base/Audio/track-9/universal"
             + "?UserId=user-1&DeviceId=device-123&MaxStreamingBitrate=140000000"
             + "&Container=mp3,aac,m4a,m4b,flac,alac,wav,ogg,oga,opus,webma"
             + "&TranscodingContainer=ts&TranscodingProtocol=hls&AudioCodec=aac"
+            + "&PlaySessionId=play-1"
         #expect(url.absoluteString == expectedURL)
         let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
         let query = try queryMap(url)
@@ -110,6 +128,7 @@ struct JellyfinLibraryTests {
                                                      identity: identity,
                                                      userId: "user-1",
                                                      itemId: "track-9",
+                                                     playSessionId: "play-1",
                                                      maxStreamingBitrate: 256_000)
         let query = try queryMap(url)
         #expect(query["MaxStreamingBitrate"] == "256000")

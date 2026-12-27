@@ -66,7 +66,7 @@ and a failed next page can be retried without discarding the prefix.
 
 ## Playback and queue
 
-`MusicPlayerController` owns one long-lived `AVPlayer`, audio-session state, queue mutation,
+`MusicPlayerController` owns one long-lived `AVQueuePlayer`, audio-session state, queue mutation,
 shuffle/repeat traversal, failure auto-advance, and per-track observer cleanup. It receives
 backend-resolved track URLs from `MusicStreamResolver`, then drives playback independently
 from the video `PlaybackController`.
@@ -91,6 +91,48 @@ A scrub captures the playback generation when the drag begins. If the track chan
 before release, the new track keeps its own playhead. On Apple TV, separate ten-second
 buttons beside the progress bar seek within a song. Moving between buttons leaves
 the position alone. See [TV remote controls](TVOS.md#deterministic-fixtures).
+
+### Preparing the next song
+
+`MusicItemQueue` gives the player the current item and, for its last ten seconds, the next
+one. The player then starts that song by itself. The controller catches up from the
+`currentItem` change: it sends the final reports for the finished song with its own length
+as the position, then moves the queue position, observers and reporter to the new one.
+Every transport and queue action catches up first. `NextTrackPreparation` in PMSKit decides:
+
+- Prepare only while audio is advancing and the current song has fully downloaded, so the
+  current song keeps the connection to itself. Slow connections and songs still downloading
+  keep the old behavior, a gap.
+- Throw the item away on pause, video, stop, a session change, a seek back beyond the last
+  15 seconds or when queue, shuffle or repeat changes name another song. A changed quality
+  limit also counts as another song.
+- A prepared song that fails is dropped. It loads again on its turn, where the error is shown
+  and the song is skipped. Repeat one prepares nothing.
+
+Throwing an item away cancels its requests and stops its conversion. The
+`music.track_started` diagnostic says whether a song was prepared and whether the player
+moved on by itself.
+
+The system Now Playing image stays when the next song uses the same image or belongs to the
+same album.
+
+### Conversions on Jellyfin and Emby
+
+With a streaming quality limit below the song's bit rate, the server converts the song.
+`MusicStreamResolver` puts a new `PlaySessionId` in the address for each song start. Emby
+rejects every segment without one, and Jellyfin could otherwise tell conversions apart only
+by device. `MusicPlaySession` keeps the ID together with the server and account it started on.
+
+`MusicItemQueue` holds the session of the current and the prepared item. Whenever one of them
+leaves, it cancels the item's requests and then sends `DELETE Videos/ActiveEncodings` for that
+session alone. This runs in its own task and never delays the player. It goes to the original
+server and account, but fails if a sign-out has already revoked the token. The server then
+ends the idle conversion itself. The app cannot see whether a song was converted, so it sends
+the stop for every Jellyfin and Emby song. Both servers accept it when there is nothing to stop.
+
+Pausing keeps the conversion, also when video takes over. Repeat one loads the song again on
+Jellyfin and Emby, because a replay is a new start with a new session. On Plex it seeks back
+in the same item. `music.conversion_stop_finished` records whether the server accepted a stop.
 
 Track replacement advances `MusicPlaybackLifecycle` and rebinds player, item, and audio
 session observers to that generation. Queued callbacks and artwork completions must still
