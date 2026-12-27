@@ -507,6 +507,7 @@ library, so app checks need no private server, account or media. It needs Docker
 | `scripts/fixture-servers.py rewind` | Put only watched marks and resume positions back, in under a second. |
 | `scripts/fixture-servers.py verify` | Compare what the servers report with `scripts/fixture-servers-manifest.json`. |
 | `scripts/live-probe.sh --fixtures` | Run every PMSKit live probe against the servers. |
+| `swift test --package-path PMSKit --filter LivePlexRetryJobProbe` | Create, find, cancel and delete real Plex conversions (#478). Use a throwaway Plex container from the same image, never the shared fixture. The variables are listed at the top of the test. |
 | `scripts/fixture-app-check.py` | Play every film from every server in the real Mac app. |
 | `scripts/fixture-simulator-check.py PLATFORM --allow-simulator` | Run the [server-backed UI journeys](#server-backed-ui-journeys) on one simulator. Needs the simulator lease. |
 | `scripts/fixture-benchmark.py` | Count requests and time each step in the optimized Mac app. See [Benchmarks](#benchmarks). |
