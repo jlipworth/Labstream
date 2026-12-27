@@ -10,7 +10,7 @@ import Testing
 struct LibraryGridFirstPageTests {
     @Test(arguments: [MediaBackendKind.plex, .jellyfin, .emby])
     func openingALibraryRequestsItsFirstPageOnce(backend: MediaBackendKind) async throws {
-        let library = try await MountedLibrary(backend: backend)
+        let library = try MountedLibrary(backend: backend)
         defer { library.close() }
 
         let opened = await library.settledFirstPages(atLeast: 1).count
@@ -19,7 +19,7 @@ struct LibraryGridFirstPageTests {
 
     @Test(arguments: [MediaBackendKind.plex, .jellyfin, .emby])
     func savedSortAndFilterApplyToTheOnlyFirstPage(backend: MediaBackendKind) async throws {
-        let library = try await MountedLibrary(backend: backend, savedSort: .titleDescending, savedFilter: .unwatched)
+        let library = try MountedLibrary(backend: backend, savedSort: .titleDescending, savedFilter: .unwatched)
         defer { library.close() }
 
         let pages = await library.settledFirstPages(atLeast: 1)
@@ -36,7 +36,7 @@ struct LibraryGridFirstPageTests {
 
     @Test(arguments: [MediaBackendKind.plex, .jellyfin, .emby])
     func returningKeepsTheGridAndSigningInAgainReloadsItOnce(backend: MediaBackendKind) async throws {
-        let library = try await MountedLibrary(backend: backend)
+        let library = try MountedLibrary(backend: backend)
         defer { library.close() }
         let opened = await library.settledFirstPages(atLeast: 1).count
         #expect(opened == 1)
@@ -58,10 +58,10 @@ struct LibraryGridFirstPageTests {
     /// clears that; a server that keeps failing still reports its error.
     @Test(arguments: [1, 2])
     func embyPageIsRequestedOnceMoreAfterAServerError(failures: Int) async throws {
-        let server = try await LibraryServer(backend: .emby, failures: failures)
+        let server = try LibraryServer(backend: .emby, failures: failures)
         defer { server.stop() }
         let model = AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "library-first-page"),
-                             activeBackend: .emby)
+                             activeBackend: .emby, mediaBrowserSession: server.session)
         model.embyServerBaseURL = server.baseURL
         model.embyUserID = "user"
         model.embyAccessToken = "first"
@@ -116,12 +116,13 @@ private final class MountedLibrary {
 
     init(backend: MediaBackendKind,
          savedSort: LibraryBrowseSort? = nil,
-         savedFilter: LibraryBrowseFilter? = nil) async throws {
+         savedFilter: LibraryBrowseFilter? = nil) throws {
         self.backend = backend
-        server = try await LibraryServer(backend: backend)
+        server = try LibraryServer(backend: backend)
         let identity = PlatformClientIdentity.make(clientIdentifier: "library-first-page")
         model = AppModel(identity: identity, activeBackend: backend,
-                         client: server.plexSession.map { PlexClient(session: $0, identity: identity) })
+                         client: PlexClient(session: server.session, identity: identity),
+                         mediaBrowserSession: server.session)
         let source: LibraryGridSource
         switch backend {
         case .plex:
@@ -129,12 +130,10 @@ private final class MountedLibrary {
             source = .plex(PlexSection(key: "1", title: "Movies", type: "movie"))
         case .jellyfin:
             model.jellyfinServerBaseURL = server.baseURL
-            model.jellyfinServerID = server.id
             model.jellyfinUserID = "user"
             source = .jellyfin(MediaBrowserLibraryLink(id: "1", title: "Movies", collectionType: "movies"))
         case .emby:
             model.embyServerBaseURL = server.baseURL
-            model.embyServerID = server.id
             model.embyUserID = "user"
             source = .emby(MediaBrowserLibraryLink(id: "1", title: "Movies", collectionType: "movies"))
         }
@@ -193,84 +192,52 @@ private final class MountedLibrary {
     }
 }
 
-/// A media server with one film. It records the requests it gets.
+/// A media server with one film.
 ///
-/// A stub sees each request when the app starts it. A real server only sees one that was sent, so it
-/// can miss a duplicate load that is cancelled at once (#652). Plex lets a test supply the session, so
-/// it gets the stub. Jellyfin and Emby browse through `ServerSession.shared`, which a stub cannot
-/// join, so they get a real server.
+/// It is a stub on a session of its own, so it sees each request when the app starts it. A real server
+/// such as `TestHTTPServer` only sees one that was sent, and missed the duplicate load of #652, which
+/// is cancelled at once.
 private final class LibraryServer: Sendable {
-    let id: String
     let baseURL: URL
-    /// Plex only: the session to browse with.
-    let plexSession: URLSession?
-    private let http: TestHTTPServer?
-    private let stub: TestURLProtocolStub?
-    private let stubbed: TestLockedBox<[URL]>
-
-    /// Slow enough that a duplicate load starts before the first answer could satisfy it.
-    private static let delay = 0.2
+    let session: URLSession
+    private let stub: TestURLProtocolStub
+    private let started: TestLockedBox<[URL]>
 
     /// `failures` is how many first pages get HTTP 500 before one succeeds.
-    init(backend: MediaBackendKind, failures: Int = 0) async throws {
-        let id = UUID().uuidString.lowercased()
-        let stubbed = TestLockedBox<[URL]>([])
-        self.id = id
-        self.stubbed = stubbed
+    init(backend: MediaBackendKind, failures: Int = 0) throws {
+        guard let url = URL(string: "https://\(UUID().uuidString.lowercased()).library-first-page.invalid") else {
+            throw URLError(.badURL)
+        }
+        baseURL = url
+        let page = backend == .plex
+            ? #"{"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"1","title":"Film","type":"movie"}]}}"#
+            : #"{"Items":[{"Id":"1","Name":"Film","Type":"Movie"}],"TotalRecordCount":1}"#
+        let started = TestLockedBox<[URL]>([])
+        self.started = started
         let failuresLeft = TestLockedBox(failures)
-        let answer: @Sendable (URL) -> (status: Int, body: String) = { url in
-            guard Self.isFirstPage(url) else { return (404, "{}") }
-            let fails = failuresLeft.withValue { left in
-                guard left > 0 else { return false }
-                left -= 1
-                return true
-            }
-            return (fails ? 500 : 200, backend == .plex
-                ? #"{"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"1","title":"Film","type":"movie"}]}}"#
-                : #"{"Items":[{"Id":"1","Name":"Film","Type":"Movie"}],"TotalRecordCount":1}"#)
-        }
-        if backend == .plex {
-            guard let url = URL(string: "https://\(id).library-first-page.invalid") else { throw URLError(.badURL) }
-            baseURL = url
-            let stub = TestURLProtocolStub(onStart: { held in
-                guard let url = held.url else { return }
-                stubbed.withValue { $0.append(url) }
-                DispatchQueue.global().asyncAfter(deadline: .now() + Self.delay) {
-                    let (status, body) = answer(url)
-                    held.finish(status: status, body: Data(body.utf8))
+        stub = TestURLProtocolStub(onStart: { held in
+            guard let url = held.url else { return }
+            started.withValue { $0.append(url) }
+            // Slow enough that a duplicate load starts before the first answer could satisfy it.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) {
+                guard Self.isFirstPage(url) else { return held.finish(status: 404, body: Data("{}".utf8)) }
+                let fails = failuresLeft.withValue { left in
+                    guard left > 0 else { return false }
+                    left -= 1
+                    return true
                 }
-            })
-            self.stub = stub
-            plexSession = URLSession(configuration: stub.configuration)
-            http = nil
-        } else {
-            let http = try await TestHTTPServer { request in
-                try? await Task.sleep(for: .seconds(Self.delay))
-                guard let url = URL(string: request.target) else {
-                    Issue.record("Unreadable request: \(request.target)")
-                    return .init()
-                }
-                let (status, body) = answer(url)
-                var response = TestHTTPServer.Response(body)
-                response.status = status
-                return response
+                held.finish(status: fails ? 500 : 200, body: Data(page.utf8))
             }
-            self.http = http
-            stub = nil
-            plexSession = nil
-            baseURL = http.baseURL
-        }
+        })
+        session = URLSession(configuration: stub.configuration)
     }
 
-    /// Every request so far, in order.
-    var requests: [URL] {
-        http?.requests.compactMap { URL(string: $0.target) } ?? stubbed.value
-    }
+    /// Every request so far, in the order it started.
+    var requests: [URL] { started.value }
 
     func stop() {
-        http?.stop()
         // The view can still start a request, and on an invalidated session that raises an exception.
-        stub?.invalidate()
+        stub.invalidate()
     }
 
     /// Decoded values by lowercase name: Jellyfin sends `startIndex` where Emby sends `StartIndex`.
