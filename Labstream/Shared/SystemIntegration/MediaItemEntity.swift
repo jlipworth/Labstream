@@ -128,23 +128,12 @@ struct MediaItemEntityQuery: EntityStringQuery {
     func suggestedEntities() async throws -> [MediaItemEntity] {
         guard PlaybackPreferences.systemMediaSuggestionsEnabled() else { return [] }
         guard await SystemEntryRouter.shared.ensureBrowseReady(),
-              let ctx = SystemEntryRouter.shared.browseContext,
-              let appModel = SystemEntryRouter.shared.appModel else { return [] }
-        let suggestions: [MediaItem]
-        switch ctx.backend {
-        case .plex:
-            guard let service = plexBrowseService(context: ctx),
-                  let items = try? await service.onDeck() else { return [] }
-            suggestions = items
-        case .jellyfin, .emby:
-            let service = MediaBrowserBrowseService(backend: ctx.backend, appModel: appModel)
-            let resume = (try? await service.resumeItems(limit: 10)) ?? []
-            suggestions = resume.isEmpty ? ((try? await service.nextUp(limit: 10)) ?? []) : resume
+              let appModel = SystemEntryRouter.shared.appModel else {
+            // Being cancelled while waiting for sign-in is not the same as having no suggestions.
+            try Task.checkCancellation()
+            return []
         }
-        return suggestions
-            .filter { !$0.isMusic }
-            .prefix(10)
-            .map { MediaItemEntity(item: $0, backend: ctx.backend, server: ctx.server) }
+        return try await SystemEntryRouter.shared.suggestions.suggestions(appModel: appModel)
     }
 }
 

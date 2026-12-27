@@ -129,6 +129,19 @@ struct PlexAddressChangeTests {
         #expect(f.requests.value.map(\.timeout) == [60, 60])
     }
 
+    /// Siri and Shortcuts suggestions belong to a login. Another address is the same login.
+    @Test func suggestionsSurviveAMoveWhileTheyLoad() async throws {
+        let f = Fixture()
+        f.answers.reachable = [f.remote]
+        let suggestions = SystemSuggestionRepository(notificationCenter: NotificationCenter(), isEnabled: { true })
+        #expect(try await suggestions.suggestions(appModel: f.model).isEmpty)
+        #expect(f.model.serverBaseURL == f.remote)
+        #expect(f.requests.value.map(\.host) == [f.lan.host, f.remote.host])
+        // The answer is shared with a request made after the move.
+        #expect(try await suggestions.suggestions(appModel: f.model).isEmpty)
+        #expect(f.requests.value.count == 2)
+    }
+
     @Test func aBrowseRequestFailsWithoutARetryWhenTheAddressStays() async throws {
         let f = Fixture()
         f.answers.reachable = [f.lan]

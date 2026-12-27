@@ -123,6 +123,15 @@ The serialized sender chooses the endpoint after the preceding response arrives.
 start makes subsequent heartbeats progress reports for that session. A failed start leaves
 the next heartbeat eligible to retry, and a stop always uses the stopped endpoint.
 
+On all three backends, one viewing can hold several playback attempts. An attempt ends with one
+final stop, sent when a failure is surfaced, when the item plays to its end, or on Close. Later
+reports from that attempt are dropped. Reporting begins again when a stream loads after that
+stop (Retry, or a quality change or server-side seek after the end), or when the viewer scrubs
+back from the end and playback moves. The new attempt then sends its own progress and final stop.
+Jellyfin and Emby add a play for every accepted start. Once an earlier attempt's start was
+accepted, later attempts report progress, even in a new play session. A quality change or
+server-side seek during the first attempt still starts its new session.
+
 Jellyfin Original is now guarded before any media segment request: compatible H.264/HEVC
 sources may use explicit `VideoCodec=copy` with fMP4 segments while audio is copied or
 converted. The controller selects the validated same-origin primary copy child, not the
@@ -458,6 +467,13 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   exactly one stop.
 - On either MediaBrowser backend, a consent boundary awaits the old session stop before showing
   the choice, and cleans up any rejected newly negotiated session without attaching it.
+  On Jellyfin the request records that stop against the old session as it hands it over, before
+  the wait. A reopen during the wait therefore does not repeat the stop, and Close still stops the
+  session the reopen attached (#531). The stop runs on its own task, which Close's and Retry's
+  cleanup join, so cancelling or replacing the request does not abort it. A replacing request
+  waits for the same stop before it shows its choice. A failure after it, including Not Now, tracks
+  that stop's answer, so Retry re-sends it if it was not confirmed. Allow, or a reopen that
+  replaces the request, negotiates without checking the answer.
 
 ## Audio and subtitle selection
 
@@ -720,7 +736,9 @@ device's interfaces (`PlaybackConnectionRouteResolver`): the subnet of a physica
 Local; a tunnel subnet, the 100.64.0.0/10 overlay range, or Tailscale's IPv6 range is VPN; any
 other private address is VPN while a tunnel interface carries an address (a subnet router) and
 Local otherwise; a public address is Remote. A custom domain is therefore Unknown only when it
-cannot be resolved.
+cannot be resolved. This row is only a label. The Home or Remote quality setting for Jellyfin and
+Emby uses the stricter `HomeNetworkPolicy`, so a server on another subnet at home can show Local
+here and still use the Internet / Remote setting.
 
 The reason line and the expanded Decision rows come from `PlaybackExplanation`: one lane
 headline and at most two useful reasons, with provenance (backend-reported, app-requested, or
@@ -861,7 +879,7 @@ watched early.
   position. On those backends an explicit mark after a stop the server already counted may
   increase the server-side play count by one more.
 - `WatchedScrobbleLatch` latches only when a send succeeds. One send can be in flight at a
-  time, a failed send is retried once straight away, and a second failure gives up for the
+  time, a failed send is retried once straight away, ahead of anything queued since, and a second failure gives up for the
   session, so heartbeats and exit cannot loop. The latch survives Quality reloads.
 - Diagnostics (`.timeline`): `timeline.exit_watched_threshold`,
   `timeline.scrobble_requested`, `timeline.scrobble_succeeded`, `timeline.scrobble_failed`,
