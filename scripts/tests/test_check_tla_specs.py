@@ -15,32 +15,6 @@ sys.path.insert(0, str(REPO / "scripts"))
 import tla_configs  # noqa: E402
 
 
-def header(config: Path, key: str) -> str | None:
-    for line in config.read_text(encoding="utf-8").splitlines():
-        match = re.match(rf"^\\\*\s*{key}:\s*(.*\S)\s*$", line)
-        if match:
-            return match.group(1)
-    return None
-
-
-CFG_KEYWORDS = set("""CONSTANT CONSTANTS INIT NEXT SPECIFICATION INVARIANT INVARIANTS PROPERTY PROPERTIES
-    SYMMETRY CONSTRAINT CONSTRAINTS ACTION_CONSTRAINT ACTION_CONSTRAINTS VIEW CHECK_DEADLOCK POSTCONDITION
-    ALIAS""".split())
-
-
-def cfg_properties(config: Path) -> list[str]:
-    """The names a config lists under PROPERTY / PROPERTIES."""
-    names, inside = [], False
-    for line in config.read_text(encoding="utf-8").splitlines():
-        words = line.split("\\*", 1)[0].split()
-        if words and words[0] in CFG_KEYWORDS:
-            inside = words[0] in {"PROPERTY", "PROPERTIES"}
-            words = words[1:]
-        if inside:
-            names += words
-    return names
-
-
 class TlaSpecRunnerTests(unittest.TestCase):
     """Config selection and the no-Java failure. Neither needs a JDK."""
 
