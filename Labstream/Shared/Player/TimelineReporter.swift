@@ -12,6 +12,10 @@ import PMSKit
 /// deliberately NOT reset when the stream rebuilds, because the same content
 /// shouldn't re-scrobble mid-watch.
 ///
+/// A viewing can hold several attempts. Each ends with one final `.stopped`, and nothing more is
+/// sent until a new attempt begins: a stream loaded after that stop (`beginAttempt`), or playback
+/// that moves on after the end (`continueAfterEndIfPlaying`).
+///
 /// Local-file playback constructs this with no server/progress session; every send
 /// then no-ops (there is no server session to report against).
 @MainActor
@@ -44,6 +48,10 @@ final class TimelineReporter {
     private var isSendInFlight = false
     private var sendCoalescer = TimelineSendCoalescer<PendingSend>()
     private var mediaBrowserStartAuthority = MediaBrowserPlaybackStartAuthority()
+    /// Where the attempt played to its end; nil unless that end was its final stop.
+    private var endedAtMs: Int?
+    /// Playback this close to the end is still the end, not a viewer who scrubbed back.
+    private static let endToleranceMs = 1_000
 
     private struct PendingSend: Sendable {
         enum Destination: Sendable {
@@ -101,6 +109,43 @@ final class TimelineReporter {
         self.client = client
     }
 
+    /// A stream is being loaded. After a final stop this is a new attempt (Retry, or a seek or
+    /// quality change after the end); a reload in mid-attempt changes nothing.
+    func beginAttempt() {
+        // The replacement stream has a new server session, but it is still the same viewing.
+        if resumeReporting() { mediaBrowserStartAuthority.beginLaterAttempt() }
+    }
+
+    /// The item played to its end: send this attempt's final stop.
+    func reportEnd(positionMs: Int? = nil) {
+        report(state: .stopped, force: true, positionMs: positionMs)
+        endedAtMs = positionMs ?? currentPositionMs
+    }
+
+    /// The viewer scrubbed back after the end and is playing on, which is a new attempt. Late
+    /// callbacks from the end itself are ignored, because the player is paused or still there.
+    func continueAfterEndIfPlaying(status: AVPlayer.TimeControlStatus, positionMs: Int) {
+        guard let endedAtMs, status == .playing,
+              positionMs < endedAtMs - Self.endToleranceMs else { return }
+        resumeReporting()
+        report(state: .playing, force: true, positionMs: positionMs)
+    }
+
+    @discardableResult
+    private func resumeReporting() -> Bool {
+        endedAtMs = nil
+        guard sendCoalescer.beginAttempt() else { return false }
+        lastTimelineState = nil
+        lastReportedSessionKey = nil
+        lastReportedSecond = -1
+        return true
+    }
+
+    private var currentPositionMs: Int {
+        let seconds = player.currentTime().seconds
+        return seconds.isFinite ? max(0, Int(seconds * 1000)) : 0
+    }
+
     /// Send a timeline heartbeat. Skips when nothing meaningful changed (same state
     /// within the same second bucket) unless `force` is set.
     func report(state: TimelineRequest.State,
@@ -121,8 +166,7 @@ final class TimelineReporter {
         // the gate opened with no known item duration).
         guard durationMs > 0 || state == .stopped else { return }
 
-        let currentMs = max(0, positionOverrideMs
-            ?? Int(player.currentTime().seconds.isFinite ? player.currentTime().seconds * 1000 : 0))
+        let currentMs = max(0, positionOverrideMs ?? currentPositionMs)
         let currentSecond = currentMs / 1000
         let mediaBrowserSessionChanged = remoteProgressSession.map {
             $0.sessionKey != lastReportedSessionKey
@@ -363,6 +407,7 @@ final class TimelineReporter {
             }
             return
         }
-        enqueue(send)
+        // The failed send is still in flight here; its completion sends this next.
+        sendCoalescer.retryScrobbleFirst(send)
     }
 }
