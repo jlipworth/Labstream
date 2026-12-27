@@ -148,6 +148,28 @@ struct PlexAddressChangeTests {
         #expect(marks() == 1)
     }
 
+    /// The old address refused both attempts, so the new reporter still has to count the song.
+    @Test func aReporterThatTakesOverCountsASongTheOldAddressCouldNot() async throws {
+        let f = Fixture()
+        func reporter(_ server: URL) -> TimelineReporter {
+            TimelineReporter(item: MediaItem(ratingKey: "a", title: "A", type: "track", duration: 60_000),
+                             server: server, token: "server-token", identity: f.model.identity,
+                             client: f.model.client, player: AVPlayer())
+        }
+        func marks(_ server: URL) -> Int {
+            f.requests.value.filter { $0.host == server.host && $0.path?.hasSuffix("scrobble") == true }.count
+        }
+        let first = reporter(f.lan), second = reporter(f.remote)
+        first.scrobble(trigger: .nearEnd)
+        for _ in 0..<500 where marks(f.lan) < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(marks(f.lan) == 2)
+        try await Task.sleep(for: .milliseconds(200))
+        second.continueListen(from: first)
+        second.scrobble(trigger: .playedToEnd)
+        for _ in 0..<500 where marks(f.remote) == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(marks(f.remote) == 1)
+    }
+
     /// Siri and Shortcuts suggestions belong to a login. Another address is the same login.
     @Test func suggestionsSurviveAMoveWhileTheyLoad() async throws {
         let f = Fixture()

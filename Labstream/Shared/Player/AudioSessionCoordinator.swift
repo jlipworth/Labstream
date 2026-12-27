@@ -331,8 +331,9 @@ final class AudioSessionCoordinator {
             interruptionResumeAuthority.interruptionBegan(wasPlaying: wasPlaying)
             if wasPlaying {
                 player.pause()
-                onSystemPause?()
             }
+            // The system can have stopped the player already, so this doesn't depend on `wasPlaying`.
+            onSystemPause?()
         case .ended:
             let options: AVAudioSession.InterruptionOptions =
                 optionsRaw.map { AVAudioSession.InterruptionOptions(rawValue: $0) } ?? []

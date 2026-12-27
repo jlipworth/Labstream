@@ -454,6 +454,25 @@ struct MusicNextTrackPreparationTests {
         #expect(f.player.current?.ratingKey == "a")
     }
 
+    /// A call has already stopped the player when the failure arrives. Nothing may start during the call.
+    @Test func aFailureDuringACallStaysSilent() async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        let (gate, checks) = try expectMove(f)
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { prepared(f) == "b" })
+        f.player.items.player.pause()
+        f.player.audioSession.handleInterruption(
+            typeRaw: AVAudioSession.InterruptionType.began.rawValue, optionsRaw: nil)
+        f.player.handleTrackFailure(URLError(.timedOut))
+        #expect(await until { checks.value == 1 })
+        await gate.open()
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(!f.player.isPlaying)
+        #expect(f.player.items.player.rate == 0)
+        #expect(f.player.current?.ratingKey == "a")
+    }
+
     /// A call during the wait holds the song back, and its end lets it play.
     @Test(arguments: [true, false])
     func aCallDuringTheWaitIsRespected(endsDuringTheWait: Bool) async throws {

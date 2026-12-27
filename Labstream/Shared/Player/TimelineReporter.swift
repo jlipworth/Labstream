@@ -219,9 +219,10 @@ final class TimelineReporter {
     }
 
     /// Take over from the reporter of the same item after it was loaded again. What that one marked or
-    /// is still marking is not repeated, and what it fails to mark is left to this one.
+    /// is still marking is not repeated. If it gave up, this one tries again at its own address.
     func continueListen(from previous: TimelineReporter) {
         guard previous.item.ratingKey == item.ratingKey else { return }
+        guard !previous.scrobbleLatch.isExhausted else { return }
         listen = previous.listen
     }
 

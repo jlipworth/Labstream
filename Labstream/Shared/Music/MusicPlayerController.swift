@@ -198,6 +198,10 @@ final class MusicPlayerController {
     /// The listener paused, or the system did for a call or disconnected headphones. `isPlaying` can't
     /// tell, because a failed track also stops by itself.
     @ObservationIgnored private var pausedOnPurpose = false
+    /// The player's clock belongs to the current song. After a failure the player can be empty.
+    private var playerShowsCurrentItem: Bool {
+        items.current === player.currentItem && items.current?.status != .failed
+    }
     private var currentPlexAddress: URL? { appModel.activeBackend == .plex ? appModel.serverBaseURL : nil }
     private var isWaitingForAddress: Bool { addressRetry.map { lifecycle.isCurrent($0.generation) } ?? false }
 
@@ -1008,12 +1012,11 @@ extension MusicPlayerController {
     /// Final `.stopped` for the current track.
     private func flushReporter() {
         if items.hasMovedOn { reportTrackPlayedThrough() }
-        // After a failure the player can be empty, so its clock says nothing about this track.
-        if items.current?.status == .failed || items.current !== player.currentItem {
+        if playerShowsCurrentItem {
+            reporter?.report(state: .stopped, force: true)
+        } else {
             reporter?.report(state: .stopped, force: true, positionMs: Int(elapsedSeconds * 1000),
                              durationMs: Int(durationSeconds * 1000))
-        } else {
-            reporter?.report(state: .stopped, force: true)
         }
         reporter = nil
     }
@@ -1116,7 +1119,8 @@ extension MusicPlayerController {
             let seconds = time.seconds
             Task { @MainActor in
                 guard let self, self.lifecycleCallbacks.accepts(.musicTick, generation: generation),
-                      seconds.isFinite, !self.catchUpWithPlayer(), !self.isWaitingForAddress else { return }
+                      seconds.isFinite, !self.catchUpWithPlayer(),
+                      !self.isWaitingForAddress, self.playerShowsCurrentItem else { return }
                 self.elapsedSeconds = seconds
                 self.updatePreparation()
             }
@@ -1127,7 +1131,8 @@ extension MusicPlayerController {
                                                                          queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.lifecycleCallbacks.accepts(.musicTick, generation: generation) else { return }
-                guard self.ensureCurrentQueueSession(), !self.isWaitingForAddress else { return }
+                guard self.ensureCurrentQueueSession(), !self.isWaitingForAddress,
+                      self.playerShowsCurrentItem else { return }
                 let state: TimelineRequest.State =
                     self.player.timeControlStatus == .paused ? .paused : .playing
                 self.reporter?.report(state: state, force: false)
@@ -1199,6 +1204,7 @@ extension MusicPlayerController {
             seek(to: 0)
             player.play()
             isPlaying = true
+            pausedOnPurpose = false
             return
         }
         reportTrackPlayedThrough()
