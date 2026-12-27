@@ -114,6 +114,8 @@ layout code changed.
 - [ ] Library roots open the correct backend, paging fills sparse grids without duplicate or
       missing cells, prefetch does not reorder content, and pull-to-refresh retains a valid
       state.
+- [ ] On Plex, Jellyfin and Emby, a library opens without an error, also when you change its sort
+      while it loads or leave it and open another at once. Its saved sort and filter apply (#652).
 - [ ] With alphabetical sorting on iPhone/iPad (and Mac when that surface is in play), the
       trailing A–Z rail lands near the requested section and does not cover or steal taps
       from the last poster column. Nonalphabetical sorts hide it. visionOS and tvOS use the
@@ -260,6 +262,9 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       video progress likewise updates Continue Watching after reopen.
 - [ ] On Jellyfin and Emby, play a film briefly without completing it. Verify one play-count
       increment per session, including when pausing during startup. Check a new session separately.
+- [ ] On Plex, Jellyfin and Emby, Retry after a playback failure, play on, then close. Separately,
+      let a film end, scrub back, play on, then close. Each time the server shows the film playing
+      again, keeps the new position and ends the session on close. Jellyfin and Emby add one play.
 - [ ] Long pause: pause a Plex transcode or Direct Stream session for 2+ minutes (Apple TV
       first, where 30–60 s used to fail), then press Play. Playback resumes at the paused position
       with no `LS-PB-002 · HTTP 404` card. Diagnostics show `playback.paused_keepalive_started`,

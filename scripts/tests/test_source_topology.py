@@ -84,6 +84,30 @@ class SourceTopologyTests(unittest.TestCase):
             actual = set(re.findall(r"\b([A-F0-9]{24})\b", membership))
             self.assertEqual(actual, wanted, target)
 
+    def test_app_target_configurations_share_one_marketing_version(self) -> None:
+        # Platforms may ship different versions (see the bump-version skill), but one
+        # app's Debug, Release and PerformanceAudit builds must always agree.
+        lists = project_section(self.project, "XCConfigurationList")
+        configurations = project_section(self.project, "XCBuildConfiguration")
+        for target in ("Labstream", "LabstreamMobile", "LabstreamMac", "LabstreamTV"):
+            with self.subTest(target=target):
+                list_id = re.search(
+                    r"buildConfigurationList = ([A-F0-9]{24})\b", self.target_blocks[target][1]
+                ).group(1)
+                members = re.search(
+                    rf"\t\t{list_id} /\*.*?buildConfigurations = \((.*?)\);", lists, re.DOTALL
+                ).group(1)
+                versions = {}
+                for identifier, name in re.findall(r"([A-F0-9]{24}) /\* (\w+) \*/", members):
+                    body = re.search(
+                        rf"\t\t{identifier} /\*.*?\n\t\t\}};", configurations, re.DOTALL
+                    ).group(0)
+                    versions[name] = re.findall(r"\bMARKETING_VERSION = ([^;]+);", body)
+                self.assertEqual(set(versions), {"Debug", "Release", "PerformanceAudit"})
+                version = (versions["Release"] or [""])[0]
+                self.assertRegex(version, r"\A\d+\.\d+\.\d+\Z")
+                self.assertEqual(versions, dict.fromkeys(versions, [version]))
+
     def test_no_production_membership_exception_can_drift(self) -> None:
         section = project_section(
             self.project, "PBXFileSystemSynchronizedBuildFileExceptionSet"
