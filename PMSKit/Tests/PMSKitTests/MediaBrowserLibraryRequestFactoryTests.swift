@@ -290,13 +290,13 @@ struct MediaBrowserLibraryRequestFactoryTests {
             ),
             ShapeGolden(
                 name: "Jellyfin audio ordered title-case query",
-                shape: jf.audioStream(userId: "u &+", deviceId: "d/1", itemId: "i", maxStreamingBitrate: -1, containers: ""),
-                expected: "GET /Audio/i/universal?UserId=u &+&DeviceId=d/1&MaxStreamingBitrate=-1&Container=&TranscodingContainer=ts&TranscodingProtocol=hls&AudioCodec=aac accept=nil"
+                shape: jf.audioStream(userId: "u &+", deviceId: "d/1", itemId: "i", maxStreamingBitrate: -1, containers: "", playSessionId: "p &+"),
+                expected: "GET /Audio/i/universal?UserId=u &+&DeviceId=d/1&MaxStreamingBitrate=-1&Container=&TranscodingContainer=ts&TranscodingProtocol=hls&AudioCodec=aac&PlaySessionId=p &+ accept=nil"
             ),
             ShapeGolden(
                 name: "Emby audio ordered title-case query",
-                shape: emby.audioStream(userId: "u", deviceId: "d", itemId: "i", maxStreamingBitrate: 1, containers: "mp3,aac"),
-                expected: "GET /Audio/i/universal?UserId=u&DeviceId=d&MaxStreamingBitrate=1&Container=mp3,aac&TranscodingContainer=ts&TranscodingProtocol=hls&AudioCodec=aac accept=nil"
+                shape: emby.audioStream(userId: "u", deviceId: "d", itemId: "i", maxStreamingBitrate: 1, containers: "mp3,aac", playSessionId: "p"),
+                expected: "GET /Audio/i/universal?UserId=u&DeviceId=d&MaxStreamingBitrate=1&Container=mp3,aac&TranscodingContainer=ts&TranscodingProtocol=hls&AudioCodec=aac&PlaySessionId=p accept=nil"
             ),
             ShapeGolden(
                 name: "Jellyfin image omits empty and nil options",

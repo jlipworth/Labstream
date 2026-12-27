@@ -7,7 +7,7 @@ struct DownloadAggregateRateEstimatorTests {
     private let a = DownloadAttemptKey(ratingKey: "a", attemptID: .init(rawValue: "attempt-a")!)
     private let b = DownloadAttemptKey(ratingKey: "b", attemptID: .init(rawValue: "attempt-b")!)
 
-    private func time(_ seconds: Double) -> Date { Date(timeIntervalSinceReferenceDate: seconds) }
+    private func time(_ seconds: Double) -> DownloadElapsedTime { DownloadElapsedTime(seconds: seconds) }
 
     @Test("staggered post-wake callbacks cannot publish a partial batch total")
     func staggeredWake() {

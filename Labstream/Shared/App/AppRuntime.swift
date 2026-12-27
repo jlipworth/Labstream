@@ -61,6 +61,7 @@ struct AppRuntime {
         let authManager = AuthManager(appModel: model, keychain: keychain)
         #endif
         let artworkPipeline = ArtworkPipeline()
+        Task.detached(priority: .utility) { ServerSession.clearSavedRequestsOnce() }
 
         #if os(tvOS)
         // Downloads are not a TV product. Keep the capability absent from the tvOS service

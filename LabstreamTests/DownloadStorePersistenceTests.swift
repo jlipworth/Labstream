@@ -618,15 +618,80 @@ struct DownloadStorePersistenceTests {
                     syncParentDirectory: live.syncParentDirectory))
             #expect(store.createAttemptOwnedRecord(record, attemptID: id) == .committed(key))
             _ = store.submitResumeData(for: key, Data([8]))
-            #expect(await waitForSignal(artifactWrite.started, timeout: 1))
+            DownloadTestFiles.onCleanup { artifactWrite.release.signal() }
+            try #require(await waitForSignal(artifactWrite.started, timeout: 10))
             let deletion = store.submitRemove(for: key)
-            artifactWrite.release.signal()
-            guard case .persistenceFailed = await store.resolveRowDeletion(deletion) else {
-                Issue.record("terminal waiter must observe failed head transition"); return
+            // Commit the deletion intent first, so the fourth write is always the head transition
+            // and never a snapshot that coalesced with it.
+            guard case .committed = await store.flushPersistence(timeout: 30) else {
+                artifactWrite.release.signal()
+                Issue.record("deletion intent must commit before the head fails"); return
             }
-            let retry = store.submitRemove(for: key)
-            #expect(await store.resolveRowDeletion(retry) == .removed(key))
+            artifactWrite.release.signal()
+            let first = await store.resolveRowDeletion(deletion)
+            guard case .persistenceFailed = first else {
+                Issue.record("terminal waiter must observe failed head transition, got \(first)"); return
+            }
+            let retried = await store.resolveRowDeletion(store.submitRemove(for: key))
+            #expect(retried == .removed(key))
             #expect(store.record(for: key) == nil)
+        }
+    }
+
+    /// #734: a deletion submitted while the worker is still settling a failed head must run. The
+    /// hook submits at the exact point where the head used to look active but was about to be
+    /// released without rescheduling anything, so the deletion waited until its deadline.
+    /// `transitionFails` is the Retry after a failed deletion; otherwise it is the first Delete.
+    @Test(arguments: [true, false])
+    func deletionSubmittedWhileFailedHeadSettlesStillRuns(transitionFails: Bool) async throws {
+        try await withTemporaryDirectory { directory in
+            let id = DownloadAttemptID(uuid: UUID())
+            let key = DownloadAttemptKey(ratingKey: "plex:delete-settling-head-\(transitionFails)",
+                                         attemptID: id)
+            let record = makeRecord(ratingKey: key.ratingKey, title: "Settling",
+                                    directory: directory, bytes: 1, metadata: OfflineMetadata(
+                                        ratingKey: key.ratingKey, title: "Settling", type: "movie"))
+            try Data([1]).write(to: record.localURL)
+            let writes = SelectedAtomicWriteFailureHarness(failingAttempts: transitionFails ? [4] : [])
+            let artifactWrite = BlockingFailOnceArtifactWrite()
+            let live = DownloadArtifactFilesystem.live
+            let store = DownloadTestFiles.store(baseDirectory: directory,
+                indexPersistence: .init { data, url in try writes.write(data, to: url) },
+                artifactFilesystem: .init(
+                    writeAuthArtifact: { data, url, fm in
+                        try artifactWrite.write(data, url: url, fm: fm)
+                    }, removeItem: live.removeItem, fileExists: live.fileExists,
+                    syncParentDirectory: live.syncParentDirectory))
+            let submitted = P6Acknowledgement<DownloadStore.RowDeletionSubmission>()
+            store.failedArtifactHeadDidStayForTesting = { [weak store] failedKey in
+                guard let store, failedKey == key else { return }
+                store.failedArtifactHeadDidStayForTesting = nil
+                submitted.signal(store.submitRemove(for: key))
+            }
+            #expect(store.createAttemptOwnedRecord(record, attemptID: id) == .committed(key))
+            _ = store.submitResumeData(for: key, Data([8]))
+            DownloadTestFiles.onCleanup { artifactWrite.release.signal() }
+            try #require(await waitForSignal(artifactWrite.started, timeout: 10))
+            let failing = transitionFails ? store.submitRemove(for: key) : nil
+            let intents = await store.flushPersistence(timeout: 10)
+            artifactWrite.release.signal()
+            guard case .committed = intents else {
+                Issue.record("intents must commit before the head fails, got \(intents)"); return
+            }
+            if let failing {
+                let first = await store.resolveRowDeletion(failing)
+                guard case .persistenceFailed = first else {
+                    Issue.record("expected the failed transition, got \(first)"); return
+                }
+            }
+            let settling = try #require(await submitted.wait(seconds: 10))
+            guard case .accepted = settling else {
+                Issue.record("deletion must be accepted, got \(settling)"); return
+            }
+            let result = await store.resolveRowDeletion(settling, deadline: .after(10))
+            #expect(result == .removed(key))
+            #expect(store.record(for: key) == nil)
+            #expect(store.artifactEntryCountsForP6Testing.live == 0)
         }
     }
 

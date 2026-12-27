@@ -283,6 +283,8 @@ struct ServerPrepRunnerIntegrationTests {
         #expect(fixture.store.metadata(for: key.ratingKey)?.mediaSourceID == "converted")
         #expect(fixture.store.metadata(for: key.ratingKey)?.resolvedResumeMode(ratingKey: key.ratingKey) == .staticByteRange)
         #expect(fixture.wire.value.negotiations == 1)
+        // #688: a download started before the sheet finds a copy still reuses it.
+        #expect(fixture.wire.value.embyCreates == (branch == .completed ? 1 : 0))
     }
 
     @Test func embyStorageRefusalPersistsItsReason() async throws {
@@ -571,6 +573,7 @@ private final class PrepRunnerFixture {
         var queueReads = 0
         var dispatchWasDurable = false
         var embyReads = 0
+        var embyCreates = 0
         var embyReuseAfterRead = Int.max
         var completeConversion = false
         var jobReads = 0
@@ -600,7 +603,8 @@ private final class PrepRunnerFixture {
         let events = self.events
         wire = TestLockedBox(Wire(), didChange: { events.signal() })
         transfers = TestLockedBox([], didChange: { events.signal() })
-        directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent("prep-runner-\(UUID().uuidString)")
+        directory = DownloadTestFiles.temporaryDirectory.appendingPathComponent(
+            "prep-runner-\(UUID().uuidString)", isDirectory: true)
         let base = URL(string: "https://\(UUID().uuidString.lowercased()).prep.test.invalid")!
         plexLane = BackendSession(kind: .plex, baseURL: base, token: "initial-fixture", serverID: nil)
         embyLane = BackendSession(kind: .emby, baseURL: base, token: "fixture", userID: "fixture-user", serverID: "fixture-server")
@@ -644,6 +648,7 @@ private final class PrepRunnerFixture {
                     body = Self.embyPlayback(output: selected == "converted" || state.embyReads >= state.embyReuseAfterRead
                         || (state.completeConversion && state.jobReads > 0))
                 } else if path.hasSuffix("/Sync/Jobs"), method == "POST" {
+                    state.embyCreates += 1
                     body = #"{"Job":{"Id":7,"Status":"Queued"}}"#
                 } else if path.hasSuffix("/Sync/Jobs") {
                     body = #"{"Items":[],"TotalRecordCount":0}"#

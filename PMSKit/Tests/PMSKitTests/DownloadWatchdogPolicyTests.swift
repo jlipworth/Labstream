@@ -51,9 +51,9 @@ struct DownloadWatchdogPolicyTests {
 
     @Test("The rate expiry is the earliest stale deadline still ahead, plus the slack")
     func rateEvidenceExpiry() {
-        let now = Date(timeIntervalSince1970: 1_000)
+        let now = DownloadElapsedTime(seconds: 1_000)
         let slack = DownloadWatchdogPolicy.rateExpirySlackSeconds
-        #expect(DownloadWatchdogPolicy.nextRateEvidenceExpiry(staleDeadlines: [Date](), now: now) == nil)
+        #expect(DownloadWatchdogPolicy.nextRateEvidenceExpiry(staleDeadlines: [DownloadElapsedTime](), now: now) == nil)
         #expect(DownloadWatchdogPolicy.nextRateEvidenceExpiry(
             staleDeadlines: [now, now.addingTimeInterval(-3)], now: now) == nil)
         #expect(DownloadWatchdogPolicy.nextRateEvidenceExpiry(
@@ -70,13 +70,13 @@ struct DownloadWatchdogPolicyTests {
     func silentStaticRowRefreshesAreBounded() {
         var staticRow = record(status: .downloading, backend: .plex, lane: .original, resumeMode: .staticByteRange)
         staticRow.lifecycle = .transferring
-        let start = Date(timeIntervalSince1970: 0)
+        let start = DownloadElapsedTime(seconds: 0)
         var estimator = DownloadRateEstimator(rebaselineSuppressWindow: 4.0)
         var bytes = 0
         var showsSpeed = false
         var showsETA = false
         var refreshes: [Double] = []
-        var expiry: Date?
+        var expiry: DownloadElapsedTime?
         func refresh(at t: Double) {
             refreshes.append(t)
             let now = start.addingTimeInterval(t)
