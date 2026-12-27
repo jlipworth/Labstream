@@ -299,7 +299,8 @@ Woodpecker provides the repository's default public, portable CI surface:
 - `.woodpecker/docs.yml` builds MkDocs strictly, runs `scripts/check-doc-links.py --site-dir site`
   and `scripts/check-docs-mermaid.py`, and deploys the static site on relevant pushes to `main`
   (or a manual run).
-- `.woodpecker/hygiene.yml` validates the trust boundary of both macOS pipelines with
+- `.woodpecker/hygiene.yml` first runs the [secret scan](DEVELOPMENT.md#secret-scan) and its rule
+  tests in the pinned Gitleaks image. It then validates the trust boundary of both macOS pipelines with
   `scripts/validate-macos-pipeline.py` (`.woodpecker/macos.yml` and `.woodpecker/tla.yml`,
   `--default-branch main`), then runs `scripts/ci-hygiene.sh` — including Python tooling tests,
   the strict MkDocs build, `scripts/check-doc-links.py --site-dir site`, and
