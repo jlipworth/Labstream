@@ -100,28 +100,84 @@ struct DownloadTestFilesTests {
         }
     }
 
-    /// #518: anything may still submit a write once a store's cleanup has run. It must be refused,
-    /// not written into the root that is about to be removed.
-    @Test func indexWritesAfterStoreCleanupAreRefused() async throws {
-        let seeded = Mutex<(store: DownloadStore, key: DownloadAttemptKey)?>(nil)
-        let late = Mutex<DownloadStore.PersistenceFlushResult?>(nil)
-        try await DownloadTestFiles.withScope {
-            let fixture = try P6Fixture()
-            // Registered before the store, so it runs after the store's cleanup.
-            DownloadTestFiles.onCleanup {
-                guard let (store, key) = seeded.withLock({ $0 }) else { return }
-                store.submitMetadata(for: key) { $0.localPlaybackPositionMs = 123 }
-                let result = await store.flushPersistence(timeout: 5)
-                late.withLock { $0 = result }
+    /// #518: no list of drains covers every writer, so removal must not depend on one. This
+    /// writer never stops. It stands in for any late index, journal, side-asset or range write.
+    @Test func writerThatNeverStopsCannotBlockRemoval() async throws {
+        let owner = try DownloadTestFiles(parent: DownloadTestFiles.temporaryDirectory)
+        let folder = owner.root.appendingPathComponent("store", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stop = Mutex(false)
+        let started = P6Acknowledgement<Bool>()
+        let stopped = P6Acknowledgement<Bool>()
+        Thread.detachNewThread {
+            var count = 0
+            while !stop.withLock({ $0 }) {
+                count += 1
+                try? Data([1]).write(to: folder.appendingPathComponent("late-\(count)"))
+                if count == 100 { started.signal(true) }
             }
-            let store = fixture.store()
-            let key = try fixture.seed(store)
-            seeded.withLock { $0 = (store, key) }
+            stopped.signal(true)
         }
-        let result = late.withLock { $0 }
-        guard case .failed? = result else {
-            Issue.record("late write must be refused, got \(String(describing: result))"); return
+        try #require(await started.wait(seconds: 10) == true)
+        do { try await owner.cleanup() } catch { Issue.record(error) }
+        // Still writing here, so this also proves that no late write brings the root back.
+        #expect(!FileManager.default.fileExists(atPath: owner.root.path))
+        stop.withLock { $0 = true }
+        try #require(await stopped.wait(seconds: 10) == true)
+        #expect(try FileManager.default.contentsOfDirectory(
+            atPath: DownloadTestFiles.temporaryDirectory.path).isEmpty)
+    }
+
+    /// #518: deleting a row that owes server cleanup writes the journal from a task nothing
+    /// tracks. Hold that write until the root is gone; it must fail and must not bring it back.
+    @MainActor
+    @Test func journalWriteFromDeleteCannotOutliveCleanup() async throws {
+        let entered = P6Acknowledgement<Bool>()
+        let committed = P6Acknowledgement<Bool>()
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let live = DownloadCleanupIntentJournal.Persistence.live
+        let persistence = DownloadCleanupIntentJournal.Persistence(
+            read: live.read, encode: live.encode, commit: { data, url in
+                entered.signal(true)
+                _ = release.wait(timeout: .now() + 60)
+                do { try live.commit(data, url); committed.signal(true) }
+                catch { committed.signal(false); throw error }
+            }, syncDirectory: live.syncDirectory)
+        let files = try DownloadTestFiles(parent: DownloadTestFiles.temporaryDirectory)
+        let manager = try await DownloadTestFiles.$current.withValue(files) {
+            let store = try P6Fixture().store()
+            let manager = DownloadTestFiles.manager(
+                appModel: AppModel(identity: PlatformClientIdentity.make(clientIdentifier: "late-journal")),
+                store: store, session: BackgroundDownloadSession(store: store, protocolClasses: []),
+                cleanupIntentJournal: DownloadCleanupIntentJournal(
+                    directory: store.durableCleanupAuthorityDirectory, persistence: persistence),
+                registerForBackgroundEvents: false)
+            try #require(await manager.awaitStartupRecoveryForTesting())
+            await manager.cleanupRunner?.waitUntilIdle()
+            let id = DownloadAttemptID.generated()
+            let key = DownloadAttemptKey(ratingKey: "optimize", attemptID: id)
+            let record = DownloadRecord(
+                ratingKey: key.ratingKey, attemptID: id, title: "Fixture",
+                localURL: store.destinationURL(ratingKey: key.ratingKey, ext: "mp4"), status: .paused,
+                metadata: OfflineMetadata(
+                    ratingKey: key.ratingKey, title: "Fixture", type: "movie",
+                    optimizeTargetName: "1080p", optimizeQueueTitle: "Fixture [Labstream test]",
+                    backendKind: .plex, backendBaseURLString: "https://plex.example.internal",
+                    downloadLane: .optimize, resumeMode: .serverPrepThenStatic))
+            try #require(await store.createAttemptOwnedRecordAsync(record, attemptID: id) == .committed(key))
+            manager.delete(ratingKey: key.ratingKey)
+            try #require(await entered.wait(seconds: 10) == true)
+            return manager
         }
+        try await files.cleanup()
+        // Cleanup finished although the journal write is still held: no drain waits for it.
+        #expect(await committed.wait(seconds: 0) == nil)
+        #expect(!FileManager.default.fileExists(atPath: files.root.path))
+        release.signal()
+        #expect(await committed.wait(seconds: 10) == false)
+        #expect(!FileManager.default.fileExists(atPath: files.root.path))
+        withExtendedLifetime(manager) {}
     }
 
     /// #518: a session pause lists its tasks, resolves a checkpoint, then writes the paused row

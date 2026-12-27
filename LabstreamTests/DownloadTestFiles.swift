@@ -74,14 +74,20 @@ final class DownloadTestFiles: Sendable {
             return Array(result)
         }
         for action in actions { await action() }
-        // One attempt on purpose. The actions above close every store's index, so a failure here
-        // means some other writer is still running. Stop that writer instead of retrying (#518).
+        // A task or session callback can still write after the actions above: the index, the
+        // cleanup journal, side assets, range bodies. Removing the root in place then fails when
+        // a folder gains a file while it is being emptied. Foundation reports that ENOTEMPTY as
+        // "Operation not permitted". Every writer uses absolute paths, so renaming the root first
+        // leaves a late write nowhere to land, whichever writer it comes from (#518).
         guard FileManager.default.fileExists(atPath: root.path) else { return }
+        let removed = root.deletingLastPathComponent()
+            .appendingPathComponent(root.lastPathComponent + "-removed", isDirectory: true)
+        try FileManager.default.moveItem(at: root, to: removed)
         do {
-            try FileManager.default.removeItem(at: root)
+            try FileManager.default.removeItem(at: removed)
         } catch {
             throw CleanupFailure(
-                leftovers: FileManager.default.subpaths(atPath: root.path) ?? [], underlying: error)
+                leftovers: FileManager.default.subpaths(atPath: removed.path) ?? [], underlying: error)
         }
     }
 
@@ -89,37 +95,7 @@ final class DownloadTestFiles: Sendable {
         let leftovers: [String]
         let underlying: any Error
         var description: String {
-            "Download test root was still in use after cleanup. Left behind: \(leftovers). \(underlying)"
-        }
-    }
-
-    /// Session callbacks and manager tasks can submit an index write after a test ends, and no
-    /// list of drains covers them all. Closing the gate joins the writes already running and
-    /// refuses later ones, so none can land while the root is being removed (#518).
-    private final class IndexWriteGate: Sendable {
-        struct Closed: Error {}
-        private let closed = Mutex(false)
-        private let running = DispatchGroup()
-
-        func write(_ body: () throws -> Void) throws {
-            try closed.withLock { closed in
-                if closed { throw Closed() }
-                running.enter()
-            }
-            defer { running.leave() }
-            try body()
-        }
-
-        func close() async {
-            closed.withLock { $0 = true }
-            let running = running
-            await withCheckedContinuation { continuation in
-                // Bounded so a test that never releases its own held write cannot hang the suite.
-                Thread.detachNewThread {
-                    _ = running.wait(timeout: .now() + 10)
-                    continuation.resume()
-                }
-            }
+            "Download test root could not be removed. Left behind: \(leftovers). \(underlying)"
         }
     }
 
@@ -144,12 +120,8 @@ final class DownloadTestFiles: Sendable {
             scopes.filter { path.hasPrefix($0.key + "/") }
                 .max { $0.key.count < $1.key.count }?.value
         }) else { preconditionFailure("Store base must be inside an owned test root") }
-        let gate = IndexWriteGate()
         let store = DownloadStore(baseDirectory: baseDirectory, fileManager: fileManager,
-            indexPersistence: .init(read: indexPersistence.read, didDecode: indexPersistence.didDecode,
-                atomicWrite: { data, url in
-                    try gate.write { try indexPersistence.atomicWrite(data, url) }
-                }),
+            indexPersistence: indexPersistence,
             artifactFilesystem: artifactFilesystem, checkpointFilesystem: checkpointFilesystem,
             promotionFilesystem: promotionFilesystem, storeFilesystem: storeFilesystem,
             availableStorageBytes: availableStorageBytes, startupOnWorker: startupOnWorker,
@@ -160,9 +132,6 @@ final class DownloadTestFiles: Sendable {
             }
             await store.drainArtifactWorkerForP6Testing()
             _ = await store.flushPersistence(timeout: 5)
-            await gate.close()
-            // Artifact work that passed its index write before the gate closed finishes here.
-            await store.drainArtifactWorkerForP6Testing()
         }
         return store
     }
@@ -236,6 +205,9 @@ final class DownloadTestFiles: Sendable {
         await manager.session.drainRangeIOForTesting()
         await scheduledRefresh?.value
         await manager.drainManagerOperationsForTesting()
+        // The admission order file is the one late write that creates its missing parent folders,
+        // so it could bring the root back. Point it where no folder can exist.
+        manager.admission.attachOrderPersistence(directory: URL(fileURLWithPath: "/dev/null/closed"))
     }
 
     static func withScope(_ body: @Sendable () async throws -> Void) async throws {
