@@ -269,7 +269,7 @@ private final class LibraryServer: Sendable {
 
     func stop() {
         http?.stop()
-        plexSession?.invalidateAndCancel()
+        // The view can still start a request, and on an invalidated session that raises an exception.
         stub?.invalidate()
     }
 
