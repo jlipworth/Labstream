@@ -1332,9 +1332,7 @@ struct DetailView: View {
                                      DetailPlaybackLauncher.playbackController(
                                         remote: remote,
                                         item: playing,
-                                        appModel: appModel,
-                                        maxVideoBitrateKbps: activeMaxVideoBitrateKbps,
-                                        qualityDefaultsKey: appModel.activeStreamingQualityDefaultsKey)
+                                        appModel: appModel)
                                  },
                                  trickPlayProvider: mediaBrowserTrickPlayProvider(remote: remote, item: playing),
                                  onClose: { presentingPlayer = false })
@@ -1631,6 +1629,7 @@ struct DetailView: View {
                 let capturedContext = try DetailPlaybackLauncher.context(
                     backend: launchBackend, appModel: appModel)
                 openContext = capturedContext
+                let quality = await appModel.settledStreamingQuality()
                 let playbackItem = await DetailPlaybackLauncher.metadataItem(
                     ratingKey: launchRatingKey,
                     fallback: subject,
@@ -1657,7 +1656,7 @@ struct DetailView: View {
                     context: capturedContext,
                     appModel: appModel,
                     mediaIndex: launchMediaIndex,
-                    maxVideoBitrateKbps: activeMaxVideoBitrateKbps)
+                    quality: quality)
                 let requestStillCurrent = playbackRequestID == requestID
                     && metadataReadyForActions
                     && actionBackend == launchBackend

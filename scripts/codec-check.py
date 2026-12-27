@@ -46,7 +46,7 @@ from pathlib import Path
 
 import cache_lock
 import codec_media as media
-from fixture_app import App, CheckFailed, build, player_seconds
+from fixture_app import App, CheckFailed, build, player_seconds, quality_arguments
 
 REPO = Path(__file__).resolve().parents[1]
 OUTPUT = REPO / "build/codec-check"
@@ -658,7 +658,7 @@ def run(args: argparse.Namespace, app_path: Path) -> int:
         # The app adds Emby's /emby path itself.
         arguments = ["--fixture-server-backend", backend, "--fixture-server-url", f"http://127.0.0.1:{recorder.server_port}",
                      "--fixture-server-token", session["token"], "--fixture-server-id", session["server"],
-                     "-remoteMaxVideoBitrateKbps", "0", "-playback.stats.expandedSection", ""]
+                     *quality_arguments(0), "-playback.stats.expandedSection", ""]
         if "user" in session:
             arguments += ["--fixture-server-user", session["user"]]
         for clip in clips:

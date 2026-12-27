@@ -52,6 +52,10 @@ vary presentation.
 - `Labstream/Shared/App/AppModel.swift` owns live, separate Plex/Jellyfin/Emby server and
   credential lanes, the active backend, token-free UI session identities, exact opaque browse
   authorities, immutable authenticated browse contexts, and the shared `PlexClient`.
+- `PMSKit/Sources/PMSKit/HomeNetworkPolicy.swift` decides whether a Jellyfin or Emby server is on
+  the home network, which selects the Home or the Internet / Remote quality setting.
+  `Labstream/Shared/App/HomeNetworkResolver.swift` gives it the server's addresses and this
+  device's routes. `AppModel.refreshHomeNetwork(for:)` runs the check.
 - `Labstream/Shared/Auth/AuthManager.swift` owns sign-in, restore, server selection, backend
   switching, and sign-out. It covers Plex PIN auth, Jellyfin credentials/Quick Connect,
   Emby credentials/Connect PIN, selected-lane-first restore, and demand-driven download hydration.
