@@ -499,6 +499,12 @@ transcode, AV1, and audio and subtitle selection. Every frame shows the film tit
 clock, so a screenshot shows which item is playing and where a seek landed. The Catalog library has
 1,500 titles for paging, search and scrolling.
 
+`up`, `reset`, `rewind` and `down` take turns when several run at once, for example from two
+worktrees. A waiting command names the one it waits for. The lock is a file in the cache directory and
+ends with its command, also after a crash. Runs with different cache directories do not wait for each
+other, although they use the same containers and ports. The lock does not reserve the servers: after
+`up` returns, a command from another worktree can still change or delete the servers your tests are using.
+
 The repository holds only the recipe (`scripts/fixture_media.py`), the pinned image digests and the
 small manifest. Media, server states and tokens stay in `~/.cache/labstream/fixture-servers`, or
 `LABSTREAM_FIXTURE_CACHE`. Each machine generates its own copy, and `up` fails when a server reports a
@@ -556,7 +562,7 @@ journeys and shutdown. Screenshots land in `build/fixture-simulator-check/PLATFO
 | Platform | Journeys |
 | --- | --- |
 | All | Jellyfin sign-in, browse and play |
-| iPhone and iPad | Play and close on each server, alphabet jump through 1,500 films, sort and filter, Plex collections, show to resumed episode, search editing and View All, album playback, the handoff between music and video, song search beyond 20 results, Play Next, shuffle and repeat, mixed artwork shapes, Settings and Report a problem |
+| iPhone and iPad | Play and close on each server, alphabet jump through 1,500 films, sort and filter, Plex collections, show to resumed episode, search editing and View All, album playback, the handoff between music and video, song search beyond 20 results, Play Next, shuffle and repeat, mixed artwork shapes, the Emby download sheet while it looks for copies, Settings and Report a problem |
 | iPhone Duo | The iPhone journeys, plus browse, detail and playback in folded portrait and both landscape rotations, the show grid, music controls and the Settings sheet beside the vertical bar |
 | Apple TV | Siri Remote focus through Home, View All, watched marks, file choice, alphabet jump, collections, sort and filter, episode stepping, typed search, Settings pickers, the mini player, Now Playing and the queue, the handoff between music and video, the search keyboard, Report a problem, Send log to iPhone, and [failed and slow requests](#failed-and-slow-requests) |
 | Vision Pro | A film from Home to the player and back, alphabet picker, music ornament and Now Playing |
@@ -598,6 +604,15 @@ unlocked screen. It keeps the display awake while it runs, and stops if the scre
 | `scripts/codec-check.py --backend emby --clip hevc-hev1 --skip-build` | Repeat part of it with the app already built. |
 | `scripts/codec-check.py --update` | Record the results as the expected ones. Look at the screenshots first. |
 | `scripts/codec-check.py --down` | Delete its servers. The clips stay in the cache. |
+
+Runs from several worktrees take turns, and `--down` and `scripts/codec_media.py` wait too. A waiting run
+names the one it waits for. A run builds its app first, then keeps the lock until its last clip has played,
+because another run could otherwise replace or delete the servers under it. A second run's build can
+therefore load the Mac while the first one plays, so repeat any changed result. The lock is a file in the
+`codecs` folder of the cache and ends with its run, also after a crash. It is separate from the fixture
+servers' lock, so those commands never wait for a codec check. Runs with different cache directories do not
+wait for each other, although they use the same containers and ports. Do not start two runs in one
+checkout: the second build replaces the app that the first one is playing.
 
 The repository holds only the recipe, `scripts/codec_media.py`. It makes the clips on each machine with
 pinned tools, checks the format and the length of picture and sound with ffprobe, and decodes it in
