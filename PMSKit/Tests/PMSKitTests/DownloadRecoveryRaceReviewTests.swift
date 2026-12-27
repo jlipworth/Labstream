@@ -8,7 +8,7 @@ import Testing
 /// run the same orderings in `LabstreamTests/DownloadRecoveryRaceTests.swift`.
 @Suite("Download recovery races (review of #472, #474, #475, #476)")
 struct DownloadRecoveryRaceReviewTests {
-    private typealias Ledger = ForwardOnlyPublicationLedger<String, Int>
+    private typealias Ledger = FinishedBodyPublicationLedger<String, Int>
 
     // MARK: 1. One publication per captured body
 

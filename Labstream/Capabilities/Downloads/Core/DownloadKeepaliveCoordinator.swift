@@ -218,7 +218,7 @@ final class DownloadKeepaliveCoordinator {
     }
 
     private nonisolated static func controlPlaneRequestStatus(_ request: URLRequest) async -> Int? {
-        guard let (_, response) = try? await URLSession.shared.data(for: request) else { return nil }
+        guard let (_, response) = try? await ServerSession.shared.data(for: request) else { return nil }
         return (response as? HTTPURLResponse)?.statusCode
     }
 

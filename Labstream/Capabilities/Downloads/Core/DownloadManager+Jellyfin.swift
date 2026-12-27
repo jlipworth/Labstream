@@ -156,7 +156,7 @@ extension DownloadManager {
                     maxStaticBitrate: max(profile.videoBitrateBps, 200_000_000),
                     audioStreamIndex: audioStreamIndex)
                 let decision = try await MediaBrowserDownloadNegotiator.negotiate(
-                    request: { infoReq }, send: { try await URLSession.shared.data(for: $0) },
+                    request: { infoReq }, send: { try await ServerSession.shared.data(for: $0) },
                     decode: JellyfinPlaybackInfoResponse.decode,
                     decide: { try JellyfinPlayback.downloadDecision(response: $0,
                         preferredMediaSourceId: jellyfinMediaSourceID, audioStreamIndex: audioStreamIndex) })
@@ -204,7 +204,7 @@ extension DownloadManager {
                     maxStaticBitrate: 200_000_000,
                     audioStreamIndex: audioStreamIndex)
                 let decision = try await MediaBrowserDownloadNegotiator.negotiate(
-                    request: { infoReq }, send: { try await URLSession.shared.data(for: $0) },
+                    request: { infoReq }, send: { try await ServerSession.shared.data(for: $0) },
                     decode: JellyfinPlaybackInfoResponse.decode,
                     decide: { try JellyfinPlayback.downloadDecision(response: $0,
                         preferredMediaSourceId: jellyfinMediaSourceID, audioStreamIndex: audioStreamIndex) })

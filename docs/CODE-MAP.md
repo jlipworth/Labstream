@@ -52,6 +52,10 @@ vary presentation.
 - `Labstream/Shared/App/AppModel.swift` owns live, separate Plex/Jellyfin/Emby server and
   credential lanes, the active backend, token-free UI session identities, exact opaque browse
   authorities, immutable authenticated browse contexts, and the shared `PlexClient`.
+- `PMSKit/Sources/PMSKit/HomeNetworkPolicy.swift` decides whether a Jellyfin or Emby server is on
+  the home network, which selects the Home or the Internet / Remote quality setting.
+  `Labstream/Shared/App/HomeNetworkResolver.swift` gives it the server's addresses and this
+  device's routes. `AppModel.refreshHomeNetwork(for:)` runs the check.
 - `Labstream/Shared/Auth/AuthManager.swift` owns sign-in, restore, server selection, backend
   switching, and sign-out. It covers Plex PIN auth, Jellyfin credentials/Quick Connect,
   Emby credentials/Connect PIN, selected-lane-first restore, and demand-driven download hydration.
@@ -109,7 +113,7 @@ not necessarily the backend currently visible in the UI.
   while per-surface query, visibility, ordering, and destination policy stay out.
 - `Labstream/Shared/Backend/MetadataRepository.swift` owns exact backend/opaque-authority/item
   metadata flights, ten-second fresh display reuse, bounded stale-while-revalidate through sixty
-  seconds, watched-state presentation patches, and provenance-based action admission.
+  seconds for at most 64 items, watched-state presentation patches, and provenance-based action admission.
   `DetailMetadataLoader.swift` and `DetailPlaybackLauncher.swift` consume that boundary: an exact
   fresh native Detail result can authorize immediate Play without a second read, while reused,
   stale, patched, expired, or superseded values require a native read.
@@ -371,6 +375,7 @@ App files below are under `Labstream/Capabilities/Downloads/`; pure policy files
 | `Core/StaticRangeTransferConfiguration.swift` | Static-range train sizing: 512 MiB closed segments and per-row depth. |
 | `StaticRangeSupportPolicies.swift` (`StaticRangeTaskHealthPolicy`) | Process-local #409 foreground range-reissue experiment: settle, active window, rate and discard bounds. |
 | `DownloadAggregateRateEstimator.swift` | Header aggregate speed from common-interval delegate observations (#379/#406). `DownloadLiveRangeProgressPolicy.swift` keeps samples across Range segment boundaries (#416). |
+| `DownloadElapsedTime.swift` | The clock for download speed and stall decisions: unaffected by system clock changes, reports time asleep, never saved (#510). |
 | `Core/OrderedAsyncWorkCoordinator.swift` | Per-key serial async work with exactly-once, in-order completions. |
 | `Core/CompletedSideAssetInventory.swift` and `Core/DownloadManager+ResumePresence.swift` | Observation-only side-asset and resume-presence evidence; neither grants publication authority. |
 | `DownloadBackgroundTransferPolicies.swift` (`BackgroundReattachTaskGatePolicy`) | Rejects paused, halted or stale task adoption without reviving the row. |
@@ -378,7 +383,7 @@ App files below are under `Labstream/Capabilities/Downloads/`; pure policy files
 | `Core/DownloadFileStat.swift` | Metadata-only file observations for diagnostics and recovery, separate from body readers. |
 | `DownloadStorageAdmissionPolicy.swift` | Shared physical free-space and self-excluding storage-cap accounting. |
 | `DownloadAuthAndNetworkPolicies.swift` (`DownloadNetworkAccessPolicy`) | One cellular/constrained/expensive network preference for new requests. |
-| `DownloadPlanningAndSelectionPolicies.swift` (`DownloadExistingVersionDiscovery`) | Distinguishes interactive existing-version discovery from season planning. |
+| `DownloadPlanningAndSelectionPolicies.swift` (`DownloadExistingVersionDiscovery`) | Distinguishes interactive existing-version discovery, a cancellable background search, from season planning. |
 | `PlexOptimizePrepPolicy.swift` | Proven absence, create visibility grace and existing-render adoption decisions. |
 | `Core/MediaBrowserDownloadNegotiator.swift` | Shared PlaybackInfo transport/decode/verdict boundary with captured-session currency checks. |
 | `DownloadRoutersAndSourcePlans.swift` (`MediaBrowserDownloadContainer`) | First trimmed, lowercased container token shared by eligibility, requests and destinations. |
@@ -408,7 +413,8 @@ the documented foreground substitute.
 - `PlexMusicProvider.swift` supplies Plex-native and richer artist data.
 - `MediaBrowserMusicProvider.swift` is shared by Jellyfin and Emby.
 - `MusicStreamResolver.swift` is the single backend-aware stream resolver.
-- `MusicPlayerController.swift` owns the app-lifetime AVPlayer queue, shuffle/repeat,
+- `MusicItemQueue.swift` holds the player's current item and the prepared next one.
+- `MusicPlayerController.swift` owns the app-lifetime `AVQueuePlayer`, the song queue, shuffle/repeat,
   audio-session behavior, remote commands, and Now Playing metadata.
 - `MusicPlaybackLifecycle.swift` generation-guards per-track observers and queued work;
   music acquires the shared `SystemMediaSessionCoordinator` lease rather than mutating
@@ -421,8 +427,8 @@ the documented foreground substitute.
   surround tap and the explicit leading-edge close control use the same dismissal path
   without activating obscured content. `RootView` only forwards artist/album navigation
   requests.
-- `PMSKit/Sources/PMSKit/Music/` contains Plex music request builders and pure queue
-  mutation behavior.
+- `PMSKit/Sources/PMSKit/Music/` contains Plex music request builders, pure queue
+  mutation behavior and the rules for preparing the next song.
 
 Backend progress/scrobble support for music is described in [Music architecture](MUSIC-DESIGN.md#playback-and-queue).
 
@@ -457,6 +463,8 @@ Backend progress/scrobble support for music is described in [Music architecture]
 - `Labstream/Shared/SystemIntegration/MediaItemEntity.swift` defines backend/server-scoped
   AppEntity search and suggestions. Display values are snapshots; metadata is refetched
   before navigation.
+- `Labstream/Shared/SystemIntegration/SystemSuggestionRepository.swift` loads those suggestions
+  and shares one short-lived result per signed-in session.
 - `Labstream/Shared/SystemIntegration/SpotlightIndexer.swift` performs token-free,
   index-as-you-browse video indexing and shared-domain deletion.
 - `PMSKit/Sources/PMSKit/SystemEntryRouting.swift` contains pure identifier and routing

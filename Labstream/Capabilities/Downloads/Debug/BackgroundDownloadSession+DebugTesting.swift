@@ -86,7 +86,7 @@ extension BackgroundDownloadSession {
     }
 
     /// Who owns the publication of the body at `key`'s capture path.
-    func opaquePublicationOwnerForTesting(_ key: DownloadAttemptKey) -> ForwardOnlyPublicationOwner? {
+    func opaquePublicationOwnerForTesting(_ key: DownloadAttemptKey) -> FinishedBodyPublicationOwner? {
         debugStore.forwardOnlyCapturedBodyURL(for: key)
             .flatMap { debugOpaquePublicationOwner(of: $0.standardizedFileURL) }
     }

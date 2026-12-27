@@ -2,9 +2,9 @@ import Foundation
 
 public struct DownloadForwardOnlyStallObservation: Equatable {
     public var bytes: Int
-    public var lastForwardProgressAt: Date
+    public var lastForwardProgressAt: DownloadElapsedTime
 
-    public init(bytes: Int, lastForwardProgressAt: Date) {
+    public init(bytes: Int, lastForwardProgressAt: DownloadElapsedTime) {
         self.bytes = bytes
         self.lastForwardProgressAt = lastForwardProgressAt
     }
@@ -55,6 +55,14 @@ public struct DownloadForwardOnlyStallTracker {
     private var restartAttempts: [String: Int] = [:]
     /// The most bytes any attempt of the row has reached since the budget last refilled.
     private var highWaterBytes: [String: Int] = [:]
+    /// The clock at the last stall check, to notice a sleep or a suspension since.
+    var lastCheck: DownloadClockReading?
+
+    /// Sleep shorter than this between two checks is ignored; it also absorbs clock jitter.
+    public static let minimumSleep: TimeInterval = 1
+    /// The watchdog checks a forward-only stream every `refreshIntervalSeconds`. Twice that without
+    /// a check means the process was not running to see the bytes.
+    public static let unobservedGap: TimeInterval = 2 * DownloadWatchdogPolicy.refreshIntervalSeconds
 
     public init() {}
 
@@ -94,9 +102,20 @@ public struct DownloadForwardOnlyStallTracker {
         highWaterBytes[ratingKey] = max(high, highWaterBytes[ratingKey] ?? 0)
     }
 
+    /// #510: every row gets a fresh observation interval after the device slept, or after the process
+    /// was suspended long enough for the checks to stop. Bytes a stream moved in that time are
+    /// reported only afterwards, and a stream that really died is judged one stall timeout later.
+    /// The check decides this itself, because on resume it can run before any lifecycle callback.
+    /// Restart budgets and high-water marks stay: waking up is not progress.
     public mutating func detectRestarts(records: [DownloadRecord],
-                                        now: Date,
+                                        clock: DownloadClockReading,
                                         isActive: (String) -> Bool) -> [DownloadForwardOnlyStallRestart] {
+        if let lastCheck, clock.asleep - lastCheck.asleep >= Self.minimumSleep
+            || clock.time.timeIntervalSince(lastCheck.time) >= Self.unobservedGap {
+            for key in observations.keys { observations[key]?.lastForwardProgressAt = clock.time }
+        }
+        lastCheck = clock
+        let now = clock.time
         var candidateKeys: Set<String> = []
         var restarts: [DownloadForwardOnlyStallRestart] = []
         for record in records where DownloadStallRecoveryPolicy.isForwardOnlyMediaBrowserStream(record) {

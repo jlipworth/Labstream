@@ -96,6 +96,9 @@ final class SystemEntryRouter {
     private(set) weak var authManager: AuthManager?
     private(set) weak var libraryCatalogRepository: LibraryCatalogRepository?
 
+    /// Process-lifetime, like the router: the system can ask for suggestions before any view exists.
+    let suggestions = SystemSuggestionRepository()
+
     func register(appModel: AppModel,
                   authManager: AuthManager,
                   libraryCatalogRepository: LibraryCatalogRepository) {

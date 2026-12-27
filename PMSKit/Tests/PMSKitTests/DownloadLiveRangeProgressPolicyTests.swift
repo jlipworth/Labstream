@@ -253,10 +253,10 @@ struct DownloadLiveRangeProgressPolicyTests {
     private func boundaryRates(_ megabytes: [Int], awaiting: [Int: Int]) -> [Double?] {
         let key = DownloadAttemptKey(ratingKey: "a", attemptID: .init(rawValue: "attempt-a")!)
         var estimator = DownloadAggregateRateEstimator()
-        estimator.setActiveTransfers([key], at: Date(timeIntervalSinceReferenceDate: 0))
+        estimator.setActiveTransfers([key], at: DownloadElapsedTime(seconds: 0))
         var previous: Int?
         return megabytes.enumerated().map { second, mb in
-            let now = Date(timeIntervalSinceReferenceDate: Double(second))
+            let now = DownloadElapsedTime(seconds: Double(second))
             let sampled = DownloadLiveRangeProgressPolicy.rateSampleBytes(
                 reportedBytes: mb * 1_000_000, previous: previous,
                 bytesAwaitingAppend: (awaiting[second] ?? 0) * 1_000_000)
