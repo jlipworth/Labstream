@@ -49,7 +49,6 @@ struct PlexAddressChangeTests {
         let f = Fixture()
         await f.changeNetwork()
         #expect(f.answers.calls.first?.uris == [f.lan, f.remote].map(\.absoluteString))
-        #expect(f.answers.calls.first?.token == "server-token")
         #expect(f.answers.calls.first?.serverID == "server-1")
     }
 
@@ -235,13 +234,13 @@ struct PlexAddressChangeTests {
     /// Stands in for the address test: which addresses answer, and what was asked.
     @MainActor
     final class Answers {
-        struct Call { let uris: [String]; let token: String; let serverID: String? }
+        struct Call { let uris: [String]; let serverID: String }
         var reachable: Set<URL> = []
         var gate: TestGate?
         private(set) var calls: [Call] = []
 
-        func resolve(_ ranked: [PlexConnection], _ token: String, _ serverID: String?) async -> (url: URL, isLocal: Bool)? {
-            calls.append(Call(uris: ranked.map(\.uri), token: token, serverID: serverID))
+        func resolve(_ ranked: [PlexConnection], _ serverID: String) async -> (url: URL, isLocal: Bool)? {
+            calls.append(Call(uris: ranked.map(\.uri), serverID: serverID))
             // The answer belongs to the network at the time of the test, however late it arrives.
             let reachable = reachable
             await gate?.wait()
@@ -291,7 +290,7 @@ struct PlexAddressChangeTests {
                 appModel: model,
                 keychain: KeychainStore(service: "com.labstream.tests.address.\(UUID().uuidString)",
                                         synchronizesPlexToken: false, writeInterceptor: { _, _ in true }),
-                plexConnectionResolver: { await answers.resolve($0, $1, $2) },
+                plexConnectionResolver: { await answers.resolve($0, $1) },
                 authSleep: { _ in try Task.checkCancellation() })
             let server = PlexDevice(name: "One", clientIdentifier: "server-1", provides: "server",
                                     accessToken: "server-token",

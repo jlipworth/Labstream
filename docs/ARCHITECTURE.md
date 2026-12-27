@@ -132,7 +132,9 @@ is decided. Within one server, connections rank local, then remote, then relay, 
 concurrently through PMSKit `PreferredProbe`. A better-ranked connection gets a 500 ms grace after
 a direct (non-relay) connection answers, so an advertised LAN address that is not routable from the
 current network costs that grace rather than the 3 s probe timeout; a relay only wins once every
-better-ranked connection has failed. Losing probes are cancelled and never awaited.
+better-ranked connection has failed. Losing probes are cancelled and never awaited. A probe asks
+`/identity`, which needs no sign-in, so it sends no token. The answer must carry the server ID that
+plex.tv listed, or the address is not used.
 
 A Plex server's address can change while the app runs, for example when a phone leaves home.
 `NetworkPathWatcher` reports network changes and failed browse requests report an unreachable server.
