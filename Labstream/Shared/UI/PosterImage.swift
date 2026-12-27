@@ -131,10 +131,8 @@ struct PosterImage: View {
             guard !Task.isCancelled else { return }
             do {
                 // The server's address can change between attempts. The image's identity does not.
-                let latest = artworkDescriptor.flatMap {
-                    $0.taskIdentity == descriptor.taskIdentity ? $0 : nil
-                }
-                let response = try await artworkPipeline.fetch(latest ?? descriptor)
+                let descriptor = currentAddress(for: descriptor)
+                let response = try await artworkPipeline.fetch(descriptor)
                 try Task.checkCancellation()
                 // `.task(id:)` requests cancellation when identity changes, but the transport may
                 // not cooperate. Fence publication against the exact current backend authority,
@@ -223,6 +221,13 @@ struct PosterImage: View {
         PosterLoadKey(identity: artworkDescriptor?.taskIdentity,
                       pipelineIdentity: artworkPipeline.map(ObjectIdentifier.init),
                       addressRetries: addressRetries)
+    }
+
+    /// The same image at the server's address right now.
+    private func currentAddress(for descriptor: ArtworkRequestDescriptor) -> ArtworkRequestDescriptor {
+        guard let latest = artworkDescriptor,
+              latest.taskIdentity == descriptor.taskIdentity else { return descriptor }
+        return latest
     }
 
     /// Authenticated, non-loggable descriptor for `path` at the requested pixel size.
