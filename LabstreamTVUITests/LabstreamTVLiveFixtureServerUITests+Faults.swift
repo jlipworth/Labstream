@@ -136,4 +136,52 @@ extension LabstreamTVLiveFixtureServerUITests {
         XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 2))
         XCTAssertFalse(app.buttons["tv.player.timeline"].exists, "the film should still be preparing")
     }
+
+    /// #690: stepping through a show downloads its episode list once. The proxy answers one list
+    /// request and fails any later one, which would remove Previous and Next.
+    func testSteppingThroughEpisodesLoadsTheListOnce() throws {
+        let list = "(?i)[?&]includeItemTypes=Episode(&|$)"
+        let once: [[String: Any]] = [["path": list, "times": 1], ["path": list, "fail": 503]]
+        let app = try launch(makeApp("jellyfin", faults: []), "jellyfin")
+        try openLibrary("TV Shows", showing: "Atlas Station", in: app)
+        try select(button("Atlas Station", in: app), in: app)
+        try select(button("Season 1", in: app), in: app)
+        let third = button("S1E3", in: app)
+        XCTAssertTrue(third.waitForExistence(timeout: 10))
+        try setFaults(once, for: "jellyfin")
+        try select(third, in: app)
+
+        let next = app.buttons["detail.episode.next"], previous = app.buttons["detail.episode.previous"]
+        let watch = app.buttons["Mark Watched"], unwatch = app.buttons["Mark Unwatched"]
+        func step(_ control: XCUIElement, to code: String) throws {
+            try select(control, in: app)
+            XCTAssertTrue(app.staticTexts["Synthetic fixture \(code)."].waitForExistence(timeout: 10), "steps to \(code)")
+        }
+        for code in ["S01E04", "S02E01", "S02E02", "S02E03"] {
+            try step(next, to: code)
+            XCTAssertTrue(previous.waitForExistence(timeout: 10), "\(code) still has the list")
+            checkpoint("step-\(code)")
+        }
+        XCTAssertFalse(next.exists, "the last episode has no Next")
+        try step(previous, to: "S02E02")
+
+        // A watched change needs one new list, and only one.
+        try select(watch, in: app)
+        XCTAssertTrue(unwatch.waitForExistence(timeout: 10))
+        try setFaults(once, for: "jellyfin")
+        try step(next, to: "S02E03")
+        XCTAssertTrue(watch.waitForExistence(timeout: 10), "the next episode is still unwatched")
+        try step(previous, to: "S02E02")
+        XCTAssertTrue(unwatch.waitForExistence(timeout: 10), "the mark is current")
+        XCTAssertTrue(next.waitForExistence(timeout: 10))
+        checkpoint("step-back-to-watched")
+
+        // Putting the mark back drops the list again. This time the proxy fails the request, which
+        // shows that the rule matches it.
+        try select(unwatch, in: app)
+        XCTAssertTrue(watch.waitForExistence(timeout: 10))
+        try step(next, to: "S02E03")
+        XCTAssertFalse(previous.waitForExistence(timeout: 5), "a second list request fails")
+        try setFaults([], for: "jellyfin")
+    }
 }

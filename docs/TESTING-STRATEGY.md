@@ -569,6 +569,10 @@ the sort and filter the app saved for these servers, so a failed test cannot cha
 While writing a test, `--only testName` runs just that method, `--only Class/testName` runs one from
 another class, and `--skip-build` reuses the last build. The Emby library has no album covers, so check music artwork on Plex or Jellyfin.
 
+On iPhone, `testShowResumeFollowsWatchingOn…` plays part of an episode, then marks episodes and a season
+watched, on each server. On Apple TV, `testSteppingThroughEpisodesLoadsTheListOnce` lets one episode list
+through the proxy below and fails any later one, so it notices a second download.
+
 ### Failed and slow requests
 
 A healthy server never fails on request, so these tests reach it through `scripts/fault_proxy.py`.
