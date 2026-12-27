@@ -3,6 +3,10 @@ import Testing
 @testable import Labstream
 
 struct RevisionedPersistenceWriterTests {
+    /// Only bounds a broken test. The writer runs at utility priority, which a busy machine can
+    /// hold back for several seconds.
+    private let hangGuard: TimeInterval = 30
+
     @Test func coalescesQueuedFullSnapshotsToNewestRevision() async {
         let firstStarted = DispatchSemaphore(value: 0)
         let releaseFirst = DispatchSemaphore(value: 0)
@@ -26,7 +30,7 @@ struct RevisionedPersistenceWriterTests {
         writer.submit(revision: 3, snapshot: 3)
         releaseFirst.signal()
 
-        #expect(await writer.flush(through: 3, timeout: 1) == .committed(revision: 3))
+        #expect(await writer.flush(through: 3, timeout: hangGuard) == .committed(revision: 3))
         #expect(commits.value == [3])
     }
 
@@ -45,7 +49,7 @@ struct RevisionedPersistenceWriterTests {
 
         writer.submit(revision: 1, snapshot: 1)
         #expect(await eventually { writer.state.dirtyRevision == 1 })
-        let first = await writer.flush(through: 1, timeout: 1)
+        let first = await writer.flush(through: 1, timeout: hangGuard)
         guard case .failed(let failure) = first else {
             Issue.record("Expected an observable failed flush, got \(first)")
             return
@@ -55,7 +59,7 @@ struct RevisionedPersistenceWriterTests {
         #expect(!failure.errorType.contains("expected"))
         #expect(writer.state.dirtyRevision == 1)
 
-        #expect(await writer.flush(through: 1, timeout: 1) == .committed(revision: 1))
+        #expect(await writer.flush(through: 1, timeout: hangGuard) == .committed(revision: 1))
         #expect(writer.state.dirtyRevision == nil)
     }
 
@@ -76,7 +80,7 @@ struct RevisionedPersistenceWriterTests {
         #expect(await eventually { writer.state.dirtyRevision == 1 })
         writer.submit(revision: 2, snapshot: 2)
 
-        #expect(await writer.flush(through: 2, timeout: 1) == .committed(revision: 2))
+        #expect(await writer.flush(through: 2, timeout: hangGuard) == .committed(revision: 2))
         #expect(commits.value == [2])
         #expect(writer.state.dirtyRevision == nil)
     }
@@ -97,13 +101,13 @@ struct RevisionedPersistenceWriterTests {
 
         writer.submit(revision: 1, snapshot: 1)
         #expect(await eventually { writer.state.dirtyRevision == 1 })
-        let result = await writer.flush(through: 1, timeout: 1)
+        let result = await writer.flush(through: 1, timeout: hangGuard)
         guard case .failed(let failure) = result else {
             Issue.record("Expected encode failure, got \(result)")
             return
         }
         #expect(failure.stage == .encode)
-        #expect(await writer.flush(through: 1, timeout: 1) == .committed(revision: 1))
+        #expect(await writer.flush(through: 1, timeout: hangGuard) == .committed(revision: 1))
     }
 
     @Test func timeoutDoesNotAbandonInFlightCommit() async {
@@ -119,7 +123,7 @@ struct RevisionedPersistenceWriterTests {
         #expect(await writer.flush(through: 1, timeout: 0.02)
             == .timedOut(targetRevision: 1, committedRevision: 0))
         releaseWrite.signal()
-        #expect(await writer.flush(through: 1, timeout: 1) == .committed(revision: 1))
+        #expect(await writer.flush(through: 1, timeout: hangGuard) == .committed(revision: 1))
     }
 
     @Test func ignoresLateSubmissionOlderThanNewestAcceptedRevision() async {
@@ -128,7 +132,7 @@ struct RevisionedPersistenceWriterTests {
         writer.submit(revision: 2, snapshot: 2)
         writer.submit(revision: 1, snapshot: 1)
 
-        #expect(await writer.flush(through: 2, timeout: 1) == .committed(revision: 2))
+        #expect(await writer.flush(through: 2, timeout: hangGuard) == .committed(revision: 2))
         #expect(commits.value == [2])
         #expect(writer.state.newestSubmittedRevision == 2)
     }
@@ -158,7 +162,7 @@ struct RevisionedPersistenceWriterTests {
     }
 
     private func waitForSignal(_ semaphore: DispatchSemaphore) async -> Bool {
-        await p6Signal(semaphore, seconds: 1)
+        await p6Signal(semaphore, seconds: hangGuard)
     }
 
     private enum TestFailure: Error {
