@@ -591,9 +591,11 @@ each rule fails or delays the requests whose path matches it:
 [{"path": "^/hubs/search", "fail": 503}, {"path": "/library/sections/.*/all", "delay": 5, "times": 1}]
 ```
 
-`times` limits how often a rule applies. An empty list restores normal service. The Apple TV tests use
+`times` limits how often a rule applies. An empty list restores normal service. A GET
+returns the rules with the uses left, so a test can check that its fault happened. The Apple TV tests use
 this to check Retry on Home and in Search, moving on while a library page loads, stepping to an episode
-that loads slowly or not at all, and Back and Play/Pause while a video prepares.
+that loads slowly or not at all, and Back and Play/Pause while a video prepares. The iPhone and iPad
+tests use it to fail Emby's first `PlaybackInfo`.
 
 ### Codec check
 
