@@ -1368,7 +1368,7 @@ extension AuthManager {
             let (base, isLocal, _) = candidates[index]
             do {
                 let (data, response) = try await load(PlexIdentityCheck.request(at: base))
-                guard PlexIdentityCheck.confirms(serverID: expectedMachineIdentifier,
+                guard PlexIdentityCheck.confirms(serverID: expectedMachineIdentifier, at: base,
                                                  data: data, response: response) else { return nil }
                 return (base, isLocal)
             } catch { /* unreachable / timed out / cancelled */ }

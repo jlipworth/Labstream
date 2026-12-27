@@ -32,6 +32,11 @@ struct PlexIdentityRequestTests {
         #expect(f.usesConfirmedAddress(after: entry, expected: "https://remote.example.test:32400"))
     }
 
+    @Test func theSettingsCheckReportsNoAnswerWhenEveryAddressIsAnotherServer() async {
+        let f = Fixture(ids: ["lan.example.test": "server-2", "remote.example.test": ""])
+        #expect(await !f.manager.probePlexServer(id: "server-1"))
+    }
+
     @Test func aServerWithoutAnIDIsNeverUsed() async {
         let f = Fixture(ids: ["lan.example.test": "", "remote.example.test": "server-1"], serverID: "")
         #expect(await !f.manager.probePlexServer(id: ""))

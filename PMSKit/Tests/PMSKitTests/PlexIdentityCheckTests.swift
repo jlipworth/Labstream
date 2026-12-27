@@ -35,9 +35,16 @@ struct PlexIdentityCheckTests {
         #expect(!confirms("", body))
     }
 
-    private func confirms(_ id: String, _ body: String, status: Int = 200) -> Bool {
+    @Test func onlyTheHostThatWasAskedCanAnswer() throws {
+        let body = #"{"MediaContainer":{"machineIdentifier":"abc123"}}"#
+        #expect(confirms("abc123", body, from: "https://PLEX.example.test/identity"))
+        #expect(!confirms("abc123", body, from: "https://other.example.test:32400/identity"))
+    }
+
+    private func confirms(_ id: String, _ body: String, status: Int = 200,
+                          from answered: String = "https://plex.example.test:32400/identity") -> Bool {
         PlexIdentityCheck.confirms(
-            serverID: id, data: Data(body.utf8),
-            response: HTTPURLResponse(url: address, statusCode: status, httpVersion: nil, headerFields: nil)!)
+            serverID: id, at: address, data: Data(body.utf8),
+            response: HTTPURLResponse(url: URL(string: answered)!, statusCode: status, httpVersion: nil, headerFields: nil)!)
     }
 }

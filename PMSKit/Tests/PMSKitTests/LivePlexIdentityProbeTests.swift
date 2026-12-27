@@ -41,7 +41,8 @@ struct LivePlexIdentityProbeTests {
     }
 
     private func confirms(_ id: String, _ request: URLRequest) async throws -> Bool {
+        let address = try #require(request.url)
         let (data, response) = try await URLSession.shared.data(for: request)
-        return PlexIdentityCheck.confirms(serverID: id, data: data, response: response)
+        return PlexIdentityCheck.confirms(serverID: id, at: address, data: data, response: response)
     }
 }

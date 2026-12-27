@@ -199,7 +199,7 @@ struct PlexAddressChangeTests {
         #expect(player.queue.map(\.ratingKey) == ["a"])
     }
 
-    @Test func skippingWhileTheAddressIsTestedKeepsTheUsersChoice() async {
+    @Test func skippingWhileTheAddressIsTestedKeepsTheUsersChoice() async throws {
         let f = Fixture()
         f.answers.reachable = [f.remote]
         let gate = TestGate()
@@ -214,10 +214,57 @@ struct PlexAddressChangeTests {
         await f.answers.waitForCalls(1)
         player.stop()
         await gate.open()
+        try await waitForObservedState { f.model.serverBaseURL == f.remote }
         await f.settle()
-        #expect(f.model.serverBaseURL == f.remote)
         #expect(attempts.count == 1)
         #expect(player.queue.isEmpty)
+    }
+
+    /// "b" fails while the user edits the queue. The retry must still be for "b".
+    @Test func removingAnotherTrackDuringTheWaitKeepsTheFailedTrack() async throws {
+        let f = Fixture()
+        let (player, attempts, gate) = try await waitingPlayer(f, reachable: f.remote)
+        defer { player.stop() }
+        player.remove(at: 0)
+        await gate.open()
+        try await waitForObservedState { f.model.serverBaseURL == f.remote }
+        await f.settle()
+        #expect(attempts.value == ["a", "b", "b"])
+        #expect(player.current?.ratingKey == "b")
+    }
+
+    @Test(arguments: [true, false])
+    func aPauseDuringTheWaitStopsTheNextTrackFromStarting(pauses: Bool) async throws {
+        let f = Fixture()
+        let (player, attempts, gate) = try await waitingPlayer(f, reachable: f.lan)
+        defer { player.stop() }
+        player.addToQueue([MediaItem(ratingKey: "c", title: "C", type: "track")])
+        #expect(player.isPlaying)
+        if pauses { player.togglePlayPause() }
+        #expect(player.isPlaying == !pauses)
+        await gate.open()
+        await f.settle()
+        #expect(attempts.value == ["a", "b"] + (pauses ? [] : ["c"]))
+        #expect(!player.isPlaying)
+    }
+
+    /// Two tracks the resolver refuses, so nothing plays. The second is current and waits for the check.
+    private func waitingPlayer(_ f: Fixture, reachable: URL) async throws
+        -> (MusicPlayerController, TestLockedBox<[String]>, TestGate) {
+        f.answers.reachable = [reachable]
+        let gate = TestGate()
+        f.answers.gate = gate
+        let attempts = TestLockedBox<[String]>([])
+        let player = MusicPlayerController(appModel: f.model, artworkPipeline: ArtworkPipeline()) { track, _ in
+            attempts.withValue { $0.append(track.ratingKey) }
+            throw MusicStreamResolver.ResolveError.noPlayableFile
+        }
+        player.play(tracks: ["a", "b"].map { MediaItem(ratingKey: $0, title: $0, type: "track") }, startingAt: 0)
+        #expect(player.current?.ratingKey == "b")
+        player.handleTrackFailure(URLError(.cannotConnectToHost))
+        await f.answers.waitForCalls(1)
+        try #require(f.answers.calls.count == 1)
+        return (player, attempts, gate)
     }
 
     @Test func onlyConnectionErrorsCountAsAnUnreachableServer() {

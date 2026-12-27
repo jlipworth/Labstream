@@ -30,9 +30,10 @@ extension AppModel {
     ///
     /// Playback, downloads and server jobs use `client` directly and keep their own limits.
     func sendPlexBrowse(_ request: PlexRequest, session: BackendSession) async throws -> Data {
-        let request = request.withBrowseTimeout()
+        var request = request.withBrowseTimeout()
+        var session = session
         // Work that started before a move goes straight to the new address.
-        if let moved = movedPlexRequest(request, from: session) { return try await client.send(moved) }
+        if let moved = movedPlexRequest(request, from: session) { (request, session) = moved }
         do {
             return try await client.send(request)
         } catch PlexError.serverUnreachable {
@@ -40,16 +41,17 @@ extension AppModel {
             if serverBaseURL == session.baseURL { await onPlexConnectionFailed?() }
             try Task.checkCancellation()
             guard let moved = movedPlexRequest(request, from: session) else { throw PlexError.serverUnreachable }
-            return try await client.send(moved)
+            return try await client.send(moved.request)
         }
     }
 
     /// `request` at the address in use now, if `session` is the same server and token at an earlier one.
-    private func movedPlexRequest(_ request: PlexRequest, from session: BackendSession) -> PlexRequest? {
+    private func movedPlexRequest(_ request: PlexRequest,
+                                  from session: BackendSession) -> (request: PlexRequest, session: BackendSession)? {
         guard let live = backendSession(for: .plex),
               live.serverID != nil, live.serverID == session.serverID, live.token == session.token,
               live.baseURL != session.baseURL else { return nil }
-        return request.movedAddress(from: session.baseURL, to: live.baseURL)
+        return request.movedAddress(from: session.baseURL, to: live.baseURL).map { ($0, live) }
     }
 
     func sendPlexBrowse<Value: Decodable & Sendable>(_ request: PlexRequest, as type: Value.Type) async throws -> Value {

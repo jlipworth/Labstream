@@ -121,6 +121,7 @@ struct PosterImage: View {
         }
         #endif
 
+        var lastAddress = appModel.serverBaseURL
         for attempt in 0..<3 {
             #if DEBUG || PERFORMANCE_AUDIT
             attempts = attempt + 1
@@ -131,6 +132,7 @@ struct PosterImage: View {
             guard !Task.isCancelled else { return }
             do {
                 // The server's address can change between attempts. The image's identity does not.
+                lastAddress = appModel.serverBaseURL
                 let descriptor = currentAddress(for: descriptor)
                 let response = try await artworkPipeline.fetch(descriptor)
                 try Task.checkCancellation()
@@ -185,6 +187,8 @@ struct PosterImage: View {
             currentPipeline: self.artworkPipeline,
             isCancelled: Task.isCancelled) else { return }
         failed = true
+        // The server moved during the last attempt, before there was a failure to retry.
+        if appModel.serverBaseURL != lastAddress { addressRetries += 1 }
     }
 
     #if DEBUG || PERFORMANCE_AUDIT

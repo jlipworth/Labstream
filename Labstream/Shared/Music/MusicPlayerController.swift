@@ -159,6 +159,13 @@ final class MusicPlayerController {
 
     /// The Plex address the current track was started from (#687).
     @ObservationIgnored private var trackServerAddress: URL?
+    /// Set while a failed track waits for the server's addresses to be tested. It counts only in the
+    /// generation it was made for, so a skip, stop or video start ends it.
+    @ObservationIgnored private var addressRetry: (generation: MusicPlaybackLifecycle.Generation,
+                                                   state: StreamAddressRetry)?
+    /// The listener paused. `isPlaying` can't tell, because a failed track also stops by itself.
+    @ObservationIgnored private var pausedByListener = false
+    private var isWaitingForAddress: Bool { addressRetry.map { lifecycle.isCurrent($0.generation) } ?? false }
     @ObservationIgnored private let resolveStream: @MainActor (MediaItem, AppModel) throws -> MusicStreamResolver.Stream
 
     init(appModel: AppModel,
@@ -334,16 +341,30 @@ extension MusicPlayerController {
     /// at-end item can't resume with a plain `play()`.
     func togglePlayPause() {
         guard ensureCurrentQueueSession() else { return }
-        guard player.currentItem != nil else { return }
+        if isWaitingForAddress {
+            isPlaying.toggle()
+            pausedByListener = !isPlaying
+            addressRetry?.state.setPaused(!isPlaying)
+            updateNowPlayingPlaybackState()
+            return
+        }
+        guard let playerItem = player.currentItem else { return }
         if atQueueEnd {
             if let firstIdx = playOrder.first { startTrack(at: firstIdx) }
+            return
+        }
+        // A failed item can't play again. Load the track anew.
+        if !isPlaying, playerItem.status == .failed, let currentIndex {
+            startTrack(at: currentIndex, resumingAt: elapsedSeconds)
             return
         }
         if isPlaying {
             player.pause()
             isPlaying = false
+            pausedByListener = true
         } else {
             if suspendedForVideo { reclaimFromVideo() }
+            pausedByListener = false
             player.play()
             isPlaying = true
         }
@@ -433,7 +454,11 @@ extension MusicPlayerController {
         let duration = durationSeconds
         let clamped = max(0, duration > 0 ? min(seconds, duration) : seconds)
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
-        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
+        if isWaitingForAddress {
+            addressRetry?.state.seek(to: clamped)
+        } else {
+            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
+        }
         elapsedSeconds = clamped
         updateNowPlayingPlaybackState()
     }
@@ -690,7 +715,11 @@ extension MusicPlayerController {
     /// direct-play stream URL, swap the player item, and stand up the per-track reporter
     /// + observers. First call also activates the audio session, installs the player-
     /// level observers, and registers the remote commands.
-    private func startTrack(at index: Int) {
+    ///
+    /// `continuing` is the reporter of the same track when it is loaded again, so that one listen is
+    /// not counted twice.
+    private func startTrack(at index: Int, resumingAt position: Double = 0, paused: Bool = false,
+                            continuing previousReporter: TimelineReporter? = nil) {
         guard ensureCurrentQueueSession() else { return }
         guard queue.indices.contains(index) else { return }
         let track = queue[index]
@@ -730,7 +759,7 @@ extension MusicPlayerController {
 
         atQueueEnd = false
         currentIndex = index
-        elapsedSeconds = 0
+        elapsedSeconds = position > 1 ? position : 0
         currentArtwork = nil
 
         // Auth rides in the asset header for MediaBrowser (token not in URL); Plex bakes
@@ -740,7 +769,14 @@ extension MusicPlayerController {
             : ["AVURLAssetHTTPHeaderFieldsKey": stream.headers]
         let playerItem = AVPlayerItem(asset: AVURLAsset(url: stream.url, options: assetOptions))
 
+        if position > 1 {
+            // No completion handler: AVFoundation rejects one on an item that is not ready yet.
+            playerItem.seek(to: CMTime(seconds: position, preferredTimescale: 600),
+                            toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
+        }
+
         reporter = makeReporter(for: track)
+        if let previousReporter { reporter?.continueListen(from: previousReporter) }
 
         prepareSessionIfNeeded()
         installTrackObservers(for: playerItem, generation: generation)
@@ -748,8 +784,9 @@ extension MusicPlayerController {
         // Install player-level observation only after replacement; otherwise the outgoing
         // player's final paused transition can be mistaken for state of the incoming reporter.
         installPlayerObservers(generation: generation)
-        player.play()
-        isPlaying = true
+        if !paused { player.play() }
+        isPlaying = !paused
+        pausedByListener = paused
 
         updateNowPlayingInfo(for: track)
         fetchArtwork(for: track)
@@ -839,7 +876,7 @@ extension MusicPlayerController {
             let seconds = time.seconds
             Task { @MainActor in
                 guard let self, self.lifecycleCallbacks.accepts(.musicTick, generation: generation),
-                      seconds.isFinite else { return }
+                      seconds.isFinite, !self.isWaitingForAddress else { return }
                 self.elapsedSeconds = seconds
             }
         })
@@ -867,7 +904,8 @@ extension MusicPlayerController {
             Task { @MainActor in
                 guard self.lifecycleCallbacks.accepts(.musicStatus, generation: generation) else { return }
                 let playing = status != .paused
-                guard playing != self.isPlaying else { return }
+                // The failed player stops by itself. That is not the listener pausing.
+                guard playing != self.isPlaying, !self.isWaitingForAddress else { return }
                 self.isPlaying = playing
                 self.reporter?.report(state: playing ? .playing : .paused, force: true)
                 self.updateNowPlayingPlaybackState()
@@ -914,24 +952,40 @@ extension MusicPlayerController {
     ///
     /// When a Plex track fails because the server can't be reached, its addresses are tested first. If
     /// the server moved, the same track continues from the new address. A skip, stop or video start
-    /// meanwhile wins.
+    /// meanwhile wins, and a pause, scrub or queue edit is respected.
     func handleTrackFailure(_ error: Error?) {
-        guard let address = trackServerAddress, appModel.activeBackend == .plex, let currentIndex,
+        guard !isWaitingForAddress else { return }
+        guard let address = trackServerAddress, appModel.activeBackend == .plex, currentIndex != nil,
               Self.isConnectionFailure(error) else {
             skipFailedTrack(error)
             return
         }
         let generation = lifecycle.current
-        let position = elapsedSeconds
+        addressRetry = (generation, StreamAddressRetry(seconds: elapsedSeconds, isPaused: pausedByListener))
+        isPlaying = !pausedByListener
         Task { [weak self] in
             if self?.appModel.serverBaseURL == address { await self?.appModel.onPlexConnectionFailed?() }
-            guard let self, self.lifecycle.isCurrent(generation) else { return }
-            guard let live = self.appModel.serverBaseURL, live != address else {
-                self.skipFailedTrack(error)
-                return
-            }
-            self.startTrack(at: currentIndex)
-            if position > 1 { self.seek(to: position) }
+            self?.finishAddressRetry(generation, failedAddress: address, error: error)
+        }
+    }
+
+    private func finishAddressRetry(_ generation: MusicPlaybackLifecycle.Generation,
+                                    failedAddress: URL, error: Error?) {
+        guard let retry = addressRetry, retry.generation == generation else { return }
+        addressRetry = nil
+        guard lifecycle.isCurrent(generation), ensureCurrentQueueSession() else { return }
+        let moved = appModel.serverBaseURL.map { $0 != failedAddress } ?? false
+        switch retry.state.outcome(serverMoved: moved) {
+        case .resume(let seconds, let paused):
+            // The queue can have changed during the wait, so use the track's index as it is now.
+            guard let currentIndex else { return }
+            startTrack(at: currentIndex, resumingAt: seconds, paused: paused, continuing: reporter)
+        case .skip:
+            skipFailedTrack(error)
+        case .stayPaused:
+            isPlaying = false
+            playbackErrorMessage = "Couldn't play \u{201C}\(current?.title ?? "track")\u{201D}."
+            updateNowPlayingPlaybackState()
         }
     }
 

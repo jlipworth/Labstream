@@ -12,10 +12,13 @@ public enum PlexIdentityCheck {
         return request
     }
 
-    /// Whether the answer is a success from exactly the expected server.
-    public static func confirms(serverID expected: String, data: Data, response: URLResponse) -> Bool {
+    /// Whether the answer is a success from exactly the expected server, and came from the host that was
+    /// asked. A redirect may change the scheme or port, but another host's answer says nothing about
+    /// this address.
+    public static func confirms(serverID expected: String, at address: URL, data: Data, response: URLResponse) -> Bool {
         guard !expected.isEmpty,
-              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return false }
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let host = address.host?.lowercased(), http.url?.host?.lowercased() == host else { return false }
         return machineIdentifier(in: data) == expected
     }
 

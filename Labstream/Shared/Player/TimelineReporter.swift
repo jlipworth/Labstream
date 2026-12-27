@@ -166,6 +166,15 @@ final class TimelineReporter {
         }
     }
 
+    /// Take over from the reporter of the same item after it was loaded again. If that one already
+    /// marked the item watched, this one doesn't repeat it.
+    func continueListen(from previous: TimelineReporter) {
+        guard previous.item.ratingKey == item.ratingKey else { return }
+        if previous.scrobbleLatch.didSucceed || previous.scrobbleLatch.isInFlight {
+            scrobbleLatch = previous.scrobbleLatch
+        }
+    }
+
     /// Why a watched-marker send was requested; recorded in diagnostics.
     enum ScrobbleTrigger: String, Sendable {
         case nearEnd = "near_end"
