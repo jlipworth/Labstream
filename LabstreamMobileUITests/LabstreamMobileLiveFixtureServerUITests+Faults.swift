@@ -315,6 +315,43 @@ extension LabstreamMobileLiveFixtureServerUITests {
         XCTAssertTrue(status.waitForNonExistence(timeout: 15), "the download is removed")
     }
 
+    /// #737: one failed `PlaybackInfo` must not end an Emby download. The sheet reads `PlaybackInfo`
+    /// too, for about six seconds, so the rule is set once it has finished.
+    @MainActor
+    func testEmbyDownloadFinishesWhenItsFirstPlaybackInfoFails() async throws {
+        let (app, _) = try await openFilm("emby")
+        defer { app.terminate() }
+        let download = app.buttons["Download"].firstMatch
+        scroll(to: download, in: app)
+        download.tap()
+        let sheet = app.navigationBars["Download"]
+        let start = sheet.buttons["Download"]
+        XCTAssertTrue(start.waitForExistence(timeout: 20), "the download options open")
+        try await Task.sleep(for: .seconds(10))
+        try await setFaults([["path": "/PlaybackInfo", "fail": 500, "times": 1]], for: "emby")
+        start.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 10))
+
+        tab("Offline", in: app).tap()
+        let status = app.descendants(matching: .any).matching(identifier: "download.status").firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 20), "the download is listed")
+        let finished = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value BEGINSWITH[c] %@", "Downloaded"), object: status)
+        let result = await XCTWaiter.fulfillment(of: [finished], timeout: 90)
+        XCTAssertEqual(result, .completed, "the status is \(String(describing: status.value))")
+        checkpoint("emby-download-after-failure")
+        let left = try await faults("emby")
+        XCTAssertEqual(left.first?["times"] as? Int, 0, "the download's first PlaybackInfo failed")
+
+        app.staticTexts["Amber Coast"].firstMatch.press(forDuration: 1)
+        let delete = app.buttons["Delete Download"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        XCTAssertTrue(delete.waitForExistence(timeout: 5), "deleting asks first")
+        delete.tap()
+        XCTAssertTrue(status.waitForNonExistence(timeout: 15), "the download is removed")
+    }
+
     @MainActor
     private func openSettings(in app: XCUIApplication) {
         let button = tab("Settings", in: app)
