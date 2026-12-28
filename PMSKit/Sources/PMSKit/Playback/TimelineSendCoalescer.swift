@@ -24,11 +24,6 @@ public struct TimelineSendCoalescer<Event: Sendable>: Sendable {
     public struct Queued: Sendable {
         public let event: Event
         public let kind: Kind
-
-        init(event: Event, kind: Kind) {
-            self.event = event
-            self.kind = kind
-        }
     }
 
     private var queued: [Queued] = []
@@ -42,24 +37,19 @@ public struct TimelineSendCoalescer<Event: Sendable>: Sendable {
     ///   final `.stopped` timeline request has already been accepted for this attempt.
     @discardableResult
     public mutating func enqueue(_ event: Event, kind: Kind) -> Bool {
-        switch kind {
-        case .timeline(.stopped):
+        if case .timeline(let state) = kind {
             guard !hasFinalStoppedTimeline else { return false }
-            hasFinalStoppedTimeline = true
-            // An earlier attempt's stop can still be waiting behind a slow request. Keep it.
-            queued.removeAll { $0.kind.isCoalescibleTimeline }
-            queued.append(Queued(event: event, kind: kind))
-            return true
-
-        case .timeline:
-            guard !hasFinalStoppedTimeline else { return false }
-            coalesceTimeline(event, kind: kind)
-            return true
-
-        case .scrobble:
-            queued.append(Queued(event: event, kind: kind))
-            return true
+            if state == .stopped {
+                hasFinalStoppedTimeline = true
+                // Keep earlier attempts' stops and all scrobbles in order.
+                queued.removeAll { $0.kind.isCoalescibleTimeline }
+            } else if queued.last?.kind.isCoalescibleTimeline == true {
+                // Only the tail can hold a heartbeat after the last stop or scrobble.
+                queued.removeLast()
+            }
         }
+        queued.append(Queued(event: event, kind: kind))
+        return true
     }
 
     /// Accept timeline states again for a new playback attempt (Retry, or playing on after the
@@ -87,16 +77,4 @@ public struct TimelineSendCoalescer<Event: Sendable>: Sendable {
 
     public var isEmpty: Bool { queued.isEmpty }
     public var count: Int { queued.count }
-
-    private mutating func coalesceTimeline(_ event: Event, kind: Kind) {
-        let new = Queued(event: event, kind: kind)
-        let barrierIndex = queued.lastIndex { !$0.kind.isCoalescibleTimeline }
-        let searchStart = barrierIndex.map { queued.index(after: $0) } ?? queued.startIndex
-        if searchStart < queued.endIndex,
-           let existingIndex = queued[searchStart...].lastIndex(where: { $0.kind.isCoalescibleTimeline }) {
-            queued[existingIndex] = new
-        } else {
-            queued.append(new)
-        }
-    }
 }
