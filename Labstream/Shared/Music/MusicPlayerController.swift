@@ -89,8 +89,8 @@ final class MusicPlayerController {
     private(set) var repeatMode: RepeatMode = .off
 
     /// User-facing playback failure text. Set when a track's `AVPlayerItem` fails (the
-    /// controller then auto-advances past it); cleared once a subsequent track reaches
-    /// `.readyToPlay` — i.e. on the next genuinely successful start.
+    /// controller then auto-advances past it, unless music is paused); cleared once a
+    /// subsequent track reaches `.readyToPlay` — i.e. on the next genuinely successful start.
     private(set) var playbackErrorMessage: String?
 
     // MARK: - Internals
@@ -833,9 +833,15 @@ extension MusicPlayerController {
         } catch {
             // No playable file on this track: surface it and skip forward (mirrors
             // handleTrackFailure) instead of stranding the queue on a dead row.
-            playbackErrorMessage = "\u{201C}\(track.title)\u{201D} has no playable file. Skipping."
             currentIndex = index
             trackServerAddress = currentPlexAddress
+            let message = "\u{201C}\(track.title)\u{201D} has no playable file."
+            guard !paused else {
+                if let previousReporter { unansweredListen = (track.ratingKey, previousReporter) }
+                stayOnFailedTrack(message)
+                return
+            }
+            playbackErrorMessage = message + " Skipping."
             advance(auto: true, wrapOnEnd: false)
             return
         }
@@ -1293,6 +1299,9 @@ extension MusicPlayerController {
     /// where every track fails terminates instead of looping; the message stays up until
     /// a later track reaches `.readyToPlay`.
     ///
+    /// While music is paused on purpose, the failed track stays current and nothing starts. Play, or
+    /// the end of a call, tries it again and skips it if it still fails.
+    ///
     /// When a Plex track fails because the server can't be reached, its addresses are tested first. If
     /// the server moved, the same track continues from the new address. A skip, stop or video start
     /// meanwhile wins, and a pause, scrub or queue edit is respected.
@@ -1300,7 +1309,7 @@ extension MusicPlayerController {
         guard !isWaitingForAddress, isQueueSessionCurrent() else { return }
         guard let address = trackServerAddress, appModel.activeBackend == .plex, currentIndex != nil,
               Self.isConnectionFailure(error) else {
-            skipFailedTrack(error)
+            giveUpOnTrack(error, paused: pausedOnPurpose)
             return
         }
         // The player goes on to a prepared next song when the current one fails. Hold that song. It may
@@ -1334,12 +1343,9 @@ extension MusicPlayerController {
             discardPreparedTrack()
             startTrack(at: currentIndex, resumingAt: seconds, paused: paused, continuing: failedReporter)
         case .skip:
-            skipFailedTrack(error)
+            giveUpOnTrack(error, paused: false)
         case .stayPaused:
-            discardPreparedTrack()
-            isPlaying = false
-            playbackErrorMessage = "Couldn't play \u{201C}\(current?.title ?? "track")\u{201D}."
-            updateNowPlayingPlaybackState()
+            giveUpOnTrack(error, paused: true)
         }
     }
 
@@ -1357,7 +1363,7 @@ extension MusicPlayerController {
         return false
     }
 
-    private func skipFailedTrack(_ error: Error?) {
+    private func giveUpOnTrack(_ error: Error?, paused: Bool) {
         guard isQueueSessionCurrent() else { return }
         let title = current?.title ?? "track"
         AppDiagnostics.record(.music, "music.item_failed", fields: [
@@ -1368,8 +1374,22 @@ extension MusicPlayerController {
             NSLog("MusicPlayerController: item failed (%@)",
                   DiagnosticRedactor.safeErrorSummary(error))
         }
-        playbackErrorMessage = "Couldn't play \u{201C}\(title)\u{201D}. Skipping to the next track."
+        let message = "Couldn't play \u{201C}\(title)\u{201D}."
+        guard !paused else {
+            stayOnFailedTrack(message)
+            return
+        }
+        playbackErrorMessage = message + " Skipping to the next track."
         advance(auto: true, wrapOnEnd: false)
+    }
+
+    /// Music is paused, so nothing may start by itself (#789). The failed track keeps its place and its
+    /// listen, and `togglePlayPause()` or `resumeAfterInterruption()` loads it again.
+    private func stayOnFailedTrack(_ message: String) {
+        discardPreparedTrack()
+        isPlaying = false
+        playbackErrorMessage = message
+        updateNowPlayingPlaybackState()
     }
 
     // MARK: - System Now Playing (MPNowPlayingInfoCenter)

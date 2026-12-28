@@ -846,6 +846,10 @@ Run the common music rows against Plex and at least one Jellyfin and Emby librar
       visionOS, video uses a scoped `MPNowPlayingSession` and music keeps the process-wide
       lease; `pauseForVideo()` only parks music commands. tvOS does not publish video Now
       Playing.
+- [ ] #789 (untested on a device): with a Jellyfin or Emby server that answers only on home Wi-Fi,
+      start a song. While it still loads, take a call and turn Wi-Fi off. No other song starts
+      during the call. After it, the same song is tried again. Repeat with disconnected headphones
+      and with Pause instead of the call. Music stays paused until Play.
 - [ ] Changing backend/server/user/auth session clears the old queue before any stale track ID
       can resolve against the new session.
 - [ ] Plex music timeline/scrobble updates server progress. Record the current limitation for
