@@ -48,8 +48,10 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
             var list = try XCTUnwrap(URLComponents(url: direct, resolvingAgainstBaseURL: false))
             list.path = "/transcode/sessions"
             list.queryItems = [.init(name: "X-Plex-Token", value: token)]
-            let answer = String(decoding: fetch(try XCTUnwrap(list.url)).body, as: UTF8.self)
-            return (started, started.filter(answer.contains))
+            let answer = fetch(try XCTUnwrap(list.url))
+            XCTAssertEqual(answer.status, 200, "the server lists its transcodes")
+            let text = String(decoding: answer.body, as: UTF8.self)
+            return (started, started.filter { text.contains("/transcode/sessions/\($0)") })
         }
 
         let resume = app.buttons["Resume"].firstMatch

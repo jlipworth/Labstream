@@ -132,6 +132,12 @@
       "constants": { "MaxGeneration": "19", "StopsCanBeLate": "TRUE", "ConsentPossible": "TRUE" },
       "invariants": ["TypeOK", "ConsentBoundary"]
     },
+    "Finding-LateStartEndsNewJob": {
+      "expect": "violation OldStartSparesNewJob",
+      "constants": { "LateStarts": "TRUE", "StartEndsOtherJobs": "TRUE" },
+      "invariants": ["TypeOK"],
+      "properties": ["OldStartSparesNewJob"]
+    },
     "Finding-LateStartOutlivesStop": {
       "expect": "violation CleanAfterAckedClose",
       "constants": { "LateStarts": "TRUE" },
@@ -165,6 +171,7 @@
       "constants": {
         "MaxGeneration": "11",
         "StopEndsAllUnderId": "TRUE",
+        "RestartFromFailure": "TRUE",
         "MaxUserActions": "1",
         "StopsCanFail": "TRUE",
         "StopsCanBeLate": "TRUE",

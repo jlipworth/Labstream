@@ -351,7 +351,7 @@ paused.
   new MediaBrowser endpoint is used. The task is cancelled on Play, on a surfaced failure and on
   Close. Each tick re-checks that the item, lifecycle and pause still hold. Ping failures are
   logged (`playback.paused_keepalive_ping_failed`) and never fail playback.
-- **Timeline session correlation.** Plex timelines carry the transcode `session` id as
+- **Timeline session correlation.** Plex timelines and starts carry the viewing's `playbackSessionID` as
   `X-Plex-Session-Identifier`, in both a header and a query item.
 - **Session-expiry one-shot reopen.** This is the one exception to "no silent auto-retry" for Plex
   delivery failures. When a Plex stream that has already played gets HTTP 404/410 from the
@@ -457,13 +457,16 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   reload, Retry, or final-target rebuild) stops the old job first. It waits up to two seconds for
   the answer, then requests the replacement under a new session id (#529). Only the
   startup-deadline retry keeps the id, because it asks for the job that is already running.
-  Timelines, pings and later stops use the current id.
+  Pings and later stops use the current id. Timelines keep one `playbackSessionID` for the whole
+  viewing, and each decision and start carries it as `X-Plex-Session-Identifier`. Without that, Now
+  Playing lists the film twice after a restart.
 - Giving up on that wait does not cancel the stop, and neither does a newer restart. PMS applies a
-  stop even after the client has hung up, so under a reused id it ended the replacement. Under the
-  old id it can only answer 404. A lost stop is covered twice: PMS ends a client's previous
+  stop even after the client has hung up, so under a reused id it ended the replacement. Now it
+  names only the old transcode. An unanswered stop is dropped after 10 seconds to free its
+  connection. A lost stop is covered twice: PMS ends a client's previous
   transcode when that client asks for a new one, and Close or a failure stops every replaced
-  session whose stop was never confirmed (`unconfirmedPlexStops`). Both server behaviors were
-  measured on PMS 1.43.6 (`scripts/live-probe.sh --fixtures plex-restart`).
+  session whose stop was never confirmed (`unconfirmedPlexStops`). This was measured on PMS 1.43.6
+  (#536); `scripts/live-probe.sh --fixtures plex-restart` repeats all but the hung-up client.
 - Jellyfin replacement is deliberately ordered differently: detach the old `AVPlayerItem`,
   negotiate the replacement, then stop the prior encoding as the new item attaches. A server that
   runs both conversions sends the first segment much later. A request for the old stream that is
@@ -478,7 +481,8 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   The joined stop owns its own deadline. After confirmation the controller clears the old
   diagnosis and starts the full 20-second reconnect watchdog for the new negotiation. A new
   failure runs normal teardown and reports its own code. Plex skips its usual pre-restart stop
-  because the failed session has already been stopped. Plex requires HTTP success. A definite
+  because the failed session has already been stopped. Plex requires HTTP success or a 404, which
+  means nothing runs under that id. A definite
   connection failure allows an immediate re-send on recovery, while a lost reply consumes the
   remaining observation window. A Jellyfin re-send records its result even when a quality
   change cancels the Retry waiter. MediaBrowser accepts exact-session 404/410 as already gone.

@@ -510,7 +510,8 @@ RetryRestops(c) ==
 
 \* The re-sent stop is answered within its bound and the generation is
 \* unchanged: the flag is cleared and the task restarts in the same run,
-\* with its own kind's plan.
+\* with its own kind's plan.  An answer that ended nothing (404) counts too:
+\* the failed start may never have reached the server.
 RetryRestopConfirmed(c) ==
     /\ st[c].restop # NoStop
     /\ st[c].retryGen # 0
@@ -913,6 +914,15 @@ OneEncoderOutsideCancelledStops ==
 NoZombieItem ==
     \A c \in Controllers :
         item[c] = "attached" => ghost[c].itemSeq = ghost[c].issued
+
+\* A start that lands late, from a restart that was itself replaced, does
+\* not end a newer job.
+OldStartSparesNewJob ==
+    [][\A c \in Controllers :
+          \A w \in wire[c] \ wire'[c] :
+          \A g \in Incarnations :
+              (server[Sid(c)][g].state \in LiveStates /\ ghost[c].jobSeq[g] > w.seq)
+              => server'[Sid(c)][g].state \in LiveStates]_vars
 
 \* After Close, and while a failure shows with nothing under way, a stop
 \* has been sent that covers every job this controller's requests

@@ -302,7 +302,8 @@ struct PlaybackFormalModelFindingsTests {
         let replacement = try #require(route.sessions(.decision).last)
         #expect(route.sessions(.stop) == [old])
         #expect(replacement != old)
-        #expect(controller.sessionID == replacement, "timelines, pings and Close name the replacement")
+        #expect(controller.sessionID == replacement, "pings and Close name the replacement")
+        #expect(route.playbackIDs == [controller.playbackSessionID], "both starts belong to one viewing")
         #expect(route.count(.stop, .cancelled) == 0, "the old stop was cancelled")
 
         controller.stop()
@@ -315,7 +316,7 @@ struct PlaybackFormalModelFindingsTests {
     func twoQuickRestartsStartOneReplacementUnderANewSession() async throws {
         let route = PlexFixtureRoute(videoDecision: "transcode")
         let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
-        controller.stopPreviousTranscodeTimeout = .milliseconds(300)
+        controller.stopPreviousTranscodeTimeout = .seconds(2)
         defer { route.hold([]); route.releaseHeld(); controller.stop() }
         controller.start()
         try #require(await eventually { controller.player.currentItem != nil })
@@ -354,7 +355,7 @@ struct PlaybackFormalModelFindingsTests {
         defer { controller.stop() }
         controller.start()
         try #require(await eventually { controller.player.currentItem != nil && !controller.restartInFlight })
-        controller.beginStreaming(resumeOffsetMsOverride: 0, stoppingPreviousTranscode: false, keepingSession: true)
+        try #require(controller.attemptStartupDeadlineRetry(codes: [-12889], trigger: "test"))
         try #require(await eventually { route.count(.decision, .began) == 2 })
         #expect(Set(route.sessions(.decision)).count == 1)
         #expect(route.count(.stop, .began) == 0)
@@ -751,6 +752,29 @@ struct PlaybackFormalModelFindingsTests {
         #expect(log.count("stop") == 2)
     }
 
+    /// #529: the network drops during a restart, so neither the new id's start nor its stop reaches
+    /// PMS. Retry then stops an id PMS never saw. The 404 must not refuse Retry for good.
+    @Test("#529: Retry works after a restart that never reached the server")
+    func retryWorksAfterARestartThatNeverReachedTheServer() async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        controller.makeRecoveryClient = { PlexClient(session: route.session, identity: $0) }
+        defer { controller.stop() }
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil })
+        route.fail([.stop, .decision])
+        controller.reload(bitrateKbps: 2000)
+        try #require(await eventually { controller.playbackError.isFailed })
+        try #require(await eventually { Set(route.sessions(.stop)).count == 2 && route.count(.stop, .failed) == 3 },
+                     "the failure stops the replacement and the old session")
+        route.fail([])
+        route.stopStatus.withValue { $0 = 404 }
+        let decisions = route.count(.decision, .began)
+        controller.retry()
+        #expect(await eventually { route.count(.decision, .began) == decisions + 1 },
+                "Retry was refused (\(String(describing: controller.playbackError.failure?.code)))")
+    }
+
     @Test(arguments: [401, 403, 503])
     func plexRejectsUnconfirmedStop(status: Int) async throws {
         let route = PlexFixtureRoute(videoDecision: "transcode")
@@ -1121,6 +1145,7 @@ private final class PlexFixtureRoute: @unchecked Sendable {
         let kind: Kind
         let phase: Phase
         let session: String?
+        let playback: String?
         let offset: String?
     }
 
@@ -1190,6 +1215,9 @@ private final class PlexFixtureRoute: @unchecked Sendable {
         events.value.filter { $0.kind == kind && $0.phase == .began }.compactMap(\.session)
     }
 
+    /// The viewing ids of all decisions.
+    var playbackIDs: Set<String> { Set(events.value.filter { $0.kind == .decision }.compactMap(\.playback)) }
+
     func firstIndex(_ kind: Kind, _ phase: Phase) -> Int? {
         events.value.firstIndex { $0.kind == kind && $0.phase == phase }
     }
@@ -1213,6 +1241,7 @@ private final class PlexFixtureRoute: @unchecked Sendable {
         events.withValue {
             $0.append(Event(kind: Self.kind(of: request), phase: phase,
                             session: query?.first { $0.name == "session" }?.value,
+                            playback: query?.first { $0.name == "X-Plex-Session-Identifier" }?.value,
                             offset: query?.first { $0.name == "offset" }?.value))
         }
     }

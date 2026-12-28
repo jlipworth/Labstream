@@ -21,8 +21,9 @@ It shares the stop and restart sequence with a manual change. The restart model 
 the adaptation budget. The Plex checks start at an eligible decision.
 
 - `Current-LateAck`, `Current-LateFail` and `Current-LateAdaptive` let a stop be slow, lost or
-  applied after the client gave up. No stop ends a replacement, and one encoder runs
-  ([#529](https://github.com/jlipworth/Labstream/issues/529)).
+  applied after the client gave up. No stop ends a replacement
+  ([#529](https://github.com/jlipworth/Labstream/issues/529)). That one encoder runs is the server
+  behavior assumed here, not a result.
 - `Faithful-LateStopKillsReplacement*-off` is the old single id, where a late stop ends the
   replacement.
 - `PlaybackFormalModelFindingsTests` holds the stop response and checks that the replacement has
@@ -53,6 +54,7 @@ List all configs with `scripts/check-tla-specs.sh --list --deep specs/playback/p
 
 - `Current-*`, `Deep-BackToBack`, `Liveness-*`, `Faithful-*` (#527, #529, #530, #539), `Mutant-*`.
 - **Open findings (none reproduced against a live server; each has a `Finding-*.cfg`):**
+  - `Finding-LateStartEndsNewJob`: the start of a restart that was itself replaced can arrive last and end the newer job, because a start ends the client's other transcode.
   - `Finding-LateStartOutlivesStop` / `Finding-LateStartPilesUp` / `Finding-WarmStartAddsJob`: an in-flight start arriving after stop or warm startup retry can add/outlive a job.
   - `Finding-ConsentShowsOverRunningJob`: copy-lane failure consent can surface over a running job.
 

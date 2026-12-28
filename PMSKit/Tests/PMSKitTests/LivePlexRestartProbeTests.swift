@@ -36,7 +36,7 @@ struct LivePlexRestartProbeTests {
         let request = TranscodeRequest(
             server: client.cfg.server, token: client.cfg.token, identity: client.identity,
             metadataKey: LiveProbeConfig.metadataPath(try #require(client.cfg.metadataKey)),
-            maxVideoBitrateKbps: kbps, sessionID: session, mediaIndex: 0, partIndex: 0,
+            maxVideoBitrateKbps: kbps, sessionID: session, playbackSessionID: client.first, mediaIndex: 0, partIndex: 0,
             startOffsetSeconds: offset, forceTranscode: true)
         #expect(try await transport.send(request.decisionRequest().urlRequest()).1 == 200)
         let master = request.startM3U8URL()
@@ -62,6 +62,19 @@ struct LivePlexRestartProbeTests {
             .filter { _, id in keys.contains { $0.contains(id) } }.map(\.0)
     }
 
+    /// Reports playback as the app does and returns how many Now Playing entries the client has.
+    private func nowPlaying(_ client: Client, seconds: Int) async throws -> Int {
+        let key = LiveProbeConfig.metadataPath(try #require(client.cfg.metadataKey))
+        let report = TimelineRequest.timeline(
+            server: client.cfg.server, token: client.cfg.token, identity: client.identity,
+            ratingKey: LiveProbeConfig.ratingKey(key), key: key, state: .playing,
+            timeMs: seconds * 1_000, durationMs: 600_000, sessionIdentifier: client.first)
+        #expect(try await transport.send(report.urlRequest()).1 == 200)
+        let (data, _) = try await transport.send(client.cfg.plexRequest(path: "/status/sessions").urlRequest())
+        return String(decoding: data, as: UTF8.self)
+            .components(separatedBy: "\"machineIdentifier\":\"\(client.identity.clientIdentifier)\"").count - 1
+    }
+
     private func withClient(_ body: (Client) async throws -> Void) async throws {
         guard let cfg = LiveProbeConfig(), cfg.metadataKey != nil else {
             print(">>> RESTART skipped: set PLEX_LIVE_SERVER / PLEX_LIVE_TOKEN / PLEX_LIVE_METADATA_KEY.")
@@ -70,6 +83,10 @@ struct LivePlexRestartProbeTests {
         let client = Client(cfg: cfg)
         let result: Result<Void, any Error>
         do { result = .success(try await body(client)) } catch { result = .failure(error) }
+        _ = try? await transport.send(TimelineRequest.timeline(
+            server: cfg.server, token: cfg.token, identity: client.identity,
+            ratingKey: LiveProbeConfig.ratingKey(cfg.metadataKey ?? ""), key: LiveProbeConfig.metadataPath(cfg.metadataKey ?? ""),
+            state: .stopped, timeMs: 0, durationMs: 600_000, sessionIdentifier: client.first).urlRequest())
         _ = try? await stop(client, client.first)
         _ = try? await stop(client, client.second)
         try result.get()
@@ -80,8 +97,10 @@ struct LivePlexRestartProbeTests {
         try await withClient { client in
             try await start(client, client.first, kbps: 4_000, offset: 30)
             #expect(try await running(client) == ["first"])
+            #expect(try await nowPlaying(client, seconds: 30) == 1)
             try await start(client, client.second, kbps: 2_000, offset: 60)
             let beside = try await running(client)
+            #expect(try await nowPlaying(client, seconds: 60) == 1, "the restart is still one viewing")
             #expect(beside == ["second"], "the server ends the client's old transcode by itself")
             let status = try await stop(client, client.first)
             let after = try await running(client)

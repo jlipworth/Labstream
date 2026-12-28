@@ -72,6 +72,10 @@ extension PlaybackController {
         timer.cancel()
     }
 
+    /// How long an unanswered stop may hold one of the client's few connections to the server.
+    /// Giving up then loses nothing that `unconfirmedPlexStops` does not cover.
+    static let plexStopTimeout: TimeInterval = 10
+
     /// Send one stop and keep `id` in `unconfirmedPlexStops` until the server confirms it. A 404
     /// does not: PMS also answers it when the session's start has not arrived yet.
     @discardableResult
@@ -80,7 +84,8 @@ extension PlaybackController {
         let client = self.client
         unconfirmedPlexStops.insert(id)
         return Task { [weak self] in
-            guard (try? await client.send(req)) != nil else { return }
+            guard await Self.firstResult(within: Self.plexStopTimeout, { (try? await client.send(req)) != nil })
+            else { return }
             self?.unconfirmedPlexStops.remove(id)
         }
     }
@@ -259,6 +264,7 @@ extension PlaybackController {
                                                    metadataKey: metadataKey,
                                                    maxVideoBitrateKbps: requestedCap,
                                                    sessionID: sessionID,
+                                                   playbackSessionID: playbackSessionID,
                                                    mediaIndex: mediaIndex,
                                                    partIndex: 0,
                                                    burnSubtitleStreamID: burnSubtitleStreamID,

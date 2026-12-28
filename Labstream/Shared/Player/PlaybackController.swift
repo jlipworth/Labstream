@@ -232,9 +232,12 @@ final class PlaybackController {
     let qualityDefaultsKey: String
     var qualityPreferenceDefaultsKey: String { qualityDefaultsKey }
 
-    /// The current Plex transcode's session id, also sent with timelines and pings. A restart gets
-    /// a new one (`renewPlexSession`), so a late stop for the old transcode cannot end it (#529).
-    @ObservationIgnored var sessionID = PlaybackController.newPlexSessionID()
+    /// This viewing's id on Plex. Timelines and every start carry it, so a restart does not add a
+    /// second Now Playing entry.
+    let playbackSessionID = PlaybackController.newPlexSessionID()
+    /// The current Plex transcode's id, for decisions, pings and stops. A restart gets a new one
+    /// (`renewPlexSession`), so a late stop for the old transcode cannot end it (#529).
+    @ObservationIgnored lazy var sessionID = playbackSessionID
     /// Replaced sessions whose stop the server has not confirmed. The final stop includes them.
     @ObservationIgnored var unconfirmedPlexStops: Set<String> = []
 
@@ -459,10 +462,7 @@ final class PlaybackController {
                                                  mediaBrowserProgressSession: { [weak self] in
                                                      self?.mediaBrowserProgressSession
                                                  },
-                                                 plexSessionIdentifier: { [weak self] in
-                                                     guard let self, self.sessionSource.kind == .plex else { return nil }
-                                                     return self.sessionID
-                                                 })
+                                                 plexSessionIdentifier: sessionSource.kind == .plex ? playbackSessionID : nil)
 
     /// One-shot guard for the resume seek. Replaces the old "self-nil the observation
     /// inside its own callback" pattern (P4 #8): nilling the observation there meant a
@@ -1489,7 +1489,9 @@ final class PlaybackController {
         guard isStreaming, !sentTranscodeStop, let server, let token else { return }
         sentTranscodeStop = true
         for replaced in unconfirmedPlexStops where replaced != sessionID {
-            sendPlexStop(of: replaced, server: server, token: token)
+            let stop = sendPlexStop(of: replaced, server: server, token: token)
+            // Close joins these too. Retry need not wait: its start has an id of its own.
+            if !tracksFailedAttempt { pendingStopTasks.append(stop) }
         }
         if tracksFailedAttempt, let stop = plexFailedAttemptStop(timeout: failedAttemptStopTimeout) {
             trackFailedAttemptStop(stop)
@@ -1502,7 +1504,9 @@ final class PlaybackController {
     }
 
     /// The Plex exact-session stop for a failed attempt, on a copy of the control client bounded
-    /// by `timeout`. Only a successful stop confirms cleanup.
+    /// by `timeout`. A successful stop confirms cleanup. So does a 404: nothing runs under the id,
+    /// for example because the failed start never reached PMS, and a start that lands later ends
+    /// when the replacement starts.
     /// Not behind `sentTranscodeStop`: Retry's re-send uses it after the failure set the latch.
     func plexFailedAttemptStop(timeout: TimeInterval) -> (@MainActor () async -> Bool)? {
         guard isStreaming, let server, let token else { return nil }
@@ -1516,6 +1520,8 @@ final class PlaybackController {
             do {
                 try await tracked.send(req, preservingTransportError: true)
                 return true
+            } catch PlexError.http(404) {
+                return true
             } catch is PlexError {
                 return false
             } catch let error as URLError where [.cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
@@ -1523,7 +1529,7 @@ final class PlaybackController {
                 return false
             } catch {
                 // A lost response can hide an accepted stop. Keep its full observation
-                // window before allowing a re-send under Plex's reused session ID.
+                // window before allowing a re-send.
                 try? await Task.sleep(until: deadline, clock: .continuous)
                 return false
             }
