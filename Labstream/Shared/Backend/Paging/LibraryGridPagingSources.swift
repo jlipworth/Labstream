@@ -11,10 +11,8 @@ extension LibraryPagingSource {
             self = .plex(section: section, query: query, appModel: appModel)
         case .plexCollections(let section):
             self = .plexCollections(section: section, appModel: appModel)
-        case .jellyfin(let view):
-            self = .jellyfin(view: view, query: query, appModel: appModel)
-        case .emby(let view):
-            self = .emby(view: view, query: query, appModel: appModel)
+        case .jellyfin(let view), .emby(let view):
+            self = .mediaBrowser(view: view, backend: source.backend, query: query, appModel: appModel)
         }
     }
 
@@ -81,21 +79,9 @@ extension LibraryPagingSource {
         )
     }
 
-    static func jellyfin(view: MediaBrowserLibraryLink,
-                         query: LibraryBrowseQuery = .default,
-                         appModel: AppModel) -> LibraryPagingSource {
-        mediaBrowser(view: view, backend: .jellyfin, query: query, appModel: appModel)
-    }
-
-    static func emby(view: MediaBrowserLibraryLink,
-                     query: LibraryBrowseQuery = .default,
-                     appModel: AppModel) -> LibraryPagingSource {
-        mediaBrowser(view: view, backend: .emby, query: query, appModel: appModel)
-    }
-
     private static func mediaBrowser(view: MediaBrowserLibraryLink,
                                      backend: MediaBackendID,
-                                     query: LibraryBrowseQuery = .default,
+                                     query: LibraryBrowseQuery,
                                      appModel: AppModel) -> LibraryPagingSource {
         precondition(backend == .jellyfin || backend == .emby)
         return LibraryPagingSource(
@@ -197,10 +183,7 @@ private func mediaBrowserItemsPage(backend: MediaBackendID,
                                    nameStartsWith: String? = nil,
                                    includeItemTypes: String,
                                    browseQuery: LibraryBrowseQuery = .default) async throws -> (items: [MediaItem], total: Int?) {
-    guard let kind = MediaBackendKind(rawValue: backend.rawValue), kind.isMediaBrowser else {
-        preconditionFailure("Plex does not use MediaBrowser paging")
-    }
-    return try await MediaBrowserBrowseService(backend: kind, appModel: appModel).itemsPage(
+    return try await MediaBrowserBrowseService(backend: backend, appModel: appModel).itemsPage(
         parentId: view.id, recursive: recursive, startIndex: startIndex, limit: limit,
         nameStartsWith: nameStartsWith, includeItemTypes: includeItemTypes,
         fields: MediaBrowserMetadataFieldProfiles.grid.fields, browseQuery: browseQuery
@@ -213,10 +196,7 @@ private func mediaBrowserItemsPage(backend: MediaBackendID,
 private func mediaBrowserAlphabetCounts(backend: MediaBackendID,
                                         appModel: AppModel,
                                         view: MediaBrowserLibraryLink) async -> [(display: String, count: Int)] {
-    guard let kind = MediaBackendKind(rawValue: backend.rawValue), kind.isMediaBrowser else {
-        preconditionFailure("Plex does not use MediaBrowser paging")
-    }
-    let service = MediaBrowserBrowseService(backend: kind, appModel: appModel)
+    let service = MediaBrowserBrowseService(backend: backend, appModel: appModel)
     let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ").map(String.init)
     let itemTypes = MediaBrowserLibraryGridPolicy.itemTypes(collectionType: view.collectionType)
     let recursive = MediaBrowserLibraryGridPolicy.recursive(collectionType: view.collectionType)

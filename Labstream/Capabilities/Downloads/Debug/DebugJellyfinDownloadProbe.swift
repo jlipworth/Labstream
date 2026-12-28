@@ -52,7 +52,7 @@ enum DebugJellyfinDownloadProbe {
             return
         }
 
-        let service = JellyfinBrowseService(appModel: appModel)
+        let service = MediaBrowserBrowseService(backend: .jellyfin, appModel: appModel)
         do {
             // Prefer an explicit item id (unambiguous) over a query search.
             let item: MediaItem
@@ -98,13 +98,11 @@ enum DebugJellyfinDownloadProbe {
         }
     }
 
-    private static func resolveItem(query: String, service: JellyfinBrowseService) async throws -> MediaItem {
-        let items = try await service.items(parentId: nil,
-                                            recursive: true,
-                                            limit: 20,
-                                            searchTerm: query.isEmpty ? nil : query,
-                                            sortBy: "SortName",
-                                            includeItemTypes: "Movie,Episode")
+    private static func resolveItem(query: String, service: MediaBrowserBrowseService) async throws -> MediaItem {
+        let items = try await service.itemsPage(
+            parentId: nil, recursive: true, limit: 20,
+            searchTerm: query.isEmpty ? nil : query, includeItemTypes: "Movie,Episode"
+        ).items
         if let exact = items.first(where: { $0.title.localizedCaseInsensitiveCompare(query) == .orderedSame && !$0.isContainer }) {
             return exact
         }

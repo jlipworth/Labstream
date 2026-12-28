@@ -17,18 +17,15 @@ struct ManagerSchemaUpgradeTests {
         let directory = try makeDirectory("v5-ready")
 
         let seedStore = DownloadTestFiles.store(baseDirectory: directory)
-        let complete = try seed("plex:complete", status: .complete, mode: .staticByteRange,
-                                in: seedStore)
-        let pausedStatic = try seed("plex:paused-static", status: .paused, mode: .staticByteRange,
-                                    in: seedStore)
-        let pausedLive = try seed("jellyfin:paused-live", status: .paused, mode: .liveForwardOnly,
-                                  in: seedStore)
-        let failed = try seed("plex:failed", status: .failed, mode: .staticByteRange,
-                              in: seedStore)
+        let complete = try DownloadIndexFixture.seed("plex:complete", status: .complete, in: seedStore)
+        let pausedStatic = try DownloadIndexFixture.seed("plex:paused-static", status: .paused, in: seedStore)
+        let pausedLive = try DownloadIndexFixture.seed("jellyfin:paused-live", status: .paused,
+            mode: .liveForwardOnly, in: seedStore)
+        let failed = try DownloadIndexFixture.seed("plex:failed", status: .failed, in: seedStore)
         guard case .committed = await seedStore.flushPersistence(timeout: 5) else {
             Issue.record("Expected the v5 seed to commit"); return
         }
-        #expect(try schemaVersion(directory) == 5)
+        try DownloadIndexFixture.checkV5(directory)
 
         let store = DownloadTestFiles.store(baseDirectory: directory)
         #expect(store.startupIndexProbe == .current)
@@ -40,7 +37,7 @@ struct ManagerSchemaUpgradeTests {
         for key in [complete, pausedStatic, pausedLive, failed] {
             #expect(store.record(for: key) != nil)
         }
-        #expect(try schemaVersion(directory) == 5)
+        try DownloadIndexFixture.checkV5(directory)
     }
 
     @Test("A v4 library fails admission as requiresDestructiveReset(4) and manager resets to empty v5")
@@ -48,11 +45,11 @@ struct ManagerSchemaUpgradeTests {
         let directory = try makeDirectory("v4-reset")
 
         let seedStore = DownloadTestFiles.store(baseDirectory: directory)
-        _ = try seed("plex:legacy-v4", status: .complete, mode: .staticByteRange, in: seedStore)
+        _ = try DownloadIndexFixture.seed("plex:legacy-v4", status: .complete, in: seedStore)
         guard case .committed = await seedStore.flushPersistence(timeout: 5) else {
             Issue.record("Expected the seed to commit"); return
         }
-        try rewriteEnvelope(directory) { $0["schemaVersion"] = 4 }
+        try DownloadIndexFixture.rewriteEnvelope(directory) { $0["schemaVersion"] = 4 }
 
         let store = DownloadTestFiles.store(baseDirectory: directory)
         #expect(store.startupIndexProbe == .unsupported(schemaVersion: 4))
@@ -66,8 +63,7 @@ struct ManagerSchemaUpgradeTests {
         #expect(store.startupIndexAdmission() == .current)
         #expect(store.records.isEmpty)
         #expect(manager.records.isEmpty)
-        #expect(try schemaVersion(directory) == 5)
-        #expect(try rowCount(directory) == 0)
+        try DownloadIndexFixture.checkV5(directory, rows: 0)
     }
 
     @Test("Pre-v4 schemas (v1 bare array, v1 envelope, v3, missing schemaVersion) reset destructively to empty v5 in manager",
@@ -96,16 +92,15 @@ struct ManagerSchemaUpgradeTests {
         #expect(store.startupIndexAdmission() == .current)
         #expect(store.records.isEmpty)
         #expect(manager.records.isEmpty)
-        #expect(try schemaVersion(directory) == 5)
-        #expect(try rowCount(directory) == 0)
+        try DownloadIndexFixture.checkV5(directory, rows: 0)
     }
 
     @Test("Interrupted v4 index with embedded deletionPendingCleanupIntents preserves intent into journal before resetting to empty v5")
     func v4ResetPreservesEmbeddedCleanupIntentInManager() async throws {
         let directory = try makeDirectory("v4-embedded-intent-ok")
         let seedStore = DownloadTestFiles.store(baseDirectory: directory)
-        let key = try seed("emby:v4-pending-delete", status: .downloading,
-                           mode: .liveForwardOnly, in: seedStore)
+        let key = try DownloadIndexFixture.seed("emby:v4-pending-delete", status: .downloading,
+            mode: .liveForwardOnly, in: seedStore)
         let server = try #require(DurableDownloadCleanupIntent.ServerIdentity(
             baseURL: URL(string: "https://emby.example.internal")!,
             serverID: "emby-server-1",
@@ -118,7 +113,7 @@ struct ManagerSchemaUpgradeTests {
         guard case .committed = await seedStore.flushPersistence(timeout: 5) else {
             Issue.record("Expected v4 seed commit"); return
         }
-        try rewriteEnvelope(directory) { $0["schemaVersion"] = 4 }
+        try DownloadIndexFixture.rewriteEnvelope(directory) { $0["schemaVersion"] = 4 }
 
         let journalURL = seedStore.durableCleanupAuthorityDirectory
             .appendingPathComponent("download-cleanup-intents.json")
@@ -132,8 +127,7 @@ struct ManagerSchemaUpgradeTests {
 
         #expect(store.startupIndexProbe == .current)
         #expect(store.records.isEmpty)
-        #expect(try schemaVersion(directory) == 5)
-        #expect(try rowCount(directory) == 0)
+        try DownloadIndexFixture.checkV5(directory, rows: 0)
         guard case .loaded(let savedIntents) = journal.load() else {
             Issue.record("Expected durable journal to load preserved intent")
             return
@@ -148,8 +142,8 @@ struct ManagerSchemaUpgradeTests {
     func v4ResetFailsClosedWhenJournalPreservationFailsInManager() async throws {
         let directory = try makeDirectory("v4-embedded-intent-fail")
         let seedStore = DownloadTestFiles.store(baseDirectory: directory)
-        let key = try seed("emby:v4-pending-fail", status: .downloading,
-                           mode: .liveForwardOnly, in: seedStore)
+        let key = try DownloadIndexFixture.seed("emby:v4-pending-fail", status: .downloading,
+            mode: .liveForwardOnly, in: seedStore)
         let server = try #require(DurableDownloadCleanupIntent.ServerIdentity(
             baseURL: URL(string: "https://emby.example.internal")!,
             serverID: "emby-server-1",
@@ -161,7 +155,7 @@ struct ManagerSchemaUpgradeTests {
         guard case .committed = await seedStore.flushPersistence(timeout: 5) else {
             Issue.record("Expected v4 seed commit"); return
         }
-        try rewriteEnvelope(directory) { $0["schemaVersion"] = 4 }
+        try DownloadIndexFixture.rewriteEnvelope(directory) { $0["schemaVersion"] = 4 }
         let indexURL = directory.appendingPathComponent("index.json")
         let originalBytes = try Data(contentsOf: indexURL)
 
@@ -263,33 +257,15 @@ struct ManagerSchemaUpgradeTests {
         #expect(try Data(contentsOf: indexURL) == originalBytes)
     }
 
-    @Test("A future v6 schema fails closed in the manager as blocked without modifying disk")
-    func futureSchemaBlocksManagerWithoutReset() async throws {
-        let directory = try makeDirectory("v6-blocked")
+    @Test("Future and corrupt indexes block the manager without modifying disk",
+          arguments: [
+            ("v6-blocked", #"{"rows":[],"schemaVersion":6}"#),
+            ("corrupt-blocked", "{not valid json"),
+          ])
+    func unreadableIndexBlocksManagerWithoutReset(label: String, payload: String) async throws {
+        let directory = try makeDirectory(label)
         let indexURL = directory.appendingPathComponent("index.json")
-        let bytes = Data(#"{"rows":[],"schemaVersion":6}"#.utf8)
-        try bytes.write(to: indexURL, options: .atomic)
-
-        let store = DownloadTestFiles.store(baseDirectory: directory)
-        #expect(store.startupIndexProbe == .unreadable)
-        #expect(store.startupIndexAdmission() == .unreadableIndex)
-
-        let (manager, session) = makeManager(store: store)
-        defer { session.invalidateInjectedSessionForTesting() }
-        #expect(await waitUntil {
-            if case .blocked = manager.startupRecoveryState { return true }
-            return false
-        })
-        #expect(manager.startupRecoveryState != .ready)
-        #expect(store.startupIndexAdmission() == .unreadableIndex)
-        #expect(try Data(contentsOf: indexURL) == bytes)
-    }
-
-    @Test("Corrupt JSON fails closed in the manager as blocked without modifying disk")
-    func corruptJSONBlocksManagerWithoutReset() async throws {
-        let directory = try makeDirectory("corrupt-blocked")
-        let indexURL = directory.appendingPathComponent("index.json")
-        let bytes = Data("{not valid json".utf8)
+        let bytes = Data(payload.utf8)
         try bytes.write(to: indexURL, options: .atomic)
 
         let store = DownloadTestFiles.store(baseDirectory: directory)
@@ -308,43 +284,6 @@ struct ManagerSchemaUpgradeTests {
     }
 
     // MARK: - Fixtures
-
-    private func seed(_ ratingKey: String, status: DownloadStatus, mode: DownloadResumeMode,
-                      in store: DownloadStore) throws -> DownloadAttemptKey {
-        let id = DownloadAttemptID(uuid: UUID())
-        let key = DownloadAttemptKey(ratingKey: ratingKey, attemptID: id)
-        let url = store.destinationURL(ratingKey: ratingKey, ext: "mp4")
-        let terminal = status == .complete || status == .unverified
-        if terminal { try Data([1]).write(to: url) }
-        var metadata = OfflineMetadata(ratingKey: ratingKey, title: "Item", type: "movie")
-        metadata.resumeMode = mode
-        let record = DownloadRecord(
-            ratingKey: ratingKey, attemptID: id, title: "Item", localURL: url,
-            bytes: terminal ? 1 : 0, progress: terminal ? 1 : 0, status: status,
-            metadata: metadata)
-        #expect(store.createAttemptOwnedRecord(record, attemptID: id) == .committed(key))
-        return key
-    }
-
-    private func schemaVersion(_ directory: URL) throws -> Int? {
-        let data = try Data(contentsOf: directory.appendingPathComponent("index.json"))
-        return (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["schemaVersion"]
-            as? Int
-    }
-
-    private func rowCount(_ directory: URL) throws -> Int? {
-        let data = try Data(contentsOf: directory.appendingPathComponent("index.json"))
-        return ((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["rows"]
-            as? [Any])?.count
-    }
-
-    private func rewriteEnvelope(_ directory: URL, _ edit: (inout [String: Any]) -> Void) throws {
-        let url = directory.appendingPathComponent("index.json")
-        var object = try #require(
-            JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        edit(&object)
-        try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]).write(to: url)
-    }
 
     private func makeManager(
         store: DownloadStore,

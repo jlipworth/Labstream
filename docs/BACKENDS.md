@@ -7,10 +7,10 @@ small policy seams where behavior is genuinely identical, while keeping wire beh
 ```mermaid
 flowchart TD
   accTitle: Plex and MediaBrowser backend boundaries
-  accDescr: Shared app screens select the Plex request family or the unified MediaBrowser browse and playback service, with thin Jellyfin and Emby facades. MediaBrowser DTOs, browse core, library and playback helpers, and download negotiation are shared, while authentication, device profiles, stream URL rules, download routes, and cleanup wire behavior remain backend-specific.
+  accDescr: Shared app screens select the Plex request family or the unified MediaBrowser browse and playback service. MediaBrowser DTOs, browse core, library and playback helpers, and download negotiation are shared, while authentication, device profiles, stream URL rules, download routes, and cleanup wire behavior remain backend-specific.
   UI[Shared browse, detail, search, and music UI] --> Select{Active backend session}
   Select --> Plex[Plex services and request family]
-  Select --> MBS[MediaBrowserBrowseService with Jellyfin/Emby facades]
+  Select --> MBS[MediaBrowserBrowseService]
   MBS --> Shared[MediaBrowser DTOs, browse core, library/playback helpers, and policies]
   Shared --> Negotiate[Shared download negotiation boundary]
   Negotiate --> JFWire[Jellyfin-specific auth, playback profiles, and downloads]
@@ -101,9 +101,8 @@ The MediaBrowser layer currently shares:
   `MediaBrowserPlayback`), poster/chapter reference handling, library visibility/grid policy,
   playback quality math, progress-event mapping, and neutral playback-result carriers.
 
-In the app target, `MediaBrowserBrowseService` is the unified MainActor Jellyfin/Emby browse and
-playback facade, with `JellyfinBrowseService` and `EmbyBrowseService` as thin typed compatibility
-facades over it. It snapshots immutable credentials, client identity, and transport configuration
+`MediaBrowserBrowseService` handles Jellyfin and Emby browse and playback requests.
+On the main actor it copies credentials, client identity and transport configuration
 into the Sendable browse-only `MediaBrowserBrowseCore`, which performs browse request execution,
 JSON decoding, and DTO mapping off the main actor. The browse core does not own PlaybackInfo,
 device profiles, active-encoding cleanup, authentication, or downloads.

@@ -993,9 +993,8 @@ extension MusicPlayerController {
     }
 
     private var isCurrentTrackLoaded: Bool {
-        let ends = items.current?.loadedTimeRanges.map { $0.timeRangeValue.end.seconds } ?? []
-        return NextTrackPreparation<PreparedTrack>.isLoaded(bufferedEnd: ends.max(),
-                                                            duration: durationSeconds)
+        let end = items.current?.loadedTimeRanges.lazy.map { $0.timeRangeValue.end.seconds }.max()
+        return NextTrackPreparation<PreparedTrack>.isLoaded(bufferedEnd: end, duration: durationSeconds)
     }
 
     private var preparationActivity: NextTrackPreparation<PreparedTrack>.Activity {
