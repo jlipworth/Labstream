@@ -882,10 +882,8 @@ available on visionOS, iOS/iPadOS and macOS; tvOS has no Downloads settings.
   deferral write returns. A records refresh in that interval can start the same episode again
   before its delay is recorded ([#621](https://github.com/jlipworth/Labstream/issues/621)).
   A definitive refusal (signed out, source gone, storage) stays a visible failure.
-  Pause and delete invalidate the current supervision generation. The season metadata
-  refresh checks the attempt and status. After Pause and Resume, the same attempt can be
-  queued again, letting an older response start a transfer under a newer grant
-  ([#622](https://github.com/jlipworth/Labstream/issues/622)).
+  Pause and delete invalidate the current generation. Even if Resume keeps the same
+  attempt, only the current start can act on a season metadata or route response.
 - **Waiting is durable.** A season episode, or a tap that finds every lane full, waits as a
   `planned` row carrying its exact source binding, route, preset and audio choice, and starts
   through the refreshed, source-validated first-start path. Resume All and a capacity-delayed row
