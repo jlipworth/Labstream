@@ -17,6 +17,10 @@ struct MusicNextTrackPreparationTests {
         let reports = TestLockedBox<[String]>([])
         private let stub: TestURLProtocolStub
         let missing = TestLockedBox<Set<String>>([])
+        /// Songs whose file isn't audio.
+        let damaged = TestLockedBox<Set<String>>([])
+        /// Songs the server lists without a file.
+        let withoutFile = TestLockedBox<Set<String>>([])
         /// Plex addresses where nothing listens. A song from one of them really fails to connect.
         let unreachable = TestLockedBox<Set<URL>>([])
         /// The play sessions the player asked to stop, in order.
@@ -33,6 +37,7 @@ struct MusicNextTrackPreparationTests {
             for name in ["a", "b", "c", "d"] {
                 try wav.write(to: folder.appendingPathComponent("\(name).wav"))
             }
+            try Data("not audio".utf8).write(to: folder.appendingPathComponent("damaged.wav"))
             let reports = reports
             stub = TestURLProtocolStub { request in
                 let url = request.url!
@@ -58,12 +63,17 @@ struct MusicNextTrackPreparationTests {
             model.embyServerBaseURL = URL(string: "https://emby.example.internal")
             model.embyAccessToken = "token-A"
             model.embyUserID = "user-A"
+            let damaged = damaged, withoutFile = withoutFile
             let folder = folder, missing = missing, stops = stops, unreachable = unreachable
             player = MusicPlayerController(
                 appModel: model, artworkPipeline: ArtworkPipeline(), addressGate: addressGate,
                 resolveStream: { track, model in
+                    if withoutFile.value.contains(track.ratingKey) {
+                        throw MusicStreamResolver.ResolveError.noPlayableFile
+                    }
                     if let streamAddress { return .init(url: streamAddress, headers: [:]) }
-                    let name = missing.value.contains(track.ratingKey) ? "missing" : track.ratingKey
+                    let name = missing.value.contains(track.ratingKey) ? "missing"
+                        : damaged.value.contains(track.ratingKey) ? "damaged" : track.ratingKey
                     let session = model.activeBackend == .plex
                         ? nil : try MusicStreamResolver.stream(for: track, appModel: model).playSession
                     let server = model.activeBackend == .plex ? model.serverBaseURL : nil
@@ -580,6 +590,187 @@ struct MusicNextTrackPreparationTests {
         #expect(await until { stopped(f) == [a] })
         #expect(checks.value == 0)
     }
+
+    // MARK: A song that fails while music is paused (#789)
+
+    enum Pause: CaseIterable, Sendable {
+        case listener
+        #if !os(macOS)
+        case call, headphones
+        #endif
+    }
+    enum Fault: CaseIterable, Sendable { case missingFile, damagedFile }
+    struct PausedFailure: Sendable, CustomTestStringConvertible {
+        let pause: Pause, fault: Fault, backend: MediaBackendKind
+        var testDescription: String { "\(pause), \(fault), \(backend.rawValue)" }
+        static let all = Pause.allCases.flatMap { pause in
+            Fault.allCases.flatMap { fault in
+                [MediaBackendKind.plex, .jellyfin, .emby].map { Self(pause: pause, fault: fault, backend: $0) }
+            }
+        }
+    }
+
+    private func breakSongs(_ names: Set<String>, _ fault: Fault, in f: Fixture) {
+        switch fault {
+        case .missingFile: f.missing.withValue { $0 = names }
+        case .damagedFile: f.damaged.withValue { $0 = names }
+        }
+    }
+
+    private func pause(_ f: Fixture, by pause: Pause) {
+        switch pause {
+        case .listener: f.player.togglePlayPause()
+        #if !os(macOS)
+        case .call:
+            f.player.audioSession.handleInterruption(
+                typeRaw: AVAudioSession.InterruptionType.began.rawValue, optionsRaw: nil)
+        case .headphones:
+            f.player.audioSession.handleRouteChange(
+                reasonRaw: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue)
+        #endif
+        }
+    }
+
+    #if !os(macOS)
+    private func endCall(_ f: Fixture) {
+        f.player.audioSession.handleInterruption(
+            typeRaw: AVAudioSession.InterruptionType.ended.rawValue,
+            optionsRaw: AVAudioSession.InterruptionOptions.shouldResume.rawValue)
+    }
+    #endif
+
+    /// The end of a call resumes music. After any other pause only the listener does.
+    private func resume(_ f: Fixture, after pause: Pause) {
+        #if !os(macOS)
+        endCall(f)
+        if pause == .call { return }
+        #expect(!f.player.isPlaying)
+        #expect(f.player.items.player.rate == 0)
+        #endif
+        f.player.togglePlayPause()
+    }
+
+    /// The pause comes before the song has loaded, so the song really fails while paused.
+    private func failWhilePaused(_ f: Fixture, by pause: Pause) async throws {
+        self.pause(f, by: pause)
+        #expect(await until { f.player.playbackErrorMessage != nil })
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!f.player.isPlaying)
+        #expect(f.player.items.player.rate == 0)
+        #expect(f.player.current?.ratingKey == "a")
+        #expect(f.player.playbackErrorMessage?.contains("\u{201C}a\u{201D}") == true)
+    }
+
+    /// Several songs are broken. None is passed over in silence, and going on finds the first good one.
+    @Test(arguments: PausedFailure.all)
+    func aSongThatFailsWhilePausedStartsNothing(_ failure: PausedFailure) async throws {
+        let f = try Fixture(seconds: 6, backend: failure.backend)
+        defer { f.finish() }
+        breakSongs(["a", "b"], failure.fault, in: f)
+        f.player.play(tracks: Fixture.tracks(["a", "b", "c"]), startingAt: 0)
+        try await failWhilePaused(f, by: failure.pause)
+        resume(f, after: failure.pause)
+        #expect(await until { f.player.current?.ratingKey == "c" && f.player.elapsedSeconds > 0.3 })
+        #expect(f.player.playbackErrorMessage == nil)
+        #expect(f.plays.isEmpty)
+    }
+
+    /// The song can be there again when music goes on. It must not have been skipped.
+    @Test(arguments: Pause.allCases, [MediaBackendKind.plex, .jellyfin, .emby])
+    func aSongThatFailedWhilePausedIsTriedAgain(pause: Pause, backend: MediaBackendKind) async throws {
+        let f = try Fixture(seconds: 6, backend: backend)
+        defer { f.finish() }
+        breakSongs(["a"], .missingFile, in: f)
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        try await failWhilePaused(f, by: pause)
+        breakSongs([], .missingFile, in: f)
+        resume(f, after: pause)
+        #expect(await until { f.player.elapsedSeconds > 0.3 })
+        #expect(f.player.current?.ratingKey == "a")
+        #expect(f.player.playbackErrorMessage == nil)
+    }
+
+    /// The pause is over, so a later failure skips the song as usual.
+    @Test(arguments: Pause.allCases, [MediaBackendKind.plex, .jellyfin, .emby])
+    func aFailureAfterMusicWentOnSkipsTheSong(pause: Pause, backend: MediaBackendKind) async throws {
+        let f = try Fixture(seconds: 6, backend: backend)
+        defer { f.finish() }
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { f.player.elapsedSeconds > 0.3 })
+        self.pause(f, by: pause)
+        #expect(await until { !f.player.isPlaying })
+        resume(f, after: pause)
+        #expect(await until { f.player.isPlaying })
+        f.player.handleTrackFailure(URLError(.badServerResponse))
+        #expect(f.player.current?.ratingKey == "b")
+        #expect(await until { f.player.elapsedSeconds > 0.3 && f.player.isPlaying })
+    }
+
+    /// Next is a request to play, also when music is paused on a broken song.
+    @Test func nextAfterAFailureWhilePausedPlaysTheFirstSongThatWorks() async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        breakSongs(["a"], .damagedFile, in: f)
+        f.withoutFile.withValue { $0 = ["b"] }
+        f.player.play(tracks: Fixture.tracks(["a", "b", "c"]), startingAt: 0)
+        try await failWhilePaused(f, by: .listener)
+        f.player.next()
+        #expect(f.player.current?.ratingKey == "c")
+        #expect(await until { f.player.elapsedSeconds > 0.3 })
+    }
+
+    /// The song turns out to have no file while it waits for its server, and the listener has paused.
+    @Test(arguments: [MediaBackendKind.plex, .jellyfin, .emby])
+    func aSongWithoutAFileStaysPausedAfterTheServerCheck(backend: MediaBackendKind) async throws {
+        let address = try #require(URL(string: "http://127.0.0.1:9"))
+        let answer = TestGate()
+        let gate = ServerAddressGate { request in
+            await answer.wait()
+            return (Data(#"{"Id":"home","MediaContainer":{"machineIdentifier":"home"}}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        gate.addServer("home", backend: backend, addresses: [address])
+        let f = try Fixture(backend: backend, addressGate: gate, streamAddress: address.appendingPathComponent("a.wav"))
+        defer { f.finish() }
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(f.player.items.current == nil, "it waits for the server")
+        f.player.togglePlayPause()
+        f.withoutFile.withValue { $0 = ["a", "b"] }
+        await answer.open()
+        #expect(await until { f.player.playbackErrorMessage != nil })
+        #expect(f.player.playbackErrorMessage == "\u{201C}a\u{201D} has no playable file.")
+        #expect(!f.player.isPlaying)
+        #expect(f.player.current?.ratingKey == "a")
+        f.player.togglePlayPause()
+        #expect(f.player.current?.ratingKey == "b", "Play goes on past it")
+    }
+
+    #if !os(macOS)
+    /// The song fails near its end, when the next one is already prepared.
+    @Test(arguments: [Pause.call, .headphones], [MediaBackendKind.plex, .jellyfin, .emby])
+    func aFailureAfterASystemPauseStartsNothing(pause: Pause, backend: MediaBackendKind) async throws {
+        let f = try Fixture(seconds: 6, backend: backend)
+        defer { f.finish() }
+        f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 0)
+        #expect(await until { prepared(f) == "b" })
+        self.pause(f, by: pause)
+        #expect(await until { !f.player.isPlaying })
+        f.player.handleTrackFailure(URLError(.badServerResponse))
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!f.player.isPlaying)
+        #expect(f.player.items.player.rate == 0)
+        #expect(f.player.current?.ratingKey == "a")
+        #expect(prepared(f) == nil)
+        endCall(f)
+        if pause == .call {
+            #expect(await until { f.player.isPlaying })
+        } else {
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(!f.player.isPlaying)
+        }
+        #expect(f.player.current?.ratingKey == "a")
+    }
+    #endif
 
     // MARK: Conversions on Jellyfin and Emby
 

@@ -456,3 +456,6 @@ them. Each no-ops when its environment is absent. Export the relevant ignored en
   configured item's conversion completes before the probe deletes the job, Emby leaves a rendered
   file beside the source media. Set it only with explicit approval from the server owner, and only
   for a long-running test item.
+- `EMBY_LIVE_DROP_SECONDS=30 swift test --package-path PMSKit --filter LiveEmbyDroppedRequestProbe` —
+  drops Emby reads and counts how often the next download `PlaybackInfo` fails because of it, with
+  and without the second request (#737). It stresses the server, so use a disposable one.
