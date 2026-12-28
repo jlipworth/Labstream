@@ -588,7 +588,8 @@ the sort and filter the app saved for these servers, so a failed test cannot cha
 
 While writing a test, `--only testName` runs just that method, `--only Class/testName` runs one from
 another class, and `--skip-build` reuses the last build. `LabstreamMobileLiveProxyUITests` runs only when
-named this way. It resumes a converted Emby film through the app's local playback proxy, seeks, changes
+named this way. `testPlexQualityChangesSurviveLateAndLostStops` changes quality on Plex while its stops
+arrive late or not at all, and checks which transcode the server keeps. The other test resumes a converted Emby film through the app's local playback proxy, seeks, changes
 quality and closes it while it waits for a segment, then checks that the server gets no more requests for
 it. The requests the server got and the app's diagnostic log are kept beside the screenshots. The Emby library has no album covers, so check music artwork on Plex or Jellyfin.
 

@@ -31,7 +31,7 @@ final class TimelineReporter {
     private let mediaBrowserProgressExecutor: MediaBrowserRequestExecutor
     /// The Plex universal-transcode `session` id, sent as `X-Plex-Session-Identifier` on
     /// timelines so PMS can tie paused heartbeats to the job it must keep alive.
-    private let plexSessionIdentifier: String?
+    private let plexSessionIdentifier: (@MainActor () -> String?)?
     private let watchState: WatchStateRevision
 
     /// True once the current item has reached `.readyToPlay` with a real duration.
@@ -97,7 +97,7 @@ final class TimelineReporter {
          player: AVPlayer,
          mediaBrowserProgressSession: (@MainActor () -> MediaBrowserPlaybackProgressSession?)? = nil,
          mediaBrowserProgressExecutor: MediaBrowserRequestExecutor = MediaBrowserRequestExecutor(session: ServerSession.shared),
-         plexSessionIdentifier: String? = nil,
+         plexSessionIdentifier: (@MainActor () -> String?)? = nil,
          watchState: WatchStateRevision = .shared) {
         self.watchState = watchState
         self.item = item
@@ -204,7 +204,7 @@ final class TimelineReporter {
                                                state: state,
                                                timeMs: currentMs,
                                                durationMs: durationMs,
-                                               sessionIdentifier: plexSessionIdentifier)
+                                               sessionIdentifier: plexSessionIdentifier?())
             enqueue(PendingSend(destination: .plex(req, client),
                                 kind: .timeline(state: state,
                                                 positionMs: currentMs,

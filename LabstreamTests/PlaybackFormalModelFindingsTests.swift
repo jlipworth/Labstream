@@ -31,7 +31,7 @@ import Testing
 /// after the start resolves on the client already today. The defect is only visible on the
 /// server (the start reaching PMS after the stop), which no client-visible event can anchor.
 /// A pin keyed to that would be vacuous on current code or unpassable under the issue's fix.
-/// #529's conditional half and #536 are server behaviours and are not pinned here.
+/// #536 is about server behaviours and is not pinned here.
 /// The proxy findings (#533, #534) are pinned in PMSKit's `PlaybackFormalModelFindingsTests`.
 @Suite("Playback formal-model findings (controller)", .serialized)
 @MainActor
@@ -270,25 +270,23 @@ struct PlaybackFormalModelFindingsTests {
         }
     }
 
-    /// Plex-LateStopPilesUp, pile-up half (#529). The restart's stop of the old transcode is
-    /// unresolved after 2 s; `stopPreviousTranscode` gives up and the replacement goes out under
-    /// the same session id beside the unstopped job (`plex/Finding-LateStopPilesUp.cfg`,
-    /// `OneEncoder`). The conditional "late stop kills the replacement" half is not pinned.
-    /// Both an explicit quality change and an automatic downshift take this path.
+    /// Plex-LateStopKillsReplacement (#529, fixed). The restart waits two seconds for the stop of
+    /// the old transcode and then starts the replacement. Both used to carry one session id, so a
+    /// stop that arrived later ended the replacement
+    /// (`plex/Faithful-LateStopKillsReplacement-off.cfg`). The replacement has its own id now, and
+    /// nothing cancels the stop. Close also stops the old session again if it was never confirmed.
     /// Inject an eligible decision so the adaptive case needs no player stall or clocks.
-    @Test("#529: the replacement does not start under the session while its own stop is unresolved",
+    @Test("#529: a replacement started before its stop is answered has its own session",
           arguments: [PlaybackRestartIntent.qualityChange, .adaptiveBitrate])
-    func replacementIsNotStartedUnderTheSessionWhileItsOwnStopIsUnresolved(
-        intent: PlaybackRestartIntent
-    ) async throws {
+    func aReplacementStartedBeforeItsStopIsAnsweredHasItsOwnSession(intent: PlaybackRestartIntent) async throws {
         let route = PlexFixtureRoute(videoDecision: "transcode")
         let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
         controller.stopPreviousTranscodeTimeout = .milliseconds(100)
         defer { route.hold([]); route.releaseHeld(); controller.stop() }
         controller.start()
         try #require(await eventually { controller.player.currentItem != nil }, "the initial stream never attached")
-        try #require(route.count(.decision, .began) == 1)
         try #require(!controller.isSeeking)
+        let old = try #require(route.sessions(.decision).first)
         route.hold([.stop])
         if intent == .adaptiveBitrate {
             let downshift = controller.adaptiveBitratePolicy.recordStall(
@@ -299,16 +297,67 @@ struct PlaybackFormalModelFindingsTests {
         } else {
             controller.reload(bitrateKbps: 2000)
         }
-        try #require(await eventually { route.count(.stop, .began) == 1 }, "restart sent no stop-previous")
         #expect(!controller.isSeeking, "a Plex bitrate change started an unrelated seek hold")
-        let heldStopSession = try #require(route.events.value.last { $0.kind == .stop }?.session)
-        let replacementSent = await eventually(within: 1) { route.count(.decision, .began) >= 2 }
-        let stopResolved = route.count(.stop, .answered) > 0
-        let replacementSession = route.events.value.last { $0.kind == .decision }?.session
-        withKnownIssue("TLA+ finding Plex-LateStopPilesUp (#529): the replacement starts under the same session while its stop of the old job is unresolved") {
-            #expect(!(replacementSent && !stopResolved && replacementSession == heldStopSession),
-                    "replacement decision went out under the old session id before its stop resolved")
-        }
+        try #require(await eventually { route.count(.decision, .began) == 2 }, "the unanswered stop held the restart")
+        let replacement = try #require(route.sessions(.decision).last)
+        #expect(route.sessions(.stop) == [old])
+        #expect(replacement != old)
+        #expect(controller.sessionID == replacement, "timelines, pings and Close name the replacement")
+        #expect(route.count(.stop, .cancelled) == 0, "the old stop was cancelled")
+
+        controller.stop()
+        #expect(await eventually { route.count(.stop, .began) == 3 })
+        #expect(Set(route.sessions(.stop).dropFirst()) == [old, replacement], "Close left a session unstopped")
+    }
+
+    /// #529: the second restart arrives while the first still waits for its stop.
+    @Test("#529: two quick restarts start one replacement under a new session")
+    func twoQuickRestartsStartOneReplacementUnderANewSession() async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        controller.stopPreviousTranscodeTimeout = .milliseconds(300)
+        defer { route.hold([]); route.releaseHeld(); controller.stop() }
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil })
+        let old = try #require(route.sessions(.decision).first)
+        route.hold([.stop])
+        controller.reload(bitrateKbps: 2000)
+        try #require(await eventually { route.count(.stop, .began) == 1 })
+        controller.reload(bitrateKbps: 3000)
+        try #require(await eventually { route.count(.decision, .began) == 2 })
+        #expect(route.sessions(.stop) == [old, old])
+        #expect(route.count(.stop, .cancelled) == 0, "the second restart cancelled the first one's stop")
+        #expect(route.sessions(.decision).last != old)
+        #expect(await !eventually(within: 0.4) { route.count(.decision, .began) > 2 })
+    }
+
+    @Test("#529: an answered stop is not repeated, and the restart does not wait")
+    func anAnsweredStopIsNotRepeated() async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        controller.stopPreviousTranscodeTimeout = .seconds(60)
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil })
+        controller.reload(bitrateKbps: 2000)
+        try #require(await eventually { route.count(.decision, .began) == 2 }, "the restart waited for the full bound")
+        try #require(await eventually { controller.unconfirmedPlexStops.isEmpty })
+        controller.stop()
+        await controller.waitForPendingStopRequests()
+        #expect(route.sessions(.stop) == route.sessions(.decision))
+    }
+
+    /// The startup-deadline retry sends no stop, because it joins the job that is already running.
+    @Test("#529: the startup-deadline retry keeps its session")
+    func theStartupDeadlineRetryKeepsItsSession() async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        defer { controller.stop() }
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil && !controller.restartInFlight })
+        controller.beginStreaming(resumeOffsetMsOverride: 0, stoppingPreviousTranscode: false, keepingSession: true)
+        try #require(await eventually { route.count(.decision, .began) == 2 })
+        #expect(Set(route.sessions(.decision)).count == 1)
+        #expect(route.count(.stop, .began) == 0)
     }
 
     /// FinalStopKillsReplacement (#530, fixed). `retry()` joins the pending stops before minting
@@ -1134,6 +1183,11 @@ private final class PlexFixtureRoute: @unchecked Sendable {
 
     func count(_ kind: Kind, _ phase: Phase) -> Int {
         events.value.filter { $0.kind == kind && $0.phase == phase }.count
+    }
+
+    /// The session ids of the requests of this kind, in the order they were sent.
+    func sessions(_ kind: Kind) -> [String] {
+        events.value.filter { $0.kind == kind && $0.phase == .began }.compactMap(\.session)
     }
 
     func firstIndex(_ kind: Kind, _ phase: Phase) -> Int? {

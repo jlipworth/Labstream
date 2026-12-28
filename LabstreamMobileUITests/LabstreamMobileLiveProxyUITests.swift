@@ -1,7 +1,9 @@
 import XCTest
 
-/// Real playback through the app's local playback proxy (#533, #534), from the Emby fixture server.
-/// Emby uses that proxy when a converted film resumes partway through. Run it with
+/// Real playback with a look at the requests the server got. The Emby test uses the app's local
+/// playback proxy (#533, #534), which the app needs when a converted film resumes partway through.
+/// The Plex test restarts a film while the server's answer to a stop is late or missing (#529).
+/// Run one with
 ///
 ///     scripts/fixture-simulator-check.py iphone --allow-simulator --only LabstreamMobileLiveProxyUITests/testEmbyResumedConversionStopsWithThePlayer
 ///
@@ -17,6 +19,59 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
         func query(_ name: String) -> String? {
             URLComponents(string: path)?.queryItems?.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
         }
+    }
+
+    /// The server whose requests a test reads.
+    private var backend = "emby"
+
+    /// The first stop reaches the server six seconds late, after the app gave up waiting and started
+    /// the replacement. Later ones never arrive while the film plays.
+    @MainActor
+    func testPlexQualityChangesSurviveLateAndLostStops() throws {
+        backend = "plex"
+        try setFaults([["path": "/universal/stop", "delay": 6, "times": 1], ["path": "/universal/stop", "delay": 50]])
+        let app = try fixtureServerApp("plex", [
+            "--ui-testing-capture", "--ui-testing-open-item", "Drift Harbor",
+            "-homeMaxVideoBitrateKbps", "8000", "-remoteMaxVideoBitrateKbps", "8000", "-diagnosticLoggingEnabled", "YES"])
+        let url = try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-url")) + 1
+        let direct = try XCTUnwrap(URL(string: app.launchArguments[url]))
+        let token = app.launchArguments[try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-token")) + 1]
+        app.launchArguments[url] = try fixtureServerValue("FAULTS", "plex")
+        app.launch()
+        defer { app.terminate() }
+        /// The app's sessions, oldest first, and those the server is transcoding.
+        func sessions() throws -> (started: [String], running: [String]) {
+            var started: [String] = []
+            for request in try requests() where request.path.contains("/universal/decision") {
+                if let id = request.query("session"), !started.contains(id) { started.append(id) }
+            }
+            var list = try XCTUnwrap(URLComponents(url: direct, resolvingAgainstBaseURL: false))
+            list.path = "/transcode/sessions"
+            list.queryItems = [.init(name: "X-Plex-Token", value: token)]
+            let answer = String(decoding: fetch(try XCTUnwrap(list.url)).body, as: UTF8.self)
+            return (started, started.filter(answer.contains))
+        }
+
+        let resume = app.buttons["Resume"].firstMatch
+        XCTAssertTrue(resume.waitForExistence(timeout: 45), "Drift Harbor opens partly watched")
+        resume.tap()
+        expectMoving(app, "resume", within: 225...330)
+        XCTAssertEqual(try sessions().started.count, 1)
+
+        for (count, kbps) in [(2, 3000), (3, 2000)] {
+            try choose(app.buttons["playback.quality.\(kbps)"].firstMatch, from: "Quality", in: app)
+            for _ in 0..<20 where try sessions().started.count < count { usleep(500_000) }
+            sleep(7) // Past the late stop.
+            let now = try sessions()
+            XCTAssertEqual(now.started.count, count, "each restart has its own session")
+            XCTAssertEqual(now.running, now.started.suffix(1), "only the replacement runs")
+            expectMoving(app, "quality-\(kbps)", within: 225...480)
+        }
+
+        try setFaults([])
+        closePlayer(app)
+        for _ in 0..<20 where try !sessions().running.isEmpty { usleep(500_000) }
+        XCTAssertEqual(try sessions().running, [], "Close ends the transcode")
     }
 
     @MainActor
@@ -155,9 +210,9 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
             if !moved { sleep(1) }
         }
         XCTAssertTrue(moved, "\(step): the clock moves inside \(range)")
-        checkpoint("emby-proxy-\(step)-1")
+        checkpoint("\(backend)-proxy-\(step)-1")
         sleep(3)
-        checkpoint("emby-proxy-\(step)-2")
+        checkpoint("\(backend)-proxy-\(step)-2")
         showControls(app)
         if let now = position(app) { XCTAssertTrue(range.contains(now), "\(step): the clock stays inside \(range)") }
     }
@@ -211,7 +266,7 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
     }
 
     private func control(_ path: String) throws -> URL {
-        try XCTUnwrap(URL(string: fixtureServerValue("FAULTS", "emby") + path))
+        try XCTUnwrap(URL(string: fixtureServerValue("FAULTS", backend) + path))
     }
 
     @MainActor

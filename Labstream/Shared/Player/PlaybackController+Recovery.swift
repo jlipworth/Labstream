@@ -1142,7 +1142,9 @@ extension PlaybackController {
         captionAppearance.stopPreview()
         player.replaceCurrentItem(with: nil)
         diagnostics.clearDelivery()
-        beginStreaming(resumeOffsetMsOverride: resumeMs, stoppingPreviousTranscode: false)
+        beginStreaming(resumeOffsetMsOverride: resumeMs,
+                       stoppingPreviousTranscode: false,
+                       keepingSession: true)
         return true
     }
 

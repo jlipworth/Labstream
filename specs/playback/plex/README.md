@@ -1,6 +1,6 @@
 # plex: the Plex replacement order
 
-`PlaybackPlex.tla` models how `PlaybackController` replaces a Plex transcode in place. One controller mints a single `sessionID` reused across restarts: send stop (waiting up to 2 s), detach the old item, request the replacement, and attach.
+`PlaybackPlex.tla` models how `PlaybackController` replaces a Plex transcode in place. A restart sends the stop (waiting up to 2 s), detaches the old item, requests the replacement under a new `sessionID`, and attaches it. Only the startup-deadline retry keeps the id.
 
 ```sh
 scripts/check-tla-specs.sh specs/playback/plex
@@ -10,8 +10,9 @@ scripts/check-tla-specs.sh --deep specs/playback/plex/Deep-BackToBack.cfg
 ## What is modelled
 
 - **Swift coverage:** `PlaybackController` Plex `beginStreaming`/`startStreaming`/`stopPreviousTranscode`/retry/consent/failure paths, `PlexClient` (cancellation & recovery timeout), and `PlexSessionConfiguration`.
-- **Stop judgement:** because Plex stops carry only `sessionID`, each stop records the sequence number of starts sent before it; `StopNeverKillsSuccessor` fails if a stop ends a job started after the stop.
-- **Recent fixes verified:** #527 & #530 (failure-overlay restart joins `pendingStopTasks` and sends final stop), #539 (Retry re-sends an unconfirmed failure stop and requires HTTP confirmation, else LS-PB-008).
+- **Stop judgement:** a Plex stop carries only a `sessionID`. Each stop records the sessions it names and the number of starts sent before it; `StopNeverKillsSuccessor` fails if a stop ends a job started after the stop.
+- **Recent fixes verified:** #527 & #530 (failure-overlay restart joins `pendingStopTasks` and sends final stop), #539 (Retry re-sends an unconfirmed failure stop and requires HTTP confirmation, else LS-PB-008), #529 (`FreshIdPerRestart`: a new id for each restart, a stop nothing cancels, and a final stop that also names unconfirmed sessions).
+- **Simplification:** the final stop's requests, one per session, are a single request here and are answered together.
 
 ## Bitrate changes and late stops
 
@@ -19,15 +20,24 @@ scripts/check-tla-specs.sh --deep specs/playback/plex/Deep-BackToBack.cfg
 It shares the stop and restart sequence with a manual change. The restart model covers
 the adaptation budget. The Plex checks start at an eligible decision.
 
-- `Finding-AdaptiveStartBeforeStop` reaches [#529](https://github.com/jlipworth/Labstream/issues/529)
-  with zero user actions. A replacement request goes out while the session's stop is still
-  unanswered after the two-second wait.
-- `Proposed-AdaptiveWaits` checks request ordering. `Witness-AdaptiveAfterLateAck` requires
-  the same model to reach a replacement attachment once the overdue answer arrives.
-  Progress here depends on an eventual response.
-- `PlaybackFormalModelFindingsTests` holds the stop response and observes a replacement
-  decision for the same session after both a quality change and an adaptive downshift.
-  The fixture does not observe server-side encoder lifetime.
+- `Current-LateAck`, `Current-LateFail` and `Current-LateAdaptive` let a stop be slow, lost or
+  applied after the client gave up. No stop ends a replacement, and one encoder runs
+  ([#529](https://github.com/jlipworth/Labstream/issues/529)).
+- `Faithful-LateStopKillsReplacement*-off` is the old single id, where a late stop ends the
+  replacement.
+- `PlaybackFormalModelFindingsTests` holds the stop response and checks that the replacement has
+  its own session after both a quality change and an adaptive downshift.
+
+## What the server does
+
+Measured on PMS 1.43.6 for [#536](https://github.com/jlipworth/Labstream/issues/536).
+`LivePlexRestartProbeTests` repeats the first and third.
+
+- A start ends the client's other transcode, whatever its id (`StartEndsOtherJobs`). The default is
+  `FALSE`, so most configs rest on the client's order alone. The late-stop configs need `TRUE`:
+  `Mutant-ServerKeepsOldJob` shows two encoders without it.
+- PMS applies a stop whose connection the client already closed (`CancelledStopCanLand`).
+- A stop ends what runs under its id and nothing else. For an unknown id it answers 404.
 
 ## Key properties
 
@@ -41,12 +51,10 @@ the adaptation budget. The Plex checks start at an eligible decision.
 
 List all configs with `scripts/check-tla-specs.sh --list --deep specs/playback/plex`.
 
-- `Current-*`, `Deep-BackToBack`, `Liveness-*`, `Faithful-*` (#527, #530, #539), `Mutant-*`, `Proposed-*`.
+- `Current-*`, `Deep-BackToBack`, `Liveness-*`, `Faithful-*` (#527, #529, #530, #539), `Mutant-*`.
 - **Open findings (none reproduced against a live server; each has a `Finding-*.cfg`):**
-  - `Finding-LateStopKillsReplacement*` / `Finding-LateStopPilesUp`: a 2 s timed-out or cancelled stop on the reused `sessionID` can kill the replacement or let old and new jobs overlap.
   - `Finding-LateStartOutlivesStop` / `Finding-LateStartPilesUp` / `Finding-WarmStartAddsJob`: an in-flight start arriving after stop or warm startup retry can add/outlive a job.
-  - `Finding-ConsentShowsOverRunningJob` / `Finding-CancelledConsentStopKillsApproved`: copy-lane failure consent can surface over a running job or its cancelled stop can hit the approved encode.
-  - `Finding-RetryRestopDoesNotFence` / `Finding-StopEndsOnlySome`: conditional on PMS stop semantics and abandoned-stop delivery.
+  - `Finding-ConsentShowsOverRunningJob`: copy-lane failure consent can surface over a running job.
 
 ## Scope limits
 

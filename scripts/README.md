@@ -373,6 +373,7 @@ scripts/live-probe.sh --fixtures [probe-name]   # local fixture servers; every p
 - `decision` — universal-transcode decision wire shape.
 - `plex-browse` — sections, library browsing, and TV hierarchy decoding.
 - `plex-identity` — the server address test works without a token.
+- `plex-restart` — which transcode survives when a restart's stop arrives after its replacement (#529).
 - `plex-timeline` — progress round trip and transcode-session stop cleanup.
 - `playqueue-mutation` — ephemeral queue creation, play-next, and shuffle mutations.
 - `download` — direct-original versus optimizer route decision.

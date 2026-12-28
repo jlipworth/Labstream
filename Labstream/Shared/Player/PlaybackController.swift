@@ -232,8 +232,11 @@ final class PlaybackController {
     let qualityDefaultsKey: String
     var qualityPreferenceDefaultsKey: String { qualityDefaultsKey }
 
-    /// Per-playback transcode session id (also reused as the timeline session).
-    let sessionID = "visionplay-" + UUID().uuidString
+    /// The current Plex transcode's session id, also sent with timelines and pings. A restart gets
+    /// a new one (`renewPlexSession`), so a late stop for the old transcode cannot end it (#529).
+    @ObservationIgnored var sessionID = PlaybackController.newPlexSessionID()
+    /// Replaced sessions whose stop the server has not confirmed. The final stop includes them.
+    @ObservationIgnored var unconfirmedPlexStops: Set<String> = []
 
     // MARK: - Playback speed (R5)
 
@@ -456,7 +459,10 @@ final class PlaybackController {
                                                  mediaBrowserProgressSession: { [weak self] in
                                                      self?.mediaBrowserProgressSession
                                                  },
-                                                 plexSessionIdentifier: sessionSource.kind == .plex ? sessionID : nil)
+                                                 plexSessionIdentifier: { [weak self] in
+                                                     guard let self, self.sessionSource.kind == .plex else { return nil }
+                                                     return self.sessionID
+                                                 })
 
     /// One-shot guard for the resume seek. Replaces the old "self-nil the observation
     /// inside its own callback" pattern (P4 #8): nilling the observation there meant a
@@ -1167,9 +1173,10 @@ final class PlaybackController {
         case .plex(let session):
             // Use the resume override on first start when present; otherwise startStreaming
             // falls back to the item's saved offset.
-            // First start of this controller: no previous job under this sessionID to stop.
+            // First start of this controller: no previous job to stop or replace.
             beginStreaming(resumeOffsetMsOverride: session.initialResumeMsOverride,
-                           stoppingPreviousTranscode: false)
+                           stoppingPreviousTranscode: false,
+                           keepingSession: true)
         }
     }
 
@@ -1481,6 +1488,9 @@ final class PlaybackController {
     func sendTranscodeStop(tracksFailedAttempt: Bool = false) {
         guard isStreaming, !sentTranscodeStop, let server, let token else { return }
         sentTranscodeStop = true
+        for replaced in unconfirmedPlexStops where replaced != sessionID {
+            sendPlexStop(of: replaced, server: server, token: token)
+        }
         if tracksFailedAttempt, let stop = plexFailedAttemptStop(timeout: failedAttemptStopTimeout) {
             trackFailedAttemptStop(stop)
             return

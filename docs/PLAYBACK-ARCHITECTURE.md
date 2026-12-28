@@ -358,7 +358,7 @@ paused.
   error-log delivery route or `handlePlaybackFailure`, `PlexSessionExpiryReopenPolicy` allows
   exactly one silent in-place reopen at the restart playhead (`playback.session_expired_reopen`).
   It uses the `.sessionExpiredReopen` restart intent, which follows a quality change's recipe:
-  stop the dead job first, then start the replacement under the reused session id. Pause intent is
+  stop the dead job first, then start the replacement under a new session id. Pause intent is
   kept. The allowance re-arms only after three heartbeat ticks of genuine `.playing`, about
   30 seconds of real playback. A transient `.playing` never re-arms it, for the reason given for
   the startup-deadline one-shot. A second expiry before that, any other HTTP status, or a 404
@@ -454,8 +454,16 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   only `.explicitRetry` resets ABR during preparation. Any restart from the error overlay
   clears its diagnosis after the failed attempt’s cleanup succeeds.
 - Every intentional Plex in-place restart that supersedes a transcode (quality/audio
-  reload, Retry, or final-target rebuild) stops the old job first with a bounded wait before
-  requesting the replacement under the reused session id.
+  reload, Retry, or final-target rebuild) stops the old job first. It waits up to two seconds for
+  the answer, then requests the replacement under a new session id (#529). Only the
+  startup-deadline retry keeps the id, because it asks for the job that is already running.
+  Timelines, pings and later stops use the current id.
+- Giving up on that wait does not cancel the stop, and neither does a newer restart. PMS applies a
+  stop even after the client has hung up, so under a reused id it ended the replacement. Under the
+  old id it can only answer 404. A lost stop is covered twice: PMS ends a client's previous
+  transcode when that client asks for a new one, and Close or a failure stops every replaced
+  session whose stop was never confirmed (`unconfirmedPlexStops`). Both server behaviors were
+  measured on PMS 1.43.6 (`scripts/live-probe.sh --fixtures plex-restart`).
 - Jellyfin replacement is deliberately ordered differently: detach the old `AVPlayerItem`,
   negotiate the replacement, then stop the prior encoding as the new item attaches. A server that
   runs both conversions sends the first segment much later. A request for the old stream that is
@@ -485,7 +493,8 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   slow but reachable server, short enough that a user tap is never held indefinitely, and never an
   unbounded retry. The outcome is keyed on a failure epoch, so a late result from an older failure
   cannot clear a newer one. A confirmed re-send does not fence a stop the client already gave up
-  on: on a reused session id that earlier request could still land late (conditional, #536).
+  on. On Plex that is harmless, because the replacement has its own id (#529). On Jellyfin it
+  matters only if the server hands out the same id again (#536).
 - The Plex final-stop latch is re-armed for every new transcode, so Close after a restart from the
   error overlay stops the replacement; a failure followed by Close with no restart still sends
   exactly one stop.
@@ -927,7 +936,7 @@ and remaining phases.
 | --- | --- |
 | `base/` | An abstract server holding encoding jobs per session id and incarnation, with nondeterministic acknowledgement, latency, failure, session-id reuse and server-recreated jobs; the controller's state and steps as shared operators. |
 | `restart/` | The backend-agnostic controller core: generations, the current and cancelled-but-running tasks, seek hold, restart budgets, `PlaybackRestartIntent`, the Plex session-expiry one-shot reopen, the proxy slot, Close, failure and Retry. |
-| `plex/` | The in-place order: stop the superseded transcode with a bounded wait, detach, start under the reused session id, attach; the consent boundary. |
+| `plex/` | The in-place order: stop the superseded transcode with a bounded wait, detach, start under a new session id, attach; the consent boundary. |
 | `emby/` | Detach, the acknowledged exact-session stop barrier, then negotiate; `priorSessionStopUnconfirmed`; the consent boundary. |
 | `jellyfin/` | Replace first, then the immediate and deferred prior stops and their reused-id skip; the documented overlap window. |
 | `proxy/` | The PMSKit loopback proxy: listener stand-up and stop across actor hops, request handlers, upstream fetches and the upstream `URLSession`. |

@@ -7,14 +7,15 @@
 \* MODELS: Labstream/Shared/Player/PlaybackController+Recovery.swift
 \* MODELS: Labstream/Shared/Player/PlaybackRestartIntent.swift
 (***************************************************************************)
-(* The Plex replacement order.  A PlaybackController mints one sessionID   *)
-(* and every transcode it starts runs under it.  An in-place restart       *)
-(* (startStreaming with stoppingPreviousTranscode) is, in this order:      *)
+(* The Plex replacement order.  Every start a PlaybackController makes has *)
+(* its own sessionID (#529), except the startup-deadline retry, which asks *)
+(* for the job already running.  An in-place restart (startStreaming with  *)
+(* stoppingPreviousTranscode) is, in this order:                           *)
 (*                                                                         *)
 (*   1. send /video/:/transcode/universal/stop?session=<id> and wait for   *)
 (*      the answer, for at most two seconds (stopPreviousTranscode);       *)
 (*   2. detach the old item, which stayed attached through the wait;       *)
-(*   3. request the replacement under the same id;                         *)
+(*   3. request the replacement under a new id;                            *)
 (*   4. attach the new item (load).                                        *)
 (*                                                                         *)
 (* stop() and surfaceFailure send the same stop, detached and unawaited    *)
@@ -74,9 +75,13 @@ CONSTANTS
         \* the copy lane may fail on a playing item, and the rebuild ask
         \* for the user's consent to encode
 
-    \* What the server does.  Not established for PMS; see the README.
+    \* What the server does.  See the README for what was measured.
+    StartEndsOtherJobs,
+        \* a start ends the other jobs of the same client, whatever their
+        \* id.  Measured on PMS 1.43.6 (#536).  FALSE keeps them, so what
+        \* passes then rests on the client's own order alone
     CancelledStopCanLand,
-        \* a stop whose URLSession request the client cancelled may still
+        \* measured (#536): PMS applies it.  A stop whose URLSession request the client cancelled may still
         \* be applied
     WarmStartJoinsJob,
         \* the startup-deadline retry's start is served by the job already
@@ -100,10 +105,10 @@ CONSTANTS
         \* pendingStopTasks first, as retry() does
     CloseSendsFinalStop,
 
-    \* Proposed fixes.  FALSE is the code as it stands.
-    FixStartAfterOwnStops,
-        \* no start request goes out while a stop of this controller's is
-        \* unanswered
+    FreshIdPerRestart,
+        \* #529: renewPlexSession.  A stop then ends only jobs of the ids it
+        \* names, nothing cancels it, and the final stop also names replaced
+        \* sessions whose stop was not confirmed.  FALSE is the old single id
     FixRestartResetsStopLatch
         \* every restart clears sentTranscodeStop, not only retry().
         \* Shipping since #527 (beginStreaming clears it): TRUE is the
@@ -119,7 +124,7 @@ ASSUME /\ MaxUserActions \in Nat
                     WaitsForPreviousStop, BoundedStopWait,
                     DetachesBeforeStart, RetryJoinsPendingStops,
                     RetryNeedsConfirmedStop, FailureRestartJoinsPendingStops,
-                    CloseSendsFinalStop, FixStartAfterOwnStops,
+                    CloseSendsFinalStop, FreshIdPerRestart, StartEndsOtherJobs,
                     FixRestartResetsStopLatch} :
               b \in BOOLEAN
        /\ ConsentPossible \in BOOLEAN
@@ -139,7 +144,10 @@ vars == <<serverVars, ctlVars, ownVars>>
 -----------------------------------------------------------------------------
 (* Vocabulary                                                              *)
 
-\* PlaybackController.sessionID: one per controller, minted by the client.
+\* The base's name for everything one controller runs.  With
+\* FreshIdPerRestart the id on the wire is the `build` of the start it was
+\* minted for: SessionBuild(c) is PlaybackController.sessionID, and each
+\* stop records in stopLog the ids it names.
 SidOf ==
     CHOOSE f \in [Controllers -> SessionIds] :
         \A a, b \in Controllers : a # b => f[a] # f[b]
@@ -184,12 +192,13 @@ IsPTask(t) ==
 \* change while a failure shows, FailureRestartJoinsPendingStops); `warmArmed` is
 \* ~startupDeadlineRetryAttempted; `consent` is
 \* videoTranscodeConsent.generation (0 for nil); `approved` is
-\* videoTranscodeApprovedForCurrentItem.
+\* videoTranscodeApprovedForCurrentItem; `unconf` is unconfirmedPlexStops.
 StRecords ==
     [life : {"new", "open", "closed"}, failed : BOOLEAN, latch : BOOLEAN,
      retryGen : Gens, retryKind : {"retry", "restart"},
      warmArmed : BOOLEAN, userLeft : 0..MaxUserActions, abrLeft : 0..MaxAdaptations,
      consent : Gens, approved : BOOLEAN,
+     unconf : SUBSET Seqs,
      failStop : StopIds \cup {NoStop}, restop : StopIds \cup {NoStop}]
 
 \* ghost[c].
@@ -201,8 +210,8 @@ StRecords ==
 \*               startup-deadline retry's.  That retry asks again for
 \*               what the request before it asked for.
 \*   jobBuild[g] the `build` of the request that created incarnation g
-\*   stopLog     every stop sent: its id and `at`, the value of `issued`
-\*               when it went out.  A stop covers the starts sent before
+\*   stopLog     every stop sent: its id, the sessions it `names`, and
+\*               `at`, the value of `issued` when it went out.  A stop covers the starts sent before
 \*               it and no start sent after it.
 \*   cancelled   stops whose request the client cancelled: the bounded
 \*               wait gave up, or the task awaiting it was cancelled
@@ -220,8 +229,8 @@ IsGhost(g) ==
     /\ g.build \in Seqs
     /\ g.jobBuild \in [Incarnations -> Seqs]
     /\ \A e \in g.stopLog :
-          /\ DOMAIN e = {"id", "at"}
-          /\ e.id \in StopIds /\ e.at \in Seqs
+          /\ DOMAIN e = {"id", "at", "names"}
+          /\ e.id \in StopIds /\ e.at \in Seqs /\ e.names \subseteq Seqs
     /\ g.cancelled \subseteq StopIds
     /\ g.wrongKills \subseteq KillKinds
     /\ g.finalStop \in StopIds \cup {NoStop}
@@ -246,7 +255,7 @@ Init ==
                 [life |-> "new", failed |-> FALSE, latch |-> FALSE,
                  retryGen |-> 0, retryKind |-> "retry", warmArmed |-> TRUE,
                  userLeft |-> MaxUserActions, abrLeft |-> MaxAdaptations, consent |-> 0,
-                 approved |-> FALSE, failStop |-> NoStop, restop |-> NoStop]]
+                 approved |-> FALSE, unconf |-> {}, failStop |-> NoStop, restop |-> NoStop]]
     /\ wire = [c \in Controllers |-> {}]
     /\ ghost = [c \in Controllers |->
                    [issued |-> 0, landed |-> 0, itemSeq |-> 0,
@@ -267,7 +276,11 @@ Init ==
 \* A stop sent before any job exists therefore never counts as a stop for
 \* a job that arrives later.
 Blank == MaxGeneration
-Aim(c) == IF ghost[c].landed = 0 THEN Blank ELSE ghost[c].landed
+SessionBuild(c) == ghost[c].build
+Aim(c) ==
+    IF \/ ghost[c].landed = 0
+       \/ FreshIdPerRestart /\ ghost[c].jobBuild[ghost[c].landed] # SessionBuild(c)
+    THEN Blank ELSE ghost[c].landed
 
 \* The stop a controller would send now, its id and its ticket.
 NewStop(c) == NextStopReq(c, Sid(c), Aim(c))
@@ -275,7 +288,10 @@ NewStopId(c) == <<NewStop(c).gen, NewStop(c).n>>
 SendStop(c) ==
     IF Aim(c) = Blank THEN RecordStop(c, Sid(c), Blank)
     ELSE SendStopFor(c, Sid(c), Aim(c))
-LoggedStop(c) == [id |-> NewStopId(c), at |-> ghost[c].issued]
+LoggedStop(c, names) == [id |-> NewStopId(c), at |-> ghost[c].issued, names |-> names]
+\* sendTranscodeStop: the current session and every unconfirmed one.  They
+\* are separate requests in the code and one here, answered together.
+FinalNames(c) == {SessionBuild(c)} \cup st[c].unconf
 
 \* The request behind a stop id.
 StopReq(c, id) ==
@@ -305,11 +321,10 @@ StopUnconfirmed(c) == Unconfirmed(c, st[c].failStop)
 \* gave up, or the task was cancelled.  Either way the task group cancels
 \* the request (group.cancelAll, or structured cancellation), and
 \* PlexClient.send maps that to CancellationError.
-\* With FixStartAfterOwnStops the stop is a tracked request that nothing
-\* cancels, so its answer is one the client hears.
+\* With FreshIdPerRestart nothing cancels the stop (sendPlexStop).
 AbandonedStop(c, t) ==
     IF t # NoTask /\ t.pc \in StopWaits /\ WaitsForPreviousStop
-       /\ ~FixStartAfterOwnStops
+       /\ ~FreshIdPerRestart
        /\ \E r \in StopReq(c, t.stop) : r.status = "inFlight"
     THEN {t.stop} ELSE {}
 
@@ -360,7 +375,7 @@ Terminal(c, inTask, join, send) ==
     /\ ghost' = [ghost EXCEPT
            ![c].cancelled =
                @ \cup (IF inTask THEN {} ELSE AbandonedStop(c, task[c])),
-           ![c].stopLog = IF sends THEN @ \cup {LoggedStop(c)} ELSE @,
+           ![c].stopLog = IF sends THEN @ \cup {LoggedStop(c, FinalNames(c))} ELSE @,
            ![c].finalStop =
                IF sends /\ ~join THEN NewStopId(c) ELSE @]
     /\ UNCHANGED <<itemGen, idleVars>>
@@ -490,7 +505,7 @@ RetryRestops(c) ==
            pendingStops[c] \cup {ServerStopTicket(NewStop(c))})
     /\ SendStop(c)
     /\ st' = [st EXCEPT ![c].restop = NewStopId(c)]
-    /\ ghost' = [ghost EXCEPT ![c].stopLog = @ \cup {LoggedStop(c)}]
+    /\ ghost' = [ghost EXCEPT ![c].stopLog = @ \cup {LoggedStop(c, {SessionBuild(c)})}]
     /\ UNCHANGED <<gen, itemGen, item, task, unwinding, idleVars, wire>>
 
 \* The re-sent stop is answered within its bound and the generation is
@@ -597,9 +612,9 @@ TaskSendsStop(c) ==
     /\ SendStop(c)
     /\ task' = Upd(task, c,
            [task[c] EXCEPT !.pc = "awaitStop", !.stop = NewStopId(c)])
-    /\ ghost' = [ghost EXCEPT ![c].stopLog = @ \cup {LoggedStop(c)}]
-    /\ UNCHANGED <<gen, itemGen, item, unwinding, pendingStops, idleVars,
-                   st, wire>>
+    /\ ghost' = [ghost EXCEPT ![c].stopLog = @ \cup {LoggedStop(c, {SessionBuild(c)})}]
+    /\ st' = [st EXCEPT ![c].unconf = @ \cup {SessionBuild(c)}]
+    /\ UNCHANGED <<gen, itemGen, item, unwinding, pendingStops, idleVars, wire>>
 
 \* The task reaches its start request: at once on the first start and on
 \* the startup-deadline retry, otherwise when stopPreviousTranscode
@@ -626,7 +641,6 @@ TaskIssuesStart(c, early) ==
     /\ ~t.ask
     /\ \/ t.pc = "begin" /\ ~(t.stopping /\ StopsPreviousFirst)
        \/ t.pc = "awaitStop" /\ StopWaitOver(c, t.stop)
-    /\ FixStartAfterOwnStops => InFlightFrom(c, Sid(c)) = {}
     /\ q < MaxGeneration
     /\ early => LateStarts
     /\ wire' = Upd(wire, c, wire[c] \cup {[seq |-> q, build |-> b]})
@@ -664,10 +678,10 @@ TaskAsksConsent(c) ==
     /\ SendStop(c)
     /\ task' = Upd(task, c,
            [t EXCEPT !.pc = "consentStop", !.stop = NewStopId(c)])
-    /\ ghost' = [ghost EXCEPT ![c].stopLog = @ \cup {LoggedStop(c)},
+    /\ ghost' = [ghost EXCEPT ![c].stopLog = @ \cup {LoggedStop(c, {SessionBuild(c)})},
                               ![c].cancelled = @ \cup AbandonedStop(c, t)]
-    /\ UNCHANGED <<gen, itemGen, unwinding, pendingStops, idleVars, st,
-                   wire>>
+    /\ st' = [st EXCEPT ![c].unconf = @ \cup {SessionBuild(c)}]
+    /\ UNCHANGED <<gen, itemGen, unwinding, pendingStops, idleVars, wire>>
 
 \* requestVideoTranscodeConsent's stopPreviousTranscode returns, answered
 \* or after two seconds, its result discarded (`try?`).  For Plex
@@ -732,13 +746,27 @@ TaskStep(c) ==
 \* whatever already runs there (#27).  The exception is the one the
 \* startup-deadline retry is designed on: a request that asks again for
 \* what a running job was started for is served by that job.
+AddJob(c, s) ==
+    IF ~StartEndsOtherJobs THEN StartJob(c, s)
+    ELSE /\ Latest(s) < MaxGeneration
+         /\ server' = Settled(
+                [server EXCEPT ![s] = [g \in Incarnations |->
+                    IF g = NextIncarnation(s)
+                    THEN [state |-> "encoding", owner |-> c, gen |-> g,
+                          serverRecreated |-> FALSE, endedBy |-> 0]
+                    ELSE IF g \in LiveUnder(s)
+                    THEN [server[s][g] EXCEPT !.state = "stopped"]
+                    ELSE server[s][g]]],
+                stopReqs)
+         /\ UNCHANGED stopReqs
+
 StartLands(c, w) ==
     /\ w \in wire[c]
     /\ wire' = Upd(wire, c, wire[c] \ {w})
     /\ IF /\ WarmStartJoinsJob
           /\ \E g \in LiveUnder(Sid(c)) : ghost[c].jobBuild[g] = w.build
        THEN UNCHANGED <<serverVars, ghost>>
-       ELSE /\ StartJob(c, Sid(c))
+       ELSE /\ AddJob(c, Sid(c))
             /\ ghost' = [ghost EXCEPT
                    ![c].landed = NextIncarnation(Sid(c)),
                    ![c].jobSeq[NextIncarnation(Sid(c))] = w.seq,
@@ -757,6 +785,19 @@ WasCancelled(r) == <<r.gen, r.n>> \in ghost[r.c].cancelled
 SentAt(r) ==
     (CHOOSE e \in ghost[r.c].stopLog : e.id = <<r.gen, r.n>>).at
 
+\* The running jobs a stop can reach.  With FreshIdPerRestart: those of the
+\* sessions it names.
+NamedLive(r) ==
+    LET e == CHOOSE x \in ghost[r.c].stopLog : x.id = <<r.gen, r.n>>
+    IN {g \in LiveUnder(r.sid) : ghost[r.c].jobBuild[g] \in e.names}
+Resolves(s, status) ==
+    IF ~FreshIdPerRestart
+    THEN IF status = "acked" THEN ServerAck(s) ELSE ServerFail(s)
+    ELSE \E r \in InFlight(s) :
+         \E G \in {NamedLive(r)} \cup (IF status = "failed" THEN {{}} ELSE {}) :
+            /\ stopReqs' = Resolved(r, status)
+            /\ server' = Settled(EndedBy(s, G, r), stopReqs')
+
 \* A stop is applied, or ends unacknowledged.  A request the client
 \* cancelled, or whose URLSession request timed out, is answered to
 \* nobody; without CancelledStopCanLand it is also never applied.  The
@@ -766,9 +807,9 @@ SentAt(r) ==
 \* a timed-out detached stop included.
 Dropped(r) == WasCancelled(r) \/ TimedOut(r)
 ServerResolves(s) ==
-    /\ \/ /\ ServerAck(s)
+    /\ \/ /\ Resolves(s, "acked")
           /\ Dropped(TouchedReq) => CancelledStopCanLand
-       \/ /\ ServerFail(s)
+       \/ /\ Resolves(s, "failed")
           /\ IF Dropped(TouchedReq)
              THEN CancelledStopCanLand \/ Ended(s) = {}
              ELSE StopsCanFail
@@ -777,7 +818,13 @@ ServerResolves(s) ==
        IN ghost' = [ghost EXCEPT ![r.c].wrongKills =
               @ \cup (IF wrong = {} THEN {}
                       ELSE {IF WasCancelled(r) THEN "cancelled" ELSE "live"})]
-    /\ UNCHANGED <<ctlVars, st, wire>>
+          \* An answer that ended nothing (404) confirms nothing: the start
+          \* may still be on its way.
+          /\ st' = [st EXCEPT ![r.c].unconf =
+                 IF ~Dropped(r) /\ (\E x \in stopReqs' :
+                        <<x.c, x.gen, x.n, x.status>> = <<r.c, r.gen, r.n, "acked">>)
+                 THEN @ \ {ghost[r.c].jobBuild[g] : g \in Ended(s)} ELSE @]
+    /\ UNCHANGED <<ctlVars, wire>>
 
 \* Two seconds pass for a stop a task is awaiting, or the request timeout
 \* for a detached stop (a pendingStopTasks entry).  For a stop nobody
@@ -835,21 +882,6 @@ ClockFairSpec == Spec /\ ClientFairness /\ WF_vars(ClockTicks)
 -----------------------------------------------------------------------------
 (* Properties                                                              *)
 
-\* Check the outgoing request itself (#529). The earlier job may no
-\* longer be running by the time the server acts on the replacement.
-StartWaitsForLateStop ==
-    [][\A c \in Controllers :
-          (\E r \in InFlightFrom(c, Sid(c)) : r.late)
-          => ghost'[c].issued = ghost[c].issued]_vars
-
-\* Negative witness. With only an adaptive change enabled, require an
-\* attachment after the initial job's stop missed its 2 s deadline and
-\* then received a real acknowledgement.
-NoReplacementAfterLateAck ==
-    \A c \in Controllers : item[c] = "attached" =>
-        ~\E r \in StopsFor(c, Sid(c), 1) :
-             r.late /\ r.status = "acked" /\ ghost[c].itemSeq > SentAt(r)
-
 \* The incarnations the server holds that c's requests created.
 JobsOf(c) == {g \in Incarnations : server[Sid(c)][g].owner = c}
 
@@ -886,7 +918,9 @@ NoZombieItem ==
 \* has been sent that covers every job this controller's requests
 \* created.  "Sent" is the design's judgement: a stop that fails counts.
 Covered(c, g) ==
-    \E e \in ghost[c].stopLog : e.at >= ghost[c].jobSeq[g]
+    \E e \in ghost[c].stopLog :
+        /\ e.at >= ghost[c].jobSeq[g]
+        /\ FreshIdPerRestart => ghost[c].jobBuild[g] \in e.names
 NoOrphans ==
     \A c \in Controllers :
         (\/ st[c].life = "closed"
