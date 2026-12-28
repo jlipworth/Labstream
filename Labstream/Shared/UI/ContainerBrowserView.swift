@@ -404,7 +404,7 @@ struct ContainerBrowserView: View {
         switch appModel.activeBackend {
         case .jellyfin, .emby:
             loaded = try await MediaBrowserBrowseService(backend: appModel.activeBackend, appModel: appModel)
-                .items(parentId: container.ratingKey, recursive: false)
+                .itemsPage(parentId: container.ratingKey).items
             backendLabel = appModel.activeBackend.displayName
         case .plex:
             guard let service = try? PlexBrowseService(appModel: appModel) else {

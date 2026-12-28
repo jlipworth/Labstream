@@ -233,8 +233,7 @@ struct LibraryCatalogLoaderTests {
 
         for path in [
             "Labstream/Shared/Backend/MediaBrowserBrowseCore.swift",
-            "Labstream/Shared/Backend/Jellyfin/JellyfinBrowseService.swift",
-            "Labstream/Shared/Backend/Emby/EmbyBrowseService.swift",
+            "Labstream/Shared/Backend/MediaBrowserBrowseService.swift",
         ] {
             let source = try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
             #expect(!source.contains("func searchResults(query: String, limitPerLibrary:"),

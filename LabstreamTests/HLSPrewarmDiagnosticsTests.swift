@@ -24,6 +24,10 @@ struct HLSPrewarmDiagnosticsTests {
             let media = "#EXTM3U\n#EXT-X-MAP:URI=\"\(other)\"\n#EXTINF:2,\n\(other)\n"
             #expect(HLSSessionPrewarmer.mapURI(inChild: media, baseURL: base) == nil)
             #expect(HLSSessionPrewarmer.segmentURL(containingMs: 0, inMediaPlaylist: media, baseURL: base) == nil)
+            let mixed = "#EXTINF:2,\nfirst.m4s\n#EXTINF:2,\n\(other)\n#EXTINF:2,\nlast.m4s\n"
+            #expect(HLSSessionPrewarmer.segmentURL(containingMs: 2_000, inMediaPlaylist: mixed, baseURL: base) == nil)
+            #expect(HLSSessionPrewarmer.segmentURL(containingMs: 4_000, inMediaPlaylist: mixed, baseURL: base)?
+                .lastPathComponent == "last.m4s")
         }
         #expect(HLSSessionPrewarmer.serverURL("/videos/2.m4s", baseURL: base)?.absoluteString
             == "https://emby.example.internal/videos/2.m4s")

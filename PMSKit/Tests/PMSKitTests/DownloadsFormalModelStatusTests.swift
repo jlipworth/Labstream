@@ -586,7 +586,7 @@ struct DownloadsFormalModelStatusTests {
         let manager = try #require(Self.repositoryText(
             "Labstream/Capabilities/Downloads/Core/DownloadManager.swift"))
         #expect(session.contains("bytesAwaitingAppend: unaccountedClaimBytes + appendedDuringCallback")
-            && session.contains("rateBytes: rateBytes, time: Date()")
+            && session.contains("rateBytes: rateBytes")
             && manager.contains("aggregateRateEstimator.sample(key, bytes: update.rateBytes, at: now)"),
                 "the range callback no longer hands rateSampleBytes' result to the estimator: re-derive Callback's `dip`")
 

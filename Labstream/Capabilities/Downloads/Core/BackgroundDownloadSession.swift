@@ -434,7 +434,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let attemptKey: DownloadAttemptKey
         let request: URLRequest?
         let workingURL: URL
-        let expectedBytes: Int?
+        private(set) var expectedBytes: Int?
         var baseOffset: Int
         /// Byte length of this closed-range segment, or nil for an open-ended remainder.
         var segmentLength: Int?
@@ -457,25 +457,8 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         var totalBytes: Int { baseOffset + bodyBytesWritten }
 
         func replacingExpectedBytes(_ expectedBytes: Int?) -> RangeTransfer {
-            var copy = RangeTransfer(ratingKey: ratingKey,
-                                     attemptID: attemptID,
-                                     request: request,
-                                     destination: workingURL,
-                                     expectedBytes: expectedBytes,
-                                     baseOffset: baseOffset,
-                                     segmentLength: segmentLength,
-                                     responseStatus: responseStatus,
-                                     bodyBytesWritten: bodyBytesWritten,
-                                     remainderReason: remainderReason, creationContext: creationContext)
-                .withResumeDisplayRebase(resumeDisplayRebase)
-            copy.persistedExpectedBytes = persistedExpectedBytes
-            copy.persistedExpectedBytesAuthoritative = persistedExpectedBytesAuthoritative
-            return copy
-        }
-
-        func withResumeDisplayRebase(_ rebase: Int?) -> RangeTransfer {
             var copy = self
-            copy.resumeDisplayRebase = rebase
+            copy.expectedBytes = expectedBytes
             return copy
         }
 
@@ -613,7 +596,6 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let liveBytes: Int
         let expectedBytes: Int?
         let rateBytes: Int
-        let time: Date
     }
     var onRangeLiveProgress: ((RangeProgress) -> Void)?
 
@@ -622,7 +604,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     }
 
     /// Forward-only tasks have one body per attempt.
-    var onOpaqueRateSample: ((_ key: DownloadAttemptKey, _ bytes: Int, _ time: Date) -> Void)?
+    var onOpaqueRateSample: ((_ key: DownloadAttemptKey, _ bytes: Int) -> Void)?
 
     /// Finalization is owned by DownloadManager's exact-attempt work registry. This callback only
     /// brokers an already synchronously admitted request; it must either register the request or
@@ -1783,9 +1765,9 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             finishHealthResult("refill_deferred", generation: candidate.generation); return
         }
         do {
-            let identifier = try startRangeRemainder(ratingKey: key.ratingKey, with: candidate.entry.request!,
+            let identifier = try startRangeRemainder(for: key, with: candidate.entry.request!,
                 expectedBytes: candidate.entry.expectedBytes, resetsRetryCount: false,
-                remainderReasonOverride: "foreground_health", attemptID: key.attemptID,
+                remainderReasonOverride: "foreground_health",
                 retryCurrency: currency, healthAuthorization: candidate.generation)
             if identifier < 0 {
                 lock.withLock { healthRefills.removeValue(forKey: key) }
@@ -3081,10 +3063,9 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         }
         lock.unlock()
         if byteRangeCheckpoint {
-            try startRangeRemainder(ratingKey: ratingKey, with: policyRequest,
-                                expectedBytes: expectedBytes,
-                                resetsRetryCount: resetCounters,
-                                attemptID: attemptID, retryCurrency: rebuildCurrency)
+            try startRangeRemainder(for: attemptKey, with: policyRequest,
+                expectedBytes: expectedBytes, resetsRetryCount: resetCounters,
+                retryCurrency: rebuildCurrency)
             return
         }
         let task = urlSession.downloadTask(with: policyRequest)
@@ -3122,17 +3103,14 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     /// checkpoint, used when URLSession resume data is unavailable or rejected. Known totals use a
     /// bounded closed-segment train; unknown totals retain one open-ended Range fallback.
     @discardableResult
-    private func startRangeRemainder(ratingKey: String, with request: URLRequest,
-                                 expectedBytes: Int?,
-                                 resetsRetryCount: Bool,
-                                 remainderReasonOverride: String? = nil,
-                                 attemptID expectedAttemptID: DownloadAttemptID? = nil,
-                                 retryCurrency: DelayedRangeRetryCurrency? = nil,
-                                 healthAuthorization: UInt64? = nil) throws -> Int {
-        guard let attemptID = expectedAttemptID ?? currentAttemptIdentity(ratingKey: ratingKey) else {
-            throw CancellationError()
-        }
-        let attemptKey = DownloadAttemptKey(ratingKey: ratingKey, attemptID: attemptID)
+    private func startRangeRemainder(for attemptKey: DownloadAttemptKey, with request: URLRequest,
+                                     expectedBytes: Int?,
+                                     resetsRetryCount: Bool,
+                                     remainderReasonOverride: String? = nil,
+                                     retryCurrency: DelayedRangeRetryCurrency? = nil,
+                                     healthAuthorization: UInt64? = nil) throws -> Int {
+        let ratingKey = attemptKey.ratingKey
+        let attemptID = attemptKey.attemptID
         guard store.attemptAdmitsWork(attemptKey),
               let workingLayout = store.attemptWorkingFileLayout(for: attemptKey) else {
             throw CancellationError()
@@ -3590,21 +3568,19 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         }
     }
 
-    /// `startRangeRemainder` deliberately throws `CancellationError` when a user pause/delete races an
-    /// internal continuation/retry. That is not a transfer failure: pause/delete owns the visible row
-    /// transition, and the internal path must not overwrite it with `.failed` or a new red error.
-    private func shouldSuppressRangeStartFailure(for attemptKey: DownloadAttemptKey,
-                                                 error: Error,
-                                                 context: String) -> Bool {
-        let ratingKey = attemptKey.ratingKey
-        let halted = isRangeHalted(for: attemptKey)
-        guard BackgroundDownloadPauseCancellationPolicy.shouldSuppressRangeStartFailure(
-            isHalted: halted,
-            isCancellation: error is CancellationError
-        ) else { return false }
-        DownloadDiagnostics.record("downloads.range_start_cancelled", for: ratingKey,
-            fields: ["context": .label(context), "halted": .bool(halted), "error": .error(error)])
-        return true
+    /// A user pause or delete owns the row transition. Storage exhaustion has its own
+    /// terminal error. Leave all other failures to the caller's retry or recovery policy.
+    private func handleRangeStartInterruption(for key: DownloadAttemptKey, error: Error, context: String) -> Bool {
+        let halted = isRangeHalted(for: key)
+        if BackgroundDownloadPauseCancellationPolicy.shouldSuppressRangeStartFailure(
+            isHalted: halted, isCancellation: error is CancellationError
+        ) {
+            DownloadDiagnostics.record("downloads.range_start_cancelled", for: key.ratingKey,
+                fields: ["context": .label(context), "halted": .bool(halted), "error": .error(error)])
+            onChange?()
+            return true
+        }
+        return handleRangeStartStorageFull(for: key, error: error, context: context)
     }
 
     /// Terminal storage-full handling for internal continuation/retry paths. The row cannot make
@@ -4374,7 +4350,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             resolveLifecycleSubmission(progressSubmission)
             onRangeLiveProgress?(RangeProgress(attemptKey: rangeEntry.attemptKey, trainEpoch: trainEpoch,
                                                liveBytes: displayTotal, expectedBytes: effectiveExpectedBytes,
-                                               rateBytes: rateBytes, time: Date()))
+                                               rateBytes: rateBytes))
             recordRangeProgressIfNeeded(taskIdentifier: downloadTask.taskIdentifier,
                                         entry: rangeEntry,
                                         bodyBytes: Int(totalBytesWritten),
@@ -4420,7 +4396,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         _ = resolveLifecycleSubmission(store.submitProgress(for: entry.attemptKey,
                                  bytes: Int(totalBytesWritten),
                                  progress: progress))
-        onOpaqueRateSample?(entry.attemptKey, Int(totalBytesWritten), Date())
+        onOpaqueRateSample?(entry.attemptKey, Int(totalBytesWritten))
         notifyProgressChangeIfNeeded(ratingKey: entry.ratingKey, progress: progress)
     }
 
@@ -6361,21 +6337,11 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         case .startInSession:
             guard let request = entry.request else { return }
             do {
-                try startRangeRemainder(ratingKey: entry.ratingKey, with: request,
-                                    expectedBytes: entry.expectedBytes, resetsRetryCount: false,
-                                    attemptID: entry.attemptID)
+                try startRangeRemainder(for: entry.attemptKey, with: request,
+                    expectedBytes: entry.expectedBytes, resetsRetryCount: false)
             } catch {
-                if shouldSuppressRangeStartFailure(for: entry.attemptKey,
-                                                   error: error,
-                                                   context: "continue_remainder") {
-                    onChange?()
-                    return
-                }
-                if handleRangeStartStorageFull(for: entry.attemptKey,
-                                               error: error,
-                                               context: "continue_remainder") {
-                    return
-                }
+                if handleRangeStartInterruption(for: entry.attemptKey, error: error,
+                                                context: "continue_remainder") { return }
                 _ = resolveLifecycleSubmission(submitLifecycleEvent(.pause(.deferredResume), for: entry.attemptKey, phase: "continue_start_failed"))
                 onError?(entry.attemptKey, .interruptedResumable)
                 onChange?()
@@ -6441,25 +6407,13 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                     attempt: retryAttempt.attempt))
             guard let request = entry.request else { return false }
             do {
-                try startRangeRemainder(ratingKey: entry.ratingKey,
-                                    with: request,
-                                    expectedBytes: entry.expectedBytes,
-                                    resetsRetryCount: false,
-                                    attemptID: entry.attemptID)
+                try startRangeRemainder(for: entry.attemptKey, with: request,
+                    expectedBytes: entry.expectedBytes, resetsRetryCount: false)
                 onChange?()
                 return true
             } catch {
-                if shouldSuppressRangeStartFailure(for: entry.attemptKey,
-                                                   error: error,
-                                                   context: "offset_retry") {
-                    onChange?()
-                    return true
-                }
-                if handleRangeStartStorageFull(for: entry.attemptKey,
-                                               error: error,
-                                               context: "offset_retry") {
-                    return true
-                }
+                if handleRangeStartInterruption(for: entry.attemptKey, error: error,
+                                                context: "offset_retry") { return true }
                 DownloadDiagnostics.record("downloads.range_offset_retry_failed", for: entry.ratingKey,
                     fields: ["attempt": .int(retryAttempt.attempt), "error": .error(error)])
                 return false
@@ -6597,22 +6551,12 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             do {
                 // The partial was just deleted, so `startRangeRemainder` derives offset 0 and pins a fresh
                 // validator on the new first range body.
-                try startRangeRemainder(ratingKey: entry.ratingKey, with: request,
-                                    expectedBytes: entry.expectedBytes, resetsRetryCount: false,
-                                    attemptID: entry.attemptID)
+                try startRangeRemainder(for: entry.attemptKey, with: request,
+                    expectedBytes: entry.expectedBytes, resetsRetryCount: false)
                 onChange?()
             } catch {
-                if shouldSuppressRangeStartFailure(for: entry.attemptKey,
-                                                   error: error,
-                                                   context: "validator_restart") {
-                    onChange?()
-                    return
-                }
-                if handleRangeStartStorageFull(for: entry.attemptKey,
-                                               error: error,
-                                               context: "validator_restart") {
-                    return
-                }
+                if handleRangeStartInterruption(for: entry.attemptKey, error: error,
+                                                context: "validator_restart") { return }
                 _ = resolveLifecycleSubmission(submitLifecycleEvent(.pause(.deferredResume), for: entry.attemptKey, phase: "changed_resource_start_failed"))
                 onError?(entry.attemptKey, .interruptedResumable)
                 onChange?()
@@ -6959,11 +6903,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     }
 
     private func recoverRangeMoveFailureAfterCheckpoint(entry: RangeTransfer, error: Error, stage: String, durableBytes: Int) -> Bool {
-        let schedulingCurrency = lock.withLock {
-            DelayedRangeRetryCurrency(attemptKey: entry.attemptKey,
-                trainEpoch: rangeTrainEpochs[entry.attemptKey] ?? 0,
-                generation: delayedRetryGenerations[entry.attemptKey] ?? 0)
-        }
+        let schedulingCurrency = checkpointCurrency(for: entry.attemptKey)
 
         let nsError = error as NSError
 
@@ -7011,25 +6951,13 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         _ = resolveLifecycleSubmission(submitLifecycleEvent(.transferRebuilding, for: entry.attemptKey, phase: "move_retry"))
         scheduleRangeRetry(currency: schedulingCurrency, delay: delay) { [self] currency in
             do {
-                try startRangeRemainder(ratingKey: entry.ratingKey,
-                                    with: request,
-                                    expectedBytes: entry.expectedBytes,
-                                    resetsRetryCount: false,
-                                    remainderReasonOverride: "move_retry",
-                                    attemptID: entry.attemptID, retryCurrency: currency)
+                try startRangeRemainder(for: entry.attemptKey, with: request,
+                    expectedBytes: entry.expectedBytes, resetsRetryCount: false,
+                    remainderReasonOverride: "move_retry", retryCurrency: currency)
                 onChange?()
             } catch {
-                if shouldSuppressRangeStartFailure(for: entry.attemptKey,
-                                                   error: error,
-                                                   context: "move_retry") {
-                    onChange?()
-                    return
-                }
-                if handleRangeStartStorageFull(for: entry.attemptKey,
-                                               error: error,
-                                               context: "move_retry") {
-                    return
-                }
+                if handleRangeStartInterruption(for: entry.attemptKey, error: error,
+                                                context: "move_retry") { return }
                 DownloadDiagnostics.record("downloads.range_move_retry_failed", for: entry.ratingKey,
                     fields: ["attempt": .int(nextAttempt), "error": .error(error)])
                 setFailedPurgingHeldSegments(for: entry.attemptKey, reason: .internalError)
@@ -8179,11 +8107,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     private func retryTransientRangeFailure(_ error: NSError,
                                             task: URLSessionTask,
                                             entry: RangeTransfer) -> Bool {
-        let schedulingCurrency = lock.withLock {
-            DelayedRangeRetryCurrency(attemptKey: entry.attemptKey,
-                trainEpoch: rangeTrainEpochs[entry.attemptKey] ?? 0,
-                generation: delayedRetryGenerations[entry.attemptKey] ?? 0)
-        }
+        let schedulingCurrency = checkpointCurrency(for: entry.attemptKey)
 
         // No in-memory request (a relaunch-adopted remainder) means we can't reissue here; fall through
         // to the resumable-pause path so DownloadManager rebuilds the request and resumes.
@@ -8210,25 +8134,14 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
 
             scheduleRangeRetry(currency: schedulingCurrency, delay: BackgroundDownloadTransientRetryPolicy.rangeRetryDelay(nextAttempt: nextAttempt)) { [self] currency in
                 do {
-                    try startRangeRemainder(ratingKey: entry.ratingKey,
-                                        with: request,
-                                        expectedBytes: entry.expectedBytes,
-                                        resetsRetryCount: false,
-                                        attemptID: entry.attemptID, retryCurrency: currency)
+                    try startRangeRemainder(for: entry.attemptKey, with: request,
+                        expectedBytes: entry.expectedBytes, resetsRetryCount: false,
+                        retryCurrency: currency)
                     onChange?()
                     return
                 } catch {
-                    if shouldSuppressRangeStartFailure(for: entry.attemptKey,
-                                                       error: error,
-                                                       context: "transient_retry") {
-                        onChange?()
-                        return
-                    }
-                    if handleRangeStartStorageFull(for: entry.attemptKey,
-                                                   error: error,
-                                                   context: "transient_retry") {
-                        return
-                    }
+                    if handleRangeStartInterruption(for: entry.attemptKey, error: error,
+                                                    context: "transient_retry") { return }
                     DownloadDiagnostics.record("downloads.range_retry_failed", for: entry.ratingKey,
                         fields: ["attempt": .int(nextAttempt), "error": .error(error)])
                     _ = resolveLifecycleSubmission(submitLifecycleEvent(.transferInterrupted(.network), for: entry.attemptKey, phase: "transient_retry_failed"))
@@ -8325,30 +8238,14 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         }
 
         do {
-            try startRangeRemainder(
-                ratingKey: entry.ratingKey,
-                with: request,
-                expectedBytes: entry.expectedBytes,
-                resetsRetryCount: false,
-                remainderReasonOverride: reason.rawValue,
-                attemptID: entry.attemptID
-            )
+            try startRangeRemainder(for: entry.attemptKey, with: request,
+                expectedBytes: entry.expectedBytes, resetsRetryCount: false,
+                remainderReasonOverride: reason.rawValue)
             onChange?()
             return true
         } catch {
-            if shouldSuppressRangeStartFailure(
-                for: entry.attemptKey,
-                error: error,
-                context: "resume_data_fallback"
-            ) {
-                onChange?()
-                return true
-            }
-            if handleRangeStartStorageFull(for: entry.attemptKey,
-                                           error: error,
-                                           context: "resume_data_fallback") {
-                return true
-            }
+            if handleRangeStartInterruption(for: entry.attemptKey, error: error,
+                                            context: "resume_data_fallback") { return true }
             DownloadDiagnostics.record("downloads.range_resume_data_fallback_failed", for: entry.ratingKey, fields: [
                 "reason": .label(reason.rawValue),
                 "error": .error(error),
@@ -8372,10 +8269,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let attemptID = attemptKey.attemptID
         guard store.attemptAdmitsWork(attemptKey), !isRangeHalted(for: attemptKey),
               let destination = store.attemptWorkingFileURL(for: attemptKey) else { return .staleOrCancelled }
-        let currency = Self.rangeRequestRebuildCurrency(for: ratingKey) ?? lock.withLock {
-            DelayedRangeRetryCurrency(attemptKey: attemptKey, trainEpoch: rangeTrainEpochs[attemptKey] ?? 0,
-                                     generation: delayedRetryGenerations[attemptKey] ?? 0)
-        }
+        let currency = Self.rangeRequestRebuildCurrency(for: ratingKey) ?? checkpointCurrency(for: attemptKey)
         guard currency.attemptKey == attemptKey, isDelayedRetryCurrent(currency) else { return .staleOrCancelled }
         let durableBytes = fileSize(at: destination) ?? 0
         let expectedBytes = expectedBytes ?? store.sourceExactBytes(for: attemptKey)
@@ -8564,11 +8458,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     private func requestRangeRehydrationAfterHTTPFailure(statusCode: Int,
                                                          entry: RangeTransfer,
                                                          durableBytes: Int) -> Bool {
-        let schedulingCurrency = lock.withLock {
-            DelayedRangeRetryCurrency(attemptKey: entry.attemptKey,
-                trainEpoch: rangeTrainEpochs[entry.attemptKey] ?? 0,
-                generation: delayedRetryGenerations[entry.attemptKey] ?? 0)
-        }
+        let schedulingCurrency = checkpointCurrency(for: entry.attemptKey)
 
         lock.lock()
         let decision = BackgroundDownloadTransientRetryPolicy.rangeRehydrationDecision(
@@ -8612,11 +8502,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     private func retryTransientRangeHTTPFailure(statusCode: Int,
                                                 entry: RangeTransfer,
                                                 durableBytes: Int) -> Bool {
-        let schedulingCurrency = lock.withLock {
-            DelayedRangeRetryCurrency(attemptKey: entry.attemptKey,
-                trainEpoch: rangeTrainEpochs[entry.attemptKey] ?? 0,
-                generation: delayedRetryGenerations[entry.attemptKey] ?? 0)
-        }
+        let schedulingCurrency = checkpointCurrency(for: entry.attemptKey)
 
         lock.lock()
         let decision = BackgroundDownloadTransientRetryPolicy.rangeHTTPDecision(
@@ -8645,25 +8531,13 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
 
         scheduleRangeRetry(currency: schedulingCurrency, delay: delay) { [self] currency in
             do {
-                try startRangeRemainder(ratingKey: entry.ratingKey,
-                                    with: request,
-                                    expectedBytes: entry.expectedBytes,
-                                    resetsRetryCount: false,
-                                    remainderReasonOverride: "http_retry_\(statusCode)",
-                                    attemptID: entry.attemptID, retryCurrency: currency)
+                try startRangeRemainder(for: entry.attemptKey, with: request,
+                    expectedBytes: entry.expectedBytes, resetsRetryCount: false,
+                    remainderReasonOverride: "http_retry_\(statusCode)", retryCurrency: currency)
                 onChange?()
             } catch {
-                if shouldSuppressRangeStartFailure(for: entry.attemptKey,
-                                                   error: error,
-                                                   context: "http_retry") {
-                    onChange?()
-                    return
-                }
-                if handleRangeStartStorageFull(for: entry.attemptKey,
-                                               error: error,
-                                               context: "http_retry") {
-                    return
-                }
+                if handleRangeStartInterruption(for: entry.attemptKey, error: error,
+                                                context: "http_retry") { return }
                 DownloadDiagnostics.record("downloads.range_http_retry_failed", for: entry.ratingKey, fields: [
                     "attempt": .int(nextAttempt),
                     "status_code": .int(statusCode),

@@ -12,10 +12,6 @@ import PMSKit
 /// whatever it's given — no `if activeBackend == .plex` branching in the UI.
 @MainActor
 protocol MusicProvider {
-    /// The server's music libraries (Plex `artist` sections / MediaBrowser music views).
-    func musicLibraries(catalogRepository: LibraryCatalogRepository,
-                        forceRefresh: Bool) async throws -> [MusicLibrary]
-
     /// One page of artists in a library.
     func artists(libraryID: String, sort: MusicBrowseSort, start: Int, size: Int) async throws -> MusicPage
 
