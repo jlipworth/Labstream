@@ -440,7 +440,7 @@ private final class TestVolume: Sendable {
         let mount = folder.appendingPathComponent("volume", isDirectory: true)
         self.mount = mount
         filler = mount.appendingPathComponent("filler")
-        try Self.hdiutil("create", "-quiet", "-size", "100m", "-fs", "APFS", "-type", "UDIF",
+        try Self.hdiutil("create", "-quiet", "-size", "64m", "-fs", "APFS", "-type", "UDIF",
                          "-volname", "LabstreamFullVolumeTest", image.path)
         // Registered before any store on the volume, so it runs after they have finished.
         DownloadTestFiles.onCleanup {
@@ -460,9 +460,10 @@ private final class TestVolume: Sendable {
         return directory
     }
 
-    /// Write until not even a small file fits.
+    /// Write until not even a small file fits. APFS frees space late, so check a few times.
     func fill() throws {
-        for _ in 0..<10 {
+        var refusals = 0
+        for _ in 0..<100 {
             let descriptor = Darwin.open(filler.path, O_WRONLY | O_CREAT | O_APPEND, S_IRUSR | S_IWUSR)
             if descriptor >= 0 {
                 for size in [1 << 20, 1 << 16, 1 << 12, 1 << 9, 1] {
@@ -476,8 +477,10 @@ private final class TestVolume: Sendable {
             do {
                 try DownloadIndexFileCommitter().commit(Data(count: 100), to: probe)
                 try FileManager.default.removeItem(at: probe)
+                refusals = 0
             } catch let failure as DownloadIndexFileCommitter.CommitFailure where failure.errnoCode == ENOSPC {
-                return
+                refusals += 1
+                if refusals == 3 { return }
             }
         }
         throw CocoaError(.fileWriteUnknown)
