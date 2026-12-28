@@ -228,7 +228,7 @@ final class PlaybackInfoServer: @unchecked Sendable {
 
     private static func answer(session id: String) -> String {
         """
-        {"PlaySessionId":"\(id)","MediaSources":[{"Id":"wanted","Container":"mp4","SupportsDirectPlay":true,\
+        {"PlaySessionId":"\(id)","MediaSources":[{"Id":"wanted","Container":"mp4","VideoCodec":"h264","SupportsDirectPlay":true,\
         "SupportsDirectStream":true,"DirectStreamUrl":"/videos/fixture/stream.mp4"}]}
         """
     }
