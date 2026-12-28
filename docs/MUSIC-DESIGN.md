@@ -9,15 +9,13 @@ this page records the music-specific behavior.
 ```mermaid
 flowchart TD
   accTitle: Music browse, playback, and system-media boundaries
-  accDescr: The music UI selects a provider for the current browse session. Plex has its own provider, while Jellyfin and Emby share a bounded MediaBrowser provider. The selected tracks enter an app-lifetime queue and player, which resolves backend-authenticated streams and temporarily owns system Now Playing through a revocable lease.
+  accDescr: The music UI selects a provider for the current browse session. Plex has its own provider, while Jellyfin and Emby share one music provider and browse service. The selected tracks enter an app-lifetime queue and player, which resolves backend-authenticated streams and temporarily owns system Now Playing through a revocable lease.
   UI[Music UI for current browse session] --> Provider{MusicProvider selection}
   Provider --> Plex[PlexMusicProvider]
   Provider --> MediaBrowser[MediaBrowserMusicProvider]
-  MediaBrowser --> Jellyfin[Jellyfin browse facade]
-  MediaBrowser --> Emby[Emby browse facade]
+  MediaBrowser --> Browse[MediaBrowserBrowseService]
   Plex --> Items[Canonical music MediaItems]
-  Jellyfin --> Items
-  Emby --> Items
+  Browse --> Items
   Items --> Queue[Browse-session-bound queue]
   Queue --> Player[App-lifetime MusicPlayerController]
   Player --> Resolver[MusicStreamResolver]
@@ -39,14 +37,10 @@ The music UI is organized around familiar library pivots:
 
 ## Provider boundary
 
-The app uses backend-specific providers behind a shared UI shape. Providers adapt each server's artist, album, playlist, and track APIs into the music screens without forcing the servers into a single wire protocol.
-
-`MusicProvider` returns the same canonical `MediaItem` shape for every backend. Plex fills
-that shape from its native library/hub APIs. Jellyfin and Emby share
-`MediaBrowserMusicProvider`, whose small `MediaBrowserMusicBrowsing` seam adapts their
-browse services; the generic MediaBrowser DTO maps `MusicArtist`/`AlbumArtist`,
-`MusicAlbum`, `Audio`, and `Playlist` into the historical Plex-shaped kinds
-`artist`/`album`/`track`/`playlist`.
+`MusicProvider` returns `MediaItem` values for every backend. Plex uses its native library and
+hub APIs. `MediaBrowserMusicProvider` uses `MediaBrowserBrowseService` for Jellyfin and Emby.
+It maps `MusicArtist` and `AlbumArtist` to `artist`, `MusicAlbum` to `album`, `Audio` to `track`
+and `Playlist` to `playlist`.
 
 The shared screen does not imply feature parity. Plex supplies richer artist shelves such
 as popular tracks, categorized releases, appears-on, and similar artists. MediaBrowser

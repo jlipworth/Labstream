@@ -300,12 +300,9 @@ final class RootNavigationCoordinator {
         throw URLError(.userAuthenticationRequired)
       }
       return try await service.children(ratingKey: ratingKey)
-    case .jellyfin:
-      return try await JellyfinBrowseService(appModel: appModel)
-        .items(parentId: ratingKey, recursive: false)
-    case .emby:
-      return try await EmbyBrowseService(appModel: appModel)
-        .items(parentId: ratingKey, recursive: false)
+    case .jellyfin, .emby:
+      return try await MediaBrowserBrowseService(backend: appModel.activeBackend, appModel: appModel)
+        .itemsPage(parentId: ratingKey).items
     }
   }
 

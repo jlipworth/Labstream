@@ -85,7 +85,6 @@ private final class HeldDiscographyProvider: MusicProvider {
         Issue.record("Unexpected music provider request")
         throw CancellationError()
     }
-    func musicLibraries(catalogRepository: LibraryCatalogRepository, forceRefresh: Bool) async throws -> [MusicLibrary] { try unexpected() }
     func artists(libraryID: String, sort: MusicBrowseSort, start: Int, size: Int) async throws -> MusicPage { try unexpected() }
     func albums(libraryID: String, sort: MusicBrowseSort, start: Int, size: Int) async throws -> MusicPage { try unexpected() }
     func albumTracks(album: MediaItem) async throws -> [MediaItem] { try unexpected() }

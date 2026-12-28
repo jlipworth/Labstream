@@ -384,17 +384,9 @@ extension DownloadManager {
         let claimed = Set(others.compactMap { $0.metadata?.playSessionID }).union(inMemory)
         guard !claimed.contains(playSessionID) else { return .waiting }
 
-        let confirmedGone: Bool
-        switch intent.backend {
-        case .jellyfin:
-            confirmedGone = await JellyfinBrowseService(appModel: appModel)
-                .stopActiveEncoding(playSessionId: playSessionID, session: live)
-        case .emby:
-            confirmedGone = await EmbyBrowseService(appModel: appModel)
-                .stopActiveEncoding(playSessionId: playSessionID, session: live)
-        case .plex:
-            confirmedGone = false
-        }
+        guard intent.backend.isMediaBrowser else { return .failed }
+        let confirmedGone = await MediaBrowserBrowseService(backend: intent.backend, appModel: appModel)
+            .stopActiveEncoding(playSessionId: playSessionID, session: live)
         guard confirmedGone else { return .failed }
         switch await store.clearPlaySessionIDAsync(for: intent.attemptKey, expectedPlaySessionID: playSessionID) {
         case .persistenceFailed:
