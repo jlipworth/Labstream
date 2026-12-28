@@ -86,6 +86,10 @@ before release, the new track keeps its own playhead. On Apple TV, separate ten-
 buttons beside the progress bar seek within a song. Moving between buttons leaves
 the position alone. See [TV remote controls](TVOS.md#deterministic-fixtures).
 
+A song that can't play is skipped and the next one starts. If music is paused by the listener, a
+call or disconnected headphones, the failed song stays current instead and nothing starts. Play, or
+the end of the call, tries it again and skips it if it still fails.
+
 ### Preparing the next song
 
 `MusicItemQueue` gives the player the current item and, for its last ten seconds, the next
