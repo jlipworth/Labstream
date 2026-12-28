@@ -203,6 +203,15 @@ struct PlaybackDiagnosticsObservationTests {
             _ = diagnostics.stalls
         }
 
+        func applyLog(bytes: Int64, at uptime: TimeInterval) {
+            diagnostics.applyDynamicAccessLogSample(
+                indicatedBitrateKbps: 12_000, indicatedAverageBitrateKbps: 10_000,
+                averageVideoBitrateKbps: 9_500, transferredBytes: bytes, observedBitrateKbps: 45_000,
+                progress: AccessLogProgressSignature(transferredBytes: bytes),
+                sampleUptime: uptime, droppedFrames: 0, stalls: 0
+            )
+        }
+
         // First player sample changes fields -> invalidates.
         #expect(didTriggerObservation(observing: readAllDynamic) {
             diagnostics.applyDynamicPlayerSample(likelyToKeepUp: true,
@@ -220,162 +229,71 @@ struct PlaybackDiagnosticsObservationTests {
 
         // Baseline access-log sample establishes counters without asserting `.active`.
         #expect(didTriggerObservation(observing: readAllDynamic) {
-            diagnostics.applyDynamicAccessLogSample(indicatedBitrateKbps: 12_000,
-                                                    indicatedAverageBitrateKbps: 10_000,
-                                                    averageVideoBitrateKbps: 9_500,
-                                                    transferredBytes: 1_000_000,
-                                                    observedBitrateKbps: 45_000,
-                                                    progress: AccessLogProgressSignature(transferredBytes: 1_000_000),
-                                                    sampleUptime: 100,
-                                                    droppedFrames: 0,
-                                                    stalls: 0)
+            applyLog(bytes: 1_000_000, at: 100)
         })
         #expect(diagnostics.observedBitrateState == .idle)
 
         // Consecutive tick advancing bytes transitions to `.active`.
         #expect(didTriggerObservation(observing: readAllDynamic) {
-            diagnostics.applyDynamicAccessLogSample(indicatedBitrateKbps: 12_000,
-                                                    indicatedAverageBitrateKbps: 10_000,
-                                                    averageVideoBitrateKbps: 9_500,
-                                                    transferredBytes: 1_200_000,
-                                                    observedBitrateKbps: 45_000,
-                                                    progress: AccessLogProgressSignature(transferredBytes: 1_200_000),
-                                                    sampleUptime: 101,
-                                                    droppedFrames: 0,
-                                                    stalls: 0)
+            applyLog(bytes: 1_200_000, at: 101)
         })
         #expect(diagnostics.observedBitrateState == .active)
 
         // Identical access-log sample inside grace window -> zero invalidations.
         #expect(!didTriggerObservation(observing: readAllDynamic) {
-            diagnostics.applyDynamicAccessLogSample(indicatedBitrateKbps: 12_000,
-                                                    indicatedAverageBitrateKbps: 10_000,
-                                                    averageVideoBitrateKbps: 9_500,
-                                                    transferredBytes: 1_200_000,
-                                                    observedBitrateKbps: 45_000,
-                                                    progress: AccessLogProgressSignature(transferredBytes: 1_200_000),
-                                                    sampleUptime: 102,
-                                                    droppedFrames: 0,
-                                                    stalls: 0)
+            applyLog(bytes: 1_200_000, at: 102)
         })
         // Transition to idle after grace window -> invalidates once, then stays quiet.
         #expect(didTriggerObservation(observing: readAllDynamic) {
-            diagnostics.applyDynamicAccessLogSample(indicatedBitrateKbps: 12_000,
-                                                    indicatedAverageBitrateKbps: 10_000,
-                                                    averageVideoBitrateKbps: 9_500,
-                                                    transferredBytes: 1_200_000,
-                                                    observedBitrateKbps: 45_000,
-                                                    progress: AccessLogProgressSignature(transferredBytes: 1_200_000),
-                                                    sampleUptime: 104,
-                                                    droppedFrames: 0,
-                                                    stalls: 0)
+            applyLog(bytes: 1_200_000, at: 104)
         })
         #expect(diagnostics.observedBitrateState == .idle)
         #expect(!didTriggerObservation(observing: readAllDynamic) {
-            diagnostics.applyDynamicAccessLogSample(indicatedBitrateKbps: 12_000,
-                                                    indicatedAverageBitrateKbps: 10_000,
-                                                    averageVideoBitrateKbps: 9_500,
-                                                    transferredBytes: 1_200_000,
-                                                    observedBitrateKbps: 45_000,
-                                                    progress: AccessLogProgressSignature(transferredBytes: 1_200_000),
-                                                    sampleUptime: 105,
-                                                    droppedFrames: 0,
-                                                    stalls: 0)
+            applyLog(bytes: 1_200_000, at: 105)
         })
     }
 
     @Test func delayedSamplingAfterGapTreatsReopenAsFreshBaselineNotActive() {
         let diagnostics = PlaybackDiagnostics()
 
+        func applyLog(bytes: Int64, durationMs: Int, bitrate: Double, at uptime: TimeInterval) {
+            diagnostics.applyDynamicAccessLogSample(
+                indicatedBitrateKbps: 12_000, indicatedAverageBitrateKbps: nil,
+                averageVideoBitrateKbps: nil, transferredBytes: bytes, observedBitrateKbps: bitrate,
+                progress: AccessLogProgressSignature(transferredBytes: bytes, transferDurationMs: durationMs),
+                sampleUptime: uptime, droppedFrames: 0, stalls: 0
+            )
+        }
+
         // 1. Opening Stats for the first time while paused with historical counters must not
         // report `.active`, even though historical bytes > 0 and observedBitrate > 0.
-        diagnostics.applyDynamicAccessLogSample(
-            indicatedBitrateKbps: 12_000,
-            indicatedAverageBitrateKbps: nil,
-            averageVideoBitrateKbps: nil,
-            transferredBytes: 50_000_000,
-            observedBitrateKbps: 45_000,
-            progress: AccessLogProgressSignature(transferredBytes: 50_000_000, transferDurationMs: 12_000),
-            sampleUptime: 60,
-            droppedFrames: 0,
-            stalls: 0
-        )
+        applyLog(bytes: 50_000_000, durationMs: 12_000, bitrate: 45_000, at: 60)
         #expect(diagnostics.observedBitrateState == .idle)
         #expect(diagnostics.observedBitrateKbps == 45_000)
         #expect(diagnostics.currentObservedBitrateForAdaptationKbps == 0)
 
         // Follow-up tick while still paused stays `.idle`.
-        diagnostics.applyDynamicAccessLogSample(
-            indicatedBitrateKbps: 12_000,
-            indicatedAverageBitrateKbps: nil,
-            averageVideoBitrateKbps: nil,
-            transferredBytes: 50_000_000,
-            observedBitrateKbps: 45_000,
-            progress: AccessLogProgressSignature(transferredBytes: 50_000_000, transferDurationMs: 12_000),
-            sampleUptime: 61,
-            droppedFrames: 0,
-            stalls: 0
-        )
+        applyLog(bytes: 50_000_000, durationMs: 12_000, bitrate: 45_000, at: 61)
         #expect(diagnostics.observedBitrateState == .idle)
 
         // 2. Resuming playback and observing fresh consecutive progress flips to `.active`.
-        diagnostics.applyDynamicAccessLogSample(
-            indicatedBitrateKbps: 12_000,
-            indicatedAverageBitrateKbps: nil,
-            averageVideoBitrateKbps: nil,
-            transferredBytes: 52_000_000,
-            observedBitrateKbps: 48_000,
-            progress: AccessLogProgressSignature(transferredBytes: 52_000_000, transferDurationMs: 12_500),
-            sampleUptime: 62,
-            droppedFrames: 0,
-            stalls: 0
-        )
+        applyLog(bytes: 52_000_000, durationMs: 12_500, bitrate: 48_000, at: 62)
         #expect(diagnostics.observedBitrateState == .active)
         #expect(diagnostics.observedBitrateKbps == 48_000)
 
         // 3. Stats closes for a gated sampling gap (30s > 3s grace); playback downloads more and
         // pauses. Reopening Stats must reset baseline to `.idle` rather than falsely claiming `.active`.
-        diagnostics.applyDynamicAccessLogSample(
-            indicatedBitrateKbps: 12_000,
-            indicatedAverageBitrateKbps: nil,
-            averageVideoBitrateKbps: nil,
-            transferredBytes: 80_000_000,
-            observedBitrateKbps: 40_000,
-            progress: AccessLogProgressSignature(transferredBytes: 80_000_000, transferDurationMs: 20_000),
-            sampleUptime: 92,
-            droppedFrames: 0,
-            stalls: 0
-        )
+        applyLog(bytes: 80_000_000, durationMs: 20_000, bitrate: 40_000, at: 92)
         #expect(diagnostics.observedBitrateState == .idle)
         #expect(diagnostics.observedBitrateKbps == 40_000)
         #expect(diagnostics.currentObservedBitrateForAdaptationKbps == 0)
 
         // Next paused tick stays `.idle`.
-        diagnostics.applyDynamicAccessLogSample(
-            indicatedBitrateKbps: 12_000,
-            indicatedAverageBitrateKbps: nil,
-            averageVideoBitrateKbps: nil,
-            transferredBytes: 80_000_000,
-            observedBitrateKbps: 40_000,
-            progress: AccessLogProgressSignature(transferredBytes: 80_000_000, transferDurationMs: 20_000),
-            sampleUptime: 93,
-            droppedFrames: 0,
-            stalls: 0
-        )
+        applyLog(bytes: 80_000_000, durationMs: 20_000, bitrate: 40_000, at: 93)
         #expect(diagnostics.observedBitrateState == .idle)
 
         // Real fresh download on the next consecutive tick restores `.active`.
-        diagnostics.applyDynamicAccessLogSample(
-            indicatedBitrateKbps: 12_000,
-            indicatedAverageBitrateKbps: nil,
-            averageVideoBitrateKbps: nil,
-            transferredBytes: 82_000_000,
-            observedBitrateKbps: 42_000,
-            progress: AccessLogProgressSignature(transferredBytes: 82_000_000, transferDurationMs: 20_400),
-            sampleUptime: 94,
-            droppedFrames: 0,
-            stalls: 0
-        )
+        applyLog(bytes: 82_000_000, durationMs: 20_400, bitrate: 42_000, at: 94)
         #expect(diagnostics.observedBitrateState == .active)
         #expect(diagnostics.observedBitrateKbps == 42_000)
     }
@@ -608,11 +526,11 @@ struct PlaybackScrubStoreAndCinemaPlacementTests {
         // Hold pins committed target even if live clock briefly reports near target.
         store.syncFromClock(durationMs: 100_000, livePositionMs: 49_500, holdCommittedTarget: true)
         #expect(store.displayedPositionMs == 50_000)
-        #expect(store.committedTargetMs == 50_000)
+        #expect(store.state.committedTargetMs == 50_000)
 
         // Once hold releases and live clock is within tolerance, committedTarget clears.
         store.syncFromClock(durationMs: 100_000, livePositionMs: 50_500, holdCommittedTarget: false)
-        #expect(store.committedTargetMs == nil)
+        #expect(store.state.committedTargetMs == nil)
         #expect(store.displayedPositionMs == 50_500)
     }
 
@@ -674,9 +592,15 @@ struct PlaybackScrubStoreAndCinemaPlacementTests {
 @MainActor
 private final class MockAttachmentCoordinator {
     let notifier = PlaybackSessionAttachmentNotifier()
-    private(set) var hasActiveSession = false
-    private(set) var playbackSessionGeneration: UInt64 = 0
-    private(set) var attachmentReadinessRevision: UInt64 = 0
+    private var hasActiveSession = false
+    private var playbackSessionGeneration: UInt64 = 0
+    private var attachmentReadinessRevision: UInt64 = 0
+
+    func readState() -> PlaybackSessionAttachmentDriver.State {
+        .init(hasActiveSession: hasActiveSession,
+              sessionGeneration: playbackSessionGeneration,
+              readinessRevision: attachmentReadinessRevision)
+    }
 
     func setSession(active: Bool, generation: UInt64) {
         hasActiveSession = active
@@ -707,11 +631,7 @@ struct PlaybackSessionAttachmentDriverTests {
             await PlaybackSessionAttachmentDriver.run(
                 player: player,
                 notifier: coordinator.notifier,
-                readState: {
-                    .init(hasActiveSession: coordinator.hasActiveSession,
-                          sessionGeneration: coordinator.playbackSessionGeneration,
-                          readinessRevision: coordinator.attachmentReadinessRevision)
-                },
+                readState: coordinator.readState,
                 attach: { item in
                     attachedItems.append(ObjectIdentifier(item))
                     events.signal()
@@ -774,11 +694,7 @@ struct PlaybackSessionAttachmentDriverTests {
             await PlaybackSessionAttachmentDriver.run(
                 player: player,
                 notifier: coordinator.notifier,
-                readState: {
-                    .init(hasActiveSession: coordinator.hasActiveSession,
-                          sessionGeneration: coordinator.playbackSessionGeneration,
-                          readinessRevision: coordinator.attachmentReadinessRevision)
-                },
+                readState: coordinator.readState,
                 attach: { _ in
                     attachAttempts += 1
                     events.signal()
@@ -817,11 +733,7 @@ struct PlaybackSessionAttachmentDriverTests {
                 await PlaybackSessionAttachmentDriver.run(
                     player: player,
                     notifier: coordinator.notifier,
-                    readState: {
-                        .init(hasActiveSession: coordinator.hasActiveSession,
-                              sessionGeneration: coordinator.playbackSessionGeneration,
-                              readinessRevision: coordinator.attachmentReadinessRevision)
-                    },
+                    readState: coordinator.readState,
                     attach: { _ in true },
                     isOwner: { true },
                     onIteration: {
@@ -849,11 +761,7 @@ struct PlaybackSessionAttachmentDriverTests {
             await PlaybackSessionAttachmentDriver.run(
                 player: livePlayer,
                 notifier: coordinator.notifier,
-                readState: {
-                    .init(hasActiveSession: coordinator.hasActiveSession,
-                          sessionGeneration: coordinator.playbackSessionGeneration,
-                          readinessRevision: coordinator.attachmentReadinessRevision)
-                },
+                readState: coordinator.readState,
                 attach: { item in
                     attachedID = ObjectIdentifier(item)
                     events.signal()

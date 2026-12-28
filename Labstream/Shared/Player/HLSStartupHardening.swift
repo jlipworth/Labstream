@@ -133,6 +133,11 @@ enum HLSSessionPrewarmer {
         } == true
     }
 
+    private static func playlistKind(_ playlist: String) -> Observation.PlaylistKind {
+        if playlist.contains("#EXT-X-STREAM-INF:") { return .master }
+        return playlist.contains("#EXTINF:") ? .media : .unknown
+    }
+
     static func playlistTopology(_ playlist: String) -> (kind: Observation.PlaylistKind, ordinary: Int, quoted: Int) {
         var ordinary = 0
         var quoted = 0
@@ -150,9 +155,7 @@ enum HLSSessionPrewarmer {
                 }
             }
         }
-        let kind: Observation.PlaylistKind = playlist.contains("#EXT-X-STREAM-INF:") ? .master
-            : playlist.contains("#EXTINF:") ? .media : .unknown
-        return (kind, ordinary, quoted)
+        return (playlistKind(playlist), ordinary, quoted)
     }
 
     private static func observation(phase: Observation.Phase, started: ContinuousClock.Instant,
@@ -215,7 +218,7 @@ enum HLSSessionPrewarmer {
         }
         let headerURL = mapURI(inChild: child, baseURL: childURL)
         let segmentURL = targetMs.flatMap { Self.segmentURL(containingMs: $0, inMediaPlaylist: child, baseURL: childURL) }
-            ?? firstSegmentURL(inChild: child, baseURL: childURL)
+            ?? firstEntryURL(in: child, baseURL: childURL)
         guard headerURL != nil || segmentURL != nil else {
             return Result(outcome: .playlistUnavailable, elapsedSeconds: elapsed(), polls: 0)
         }
@@ -414,10 +417,10 @@ enum HLSSessionPrewarmer {
     /// The media segment whose `#EXTINF` span contains `targetMs`, clamped to the last segment.
     /// Only a media playlist with valid durations qualifies; a master playlist returns nil.
     static func segmentURL(containingMs targetMs: Int, inMediaPlaylist playlist: String, baseURL: URL) -> URL? {
-        guard playlistTopology(playlist).kind == .media else { return nil }
-        var segmentStartMs = 0.0
+        guard playlistKind(playlist) == .media else { return nil }
+        var segmentEndMs = 0.0
         var pendingDuration: Double?
-        var last: URL?
+        var lastEntry: String?
         for line in playlist.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("#EXTINF:") {
@@ -425,22 +428,22 @@ enum HLSSessionPrewarmer {
                 pendingDuration = duration
             } else if !trimmed.isEmpty, !trimmed.hasPrefix("#"), let duration = pendingDuration {
                 pendingDuration = nil
-                last = serverURL(trimmed, baseURL: baseURL)
-                if Double(max(0, targetMs)) < segmentStartMs + duration { return last }
-                segmentStartMs += duration
+                lastEntry = trimmed
+                segmentEndMs += duration
+                if Double(max(0, targetMs)) < segmentEndMs { break }
             }
         }
-        return last
+        return lastEntry.flatMap { serverURL($0, baseURL: baseURL) }
     }
 
     /// The start URL must be a master. Given a media playlist, its first URI is segment 0,
     /// and fetching that as a "child" makes Emby start a competing transcode from zero (#421).
     static func childPlaylistURL(inStartPlaylist playlist: String, baseURL: URL) -> URL? {
-        guard playlistTopology(playlist).kind == .master else { return nil }
-        return firstMediaPlaylistURL(inMaster: playlist, baseURL: baseURL)
+        guard playlistKind(playlist) == .master else { return nil }
+        return firstEntryURL(in: playlist, baseURL: baseURL)
     }
 
-    static func firstMediaPlaylistURL(inMaster playlist: String, baseURL: URL) -> URL? {
+    private static func firstEntryURL(in playlist: String, baseURL: URL) -> URL? {
         for line in playlist.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { continue }
@@ -456,15 +459,6 @@ enum HLSSessionPrewarmer {
             let rest = line[range.upperBound...]
             guard let end = rest.firstIndex(of: "\"") else { continue }
             return serverURL(String(rest[..<end]), baseURL: baseURL)
-        }
-        return nil
-    }
-
-    static func firstSegmentURL(inChild playlist: String, baseURL: URL) -> URL? {
-        for line in playlist.split(whereSeparator: \.isNewline) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { continue }
-            return serverURL(trimmed, baseURL: baseURL)
         }
         return nil
     }

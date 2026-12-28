@@ -390,12 +390,9 @@ struct SeasonDownloadPlannerSheet: View {
             case .plex:
                 loaded = try await PlexBrowseService(appModel: appModel, timeout: PlexRequest.slowBrowseTimeout)
                     .children(ratingKey: season.ratingKey)
-            case .jellyfin:
-                loaded = try await JellyfinBrowseService(appModel: appModel)
-                    .items(parentId: season.ratingKey, recursive: false)
-            case .emby:
-                loaded = try await EmbyBrowseService(appModel: appModel)
-                    .items(parentId: season.ratingKey, recursive: false)
+            case .jellyfin, .emby:
+                loaded = try await MediaBrowserBrowseService(backend: backend, appModel: appModel)
+                    .itemsPage(parentId: season.ratingKey).items
             }
             episodes = loaded.normalizedForContainerBrowser(childrenAreEpisodes: true)
             if usableWatchedCount == 0 { scope = .all }

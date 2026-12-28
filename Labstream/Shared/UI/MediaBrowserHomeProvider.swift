@@ -283,11 +283,7 @@ struct MediaBrowserHomeProvider {
     }
 }
 
-/// The slice of a MediaBrowser browse service needed by Home. Both concrete services already
-/// expose these shapes; the conformances below map them onto the common seam.
-///
-/// `Sendable` allows the existential to ride the bounded task-group children in `homeRails` while
-/// the concrete service entry points remain main-actor-isolated.
+/// Each Home request can run in a bounded task group with a main-actor browse service.
 @MainActor
 protocol MediaBrowserHomeBrowsing: Sendable {
     func homeResumeItems(limit: Int) async throws -> [MediaItem]

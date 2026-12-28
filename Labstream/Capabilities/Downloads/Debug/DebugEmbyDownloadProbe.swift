@@ -82,7 +82,7 @@ enum DebugEmbyDownloadProbe {
         let server = backendSession.baseURL
         let token = backendSession.token
 
-        let service = EmbyBrowseService(appModel: appModel)
+        let service = MediaBrowserBrowseService(backend: .emby, appModel: appModel)
         do {
             let resolved = try await resolveItem(query: query, service: service)
             let item = (try? await service.metadata(itemId: resolved.ratingKey)) ?? resolved
@@ -181,14 +181,11 @@ enum DebugEmbyDownloadProbe {
         }
     }
 
-    private static func resolveItem(query: String, service: EmbyBrowseService) async throws -> MediaItem {
-        let items = try await service.items(parentId: nil,
-                                            recursive: true,
-                                            limit: 20,
-                                            searchTerm: query,
-                                            sortBy: "SortName",
-                                            sortOrder: "Ascending",
-                                            includeItemTypes: "Movie,Episode")
+    private static func resolveItem(query: String, service: MediaBrowserBrowseService) async throws -> MediaItem {
+        let items = try await service.itemsPage(
+            parentId: nil, recursive: true, limit: 20,
+            searchTerm: query, includeItemTypes: "Movie,Episode"
+        ).items
         if let exact = items.first(where: { $0.title.localizedCaseInsensitiveCompare(query) == .orderedSame && !$0.isContainer }) {
             return exact
         }

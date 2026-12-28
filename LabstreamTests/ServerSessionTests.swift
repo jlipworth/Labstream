@@ -82,8 +82,7 @@ struct ServerSessionTests {
         let model = AppModel(identity: ClientIdentity(clientIdentifier: "fixture", product: "Labstream", version: "1",
                                                       deviceName: "Test"), activeBackend: .jellyfin)
         #expect(MediaBrowserBrowseService(backend: .emby, appModel: model).session === ServerSession.shared)
-        #expect(JellyfinBrowseService(appModel: model).session === ServerSession.shared)
-        #expect(EmbyBrowseService(appModel: model).session === ServerSession.shared)
+        #expect(MediaBrowserBrowseService(backend: .jellyfin, appModel: model).session === ServerSession.shared)
     }
 
     /// A cookie from the server shows which session sent the request: `URLSession.shared` keeps it.

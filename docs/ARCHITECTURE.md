@@ -250,12 +250,9 @@ details remain explicit.
   immutable backend session and client identity, retains transport isolation through the shared
   `PlexClient`, and moves response decoding and normalization off the main actor before returning
   completed values to its MainActor callers.
-- Unified `Labstream/Shared/Backend/MediaBrowserBrowseService.swift` is the MainActor Jellyfin/Emby
-  browse and playback facade, with `JellyfinBrowseService` and `EmbyBrowseService` under
-  `Labstream/Shared/Backend/Jellyfin/` and `Labstream/Shared/Backend/Emby/` as thin typed
-  compatibility facades over it. It snapshots an immutable authenticated context and transport into
-  the Sendable browse-only `MediaBrowserBrowseCore`, which executes browse requests, decodes JSON,
-  and maps DTOs off the main actor, returning only completed values to UI owners.
+- `MediaBrowserBrowseService` captures the Jellyfin or Emby session and transport on the main
+  actor. `MediaBrowserBrowseCore` executes browse requests, decodes JSON and maps DTOs off
+  the main actor. See [backend boundaries](BACKENDS.md).
 - Backend-neutral paging models live in `Labstream/Shared/Backend/Paging/`. The grouped,
   deduplicated search-result model lives in
   `PMSKit/Sources/PMSKit/Search/SearchResults.swift`, while `Labstream/Shared/UI/SearchView.swift`

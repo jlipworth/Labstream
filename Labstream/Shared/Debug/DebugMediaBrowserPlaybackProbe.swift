@@ -103,9 +103,10 @@ enum DebugMediaBrowserPlaybackProbe {
 
     private static func resolveItem(query: String, service: MediaBrowserBrowseService,
                                     expectedItemID: String?) async throws -> MediaItem {
-        let items = try await service.items(parentId: nil, recursive: true, limit: 20,
-                                            searchTerm: query, includeItemTypes: "Movie,Episode",
-                                            fields: MediaBrowserLibrary.fullItemFields)
+        let items = try await service.itemsPage(
+            parentId: nil, recursive: true, limit: 20,
+            searchTerm: query, includeItemTypes: "Movie,Episode"
+        ).items
         let playable = items.filter { !$0.isContainer && !$0.isMusic }
         if let index = PlaybackProbeSelection.mediaBrowserItemIndex(
             items: playable, query: query, expectedItemID: expectedItemID) {
