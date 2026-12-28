@@ -470,7 +470,7 @@ struct PlaybackSafetyContractTests {
         var authority = MediaBrowserPlaybackStartAuthority()
         let request = URLRequest(url: URL(string: "https://media.example.test/Sessions/Playing")!)
 
-        let firstAttempt = authority.event(for: .playing, sessionKey: "session-a")
+        let firstAttempt = authority.event(for: .playing)
         #expect(firstAttempt == .playing)
 
         let rejected = MediaBrowserRequestExecutor { _ in
@@ -478,7 +478,7 @@ struct PlaybackSafetyContractTests {
         }
         do {
             _ = try await rejected.send(request)
-            authority.recordAccepted(event: firstAttempt, sessionKey: "session-a")
+            authority.recordAccepted(event: firstAttempt)
             Issue.record("Expected the rejected Playing request to throw")
         } catch let error as MediaBrowserRequestError {
             #expect(error == .httpStatus(500))
@@ -486,45 +486,34 @@ struct PlaybackSafetyContractTests {
 
         // A rejected send cannot reach recordAccepted, so the next coalesced heartbeat remains
         // the required Playing handshake instead of skipping ahead to Progress.
-        let retryAfterFailure = authority.event(for: .buffering, sessionKey: "session-a")
+        let retryAfterFailure = authority.event(for: .buffering)
         #expect(retryAfterFailure == .playing)
 
         let accepted = MediaBrowserRequestExecutor { _ in
             (Data(), Self.httpResponse(status: 204))
         }
         _ = try await accepted.send(request)
-        authority.recordAccepted(event: retryAfterFailure, sessionKey: "session-a")
-        #expect(authority.event(for: .playing, sessionKey: "session-a") == .progress)
+        authority.recordAccepted(event: retryAfterFailure)
+        #expect(authority.event(for: .playing) == .progress)
     }
 
-    @Test func staleAcceptedPlayingCannotStartReplacementSession() {
-        var authority = MediaBrowserPlaybackStartAuthority()
-        #expect(authority.event(for: .playing, sessionKey: "session-a") == .playing)
-        #expect(authority.event(for: .playing, sessionKey: "session-b") == .playing)
-
-        authority.recordAccepted(event: .playing, sessionKey: "session-a")
-
-        #expect(authority.event(for: .playing, sessionKey: "session-b") == .playing)
-    }
-
+    /// Servers add a play for every accepted start, so sessions opened later in the viewing by a
+    /// quality change, a seek or Retry report progress (#523, #712).
     @Test(arguments: [true, false])
-    func replacementAttemptStartsOnlyWhenNoStartWasAccepted(startAccepted: Bool) {
+    func laterSessionsStartOnlyWhenNoStartWasAccepted(startAccepted: Bool) {
         var authority = MediaBrowserPlaybackStartAuthority()
-        #expect(authority.event(for: .playing, sessionKey: "session-a") == .playing)
-        if startAccepted { authority.recordAccepted(event: .playing, sessionKey: "session-a") }
+        #expect(authority.event(for: .playing) == .playing)
+        if startAccepted { authority.recordAccepted(event: .playing) }
 
-        // The failed attempt's stop can be sent before or after the next attempt begins, and a
-        // replacement can fail before it plays.
-        #expect(authority.event(for: .stopped, sessionKey: "session-a") == .stopped)
-        #expect(authority.event(for: .stopped, sessionKey: "session-b") == .stopped)
-        authority.beginLaterAttempt()
-        #expect(authority.event(for: .stopped, sessionKey: "session-c") == .stopped)
-        #expect(authority.event(for: .playing, sessionKey: "session-d") == (startAccepted ? .progress : .playing))
-        #expect(authority.event(for: .stopped, sessionKey: "session-d") == .stopped)
+        // Neither a stop nor an accepted stop counts as a start.
+        #expect(authority.event(for: .stopped) == .stopped)
+        authority.recordAccepted(event: .stopped)
+        #expect(authority.event(for: .playing) == (startAccepted ? .progress : .playing))
 
-        // Once a start is accepted, later sessions of this viewing report progress.
-        authority.recordAccepted(event: .playing, sessionKey: "session-d")
-        #expect(authority.event(for: .playing, sessionKey: "session-e") == .progress)
+        authority.recordAccepted(event: .playing)
+        #expect(authority.event(for: .buffering) == .progress)
+        #expect(authority.event(for: .stopped) == .stopped)
+        #expect(MediaBrowserPlaybackStartAuthority().event(for: .playing) == .playing, "a new viewing starts again")
     }
 
     private static func httpResponse(status: Int) -> HTTPURLResponse {

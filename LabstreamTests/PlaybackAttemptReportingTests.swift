@@ -5,7 +5,7 @@ import Testing
 @testable import Labstream
 
 /// A viewing can hold several playback attempts. Each reports progress and one final stop, and the
-/// servers count one play for all of them (#523).
+/// servers count one play for all of them (#523), however often the stream is reopened (#712).
 @Suite(.serialized, .timeLimit(.minutes(2)))
 @MainActor
 struct PlaybackAttemptReportingTests {
@@ -72,6 +72,40 @@ struct PlaybackAttemptReportingTests {
         #expect(await eventually { Self.reports(log).last == .progress }, "no progress after scrubbing back")
 
         try await closeAndCheck(controller, backend: backend, stops: 2, log: log)
+    }
+
+    enum Reopen: CaseIterable, Sendable { case quality, seekOrTrack }
+
+    /// The first attempt has not stopped, so the replacement stream sends no stop of its own (#712).
+    @Test(arguments: [Backend.jellyfin, .emby], Reopen.allCases)
+    func reopeningMidFilmReportsProgressForTheNewSession(_ backend: Backend, _ reopen: Reopen) async throws {
+        let log = TestLockedBox<[URLRequest]>([])
+        let stub = Self.makeStub(log)
+        defer { stub.invalidate() }
+        let controller = try makeController(backend, stub: stub, durationMs: 600_000)
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil }, "the first stream never attached")
+        controller.timeline.isReadyForReporting = true
+        controller.timeline.report(state: .playing, force: true, positionMs: 10_000)
+        try #require(await eventually { Self.reports(log) == [.start] })
+
+        for (count, position) in [(1, 20_000), (2, 30_000)] {
+            switch reopen {
+            case .quality: controller.reload(bitrateKbps: 1_000 * count)
+            case .seekOrTrack: controller.reopenRemoteStream(offsetMs: position, bitrateKbps: 4_000)
+            }
+            try #require(await eventually {
+                controller.remotePlaySessionId == "session-\(count)" && controller.player.currentItem != nil
+            }, "reopen \(count) attached no stream")
+            controller.timeline.isReadyForReporting = true
+            controller.timeline.report(state: .playing, force: true, positionMs: position)
+            #expect(try await eventually { try log.value.contains { try Self.positionMs($0) == position } })
+            #expect(Self.reports(log).last == .progress)
+            #expect(try Self.lastReportedSession(log) == "session-\(count)")
+        }
+
+        try await closeAndCheck(controller, backend: backend, stops: 1, log: log)
+        #expect(try Self.lastReportedSession(log) == "session-2", "the final stop ends the current session")
     }
 
     private func closeAndCheck(_ controller: PlaybackController, backend: Backend, stops: Int,
@@ -172,6 +206,11 @@ struct PlaybackAttemptReportingTests {
             guard url.path.hasSuffix("/:/timeline") else { return nil }
             return query(url, "state") == "stopped" ? .stopped : .progress
         }
+    }
+
+    private static func lastReportedSession(_ log: TestLockedBox<[URLRequest]>) throws -> String? {
+        let last = try #require(log.value.last { $0.url?.path.contains("/Sessions/Playing") == true })
+        return try body(last)["PlaySessionId"] as? String
     }
 
     private static func stops(_ log: TestLockedBox<[URLRequest]>) -> Int {
