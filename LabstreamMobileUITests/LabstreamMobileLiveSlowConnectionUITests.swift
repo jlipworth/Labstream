@@ -1,6 +1,6 @@
 import XCTest
 
-/// Five minutes of a converted film over a connection a little too slow for it (#685), on each real
+/// Five minutes of a converted film over a connection too slow for it (#685), on each real
 /// fixture server. These run only when named, one server at a time:
 ///
 ///     scripts/fixture-simulator-check.py iphone --allow-simulator --only LabstreamMobileLiveSlowConnectionUITests/testPlexSlowConnection
@@ -9,20 +9,34 @@ import XCTest
 /// `scripts/fault_proxy.py` holds every response together to one speed, and the second command counts
 /// the freezes. The test itself only checks that the film started, so it measures any version of the app.
 final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
-    /// About 90% of what each server really sends for Drift Harbor at the 8 Mbps setting, measured over
-    /// 60 seconds of segments: Plex 5.6 Mbps, Jellyfin 3.45, Emby 3.6. A synthetic picture needs less
-    /// than the setting allows, so a limit just below 8 Mbps would never be reached.
-    private static let slowMbps = ["plex": 5.0, "jellyfin": 3.1, "emby": 3.2]
+    /// What each server really sends for Drift Harbor at the 8 Mbps setting, measured over 60 seconds of
+    /// segments. A synthetic picture needs less than the setting allows, so a limit just below 8 Mbps
+    /// would never be reached.
+    private static let neededMbps = ["plex": 5.6, "jellyfin": 3.45, "emby": 3.6]
     private static let watchSeconds: TimeInterval = 300
 
-    @MainActor func testPlexSlowConnection() async throws { try await watch("plex", adaptive: true) }
-    @MainActor func testJellyfinSlowConnection() async throws { try await watch("jellyfin", adaptive: true) }
-    @MainActor func testEmbySlowConnection() async throws { try await watch("emby", adaptive: true) }
+    // A little too slow: 90% of what the film needs.
+    @MainActor func testPlexSlowConnection() async throws { try await watch("plex", share: 0.9) }
+    @MainActor func testJellyfinSlowConnection() async throws { try await watch("jellyfin", share: 0.9) }
+    @MainActor func testEmbySlowConnection() async throws { try await watch("emby", share: 0.9) }
 
+    // Clearly too slow: 75%.
+    @MainActor func testPlexSlowerConnection() async throws { try await watch("plex", share: 0.75) }
+    @MainActor func testJellyfinSlowerConnection() async throws { try await watch("jellyfin", share: 0.75) }
+    @MainActor func testEmbySlowerConnection() async throws { try await watch("emby", share: 0.75) }
+
+    /// Resumed at 4:00, where Emby plays through the app's local proxy, and slow from the first request.
+    @MainActor func testEmbyResumesOnASlowConnection() async throws {
+        try await watch("emby", share: 0.9, resumed: true)
+    }
+
+    /// The film starts with a fifth more speed than it needs. Slow from the first request, AVPlayer
+    /// first buffers so much that five minutes are too short to run dry.
     @MainActor
-    private func watch(_ backend: String, adaptive: Bool) async throws {
+    private func watch(_ backend: String, share: Double, adaptive: Bool = false, resumed: Bool = false) async throws {
+        try await waitForAQuietMac()
         try await setFaults([], for: backend)
-        // Drift Harbor is MPEG-2, so the server always converts it, and it starts at 4:00 of 10:00.
+        // Drift Harbor is MPEG-2, so the server always converts it. It starts at 4:00 of 10:00.
         let app = try fixtureServerApp(backend, [
             "--ui-testing-capture", "--ui-testing-open-item", "Drift Harbor",
             "-homeMaxVideoBitrateKbps", "8000", "-remoteMaxVideoBitrateKbps", "8000",
@@ -32,15 +46,36 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
         app.launchArguments[url] = try fixtureServerValue("FAULTS", backend) + direct.path
         app.launch()
         defer { app.terminate() }
-        let resume = app.buttons["Resume"].firstMatch
-        XCTAssertTrue(resume.waitForExistence(timeout: 45), "Drift Harbor opens partly watched")
+        var play = app.buttons["Resume"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 45), "Drift Harbor opens partly watched")
+        if !resumed { // Forget the position, so there is enough film left. The runner puts it back.
+            for label in ["Mark Watched", "Mark Unwatched"] {
+                let button = app.buttons[label].firstMatch
+                XCTAssertTrue(button.waitForExistence(timeout: 15), label)
+                button.tap()
+            }
+            play = app.buttons["Play"].firstMatch
+            XCTAssertTrue(play.waitForExistence(timeout: 15), "the film starts from the beginning")
+        }
 
-        try await setFaults([["path": "", "mbps": try XCTUnwrap(Self.slowMbps[backend])]], for: backend)
-        resume.tap()
+        let needed = try XCTUnwrap(Self.neededMbps[backend])
+        func limit(_ share: Double) async throws {
+            try await setFaults([["path": "", "mbps": needed * share]], for: backend)
+        }
+        try await limit(resumed ? share : 1.2)
+        play.tap()
         XCTAssertTrue(app.descendants(matching: .any)["playback.surface"].firstMatch.waitForExistence(timeout: 60))
-        let end = Date().addingTimeInterval(Self.watchSeconds)
         let spinner = app.descendants(matching: .any)["playback.transportStatus.spinner"].firstMatch
         let card = app.buttons["playback.buffer.playPause"].firstMatch
+        if !resumed {
+            _ = spinner.waitForExistence(timeout: 5)
+            let started = Date().addingTimeInterval(90)
+            while spinner.exists || card.exists, Date() < started { try await Task.sleep(for: .milliseconds(500)) }
+            try await Task.sleep(for: .seconds(15))
+            checkpoint("\(backend)-before-slow")
+            try await limit(share)
+        }
+        let end = Date().addingTimeInterval(Self.watchSeconds)
         var seen: Set<String> = []
         while Date() < end {
             for (name, element) in [("spinner", spinner), ("card", card), ("failed", app.buttons["playback.retry"].firstMatch)]
@@ -56,6 +91,16 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
         // Leaving the app writes the rest of its log to disk.
         XCUIDevice.shared.press(.home)
         try await Task.sleep(for: .seconds(3))
+    }
+
+    /// Starting a simulator keeps the Mac busy for minutes, and that alone can stop a film. The simulator
+    /// reports the Mac's own load.
+    @MainActor
+    private func waitForAQuietMac() async throws {
+        let deadline = Date().addingTimeInterval(240)
+        var load = 0.0
+        while getloadavg(&load, 1) == 1, load > 15, Date() < deadline { try await Task.sleep(for: .seconds(5)) }
+        print("Mac load before playing: \(load)")
     }
 
     @MainActor

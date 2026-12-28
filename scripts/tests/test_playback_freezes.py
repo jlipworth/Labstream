@@ -29,7 +29,7 @@ class PlaybackFreezesTests(unittest.TestCase):
         self.assertEqual(self.freezes(status(0, "waiting"), status(4, "playing"), ended(4, 4000),
                                       status(20, "waiting"), status(26, "playing"), ended(26, 6200),
                                       status(40, "waiting"), status(43, "playing"), ended(43, 2900)),
-                         [(16, 6.2), (36, 2.9)])
+                         [(20, 6.2), (40, 2.9)])
 
     def test_waits_after_a_seek_or_ended_by_a_pause_are_not_freezes(self):
         self.assertEqual(self.freezes(status(0, "playing"), (9, "user_seek", {}), status(9, "waiting"), status(12, "playing"),
@@ -40,6 +40,14 @@ class PlaybackFreezesTests(unittest.TestCase):
         self.assertEqual(self.freezes(status(0, "playing"), status(10, "waiting"), (40, "adaptive_bitrate_change", change),
                                       ended(40, 30000), status(41, "waiting"), status(44, "playing"), ended(44, 3000)),
                          [(10, 30)])
+
+    def test_what_followed_an_automatic_change_and_a_launch_that_never_played(self):
+        change = {"from_kbps": 4000, "to_kbps": 8000, "reason": "sustained_healthy_playback"}
+        [run] = freezes.summarize(log(status(0, "playing"), (10, "adaptive_bitrate_change", change), status(11, "waiting"),
+                                      (40, "failure_surfaced", {})))
+        self.assertEqual((run["picture"], run["freezes"], run["events"][-1]), (0, [], "40 s: failed, 30 s after the change"))
+        [run] = freezes.summarize(log(status(0, "waiting"), (30, "failure_surfaced", {})))
+        self.assertEqual((run["picture"], run["freezes"]), (None, []))
 
 
 if __name__ == "__main__":
