@@ -89,6 +89,11 @@ control-plane success is not a claim that live rendering or every platform has p
 For a single HDR variant on an SDR display, the bounded media-playlist selector can open
 its same-origin child directly after master prewarming. It rejects alternate media tracks,
 multiple variants, and cross-origin children, and never rewrites encoded color metadata.
+At a limited quality or after approved conversion, an HDR source uses the same selector on every
+display. Plex converts HDR without tone mapping when the server cannot tone-map: it sends 8-bit H.264
+still marked PQ, and its master does not declare `VIDEO-RANGE`. AVPlayer rejects that master but plays
+the media playlist, with color matching the copied HEVC in decoded SDR frames. This was measured with
+HDR10 only. HLG, Dolby Vision and servers that tone-map use the same rule but are untested.
 Actual HDR/SDR presentation and seek acceptance remain open; preparation alone is insufficient.
 
 Automatic bitrate downshift still does not turn Original into an unapproved capped encode.

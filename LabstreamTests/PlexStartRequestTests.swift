@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import PMSKit
 import Testing
@@ -83,6 +84,51 @@ struct PlexStartRequestTests {
         let segments = requested.map(\.name).filter { $0.hasSuffix(".m4s") }
         #expect(segments.first == (isRetry ? "00000.m4s" : "00001.m4s"))
         #expect(item.currentTime().seconds == (isRetry ? 0 : 15.25))
+    }
+
+    /// #680: AVPlayer rejects a converted HDR film when it opens the master, because Plex does not declare
+    /// the HDR marking there. Other films keep the master, which only AVPlayer then requests.
+    @Test(arguments: [
+        ConvertedFilm(streams: [.init(id: 1, streamType: 1, codec: "hevc", colorTrc: "smpte2084")], opened: "index.m3u8"),
+        ConvertedFilm(streams: [.init(id: 1, streamType: 1, codec: "hevc", colorTrc: "arib-std-b67")], opened: "index.m3u8"),
+        ConvertedFilm(streams: [.init(id: 1, streamType: 1, codec: "hevc", colorTrc: "smpte2084")], opened: "index.m3u8",
+                      approvedUnderOriginal: true),
+        ConvertedFilm(streams: [], opened: "index.m3u8"),  // A play queue entry can lack its streams.
+        ConvertedFilm(streams: [.init(id: 1, streamType: 1, codec: "h264", colorTrc: "bt709")], opened: "start.m3u8"),
+        ConvertedFilm(streams: [.init(id: 1, streamType: 1, codec: "h264")], opened: "start.m3u8"),
+    ])
+    func aConvertedHDRFilmOpensItsMediaPlaylist(film: ConvertedFilm) async throws {
+        let server = try await TestHTTPServer { .init(Self.body(for: $0.name)) }
+        defer { server.stop() }
+        let identity = ClientIdentity(clientIdentifier: "fixture", product: "Labstream", version: "1", deviceName: "Test")
+        let preferences = TestUserDefaults()
+        preferences.defaults.set(SubtitleAutoSelectMode.manual.rawValue,
+                                 forKey: PlaybackPreferences.Keys.subtitleAutoSelectMode)
+        let controller = PlaybackController(
+            item: MediaItem(ratingKey: "fixture", title: "Fixture", type: "movie", media: [
+                Media(id: 1, part: [Part(id: 10, key: "/part/10", streams: film.streams)]),
+            ]),
+            sessionSource: .plex(PlexPlaybackSession(server: server.baseURL, token: "fixture-token")),
+            identity: identity, client: PlexClient(identity: identity),
+            maxVideoBitrateKbps: film.approvedUnderOriginal ? 0 : 4_000, trackPreferenceDefaults: preferences.defaults)
+        defer { controller.stop() }
+        controller.videoTranscodeApprovedForCurrentItem = film.approvedUnderOriginal
+
+        await controller.startStreaming(resumeOffsetMsOverride: 15_250, stoppingPreviousTranscode: false,
+                                        generation: controller.playbackGeneration)
+        let asset = try #require(controller.player.currentItem?.asset as? AVURLAsset)
+        #expect(asset.url.lastPathComponent == film.opened)
+        // Plex still has to start converting at the resume point.
+        if film.opened == "index.m3u8" {
+            let start = try #require(server.requests.first { $0.name == "start.m3u8" })
+            #expect(start.target.contains("offset=15"))
+        }
+    }
+
+    struct ConvertedFilm: Sendable {
+        let streams: [PMSKit.Stream]
+        let opened: String
+        var approvedUnderOriginal = false
     }
 
     @Test func restartsDoNotRepeatAnAcceptedSubtitleChoice() async throws {
