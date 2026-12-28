@@ -184,7 +184,7 @@ struct MediaBrowserBrowseCoreTests {
                 server: URL(string: "https://media.example/root")!, token: "t", userID: "u",
                 identity: JellyfinClientIdentity(client: "c", device: "d", deviceId: "id", version: "v")
             ),
-            adapter: ExecutionProbeBrowseAdapter(),
+            adapter: MediaBrowserDialectBrowseCoreAdapter<ExecutionProbeFlavor>(),
             send: { _ in Self.itemsJSON(ids: ["mapped"]) }
         )
 
@@ -208,7 +208,9 @@ struct MediaBrowserBrowseCoreTests {
         model.jellyfinServerBaseURL = URL(string: "https://jellyfin-a.example/root")!
         model.jellyfinAccessToken = "token-A"
         model.jellyfinUserID = "user-A"
-        let core = try JellyfinBrowseService(appModel: model, session: session).browseCore()
+        let core = try MediaBrowserBrowseService(
+            backend: .jellyfin, appModel: model, session: session
+        ).anyBrowseCore()
 
         model.jellyfinServerBaseURL = URL(string: "https://jellyfin-b.example/replacement")!
         model.jellyfinAccessToken = "token-B"
@@ -246,7 +248,9 @@ struct MediaBrowserBrowseCoreTests {
         model.embyServerBaseURL = URL(string: "https://emby-a.example/root")!
         model.embyAccessToken = "token-A"
         model.embyUserID = "user-A"
-        let core = try EmbyBrowseService(appModel: model, session: session).browseCore()
+        let core = try MediaBrowserBrowseService(
+            backend: .emby, appModel: model, session: session
+        ).anyBrowseCore()
 
         model.embyServerBaseURL = URL(string: "https://emby-b.example/replacement")!
         model.embyAccessToken = "token-B"
@@ -280,12 +284,12 @@ struct MediaBrowserBrowseCoreTests {
         jellyfinModel.jellyfinServerBaseURL = URL(string: "https://jellyfin.example/root")!
         jellyfinModel.jellyfinAccessToken = "token"
         jellyfinModel.jellyfinUserID = "user"
-        let jellyfinCore = try JellyfinBrowseService(
-            appModel: jellyfinModel, session: jellyfinSession
-        ).browseCore()
+        let jellyfinCore = try MediaBrowserBrowseService(
+            backend: .jellyfin, appModel: jellyfinModel, session: jellyfinSession
+        ).anyBrowseCore()
 
         do {
-            _ = try await jellyfinCore.userViews()
+            _ = try await jellyfinCore.userViewLinks()
             Issue.record("Expected Jellyfin HTTP status error")
         } catch JellyfinBrowseService.ServiceError.http(let status) {
             #expect(status == 503)
@@ -302,10 +306,12 @@ struct MediaBrowserBrowseCoreTests {
         embyModel.embyServerBaseURL = URL(string: "https://emby.example/root")!
         embyModel.embyAccessToken = "token"
         embyModel.embyUserID = "user"
-        let embyCore = try EmbyBrowseService(appModel: embyModel, session: embySession).browseCore()
+        let embyCore = try MediaBrowserBrowseService(
+            backend: .emby, appModel: embyModel, session: embySession
+        ).anyBrowseCore()
 
         do {
-            _ = try await embyCore.userViews()
+            _ = try await embyCore.userViewLinks()
             Issue.record("Expected Emby HTTP status error")
         } catch EmbyBrowseService.ServiceError.http(let status) {
             #expect(status == 429)
@@ -322,13 +328,13 @@ struct MediaBrowserBrowseCoreTests {
         jellyfinModel.jellyfinServerBaseURL = URL(string: "https://jellyfin.example/root")!
         jellyfinModel.jellyfinAccessToken = "token"
         jellyfinModel.jellyfinUserID = "user"
-        let jellyfinCore = try JellyfinBrowseService(
-            appModel: jellyfinModel, session: cancellationSession
-        ).browseCore()
+        let jellyfinCore = try MediaBrowserBrowseService(
+            backend: .jellyfin, appModel: jellyfinModel, session: cancellationSession
+        ).anyBrowseCore()
 
         let expectedCancellation = CancellationError() as NSError
         do {
-            _ = try await jellyfinCore.userViews()
+            _ = try await jellyfinCore.userViewLinks()
             Issue.record("Expected cancellation error")
         } catch {
             // URLSession bridges URLProtocol failures through NSError and adds task metadata.
@@ -346,13 +352,13 @@ struct MediaBrowserBrowseCoreTests {
         embyModel.embyServerBaseURL = URL(string: "https://emby.example/root")!
         embyModel.embyAccessToken = "token"
         embyModel.embyUserID = "user"
-        let embyCore = try EmbyBrowseService(
-            appModel: embyModel, session: transportSession
-        ).browseCore()
+        let embyCore = try MediaBrowserBrowseService(
+            backend: .emby, appModel: embyModel, session: transportSession
+        ).anyBrowseCore()
 
         let expectedTransport = BrowseCoreTestFailure.transport as NSError
         do {
-            _ = try await embyCore.userViews()
+            _ = try await embyCore.userViewLinks()
             Issue.record("Expected non-HTTP transport error")
         } catch {
             let observed = error as NSError
@@ -543,75 +549,6 @@ private enum ExecutionProbeFlavor: MediaBrowserFlavor {
     static var syntheticScheme: String {
         mapRanOnMain.withValue { $0 = Thread.isMainThread }
         return "execution-probe"
-    }
-}
-
-private struct ExecutionProbeBrowseAdapter: MediaBrowserBrowseCoreAdapter {
-    typealias Flavor = ExecutionProbeFlavor
-    typealias Identity = JellyfinClientIdentity
-
-    private let base = JellyfinBrowseCoreAdapter()
-    var backendID: MediaBackendID { base.backendID }
-
-    func userViewsRequest(_ context: MediaBrowserBrowseContext<Identity>) throws -> URLRequest {
-        try base.userViewsRequest(context)
-    }
-
-    func itemsRequest(_ context: MediaBrowserBrowseContext<Identity>,
-                      query: MediaBrowserItemsQuery) throws -> URLRequest {
-        try base.itemsRequest(context, query: query)
-    }
-
-    func itemCountRequest(_ context: MediaBrowserBrowseContext<Identity>,
-                          parentID: String?, recursive: Bool,
-                          nameStartsWith: String?, includeItemTypes: String) throws -> URLRequest {
-        try base.itemCountRequest(context, parentID: parentID, recursive: recursive,
-                                  nameStartsWith: nameStartsWith, includeItemTypes: includeItemTypes)
-    }
-
-    func albumArtistsRequest(_ context: MediaBrowserBrowseContext<Identity>, parentID: String?,
-                             startIndex: Int?, limit: Int?, nameStartsWith: String?,
-                             sortBy: String, sortOrder: String) throws -> URLRequest {
-        try base.albumArtistsRequest(context, parentID: parentID, startIndex: startIndex,
-                                     limit: limit, nameStartsWith: nameStartsWith,
-                                     sortBy: sortBy, sortOrder: sortOrder)
-    }
-
-    func playlistItemsRequest(_ context: MediaBrowserBrowseContext<Identity>,
-                              playlistID: String,
-                              startIndex: Int?,
-                              limit: Int?) throws -> URLRequest {
-        try base.playlistItemsRequest(context, playlistID: playlistID,
-                                      startIndex: startIndex, limit: limit)
-    }
-
-    func resumeItemsRequest(_ context: MediaBrowserBrowseContext<Identity>, parentID: String?,
-                            startIndex: Int?, limit: Int) throws -> URLRequest {
-        try base.resumeItemsRequest(context, parentID: parentID, startIndex: startIndex,
-                                    limit: limit)
-    }
-
-    func nextUpRequest(_ context: MediaBrowserBrowseContext<Identity>, parentID: String?,
-                       startIndex: Int?, limit: Int) throws -> URLRequest {
-        try base.nextUpRequest(context, parentID: parentID, startIndex: startIndex, limit: limit)
-    }
-
-    func latestItemsRequest(_ context: MediaBrowserBrowseContext<Identity>, parentID: String?,
-                            includeItemTypes: String, limit: Int,
-                            metadataProfile: MediaBrowserMetadataFieldProfile) throws -> URLRequest {
-        try base.latestItemsRequest(context, parentID: parentID,
-                                    includeItemTypes: includeItemTypes, limit: limit,
-                                    metadataProfile: metadataProfile)
-    }
-
-    func metadataRequest(_ context: MediaBrowserBrowseContext<Identity>,
-                         itemID: String) throws -> URLRequest {
-        try base.metadataRequest(context, itemID: itemID)
-    }
-
-    func setPlayedRequest(_ context: MediaBrowserBrowseContext<Identity>, itemID: String,
-                          played: Bool) throws -> URLRequest {
-        try base.setPlayedRequest(context, itemID: itemID, played: played)
     }
 }
 

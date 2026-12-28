@@ -1,8 +1,7 @@
 import Foundation
 import PMSKit
 
-/// Authenticated values required by the shared Jellyfin/Emby browse core. Resolution from mutable
-/// app state stays in each thin facade so an inactive backend can never borrow another lane.
+/// Credentials and identity captured together for one Jellyfin or Emby session.
 struct MediaBrowserBrowseContext<Identity: Sendable>: Sendable {
     let server: URL
     let token: String
@@ -21,106 +20,6 @@ struct MediaBrowserBrowsePage: Sendable {
     let total: Int?
 }
 
-/// Shared app-facing forwards for the Jellyfin and Emby browse facades.
-///
-/// Authentication, request construction, playback, cleanup, and mutable-session resolution stay
-/// in each concrete facade. Only operations already expressed entirely by the backend-typed browse
-/// core belong here.
-@MainActor
-protocol MediaBrowserBrowseFacade {
-    associatedtype Adapter: MediaBrowserBrowseCoreAdapter
-
-    func browseCore() throws -> MediaBrowserBrowseCore<Adapter>
-}
-
-extension MediaBrowserBrowseFacade {
-    func userViewLinks() async throws -> [MediaBrowserLibraryLink] {
-        try await browseCore().userViewLinks()
-    }
-
-    /// Total item count for a library scope from a count-only request (no rows). Nil when the
-    /// server does not report `TotalRecordCount`.
-    func itemCount(parentId: String?,
-                   recursive: Bool,
-                   nameStartsWith: String?,
-                   includeItemTypes: String) async throws -> Int? {
-        try await browseCore().itemCount(parentID: parentId, recursive: recursive,
-                                         nameStartsWith: nameStartsWith,
-                                         includeItemTypes: includeItemTypes)
-    }
-
-    /// Tag-aggregated album artists for a music library via `/Artists/AlbumArtists`.
-    func albumArtistsPage(parentId: String?,
-                          startIndex: Int? = nil,
-                          limit: Int? = nil,
-                          nameStartsWith: String? = nil,
-                          sortBy: String = "SortName",
-                          sortOrder: String = "Ascending") async throws -> (items: [MediaItem], total: Int?) {
-        let page = try await browseCore().albumArtistsPage(
-            parentID: parentId, startIndex: startIndex, limit: limit,
-            nameStartsWith: nameStartsWith, sortBy: sortBy, sortOrder: sortOrder
-        )
-        return (page.items, page.total)
-    }
-
-    /// Ordered tracks of an audio playlist. The backend endpoint preserves playlist order, so the
-    /// caller must not re-sort.
-    func playlistItems(playlistId: String) async throws -> [MediaItem] {
-        try await browseCore().playlistItems(playlistID: playlistId)
-    }
-
-    func playlistItemsPage(playlistId: String,
-                           startIndex: Int,
-                           limit: Int) async throws -> (items: [MediaItem], total: Int?) {
-        let page = try await browseCore().playlistItemsPage(
-            playlistID: playlistId, startIndex: startIndex, limit: limit)
-        return (page.items, page.total)
-    }
-
-    func searchResults(query: String,
-                       views: [MediaBrowserLibraryLink],
-                       limitPerLibrary: Int = 50) async throws -> SearchResults {
-        try await browseCore().searchResults(query: query,
-                                             limitPerLibrary: limitPerLibrary,
-                                             views: views)
-    }
-
-    func resumeItems(parentId: String? = nil, limit: Int = 20) async throws -> [MediaItem] {
-        try await resumeItemsPage(parentId: parentId, startIndex: 0, limit: limit).items
-    }
-
-    func resumeItemsPage(parentId: String? = nil,
-                         startIndex: Int,
-                         limit: Int) async throws -> (items: [MediaItem], total: Int?) {
-        let page = try await browseCore().resumeItemsPage(
-            parentID: parentId, startIndex: startIndex, limit: limit)
-        return (page.items, page.total)
-    }
-
-    func nextUp(parentId: String? = nil, limit: Int = 20) async throws -> [MediaItem] {
-        try await nextUpPage(parentId: parentId, startIndex: 0, limit: limit).items
-    }
-
-    func nextUpPage(parentId: String? = nil,
-                    startIndex: Int,
-                    limit: Int) async throws -> (items: [MediaItem], total: Int?) {
-        let page = try await browseCore().nextUpPage(
-            parentID: parentId, startIndex: startIndex, limit: limit)
-        return (page.items, page.total)
-    }
-
-    func latestItems(parentId: String?,
-                     includeItemTypes: String = "Movie,Episode,Video",
-                     limit: Int = 20,
-                     metadataProfile: MediaBrowserMetadataFieldProfile =
-                         MediaBrowserMetadataFieldProfiles.home) async throws -> [MediaItem] {
-        try await browseCore().latestItems(parentID: parentId,
-                                           includeItemTypes: includeItemTypes,
-                                           limit: limit,
-                                           metadataProfile: metadataProfile)
-    }
-}
-
 /// Non-generic browse operations shared by both `JellyfinFlavor` and `EmbyFlavor` cores.
 protocol MediaBrowserBrowseCoreOperations: Sendable {
     func userViewLinks() async throws -> [MediaBrowserLibraryLink]
@@ -130,7 +29,6 @@ protocol MediaBrowserBrowseCoreOperations: Sendable {
     func albumArtistsPage(parentID: String?, startIndex: Int?, limit: Int?,
                           nameStartsWith: String?, sortBy: String,
                           sortOrder: String) async throws -> MediaBrowserBrowsePage
-    func playlistItems(playlistID: String) async throws -> [MediaItem]
     func playlistItemsPage(playlistID: String,
                            startIndex: Int?,
                            limit: Int?) async throws -> MediaBrowserBrowsePage
@@ -196,8 +94,7 @@ struct MediaBrowserCatalogClient: Sendable {
     }
 }
 
-/// Full items/paging/search query while the two public facades retain their existing parameter
-/// lists and defaults. Query order and backend casing remain owned by the existing PMSKit wrappers.
+/// PMSKit owns the query order and backend-specific casing.
 struct MediaBrowserItemsQuery: Sendable {
     let parentID: String?
     let recursive: Bool
@@ -279,10 +176,7 @@ protocol MediaBrowserBrowseCoreAdapter: Sendable {
                           itemID: String, played: Bool) throws -> URLRequest
 }
 
-/// Shared browse-only execution/decode/map core. The main-actor facades snapshot immutable
-/// authentication context before creating this Sendable value; request execution, response decode,
-/// and DTO mapping then stay off the main actor. PlaybackInfo, downloads, device profiles, and
-/// active-encoding cleanup deliberately remain outside this type so Phase 3 seams stay isolated.
+/// Executes browse requests and maps their results off the main actor using a session snapshot.
 struct MediaBrowserBrowseCore<Adapter: MediaBrowserBrowseCoreAdapter>: MediaBrowserBrowseCoreOperations, Sendable {
     typealias Send = @Sendable (URLRequest) async throws -> Data
 
@@ -300,10 +194,6 @@ struct MediaBrowserBrowseCore<Adapter: MediaBrowserBrowseCoreAdapter>: MediaBrow
         try await userViews().map {
             MediaBrowserLibraryLink(id: $0.id, title: $0.name, collectionType: $0.collectionType)
         }
-    }
-
-    func items(_ query: MediaBrowserItemsQuery) async throws -> [MediaItem] {
-        try await itemsPage(query).items
     }
 
     func itemsPage(_ query: MediaBrowserItemsQuery) async throws -> MediaBrowserBrowsePage {
@@ -346,12 +236,6 @@ struct MediaBrowserBrowseCore<Adapter: MediaBrowserBrowseCoreAdapter>: MediaBrow
         )
     }
 
-    func playlistItems(playlistID: String) async throws -> [MediaItem] {
-        try await playlistItemsPage(playlistID: playlistID,
-                                    startIndex: nil,
-                                    limit: nil).items
-    }
-
     func playlistItemsPage(playlistID: String,
                            startIndex: Int?,
                            limit: Int?) async throws -> MediaBrowserBrowsePage {
@@ -378,7 +262,7 @@ struct MediaBrowserBrowseCore<Adapter: MediaBrowserBrowseCoreAdapter>: MediaBrow
             limitPerLibrary: limitPerLibrary,
             backendID: adapter.backendID
         ) { view, query, limit, itemTypes in
-            try await items(MediaBrowserItemsQuery(
+            try await itemsPage(MediaBrowserItemsQuery(
                 parentID: view.id,
                 recursive: true,
                 limit: limit,
@@ -387,7 +271,7 @@ struct MediaBrowserBrowseCore<Adapter: MediaBrowserBrowseCoreAdapter>: MediaBrow
                 sortOrder: "Ascending",
                 includeItemTypes: itemTypes,
                 fields: MediaBrowserMetadataFieldProfiles.search.fields
-            ))
+            )).items
         }
     }
 

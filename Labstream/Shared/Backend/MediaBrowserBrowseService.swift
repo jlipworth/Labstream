@@ -1,16 +1,12 @@
 import Foundation
 import PMSKit
 
-/// Unified app-layer browse/playback facade for both MediaBrowser backends (Jellyfin & Emby).
-///
-/// Dialect-specific wire differences stay explicit inside `library`, `playbackOpen`, and
-/// `stopActiveEncoding`, while callers invoke one backend-parameterized service instead of
-/// branching across twin `JellyfinBrowseService` / `EmbyBrowseService` implementations.
+/// Jellyfin and Emby share browse operations and keep their own playback and cleanup rules.
 @MainActor
 struct MediaBrowserBrowseService: Sendable {
     let backend: MediaBackendKind
     let appModel: AppModel
-    var session: URLSession
+    let session: URLSession
 
     nonisolated init(backend: MediaBackendKind, appModel: AppModel, session: URLSession? = nil) {
         precondition(backend.isMediaBrowser, "MediaBrowserBrowseService only supports Jellyfin and Emby")
@@ -31,10 +27,6 @@ struct MediaBrowserBrowseService: Sendable {
         backend == .emby ? appModel.identity.emby : appModel.identity.jellyfin
     }
 
-    func userViewLinks() async throws -> [MediaBrowserLibraryLink] {
-        try await anyBrowseCore().userViewLinks()
-    }
-
     func itemCount(parentId: String?,
                    recursive: Bool,
                    nameStartsWith: String?,
@@ -42,32 +34,6 @@ struct MediaBrowserBrowseService: Sendable {
         try await anyBrowseCore().itemCount(parentID: parentId, recursive: recursive,
                                             nameStartsWith: nameStartsWith,
                                             includeItemTypes: includeItemTypes)
-    }
-
-    func items(parentId: String?,
-               recursive: Bool = false,
-               startIndex: Int? = nil,
-               limit: Int? = nil,
-               searchTerm: String? = nil,
-               nameStartsWith: String? = nil,
-               sortBy: String = "SortName",
-               sortOrder: String = "Ascending",
-               includeItemTypes: String = "Movie,Series,Season,Episode,Video",
-               fields: String = MediaBrowserLibrary.fullItemFields,
-               filters: [String] = [],
-               browseQuery: LibraryBrowseQuery = .default) async throws -> [MediaItem] {
-        try await itemsPage(parentId: parentId,
-                            recursive: recursive,
-                            startIndex: startIndex,
-                            limit: limit,
-                            searchTerm: searchTerm,
-                            nameStartsWith: nameStartsWith,
-                            sortBy: sortBy,
-                            sortOrder: sortOrder,
-                            includeItemTypes: includeItemTypes,
-                            fields: fields,
-                            filters: filters,
-                            browseQuery: browseQuery).items
     }
 
     func itemsPage(parentId: String?,
@@ -105,10 +71,6 @@ struct MediaBrowserBrowseService: Sendable {
             parentID: parentId, startIndex: startIndex, limit: limit,
             nameStartsWith: nameStartsWith, sortBy: sortBy, sortOrder: sortOrder)
         return (page.items, page.total)
-    }
-
-    func playlistItems(playlistId: String) async throws -> [MediaItem] {
-        try await anyBrowseCore().playlistItems(playlistID: playlistId)
     }
 
     func playlistItemsPage(playlistId: String,
@@ -193,9 +155,8 @@ struct MediaBrowserBrowseService: Sendable {
     /// Every episode of a series, in season/episode order, with view state, for the show page's
     /// resume action.
     func showEpisodes(seriesId: String) async throws -> [MediaItem] {
-        try await items(parentId: seriesId, recursive: true, includeItemTypes: "Episode",
-                        fields: MediaBrowserLibrary.gridItemFields)
-            .sortedByEpisodeOrder()
+        try await itemsPage(parentId: seriesId, recursive: true, includeItemTypes: "Episode",
+                            fields: MediaBrowserLibrary.gridItemFields).items.sortedByEpisodeOrder()
     }
 
     /// Playable related media for a detail page (#199): local trailers first, then special
@@ -271,25 +232,6 @@ struct MediaBrowserBrowseService: Sendable {
             throw serviceError(.noPlayableItem)
         }
         return item
-    }
-
-    func playbackOpen(item: MediaItem,
-                      maxVideoBitrateKbps: Int,
-                      resumeOffsetMs: Int? = nil,
-                      mediaSourceId: String? = nil,
-                      audioStreamIndex: Int? = nil,
-                      subtitleStreamIndex: Int? = nil) async throws -> MediaBrowserPlaybackOpenResult {
-        let ctx = try context()
-        let serverID = backend == .emby ? appModel.embyServerID : appModel.jellyfinServerID
-        let explicitSession = BackendSession(kind: backend, baseURL: ctx.server,
-                                             token: ctx.token, userID: ctx.userID,
-                                             serverID: serverID)
-        return try await playbackOpen(item: item, session: explicitSession, identity: appModel.identity,
-                                      maxVideoBitrateKbps: maxVideoBitrateKbps,
-                                      resumeOffsetMs: resumeOffsetMs,
-                                      mediaSourceId: mediaSourceId,
-                                      audioStreamIndex: audioStreamIndex,
-                                      subtitleStreamIndex: subtitleStreamIndex)
     }
 
     func playbackOpen(item: MediaItem,
@@ -437,14 +379,6 @@ struct MediaBrowserBrowseService: Sendable {
     }
 
     @discardableResult
-    func stopActiveEncoding(playSessionId: String) async -> Bool {
-        guard let ctx = try? context() else { return false }
-        let explicitSession = BackendSession(kind: backend, baseURL: ctx.server,
-                                             token: ctx.token, userID: ctx.userID)
-        return await stopActiveEncoding(playSessionId: playSessionId, session: explicitSession)
-    }
-
-    @discardableResult
     func stopActiveEncoding(playSessionId: String, session explicitSession: BackendSession) async -> Bool {
         await stopActiveEncoding(playSessionId: playSessionId,
                                  session: explicitSession,
@@ -472,7 +406,7 @@ struct MediaBrowserBrowseService: Sendable {
             httpStatus: Self.httpStatus(fromActiveEncodingStopError:))
     }
 
-    func browseCore<Flavor: MediaBrowserFlavor>(
+    private func browseCore<Flavor: MediaBrowserFlavor>(
         as _: Flavor.Type
     ) throws -> MediaBrowserBrowseCore<MediaBrowserDialectBrowseCoreAdapter<Flavor>> {
         let values = try context()
@@ -532,7 +466,7 @@ struct MediaBrowserBrowseService: Sendable {
         }
     }
 
-    func context() throws -> (server: URL, token: String, userID: String) {
+    private func context() throws -> (server: URL, token: String, userID: String) {
         switch backend {
         case .emby:
             guard let server = appModel.embyServerBaseURL,

@@ -99,7 +99,8 @@ struct EmbyPlaybackInfoRetryTests {
 
     @Test func jellyfinIsSentOnce() async throws {
         let server = PlaybackInfoServer([.status(500), .session("second")])
-        let service = JellyfinBrowseService(appModel: AppModel(identity: Self.identity), session: server.session)
+        let service = MediaBrowserBrowseService(backend: .jellyfin, appModel: AppModel(identity: Self.identity),
+                                                session: server.session)
         #expect(await openFailure {
             try await service.playbackOpen(item: Self.item, session: Self.backend(.jellyfin), identity: Self.identity,
                                            maxVideoBitrateKbps: 2000, mediaSourceId: "wanted")
@@ -150,7 +151,8 @@ struct EmbyPlaybackInfoRetryTests {
     }
 
     private func open(_ server: PlaybackInfoServer) async throws -> MediaBrowserPlaybackOpenResult {
-        try await EmbyBrowseService(appModel: AppModel(identity: Self.identity), session: server.session)
+        try await MediaBrowserBrowseService(backend: .emby, appModel: AppModel(identity: Self.identity),
+                                            session: server.session)
             .playbackOpen(item: Self.item, session: Self.backend(.emby), identity: Self.identity,
                           maxVideoBitrateKbps: 2000, mediaSourceId: "wanted")
     }

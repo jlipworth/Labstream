@@ -16,13 +16,6 @@ struct PlexMusicProvider: MusicProvider {
         var errorDescription: String? { "No server selected." }
     }
 
-    func musicLibraries(catalogRepository: LibraryCatalogRepository,
-                        forceRefresh: Bool) async throws -> [MusicLibrary] {
-        let snapshot = try await catalogRepository.catalog(appModel: appModel,
-                                                           forceRefresh: forceRefresh)
-        return MusicCatalogPolicy.musicLibraries(from: snapshot.descriptors)
-    }
-
     func artists(libraryID: String, sort: MusicBrowseSort, start: Int, size: Int) async throws -> MusicPage {
         guard let service = try? PlexBrowseService(appModel: appModel) else { throw NotConnected() }
         return try await service.musicArtists(libraryID: libraryID, sort: sort.plexArtistSort,
