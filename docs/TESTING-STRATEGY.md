@@ -317,16 +317,10 @@ Woodpecker provides the repository's default public, portable CI surface:
   and `scripts/check-docs-mermaid.py`, and deploys the static site on relevant pushes to `main`
   (or a manual run).
 - `.woodpecker/hygiene.yml` first runs the [secret scan](DEVELOPMENT.md#secret-scan) and its rule
-  tests in the pinned Gitleaks image. It then validates the trust boundary of both macOS pipelines with
-  `scripts/validate-macos-pipeline.py` (`.woodpecker/macos.yml` and `.woodpecker/tla.yml`,
-  `--default-branch main`), then runs `scripts/ci-hygiene.sh` — including Python tooling tests,
-  the strict MkDocs build, `scripts/check-doc-links.py --site-dir site`, and
-  `scripts/check-docs-mermaid.py` — on pushes, pull requests, and manual runs (without receiving a
-  deployment key).
-- `.woodpecker/tla.yml` model-checks the TLA+ specs (`scripts/check-tla-specs.sh`, default tier)
-  and runs `scripts/check-tla-drift.py` on the macOS runner. Like `macos.yml` it is manual and
-  `main`-only, and it is not operational until that runner is enrolled; the runner needs Homebrew
-  `openjdk`, and a missing JDK fails the step. Until then the model check is a local gate.
+  tests in the pinned Gitleaks image. It checks all three native pipelines with
+  `scripts/validate-macos-pipeline.py <pipeline> --default-branch main`, then runs `scripts/ci-hygiene.sh`
+  on pushes, pull requests and manual runs. This includes Python tests, strict MkDocs, rendered
+  links and Mermaid checks without a deployment key.
 - `.woodpecker/tla-drift.yml` runs `scripts/check-tla-drift.py` on pull requests, against the
   pull request's own target branch (`origin/$CI_COMMIT_TARGET_BRANCH...HEAD`), so a PR into a
   release or stacked branch is measured from that branch. The step stops if the variable is unset
@@ -339,12 +333,12 @@ Woodpecker provides the repository's default public, portable CI surface:
   Swift Testing are separate invocations because their combined runner deadlocks under
   swift-corelibs-foundation; see that pipeline for the exact flags.
 
-There is currently no enrolled macOS CI runner for Xcode app builds, app-hosted tests, simulator
-smoke, or host-Mac smoke, so those remain local validation gates and must not be inferred from
-portable CI. A separate [native macOS CI lane](MACOS-CI.md) is prepared for unsigned visionOS and
-iOS/iPadOS builds. It remains manual/main-only and cannot execute until the explicitly labelled
-physical runner is enrolled; fork pull requests are permanently outside that local-backend trust
-boundary.
+[Native macOS CI](MACOS-CI.md) uses enrolled, labelled agents. The three pipelines run
+only on manual builds of `main`. Never run fork pull requests on these agents. `macos.yml`
+builds unsigned visionOS and iOS/iPadOS apps and tests PMSKit. `tla.yml` runs the default
+TLA+ tier and drift check with Homebrew `openjdk`. Setting `CODEC_SET` selects `codecs.yml`
+and skips the other two. App-hosted tests, simulator smoke and host Mac smoke remain local
+checks.
 
 ## Simulator checks
 

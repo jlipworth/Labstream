@@ -14,10 +14,6 @@ require_file() {
   [[ -f "$path" ]] || fail "required file is missing: $path"
 }
 
-tracked_file() {
-  git ls-files --error-unmatch -- "$1" >/dev/null 2>&1
-}
-
 require_file README.md
 require_file docs/DEVELOPMENT.md
 require_file Signing.xcconfig
