@@ -606,6 +606,10 @@ each rule fails or delays the requests whose path matches it:
 [{"path": "^/hubs/search", "fail": 503}, {"path": "/library/sections/.*/all", "delay": 5, "times": 1}]
 ```
 
+A delayed request whose client leaves is dropped, unless the rule also has `"deliver": true`. Then it
+reaches the server late, as one already on its way would. `testPlexStopsAStartThatArrivesAfterClose`
+uses that to check that Plex converts nothing after Close.
+
 `times` limits how often a rule applies. An empty list restores normal service. A GET
 returns the rules with the uses left, so a test can check that its fault happened. `GET /__requests` lists
 every request that arrived, and whether the app, AVPlayer or the app's local playback proxy sent it. The Apple TV tests use

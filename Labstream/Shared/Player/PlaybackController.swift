@@ -1468,6 +1468,8 @@ final class PlaybackController {
     /// transcode, so repeated teardowns (dismantle + explicit stop paths) send it exactly once.
     /// Cleared by `beginStreaming` when a new transcode is started (#527).
     var sentTranscodeStop = false
+    /// Whether a `start.m3u8` may still reach Plex after Close's stop (#525).
+    @ObservationIgnored var plexLateStart = PlexLateStartPolicy()
 
     /// Best-effort: tell PMS to kill this session's transcode job. HLS gives the
     /// server no end-of-playback signal, so skipping this orphans a live FFmpeg
@@ -1478,8 +1480,14 @@ final class PlaybackController {
     /// out on its own client bounded by `failedAttemptStopTimeout` rather than the control
     /// client's own timeout. A successful stop confirms cleanup. Rejection or transport failure
     /// marks it unconfirmed.
+    /// If a start is unanswered, Close repeats the stop, because Plex may handle that start later
+    /// (#525). It does so even when a failure already sent this session's stop.
     func sendTranscodeStop(tracksFailedAttempt: Bool = false) {
-        guard isStreaming, !sentTranscodeStop, let server, let token else { return }
+        guard isStreaming, let server, let token else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if tracksFailedAttempt { plexLateStart.failed(at: now) }
+        let resends = tracksFailedAttempt ? [] : plexLateStart.resends(closingAt: now)
+        guard !sentTranscodeStop || !resends.isEmpty else { return }
         sentTranscodeStop = true
         if tracksFailedAttempt, let stop = plexFailedAttemptStop(timeout: failedAttemptStopTimeout) {
             trackFailedAttemptStop(stop)
@@ -1489,6 +1497,15 @@ final class PlaybackController {
                                         identity: identity, sessionID: sessionID)
         let client = self.client
         pendingStopTasks.append(Task.detached { _ = try? await client.send(req) })
+        guard !resends.isEmpty else { return }
+        plexLateStart = PlexLateStartPolicy(resendDelays: []) // A second teardown repeats nothing.
+        recordPlaybackDiagnostic("playback.stop_resends_scheduled", fields: ["count": .int(resends.count)])
+        pendingStopTasks.append(Task.detached {
+            // Bounded, so an unreachable server cannot hold the task for long.
+            let bounded = client.withTimeoutBound(10)
+            defer { bounded.finishAndInvalidate() }
+            await PlexLateStartPolicy.resend(after: resends) { _ = try? await bounded.send(req) }
+        })
     }
 
     /// The Plex exact-session stop for a failed attempt, on a copy of the control client bounded
@@ -2117,6 +2134,7 @@ final class PlaybackController {
                 }
                 switch pItem.status {
                 case .readyToPlay:
+                    self.plexLateStart.startAnswered()
                     // Ready item = preparation over, even when a user pause means no
                     // timeControlStatus transition will ever arrive for this item.
                     self.endItemPreparation()

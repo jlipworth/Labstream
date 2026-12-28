@@ -214,6 +214,77 @@ extension LabstreamMobileLiveFixtureServerUITests {
         checkpoint("largest-text-message")
     }
 
+    // MARK: #525: Plex handles a start after Close
+
+    /// The session ids Plex is converting now, asked directly.
+    @MainActor
+    private func plexTranscodes() async throws -> [String] {
+        let arguments = try fixtureServerValue("ARGS", "plex").split(separator: " ").map(String.init)
+        func value(_ name: String) throws -> String { arguments[try XCTUnwrap(arguments.firstIndex(of: name)) + 1] }
+        var request = URLRequest(url: try XCTUnwrap(URL(string: value("--fixture-server-url") + "/transcode/sessions")))
+        request.setValue(try value("--fixture-server-token"), forHTTPHeaderField: "X-Plex-Token")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (body, _) = try await URLSession.shared.data(for: request)
+        let container = (try JSONSerialization.jsonObject(with: body) as? [String: Any])?["MediaContainer"] as? [String: Any]
+        return try XCTUnwrap(container)["TranscodeSession"].map { ($0 as? [[String: Any]] ?? []).compactMap { $0["key"] as? String } } ?? []
+    }
+
+    /// What reached the proxy on `path`, oldest first.
+    @MainActor
+    private func plexRequests(_ path: String) async throws -> [[String: Any]] {
+        let url = try XCTUnwrap(URL(string: fixtureServerValue("FAULTS", "plex") + "/__requests"))
+        let (body, _) = try await URLSession(configuration: .ephemeral).data(from: url)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [[String: Any]])
+            .filter { ($0["path"] as? String)?.contains(path) == true }
+    }
+
+    @MainActor
+    func testPlexStopsAStartThatArrivesAfterClose() async throws {
+        let (app, play) = try await openFilm("plex")
+        defer { app.terminate() }
+        let stops = try await plexRequests("/universal/stop").count
+        let starts = try await plexRequests("/start.m3u8").count
+        try await setFaults([["path": "/start.m3u8", "delay": 12, "deliver": true, "times": 1]], for: "plex")
+        play.tap()
+        var held: [String: Any]?
+        for _ in 0..<100 where held == nil {
+            try await Task.sleep(for: .milliseconds(100))
+            held = try await plexRequests("/start.m3u8").dropFirst(starts).first
+        }
+        let path = try XCTUnwrap(held?["path"] as? String, "the player asked for a stream")
+        let session = try XCTUnwrap(URLComponents(string: path)?.queryItems?.first { $0.name == "session" }?.value)
+        closePlayer(in: app)
+        XCTAssertTrue(play.waitForExistence(timeout: 5), "Close returns to the film at once")
+
+        var appeared = false, running = false
+        for _ in 0..<120 {
+            running = try await plexTranscodes().contains { $0.contains(session) }
+            if running { appeared = true } else if appeared { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertTrue(appeared, "the late start created a transcode")
+        XCTAssertFalse(running, "a repeated stop ended it")
+        checkpoint("plex-late-start-closed")
+
+        // A new player is unaffected, and a Close while it plays sends one stop.
+        play.tap()
+        let timeline = app.descendants(matching: .any)["playback.timeline"].firstMatch
+        XCTAssertTrue(timeline.waitForExistence(timeout: 45), "player controls")
+        assertAdvances(timeline, "the next player plays")
+        let next = try await plexRequests("/start.m3u8").last?["path"] as? String
+        let nextSession = try XCTUnwrap(URLComponents(string: try XCTUnwrap(next))?.queryItems?.first { $0.name == "session" }?.value)
+        XCTAssertNotEqual(nextSession, session)
+        try await Task.sleep(for: .seconds(20)) // Past the first player's last repeated stop.
+        assertAdvances(timeline, "the first player's stops leave it alone")
+        closePlayer(in: app)
+        try await Task.sleep(for: .seconds(6))
+        let sent = try await plexRequests("/universal/stop").dropFirst(stops).compactMap { $0["path"] as? String }
+        XCTAssertGreaterThan(sent.filter { $0.contains(session) }.count, 1)
+        XCTAssertEqual(sent.filter { $0.contains(nextSession) }.count, 1, "one stop after normal playback")
+        let left = try await plexTranscodes().contains { $0.contains(nextSession) }
+        XCTAssertFalse(left)
+    }
+
     // MARK: Sign-in and downloads
 
     /// Signs in with the real form at an address that redirects to the server under another host name.
