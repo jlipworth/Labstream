@@ -482,6 +482,20 @@ User-facing expectations worth setting (the "downloads disclaimer"):
   handoff cannot run while the app is suspended; Emby Convert job identity is persisted so polling
   can resume after relaunch. Once either route hands off to a static file, the byte transfer can use
   the static recovery path.
+- A Plex Resume or Retry looks the item up first, because the saved Part decides which file to
+  fetch. `CurrentItemLookup` keeps the possible answers apart (#741):
+  - No connection, a timeout, a server error or an unreadable reply says nothing about the item. The
+    row keeps its version and bytes, reads **Waiting for the server…** with "The server can’t be
+    reached", and admission retries it with its usual backoff and limit. After the limit the row stays
+    failed with that reason and Retry.
+  - HTTP 401 or 403 asks for sign-in and does not retry.
+  - HTTP 404 or 410, an empty item list, or an item without the saved Part means the version is gone.
+    Only this shows "The saved server version is no longer available".
+
+  Each lookup gives up after 20 seconds. Pausing the row while it waits or looks the item up ends that
+  try, a late reply starts nothing, and a file download then reads Paused, also after a relaunch.
+  A Plex preparation that names a server job is still looked up by that job and keeps polling
+  through an outage.
 - Fresh and resumed Plex optimize jobs inspect metadata before creating work. They reuse an
   existing render only when it is a server-optimized part (under
   Plex's "Plex Versions" path) that matches the requested tier: resolution as a bounding box

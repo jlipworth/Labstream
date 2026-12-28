@@ -587,7 +587,10 @@ depends on. Look titles up by name because item IDs differ between machines. The
 the sort and filter the app saved for these servers, so a failed test cannot change the next run.
 
 While writing a test, `--only testName` runs just that method, `--only Class/testName` runs one from
-another class, and `--skip-build` reuses the last build. `LabstreamMobileLiveProxyUITests` runs only when
+another class, and `--skip-build` reuses the last build. `--own-plex` points the Plex tests at a throwaway
+server with the shared server's saved state and its own copy of one film, then deletes it.
+`testAPlexDownloadReportsAVersionRemovedFromTheServer` needs it because it deletes a file, and other runs
+leave that test out. `LabstreamMobileLiveProxyUITests` runs only when
 named this way. It resumes a converted Emby film through the app's local playback proxy, seeks, changes
 quality and closes it while it waits for a segment, then checks that the server gets no more requests for
 it. The requests the server got and the app's diagnostic log are kept beside the screenshots. The Emby library has no album covers, so check music artwork on Plex or Jellyfin.
@@ -611,7 +614,8 @@ returns the rules with the uses left, so a test can check that its fault happene
 every request that arrived, and whether the app, AVPlayer or the app's local playback proxy sent it. The Apple TV tests use
 the rules to check Retry on Home and in Search, moving on while a library page loads, stepping to an episode
 that loads slowly or not at all, and Back and Play/Pause while a video prepares. The iPhone and iPad
-tests use them to fail Emby's first `PlaybackInfo`.
+tests use them to fail Emby's first `PlaybackInfo`, and to fail a Plex item's lookup while a paused
+download resumes.
 
 On iPhone, iPad and Apple TV they also check that Play and Mark Watched say when an item's details
 can't be loaded. The page reuses details for ten seconds, so those tests wait before pressing a button.
