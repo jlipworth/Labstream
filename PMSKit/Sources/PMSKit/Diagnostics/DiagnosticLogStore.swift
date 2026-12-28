@@ -77,6 +77,8 @@ public final class DiagnosticLogStore: @unchecked Sendable {
         return event
     }
 
+    public var count: Int { lock.withLock { buffer.count } }
+
     public func snapshot(limit: Int? = nil) -> [DiagnosticEvent] {
         lock.lock()
         let current: [DiagnosticEvent]

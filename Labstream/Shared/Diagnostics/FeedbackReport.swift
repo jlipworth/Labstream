@@ -254,7 +254,7 @@ struct FeedbackSheetHost: View {
             .task {
                 AppDiagnostics.record(.settingsUI, "diagnostics.feedback_opened", fields: [
                     "source": .label(source),
-                    "events_in_buffer": .int(AppDiagnostics.events().count),
+                    "events_in_buffer": .int(AppDiagnostics.eventCount),
                     "logging_enabled": .bool(AppDiagnostics.isEnabled),
                 ])
                 serverVersion = await FeedbackReport.fetchServerVersion(appModel: appModel)

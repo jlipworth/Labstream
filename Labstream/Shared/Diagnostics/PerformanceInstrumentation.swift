@@ -137,20 +137,6 @@ extension PerformanceInstrumentation {
                                startedAt: CFAbsoluteTimeGetCurrent())
     }
 
-    static func span(_ phase: Phase,
-                     backend: @autoclosure () -> String,
-                     fields: @autoclosure () -> [String: Any] = [:],
-                     operation: () async throws -> Void) async rethrows {
-        let span = begin(phase, backend: backend(), fields: fields())
-        do {
-            try await operation()
-            span.end()
-        } catch {
-            span.end(result: "failure", fields: ["error": errorLabel(error)])
-            throw error
-        }
-    }
-
     static func logEnd(_ span: PerformanceSpan,
                        result: String,
                        durationMs: Int,
@@ -221,14 +207,6 @@ extension PerformanceInstrumentation {
                       backend: @autoclosure () -> String,
                       fields: @autoclosure () -> [String: Any] = [:]) -> PerformanceSpan {
         PerformanceSpan()
-    }
-
-    @inline(__always)
-    static func span(_ phase: Phase,
-                     backend: @autoclosure () -> String,
-                     fields: @autoclosure () -> [String: Any] = [:],
-                     operation: () async throws -> Void) async rethrows {
-        try await operation()
     }
 
     @inline(__always)

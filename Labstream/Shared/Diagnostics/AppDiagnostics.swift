@@ -94,6 +94,8 @@ enum AppDiagnostics {
         fileSink.snapshot()
     }
 
+    static var eventCount: Int { store.count }
+
     static func events(limit: Int? = nil) -> [DiagnosticEvent] {
         store.snapshot(limit: limit)
     }

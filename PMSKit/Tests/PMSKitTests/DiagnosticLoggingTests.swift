@@ -525,8 +525,10 @@ final class DiagnosticLoggingTests: XCTestCase {
 
     func testDiagnosticLogStoreRingBufferPreservesFIFOWraparoundAndClear() {
         let store = DiagnosticLogStore(capacity: 3, enabled: true, clock: { Date(timeIntervalSince1970: 1_000) })
+        XCTAssertEqual(store.count, 0)
         for index in 1...10 {
             store.record(category: .playback, name: "event_\(index)")
+            XCTAssertEqual(store.count, min(index, store.capacity))
         }
 
         XCTAssertEqual(store.snapshot().map(\.name), ["event_8", "event_9", "event_10"])
@@ -535,6 +537,7 @@ final class DiagnosticLoggingTests: XCTestCase {
         XCTAssertEqual(store.snapshot(limit: 10).map(\.name), ["event_8", "event_9", "event_10"])
 
         store.clear()
+        XCTAssertEqual(store.count, 0)
         XCTAssertTrue(store.snapshot().isEmpty)
 
         store.record(category: .downloads, name: "after_clear_1")
