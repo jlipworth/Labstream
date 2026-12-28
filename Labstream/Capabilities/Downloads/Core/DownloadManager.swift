@@ -4289,7 +4289,7 @@ extension DownloadManager {
         guard let deletedAttemptKey = rowAttemptKey else { return }
         let deletionSubmission = wasDeletionPending
             ? store.submitCompletePendingDeletion(for: deletedAttemptKey)
-            : store.submitRemove(for: deletedAttemptKey)
+            : store.submitUserDeletion(for: deletedAttemptKey)
         // No rating-key runtime/session/server side effect is allowed until the exact Store owner
         // has installed its deletion barrier. A replacement that won since the rendered action
         // was captured makes submission stale and leaves the replacement entirely untouched.

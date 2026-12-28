@@ -543,6 +543,7 @@ User-facing expectations worth setting (the "downloads disclaimer"):
 | `DownloadVolumeFreeSpace` | Purgeable-inclusive free-space measurement used by storage-full parking. |
 | `DownloadStore`, async contract and path leases | Schema-v5 index state, exact-attempt work/mutation admission, bounded submit/resolve, off-lock filesystem observations and physical path exclusion. |
 | `DownloadArtifactLifecycleCoordinator` and file-effect seams | Order attempt-scoped resume/checkpoint/promotion/deletion work with its terminal persistence outcome. |
+| `DownloadDeletionReserve` | Space set aside so the user's Delete can save its steps on a full volume. |
 | `DownloadWorkRegistry` | Attempt-scoped side-cache and encoder-task ownership. |
 | `DownloadCleanupIntentJournal` | Independent durable, credential-free server-cleanup authority for all three backends: Jellyfin/Emby encoders, Emby Convert jobs and Plex optimize queue items. |
 | `DownloadCleanupIntentRunner` | The only executor of journaled cleanup: eligibility, ownership recheck, bounded concurrency and per-intent backoff with its own wake-up. |
@@ -711,7 +712,9 @@ cannot overwrite a newer recovery attempt.
 - **Unreadable indexes and malformed current ownership** remain fail-closed.
 
 **Delete** stops exactly its attempt: tracked tasks, any OS task carrying that attempt's marker,
-prep pollers and keepalive. It never stops a replacement attempt.
+prep pollers and keepalive. It never stops a replacement attempt. It also works on a full volume,
+using space set aside for its own writes
+([Persistence](PERSISTENCE.md#delete-on-a-full-volume)).
 
 A row being deleted, whether behind a row-deletion barrier or as a capsule, admits no new work:
 - transfer start, resume and finalization;
@@ -976,7 +979,7 @@ The models in `specs/downloads/` cover different decisions at different scales.
 | `session/` | Which transfers can send keepalives? Can a redelivery, failed rename or crash lose a body before publication? |
 | `range-train/` | Can a recovered segment join this file? Does a changed validator consume a restart and retire the previous file's displayed bytes? |
 | `side-assets/` | Does a completed row fetch assets for the saved Part? Can one launch recover missing work while another backend is offline? |
-| `cleanup/` | Can a stale confirmation delete a replacement? Can a queued delete lose a shared file, strand a job or unlink a file before the intent is durable? |
+| `cleanup/` | Can a stale confirmation delete a replacement? Can a queued delete lose a shared file, strand a job or unlink a file before the intent is durable? Does it finish on a full volume? |
 | `wake/` and `storage/` | What work survives an OS wake or a failed write? What counts against the storage limit? |
 
 Each model declares its Swift inputs on `\* MODELS:` lines. Its folder README explains bounds,

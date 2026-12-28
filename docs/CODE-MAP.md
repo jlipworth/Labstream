@@ -344,6 +344,7 @@ upstream connection rotation used by `PlaybackController`.
 - `RevisionedPersistenceWriter.swift` and `DownloadIndexFileCommitter.swift` serialize
   revisioned index writes. `BackgroundCompletionPersistenceBarrier.swift` flushes the
   exact boundary before releasing background-session completion handlers.
+  `DownloadDeletionReserve.swift` holds the space Delete's writes use on a full volume.
 - `DownloadWorkRegistry.swift` tracks attempt-scoped side-cache and encoder work.
   `DownloadCleanupIntentJournal.swift` persists credential-free Plex/Jellyfin/Emby cleanup
   independently so deleting a row cannot discard required server cleanup.

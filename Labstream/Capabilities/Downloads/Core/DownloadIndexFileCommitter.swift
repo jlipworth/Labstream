@@ -27,6 +27,12 @@ struct DownloadIndexFileCommitter: Sendable {
         let replacementMayHaveOccurred: Bool
     }
 
+    /// Whether a commit failed because the volume is full.
+    static func isOutOfSpace(_ error: any Error) -> Bool {
+        if let failure = error as? CommitFailure { return failure.errnoCode == ENOSPC }
+        return DownloadDiskSpacePolicy.isOutOfSpace(error)
+    }
+
     typealias StageHook = @Sendable (Stage) throws -> Void
 
     struct DurabilityOperations: Sendable {
@@ -88,7 +94,9 @@ struct DownloadIndexFileCommitter: Sendable {
             // no longer exists and the valid canonical replacement is deliberately left intact.
             try? FileManager.default.removeItem(at: temporary)
             if let failure = error as? CommitFailure { throw failure }
+            // Setting file attributes can also run out of space, and throws a Foundation error.
             let code = (error as? POSIXFailure)?.code
+                ?? (DownloadDiskSpacePolicy.isOutOfSpace(error) ? ENOSPC : nil)
             throw CommitFailure(
                 stage: stage,
                 errorType: String(reflecting: type(of: error)),

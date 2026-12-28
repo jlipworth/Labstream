@@ -767,6 +767,8 @@ claiming background durability.
 - [ ] Delete paused and in-prep rows: confirmation explains supported unfinished server-job
       cancellation and retention of finished server versions. Replace the attempt while the
       confirmation is open; accepting the old confirmation leaves the replacement intact.
+- [ ] Fill the device's storage completely, then delete a finished download. The row goes away and
+      its space is free without removing anything else first, and it stays gone after a relaunch.
 - [ ] Cold-launch restricted Offline, enter Cinema from a local row, exit, then Reconnect.
       The row receives focus once; the return is acknowledged by identity and does not replay
       on normal Root. Repeat with a newer pending return and with blocked readable recovery;
