@@ -608,10 +608,15 @@ each rule fails or delays the requests whose path matches it:
 
 `times` limits how often a rule applies. An empty list restores normal service. A GET
 returns the rules with the uses left, so a test can check that its fault happened. `GET /__requests` lists
-every request that arrived, and whether the app, AVPlayer or the app's local playback proxy sent it. The Apple TV tests use
+every request that arrived, and whether the app, AVPlayer or the app's local playback proxy sent it. For a
+Jellyfin or Emby playback report it adds the play session, play method and position. The Apple TV tests use
 the rules to check Retry on Home and in Search, moving on while a library page loads, stepping to an episode
 that loads slowly or not at all, and Back and Play/Pause while a video prepares. The iPhone and iPad
 tests use them to fail Emby's first `PlaybackInfo`.
+
+The `…CountsOnePlayThrough…` tests read the play count from Jellyfin and Emby after a track change, a
+quality change, jumps, a start report that the server refused, and Retry. Each viewing must add one play.
+They use Fen Light and Dusk Meridian, and put those two films' watch state back afterwards.
 
 On iPhone, iPad and Apple TV they also check that Play and Mark Watched say when an item's details
 can't be loaded. The page reuses details for ten seconds, so those tests wait before pressing a button.

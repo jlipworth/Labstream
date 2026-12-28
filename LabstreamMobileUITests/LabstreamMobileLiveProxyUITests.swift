@@ -43,14 +43,14 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
         try seek(app, to: 450)
         expectMoving(app, "seek", within: 400...520)
 
-        try choose(app.buttons["playback.quality.3000"].firstMatch, from: "Quality", in: app)
+        choosePlayerOption(app.buttons["playback.quality.3000"].firstMatch, from: "Quality", in: app)
         expectMoving(app, "quality", within: 400...560)
 
         // Hold every segment, go back to 5:00, and close once the proxy is waiting for one.
         try setFaults([["path": "\\.ts", "delay": 15]])
         let earlier = Set(try requests().compactMap { $0.query("PlaySessionId") })
-        try choose(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Chapter 2")).firstMatch,
-                   from: "Chapters", in: app)
+        choosePlayerOption(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Chapter 2")).firstMatch,
+                           from: "Chapters", in: app)
         var waiting: Request?
         for _ in 0..<60 where waiting == nil {
             waiting = try requests().last {
@@ -160,18 +160,6 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
         checkpoint("emby-proxy-\(step)-2")
         showControls(app)
         if let now = position(app) { XCTAssertTrue(range.contains(now), "\(step): the clock stays inside \(range)") }
-    }
-
-    @MainActor
-    private func choose(_ option: XCUIElement, from menu: String, in app: XCUIApplication) throws {
-        for _ in 0..<6 where !option.exists {
-            app.tapPlayerControl(menu)
-            _ = option.waitForExistence(timeout: 2)
-        }
-        XCTAssertTrue(option.exists, "\(menu) menu")
-        option.tap()
-        let close = app.buttons["playback.menu.close"].firstMatch
-        if close.waitForExistence(timeout: 1) { close.tap() }
     }
 
     @MainActor

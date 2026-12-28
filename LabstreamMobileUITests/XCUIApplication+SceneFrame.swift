@@ -59,6 +59,19 @@ private final class WindowSample {
 }
 
 extension XCTestCase {
+    /// Opens a player menu, picks one of its options and closes the menu.
+    @MainActor
+    func choosePlayerOption(_ option: XCUIElement, from menu: String, in app: XCUIApplication) {
+        for _ in 0..<6 where !option.exists {
+            app.tapPlayerControl(menu)
+            _ = option.waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(option.exists, "\(menu) menu")
+        option.tap()
+        let close = app.buttons["playback.menu.close"].firstMatch
+        if close.waitForExistence(timeout: 1) { close.tap() }
+    }
+
     @MainActor
     @discardableResult
     func assertHitTarget(_ element: XCUIElement, _ context: String,

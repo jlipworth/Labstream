@@ -49,7 +49,7 @@ extension LabstreamMobileLiveFixtureServerUITests {
     }
 
     @MainActor
-    private func setFaults(_ rules: [[String: Any]], for backend: String) async throws {
+    func setFaults(_ rules: [[String: Any]], for backend: String) async throws {
         try await faults(backend, posting: rules)
     }
 
