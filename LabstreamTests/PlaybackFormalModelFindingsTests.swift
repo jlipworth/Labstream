@@ -1,7 +1,7 @@
 import AVFoundation
 import CoreFoundation
 import Foundation
-import PMSKit
+@testable import PMSKit
 import Testing
 @testable import Labstream
 
@@ -22,10 +22,8 @@ import Testing
 /// Preconditions are `#require`d outside `withKnownIssue`, so a pin that no longer reaches its
 /// ordering fails instead of passing vacuously.
 ///
-/// #524 (proxy installed after cleanup) has no hermetic route: the stand-ups that write the slot
-/// are the Emby remote-HLS proxy and the DV-injection proxy, both behind live prewarm or a DV
-/// source. It pins the shape of the source until the stand-up is extracted into a policy that
-/// decides "install or stop" from the generation re-checked after `await oldProxy.stop`.
+/// The #524 tests call `installRemoteHLSProxy` directly. All three stand-ups go through it, and they
+/// sit behind a live prewarm or a Dolby Vision source.
 /// #525 (Close does not join the cancelled Plex start) is not pinned: cancelling the task
 /// cancels the start's URLSession task at once, so the task unwinds and Close's stop is sent
 /// after the start resolves on the client already today. The defect is only visible on the
@@ -39,42 +37,132 @@ struct PlaybackFormalModelFindingsTests {
 
     // MARK: - Restart / proxy
 
-    /// Restart-ProxyAfterCleanup (#524). A stand-up awaits `oldProxy.stop(...)` and then writes
-    /// `remoteHLSProxy = proxy` with no generation check; Close or `surfaceFailure` in that
-    /// window clears the slot, and the resumed task installs a proxy nothing will stop
-    /// (`restart/Finding-ProxyAfterCleanup.cfg`, `ProxyOwnership`). Source-text pin: every
-    /// such stand-up must re-check the generation between the await and the install. The three
-    /// sites are the macOS P7 candidate and DV-injection proxies in `startStreaming` and the Emby
-    /// remote-HLS proxy in `prepareRemoteStreamURL`; none is reachable hermetically (DV source
-    /// and settings, or live prewarm). Replace this with a behavioural pin once the stand-up's
-    /// "install or stop" step is extracted into a policy that takes the generation re-checked
-    /// after `await oldProxy.stop`.
-    @Test("#524: a proxy stand-up re-checks the generation after awaiting the old proxy's stop")
-    func proxyStandUpRechecksGenerationAfterAwaitingOldProxyStop() throws {
-        let path = "Labstream/Shared/Player/PlaybackController+Streaming.swift"
-        var callSites = 0
-        for function in ["startStreaming", "prepareRemoteStreamURL"] {
-            let body = try #require(Self.appFunctionSource(named: function, in: path), "\(function) not found")
-            var searchStart = body.startIndex
-            while let call = body.range(of: "installRemoteHLSProxy(", range: searchStart..<body.endIndex) {
-                callSites += 1
-                searchStart = call.upperBound
+    /// Restart-ProxyAfterCleanup (#524, fixed). A restart used to await the old proxy's stop
+    /// between its generation check and its write to the slot. Close or a failure in that gap
+    /// cleared the slot, and the restart then put a proxy in it that nothing would stop
+    /// (`restart/Faithful-ProxyAfterCleanup-off.cfg`, `ProxyOwnership`).
+    @Test("#524: Close or a failure during a restart leaves no proxy behind",
+          arguments: ProxyCleanup.allCases, ProxyWait.allCases)
+    func cleanupDuringARestartLeavesNoProxy(cleanup: ProxyCleanup, wait: ProxyWait) async throws {
+        let controller = makeProxyController()
+        defer { controller.stop() }
+        let old = MediaSessionProxy(), new = MediaSessionProxy()
+        await restart(controller, installing: old).task.value
+        try #require(controller.remoteHLSProxy === old)
+
+        let hold = await ProxyHold(wait == .oldProxyStops ? old : new)
+        defer { hold.release() }
+        let restarted = restart(controller, installing: new)
+        switch wait {
+        case .oldProxyStops:
+            #expect(await eventually { controller.remoteHLSProxy === new }, "the restart waited for the old proxy's stop")
+        case .newProxyStandsUp:
+            // Cancelling a stand-up that has not begun makes it fail. Left uncancelled, it finishes
+            // and has to find out from the generation that it is stale.
+            controller.playbackTask = nil
+        }
+        switch cleanup {
+        case .close: controller.stop()
+        case .failure: controller.surfaceFailure(URLError(.timedOut))
+        }
+        #expect(controller.remoteHLSProxy == nil)
+
+        hold.release()
+        #expect(await hold.lastedUntilRelease)
+        await restarted.task.value
+        await controller.waitForPendingStopRequests()
+        if wait == .newProxyStandsUp { #expect(try restarted.result?.get() == .some(nil), "the stand-up did not finish as stale") }
+        #expect(controller.remoteHLSProxy == nil, "the restart installed its proxy after cleanup")
+        #expect(await !old.status().isOpen)
+        #expect(await !new.status().isOpen, "the restart's proxy is still running with no owner")
+    }
+
+    /// Restart-ProxyEvictsPlayingItem (#524, fixed). Two restarts could wait for the same old proxy.
+    /// Whichever resumed last kept the slot, so a superseded restart could displace the proxy of
+    /// the item that was playing (`restart/Faithful-ProxyEvictsPlayingItem-off.cfg`,
+    /// `NeverEvicted`).
+    @Test("#524: after two quick restarts only the newer one's proxy runs, in every order",
+          arguments: ProxyRestartOrder.allCases)
+    func twoQuickRestartsKeepOnlyTheNewerProxy(order: ProxyRestartOrder) async throws {
+        let controller = makeProxyController()
+        defer { controller.stop() }
+        let old = MediaSessionProxy(), older = MediaSessionProxy(), newer = MediaSessionProxy()
+        await restart(controller, installing: old).task.value
+        try #require(controller.remoteHLSProxy === old)
+
+        let oldStop = await ProxyHold(old)
+        defer { oldStop.release() }
+        let olderStandUp = order == .olderStandsUpLast ? await ProxyHold(older) : nil
+        defer { olderStandUp?.release() }
+        // Waiting actor calls run by priority, so this picks who resumes last if both wait for
+        // the old proxy's stop.
+        let first = restart(controller, installing: older, priority: order == .olderResumesLast ? .low : .high)
+        if order != .olderStandsUpLast {
+            #expect(await eventually { controller.remoteHLSProxy === older }, "the restart waited for the old proxy's stop")
+        }
+        // Left uncancelled when it stands up last, so that it has to notice the newer generation.
+        let second = restart(controller, installing: newer, priority: order == .olderResumesLast ? .high : .low,
+                             cancellingPrevious: order != .olderStandsUpLast)
+        #expect(await eventually { controller.remoteHLSProxy === newer }, "the restart waited for the old proxy's stop")
+
+        olderStandUp?.release()
+        oldStop.release()
+        #expect(await oldStop.lastedUntilRelease)
+        await second.task.value
+        await first.task.value
+        if order == .olderStandsUpLast { #expect(try first.result?.get() == .some(nil), "the stand-up did not finish as stale") }
+        await controller.waitForPendingStopRequests()
+        #expect(controller.remoteHLSProxy === newer, "a superseded restart took the slot")
+        #expect(await newer.status().isOpen, "the playing item's proxy was stopped")
+        #expect(await !older.status().isOpen, "the superseded restart's proxy is still running")
+        #expect(await !old.status().isOpen)
+        // One stop for each proxy taken out of the slot. A restart that never reached the slot
+        // stops its own proxy without queueing anything.
+        #expect(controller.pendingStopTasks.count == (order == .olderStandsUpLast ? 1 : 2))
+
+        controller.stop()
+        await controller.waitForPendingStopRequests()
+        #expect(controller.remoteHLSProxy == nil)
+        #expect(await !newer.status().isOpen, "Close did not stop the playing item's proxy")
+    }
+
+    enum ProxyCleanup: CaseIterable { case close, failure }
+    enum ProxyWait: CaseIterable { case oldProxyStops, newProxyStandsUp }
+    enum ProxyRestartOrder: CaseIterable { case olderResumesFirst, olderResumesLast, olderStandsUpLast }
+
+    @MainActor
+    private final class ProxyRestart {
+        var task: Task<Void, Never>!
+        /// What `installRemoteHLSProxy` returned: nil for an attempt that was no longer current.
+        var result: Result<URL?, any Error>?
+    }
+
+    /// A new attempt that only stands up `proxy`, fenced the way `beginStreaming` and
+    /// `reopenRemoteStream` fence theirs.
+    private func restart(_ controller: PlaybackController, installing proxy: MediaSessionProxy,
+                         priority: TaskPriority? = nil, cancellingPrevious: Bool = true) -> ProxyRestart {
+        if cancellingPrevious { controller.playbackTask?.cancel() }
+        controller.playbackGeneration += 1
+        let generation = controller.playbackGeneration
+        let upstream = URL(string: "http://192.0.2.10/start.m3u8")!   // never fetched
+        let attempt = ProxyRestart()
+        attempt.task = Task(priority: priority) {
+            do {
+                attempt.result = .success(try await controller.installRemoteHLSProxy(
+                    proxy, forStream: upstream, generation: generation))
+            } catch {
+                attempt.result = .failure(error)
             }
         }
-        try #require(callSites == 3, "expected the P7, DV-injection and Emby remote-HLS stand-ups, found \(callSites)")
+        controller.playbackTask = attempt.task
+        return attempt
+    }
 
-        let helper = try #require(Self.appFunctionSource(named: "installRemoteHLSProxy", in: path),
-                                  "installRemoteHLSProxy not found")
-        let stop = try #require(helper.range(of: "await oldProxy.stop(generation: oldGeneration)"),
-                                "installRemoteHLSProxy: missing oldProxy.stop")
-        let install = try #require(helper.range(of: "remoteHLSProxy = proxy",
-                                                range: stop.upperBound..<helper.endIndex),
-                                   "installRemoteHLSProxy: stop without a following install")
-        let window = String(helper[stop.upperBound..<install.lowerBound])
-        withKnownIssue("TLA+ finding Restart-ProxyAfterCleanup (#524): a stand-up installs its proxy after cleanup without re-checking the generation") {
-            #expect(window.contains("playbackGeneration") || window.contains("isCurrentPlaybackLifecycle"),
-                    "no generation re-check between awaiting the old proxy's stop and installing the new one")
-        }
+    private func makeProxyController() -> PlaybackController {
+        makeMediaBrowserController(
+            session: jellyfinSession(streamURL: URL(string: "http://192.0.2.10/start.m3u8")!,
+                                     log: EventLog(), acknowledged: { true }),
+            maxVideoBitrateKbps: 4000)
     }
 
     // MARK: - Plex
@@ -1031,27 +1119,33 @@ struct PlaybackFormalModelFindingsTests {
             sessionSource: .mediaBrowser(session), identity: identity,
             client: PlexClient(identity: identity), maxVideoBitrateKbps: maxVideoBitrateKbps)
     }
+}
 
-    /// The text of an app source file. Nil when it is missing.
-    private static func appSource(_ relativePath: String) -> String? {
-        // LabstreamTests/<this file> -> repository root.
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        return try? String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)
+/// Keeps a proxy's actor busy until `release()`, so a call to it, such as `stop`, stays pending.
+private final class ProxyHold: Sendable {
+    private let gate = DispatchSemaphore(value: 0)
+    private let hold: Task<Bool, Never>
+
+    init(_ proxy: MediaSessionProxy) async {
+        let gate = gate
+        let (started, start) = AsyncStream.makeStream(of: Void.self)
+        hold = Task.detached { await proxy.occupy(until: gate) { start.finish() } }
+        for await _ in started {}
     }
 
-    /// The text of one function in an app source file, from its declaration to the next
-    /// declaration at the same indentation. Nil when the file or the function is missing.
-    private static func appFunctionSource(named name: String, in relativePath: String) -> String? {
-        guard let source = appSource(relativePath),
-              let start = source.range(of: "    private func \(name)(")
-                  ?? source.range(of: "    func \(name)(") else { return nil }
-        let rest = source[start.upperBound...]
-        let endCandidates = [
-            rest.range(of: "\n    private func ")?.lowerBound,
-            rest.range(of: "\n    func ")?.lowerBound,
-        ].compactMap { $0 }
-        let end = endCandidates.min() ?? rest.endIndex
-        return String(source[start.lowerBound..<end])
+    /// Safe to call more than once.
+    func release() { gate.signal() }
+
+    /// False if the time limit ended the hold, so the test did not run in the order it asked for.
+    var lastedUntilRelease: Bool { get async { await hold.value } }
+}
+
+private extension MediaSessionProxy {
+    /// Blocks its thread on purpose: an `await` would let other calls in. The limit only keeps a
+    /// broken test from hanging.
+    func occupy(until gate: DispatchSemaphore, held: @Sendable () -> Void) -> Bool {
+        held()
+        return gate.wait(timeout: .now() + 30) == .success
     }
 }
 

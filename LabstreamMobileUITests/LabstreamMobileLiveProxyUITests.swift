@@ -5,6 +5,8 @@ import XCTest
 ///
 ///     scripts/fixture-simulator-check.py iphone --allow-simulator --only LabstreamMobileLiveProxyUITests/testEmbyResumedConversionStopsWithThePlayer
 ///
+/// Run one test at a time: Close saves the position, and only a new run rewinds it.
+///
 /// The film plays by way of `scripts/fault_proxy.py`, which lists every request the server gets and
 /// says which of them came through the app's proxy. An advancing clock does not prove the picture is
 /// right, so look at the screenshots: each frame shows the film's title and a clock.
@@ -21,24 +23,8 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
 
     @MainActor
     func testEmbyResumedConversionStopsWithThePlayer() throws {
-        try setFaults([])
-        // Drift Harbor is MPEG-2, so the server always converts it, and it starts at 4:00 of 10:00.
-        let app = try fixtureServerApp("emby", [
-            "--ui-testing-capture", "--ui-testing-open-item", "Drift Harbor",
-            "-homeMaxVideoBitrateKbps", "8000", "-remoteMaxVideoBitrateKbps", "8000", "-diagnosticLoggingEnabled", "YES"])
-        let url = try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-url")) + 1
-        let direct = try XCTUnwrap(URL(string: app.launchArguments[url]))
-        let token = try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-token")) + 1
-        app.launchArguments[url] = try fixtureServerValue("FAULTS", "emby") + direct.path
-        app.launch()
+        let (app, direct, token) = try resumeConvertedFilm()
         defer { app.terminate() }
-
-        let resume = app.buttons["Resume"].firstMatch
-        XCTAssertTrue(resume.waitForExistence(timeout: 45), "Drift Harbor opens partly watched")
-        resume.tap()
-        expectMoving(app, "resume", within: 225...300)
-        let proxied = try requests().filter { $0.isMedia && $0.client == "proxy" }
-        XCTAssertFalse(proxied.isEmpty, "the film plays through the app's proxy")
 
         try seek(app, to: 450)
         expectMoving(app, "seek", within: 400...520)
@@ -90,10 +76,56 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
         XCTAssertEqual(final.filter(\.isMedia).count, count, "media requests after the last Close")
         let devices = Set(final.compactMap { $0.query("DeviceId") })
         XCTAssertFalse(devices.isEmpty)
-        let busy = try sessions(direct, token: app.launchArguments[token]).filter {
+        let busy = try sessions(direct, token: token).filter {
             devices.contains($0.DeviceId ?? "") && ($0.NowPlayingItem != nil || $0.TranscodingInfo != nil)
         }
         XCTAssertTrue(busy.isEmpty, "\(busy.count) of the app's sessions still play or convert")
+    }
+
+    /// #524: a smoke check of Close straight after a seek. Segments are held, so the app is still
+    /// setting up the new stream. Nothing of the film may keep loading through the app's proxy. The
+    /// exact orders are tested in `PlaybackFormalModelFindingsTests`.
+    @MainActor
+    func testEmbyCloseStraightAfterASeekStopsTheProxy() throws {
+        let (app, _, _) = try resumeConvertedFilm()
+        defer { app.terminate() }
+        try setFaults([["path": "\\.ts", "delay": 15]])
+        // Before the point it resumed from, so it is never buffered and the app has to reopen.
+        try seek(app, to: 120)
+        closePlayer(app)
+        try setFaults([])
+        sleep(3) // Requests already on their way to the server when the player closed.
+        let closed = try requests()
+        sleep(20)
+        let after = try requests()
+        let late = after.dropFirst(closed.count).filter { $0.isMedia && $0.client == "proxy" }
+        XCTAssertTrue(late.isEmpty, "\(late.count) requests through the app's proxy after Close")
+        XCTAssertFalse(after.contains { $0.isMedia && $0.client == "proxy" && $0.open }, "a proxy request is still open")
+        checkpoint("emby-proxy-closed-after-seek")
+    }
+
+    /// Opens a film that Emby has to convert, resumes it partway through and checks that it plays
+    /// through the app's proxy. Also returns the server's own address and token.
+    @MainActor
+    private func resumeConvertedFilm() throws -> (app: XCUIApplication, server: URL, token: String) {
+        try setFaults([])
+        // Drift Harbor is MPEG-2, so the server always converts it, and it starts at 4:00 of 10:00.
+        let app = try fixtureServerApp("emby", [
+            "--ui-testing-capture", "--ui-testing-open-item", "Drift Harbor",
+            "-homeMaxVideoBitrateKbps", "8000", "-remoteMaxVideoBitrateKbps", "8000", "-diagnosticLoggingEnabled", "YES"])
+        let url = try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-url")) + 1
+        let direct = try XCTUnwrap(URL(string: app.launchArguments[url]))
+        let token = try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-token")) + 1
+        app.launchArguments[url] = try fixtureServerValue("FAULTS", "emby") + direct.path
+        app.launch()
+
+        let resume = app.buttons["Resume"].firstMatch
+        XCTAssertTrue(resume.waitForExistence(timeout: 45), "Drift Harbor opens partly watched")
+        resume.tap()
+        expectMoving(app, "resume", within: 225...300)
+        let proxied = try requests().filter { $0.isMedia && $0.client == "proxy" }
+        XCTAssertFalse(proxied.isEmpty, "the film plays through the app's proxy")
+        return (app, direct, app.launchArguments[token])
     }
 
     // MARK: - Player

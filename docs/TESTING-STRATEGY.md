@@ -590,7 +590,10 @@ While writing a test, `--only testName` runs just that method, `--only Class/tes
 another class, and `--skip-build` reuses the last build. `LabstreamMobileLiveProxyUITests` runs only when
 named this way. It resumes a converted Emby film through the app's local playback proxy, seeks, changes
 quality and closes it while it waits for a segment, then checks that the server gets no more requests for
-it. The requests the server got and the app's diagnostic log are kept beside the screenshots. The Emby library has no album covers, so check music artwork on Plex or Jellyfin.
+it. `testEmbyCloseStraightAfterASeekStopsTheProxy` is a smoke check that closes the player
+as soon as a seek starts. Give each
+of the two its own run, because closing the film moves the point it resumes from and only a new run
+rewinds it. The requests the server got and the app's diagnostic log are kept beside the screenshots. The Emby library has no album covers, so check music artwork on Plex or Jellyfin.
 
 On iPhone, `testShowResumeFollowsWatchingOn…` plays part of an episode, then marks episodes and a season
 watched, on each server. On Apple TV, `testSteppingThroughEpisodesLoadsTheListOnce` lets one episode list
