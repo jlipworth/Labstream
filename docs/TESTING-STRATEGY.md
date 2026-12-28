@@ -611,7 +611,7 @@ returns the rules with the uses left, so a test can check that its fault happene
 every request that arrived, and whether the app, AVPlayer or the app's local playback proxy sent it. The Apple TV tests use
 the rules to check Retry on Home and in Search, moving on while a library page loads, stepping to an episode
 that loads slowly or not at all, and Back and Play/Pause while a video prepares. The iPhone and iPad
-tests use them to fail Emby's first `PlaybackInfo`.
+tests use them to fail Emby's first `PlaybackInfo`, when a film opens and when a download starts.
 
 On iPhone, iPad and Apple TV they also check that Play and Mark Watched say when an item's details
 can't be loaded. The page reuses details for ten seconds, so those tests wait before pressing a button.

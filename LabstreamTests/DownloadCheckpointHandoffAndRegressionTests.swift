@@ -245,7 +245,7 @@ struct P7MediaBrowserNegotiationTests {
             request: { URLRequest(url: url) },
             send: { request in
                 #expect(request.url == url)
-                return (payload, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                return payload
             }, decode: EmbyPlaybackInfoResponse.decode,
             decide: { try EmbyPlayback.downloadDecision(response: $0,
                 preferredMediaSourceId: "source-s", audioStreamIndex: 3) })
@@ -261,7 +261,7 @@ struct P7MediaBrowserNegotiationTests {
         await #expect(throws: EmbyPlaybackError.preferredMediaSourceUnavailable("missing")) {
             try await MediaBrowserDownloadNegotiator.negotiate(
                 request: { URLRequest(url: url) },
-                send: { _ in (payload, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!) },
+                send: { _ in payload },
                 decode: EmbyPlaybackInfoResponse.decode,
                 decide: { try EmbyPlayback.downloadDecision(response: $0, preferredMediaSourceId: "missing") })
         }
@@ -271,7 +271,7 @@ struct P7MediaBrowserNegotiationTests {
         await #expect(throws: DownloadManager.DownloadError.transferFailed("PlaybackInfo HTTP 403")) {
             try await MediaBrowserDownloadNegotiator.negotiate(
                 request: { URLRequest(url: url) },
-                send: { _ in (Data(), HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: nil)!) },
+                send: { _ in throw MediaBrowserRequestError.httpStatus(403) },
                 decode: { _ -> Int in Issue.record("HTTP failure reached decode"); return 0 },
                 decide: { $0 })
         }
