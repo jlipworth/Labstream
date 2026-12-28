@@ -33,9 +33,8 @@
 (*               negotiated    the server accepted it; the answer is on    *)
 (*                             its way back                                *)
 (*               standUp       await proxy.standUpLoopback                 *)
-(*               oldProxyStop  await oldProxy.stop(generation:), the       *)
-(*                             yield the stand-up is split at:             *)
-(*                             ProxyStandUp before, ProxyInstall after     *)
+(*               oldProxyStop  await oldProxy.stop(generation:) before the *)
+(*                             slot is written: only with FixProxySwap off *)
 (*               stopOwnProxy  await proxy.stop for the task's own proxy   *)
 (*               awaitReject   stopRejectedRemoteStream is waiting         *)
 (*   Cleanup   ProxyStopRuns (a pendingStopTasks entry stops a listener)   *)
@@ -117,10 +116,12 @@ CONSTANTS
         \* PlexSessionExpiryReopenPolicy.evaluate consumes the allowance on
         \* .reopen (isArmed = false).  FALSE: every expiry reopens.
 
-    \* Proposed fixes.  FALSE is the code as it stands.
-    FixProxyRecheck,
-        \* re-check the generation after `await oldProxy.stop` and stop
-        \* the new proxy instead of installing it
+    \* Proposed fixes.  FALSE is the code as it stands unless noted.
+    FixProxySwap,
+        \* a stand-up checks the generation, queues the old proxy's stop
+        \* and writes the slot in one step.  Shipping since #524: TRUE is
+        \* the code as it stands; FALSE awaited the old proxy's stop
+        \* between the check and the write.
     FixJoinCancelledTasks,
         \* every playbackTask?.cancel() also appends `await task.value`
         \* to pendingStopTasks, as surfaceFailure does
@@ -157,7 +158,7 @@ ASSUME /\ MaxUserActions \in Nat
                     RestartsRefillBudget, StartupRetryOneShot,
                     CleanupClearsProxySlot, CloseSendsFinalStop,
                     RetryJoinsPendingStops, CancelDropsAnswer,
-                    FixProxyRecheck,
+                    FixProxySwap,
                     FixJoinCancelledTasks, FixSettleSurvivesAttach,
                     FixRestartResetsStopLatch, FixRetryBailClearsTask} :
               b \in BOOLEAN
@@ -244,15 +245,13 @@ IsRTask(t) ==
     /\ t.inc \in Gens /\ t.px \in Gens /\ t.old \in Gens
     /\ t.rb \in BOOLEAN
 
-\* A fencing break: its kind and, for a proxy the yield race touched, the
-\* generation of that proxy (0 otherwise).
+\* A fencing break: its kind, with 0 for "no session".
 B(kind) == <<kind, 0>>
 \* A session whose answer was lost to cancellation is marked with its id
 \* (ids are never reused here, so the id names the job).
 BreachKinds ==
-    ({"staleAttach", "staleSeekRelease", "staleResume", "retryBeforeJoin",
-      "yieldRace"} \X {0})
-    \cup ({"racedProxy"} \X ProxyGens)
+    ({"staleAttach", "staleSeekRelease", "staleResume", "retryBeforeJoin"}
+     \X {0})
     \cup ({"lostAnswer"} \X SessionIds)
 
 \* At most one hold generation per user action plus one at a restart
@@ -347,13 +346,6 @@ StopWaitOver(c, s, i) ==
 
 -----------------------------------------------------------------------------
 (* Pieces shared by several actions                                        *)
-
-\* The breach set after the current task is cancelled: cancelling it at
-\* the `await oldProxy.stop` yield is the race of suspect 1.
-CancelBreach(c) ==
-    IF task[c] # NoTask /\ task[c].pc = "oldProxyStop"
-    THEN breach[c] \cup {B("yieldRace"), <<"racedProxy", task[c].px>>}
-    ELSE breach[c]
 
 \* The ticket the proposed fix adds when a task is cancelled.
 CancelJoin(c) ==
@@ -467,7 +459,7 @@ Terminal(c, inTask, join, send) ==
     /\ settle' = Upd(settle, c, 0)
     /\ PlanReset(c)
     /\ playing' = Upd(playing, c, FALSE)
-    /\ breach' = Upd(breach, c, IF inTask THEN breach[c] ELSE CancelBreach(c))
+    /\ UNCHANGED breach
 
 \* surfaceFailure, past its `guard !playbackError.isFailed`.  Playback
 \* stays open, so the bound keeps a generation for the Close after it.
@@ -498,12 +490,18 @@ Attach(c, t, proxyNew) ==
     /\ cur' = Upd(cur, c, [sid |-> t.sid, inc |-> t.inc, stopped |-> FALSE])
     /\ failed' = Upd(failed, c, FALSE)
     /\ playing' = Upd(playing, c, ~paused[c])
+    \* A proxy this stand-up takes out of the slot gets its stop queued.
+    \* With the fix off the task has already awaited that stop.
     /\ proxy' = Upd(proxy, c, proxyNew)
+    /\ pendingStops' = Upd(pendingStops, c,
+           pendingStops[c]
+           \cup (IF FixProxySwap /\ proxy[c].slot \notin {0, proxyNew.slot}
+                 THEN {ProxyStopTicket(proxy[c].slot)} ELSE {}))
     /\ EndTask(c, t)
     /\ breach' = Upd(breach, c,
            IF IsCurrentTask(c, t) THEN breach[c]
            ELSE breach[c] \cup {B("staleAttach")})
-    /\ UNCHANGED <<serverVars, budget, paused, pendingStops, jellyfinWindow,
+    /\ UNCHANGED <<serverVars, budget, paused, jellyfinWindow,
                    life, latch, retryGen, seekDone, resumeGen, resumeDone,
                    wantPause, pendingTarget, startupArmed, rung, abrLeft, autoRun,
                    seekRun, userLeft, starts>>
@@ -562,7 +560,7 @@ UserQuality(c) ==
     /\ retryGen' = Upd(retryGen, c, 0)
     /\ latch' = Upd(latch, c,
            IF FixRestartResetsStopLatch THEN FALSE ELSE latch[c])
-    /\ breach' = Upd(breach, c, CancelBreach(c))
+    /\ UNCHANGED breach
     /\ failed' = Upd(failed, c, KeepOverlayErrorDuringRestart /\ failed[c])
     /\ UNCHANGED paused
 
@@ -652,7 +650,7 @@ RetryProceeds(c) ==
     /\ failed' = Upd(failed, c, FALSE)
     /\ paused' = Upd(paused, c, RetryPreservesPause /\ paused[c])
     /\ breach' = Upd(breach, c,
-           CancelBreach(c)
+           breach[c]
            \cup (IF PendingStopsJoined(c) THEN {} ELSE {B("retryBeforeJoin")}))
     /\ UNCHANGED userLeft
 
@@ -730,7 +728,7 @@ StallWatchdog(c) ==
             /\ rung' = Upd(rung, c, rung[c] - 1)
             /\ abrLeft' = Upd(abrLeft, c, abrLeft[c] - 1)
             /\ autoRun' = Upd(autoRun, c, autoRun[c] + 1)
-            /\ breach' = Upd(breach, c, CancelBreach(c))
+            /\ UNCHANGED breach
             /\ UNCHANGED <<failed, paused, latch, retryGen, userLeft>>
        ELSE SurfaceFailure(c, FALSE)
 
@@ -747,7 +745,7 @@ StartupDeadline(c) ==
             /\ PlanReset(c)
             /\ startupArmed' = Upd(startupArmed, c, ~StartupRetryOneShot)
             /\ autoRun' = Upd(autoRun, c, autoRun[c] + 1)
-            /\ breach' = Upd(breach, c, CancelBreach(c))
+            /\ UNCHANGED breach
             /\ UNCHANGED <<failed, paused, latch, retryGen, userLeft, rung, abrLeft>>
        ELSE SurfaceFailure(c, FALSE)
 
@@ -769,7 +767,7 @@ AbrSwitch(c) ==
     /\ rung' = Upd(rung, c, rung[c] + 1)
     /\ abrLeft' = Upd(abrLeft, c, abrLeft[c] - 1)
     /\ autoRun' = Upd(autoRun, c, autoRun[c] + 1)
-    /\ breach' = Upd(breach, c, CancelBreach(c))
+    /\ UNCHANGED breach
     /\ UNCHANGED <<failed, paused, latch, retryGen, userLeft>>
 
 \* The Plex session-expiry one-shot (attemptSessionExpiredReopen, commit
@@ -816,7 +814,7 @@ SessionExpiredReopen(c) ==
             /\ retryGen' = Upd(retryGen, c, 0)
             /\ latch' = Upd(latch, c,
                    IF FixRestartResetsStopLatch THEN FALSE ELSE latch[c])
-            /\ breach' = Upd(breach, c, CancelBreach(c))
+            /\ UNCHANGED breach
             /\ expiryArmed' = Upd(expiryArmed, c, ~ExpiryOneShot)
             /\ healthyTicks' = Upd(healthyTicks, c, 0)
             /\ UNCHANGED sawPlayback
@@ -988,7 +986,7 @@ SeekSettle(c) ==
                    IF budget[c] > 0 THEN budget[c] - 1 ELSE 0)
             /\ seekRun' = Upd(seekRun, c, seekRun[c] + 1)
             /\ pendingTarget' = Upd(pendingTarget, c, FALSE)
-            /\ breach' = Upd(breach, c, CancelBreach(c))
+            /\ UNCHANGED breach
             /\ UNCHANGED <<failed, paused, latch, retryGen, startupArmed,
                            rung, abrLeft, autoRun, userLeft>>
 
@@ -1067,9 +1065,10 @@ TaskResume(c, t) ==
             THEN Reject(c, t, proxy[c], breach[c])
             ELSE Attach(c, t, proxy[c])
 
-\* ProxyStandUp, first half: standUpLoopback returns with the listener
-\* bound.  A cancelled task stops it.  A current one installs it at once
-\* when the slot is empty, and otherwise awaits oldProxy.stop.
+\* standUpLoopback returns with the listener bound.  A cancelled task
+\* stops it.  A current one installs it at once, and Attach queues the
+\* stop of the proxy it replaces.  With the fix off, a current task that
+\* found a proxy in the slot awaited oldProxy.stop first.
 ProxyStandUp(c, t) ==
     /\ t \in Running(c)
     /\ t.pc = "standUp"
@@ -1079,7 +1078,7 @@ ProxyStandUp(c, t) ==
             /\ proxy' = Upd(proxy, c, listening)
             /\ UNCHANGED <<serverVars, gen, itemGen, item, seekHold, budget,
                            paused, pendingStops, jellyfinWindow, ownVars>>
-       ELSE IF proxy[c].slot = 0
+       ELSE IF proxy[c].slot = 0 \/ FixProxySwap
        THEN Attach(c, t, [listening EXCEPT !.slot = t.gen])
        ELSE /\ SetTask(c, t, [t EXCEPT !.pc = "oldProxyStop", !.px = t.gen,
                                        !.old = proxy[c].slot])
@@ -1087,28 +1086,16 @@ ProxyStandUp(c, t) ==
             /\ UNCHANGED <<serverVars, gen, itemGen, item, seekHold, budget,
                            paused, pendingStops, jellyfinWindow, ownVars>>
 
-\* ProxyStandUp, second half: the task resumes after
-\* `await oldProxy.stop(generation:)` and writes remoteHLSProxy with no
-\* check in between.  The next check is the caller's, after the write.
+\* The code before #524: the task resumes after `await oldProxy.stop` and
+\* writes remoteHLSProxy with no check in between, over a cleared slot or
+\* a newer task's proxy.  The next check is the caller's, after the write.
 ProxyInstall(c, t) ==
     /\ t \in Running(c)
     /\ t.pc = "oldProxyStop"
-    /\ LET oldGone == [proxy[c] EXCEPT !.live = @ \ {t.old}]
-           installed == [oldGone EXCEPT !.slot = t.px]
+    /\ LET installed == [slot |-> t.px, live |-> proxy[c].live \ {t.old}]
        IN IF IsCurrentTask(c, t)
           THEN Attach(c, t, installed)
-          ELSE IF FixProxyRecheck
-          THEN /\ SetTask(c, t, [t EXCEPT !.pc = "stopOwnProxy"])
-               /\ proxy' = Upd(proxy, c, oldGone)
-               /\ UNCHANGED <<serverVars, gen, itemGen, item, seekHold,
-                              budget, paused, pendingStops, jellyfinWindow,
-                              ownVars>>
-          ELSE \* The late write.  A proxy another task put in the slot
-               \* meanwhile loses it, and is marked with the raced one.
-               Reject(c, t, installed,
-                      breach[c] \cup
-                          (IF proxy[c].slot \in {0, t.old} THEN {}
-                           ELSE {<<"racedProxy", proxy[c].slot>>}))
+          ELSE Reject(c, t, installed, breach[c])
 
 \* A cancelled task's own proxy has stopped; its result is rejected.
 ProxyOwnStopped(c, t) ==
@@ -1317,32 +1304,16 @@ NeverEvicted ==
 
 \* Every listener is the one in the slot or is being stopped, and the
 \* slot is empty after Close and while a failure is showing.
-\* X is a set of listeners left out of the judgement.
-ListenersAccounted(c, X) ==
-    \A g \in proxy[c].live \ X :
-        \/ g = proxy[c].slot
-        \/ ProxyStopTicket(g) \in pendingStops[c]
-        \/ \E t \in Running(c) :
-              \/ t.pc \in {"oldProxyStop", "stopOwnProxy"} /\ t.px = g
-              \/ t.pc = "oldProxyStop" /\ t.old = g
-NoProxyAfterCleanup(c, X) ==
-    life[c] \in {"closing", "closed"} \/ failed[c] =>
-        proxy[c].slot \in {0} \cup X
-
 ProxyOwnership ==
     \A c \in Controllers :
-        ListenersAccounted(c, {}) /\ NoProxyAfterCleanup(c, {})
-
-\* The proxies the yield race touched: one a task had stood up when it
-\* was cancelled while suspended at `await oldProxy.stop`, and one that
-\* task's late write then pushed out of the slot.
-Raced(c) == {g \in ProxyGens : <<"racedProxy", g>> \in breach[c]}
-
-\* What the code as it stands keeps: the same for every listener but
-\* those.  Any other listener is still held to the full property.
-ProxyOwnershipOutsideYieldRace ==
-    \A c \in Controllers :
-        ListenersAccounted(c, Raced(c)) /\ NoProxyAfterCleanup(c, Raced(c))
+        /\ \A g \in proxy[c].live :
+              \/ g = proxy[c].slot
+              \/ ProxyStopTicket(g) \in pendingStops[c]
+              \/ \E t \in Running(c) :
+                    \/ t.pc \in {"oldProxyStop", "stopOwnProxy"} /\ t.px = g
+                    \/ t.pc = "oldProxyStop" /\ t.old = g
+        /\ life[c] \in {"closing", "closed"} \/ failed[c] =>
+              proxy[c].slot = 0
 
 \* Every session a request of c's created is the one playing, has had a
 \* stop sent, or is in the hands of a task that will attach or stop it;
@@ -1388,29 +1359,27 @@ JoinCoversCleanup ==
 (* Liveness, under FairSpec                                                *)
 
 \* After Close every task returns, the joined cleanup finishes, every
-\* session has had a stop sent and no listener but those in X is left.
-CleanedUp(c, X) ==
+\* session has had a stop sent and no listener is left.
+CleanedUp(c) ==
     /\ unwinding[c] = {}
     /\ PendingStopsJoined(c)
     /\ \A j \in JobsOf(c) : SentStopFor(c, j[1], j[2])
-    /\ proxy[c].live \subseteq X
+    /\ proxy[c].live = {}
 
-\* The code does not keep this with proxies (suspect 1; see
-\* Finding-ProxyAfterCleanup-Liveness).
 CloseCleansUp ==
-    \A c \in Controllers : life[c] = "closed" ~> CleanedUp(c, {})
+    \A c \in Controllers : life[c] = "closed" ~> CleanedUp(c)
 
-\* CloseCleansUp and AbandonedSessionStopped scoped for Raced(c) and
+\* CloseCleansUp and AbandonedSessionStopped scoped for
 \* CancelDropsAnswer = TRUE: a session in LostAnswer(c) is excused (nobody
 \* holds its id to stop it; Finding-CancelledReopenLosesAnswer), every other
 \* session is held to the full property.
-CleanedUpL(c, X) ==
+CleanedUpL(c) ==
     /\ unwinding[c] = {}
     /\ PendingStopsJoined(c)
     /\ \A j \in JobsOf(c) : SentStopFor(c, j[1], j[2]) \/ j[1] \in LostAnswer(c)
-    /\ proxy[c].live \subseteq X
-CloseCleansUpOutsideRaceAndLost ==
-    \A c \in Controllers : life[c] = "closed" ~> CleanedUpL(c, Raced(c))
+    /\ proxy[c].live = {}
+CloseCleansUpOutsideLost ==
+    \A c \in Controllers : life[c] = "closed" ~> CleanedUpL(c)
 AbandonedSessionStoppedOutsideLost ==
     \A c \in Controllers :
         []<>(\A j \in JobsOf(c) : SentStopFor(c, j[1], j[2]) \/ IsCur(c, j) \/ j[1] \in LostAnswer(c))

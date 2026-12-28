@@ -809,6 +809,10 @@ extension PlaybackController {
         }
     }
 
+    /// Stand up `proxy` and make it this playback's proxy, or stop it if the attempt is no longer
+    /// current. Nothing may be awaited between the check and the write: Close, a failure or a newer
+    /// restart in such a gap left a proxy without an owner (#524). Whoever takes a proxy out of the
+    /// slot stops it.
     func installRemoteHLSProxy(_ proxy: MediaSessionProxy,
                                forStream url: URL,
                                generation: Int) async throws -> URL? {
@@ -817,9 +821,7 @@ extension PlaybackController {
             await proxy.stop(generation: handle.generation)
             return nil
         }
-        if let oldProxy = remoteHLSProxy, let oldGeneration = remoteHLSProxyGeneration {
-            await oldProxy.stop(generation: oldGeneration)
-        }
+        stopRemoteHLSProxyIfNeeded()
         remoteHLSProxy = proxy
         remoteHLSProxyGeneration = handle.generation
         return handle.localURL

@@ -23,7 +23,7 @@ does not prove that a server process exited.
 
 | Issue | Finding | Kind | Status |
 | --- | --- | --- | --- |
-| #524 | A restart can install a proxy after cleanup, leaking a listener or leaving playback without an owner | unconditional | open, pinned |
+| #524 | A restart can install a proxy after cleanup, leaking a listener or leaving playback without an owner | unconditional | **fixed** |
 | #525 | A cancelled Plex start can outlive Close and start a transcode after the stop | unconditional | open, not pinnable hermetically |
 | #526 | Retry stops responding after a quality change from the error overlay | unconditional | **fixed** |
 | #527 | Close sends no Plex stop after a restart from the error overlay | unconditional | **fixed** |
