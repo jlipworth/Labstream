@@ -51,7 +51,7 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
             let answer = fetch(try XCTUnwrap(list.url))
             XCTAssertEqual(answer.status, 200, "the server lists its transcodes")
             let text = String(decoding: answer.body, as: UTF8.self)
-            return (started, started.filter { text.contains("/transcode/sessions/\($0)") })
+            return (started, started.filter { text.contains("key=\"\($0)\"") })
         }
 
         let resume = app.buttons["Resume"].firstMatch
