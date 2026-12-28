@@ -87,19 +87,23 @@ extension LabstreamMobileLiveFixtureServerUITests {
         return Array(all.dropFirst(film.earlierRequests))
     }
 
+    private struct TimedOut: Error, CustomStringConvertible { let description: String }
+
     @MainActor
     private func waitUntil(_ what: String, seconds: Int = 60, _ done: () async throws -> Bool) async throws {
         for _ in 0..<(seconds * 2) {
             if try await done() { return }
             try await Task.sleep(for: .milliseconds(500))
         }
-        XCTFail("timed out waiting until \(what)")
+        throw TimedOut(description: what)
     }
 
     @MainActor
     private func openFilm(_ backend: String, _ title: String, kbps: String) async throws -> (XCUIApplication, Film) {
         let app = try fixtureServerApp(backend, ["--ui-testing-open-item", title, "-homeMaxVideoBitrateKbps", kbps,
                                                  "-remoteMaxVideoBitrateKbps", kbps])
+        // Stopping at a failure can hang an async test before its teardown. Timeouts throw instead.
+        continueAfterFailure = true
         var film = try await Film(backend, title, arguments: app.launchArguments)
         try await film.rewind()
         addTeardownBlock { [film] in try await film.rewind() }
@@ -120,11 +124,12 @@ extension LabstreamMobileLiveFixtureServerUITests {
 
     /// Waits for a report from a session other than `previous`, at or past `position`, and then until
     /// the server's own position moves on from there, which only that session's next report can do.
-    /// Then checks the count. The app reports every server stream as `Transcode`, so
-    /// `copiesVideo` asks the server's conversion job whether this is a remux.
+    /// Then checks the count. The app reports every server stream as `Transcode`, so `copiesVideo`
+    /// tells a remux from a conversion by the server's own job. Emby forgets a job once it is done,
+    /// which takes a moment for a short film, so there may be none left to check.
     @MainActor
     private func assertPlaying(_ film: Film, after previous: String?, plays: Int, from position: Int = 0,
-                               copiesVideo: Bool, _ step: String) async throws -> String {
+                               method: String = "Transcode", copiesVideo: Bool? = nil, _ step: String) async throws -> String {
         var report: Request?
         try await waitUntil("\(film.backend) \(step): the new session reports") {
             report = try await requests(film).last { $0.isStart || $0.isProgress }
@@ -136,12 +141,17 @@ extension LabstreamMobileLiveFixtureServerUITests {
             shown = try await film.playing().first { $0.seconds > latest.position ?? 0 }
             return shown != nil
         }
-        XCTAssertEqual(shown?.TranscodingInfo?.IsVideoDirect, copiesVideo, "\(film.backend) \(step): remux")
-        XCTAssertEqual(shown?.PlayState?.PlayMethod, latest.play_method, "\(film.backend) \(step): play method")
+        XCTAssertEqual(latest.play_method, method, "\(film.backend) \(step): reported play method")
+        let job = shown?.TranscodingInfo
+        if job != nil || method == "DirectPlay" {
+            XCTAssertEqual(shown?.PlayState?.PlayMethod, method, "\(film.backend) \(step): shown play method")
+            XCTAssertEqual(job?.IsVideoDirect, copiesVideo, "\(film.backend) \(step): copies the video")
+        }
         let count = try await film.watched().PlayCount
         print("PLAYS \(film.backend) \(step): \(count) plays, "
               + "reported \(latest.play_method ?? "?") at \(latest.position ?? -1)s, "
-              + "shown \(shown?.PlayState?.PlayMethod ?? "?") at \(shown?.seconds ?? -1)s")
+              + "shown \(shown?.PlayState?.PlayMethod ?? "?") at \(shown?.seconds ?? -1)s, "
+              + (job.map { "job copies video: \($0.IsVideoDirect.map(String.init) ?? "?")" } ?? "no job"))
         XCTAssertEqual(count, plays, "\(film.backend) \(step): plays")
         checkpoint("\(film.backend)-plays-\(step)")
         return try XCTUnwrap(latest.session)
@@ -181,6 +191,24 @@ extension LabstreamMobileLiveFixtureServerUITests {
         pressPlay(in: app)
         session = try await assertPlaying(film, after: session, plays: 2, copiesVideo: true, "opened-again")
         try await assertClosed(app, film, session: session, plays: 2)
+    }
+
+    @MainActor
+    func testJellyfinCountsOnePlayFromDirectPlayToConversion() async throws { try await directToConversion("jellyfin") }
+
+    @MainActor
+    func testEmbyCountsOnePlayFromDirectPlayToConversion() async throws { try await directToConversion("emby") }
+
+    /// Amber Coast is an MP4 that plays directly until the quality is lowered.
+    @MainActor
+    private func directToConversion(_ backend: String) async throws {
+        let (app, film) = try await openFilm(backend, "Amber Coast", kbps: "20000")
+        defer { app.terminate() }
+        pressPlay(in: app)
+        var session = try await assertPlaying(film, after: nil, plays: 1, method: "DirectPlay", "direct")
+        choosePlayerOption(app.buttons["playback.quality.3000"].firstMatch, from: "Quality", in: app)
+        session = try await assertPlaying(film, after: session, plays: 1, copiesVideo: false, "converted")
+        try await assertClosed(app, film, session: session, plays: 1)
     }
 
     @MainActor

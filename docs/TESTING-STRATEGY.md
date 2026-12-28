@@ -614,9 +614,9 @@ the rules to check Retry on Home and in Search, moving on while a library page l
 that loads slowly or not at all, and Back and Play/Pause while a video prepares. The iPhone and iPad
 tests use them to fail Emby's first `PlaybackInfo`.
 
-The `…CountsOnePlayThrough…` tests read the play count from Jellyfin and Emby after a track change, a
+The `…CountsOnePlay…` tests read the play count from Jellyfin and Emby after a track change, a
 quality change, jumps, a start report that the server refused, and Retry. Each viewing must add one play.
-They use Fen Light and Dusk Meridian, and put those two films' watch state back afterwards.
+They use Amber Coast, Fen Light and Dusk Meridian, and put those films' watch state back afterwards.
 
 On iPhone, iPad and Apple TV they also check that Play and Mark Watched say when an item's details
 can't be loaded. The page reuses details for ten seconds, so those tests wait before pressing a button.
