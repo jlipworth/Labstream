@@ -796,6 +796,12 @@ Where a current topic page owns the invariant, the bullet points there instead o
   serves real MPEG-TS only from that offset forward; earlier segments are 188-byte PAT-only stubs,
   which is why a deep seek on a primed session stalls. Splicing segments from a second session
   without reloading the item was tried and removed after it drove retry storms.
+- **A master playlist must declare PQ video, but a media playlist need not.** On OS 27 (Mac, and iPhone,
+  Apple TV and visionOS simulators), a master without `VIDEO-RANGE` fails with `CoreMediaErrorDomain -12927`
+  when its H.264 or HEVC video is marked PQ. Declaring `VIDEO-RANGE=PQ` helps only where
+  `AVPlayer.eligibleForHDRPlayback` is true, else it fails with `AVFoundationErrorDomain -11868`. Adding an
+  H.264 `CODECS` value to it fails everywhere (`-11848`). The same segments play with matching color when the
+  media playlist is opened directly (#680).
 - **macOS display scaling can gate HDR eligibility.** A bounded macOS 27 beta display check found
   that default scaling exposed a stable HDR switch where a higher scaled mode did not. Enabling HDR
   made AVPlayer eligible and raised potential EDR above 1; lowering refresh alone did not. This is
@@ -988,7 +994,9 @@ branch drift, 4 pending at timeout (or `--once`). No remote pipeline is restarte
 `scripts/xcodebuild-versioned.sh` acquires an OS-backed lock for the Xcode command.
 The four `agent-*-run.sh` platform runners hold the same lease across build, install,
 UI work and teardown. Nested calls reuse an inherited descriptor; the bounded runner
-and native matrix preserve it. This supplements, rather than replaces, simulator
+and native matrix preserve it. Python's `subprocess` closes it by default, so a Python job must
+start nested calls with `close_fds=False`. Without it, a nested call exits 2 at once, because it
+would otherwise wait for its own job. This supplements, rather than replaces, simulator
 identity and sole-booted checks. Manually booted simulators still need the usual lease
 coordination; commands bypassing these wrappers do not participate.
 

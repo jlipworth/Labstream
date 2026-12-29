@@ -230,17 +230,20 @@ struct PlaybackFormalModelFindingsTests {
     /// LateStartOutlivesStop (#525, fixed). Plex handles a `start.m3u8` even after the client
     /// cancelled it, so a stop that arrives first ends nothing. Close repeats its stop while a start
     /// is unanswered (`plex/Faithful-LateStartOutlivesStop-off.cfg`). The app sends the start for
-    /// Original quality. AVPlayer sends it for a capped one.
-    @Test("#525: Close repeats its stop while a start is unanswered", arguments: [0, 4000])
-    func closeRepeatsItsStopWhileAStartIsUnanswered(maxVideoBitrateKbps: Int) async throws {
+    /// Original quality and for a capped HDR film (#680). AVPlayer sends it for other capped films.
+    @Test("#525: Close repeats its stop while a start is unanswered",
+          arguments: [(0, "bt709"), (4000, "bt709"), (4000, "smpte2084")])
+    func closeRepeatsItsStopWhileAStartIsUnanswered(maxVideoBitrateKbps: Int, transfer: String) async throws {
+        let appSendsStart = maxVideoBitrateKbps == 0 || transfer != "bt709"
         let route = PlexFixtureRoute(videoDecision: maxVideoBitrateKbps == 0 ? "copy" : "transcode")
         route.hold([.start])
         let controller = makePlexController(route: route, maxVideoBitrateKbps: maxVideoBitrateKbps,
-                                            stopResendDelays: [0.05, 0.1])
+                                            stopResendDelays: [0.05, 0.1], transfer: transfer)
         controller.start()
         try #require(await eventually {
-            maxVideoBitrateKbps == 0 ? route.count(.start, .began) == 1 : controller.player.currentItem != nil
+            appSendsStart ? route.count(.start, .began) == 1 : controller.player.currentItem != nil
         }, "no start was sent")
+        #expect(!appSendsStart || controller.player.currentItem == nil, "the app's own start was not held")
         controller.stop()
         await controller.waitForPendingStopRequests()
         #expect(route.count(.stop, .began) == 3)
@@ -1172,11 +1175,16 @@ struct PlaybackFormalModelFindingsTests {
     /// Items never become ready here, so every Close would repeat its stop (#525). Only the tests
     /// for that pass delays.
     private func makePlexController(route: PlexFixtureRoute, maxVideoBitrateKbps: Int,
-                                    stopResendDelays: [TimeInterval] = []) -> PlaybackController {
+                                    stopResendDelays: [TimeInterval] = [],
+                                    transfer: String = "bt709") -> PlaybackController {
         let identity = ClientIdentity(clientIdentifier: "formal-model-fixture", product: "Labstream",
                                       version: "1", deviceName: "Test")
         let controller = PlaybackController(
-            item: MediaItem(ratingKey: "fixture", title: "Fixture", type: "movie", viewOffset: 120_000),
+            item: MediaItem(ratingKey: "fixture", title: "Fixture", type: "movie", viewOffset: 120_000, media: [
+                Media(id: 1, part: [Part(id: 10, key: "/part/10", streams: [
+                    PMSKit.Stream(id: 1, streamType: 1, codec: "hevc", colorTrc: transfer),
+                ])]),
+            ]),
             sessionSource: .plex(PlexPlaybackSession(server: URL(string: "https://192.0.2.10:32400")!,
                                                      token: "fixture-token")),
             identity: identity, client: PlexClient(session: route.session, identity: identity),

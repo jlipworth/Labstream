@@ -381,6 +381,10 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
       Vision policy using appropriate samples. Treat visual HDR/DV correctness as a physical
       display gate, especially on Apple Vision Pro.
 
+- [ ] **Plex, HDR film at a limited quality (#680):** choose 4 Mbps for an HDR10 film that Plex has to
+      convert. It must play, resume and seek with colors close to Original on an SDR and an HDR display.
+      Repeat with a Plex server that has HDR tone mapping turned on, and with a Dolby Vision film.
+
 ### Platform-specific video behavior
 
 - [ ] **visionOS:** Windowed playback remains interactive; entering user-visible Custom
