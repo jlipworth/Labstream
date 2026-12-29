@@ -3,9 +3,9 @@
 
     scripts/limit-test-run.py [--stall SECONDS] [--run SECONDS] -- xcodebuild test ...
 
-Xcode's per-test timeouts, which xcodebuild-versioned.sh turns on, end one hung app test and let the
-others go on. This is the limit for everything else: `swift test`, a run that hangs between tests,
-and a run that takes too long as a whole.
+Xcode's per-test timeouts, which xcodebuild-versioned.sh turns on for UI tests, end one hung UI test
+and let the others go on. This is the limit for everything else: hosted app tests, `swift test`, a
+run that hangs between tests, and a run that takes too long as a whole.
 
 It watches the output, which names every XCTest and Swift Testing test as it starts and ends. That
 works the same for both libraries, and for xcodebuild and `swift test`.
@@ -37,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bounded_process import terminate_process_group
 from xcode_lease import default_path, inherited
 
-# Longer than the 5 minutes that one hosted test allows itself, so that test can fail with its own message.
+# Longer than the `.timeLimit` of any hosted test, so that test can fail with its own message.
 STALL_LIMIT, RUN_LIMIT = 6 * 60, 20 * 60
 # One UI test can work for minutes, and a full UI suite takes much longer than a hosted one.
 UI_STALL_LIMIT, UI_RUN_LIMIT = 10 * 60, 30 * 60
