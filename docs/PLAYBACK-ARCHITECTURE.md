@@ -501,7 +501,19 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   matters only if the server hands out the same id again (#536).
 - The Plex final-stop latch is re-armed for every new transcode, so Close after a restart from the
   error overlay stops the replacement; a failure followed by Close with no restart still sends
-  exactly one stop.
+  exactly one stop, unless a start is unanswered.
+- Plex handles a `start.m3u8` even after the client cancelled it. A stop that arrives first gets a
+  404 and ends nothing, and the transcode then runs on with nobody watching, for over 55 seconds in a test (#525).
+  Only `start.m3u8` creates a session. A decision, or a late playlist or segment request, does not.
+  Close and a failure therefore send their stop at once. If a start was unanswered, they send the stop
+  again 1, 5, 15 and 30 seconds later, each with a ten-second limit (`PlexLateStartPolicy`). The
+  repeats name every session whose start may still arrive. The app's own start counts as answered when
+  its response arrives, and AVPlayer's when the item becomes ready. A start that a restart replaced
+  counts for 30 seconds. Retry does not wait for the repeats, and they cannot end its session, because
+  it has its own id (#529). A start handled more than 30 seconds after the stop, or while the app is
+  suspended, can still run until the server ends it.
+- One gap remains. If a replaced start arrives after the newer one, Plex ends the newer transcode. Its
+  segments then return 404, and the one-shot session-expiry reopen can recover.
 - On either MediaBrowser backend, a consent boundary awaits the old session stop before showing
   the choice, and cleans up any rejected newly negotiated session without attaching it.
   On Jellyfin the request records that stop against the old session as it hands it over, before

@@ -3,6 +3,7 @@
 \* MODELS: Labstream/Shared/Networking/PlexClient.swift
 \* MODELS: PMSKit/Sources/PMSKit/PlexSessionConfiguration.swift
 \* MODELS: PMSKit/Sources/PMSKit/Transcode/TranscodeRequest.swift
+\* MODELS: PMSKit/Sources/PMSKit/Transcode/PlexLateStartPolicy.swift
 \* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
 \* MODELS: Labstream/Shared/Player/PlaybackController+Recovery.swift
 \* MODELS: Labstream/Shared/Player/PlaybackRestartIntent.swift
@@ -104,6 +105,9 @@ CONSTANTS
         \* #530: a quality or track change while a failure shows joins
         \* pendingStopTasks first, as retry() does
     CloseSendsFinalStop,
+    CloseRepeatsStop,
+        \* #525: Close or a failure repeats its stop while a start is
+        \* unanswered.  FALSE is the old single stop
 
     FreshIdPerRestart,
         \* #529: renewPlexSession.  A stop then ends only jobs of the ids it
@@ -124,7 +128,8 @@ ASSUME /\ MaxUserActions \in Nat
                     WaitsForPreviousStop, BoundedStopWait,
                     DetachesBeforeStart, RetryJoinsPendingStops,
                     RetryNeedsConfirmedStop, FailureRestartJoinsPendingStops,
-                    CloseSendsFinalStop, FreshIdPerRestart, StartEndsOtherJobs,
+                    CloseSendsFinalStop, CloseRepeatsStop, FreshIdPerRestart,
+                    StartEndsOtherJobs,
                     FixRestartResetsStopLatch} :
               b \in BOOLEAN
        /\ ConsentPossible \in BOOLEAN
@@ -192,13 +197,14 @@ IsPTask(t) ==
 \* change while a failure shows, FailureRestartJoinsPendingStops); `warmArmed` is
 \* ~startupDeadlineRetryAttempted; `consent` is
 \* videoTranscodeConsent.generation (0 for nil); `approved` is
-\* videoTranscodeApprovedForCurrentItem; `unconf` is unconfirmedPlexStops.
+\* videoTranscodeApprovedForCurrentItem; `unconf` is unconfirmedPlexStops;
+\* `due` holds the sessions whose stop is to be repeated.
 StRecords ==
     [life : {"new", "open", "closed"}, failed : BOOLEAN, latch : BOOLEAN,
      retryGen : Gens, retryKind : {"retry", "restart"},
      warmArmed : BOOLEAN, userLeft : 0..MaxUserActions, abrLeft : 0..MaxAdaptations,
      consent : Gens, approved : BOOLEAN,
-     unconf : SUBSET Seqs,
+     unconf : SUBSET Seqs, due : SUBSET Seqs,
      failStop : StopIds \cup {NoStop}, restop : StopIds \cup {NoStop}]
 
 \* ghost[c].
@@ -218,12 +224,13 @@ StRecords ==
 \*   wrongKills  how a stop that ended a job it does not cover had been
 \*               left: "cancelled" or "live"
 \*   finalStop   the stop Close sent
+\*   repeats     the repeated stops (RepeatStop)
 KillKinds == {"cancelled", "live"}
 
 IsGhost(g) ==
     /\ DOMAIN g = {"issued", "landed", "itemSeq", "jobSeq", "build",
                    "jobBuild", "stopLog", "cancelled", "wrongKills",
-                   "finalStop"}
+                   "finalStop", "repeats"}
     /\ g.issued \in Seqs /\ g.landed \in Seqs /\ g.itemSeq \in Seqs
     /\ g.jobSeq \in [Incarnations -> Seqs]
     /\ g.build \in Seqs
@@ -234,6 +241,7 @@ IsGhost(g) ==
     /\ g.cancelled \subseteq StopIds
     /\ g.wrongKills \subseteq KillKinds
     /\ g.finalStop \in StopIds \cup {NoStop}
+    /\ g.repeats \subseteq StopIds
 
 \* A start request on the wire: its number, and the `build` it asks for.
 WireRecords == [seq : Seqs \ {0}, build : Seqs \ {0}]
@@ -255,7 +263,8 @@ Init ==
                 [life |-> "new", failed |-> FALSE, latch |-> FALSE,
                  retryGen |-> 0, retryKind |-> "retry", warmArmed |-> TRUE,
                  userLeft |-> MaxUserActions, abrLeft |-> MaxAdaptations, consent |-> 0,
-                 approved |-> FALSE, unconf |-> {}, failStop |-> NoStop, restop |-> NoStop]]
+                 approved |-> FALSE, unconf |-> {}, due |-> {},
+                 failStop |-> NoStop, restop |-> NoStop]]
     /\ wire = [c \in Controllers |-> {}]
     /\ ghost = [c \in Controllers |->
                    [issued |-> 0, landed |-> 0, itemSeq |-> 0,
@@ -263,7 +272,7 @@ Init ==
                     jobBuild |-> [g \in Incarnations |-> 0],
                     stopLog |-> {},
                     cancelled |-> {}, wrongKills |-> {},
-                    finalStop |-> NoStop]]
+                    finalStop |-> NoStop, repeats |-> {}]]
 
 -----------------------------------------------------------------------------
 (* Reading the controller                                                  *)
@@ -351,6 +360,13 @@ RestartCore(c, stopping, warm, ask) ==
     /\ ghost' = [ghost EXCEPT ![c].cancelled = @ \cup AbandonedStop(c, task[c])]
     /\ UNCHANGED <<serverVars, itemGen, pendingStops, idleVars>>
 
+\* sendTranscodeStop repeats its stop for the sessions whose start is
+\* unanswered, once per latch.
+DueAfter(c) ==
+    IF CloseRepeatsStop /\ ~st[c].latch
+    THEN st[c].due \cup {w.build : w \in WireAfterCancel(c)}
+    ELSE st[c].due
+
 \* What stop() and surfaceFailure share: the generation bump, the
 \* cancelled task, the detach and sendTranscodeStop.  `inTask`: the
 \* failure is raised by the current task, which then returns.  `join`:
@@ -384,6 +400,7 @@ Terminal(c, inTask, join, send) ==
 SurfaceFailure(c, inTask) ==
     /\ Terminal(c, inTask, TRUE, TRUE)
     /\ st' = [st EXCEPT ![c].failed = TRUE, ![c].latch = TRUE,
+                        ![c].due = DueAfter(c),
                         ![c].failStop =
                             IF st[c].latch THEN NoStop ELSE NewStopId(c)]
 
@@ -540,7 +557,34 @@ Close(c) ==
     /\ Terminal(c, FALSE, FALSE, CloseSendsFinalStop)
     /\ st' = [st EXCEPT
            ![c].life = "closed", ![c].retryGen = 0, ![c].restop = NoStop,
-           ![c].latch = CloseSendsFinalStop \/ @, ![c].consent = 0]
+           ![c].latch = CloseSendsFinalStop \/ @, ![c].consent = 0,
+           ![c].due = DueAfter(c)]
+
+\* The last repeat of a stop (PlexLateStartPolicy) after Close or a
+\* failure.  It names the sessions whose start was unanswered then.  The
+\* client cannot see a late start land.  That the schedule outlasts it is an
+\* assumption, made here by waiting until none of those starts is on the
+\* wire.  The earlier repeats end nothing this one would not, so they are
+\* left out.  Only Close's repeats are joined: Retry does not wait.
+RepeatAim(c) ==
+    LET G == {g \in 1..ghost[c].landed : ghost[c].jobBuild[g] \in st[c].due}
+    IN IF G = {} THEN Blank ELSE CHOOSE g \in G : \A h \in G : h <= g
+RepeatStop(c) ==
+    LET req == NextStopReq(c, Sid(c), RepeatAim(c))
+        id == <<req.gen, req.n>>
+        closed == st[c].life = "closed"
+    IN
+    /\ st[c].due # {}
+    /\ \A w \in wire[c] : w.build \notin st[c].due
+    /\ RecordStop(c, Sid(c), RepeatAim(c))
+    /\ pendingStops' = IF closed
+           THEN Upd(pendingStops, c, pendingStops[c] \cup {ServerStopTicket(req)})
+           ELSE pendingStops
+    /\ st' = [st EXCEPT ![c].due = {}]
+    /\ ghost' = [ghost EXCEPT
+           ![c].stopLog = @ \cup {[id |-> id, at |-> ghost[c].issued, names |-> st[c].due]},
+           ![c].repeats = @ \cup {id}]
+    /\ UNCHANGED <<gen, itemGen, item, task, unwinding, idleVars, wire>>
 
 \* The item fails or a watchdog fires: handlePlaybackFailure and the
 \* timeouts that end in surfaceFailure.
@@ -599,7 +643,7 @@ Decline(c) ==
     /\ st[c].consent # 0 /\ st[c].consent = gen[c]
     /\ Terminal(c, FALSE, TRUE, TRUE)
     /\ st' = [st EXCEPT ![c].failed = TRUE, ![c].latch = TRUE,
-                        ![c].consent = 0]
+                        ![c].due = DueAfter(c), ![c].consent = 0]
 
 -----------------------------------------------------------------------------
 (* The task                                                                *)
@@ -847,7 +891,7 @@ Next ==
     \/ \E c \in Controllers :
           \/ Start(c) \/ UserQuality(c) \/ Retry(c) \/ RetryProceeds(c)
           \/ RetryRestops(c) \/ RetryRestopConfirmed(c) \/ RetryRefused(c)
-          \/ Close(c) \/ Fail(c) \/ StartFails(c) \/ WarmRetry(c)
+          \/ Close(c) \/ RepeatStop(c) \/ Fail(c) \/ StartFails(c) \/ WarmRetry(c)
           \/ AbrSwitch(c) \/ PlayerNeedsConsent(c) \/ Approve(c) \/ Decline(c)
           \/ TaskStep(c)
           \/ ServerStarts(c)
@@ -946,10 +990,30 @@ FinalStopAcked(c) ==
 CleanAfterAckedClose ==
     \A c \in Controllers :
         (/\ st[c].life = "closed"
+         /\ st[c].due = {}
          /\ FinalStopAcked(c)
          /\ wire[c] = {}
          /\ InFlightFrom(c, Sid(c)) = {})
         => Live(c) = {}
+
+\* The same while a failure shows, once every stop is acknowledged.
+CleanAfterAckedFailure ==
+    \A c \in Controllers :
+        (/\ st[c].failed /\ task[c] = NoTask
+         /\ st[c].due = {} /\ wire[c] = {}
+         /\ \A r \in stopReqs : r.c = c => r.status = "acked")
+        => Live(c) = {}
+
+\* Negative witnesses: a repeated stop is what ends a job, after Close or
+\* while a failure shows.
+RepeatEndedJob(c) ==
+    \E id \in ghost[c].repeats, j \in JobsOf(c) :
+        /\ \E r \in StopReq(c, id) : r.status = "acked"
+        /\ id[1] = j /\ server[Sid(c)][j].endedBy = j
+NoRepeatAfterClose ==
+    \A c \in Controllers : ~(st[c].life = "closed" /\ RepeatEndedJob(c))
+NoRepeatAfterFailure ==
+    \A c \in Controllers : ~(st[c].failed /\ st[c].life = "open" /\ RepeatEndedJob(c))
 
 \* While the consent choice shows, nothing is attached and no job the
 \* client owns runs: "Stop any copy/audio-conversion job before

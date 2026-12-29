@@ -1475,6 +1475,8 @@ final class PlaybackController {
     /// transcode, so repeated teardowns (dismantle + explicit stop paths) send it exactly once.
     /// Cleared by `beginStreaming` when a new transcode is started (#527).
     var sentTranscodeStop = false
+    /// Which sessions' `start.m3u8` may still reach Plex after their stop (#525).
+    @ObservationIgnored var plexLateStart = PlexLateStartPolicy()
 
     /// Best-effort: tell PMS to kill this session's transcode job. HLS gives the
     /// server no end-of-playback signal, so skipping this orphans a live FFmpeg
@@ -1485,14 +1487,18 @@ final class PlaybackController {
     /// out on its own client bounded by `failedAttemptStopTimeout` rather than the control
     /// client's own timeout. A successful stop confirms cleanup. Rejection or transport failure
     /// marks it unconfirmed.
+    /// Plex may handle an unanswered start later, so the stops of such sessions are repeated (#525).
+    /// That is safe after a failure too: Retry starts a session of its own (#529).
     func sendTranscodeStop(tracksFailedAttempt: Bool = false) {
         guard isStreaming, !sentTranscodeStop, let server, let token else { return }
         sentTranscodeStop = true
-        for replaced in unconfirmedPlexStops where replaced != sessionID {
-            let stop = sendPlexStop(of: replaced, server: server, token: token)
-            // Close joins these too. Retry need not wait: its start has an id of its own.
-            if !tracksFailedAttempt { pendingStopTasks.append(stop) }
+        var stops = unconfirmedPlexStops.subtracting([sessionID]).map {
+            sendPlexStop(of: $0, server: server, token: token)
         }
+        let late = plexLateStart.takeUnansweredSessions(at: ProcessInfo.processInfo.systemUptime)
+        if !late.isEmpty { stops.append(repeatPlexStops(of: late, server: server, token: token)) }
+        // Close joins these too. Retry need not wait for them.
+        if !tracksFailedAttempt { pendingStopTasks += stops }
         if tracksFailedAttempt, let stop = plexFailedAttemptStop(timeout: failedAttemptStopTimeout) {
             trackFailedAttemptStop(stop)
             return
@@ -2133,6 +2139,7 @@ final class PlaybackController {
                 }
                 switch pItem.status {
                 case .readyToPlay:
+                    self.plexLateStart.startAnswered()
                     // Ready item = preparation over, even when a user pause means no
                     // timeControlStatus transition will ever arrive for this item.
                     self.endItemPreparation()

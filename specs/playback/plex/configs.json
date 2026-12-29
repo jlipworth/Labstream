@@ -31,7 +31,8 @@
       "CloseSendsFinalStop": "TRUE",
       "FixRestartResetsStopLatch": "TRUE",
       "FreshIdPerRestart": "TRUE",
-      "StartEndsOtherJobs": "FALSE"
+      "StartEndsOtherJobs": "FALSE",
+      "CloseRepeatsStop": "TRUE"
     },
     "invariants": [
       "TypeOK",
@@ -68,6 +69,17 @@
         "EnvFails": "FALSE"
       }
     },
+    "Current-LateStartAfterClose": {
+      "expect": "pass",
+      "note": "Close or a failure repeats its stop, so a start that lands after the first one is still stopped (#525), also one that a restart replaced.",
+      "constants": {
+        "MaxUserActions": "1",
+        "MaxGeneration": "11",
+        "LateStarts": "TRUE",
+        "RestartFromFailure": "TRUE"
+      },
+      "invariants": ["TypeOK", "CleanAfterAckedClose", "CleanAfterAckedFailure", "StopNeverKillsSuccessor"]
+    },
     "Current-RestartFromFailure": {
       "expect": "pass",
       "constants": { "MaxGeneration": "21", "MaxUserActions": "3", "RestartFromFailure": "TRUE" }
@@ -97,6 +109,11 @@
         "FreshIdPerRestart": "FALSE"
       },
       "invariants": ["LiveStopNeverKillsSuccessor"]
+    },
+    "Faithful-LateStartOutlivesStop-off": {
+      "expect": "violation CleanAfterAckedClose",
+      "constants": { "LateStarts": "TRUE", "CloseRepeatsStop": "FALSE" },
+      "invariants": ["CleanAfterAckedClose"]
     },
     "Faithful-RestartAfterFailureSkipsFinalStop-off": {
       "expect": "violation NoOrphans",
@@ -137,11 +154,6 @@
       "constants": { "LateStarts": "TRUE", "StartEndsOtherJobs": "TRUE" },
       "invariants": ["TypeOK"],
       "properties": ["OldStartSparesNewJob"]
-    },
-    "Finding-LateStartOutlivesStop": {
-      "expect": "violation CleanAfterAckedClose",
-      "constants": { "LateStarts": "TRUE" },
-      "invariants": ["CleanAfterAckedClose"]
     },
     "Finding-LateStartPilesUp": {
       "expect": "violation OneEncoder",
@@ -310,6 +322,21 @@
         "NoOrphans",
         "CleanAfterAckedClose"
       ]
+    },
+    "Witness-CloseRepeatsAfterLateStart": {
+      "expect": "violation NoRepeatAfterClose",
+      "constants": { "MaxUserActions": "0", "LateStarts": "TRUE" },
+      "invariants": ["TypeOK", "NoRepeatAfterClose"]
+    },
+    "Witness-FailureRepeatsAfterLateStart": {
+      "expect": "violation NoRepeatAfterFailure",
+      "constants": { "MaxUserActions": "0", "LateStarts": "TRUE" },
+      "invariants": ["TypeOK", "NoRepeatAfterFailure"]
+    },
+    "Faithful-FailureRepeatsStop-off": {
+      "expect": "violation CleanAfterAckedFailure",
+      "constants": { "MaxUserActions": "0", "LateStarts": "TRUE", "CloseRepeatsStop": "FALSE" },
+      "invariants": ["CleanAfterAckedFailure"]
     }
   }
 }

@@ -11,6 +11,22 @@ import os
 
 extension DownloadManager {
 
+    /// Send an Emby request that changes nothing, and once more if Emby answers HTTP 500.
+    ///
+    /// Emby can fail a request because the app dropped a different one (#709, #737). `mayRepeat` is
+    /// asked after the 500 and must say whether the caller still owns its row. Never use this for a
+    /// request that creates or deletes a Convert job: Emby can answer 500 and still have done it.
+    func sendEmbyRead(_ request: URLRequest, for ratingKey: String, phase: String,
+                      mayRepeat: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
+        try await MediaBrowserRequestExecutor(session: embyConvertSession).sendRepeatingServerError(request) {
+            guard mayRepeat() else { return false }
+            self.recordDownloadDiagnostic("downloads.emby_read_repeated", for: ratingKey, fields: [
+                "phase": .label(phase), "status_code": .int(500),
+            ])
+            return true
+        }
+    }
+
     /// Emby download entry point. Mirrors `downloadJellyfin`'s structure, with the Emby-specific
     /// corrections proven live against the worst-case MKV item:
     ///
@@ -149,7 +165,16 @@ extension DownloadManager {
                     audioStreamIndex: audioStreamIndex)
             }
             decision = try await MediaBrowserDownloadNegotiator.negotiate(
-                request: { infoReq }, send: { try await self.embyConvertSession.serverData(for: $0) },
+                request: { infoReq },
+                // A failed answer carries no play session and starts no encoder, so only the
+                // answer decoded here owns one (#737).
+                send: { request in
+                    try await self.sendEmbyRead(request, for: ratingKey, phase: "playback_info") {
+                        self.mediaBrowserSessionIsCurrent(backendSession)
+                            && self.startAttemptStillCurrent(startAttempt, backend: "Emby",
+                                                             phase: "playback_info_repeat")
+                    }
+                },
                 decode: EmbyPlaybackInfoResponse.decode,
                 decide: { try EmbyPlayback.downloadDecision(response: $0,
                     preferredMediaSourceId: embyMediaSourceHint, audioStreamIndex: audioStreamIndex) })

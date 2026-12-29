@@ -373,6 +373,7 @@ scripts/live-probe.sh --fixtures [probe-name]   # local fixture servers; every p
 - `decision` — universal-transcode decision wire shape.
 - `plex-browse` — sections, library browsing, and TV hierarchy decoding.
 - `plex-identity` — the server address test works without a token.
+- `plex-late-start` — a start Plex handles after Close's stop, and the repeated stops that end it (#525).
 - `plex-restart` — which transcode survives when a restart's stop arrives after its replacement (#529).
 - `plex-timeline` — progress round trip and transcode-session stop cleanup.
 - `playqueue-mutation` — ephemeral queue creation, play-next, and shuffle mutations.
@@ -456,3 +457,6 @@ them. Each no-ops when its environment is absent. Export the relevant ignored en
   configured item's conversion completes before the probe deletes the job, Emby leaves a rendered
   file beside the source media. Set it only with explicit approval from the server owner, and only
   for a long-running test item.
+- `EMBY_LIVE_DROP_SECONDS=30 swift test --package-path PMSKit --filter LiveEmbyDroppedRequestProbe` —
+  drops Emby reads and counts how often the next download `PlaybackInfo` fails because of it, with
+  and without the second request (#737). It stresses the server, so use a disposable one.

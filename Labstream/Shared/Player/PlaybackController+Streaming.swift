@@ -37,6 +37,7 @@ extension PlaybackController {
         // sent by surfaceFailure would suppress Close's stop for a transcode a quality/track change
         // started from the error overlay.
         sentTranscodeStop = false
+        plexLateStart.startReplaced(at: ProcessInfo.processInfo.systemUptime)
         playbackTask = Task { [weak self] in
             guard let self else { return }
             defer { self.endRestartInFlight(generation: generation) }
@@ -87,6 +88,25 @@ extension PlaybackController {
             guard await Self.firstResult(within: Self.plexStopTimeout, { (try? await client.send(req)) != nil })
             else { return }
             self?.unconfirmedPlexStops.remove(id)
+        }
+    }
+
+    /// Stop `sessions` again on `plexLateStart`'s schedule (#525).
+    func repeatPlexStops(of sessions: Set<String>, server: URL, token: String) -> Task<Void, Never> {
+        let requests = sessions.map {
+            TranscodeRequest.stop(server: server, token: token, identity: identity, sessionID: $0)
+        }
+        let client = self.client, delays = plexLateStart.resendDelays, timeout = Self.plexStopTimeout
+        recordPlaybackDiagnostic("playback.stop_resends_scheduled", fields: [
+            "count": .int(delays.count), "sessions": .int(requests.count),
+        ])
+        return Task.detached {
+            // Bounded, so an unreachable server cannot hold the task for long.
+            let bounded = client.withTimeoutBound(timeout)
+            defer { bounded.finishAndInvalidate() }
+            await PlexLateStartPolicy.resend(after: delays) {
+                for request in requests { _ = try? await bounded.send(request) }
+            }
         }
     }
 
@@ -344,14 +364,17 @@ extension PlaybackController {
         }
         var copyMaster: String?
         if maxVideoBitrateKbps <= 0 && !videoTranscodeApprovedForCurrentItem {
+            plexLateStart.startSent(session: sessionID)
             do {
                 let data = try await client.send(PlexRequest(url: streamURL, method: "GET",
                     headers: PlexHeaders.media(identity: identity, token: token)))
                 guard !Task.isCancelled, generation == playbackGeneration else { return }
+                plexLateStart.startAnswered()
                 copyMaster = String(data: data, encoding: .utf8)
                 directPlayFallbackArmed = true
             } catch {
                 guard !Task.isCancelled, generation == playbackGeneration else { return }
+                if case PlexError.http = error { plexLateStart.startAnswered() }
                 await requestVideoTranscodeConsent(resumeMs: resumeMs, generation: generation)
                 return
             }
@@ -388,6 +411,8 @@ extension PlaybackController {
         // header + first segment byte before attaching AVPlayer. Soft-fail: on timeout we
         // attach anyway and the error-log auto-retry below is the backstop.
         if maxVideoBitrateKbps <= 0 {
+            // With no master from above (an approved conversion), the prewarm requests start.m3u8.
+            if copyMaster == nil { plexLateStart.startSent(session: sessionID) }
             let prewarm = await HLSSessionPrewarmer.prewarm(
                 startURL: streamURL,
                 headers: PlexHeaders.media(identity: identity, token: token),
@@ -493,6 +518,7 @@ extension PlaybackController {
         let asset = AVURLAsset(url: streamURL, options: assetOptions)
         let playerItem = AVPlayerItem(asset: asset)
         guard !Task.isCancelled, generation == playbackGeneration else { return }
+        plexLateStart.startSent(session: sessionID) // AVPlayer requests start.m3u8 itself.
         load(playerItem, resumeOffsetMs: resumeMs)
     }
 

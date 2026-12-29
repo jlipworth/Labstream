@@ -40,6 +40,20 @@ Measured on PMS 1.43.6 for [#536](https://github.com/jlipworth/Labstream/issues/
 - PMS applies a stop whose connection the client already closed (`CancelledStopCanLand`).
 - A stop ends what runs under its id and nothing else. For an unknown id it answers 404.
 
+## A start that lands after its stop
+
+Close and a failure repeat their stop while a start is unanswered (#525, `CloseRepeatsStop`), including
+one that a restart replaced. The repeats name only those sessions, so none can end what Retry starts.
+
+- `Current-LateStartAfterClose` passes. `Faithful-LateStartOutlivesStop-off` and
+  `Faithful-FailureRepeatsStop-off` are the old single stop. The two `Witness-*RepeatsAfterLateStart`
+  configs show that a repeated stop is what ends a late job.
+- The model assumes that the last repeat is sent after the start lands. The app allows 30 seconds.
+- It also assumes that the app knows of every start on the wire. The app has to track each request that
+  can create a session: the copy lane's, the prewarm's and AVPlayer's.
+
+`scripts/live-probe.sh --fixtures plex-late-start` checks the order against a real server.
+
 ## Key properties
 
 - **Safety:** `OneEncoder`, `NoWrongKill`, `StopNeverKillsSuccessor`, `NoZombieItem`, `NoOrphans`, `CleanAfterAckedClose`, `ConsentBoundary`.
@@ -52,10 +66,10 @@ Measured on PMS 1.43.6 for [#536](https://github.com/jlipworth/Labstream/issues/
 
 List all configs with `scripts/check-tla-specs.sh --list --deep specs/playback/plex`.
 
-- `Current-*`, `Deep-BackToBack`, `Liveness-*`, `Faithful-*` (#527, #529, #530, #539), `Mutant-*`.
+- `Current-*`, `Deep-BackToBack`, `Liveness-*`, `Faithful-*` (#525, #527, #529, #530, #539), `Mutant-*`.
 - **Open findings (none reproduced against a live server; each has a `Finding-*.cfg`):**
   - `Finding-LateStartEndsNewJob`: the start of a restart that was itself replaced can arrive last and end the newer job, because a start ends the client's other transcode.
-  - `Finding-LateStartOutlivesStop` / `Finding-LateStartPilesUp` / `Finding-WarmStartAddsJob`: an in-flight start arriving after stop or warm startup retry can add/outlive a job.
+  - `Finding-LateStartPilesUp` / `Finding-WarmStartAddsJob`: an in-flight start or a warm startup retry can add a job. Plex 1.43.6 did not do this: a later start replaced the earlier transcode.
   - `Finding-ConsentShowsOverRunningJob`: copy-lane failure consent can surface over a running job.
 
 ## Scope limits
