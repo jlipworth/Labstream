@@ -12,7 +12,8 @@ scripts/check-tla-specs.sh --deep specs/playback/plex/Deep-BackToBack.cfg
 - **Swift coverage:** `PlaybackController` Plex `beginStreaming`/`startStreaming`/`stopPreviousTranscode`/retry/consent/failure paths, `PlexClient` (cancellation & recovery timeout), and `PlexSessionConfiguration`.
 - **Stop judgement:** a Plex stop carries only a `sessionID`. Each stop records the sessions it names and the number of starts sent before it; `StopNeverKillsSuccessor` fails if a stop ends a job started after the stop.
 - **Recent fixes verified:** #527 & #530 (failure-overlay restart joins `pendingStopTasks` and sends final stop), #539 (Retry re-sends an unconfirmed failure stop and requires HTTP confirmation, else LS-PB-008), #529 (`FreshIdPerRestart`: a new id for each restart, a stop nothing cancels, and a final stop that also names unconfirmed sessions).
-- **Simplification:** the final stop's requests, one per session, are a single request here and are answered together.
+- **Session change before the decision:** `TaskRenews` is its own step. If the decision then fails, the current session never existed, so every stop also names the unconfirmed older ones. `Current-RetryAfterLostStop` checks that Retry starts only once they are all stopped.
+- **Simplifications:** a stop's requests, one per session, are a single request here and are answered together. The app forgets a replaced start after 30 seconds; the model never does.
 
 ## Bitrate changes and late stops
 
@@ -45,7 +46,7 @@ Measured on PMS 1.43.6 for [#536](https://github.com/jlipworth/Labstream/issues/
 Close and a failure repeat their stop while a start is unanswered (#525, `CloseRepeatsStop`), including
 one that a restart replaced. The repeats name only those sessions, so none can end what Retry starts.
 
-- `Current-LateStartAfterClose` passes. `Faithful-LateStartOutlivesStop-off` and
+- `Current-LateStartAfterClose` and, with lost stops, `Current-LateStartLostStop` pass. `Faithful-LateStartOutlivesStop-off` and
   `Faithful-FailureRepeatsStop-off` are the old single stop. The two `Witness-*RepeatsAfterLateStart`
   configs show that a repeated stop is what ends a late job.
 - The model assumes that the last repeat is sent after the start lands. The app allows 30 seconds.
@@ -56,6 +57,7 @@ one that a restart replaced. The repeats name only those sessions, so none can e
 
 ## Key properties
 
+- With a new id for each restart, no config shows what Retry's join (#530) and confirmation (#539) still protect except `Current-RetryAfterLostStop`. Their `Faithful-*` and `Mutant-*` configs use the old single id.
 - **Safety:** `OneEncoder`, `NoWrongKill`, `StopNeverKillsSuccessor`, `NoZombieItem`, `NoOrphans`, `CleanAfterAckedClose`, `ConsentBoundary`.
 - **Liveness.** `RestartSettles` and `CloseCleansUp` require progress. The clock-only runs
   isolate the two-second replacement wait from the detached cleanup request timeout.
@@ -68,7 +70,7 @@ List all configs with `scripts/check-tla-specs.sh --list --deep specs/playback/p
 
 - `Current-*`, `Deep-BackToBack`, `Liveness-*`, `Faithful-*` (#525, #527, #529, #530, #539), `Mutant-*`.
 - **Open findings (none reproduced against a live server; each has a `Finding-*.cfg`):**
-  - `Finding-LateStartEndsNewJob`: the start of a restart that was itself replaced can arrive last and end the newer job, because a start ends the client's other transcode.
+  - `Finding-LateStartEndsNewJob`: a start that a restart or Retry replaced can arrive last and end the newer job, because a start ends the client's other transcode. Plex does the same for a late decision, which is not modelled.
   - `Finding-LateStartPilesUp` / `Finding-WarmStartAddsJob`: an in-flight start or a warm startup retry can add a job. Plex 1.43.6 did not do this: a later start replaced the earlier transcode.
   - `Finding-ConsentShowsOverRunningJob`: copy-lane failure consent can surface over a running job.
 

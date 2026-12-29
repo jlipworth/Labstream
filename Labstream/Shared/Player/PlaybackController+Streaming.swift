@@ -37,6 +37,7 @@ extension PlaybackController {
         // sent by surfaceFailure would suppress Close's stop for a transcode a quality/track change
         // started from the error overlay.
         sentTranscodeStop = false
+        sentFinalPlexStops = false
         plexLateStart.startReplaced(at: ProcessInfo.processInfo.systemUptime)
         playbackTask = Task { [weak self] in
             guard let self else { return }
@@ -62,32 +63,35 @@ extension PlaybackController {
     /// Tell PMS to kill this session's current transcoder before a replacement starts. The wait
     /// for the answer is bounded to 2s: over a dead network an unbounded await would stall the
     /// rebuild behind URLSession's 60s timeout. Neither that bound nor a newer restart cancels the
-    /// request: PMS applies a stop even after the client hung up, and it only names the old id.
+    /// request: PMS applies a stop even after the client hung up, and it only names old ids.
     func stopPreviousTranscode(server: URL, token: String) async {
         let (answered, end) = AsyncStream<Void>.makeStream()
-        let stop = sendPlexStop(of: sessionID, server: server, token: token)
+        let stops = unconfirmedPlexStops.union([sessionID]).map { sendPlexStop(of: $0, server: server, token: token) }
         let timeout = stopPreviousTranscodeTimeout
-        Task { await stop.value; end.finish() }
+        Task {
+            for stop in stops { await stop.value }
+            end.finish()
+        }
         let timer = Task { try? await Task.sleep(for: timeout); end.finish() }
         for await _ in answered {}  // Also ends when this restart is cancelled.
         timer.cancel()
     }
 
     /// How long an unanswered stop may hold one of the client's few connections to the server.
-    /// Giving up then loses nothing that `unconfirmedPlexStops` does not cover.
+    /// `unconfirmedPlexStops` keeps the session for the next stop.
     static let plexStopTimeout: TimeInterval = 10
 
-    /// Send one stop and keep `id` in `unconfirmedPlexStops` until the server confirms it. A 404
-    /// does not: PMS also answers it when the session's start has not arrived yet.
-    @discardableResult
+    /// Send one stop. `id` stays in `unconfirmedPlexStops` until Plex confirms it.
     func sendPlexStop(of id: String, server: URL, token: String) -> Task<Void, Never> {
         let req = TranscodeRequest.stop(server: server, token: token, identity: identity, sessionID: id)
         let client = self.client
         unconfirmedPlexStops.insert(id)
         return Task { [weak self] in
-            guard await Self.firstResult(within: Self.plexStopTimeout, { (try? await client.send(req)) != nil })
-            else { return }
-            self?.unconfirmedPlexStops.remove(id)
+            let confirmed = await Self.firstResult(within: Self.plexStopTimeout) {
+                do { try await client.send(req) } catch PlexError.http(404) {} catch { return false }
+                return true
+            }
+            if confirmed { self?.unconfirmedPlexStops.remove(id) }
         }
     }
 
@@ -105,7 +109,9 @@ extension PlaybackController {
             let bounded = client.withTimeoutBound(timeout)
             defer { bounded.finishAndInvalidate() }
             await PlexLateStartPolicy.resend(after: delays) {
-                for request in requests { _ = try? await bounded.send(request) }
+                await withTaskGroup(of: Void.self) { group in
+                    for request in requests { group.addTask { _ = try? await bounded.send(request) } }
+                }
             }
         }
     }
@@ -273,11 +279,7 @@ extension PlaybackController {
             selectedQualityKbps: maxVideoBitrateKbps,
             directPlayProductionFallback: videoTranscodeApprovedForCurrentItem,
             dolbyVisionGuardActive: dvGuardReason != nil)
-        // Original asks before it encodes. Nothing starts then, so the old session stays the
-        // current one and the consent request stops it again.
-        let needsConsentFirst = maxVideoBitrateKbps <= 0 && !videoTranscodeApprovedForCurrentItem &&
-            (suppressDirectPlayProbe || dvGuardReason != nil || burnSubtitleStreamID != nil)
-        if !keepingSession, !needsConsentFirst { renewPlexSession() }
+        if !keepingSession { renewPlexSession() }
         let directPlayTranscode = TranscodeRequest(server: server,
                                                    token: token,
                                                    identity: identity,
@@ -322,8 +324,10 @@ extension PlaybackController {
         // Original means video copy, not a literal directPlay=1 HLS request. PMS can
         // remux the container and convert audio without re-encoding the video.
         directPlayFallbackArmed = false
+        let copyFailed = suppressDirectPlayProbe
         suppressDirectPlayProbe = false
-        if needsConsentFirst {
+        if maxVideoBitrateKbps <= 0 && !videoTranscodeApprovedForCurrentItem &&
+            (copyFailed || dvGuardReason != nil || burnSubtitleStreamID != nil) {
             await requestVideoTranscodeConsent(resumeMs: resumeMs, generation: generation)
             return
         }

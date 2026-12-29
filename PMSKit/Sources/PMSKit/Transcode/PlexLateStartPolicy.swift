@@ -12,9 +12,12 @@ public struct PlexLateStartPolicy: Sendable {
     /// enough to outlast a slow one. A start handled after the last of these is not stopped.
     public static let defaultResendDelays: [TimeInterval] = [1, 5, 15, 30]
 
+    /// How long a replaced start may still arrive.
+    public static let replacedStartWindow: TimeInterval = 30
+
     /// Empty turns the repeats off.
     public var resendDelays: [TimeInterval]
-    private var unanswered: String?
+    private var unanswered: Set<String> = []
     private var replaced: [String: TimeInterval] = [:]
 
     public init(resendDelays: [TimeInterval] = Self.defaultResendDelays) {
@@ -22,27 +25,28 @@ public struct PlexLateStartPolicy: Sendable {
     }
 
     /// The app or AVPlayer is about to request `start.m3u8` for `session`.
-    public mutating func startSent(session: String) { unanswered = session }
+    public mutating func startSent(session: String) { unanswered.insert(session) }
 
     /// The current start was answered, so the next stop reaches its session.
-    public mutating func startAnswered() { unanswered = nil }
+    public mutating func startAnswered() { unanswered = [] }
 
     /// A restart replaces the current start. If that one is unanswered, it can still arrive.
     public mutating func startReplaced(at uptime: TimeInterval) {
-        if let unanswered { replaced[unanswered] = uptime }
-        unanswered = nil
+        for session in unanswered { replaced[session] = uptime }
+        unanswered = []
+    }
+
+    /// Playback failed. Its stops are repeated now, and the sessions are kept for Close, however long
+    /// the error stays on screen, because the network may be down until then.
+    public mutating func failed(at uptime: TimeInterval) {
+        unanswered = unansweredSessions(at: uptime)
+        replaced = [:]
     }
 
     /// The sessions whose start may still arrive after a stop sent at `uptime`.
     public func unansweredSessions(at uptime: TimeInterval) -> Set<String> {
-        guard let window = resendDelays.max() else { return [] }
-        return Set(replaced.filter { uptime - $0.value < window }.keys).union(unanswered.map { [$0] } ?? [])
-    }
-
-    /// `unansweredSessions`, once: the caller repeats their stops and nothing else has to.
-    public mutating func takeUnansweredSessions(at uptime: TimeInterval) -> Set<String> {
-        defer { (unanswered, replaced) = (nil, [:]) }
-        return unansweredSessions(at: uptime)
+        guard !resendDelays.isEmpty else { return [] }
+        return unanswered.union(replaced.filter { uptime - $0.value < Self.replacedStartWindow }.keys)
     }
 
     /// Calls `stop` after each delay, counted from now, one call at a time.

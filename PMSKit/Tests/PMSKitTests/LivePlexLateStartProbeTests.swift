@@ -43,7 +43,7 @@ struct LivePlexLateStartProbeTests {
 
         var policy = PlexLateStartPolicy(resendDelays: [0.5, 1])
         policy.startSent(session: session)
-        #expect(policy.takeUnansweredSessions(at: 0) == [session])
+        #expect(policy.unansweredSessions(at: 0) == [session])
         await PlexLateStartPolicy.resend(after: policy.resendDelays) { _ = try? await sendStop() }
         let after = try await isRunning()
         print(">>> LATESTART after the repeated stops: running=\(after)")

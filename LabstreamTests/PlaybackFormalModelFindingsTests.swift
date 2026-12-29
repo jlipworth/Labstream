@@ -230,7 +230,7 @@ struct PlaybackFormalModelFindingsTests {
         let failed = try #require(route.sessions(.decision).first)
         controller.surfaceReconnectTimeout()
         await controller.waitForPendingStopRequests()
-        #expect(route.sessions(.stop) == [failed], "the repeats held Retry's join")
+        #expect(route.count(.stop, .began) < 3, "the repeats held Retry's join")
         controller.retry()
         try #require(await eventually { route.count(.decision, .began) == 2 })
         #expect(await eventually(within: 3) { route.count(.stop, .answered) == 3 })
@@ -252,6 +252,7 @@ struct PlaybackFormalModelFindingsTests {
         controller.surfaceReconnectTimeout()
         try #require(controller.playbackError.isFailed)
         try #require(await eventually { route.count(.stop, .began) == 1 }, "failure sent no stop")
+        await controller.waitForPendingStopRequests() // The failure's stop is answered.
         controller.stop()
         await controller.waitForPendingStopRequests()
         #expect(route.count(.stop, .began) == 1, "Close re-sent the stop the failure already sent")
@@ -872,6 +873,38 @@ struct PlaybackFormalModelFindingsTests {
         controller.retry()
         #expect(await eventually { route.count(.decision, .began) == decisions + 1 },
                 "Retry was refused (\(String(describing: controller.playbackError.failure?.code)))")
+    }
+
+    /// #529: the old stop is lost and the replacement's decision fails. Retry has to see both sessions
+    /// stopped, and Close after a failure stops again what the failure's stops missed.
+    @Test("#529: Retry and Close stop again every session whose stop was lost", arguments: [true, false])
+    func lostStopsAreSentAgain(retries: Bool) async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        controller.makeRecoveryClient = { PlexClient(session: route.session, identity: $0) }
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil })
+        route.fail([.stop, .decision])
+        controller.reload(bitrateKbps: 2000)
+        try #require(await eventually { controller.playbackError.isFailed && route.count(.stop, .failed) == 3 })
+        let sessions = Set(route.sessions(.decision))
+        try #require(sessions.count == 2)
+        await controller.waitForPendingStopRequests()
+        #expect(controller.unconfirmedPlexStops == sessions)
+        route.fail([])
+        if retries {
+            controller.retry()
+            try #require(await eventually { Set(route.sessions(.decision)).count == 3 })
+        } else {
+            controller.stop()
+            await controller.waitForPendingStopRequests()
+        }
+        #expect(Set(route.sessions(.stop).dropFirst(3)) == sessions)
+        #expect(route.count(.stop, .began) == 5)
+        #expect(controller.unconfirmedPlexStops.isEmpty)
+        controller.stop()
+        await controller.waitForPendingStopRequests()
+        #expect(route.count(.stop, .began) == (retries ? 6 : 5), "a second teardown sent more stops")
     }
 
     /// #804: the first decision fails, so no transcode exists and Plex answers every stop with 404.

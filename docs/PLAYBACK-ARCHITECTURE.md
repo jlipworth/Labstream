@@ -464,8 +464,9 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   stop even after the client has hung up, so under a reused id it ended the replacement. Now it
   names only the old transcode. An unanswered stop is dropped after 10 seconds to free its
   connection. A lost stop is covered twice: PMS ends a client's previous
-  transcode when that client asks for a new one, and Close or a failure stops every replaced
-  session whose stop was never confirmed (`unconfirmedPlexStops`). This was measured on PMS 1.43.6
+  transcode when that client asks for a new one, and every later stop, from
+  a restart, a failure, Retry or Close, also names the sessions whose stop was never answered
+  (`unconfirmedPlexStops`). This was measured on PMS 1.43.6
   (#536); `scripts/live-probe.sh --fixtures plex-restart` repeats all but the hung-up client.
 - Jellyfin replacement is deliberately ordered differently: detach the old `AVPlayerItem`,
   negotiate the replacement, then stop the prior encoding as the new item attaches. A server that
@@ -481,8 +482,8 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   The joined stop owns its own deadline. After confirmation the controller clears the old
   diagnosis and starts the full 20-second reconnect watchdog for the new negotiation. A new
   failure runs normal teardown and reports its own code. Plex skips its usual pre-restart stop
-  because the failed session has already been stopped. Plex requires HTTP success or a 404, which
-  means nothing runs under that id. A definite
+  because the failed session has already been stopped. Plex requires HTTP success or a 404 for
+  every unconfirmed session. A 404 means that nothing runs under that id at that moment. A definite
   connection failure allows an immediate re-send on recovery, while a lost reply consumes the
   remaining observation window. A Jellyfin re-send records its result even when a quality
   change cancels the Retry waiter. MediaBrowser accepts exact-session 404/410 as already gone.
@@ -511,9 +512,13 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   its response arrives, and AVPlayer's when the item becomes ready. A start that a restart replaced
   counts for 30 seconds. Retry does not wait for the repeats, and they cannot end its session, because
   it has its own id (#529). A start handled more than 30 seconds after the stop, or while the app is
-  suspended, can still run until the server ends it.
-- One gap remains. If a replaced start arrives after the newer one, Plex ends the newer transcode. Its
-  segments then return 404, and the one-shot session-expiry reopen can recover.
+  suspended, can still run until the server ends it. After a failure, the sessions are kept for Close,
+  which sends its stops again if any was unanswered.
+- One gap remains. Plex ends a client's running transcode when it handles another decision or start
+  from that client, even one the app has cancelled. If a replaced request arrives after the newer
+  start, from a quick second restart or from Retry, it ends the newer transcode. The one-shot
+  session-expiry reopen recovers only if the newer stream had already played. Otherwise the viewer
+  sees an error and can retry.
 - On either MediaBrowser backend, a consent boundary awaits the old session stop before showing
   the choice, and cleans up any rejected newly negotiated session without attaching it.
   On Jellyfin the request records that stop against the old session as it hands it over, before

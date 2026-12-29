@@ -36,14 +36,18 @@ struct PlexLateStartPolicyTests {
         #expect(policy.unansweredSessions(at: 140).isEmpty)
     }
 
-    @Test func theSessionsAreTakenOnce() {
+    @Test func aFailureKeepsTheSessionsUntilCloseOrARestart() {
         var policy = PlexLateStartPolicy()
         policy.startSent(session: "a")
         policy.startReplaced(at: 0)
         policy.startSent(session: "b")
-        #expect(policy.takeUnansweredSessions(at: 1) == ["a", "b"])
-        #expect(policy.takeUnansweredSessions(at: 1).isEmpty)
-        #expect(policy.resendDelays == PlexLateStartPolicy.defaultResendDelays)
+        policy.startReplaced(at: 90)
+        policy.startSent(session: "c")
+        policy.failed(at: 100)
+        #expect(policy.unansweredSessions(at: 10_000) == ["b", "c"])
+        policy.startReplaced(at: 10_000) // Retry.
+        #expect(policy.unansweredSessions(at: 10_029) == ["b", "c"])
+        #expect(policy.unansweredSessions(at: 10_030).isEmpty)
     }
 
     @Test func resendsRunInOrderAndEndWithCancellation() async {

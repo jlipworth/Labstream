@@ -91,7 +91,6 @@
         "Controllers": "{c1, c2}",
         "SessionIds": "{s1, s2}",
         "MaxGeneration": "11",
-        "StopEndsAllUnderId": "TRUE",
         "MaxUserActions": "1",
         "StopsCanFail": "TRUE"
       }
@@ -135,8 +134,7 @@
         "OneEncoderOutsideCancelledStops",
         "LiveStopNeverKillsSuccessor",
         "NoZombieItem",
-        "NoOrphans",
-        "CleanAfterAckedClose"
+        "NoOrphans"
       ]
     },
     "Faithful-StopPrevious-off": {
@@ -182,7 +180,6 @@
       "specification": "FairSpec",
       "constants": {
         "MaxGeneration": "11",
-        "StopEndsAllUnderId": "TRUE",
         "RestartFromFailure": "TRUE",
         "MaxUserActions": "1",
         "StopsCanFail": "TRUE",
@@ -268,7 +265,7 @@
     },
     "Current-StopLost": {
       "expect": "pass",
-      "note": "The client order alone, on a server that keeps old jobs.",
+      "note": "A stop may be lost. OneEncoder leaves out jobs whose stop failed.",
       "constants": { "StopsCanFail": "TRUE" }
     },
     "Mutant-ServerKeepsOldJob": {
@@ -319,8 +316,7 @@
         "OneEncoderOutsideCancelledStops",
         "LiveStopNeverKillsSuccessor",
         "NoZombieItem",
-        "NoOrphans",
-        "CleanAfterAckedClose"
+        "NoOrphans"
       ]
     },
     "Witness-CloseRepeatsAfterLateStart": {
@@ -337,6 +333,40 @@
       "expect": "violation CleanAfterAckedFailure",
       "constants": { "MaxUserActions": "0", "LateStarts": "TRUE", "CloseRepeatsStop": "FALSE" },
       "invariants": ["CleanAfterAckedFailure"]
+    },
+    "Current-LateStartLostStop": {
+      "expect": "pass",
+      "note": "As above, and any stop may be lost. Close stops again what a failure missed.",
+      "constants": {
+        "MaxUserActions": "1",
+        "MaxGeneration": "11",
+        "LateStarts": "TRUE",
+        "StopsCanFail": "TRUE",
+        "RestartFromFailure": "TRUE"
+      },
+      "invariants": ["TypeOK", "CleanAfterAckedClose", "StopNeverKillsSuccessor"]
+    },
+    "Current-RetryAfterLostStop": {
+      "expect": "pass",
+      "constants": {
+        "MaxUserActions": "2",
+        "MaxGeneration": "11",
+        "WarmRetries": "FALSE",
+        "StopsCanFail": "TRUE",
+        "RestartFromFailure": "TRUE"
+      },
+      "invariants": ["TypeOK", "CleanAfterAckedClose"],
+      "properties": ["RetryLeavesNothing"]
+    },
+    "Witness-RetryAfterLostStop": {
+      "expect": "violation NoRetryAfterLostStop",
+      "constants": {
+        "MaxUserActions": "2",
+        "MaxGeneration": "11",
+        "WarmRetries": "FALSE",
+        "StopsCanFail": "TRUE"
+      },
+      "invariants": ["TypeOK", "NoRetryAfterLostStop"]
     }
   }
 }

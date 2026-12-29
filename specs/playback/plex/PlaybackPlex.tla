@@ -41,6 +41,8 @@
 (*               awaitStop   inside stopPreviousTranscode                  *)
 (*               consentStop inside the stopPreviousTranscode of           *)
 (*                           requestVideoTranscodeConsent                  *)
+(*               decide      it has a new session id and awaits the        *)
+(*                           decision                                      *)
 (*               negotiate   its start request is on the wire              *)
 (*               negotiated  the server acted on it; the answer is on its  *)
 (*                           way back                                      *)
@@ -151,7 +153,7 @@ vars == <<serverVars, ctlVars, ownVars>>
 
 \* The base's name for everything one controller runs.  With
 \* FreshIdPerRestart the id on the wire is the `build` of the start it was
-\* minted for: SessionBuild(c) is PlaybackController.sessionID, and each
+\* minted for: st[c].sess is PlaybackController.sessionID, and each
 \* stop records in stopLog the ids it names.
 SidOf ==
     CHOOSE f \in [Controllers -> SessionIds] :
@@ -168,7 +170,7 @@ Seqs == 0..(MaxGeneration - 1)
 StopIds == Incarnations \X Nat
 NoStop == <<0, 0>>
 
-TaskPcs == {"begin", "awaitStop", "consentStop", "negotiate", "negotiated"}
+TaskPcs == {"begin", "awaitStop", "consentStop", "decide", "negotiate", "negotiated"}
 \* The places where a task awaits a stop in stopPreviousTranscode.
 StopWaits == {"awaitStop", "consentStop"}
 
@@ -198,13 +200,14 @@ IsPTask(t) ==
 \* ~startupDeadlineRetryAttempted; `consent` is
 \* videoTranscodeConsent.generation (0 for nil); `approved` is
 \* videoTranscodeApprovedForCurrentItem; `unconf` is unconfirmedPlexStops;
-\* `due` holds the sessions whose stop is to be repeated.
+\* `due` holds the sessions whose stop is to be repeated; `sess` numbers
+\* sessionID.
 StRecords ==
     [life : {"new", "open", "closed"}, failed : BOOLEAN, latch : BOOLEAN,
      retryGen : Gens, retryKind : {"retry", "restart"},
      warmArmed : BOOLEAN, userLeft : 0..MaxUserActions, abrLeft : 0..MaxAdaptations,
      consent : Gens, approved : BOOLEAN,
-     unconf : SUBSET Seqs, due : SUBSET Seqs,
+     unconf : SUBSET Seqs, due : SUBSET Seqs, sess : Seqs \ {0},
      failStop : StopIds \cup {NoStop}, restop : StopIds \cup {NoStop}]
 
 \* ghost[c].
@@ -212,10 +215,8 @@ StRecords ==
 \*   landed      the newest incarnation a start of this controller created
 \*   itemSeq     the start request the attached item plays from
 \*   jobSeq[g]   the start request that created incarnation g
-\*   build       the newest start request that was not the
-\*               startup-deadline retry's.  That retry asks again for
-\*               what the request before it asked for.
-\*   jobBuild[g] the `build` of the request that created incarnation g
+\*   jobBuild[g] the `build` of the request that created incarnation g:
+\*               the session it was sent for
 \*   stopLog     every stop sent: its id, the sessions it `names`, and
 \*               `at`, the value of `issued` when it went out.  A stop covers the starts sent before
 \*               it and no start sent after it.
@@ -223,24 +224,25 @@ StRecords ==
 \*               wait gave up, or the task awaiting it was cancelled
 \*   wrongKills  how a stop that ended a job it does not cover had been
 \*               left: "cancelled" or "live"
-\*   finalStop   the stop Close sent
+\*   closeStops  the stops Close sent, repeats included
+\*   late        sessions whose start was unanswered when a restart,
+\*               failure or Close cancelled it.  PlexLateStartPolicy forgets
+\*               a replaced one after 30 seconds; here it never does
 \*   repeats     the repeated stops (RepeatStop)
 KillKinds == {"cancelled", "live"}
 
 IsGhost(g) ==
-    /\ DOMAIN g = {"issued", "landed", "itemSeq", "jobSeq", "build",
-                   "jobBuild", "stopLog", "cancelled", "wrongKills",
-                   "finalStop", "repeats"}
+    /\ DOMAIN g = {"issued", "landed", "itemSeq", "jobSeq", "jobBuild", "stopLog", "cancelled", "wrongKills",
+                   "closeStops", "repeats", "late"}
     /\ g.issued \in Seqs /\ g.landed \in Seqs /\ g.itemSeq \in Seqs
     /\ g.jobSeq \in [Incarnations -> Seqs]
-    /\ g.build \in Seqs
     /\ g.jobBuild \in [Incarnations -> Seqs]
     /\ \A e \in g.stopLog :
           /\ DOMAIN e = {"id", "at", "names"}
           /\ e.id \in StopIds /\ e.at \in Seqs /\ e.names \subseteq Seqs
     /\ g.cancelled \subseteq StopIds
     /\ g.wrongKills \subseteq KillKinds
-    /\ g.finalStop \in StopIds \cup {NoStop}
+    /\ g.closeStops \subseteq StopIds /\ g.late \subseteq Seqs
     /\ g.repeats \subseteq StopIds
 
 \* A start request on the wire: its number, and the `build` it asks for.
@@ -263,16 +265,16 @@ Init ==
                 [life |-> "new", failed |-> FALSE, latch |-> FALSE,
                  retryGen |-> 0, retryKind |-> "retry", warmArmed |-> TRUE,
                  userLeft |-> MaxUserActions, abrLeft |-> MaxAdaptations, consent |-> 0,
-                 approved |-> FALSE, unconf |-> {}, due |-> {},
+                 approved |-> FALSE, unconf |-> {}, due |-> {}, sess |-> 1,
                  failStop |-> NoStop, restop |-> NoStop]]
     /\ wire = [c \in Controllers |-> {}]
     /\ ghost = [c \in Controllers |->
                    [issued |-> 0, landed |-> 0, itemSeq |-> 0,
-                    jobSeq |-> [g \in Incarnations |-> 0], build |-> 0,
+                    jobSeq |-> [g \in Incarnations |-> 0],
                     jobBuild |-> [g \in Incarnations |-> 0],
                     stopLog |-> {},
                     cancelled |-> {}, wrongKills |-> {},
-                    finalStop |-> NoStop, repeats |-> {}]]
+                    closeStops |-> {}, repeats |-> {}, late |-> {}]]
 
 -----------------------------------------------------------------------------
 (* Reading the controller                                                  *)
@@ -285,22 +287,23 @@ Init ==
 \* A stop sent before any job exists therefore never counts as a stop for
 \* a job that arrives later.
 Blank == MaxGeneration
-SessionBuild(c) == ghost[c].build
-Aim(c) ==
-    IF \/ ghost[c].landed = 0
-       \/ FreshIdPerRestart /\ ghost[c].jobBuild[ghost[c].landed] # SessionBuild(c)
-    THEN Blank ELSE ghost[c].landed
+\* With FreshIdPerRestart: the newest job of the sessions in `names`.
+Aim(c, names) ==
+    LET G == IF FreshIdPerRestart
+             THEN {g \in 1..ghost[c].landed : ghost[c].jobBuild[g] \in names}
+             ELSE 1..ghost[c].landed
+    IN IF G = {} THEN Blank ELSE CHOOSE g \in G : \A h \in G : h <= g
 
-\* The stop a controller would send now, its id and its ticket.
-NewStop(c) == NextStopReq(c, Sid(c), Aim(c))
-NewStopId(c) == <<NewStop(c).gen, NewStop(c).n>>
-SendStop(c) ==
-    IF Aim(c) = Blank THEN RecordStop(c, Sid(c), Blank)
-    ELSE SendStopFor(c, Sid(c), Aim(c))
-LoggedStop(c, names) == [id |-> NewStopId(c), at |-> ghost[c].issued, names |-> names]
-\* sendTranscodeStop: the current session and every unconfirmed one.  They
-\* are separate requests in the code and one here, answered together.
-FinalNames(c) == {SessionBuild(c)} \cup st[c].unconf
+\* The stop a controller would send now, its id and its ticket.  The code
+\* sends one request for each session.  They are one here, answered
+\* together.
+NewStop(c, names) == NextStopReq(c, Sid(c), Aim(c, names))
+NewStopId(c, names) == <<NewStop(c, names).gen, NewStop(c, names).n>>
+SendStop(c, names) == RecordStop(c, Sid(c), Aim(c, names))
+LoggedStop(c, names) ==
+    [id |-> NewStopId(c, names), at |-> ghost[c].issued, names |-> names]
+\* Every stop names the current session and each unconfirmed one.
+Names(c) == {st[c].sess} \cup st[c].unconf
 
 \* The request behind a stop id.
 StopReq(c, id) ==
@@ -342,6 +345,9 @@ AbandonedStop(c, t) ==
 \* server, and the only request on the wire is the current task's.
 WireAfterCancel(c) == IF LateStarts THEN wire[c] ELSE {}
 
+\* The sessions whose start may still arrive, once the task is cancelled.
+Late(c) == ghost[c].late \cup {w.build : w \in WireAfterCancel(c)}
+
 -----------------------------------------------------------------------------
 (* Pieces shared by several actions                                        *)
 
@@ -357,15 +363,12 @@ RestartCore(c, stopping, warm, ask) ==
     /\ task' = Upd(task, c, PTask(gen[c] + 1, stopping, warm, ask))
     /\ wire' = Upd(wire, c, WireAfterCancel(c))
     /\ item' = Upd(item, c, IF warm THEN Detached(c) ELSE item[c])
-    /\ ghost' = [ghost EXCEPT ![c].cancelled = @ \cup AbandonedStop(c, task[c])]
+    /\ ghost' = [ghost EXCEPT ![c].cancelled = @ \cup AbandonedStop(c, task[c]),
+                              ![c].late = Late(c)]
     /\ UNCHANGED <<serverVars, itemGen, pendingStops, idleVars>>
 
-\* sendTranscodeStop repeats its stop for the sessions whose start is
-\* unanswered, once per latch.
-DueAfter(c) ==
-    IF CloseRepeatsStop /\ ~st[c].latch
-    THEN st[c].due \cup {w.build : w \in WireAfterCancel(c)}
-    ELSE st[c].due
+\* sendTranscodeStop repeats its stop for them.
+DueAfter(c) == IF CloseRepeatsStop THEN st[c].due \cup Late(c) ELSE st[c].due
 
 \* What stop() and surfaceFailure share: the generation bump, the
 \* cancelled task, the detach and sendTranscodeStop.  `inTask`: the
@@ -373,7 +376,10 @@ DueAfter(c) ==
 \* the cancelled task is appended to pendingStopTasks.  `send`:
 \* sendTranscodeStop is reached.  The caller sets st.
 Terminal(c, inTask, join, send) ==
-    LET sends == send /\ ~st[c].latch IN
+    LET names == IF st[c].latch THEN st[c].unconf ELSE Names(c)
+        \* Close after a failure stops again what is still unconfirmed.
+        sends == send /\ (~st[c].latch \/ (FreshIdPerRestart /\ ~join /\ names # {}))
+    IN
     /\ gen[c] < MaxGeneration
     /\ gen' = Upd(gen, c, gen[c] + 1)
     /\ unwinding' =
@@ -386,14 +392,15 @@ Terminal(c, inTask, join, send) ==
            pendingStops[c]
            \cup (IF join /\ ~inTask /\ task[c] # NoTask
                  THEN {TaskJoinTicket(task[c].gen)} ELSE {})
-           \cup (IF sends THEN {ServerStopTicket(NewStop(c))} ELSE {}))
-    /\ IF sends THEN SendStop(c) ELSE UNCHANGED serverVars
+           \cup (IF sends THEN {ServerStopTicket(NewStop(c, names))} ELSE {}))
+    /\ IF sends THEN SendStop(c, names) ELSE UNCHANGED serverVars
     /\ ghost' = [ghost EXCEPT
            ![c].cancelled =
                @ \cup (IF inTask THEN {} ELSE AbandonedStop(c, task[c])),
-           ![c].stopLog = IF sends THEN @ \cup {LoggedStop(c, FinalNames(c))} ELSE @,
-           ![c].finalStop =
-               IF sends /\ ~join THEN NewStopId(c) ELSE @]
+           ![c].stopLog = IF sends THEN @ \cup {LoggedStop(c, names)} ELSE @,
+           ![c].late = Late(c),
+           ![c].closeStops =
+               IF sends /\ ~join THEN @ \cup {NewStopId(c, names)} ELSE @]
     /\ UNCHANGED <<itemGen, idleVars>>
 
 \* surfaceFailure, past its `guard !playbackError.isFailed`.
@@ -401,8 +408,9 @@ SurfaceFailure(c, inTask) ==
     /\ Terminal(c, inTask, TRUE, TRUE)
     /\ st' = [st EXCEPT ![c].failed = TRUE, ![c].latch = TRUE,
                         ![c].due = DueAfter(c),
+                        ![c].unconf = IF st[c].latch THEN @ ELSE Names(c),
                         ![c].failStop =
-                            IF st[c].latch THEN NoStop ELSE NewStopId(c)]
+                            IF st[c].latch THEN NoStop ELSE NewStopId(c, Names(c))]
 
 -----------------------------------------------------------------------------
 (* User, player and timers                                                 *)
@@ -519,10 +527,10 @@ RetryRestops(c) ==
     /\ StopUnconfirmed(c)
     /\ task[c] = NoTask
     /\ pendingStops' = Upd(pendingStops, c,
-           pendingStops[c] \cup {ServerStopTicket(NewStop(c))})
-    /\ SendStop(c)
-    /\ st' = [st EXCEPT ![c].restop = NewStopId(c)]
-    /\ ghost' = [ghost EXCEPT ![c].stopLog = @ \cup {LoggedStop(c, {SessionBuild(c)})}]
+           pendingStops[c] \cup {ServerStopTicket(NewStop(c, Names(c)))})
+    /\ SendStop(c, Names(c))
+    /\ st' = [st EXCEPT ![c].restop = NewStopId(c, Names(c)), ![c].unconf = Names(c)]
+    /\ ghost' = [ghost EXCEPT ![c].stopLog = @ \cup {LoggedStop(c, Names(c))}]
     /\ UNCHANGED <<gen, itemGen, item, task, unwinding, idleVars, wire>>
 
 \* The re-sent stop is answered within its bound and the generation is
@@ -566,24 +574,21 @@ Close(c) ==
 \* assumption, made here by waiting until none of those starts is on the
 \* wire.  The earlier repeats end nothing this one would not, so they are
 \* left out.  Only Close's repeats are joined: Retry does not wait.
-RepeatAim(c) ==
-    LET G == {g \in 1..ghost[c].landed : ghost[c].jobBuild[g] \in st[c].due}
-    IN IF G = {} THEN Blank ELSE CHOOSE g \in G : \A h \in G : h <= g
 RepeatStop(c) ==
-    LET req == NextStopReq(c, Sid(c), RepeatAim(c))
-        id == <<req.gen, req.n>>
+    LET names == st[c].due
         closed == st[c].life = "closed"
     IN
-    /\ st[c].due # {}
-    /\ \A w \in wire[c] : w.build \notin st[c].due
-    /\ RecordStop(c, Sid(c), RepeatAim(c))
+    /\ names # {}
+    /\ \A w \in wire[c] : w.build \notin names
+    /\ SendStop(c, names)
     /\ pendingStops' = IF closed
-           THEN Upd(pendingStops, c, pendingStops[c] \cup {ServerStopTicket(req)})
+           THEN Upd(pendingStops, c, pendingStops[c] \cup {ServerStopTicket(NewStop(c, names))})
            ELSE pendingStops
     /\ st' = [st EXCEPT ![c].due = {}]
     /\ ghost' = [ghost EXCEPT
-           ![c].stopLog = @ \cup {[id |-> id, at |-> ghost[c].issued, names |-> st[c].due]},
-           ![c].repeats = @ \cup {id}]
+           ![c].stopLog = @ \cup {LoggedStop(c, names)},
+           ![c].closeStops = IF closed THEN @ \cup {NewStopId(c, names)} ELSE @,
+           ![c].repeats = @ \cup {NewStopId(c, names)}]
     /\ UNCHANGED <<gen, itemGen, item, task, unwinding, idleVars, wire>>
 
 \* The item fails or a watchdog fires: handlePlaybackFailure and the
@@ -643,7 +648,8 @@ Decline(c) ==
     /\ st[c].consent # 0 /\ st[c].consent = gen[c]
     /\ Terminal(c, FALSE, TRUE, TRUE)
     /\ st' = [st EXCEPT ![c].failed = TRUE, ![c].latch = TRUE,
-                        ![c].due = DueAfter(c), ![c].consent = 0]
+                        ![c].due = DueAfter(c), ![c].consent = 0,
+                        ![c].unconf = IF st[c].latch THEN @ ELSE Names(c)]
 
 -----------------------------------------------------------------------------
 (* The task                                                                *)
@@ -654,18 +660,36 @@ TaskSendsStop(c) ==
     /\ task[c] # NoTask
     /\ task[c].pc = "begin"
     /\ task[c].stopping /\ StopsPreviousFirst
-    /\ SendStop(c)
+    /\ SendStop(c, Names(c))
     /\ task' = Upd(task, c,
-           [task[c] EXCEPT !.pc = "awaitStop", !.stop = NewStopId(c)])
-    /\ ghost' = [ghost EXCEPT ![c].stopLog = @ \cup {LoggedStop(c, {SessionBuild(c)})}]
-    /\ st' = [st EXCEPT ![c].unconf = @ \cup {SessionBuild(c)}]
+           [task[c] EXCEPT !.pc = "awaitStop", !.stop = NewStopId(c, Names(c))])
+    /\ ghost' = [ghost EXCEPT ![c].stopLog = @ \cup {LoggedStop(c, Names(c))}]
+    /\ st' = [st EXCEPT ![c].unconf = Names(c)]
     /\ UNCHANGED <<gen, itemGen, item, unwinding, pendingStops, idleVars, wire>>
 
+\* The first start and the startup-deadline retry keep their session.
+KeepsSession(t) == t.warm \/ t.gen = 1
+
+\* stopPreviousTranscode has returned, or there was nothing to stop: the old
+\* item is detached and the start gets its own session (renewPlexSession).
+\* The decision follows, so a failure from here on names a session that may
+\* never exist.
+TaskRenews(c) ==
+    LET t == task[c] IN
+    /\ t # NoTask
+    /\ ~t.ask /\ ~KeepsSession(t)
+    /\ \/ t.pc = "begin" /\ ~(t.stopping /\ StopsPreviousFirst)
+       \/ t.pc = "awaitStop" /\ StopWaitOver(c, t.stop)
+    /\ st[c].sess + 1 < MaxGeneration
+    /\ st' = [st EXCEPT ![c].sess = @ + 1]
+    /\ item' = Upd(item, c, IF DetachesBeforeStart /\ t.stopping THEN Detached(c)
+                            ELSE item[c])
+    /\ task' = Upd(task, c, [t EXCEPT !.pc = "decide"])
+    /\ ghost' = [ghost EXCEPT ![c].cancelled = @ \cup AbandonedStop(c, t)]
+    /\ UNCHANGED <<serverVars, gen, itemGen, unwinding, pendingStops, idleVars, wire>>
+
 \* The task reaches its start request: at once on the first start and on
-\* the startup-deadline retry, otherwise when stopPreviousTranscode
-\* returns, after which the old item is detached.  The awaits between
-\* there and the request (stream selection, the decision) are folded into
-\* this step.
+\* the startup-deadline retry, otherwise after TaskRenews and the decision.
 \*
 \* The request that starts a transcoder is the fetch of the session's
 \* media playlist.  `early` FALSE: the task makes it and waits (the
@@ -676,16 +700,14 @@ TaskSendsStop(c) ==
 TaskIssuesStart(c, early) ==
     LET t == task[c]
         q == ghost[c].issued + 1
-        b == IF t.warm /\ ghost[c].build # 0 THEN ghost[c].build ELSE q
-        gaveUp == AbandonedStop(c, t)
+        b == st[c].sess
         detached ==
             IF DetachesBeforeStart /\ t.stopping THEN Detached(c)
             ELSE item[c]
     IN
     /\ t # NoTask
     /\ ~t.ask
-    /\ \/ t.pc = "begin" /\ ~(t.stopping /\ StopsPreviousFirst)
-       \/ t.pc = "awaitStop" /\ StopWaitOver(c, t.stop)
+    /\ t.pc = IF KeepsSession(t) THEN "begin" ELSE "decide"
     /\ q < MaxGeneration
     /\ early => LateStarts
     /\ wire' = Upd(wire, c, wire[c] \cup {[seq |-> q, build |-> b]})
@@ -698,13 +720,11 @@ TaskIssuesStart(c, early) ==
             /\ task' = Upd(task, c, NoTask)
             /\ st' = [st EXCEPT ![c].failed = FALSE]
             /\ ghost' = [ghost EXCEPT
-                   ![c].issued = q, ![c].itemSeq = q, ![c].build = b,
-                   ![c].cancelled = @ \cup gaveUp]
+                   ![c].issued = q, ![c].itemSeq = q]
        ELSE /\ item' = Upd(item, c, detached)
             /\ task' = Upd(task, c, [t EXCEPT !.pc = "negotiate", !.seq = q])
             /\ ghost' = [ghost EXCEPT
-                   ![c].issued = q, ![c].build = b,
-                   ![c].cancelled = @ \cup gaveUp]
+                   ![c].issued = q]
             /\ UNCHANGED <<gen, itemGen, st>>
     /\ UNCHANGED <<serverVars, unwinding, pendingStops, idleVars>>
 
@@ -716,16 +736,18 @@ TaskIssuesStart(c, early) ==
 TaskAsksConsent(c) ==
     LET t == task[c] IN
     /\ t # NoTask
-    /\ t.ask
-    /\ \/ t.pc = "begin" /\ ~(t.stopping /\ StopsPreviousFirst)
-       \/ t.pc = "awaitStop" /\ StopWaitOver(c, t.stop)
+    /\ \/ /\ t.ask
+          /\ \/ t.pc = "begin" /\ ~(t.stopping /\ StopsPreviousFirst)
+             \/ t.pc = "awaitStop" /\ StopWaitOver(c, t.stop)
+       \* The decision itself can ask for consent.
+       \/ t.pc = "decide" /\ ConsentPossible /\ ~st[c].approved
     /\ item' = Upd(item, c, Detached(c))
-    /\ SendStop(c)
+    /\ SendStop(c, Names(c))
     /\ task' = Upd(task, c,
-           [t EXCEPT !.pc = "consentStop", !.stop = NewStopId(c)])
-    /\ ghost' = [ghost EXCEPT ![c].stopLog = @ \cup {LoggedStop(c, {SessionBuild(c)})},
+           [t EXCEPT !.pc = "consentStop", !.stop = NewStopId(c, Names(c))])
+    /\ ghost' = [ghost EXCEPT ![c].stopLog = @ \cup {LoggedStop(c, Names(c))},
                               ![c].cancelled = @ \cup AbandonedStop(c, t)]
-    /\ st' = [st EXCEPT ![c].unconf = @ \cup {SessionBuild(c)}]
+    /\ st' = [st EXCEPT ![c].unconf = Names(c)]
     /\ UNCHANGED <<gen, itemGen, unwinding, pendingStops, idleVars, wire>>
 
 \* requestVideoTranscodeConsent's stopPreviousTranscode returns, answered
@@ -779,7 +801,7 @@ TaskUnwindExit(c, t) ==
                    idleVars, ownVars>>
 
 TaskStep(c) ==
-    \/ TaskSendsStop(c) \/ TaskAsksConsent(c) \/ ConsentShows(c)
+    \/ TaskSendsStop(c) \/ TaskRenews(c) \/ TaskAsksConsent(c) \/ ConsentShows(c)
     \/ TaskIssuesStart(c, FALSE) \/ TaskIssuesStart(c, TRUE)
     \/ TaskAttaches(c)
     \/ \E t \in unwinding[c] : TaskUnwindExit(c, t)
@@ -863,12 +885,12 @@ ServerResolves(s) ==
        IN ghost' = [ghost EXCEPT ![r.c].wrongKills =
               @ \cup (IF wrong = {} THEN {}
                       ELSE {IF WasCancelled(r) THEN "cancelled" ELSE "live"})]
-          \* An answer that ended nothing (404) confirms nothing: the start
-          \* may still be on its way.
+          \* Success and 404 both confirm (confirmPlexStop).
           /\ st' = [st EXCEPT ![r.c].unconf =
                  IF ~Dropped(r) /\ (\E x \in stopReqs' :
                         <<x.c, x.gen, x.n, x.status>> = <<r.c, r.gen, r.n, "acked">>)
-                 THEN @ \ {ghost[r.c].jobBuild[g] : g \in Ended(s)} ELSE @]
+                 THEN @ \ (CHOOSE x \in ghost[r.c].stopLog : x.id = <<r.gen, r.n>>).names
+                 ELSE @]
     /\ UNCHANGED <<ctlVars, wire>>
 
 \* Two seconds pass for a stop a task is awaiting, or the request timeout
@@ -981,17 +1003,16 @@ NoOrphans ==
          \/ st[c].failed /\ task[c] = NoTask /\ st[c].retryGen = 0)
         => \A g \in JobsOf(c) : Covered(c, g)
 
-\* The same question asked of the server: once Close's stop is
-\* acknowledged and nothing of this controller's is on the wire, the
+\* The same question asked of the server: once Close's stops, if it had any
+\* to send, are acknowledged and nothing of this controller's is on the wire, the
 \* server runs nothing for it.
-FinalStopAcked(c) ==
-    /\ ghost[c].finalStop # NoStop
-    /\ \A r \in StopReq(c, ghost[c].finalStop) : r.status = "acked"
+CloseStopsAcked(c) ==
+    \A id \in ghost[c].closeStops : \A r \in StopReq(c, id) : r.status = "acked"
 CleanAfterAckedClose ==
     \A c \in Controllers :
         (/\ st[c].life = "closed"
          /\ st[c].due = {}
-         /\ FinalStopAcked(c)
+         /\ CloseStopsAcked(c)
          /\ wire[c] = {}
          /\ InFlightFrom(c, Sid(c)) = {})
         => Live(c) = {}
@@ -1003,6 +1024,21 @@ CleanAfterAckedFailure ==
          /\ st[c].due = {} /\ wire[c] = {}
          /\ \A r \in stopReqs : r.c = c => r.status = "acked")
         => Live(c) = {}
+
+\* Retry, or a change from the error overlay, starts only after every job
+\* sent so far was stopped, also one whose own stop was lost before a
+\* restart failed.  On a server that keeps old jobs nothing else ends it.
+RetryLeavesNothing ==
+    [][\A c \in Controllers :
+          (st[c].retryGen # 0 /\ st[c].failed /\ st'[c].life = "open" /\ ~st'[c].failed)
+          => Live(c) = {}]_vars
+
+\* Negative witness for it: such a Retry follows a lost stop.
+NoRetryAfterLostStop ==
+    \A c \in Controllers :
+        ~(/\ task[c] # NoTask /\ task[c].pc = "decide" /\ ~task[c].stopping
+          /\ st[c].sess > 2
+          /\ \E r \in StopsFor(c, Sid(c), 1) : r.status = "failed")
 
 \* Negative witnesses: a repeated stop is what ends a job, after Close or
 \* while a failure shows.

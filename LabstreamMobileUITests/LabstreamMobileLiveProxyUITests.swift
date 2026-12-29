@@ -67,6 +67,10 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
             let now = try sessions()
             XCTAssertEqual(now.started.count, count, "each restart has its own session")
             XCTAssertEqual(now.running, now.started.suffix(1), "only the replacement runs")
+            let sent = try requests().filter { $0.path.contains("/universal/stop") || $0.path.contains("/universal/decision") }
+            let stop = sent.firstIndex { $0.path.contains("/stop") && $0.query("session") == now.started[count - 2] }
+            let start = sent.firstIndex { $0.path.contains("/decision") && $0.query("session") == now.started[count - 1] }
+            XCTAssertLessThan(try XCTUnwrap(stop, "the old session is stopped"), try XCTUnwrap(start), "before the restart")
             expectMoving(app, "quality-\(kbps)", within: 225...480)
         }
 
