@@ -57,10 +57,13 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   of `tla2tools.jar` v1.7.4. A parse failure or unexpected [result](https://github.com/jlipworth/Labstream/blob/main/specs/README.md#what-counts-as-a-result)
   exits 1. A missing JDK or invalid request exits 2. Reserved property names are `pass`, `PASS`,
   `broken`, `BROKEN` and `violation`. See [liveness expectations](https://github.com/jlipworth/Labstream/blob/main/specs/README.md#liveness-expectations)
-  for configs checking multiple temporal properties.
+  for configs checking multiple temporal properties. `TLC_PASSED_DIR` is off by default. It lets a
+  run [reuse checks that already passed](https://github.com/jlipworth/Labstream/blob/main/specs/README.md#reusing-passed-checks)
+  with exactly the same inputs.
 - `tla_configs.py` — resolve [manifest and standalone configs](https://github.com/jlipworth/Labstream/blob/main/specs/README.md#configs)
   and materialize them under `build/tla/generated-cfgs/` for the runner. Standalone files use
-  `\* SPEC:`, `\* EXPECT:` and `\* TIER:` headers.
+  `\* SPEC:`, `\* EXPECT:` and `\* TIER:` headers. Its `lookup` and `save` commands compute the
+  fingerprints for `TLC_PASSED_DIR`.
 - `check-tla-drift.py` — check [model ownership](https://github.com/jlipworth/Labstream/blob/main/specs/README.md#keeping-specs-and-code-together)
   against committed changes. Use `--list` for the map and `origin/main...HEAD` (default),
   `BASE..HEAD` or a bare base for a range. An unreadable range exits 2. CI runs this separately
