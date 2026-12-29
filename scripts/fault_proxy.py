@@ -12,7 +12,8 @@ rule applies to; without it the rule stays. Posting replaces the earlier rules. 
 rule with uses left applies. Every other request passes through unchanged. A delayed request whose
 client leaves meanwhile never reaches the server, unless the rule also has `"deliver": true`: then it arrives
 late anyway, as one already on its way would. A redirect keeps the path and query. With `mbps`, all
-responses under that rule together get no more than that, like a slow connection. GET /__faults returns
+responses under that rule together get no more than that, like a slow connection. Responses already
+under way keep the limit they started with. GET /__faults returns
 the rules, with `times` counting the uses left.
 
 GET /__requests lists what arrived, oldest first, so a test can check what was asked for and when it

@@ -7,7 +7,7 @@ import XCTest
 ///     scripts/playback-freezes.py build/fixture-simulator-check/iphone/app-diagnostics.jsonl
 ///
 /// `scripts/fault_proxy.py` holds every response together to one speed, and the second command counts
-/// the freezes. The test itself only checks that the film started, so it measures any version of the app.
+/// the freezes. The test itself only checks that the player opened, so it measures any version of the app.
 final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
     /// What each server really sends for Drift Harbor at the 8 Mbps setting, measured over 60 seconds of
     /// segments. A synthetic picture needs less than the setting allows, so a limit just below 8 Mbps
@@ -33,14 +33,14 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
     /// The film starts with a fifth more speed than it needs. Slow from the first request, AVPlayer
     /// first buffers so much that five minutes are too short to run dry.
     @MainActor
-    private func watch(_ backend: String, share: Double, adaptive: Bool = false, resumed: Bool = false) async throws {
+    private func watch(_ backend: String, share: Double, resumed: Bool = false) async throws {
+        try await setFaults([], for: backend) // Skips the test at once without the fixture servers.
         try await waitForAQuietMac()
-        try await setFaults([], for: backend)
         // Drift Harbor is MPEG-2, so the server always converts it. It starts at 4:00 of 10:00.
         let app = try fixtureServerApp(backend, [
             "--ui-testing-capture", "--ui-testing-open-item", "Drift Harbor",
             "-homeMaxVideoBitrateKbps", "8000", "-remoteMaxVideoBitrateKbps", "8000",
-            "-playerAdaptiveBitrateEnabled", adaptive ? "YES" : "NO", "-diagnosticLoggingEnabled", "YES"])
+            "-playerAdaptiveBitrateEnabled", "NO", "-diagnosticLoggingEnabled", "YES"])
         let url = try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-url")) + 1
         let direct = try XCTUnwrap(URL(string: app.launchArguments[url]))
         app.launchArguments[url] = try fixtureServerValue("FAULTS", backend) + direct.path

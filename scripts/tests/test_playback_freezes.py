@@ -31,9 +31,16 @@ class PlaybackFreezesTests(unittest.TestCase):
                                       status(40, "waiting"), status(43, "playing"), ended(43, 2900)),
                          [(20, 6.2), (40, 2.9)])
 
-    def test_waits_after_a_seek_or_ended_by_a_pause_are_not_freezes(self):
+    def test_waits_after_a_seek_or_a_pause_are_not_freezes(self):
         self.assertEqual(self.freezes(status(0, "playing"), (9, "user_seek", {}), status(9, "waiting"), status(12, "playing"),
-                                      ended(12, 3000), status(20, "waiting"), status(22, "paused"), ended(22, 2000)), [])
+                                      ended(12, 3000), status(20, "paused"), (25, "play_requested", {}),
+                                      status(25, "waiting"), status(26, "playing"), ended(26, 900)), [])
+
+    def test_a_freeze_that_is_cut_short_still_counts(self):
+        for cut in [status(32, "paused"), (32, "startup_deadline_retry", {}), (32, "remote_reopen", {}),
+                    (32, "user_seek", {}), (32, "snapshot", {})]:  # After the last one, the log just ends.
+            with self.subTest(cut[1]):
+                self.assertEqual(self.freezes(status(0, "playing"), status(20, "waiting"), cut), [(20, 12)])
 
     def test_a_freeze_that_ends_in_a_lower_quality_counts_once(self):
         change = {"from_kbps": 8000, "to_kbps": 4000, "reason": "sustained_stall"}
