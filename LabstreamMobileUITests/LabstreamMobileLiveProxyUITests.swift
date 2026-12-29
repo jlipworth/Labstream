@@ -63,7 +63,7 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
         XCTAssertEqual(try sessions().started.count, 1)
 
         for (count, kbps) in [(2, 3000), (3, 2000)] {
-            try choose(app.buttons["playback.quality.\(kbps)"].firstMatch, from: "Quality", in: app)
+            choosePlayerOption(app.buttons["playback.quality.\(kbps)"].firstMatch, from: "Quality", in: app)
             for _ in 0..<20 where try sessions().started.count < count { usleep(500_000) }
             sleep(7) // Past the late stop.
             let now = try sessions()
