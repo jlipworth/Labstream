@@ -222,14 +222,18 @@ from `scripts/limit-test-run.py`, which every script that calls `swift test` als
 
 | Run | One test | No test starts or ends | Whole run, with its build |
 | --- | --- | --- | --- |
-| Hosted app tests | 5 minutes | 6 minutes | 20 minutes |
+| Hosted app tests | – | 6 minutes | 20 minutes |
 | PMSKit | – | 6 minutes | 20 minutes |
 | UI tests | 8 minutes | 10 minutes | 30 minutes |
 | Live probes | – | 25 minutes | 90 minutes |
 
-Xcode enforces the limit for one test, for XCTest and Swift Testing alike. It reports the test,
-restarts the test host and goes on with the other tests, so the run fails with its usual status and
-the result bundle names the test. The other limits end the whole run.
+Xcode enforces the limit for one UI test. It reports the test, restarts the test host and goes on
+with the other tests, so the run fails with its usual status and the result bundle names the test.
+The other limits end the whole run.
+
+Don't turn on Xcode's test timeouts (`-test-timeouts-enabled`) for hosted app tests. About a thousand
+of them start at once. In full Mac runs with the timeouts on, none finished for the first 3 to 6
+seconds, and 3 to 21 tests failed in each of eight runs because short waits ran out.
 
 The limit without progress counts from the first test. A slow but healthy run keeps starting and ending tests,
 so only a hang reaches it. Time spent waiting for the lease never counts. For comparison, full hosted
