@@ -88,7 +88,7 @@ List all configs with `scripts/check-tla-specs.sh --list specs/playback/restart`
 
 - `Current-*`, `Liveness-*`, `Faithful-RetryWedgedByAttach-off` (#526, fixed), `Faithful-RestartAfterFailureSkipsFinalStop-off` (#527, fixed), `Faithful-ProxyAfterCleanup-off`, `Faithful-ProxyAfterCleanup-Liveness-off` and `Faithful-ProxyEvictsPlayingItem-off` (#524, fixed), `Faithful-SeekDroppedByAttach-off` (#528, fixed), `Faithful-JumpFailsAtLimit-off` (#694, fixed), `Faithful-RestartsRefillSeekBudget-off` (#538, fixed), `Mutant-*`.
 - **Open findings (plausible from code review, none reproduced in the app; each has a `Finding-*.cfg`):**
-  - `Finding-StopNoJoin*`: `stop()` cancels `playbackTask` without joining it, so unwinding work or a late start can reach the server after `waitForPendingStopRequests` returns.
+  - `Finding-StopNoJoin*`: `stop()` cancels `playbackTask` without joining it, so unwinding work or a late start can reach the server after `waitForPendingStopRequests` returns. On Plex, Close now repeats its stop for a late start; see [`../plex`](../plex/README.md) (#525).
   - `Finding-CancelledReopenLosesAnswer*`: a cancelled `reopenRemoteStream` whose request the server already acted on exits via `CancellationError` without sending a stop.
 
 `Mutant-NoStop-*` omits the final server stop with proxy races disabled. This tests the

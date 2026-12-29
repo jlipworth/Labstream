@@ -29,6 +29,16 @@ the adaptation budget. The Plex checks start at an eligible decision.
   decision for the same session after both a quality change and an adaptive downshift.
   The fixture does not observe server-side encoder lifetime.
 
+## A start that lands after Close
+
+Close repeats its stop while a start is unanswered (#525, `CloseRepeatsStop`).
+`Faithful-LateStartOutlivesStop-off` is the old single stop. `Current-LateStartAfterClose` passes,
+and `Witness-CloseRepeatsAfterLateStart` shows that it reaches a repeated stop. The model assumes the last
+repeat is sent after the start lands. The app allows 30 seconds for that. It also assumes that Close knows of every start on the wire. The
+app has to track each request that can create a session: the copy lane's, the prewarm's and AVPlayer's. The config sets
+`StopEndsAllUnderId`, which matches Plex 1.43.6. `scripts/live-probe.sh --fixtures plex-late-start`
+checks the order against a real server.
+
 ## Key properties
 
 - **Safety:** `OneEncoder`, `NoWrongKill`, `StopNeverKillsSuccessor`, `NoZombieItem`, `NoOrphans`, `CleanAfterAckedClose`, `ConsentBoundary`.
@@ -41,10 +51,10 @@ the adaptation budget. The Plex checks start at an eligible decision.
 
 List all configs with `scripts/check-tla-specs.sh --list --deep specs/playback/plex`.
 
-- `Current-*`, `Deep-BackToBack`, `Liveness-*`, `Faithful-*` (#527, #530, #539), `Mutant-*`, `Proposed-*`.
+- `Current-*`, `Deep-BackToBack`, `Liveness-*`, `Faithful-*` (#525, #527, #530, #539), `Mutant-*`, `Proposed-*`.
 - **Open findings (none reproduced against a live server; each has a `Finding-*.cfg`):**
   - `Finding-LateStopKillsReplacement*` / `Finding-LateStopPilesUp`: a 2 s timed-out or cancelled stop on the reused `sessionID` can kill the replacement or let old and new jobs overlap.
-  - `Finding-LateStartOutlivesStop` / `Finding-LateStartPilesUp` / `Finding-WarmStartAddsJob`: an in-flight start arriving after stop or warm startup retry can add/outlive a job.
+  - `Finding-LateStartPilesUp` / `Finding-WarmStartAddsJob`: an in-flight start or a warm startup retry can add a job. Plex 1.43.6 did not do this: a second start under the same id replaced the first one's transcoder, and one stop ended it.
   - `Finding-ConsentShowsOverRunningJob` / `Finding-CancelledConsentStopKillsApproved`: copy-lane failure consent can surface over a running job or its cancelled stop can hit the approved encode.
   - `Finding-RetryRestopDoesNotFence` / `Finding-StopEndsOnlySome`: conditional on PMS stop semantics and abandoned-stop delivery.
 

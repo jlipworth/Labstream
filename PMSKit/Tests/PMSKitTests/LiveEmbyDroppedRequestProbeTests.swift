@@ -1,0 +1,103 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+import Testing
+@testable import PMSKit
+
+/// Drops a few Emby reads, then sends a download's `PlaybackInfo`, and counts how often Emby answers
+/// HTTP 500 because of it (#737). This stresses the server, so it is opt-in: point it at a
+/// disposable Emby server and set `EMBY_LIVE_DROP_SECONDS` (30 finds several failures).
+///
+///   set -a; source EMBY-ENV-FILE; set +a
+///   EMBY_LIVE_DROP_SECONDS=30 swift test --package-path PMSKit --filter LiveEmbyDroppedRequestProbe
+struct LiveEmbyDroppedRequestProbeTests {
+    private actor Tally {
+        private(set) var statuses: [Int] = []
+        func add(_ status: Int) { statuses.append(status) }
+        func take() -> [Int] {
+            defer { statuses = [] }
+            return statuses
+        }
+    }
+
+    @Test func aDownloadAsksOnceMoreWhenEmbyFailsIt() async throws {
+        guard let cfg = LiveMediaBrowserConfig.emby(),
+              let seconds = ProcessInfo.processInfo.environment["EMBY_LIVE_DROP_SECONDS"].flatMap(Double.init),
+              seconds > 0 else {
+            print(">>> EMBY-DROP VERDICT: SKIP — set EMBY_LIVE_* and EMBY_LIVE_DROP_SECONDS")
+            return
+        }
+        let request = try EmbyPlayback.downloadPlaybackInfoRequest(
+            server: cfg.server, token: cfg.token, identity: cfg.embyIdentity,
+            userId: cfg.userId, itemId: cfg.itemId, maxStaticBitrate: cfg.maxStaticBitrate)
+        let tally = Tally()
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let executor = MediaBrowserRequestExecutor { request in
+            let (data, response) = try await session.serverData(for: request)
+            await tally.add((response as? HTTPURLResponse)?.statusCode ?? 0)
+            return (data, response)
+        }
+
+        let busyBefore = try await busySessions(cfg)
+        var tries = 0, firstFailures = 0, finalFailures = 0
+        var playSessions: Set<String> = []
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            try await dropReads(cfg)
+            tries += 1
+            do {
+                let data = try await executor.sendRepeatingServerError(request)
+                let decision = try EmbyPlayback.downloadDecision(response: .decode(from: data),
+                                                                 preferredMediaSourceId: nil)
+                #expect(playSessions.insert(decision.playSessionId).inserted, "each answer owns its own play session")
+            } catch MediaBrowserRequestError.httpStatus {
+                finalFailures += 1
+            }
+            let statuses = await tally.take()
+            if statuses.first == 500 { firstFailures += 1 }
+            #expect(statuses.count == (statuses.first == 500 ? 2 : 1))
+        }
+        let busy = try await busySessions(cfg) - busyBefore
+        print(">>> EMBY-DROP tries=\(tries) failedWithoutRepeat=\(firstFailures) failedWithRepeat=\(finalFailures) busySessions=\(busy)")
+        if firstFailures == 0 { print(">>> EMBY-DROP VERDICT: INCONCLUSIVE — Emby failed no request; run it longer") }
+        #expect(finalFailures == 0)
+        #expect(busy <= 0, "no request may leave a playing or transcoding session behind")
+    }
+
+    /// Start library, Home and artwork reads and abandon them within 10 ms.
+    private func dropReads(_ cfg: LiveMediaBrowserConfig) async throws {
+        let sort = ["SortName", "DateCreated", "PremiereDate", "Random"].randomElement()!
+        let library = [URLQueryItem(name: "Recursive", value: "true"), URLQueryItem(name: "SortBy", value: sort),
+                       URLQueryItem(name: "Limit", value: "200"),
+                       URLQueryItem(name: "Fields", value: "Overview,MediaStreams,People")]
+        let reads = try [
+            read(cfg, "/Users/\(cfg.userId)/Items", library),
+            read(cfg, "/Users/\(cfg.userId)/Items/Resume", [URLQueryItem(name: "Limit", value: "20")]),
+            read(cfg, "/Shows/NextUp", [URLQueryItem(name: "UserId", value: cfg.userId)]),
+            read(cfg, "/Items/\(cfg.itemId)/Images/Primary",
+                 [URLQueryItem(name: "maxWidth", value: String(Int.random(in: 100...900)))]),
+        ]
+        // A session per round: cancelling it closes the connections, which is what Emby reacts to.
+        let session = URLSession(configuration: .ephemeral)
+        for read in reads { session.dataTask(with: read).resume() }
+        try await Task.sleep(for: .milliseconds(Int.random(in: 0...10)))
+        session.invalidateAndCancel()
+    }
+
+    private func read(_ cfg: LiveMediaBrowserConfig, _ path: String, _ query: [URLQueryItem] = []) throws -> URLRequest {
+        var parts = URLComponents(url: try EmbyPlayback.embyURL(server: cfg.server, path: path),
+                                  resolvingAgainstBaseURL: false)!
+        parts.queryItems = query.isEmpty ? nil : query
+        var request = URLRequest(url: parts.url!)
+        EmbyAuth.applyAuth(to: &request, identity: cfg.embyIdentity, userId: cfg.userId, token: cfg.token)
+        return request
+    }
+
+    private func busySessions(_ cfg: LiveMediaBrowserConfig) async throws -> Int {
+        let (data, _) = try await URLSession.shared.serverData(for: read(cfg, "/Sessions"))
+        let sessions = try #require(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        return sessions.filter { $0["NowPlayingItem"] != nil || $0["TranscodingInfo"] != nil }.count
+    }
+}

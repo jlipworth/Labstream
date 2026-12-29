@@ -24,7 +24,7 @@ does not prove that a server process exited.
 | Issue | Finding | Kind | Status |
 | --- | --- | --- | --- |
 | #524 | A restart can install a proxy after cleanup, leaking a listener or leaving playback without an owner | unconditional | **fixed** |
-| #525 | A cancelled Plex start can outlive Close and start a transcode after the stop | unconditional | open, not pinnable hermetically |
+| #525 | A cancelled Plex start can outlive Close and start a transcode after the stop | unconditional | **fixed** for Plex; the two MediaBrowser joins below are open |
 | #526 | Retry stops responding after a quality change from the error overlay | unconditional | **fixed** |
 | #527 | Close sends no Plex stop after a restart from the error overlay | unconditional | **fixed** |
 | #528 | A seek just before a restart's item loads is dropped | unconditional | **fixed** |
@@ -51,6 +51,14 @@ Two cases in #536 depend on how the server handles a reused session id.
 - A server might apply the first stop but lose its response, then give the id to another
   controller. Retry can then end that other playback. `jellyfin/Finding-RetryRestopKillsOtherPlayback`
   isolates this case. `jellyfin/Deep-BackToBack` excludes it with `CONSTRAINT NoRestop`.
+
+### What #525 leaves open
+
+`stop()` still does not join the cancelled task. On Jellyfin and Emby, the stop of a rejected
+reopen result can be sent after `waitForPendingStopRequests` returns, and Jellyfin's repeated stop
+two seconds after a reopen is not joined either. Both stops are still sent. Only the final report of a
+debug probe can miss them (`{restart,emby,jellyfin}/Finding-StopNoJoin`,
+`jellyfin/Finding-DeferredStopNotJoined`).
 
 ### Regression tests outside the models
 

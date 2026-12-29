@@ -110,6 +110,14 @@ class FaultProxyTests(unittest.TestCase):
         self.wait(lambda: [r["open"] for r in self.log()] == [False])
         self.assertEqual(self.reached, [])
 
+    def test_a_delivered_request_arrives_after_its_client_left(self):
+        self.rules({"path": "slow", "delay": 0.3, "deliver": True})
+        with socket.create_connection(("127.0.0.1", self.proxy.server_port)) as client:
+            client.sendall(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+            self.wait(lambda: [r["open"] for r in self.log()] == [True])
+        self.assertEqual(self.reached, [])
+        self.wait(lambda: self.reached == ["/slow"])
+
     def wait(self, check):
         deadline = time.monotonic() + 5
         while not check():

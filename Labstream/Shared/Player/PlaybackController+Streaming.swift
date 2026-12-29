@@ -34,6 +34,7 @@ extension PlaybackController {
         // stop for it, or a stop already sent by surfaceFailure would suppress Close's stop for a
         // transcode a quality/track change started from the error overlay.
         sentTranscodeStop = false
+        plexLateStart.startReplaced(at: ProcessInfo.processInfo.systemUptime)
         playbackTask = Task { [weak self] in
             guard let self else { return }
             defer { self.endRestartInFlight(generation: generation) }
@@ -312,14 +313,17 @@ extension PlaybackController {
         }
         var copyMaster: String?
         if maxVideoBitrateKbps <= 0 && !videoTranscodeApprovedForCurrentItem {
+            plexLateStart.startSent()
             do {
                 let data = try await client.send(PlexRequest(url: streamURL, method: "GET",
                     headers: PlexHeaders.media(identity: identity, token: token)))
                 guard !Task.isCancelled, generation == playbackGeneration else { return }
+                plexLateStart.startAnswered()
                 copyMaster = String(data: data, encoding: .utf8)
                 directPlayFallbackArmed = true
             } catch {
                 guard !Task.isCancelled, generation == playbackGeneration else { return }
+                if case PlexError.http = error { plexLateStart.startAnswered() }
                 await requestVideoTranscodeConsent(resumeMs: resumeMs, generation: generation)
                 return
             }
@@ -356,6 +360,8 @@ extension PlaybackController {
         // header + first segment byte before attaching AVPlayer. Soft-fail: on timeout we
         // attach anyway and the error-log auto-retry below is the backstop.
         if maxVideoBitrateKbps <= 0 {
+            // With no master from above (an approved conversion), the prewarm requests start.m3u8.
+            if copyMaster == nil { plexLateStart.startSent() }
             let prewarm = await HLSSessionPrewarmer.prewarm(
                 startURL: streamURL,
                 headers: PlexHeaders.media(identity: identity, token: token),
@@ -461,6 +467,7 @@ extension PlaybackController {
         let asset = AVURLAsset(url: streamURL, options: assetOptions)
         let playerItem = AVPlayerItem(asset: asset)
         guard !Task.isCancelled, generation == playbackGeneration else { return }
+        plexLateStart.startSent() // AVPlayer requests start.m3u8 itself.
         load(playerItem, resumeOffsetMs: resumeMs)
     }
 

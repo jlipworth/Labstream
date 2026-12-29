@@ -609,12 +609,16 @@ each rule fails or delays the requests whose path matches it:
 [{"path": "^/hubs/search", "fail": 503}, {"path": "/library/sections/.*/all", "delay": 5, "times": 1}]
 ```
 
+A delayed request whose client leaves is dropped, unless the rule also has `"deliver": true`. Then it
+reaches the server late, as one already on its way would. `testPlexStopsAStartThatArrivesAfterClose`
+uses that to check that Plex converts nothing after Close.
+
 `times` limits how often a rule applies. An empty list restores normal service. A GET
 returns the rules with the uses left, so a test can check that its fault happened. `GET /__requests` lists
 every request that arrived, and whether the app, AVPlayer or the app's local playback proxy sent it. The Apple TV tests use
 the rules to check Retry on Home and in Search, moving on while a library page loads, stepping to an episode
 that loads slowly or not at all, and Back and Play/Pause while a video prepares. The iPhone and iPad
-tests use them to fail Emby's first `PlaybackInfo`.
+tests use them to fail Emby's first `PlaybackInfo`, when a film opens and when a download starts.
 
 On iPhone, iPad and Apple TV they also check that Play and Mark Watched say when an item's details
 can't be loaded. The page reuses details for ten seconds, so those tests wait before pressing a button.

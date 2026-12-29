@@ -9,7 +9,8 @@ app at this proxy and post rules to /__faults first:
 `path` is a regular expression matched against the path and query. `times` limits how many requests a
 rule applies to; without it the rule stays. Posting replaces the earlier rules. The first matching
 rule with uses left applies. Every other request passes through unchanged. A delayed request whose
-client leaves meanwhile never reaches the server. A redirect keeps the path and query. GET /__faults returns the rules, with `times`
+client leaves meanwhile never reaches the server, unless the rule also has `"deliver": true`: then it arrives
+late anyway, as one already on its way would. A redirect keeps the path and query. GET /__faults returns the rules, with `times`
 counting the uses left.
 
 GET /__requests lists what arrived, oldest first, so a test can check what was asked for and when it
@@ -45,7 +46,7 @@ class FaultProxy(http.server.ThreadingHTTPServer):
     def set_rules(self, rules: list[dict]) -> None:
         prepared = []
         for rule in rules:
-            if unknown := set(rule) - {"path", "fail", "delay", "redirect", "times"}:
+            if unknown := set(rule) - {"path", "fail", "delay", "deliver", "redirect", "times"}:
                 raise ValueError(f"unknown keys {sorted(unknown)}")
             prepared.append({**rule, "path": re.compile(rule["path"])})
         with self.lock:
@@ -114,7 +115,9 @@ class Relay(http.server.BaseHTTPRequestHandler):
 
     def forward(self, body: bytes | None) -> None:
         rule = self.server.take(self.path)
-        if rule.get("delay") and self.client_left(rule["delay"]):
+        if rule.get("delay") and rule.get("deliver"):
+            time.sleep(rule["delay"])
+        elif rule.get("delay") and self.client_left(rule["delay"]):
             return
         if "fail" in rule:
             return self.answer(rule["fail"])
