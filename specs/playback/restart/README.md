@@ -68,17 +68,26 @@ model assumes a Plex stream with consent resolved when the session-gone failure 
 
 ## Key properties
 
-- **Safety & action:** `GenerationFencing`, `SeekIntentSurvivesAttach`, `SeekHoldFencing`, `BoundedRestarts`, the three expiry rules above, `PauseIntent`, `DetachBeforeStop`, `ProxyOwnership` / `ProxyOwnershipOutsideYieldRace`, `NoOrphans` / `NoOrphansOutsideLostAnswer`, `JoinCoversCleanup`, `CloseStaysEnabled`.
-- **Liveness (`FairSpec`):** `CloseCleansUp`, `CloseCleansUpOutsideRaceAndLost`, `AbandonedSessionStopped` / `AbandonedSessionStoppedOutsideLost`, `RetryRuns`, `SeekHoldReleased`.
+- **Safety & action:** `GenerationFencing`, `SeekIntentSurvivesAttach`, `SeekHoldFencing`, `BoundedRestarts`, the three expiry rules above, `PauseIntent`, `DetachBeforeStop`, `ProxyOwnership`, `NeverEvicted`, `NoOrphans` / `NoOrphansOutsideLostAnswer`, `JoinCoversCleanup`, `CloseStaysEnabled`.
+- **Liveness (`FairSpec`):** `CloseCleansUp`, `CloseCleansUpOutsideLost`, `AbandonedSessionStopped` / `AbandonedSessionStoppedOutsideLost`, `RetryRuns`, `SeekHoldReleased`.
+
+## Proxy ownership
+
+A restart puts its new loopback proxy in the slot in the same step as its generation check, and
+queues the stop of the proxy it replaces. A task that is no longer current stops its own proxy and
+leaves the slot alone (#524). `ProxyOwnership` checks that every listener is in the slot, being
+stopped or held by a task that will stop it, and that the slot is empty after Close or a failure.
+`NeverEvicted`, checked by `Current-ProxyDoesNotEvict`, says that an older task never replaces the
+proxy of the item that is playing. The three `Faithful-Proxy*-off` configs bring back the old wait
+for the previous proxy's stop between the check and the write. They break `ProxyOwnership`,
+`CloseCleansUp` and `NeverEvicted`.
 
 ## Configs & open findings
 
 List all configs with `scripts/check-tla-specs.sh --list specs/playback/restart`.
 
-- `Current-*`, `Liveness-*`, `Faithful-RetryWedgedByAttach-off` (#526, fixed), `Faithful-RestartAfterFailureSkipsFinalStop-off` (#527, fixed), `Faithful-SeekDroppedByAttach-off` (#528, fixed), `Faithful-JumpFailsAtLimit-off` (#694, fixed), `Faithful-RestartsRefillSeekBudget-off` (#538, fixed), `Mutant-*`.
+- `Current-*`, `Liveness-*`, `Faithful-RetryWedgedByAttach-off` (#526, fixed), `Faithful-RestartAfterFailureSkipsFinalStop-off` (#527, fixed), `Faithful-ProxyAfterCleanup-off`, `Faithful-ProxyAfterCleanup-Liveness-off` and `Faithful-ProxyEvictsPlayingItem-off` (#524, fixed), `Faithful-SeekDroppedByAttach-off` (#528, fixed), `Faithful-JumpFailsAtLimit-off` (#694, fixed), `Faithful-RestartsRefillSeekBudget-off` (#538, fixed), `Mutant-*`.
 - **Open findings (plausible from code review, none reproduced in the app; each has a `Finding-*.cfg`):**
-  - `Finding-ProxyEvictsPlayingItem` ([#524](https://github.com/jlipworth/Labstream/issues/524)) follows two restarts. A cancelled task can replace the proxy slot of the attached item. `Proposed-ProxyDoesNotEvict` checks the generation again after stopping the previous proxy.
-  - `Finding-ProxyAfterCleanup*`: a task cancelled while suspended at `await oldProxy.stop` can install a stale proxy into the slot after cleanup.
   - `Finding-StopNoJoin*`: `stop()` cancels `playbackTask` without joining it, so unwinding work or a late start can reach the server after `waitForPendingStopRequests` returns. On Plex, Close now repeats its stop for a late start; see [`../plex`](../plex/README.md) (#525).
   - `Finding-CancelledReopenLosesAnswer*`: a cancelled `reopenRemoteStream` whose request the server already acted on exits via `CancellationError` without sending a stop.
 
