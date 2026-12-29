@@ -924,6 +924,19 @@ sequenceDiagram
 - Treat cleanup failures as non-fatal where the user-visible playback path can continue.
 - Keep diagnostic fields shape-level and redacted: no full URLs, tokens, hosts, titles, or filenames.
 
+## One play per viewing
+
+Jellyfin and Emby add a play for every `Sessions/Playing` request they accept, so a viewing sends
+one. `MediaBrowserPlaybackStartAuthority` records the accepted start for the life of the
+`TimelineReporter`, which is the life of the `PlaybackController`:
+
+- A quality change, a jump or track change that reopens the stream, and Retry each open a new play
+  session. It reports `Sessions/Playing/Progress` with its own session ID and play method. That is
+  enough for both servers to show it as playing, and the final stop names the newest session.
+- If no start has been accepted yet, whichever session reports next sends it. If the server
+  accepted one but its answer was lost, the app cannot know and sends another, which adds a play.
+- Opening the film again or moving to another episode makes a new controller, and so a new play.
+
 ## Watched state on exit
 
 `TimelineReporter` owns the watched marker for one controller. The pure

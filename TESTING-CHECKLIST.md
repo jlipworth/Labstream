@@ -303,7 +303,8 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
 - [ ] Plex timeline updates on play/pause/stop and near-end watched state. Jellyfin/Emby
       video progress likewise updates Continue Watching after reopen.
 - [ ] On Jellyfin and Emby, play a film briefly without completing it. Verify one play-count
-      increment per session, including when pausing during startup. Check a new session separately.
+      increment per viewing, including when pausing during startup and after a quality change, an
+      audio change and a far jump (#712). Opening the film again adds another.
 - [ ] On Plex, Jellyfin and Emby, Retry after a playback failure, play on, then close. Separately,
       let a film end, scrub back, play on, then close. Each time the server shows the film playing
       again, keeps the new position and ends the session on close. Jellyfin and Emby add one play.

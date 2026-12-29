@@ -16,7 +16,8 @@ counting the uses left.
 GET /__requests lists what arrived, oldest first, so a test can check what was asked for and when it
 stopped. `open` is true until the response has ended. `client` is `app` for the app's own requests,
 `player` for AVPlayer's, and `proxy` for AVPlayer's sent on by the app's local playback proxy, which
-drops the X-Playback-Session-Id header.
+drops the X-Playback-Session-Id header. A Jellyfin or Emby playback report also lists its `session`,
+`play_method` and `position` in seconds.
 """
 from __future__ import annotations
 
@@ -97,11 +98,22 @@ class Relay(http.server.BaseHTTPRequestHandler):
         if self.path == REQUESTS:
             return self.answer(200, json.dumps(self.server.requests).encode())
         entry = {"at": round(time.time(), 3), "method": self.command, "path": self.path, "client": self.client(), "open": True}
+        entry |= self.report(body)
         self.server.requests.append(entry)
         try:
             self.forward(body)
         finally:
             entry["open"] = False
+
+    def report(self, body: bytes | None) -> dict:
+        if "/Sessions/Playing" not in self.path:
+            return {}
+        try:
+            values = json.loads(body or b"{}")
+            return {"session": values.get("PlaySessionId"), "play_method": values.get("PlayMethod"),
+                    "position": values.get("PositionTicks", 0) // 10_000_000}
+        except (ValueError, AttributeError, TypeError):
+            return {}  # Not one of the app's own reports.
 
     def client(self) -> str:
         if not self.headers.get("User-Agent", "").startswith("AppleCoreMedia"):
