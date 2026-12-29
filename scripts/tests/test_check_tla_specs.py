@@ -1013,24 +1013,15 @@ exit "${status:-0}"
         for _ in range(2):
             self.assertEqual(self.assert_ran(*bad).returncode, 1)
             self.assertEqual(self.saved(), [])
-        self.config("Finding-One", "violation", "violation Small", "INVARIANT Small\nCHECK_DEADLOCK FALSE\n")
-        self.assert_ran(*bad, "Finding-One")
-        self.assertIn("got: Small; 7 distinct; passed", self.assert_ran(*bad).stdout)
 
-    def test_a_violation_is_reused_only_when_nothing_else_could_be_violated(self):
+    def test_a_result_that_can_depend_on_timing_is_never_reused(self):
         self.alpha("Current-One.cfg").unlink()
-        names = []
-        for name, body in {
-            "Two": "INVARIANTS Small Large\nCHECK_DEADLOCK FALSE\n",
-            "TwoLines": "INVARIANT Small\nPROPERTY\n  Step\nCHECK_DEADLOCK FALSE\n",
-            "Deadlock": "INVARIANT Small\n",
-        }.items():
-            self.config(f"Finding-{name}", "violation", "violation Small", body)
-            names.append(f"Finding-{name}")
+        self.config("Current-Symmetry", "pass", body="SYMMETRY Perms\n")
+        self.config("Current-View", "pass", body="VIEW\n  Small\n")
+        self.config("Finding-One", "violation", "violation Small", "INVARIANT Small\nCHECK_DEADLOCK FALSE\n")
         for _ in range(2):
-            result = self.assert_ran(*sorted(names))
-            self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertEqual(result.stderr.count("checks several things"), 3)
+            result = self.assert_ran("Current-Symmetry", "Current-View", "Finding-One")
+            self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
         self.assertEqual(self.saved(), [])
 
     def test_a_split_check_is_never_saved(self):
@@ -1059,7 +1050,7 @@ exit "${status:-0}"
     def test_a_module_that_is_there_only_during_the_check_drops_the_result(self):
         self.config("Current-One", f"hide {self.alpha('Shared.tla')}")
         for _ in range(2):
-            self.assertIn("TLC also read", self.assert_ran("Current-One").stderr)
+            self.assertIn("not saving", self.assert_ran("Current-One").stderr)
         self.assertEqual(self.saved(), [])
 
     def test_a_script_that_changes_during_the_run_stops_reuse(self):
@@ -1219,21 +1210,31 @@ class FingerprintTests(unittest.TestCase):
             self.write(f"base/{name}.tla", f"---- MODULE {name} ----\n====\n")  # A copy changes nothing.
             self.assert_refused("can differ between runs")
 
-    def test_counting_what_a_config_checks(self):
-        for text, one in {
-            "INVARIANT A\nCHECK_DEADLOCK FALSE": True,
-            "INVARIANT A \\* B\n(* C\nD *)\nCHECK_DEADLOCK\nFALSE\nCONSTANT N = 1": True,
-            "PROPERTIES\n  A\nCHECK_DEADLOCK FALSE": True,
-            "SPECIFICATION Spec": True,  # Only deadlock.
-            "INVARIANT A": False,
-            "INVARIANT A\nCHECK_DEADLOCK TRUE": False,
-            "INVARIANT A B\nCHECK_DEADLOCK FALSE": False,
-            "INVARIANT\nA\nINVARIANT\nB\nCHECK_DEADLOCK FALSE": False,
-            "INVARIANT A\nPROPERTY B\nCHECK_DEADLOCK FALSE": False,
-            "SPECIFICATION Spec\nCHECK_DEADLOCK FALSE": False,
-        }.items():
-            with self.subTest(text):
-                self.assertEqual(tla_configs.checks_one_thing(text), one)
+    def test_the_stamp_notices_a_file_that_came_and_went(self):
+        for folder in self.search:
+            key, stamp = self.parts()
+            time.sleep(0.02)
+            (folder / "Shared.class").touch()
+            (folder / "Shared.class").unlink()
+            self.assertEqual(self.parts()[0], key)
+            self.assertNotEqual(self.parts()[1], stamp)
+
+    def test_every_file_tlc_read_must_be_one_the_fingerprint_expected(self):
+        passed = self.root / "passed"
+        passed.mkdir()
+        modules = {"Alpha": [self.model], "Shared": [self.shared], "Naturals": []}
+        good = [str(self.model), str(self.shared), "/unpacked/Naturals.tla"]
+        for paths, saved in ((good, True), ([*good, f"{self.root}/alpha/Shared.tla"], False),
+                             ([*good, f"{self.root}/base/Naturals.tla"], False),
+                             ([*good, "/unpacked/Randomization.tla"], False), ([], False)):
+            with self.subTest(paths):
+                log = self.write("tlc.log", "".join(f"Parsing file {path}\n" for path in paths))
+                try:
+                    tla_configs.save_passed(passed, "k", modules, self.search, log, "ok", "1")
+                except tla_configs.NotReusable:
+                    pass
+                self.assertEqual([path.name for path in passed.iterdir()], ["k.json"] if saved else [])
+                (passed / "k.json").unlink(missing_ok=True)
 
     def test_a_result_is_renamed_into_place(self):
         log = self.write("tlc.log", f"Parsing file {self.model}\n")
@@ -1317,12 +1318,11 @@ Broken == x + "one" = 2
 
     def test_a_real_pass_is_saved_and_reused(self):
         # Fails if TLC's list of the files it read no longer looks as tla_configs.py expects.
-        for expect, body in (("pass", "SPECIFICATION Spec\nINVARIANT Valid\n"),
-                             ("violation Small", "SPECIFICATION Spec\nINVARIANT Small\nCHECK_DEADLOCK FALSE\n")):
-            for line in ("1 run now, 0 reused", "0 run now, 1 reused"):
-                result = self.check(expect, body, TLC_PASSED_DIR=str(self.root / "passed"))
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn(f"TLC checks: {line}", result.stdout, result.stderr)
+        for line in ("1 run now, 0 reused", "0 run now, 1 reused"):
+            result = self.check("pass", "SPECIFICATION Spec\nINVARIANT Valid\n",
+                                TLC_PASSED_DIR=str(self.root / "passed"))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(f"TLC checks: {line}", result.stdout, result.stderr)
 
     def test_a_different_result_fails(self):
         self.assert_failed("violation Small", "SPECIFICATION Spec\nPROPERTY ReachesTwo\n", "no violation;")

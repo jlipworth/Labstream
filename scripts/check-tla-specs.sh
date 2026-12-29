@@ -50,7 +50,7 @@
 #   TLC_HEAP        JVM max heap (default: 4g)
 #   TLC_PASSED_DIR  absolute path of a folder for passed TLC checks (default: unset, off). A check
 #                   that already passed there with exactly the same inputs is reported as `reuse`
-#                   and not run again. See specs/README.md, "Reusing passed checks".
+#                   and not run again. Violation checks always run. See specs/README.md, "Reusing passed checks".
 #
 # Exit status: 0 all checks passed; 1 a check failed; 2 the checks could not run (no Java, no
 # tla2tools.jar, a bad argument or header).
@@ -569,8 +569,7 @@ while IFS=$'\t' read -r cfg logical_cfg dir cfg_module; do
     esac
   fi
   elapsed=$((SECONDS - started))
-  # A split check has several properties, so lookup never offers one for reuse.
-  if [[ "$outcome" == ok && -n "$before" && -z "$others" ]]; then
+  if [[ "$outcome" == ok && -n "$before" ]]; then
     # A result that can't be saved is still a result, so go on.
     passed_check save --before "$before" --log "$log" \
       --got "$got" --states "${states:-? states}" || true

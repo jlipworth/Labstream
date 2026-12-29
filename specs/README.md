@@ -103,9 +103,14 @@ TLC checks that already passed. This is off by default. To turn it on, set `TLC_
 absolute path of a folder of your own outside the repository. Several worktrees can share it. Never
 set it in CI, where every check must run.
 
-Before each check the script computes a fingerprint of everything that can affect the result. If a
+Only a check with `EXPECT: pass` and no `SYMMETRY` or `VIEW` can be reused, because only then does TLC
+have to visit every state. It stops at the first violation it meets, and with `SYMMETRY` or `VIEW` it
+checks only the first state it meets of each group. With several workers, which one is first can
+differ from run to run. So every `Faithful`, `Mutant`, `Finding` and `Witness` config runs each time.
+
+Before each of these checks the script computes a fingerprint of everything that can affect the result. If a
 check with that fingerprint passed before, the summary shows it as `reuse` with the date (UTC) and
-TLC isn't started. Otherwise TLC runs, and the result is saved only when it matches `EXPECT`. SANY
+TLC isn't started. Otherwise TLC runs, and the result is saved only when it passes. SANY
 still parses every module on every run. The summary counts the checks run now and the reused ones
 separately, so report both numbers when you quote a run.
 
@@ -121,17 +126,15 @@ The fingerprint covers:
 
 It leaves out file locations and the config's name, so identical files in two worktrees match.
 
-A check always runs, and isn't saved, when its inputs are in doubt. The script then says why:
+Such a check still runs, and isn't saved, when its inputs are in doubt. The script then says why:
 
-- it expects a violation but checks more than one invariant, property or deadlock. TLC stops at the
-  first violation it meets, and with several workers that can differ from run to run. This includes
-  every check that is split in two (see [Liveness expectations](#liveness-expectations));
 - an import can't be found, or is a standard module that can differ between runs (`Randomization`,
   `RealTime` or `Toolbox`);
 - the model or config mentions `RandomElement`, `JavaTime`, `TLCGet` or `TLCSet`;
 - `JAVA_TOOL_OPTIONS` or a similar variable gives Java extra options, or `CommunityModules.jar` is
   beside `tla2tools.jar`, or a `.class` file is beside the modules, where TLC would load it;
-- an input file changed during the check, even if it was changed back;
+- an input file, or the list of files in a module folder, changed during the check, even if it was
+  changed back;
 - TLC's log lists a file that the fingerprint doesn't cover.
 
 A damaged saved file counts as not checked. A reused check leaves the logs under `build/tla/` as they

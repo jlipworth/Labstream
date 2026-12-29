@@ -723,20 +723,8 @@ class NotReusable(Exception):
     """This check's inputs or result can't be trusted for reuse."""
 
 
-def checks_one_thing(config: str) -> bool:
-    """Whether a TLC config has exactly one invariant, property or deadlock check to violate."""
-    names: list[str] = []
-    section = ""
-    deadlock = True
-    for code, _ in module_lines(config):
-        for word in code.split():
-            if word in CFG_KEYWORDS:
-                section = word
-            elif section == "CHECK_DEADLOCK":
-                deadlock = word != "FALSE"
-            elif section in ("INVARIANT", "INVARIANTS", "PROPERTY", "PROPERTIES"):
-                names.append(word)
-    return len(names) + deadlock == 1
+class AlwaysRun(NotReusable):
+    """A kind of check that is never reused, whatever its inputs. Not worth a message."""
 
 
 def fingerprint(config: Path, spec: str, expect: str, search: list[Path], jar: Path, files: list[Path],
@@ -744,8 +732,8 @@ def fingerprint(config: Path, spec: str, expect: str, search: list[Path], jar: P
     """(key, stamp, files that could be read for each module name) of one check.
 
     The key covers the content of every input and no location. `search` lists the folders TLC looks
-    in, in its order. The stamp also covers each file's identity and change time, to notice a file
-    that changed during a run and was then changed back.
+    in, in its order. The stamp also covers the identity and change time of each file and folder, to
+    notice one that changed during a run and was then changed back.
     """
     for name in JAVA_OPTION_VARIABLES:
         if os.environ.get(name):
@@ -761,6 +749,9 @@ def fingerprint(config: Path, spec: str, expect: str, search: list[Path], jar: P
     inputs: list[list[Any]] = [["values", spec, expect, *values], ["system", platform.system(), platform.machine()]]
     inputs += [[name, os.environ.get(name)] for name in LOCALE_VARIABLES]
     stamps = []
+    for index, folder in enumerate(search):  # Notices a file that came and went during the run.
+        info = folder.stat()
+        stamps.append([index, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns])
 
     def content(label: str, path: Path) -> bytes:
         with path.open("rb") as handle:
@@ -781,11 +772,11 @@ def fingerprint(config: Path, spec: str, expect: str, search: list[Path], jar: P
         for index, path in enumerate([jar, *files]):
             content(f"file {index}", path)
         texts = [content("config", config)]
-        # TLC stops at the first violation it meets. With several things to violate, that can depend
-        # on thread timing, so one pass doesn't settle the next run. A pass explores every state.
-        if expect != "pass" and not checks_one_thing(texts[0].decode("utf-8")):
-            raise NotReusable("it expects a violation but checks several things, "
-                              "and TLC can report a different one each time")
+        # Only a pass that visits every state is sure to repeat. TLC stops at the first violation or
+        # error it meets, and with SYMMETRY or VIEW it checks the first state of each group it meets.
+        # With several workers, which one is first depends on timing.
+        if expect != "pass" or re.search(rb"SYMMETRY|VIEW", texts[0]):
+            raise AlwaysRun("its result can depend on timing")
         _, imports = module_dependencies(
             [f"{spec}.tla"], lambda path: bool(candidates(Path(path).stem)),
             lambda path: "\n".join(file.read_text(encoding="utf-8")
@@ -859,6 +850,8 @@ def passed_command(args: argparse.Namespace) -> int:
             raise NotReusable("an input changed during the check")
         else:
             save_passed(args.folder, key, modules, args.search, args.log, args.got, args.states)
+    except AlwaysRun:
+        return 3
     except (NotReusable, OSError, ValueError) as exc:
         print(f"check-tla-specs: {'not reusing' if args.cmd == 'lookup' else 'not saving'} "
               f"a result for {args.name}: {exc}", file=sys.stderr)
