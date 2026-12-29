@@ -345,6 +345,217 @@ struct ServerPrepRunnerIntegrationTests {
         #expect(fixture.transfers.value.isEmpty)
     }
 
+    // MARK: - #737: Emby fails one request because the app dropped another
+
+    @Test func embyDownloadAsksOnceMoreAfterAServerError() async throws {
+        let fixture = try await PrepRunnerFixture()
+        let server = PlaybackInfoServer([.status(500), .session("second")])
+        fixture.manager.embyConvertSession = server.session
+        await fixture.downloadEmby()
+        try #require(await fixture.wait { !fixture.transfers.value.isEmpty })
+        #expect(server.playbackInfoCount == 2)
+        #expect(fixture.store.record(for: "emby:item")?.status != .failed)
+        #expect(try fixture.intents().isEmpty, "the failed answer opened nothing, so nothing is stopped")
+    }
+
+    /// A pause that lands during the second request still cleans up the session its answer carries.
+    @Test func embyDownloadPausedDuringTheSecondRequestReleasesItsSession() async throws {
+        let fixture = try await PrepRunnerFixture()
+        let server = PlaybackInfoServer([.status(500), .hold])
+        fixture.manager.embyConvertSession = server.session
+        let download = Task { await fixture.downloadEmby() }
+        try #require(await eventually { server.playbackInfoCount == 2 })
+        let row = try #require(fixture.store.record(for: "emby:item"))
+        #expect(fixture.manager.pause(.init(ratingKey: row.ratingKey, attemptID: row.attemptID)))
+        server.answerHeld(session: "late")
+        await download.value
+        #expect(try fixture.intents().map(\.operation) == [.activeEncoding(playSessionID: "late")])
+        #expect(fixture.transfers.value.isEmpty)
+        #expect(server.playbackInfoCount == 2)
+    }
+
+    @Test func embyDownloadFailsAfterASecondServerError() async throws {
+        let fixture = try await PrepRunnerFixture()
+        let server = PlaybackInfoServer([.status(500), .status(500), .session("third")])
+        fixture.manager.embyConvertSession = server.session
+        await fixture.downloadEmby()
+        #expect(server.playbackInfoCount == 2)
+        #expect(fixture.store.record(for: "emby:item")?.status == .failed)
+        #expect(fixture.manager.lastError["emby:item"] == .transferFailed("PlaybackInfo HTTP 500"))
+        #expect(fixture.transfers.value.isEmpty)
+    }
+
+    @Test(arguments: [400, 401, 403, 404, 501, 502, 503, 504])
+    func embyDownloadSendsOtherFailuresOnce(status: Int) async throws {
+        let fixture = try await PrepRunnerFixture()
+        let server = PlaybackInfoServer([.status(status), .session("second")])
+        fixture.manager.embyConvertSession = server.session
+        await fixture.downloadEmby()
+        #expect(server.playbackInfoCount == 1)
+        #expect(fixture.store.record(for: "emby:item")?.status == .failed)
+    }
+
+    enum LostRow: CaseIterable { case paused, deleted, signedInAgain }
+
+    /// The row changes hands while the first answer is pending, so its 500 is not asked again.
+    @Test(arguments: LostRow.allCases)
+    func embyDownloadThatLostItsRowIsNotAskedAgain(change: LostRow) async throws {
+        let fixture = try await PrepRunnerFixture()
+        let server = PlaybackInfoServer([.hold, .session("second")])
+        fixture.manager.embyConvertSession = server.session
+        let download = Task { await fixture.downloadEmby() }
+        try #require(await eventually { server.playbackInfoCount == 1 })
+        let row = try #require(fixture.store.record(for: "emby:item"))
+        let identity = OfflineDownloadRowActionIdentity(ratingKey: row.ratingKey, attemptID: row.attemptID)
+        switch change {
+        case .paused: #expect(fixture.manager.pause(identity))
+        case .deleted: #expect(fixture.manager.delete(identity))
+        case .signedInAgain: fixture.model.embyAccessToken = "second-fixture"
+        }
+        server.answerHeld(status: 500)
+        await download.value
+        #expect(server.playbackInfoCount == 1)
+        #expect(fixture.transfers.value.isEmpty)
+        #expect(fixture.store.record(for: "emby:item")?.status != .failed)
+    }
+
+    /// Only the replacement's own request follows. The older download's 500 changes nothing.
+    @Test func embyDownloadThatWasReplacedIsNotAskedAgain() async throws {
+        let fixture = try await PrepRunnerFixture()
+        let server = PlaybackInfoServer([.hold, .session("replacement"), .session("unwanted")])
+        fixture.manager.embyConvertSession = server.session
+        let older = Task { await fixture.downloadEmby() }
+        try #require(await eventually { server.playbackInfoCount == 1 })
+        await fixture.downloadEmby(replacing: true)
+        try #require(await fixture.wait { fixture.transfers.value.count == 1 })
+        let owner = fixture.store.record(for: "emby:item")?.attemptID
+        server.answerHeld(status: 500)
+        await older.value
+        #expect(server.playbackInfoCount == 2)
+        #expect(fixture.store.record(for: "emby:item")?.attemptID == owner)
+        #expect(fixture.store.record(for: "emby:item")?.status != .failed)
+        #expect(fixture.transfers.value.count == 1)
+    }
+
+    /// A Retry goes through admission, which queues a failed start again by itself. This holds
+    /// with or without the second request (#737).
+    @Test func embyRetryIsQueuedAgainAfterServerErrors() async throws {
+        let fixture = try await PrepRunnerFixture()
+        let server = PlaybackInfoServer([.status(404), .status(500), .status(500), .session("later")])
+        fixture.manager.embyConvertSession = server.session
+        await fixture.downloadEmby()
+        let row = try #require(fixture.store.record(for: "emby:item"))
+        try #require(row.status == .failed)
+        #expect(fixture.manager.retry(.init(ratingKey: row.ratingKey, attemptID: row.attemptID)))
+        try #require(await fixture.wait { !fixture.transfers.value.isEmpty })
+        #expect(server.playbackInfoCount == 4)
+    }
+
+    /// A finished conversion starts its download outside admission, so nothing queues it again.
+    @Test(arguments: [1, 2])
+    func embyFinishedConversionSurvivesOneServerError(failures: Int) async throws {
+        let fixture = try await PrepRunnerFixture()
+        fixture.wire.withValue { $0.completeConversion = true; $0.embyNegotiationFailures = failures }
+        let key = try await fixture.seed(.emby)
+        fixture.startEmby(key)
+        if failures == 1 {
+            try #require(await fixture.wait {
+                !fixture.transfers.value.isEmpty || fixture.store.record(for: key.ratingKey)?.status == .failed
+            })
+            #expect(fixture.transfers.value.count == 1)
+        } else {
+            try #require(await fixture.wait { fixture.store.record(for: key.ratingKey)?.status == .failed })
+            await fixture.manager.drainManagerOperationsForTesting()
+            #expect(fixture.manager.admission.requestStates[key.ratingKey] == nil, "nothing queues it again")
+            #expect(fixture.store.record(for: key.ratingKey)?.admissionIntent == nil)
+            #expect(fixture.transfers.value.isEmpty)
+        }
+        #expect(fixture.wire.value.negotiations == 2)
+        #expect(fixture.wire.value.embyCreates == 1)
+    }
+
+    enum ConvertRead: CaseIterable { case sources, jobList }
+
+    @Test(arguments: ConvertRead.allCases, [1, 2])
+    func embyConvertReadsAreAskedAtMostTwice(read: ConvertRead, failures: Int) async throws {
+        let fixture = try await PrepRunnerFixture()
+        fixture.wire.withValue {
+            if read == .sources { $0.embyReadFailures = failures } else { $0.embyListFailures = failures }
+        }
+        let key = try await fixture.seed(.emby)
+        fixture.startEmby(key)
+        if failures == 1 {
+            try #require(await fixture.wait { fixture.wire.value.jobReads >= 1 })
+            #expect(fixture.wire.value.embyCreates == 1)
+        } else {
+            try #require(await fixture.wait { fixture.store.record(for: key)?.status == .failed })
+            #expect(fixture.wire.value.embyCreates == 0)
+            #expect((read == .sources ? fixture.wire.value.embyReads : fixture.wire.value.embyLists) == 2)
+        }
+    }
+
+    /// Pausing cancels the read. Signing in again leaves it running, so its 500 arrives.
+    @Test(arguments: [LostRow.paused, .signedInAgain])
+    func embyConvertThatLostItsRowIsNotAskedAgain(change: LostRow) async throws {
+        let fixture = try await PrepRunnerFixture()
+        let server = PlaybackInfoServer([.hold, .session("second")])
+        fixture.manager.embyConvertSession = server.session
+        let key = try await fixture.seed(.emby)
+        fixture.startEmby(key)
+        try #require(await eventually { server.playbackInfoCount == 1 })
+        let poller = try #require(fixture.manager.serverPrepPollerTaskForTesting(for: key))
+        if change == .paused {
+            #expect(fixture.manager.pause(.init(ratingKey: key.ratingKey, attemptID: key.attemptID)))
+        } else {
+            fixture.model.embyAccessToken = "second-fixture"
+        }
+        server.answerHeld(status: 500)
+        await poller.value
+        #expect(server.playbackInfoCount == 1)
+        #expect(server.otherCount == 0)
+    }
+
+    /// Emby can answer 500 and still have created the job, so asking again could start a second one.
+    @Test func embyConvertCreateIsNeverRepeated() async throws {
+        let fixture = try await PrepRunnerFixture()
+        fixture.wire.withValue { $0.embyCreateStatus = 500 }
+        let key = try await fixture.seed(.emby)
+        fixture.startEmby(key)
+        try #require(await fixture.wait { fixture.store.record(for: key)?.status == .failed })
+        #expect(fixture.wire.value.embyCreates == 1)
+        #expect(fixture.store.metadata(for: key.ratingKey)?.hasEmbyConvertRecoveryIdentity == true)
+    }
+
+    /// Retry after a create of unknown outcome reads the job list to find its job.
+    @Test func embyConvertRecoveryListIsAskedOnceMore() async throws {
+        let fixture = try await PrepRunnerFixture()
+        fixture.wire.withValue { $0.embyListFailures = 1 }
+        let key = try await fixture.seed(.emby, active: false)
+        let result = await fixture.store.updateMetadataAsync(for: key) {
+            $0.embyConvertJobBaselineIDs = []
+            $0.embyConvertRecoveryFingerprint = .init(itemId: "item", quality: "custom", profile: "tv",
+                                                      bitrate: 8_000_000, userId: "fixture-user")
+            $0.embyConvertRecoveryStartedAtEpochSeconds = Date().timeIntervalSince1970
+            $0.embyConvertRecoveryPhase = .dispatchAmbiguous
+        }
+        guard case .applied = result else { Issue.record("Could not seed the recovery identity"); return }
+        await fixture.manager.resumePendingEmbyConvertDownloadsAsync()
+        try #require(await fixture.wait { fixture.store.record(for: key)?.status == .failed })
+        #expect(fixture.wire.value.embyLists == 2)
+        #expect(fixture.wire.value.embyCreates == 0)
+    }
+
+    @Test func jellyfinDownloadIsAskedOnce() async throws {
+        let server = PlaybackInfoServer([.status(500), .session("second")])
+        let fixture = try await PrepRunnerFixture(mediaBrowserSession: server.session)
+        fixture.model.jellyfinServerBaseURL = fixture.embyLane.baseURL
+        fixture.model.jellyfinAccessToken = "fixture"
+        fixture.model.jellyfinUserID = "fixture-user"
+        await fixture.manager.downloadJellyfin(fixture.item, choice: .optimize(targetName: fixture.target))
+        #expect(server.playbackInfoCount == 1)
+        #expect(fixture.store.record(for: "jellyfin:item")?.status == .failed)
+    }
+
     // MARK: - #478: a failed Plex row's own job
 
     enum KeptJob: CaseIterable { case rendering, unreadableQueue, createJustSent }
@@ -574,6 +785,11 @@ private final class PrepRunnerFixture {
         var dispatchWasDurable = false
         var embyReads = 0
         var embyCreates = 0
+        var embyCreateStatus = 200
+        var embyReadFailures = 0
+        var embyNegotiationFailures = 0
+        var embyLists = 0
+        var embyListFailures = 0
         var embyReuseAfterRead = Int.max
         var completeConversion = false
         var jobReads = 0
@@ -598,7 +814,7 @@ private final class PrepRunnerFixture {
     let plexLane: BackendSession
     let embyLane: BackendSession
 
-    init(failingJournal: Bool = false) async throws {
+    init(failingJournal: Bool = false, mediaBrowserSession: URLSession = ServerSession.shared) async throws {
         let fixtureItem = try JSONDecoder().decode(MediaItem.self, from: Data(Self.plexItem(output: false).utf8))
         let events = self.events
         wire = TestLockedBox(Wire(), didChange: { events.signal() })
@@ -643,14 +859,21 @@ private final class PrepRunnerFixture {
                     let payload = Self.requestBody(request)
                     let selected = (payload?["MediaSourceId"] as? String)
                         ?? query?.first { $0.name.lowercased() == "mediasourceid" }?.value
-                    if selected == "converted" { state.negotiations += 1 }
+                    if selected == "converted" {
+                        state.negotiations += 1
+                        if state.negotiations <= state.embyNegotiationFailures { status = 500 }
+                    }
                     state.embyReads += 1
+                    if state.embyReads <= state.embyReadFailures { status = 500 }
                     body = Self.embyPlayback(output: selected == "converted" || state.embyReads >= state.embyReuseAfterRead
                         || (state.completeConversion && state.jobReads > 0))
                 } else if path.hasSuffix("/Sync/Jobs"), method == "POST" {
                     state.embyCreates += 1
+                    status = state.embyCreateStatus
                     body = #"{"Job":{"Id":7,"Status":"Queued"}}"#
                 } else if path.hasSuffix("/Sync/Jobs") {
+                    state.embyLists += 1
+                    if state.embyLists <= state.embyListFailures { status = 500 }
                     body = #"{"Items":[],"TotalRecordCount":0}"#
                 } else if path.hasSuffix("/Sync/Jobs/7") {
                     if method == "GET" { state.jobReads += 1 }
@@ -666,7 +889,8 @@ private final class PrepRunnerFixture {
         }
         transport = URLSession(configuration: stub.configuration)
         let identity = PlatformClientIdentity.make(clientIdentifier: "prep-runner-fixture")
-        model = AppModel(identity: identity, token: "fixture", client: PlexClient(session: transport, identity: identity))
+        model = AppModel(identity: identity, token: "fixture", client: PlexClient(session: transport, identity: identity),
+                         mediaBrowserSession: mediaBrowserSession)
         model.serverBaseURL = base
         model.serverToken = plexLane.token
         model.embyServerBaseURL = base
@@ -758,6 +982,12 @@ private final class PrepRunnerFixture {
             await manager.triggerConvertAndDownload(item: item, targetName: target,
                 metadata: store.metadata(for: key.ratingKey)!, session: embyLane, attemptKey: key)
         })
+    }
+
+    /// Download an existing version by its source id, which `PlaybackInfoServer` answers.
+    func downloadEmby(replacing: Bool = false) async {
+        await manager.downloadEmby(item, choice: .existingVersion, mediaSourceIDOverride: "wanted",
+                                   allowReplacingExistingActiveRow: replacing)
     }
 
     func wait(_ condition: () -> Bool) async -> Bool {
