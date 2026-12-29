@@ -30,7 +30,8 @@ public struct PlexLateStartPolicy: Sendable {
     /// The current start was answered, so the next stop reaches its session.
     public mutating func startAnswered() { unanswered = [] }
 
-    /// A restart replaces the current start. If that one is unanswered, it can still arrive.
+    /// A restart, or a later request for the same session, replaces the current start. If that one is
+    /// unanswered, it can still arrive, even once the later one is answered.
     public mutating func startReplaced(at uptime: TimeInterval) {
         for session in unanswered { replaced[session] = uptime }
         unanswered = []

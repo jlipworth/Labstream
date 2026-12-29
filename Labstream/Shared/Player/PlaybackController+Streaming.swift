@@ -3,6 +3,7 @@ import AVFoundation
 import AVKit
 #endif
 import Foundation
+import os
 import PMSKit
 #if DEBUG
 import CryptoKit
@@ -131,6 +132,16 @@ extension PlaybackController {
         sessionID = Self.newPlexSessionID()
     }
 
+    /// The app's own `start.m3u8` request ended, and AVPlayer or another request for the same session
+    /// follows. Without an answer the first one may still reach Plex, whatever the next one gets (#827).
+    func plexStartEnded(answered: Bool) {
+        if answered {
+            plexLateStart.startAnswered()
+        } else {
+            plexLateStart.startReplaced(at: ProcessInfo.processInfo.systemUptime)
+        }
+    }
+
     // MARK: - Streaming path
 
     /// Build (or rebuild) the streaming player item. `resumeOffsetMsOverride` lets a
@@ -237,6 +248,7 @@ extension PlaybackController {
                     acceptedPlexSubtitle = .init(partID: part.id, streamID: subtitlePut.streamID)
                     NSLog("%@", subtitlePut.successLog)
                 } catch {
+                    guard !Task.isCancelled, generation == playbackGeneration else { return }
                     // Non-fatal: fall through and still request the transcode.
                     NSLog("%@: %@", subtitlePut.failurePrefix, Self.safeErrorSummary(error))
                 }
@@ -266,6 +278,7 @@ extension PlaybackController {
                 NSLog("PlaybackController: selected preferred-language audio stream %d on part %d before transcode build",
                       preferredAudioID, part.id)
             } catch {
+                guard !Task.isCancelled, generation == playbackGeneration else { return }
                 // Non-fatal: the stream still starts on the server-default track (the
                 // pre-fix behavior).
                 NSLog("PlaybackController: preferred audio selection PUT failed: %@", Self.safeErrorSummary(error))
@@ -425,11 +438,14 @@ extension PlaybackController {
         if maxVideoBitrateKbps <= 0 {
             // With no master from above (an approved conversion), the prewarm requests start.m3u8.
             if copyMaster == nil { plexLateStart.startSent(session: sessionID) }
+            let startAnswered = OSAllocatedUnfairLock(initialState: false)
             let prewarm = await HLSSessionPrewarmer.prewarm(
                 startURL: streamURL,
                 headers: PlexHeaders.media(identity: identity, token: token),
-                master: copyMaster, targetMs: offsetSeconds.map { $0 * 1000 }, together: true)
+                master: copyMaster, targetMs: offsetSeconds.map { $0 * 1000 }, together: true,
+                observe: { if $0.phase == .master, $0.httpStatus != nil { startAnswered.withLock { $0 = true } } })
             guard !Task.isCancelled, generation == playbackGeneration else { return }
+            if copyMaster == nil { plexStartEnded(answered: startAnswered.withLock { $0 }) }
             recordTranscodeDiagnostic("transcode.prewarm", fields: [
                 "outcome": .label(prewarm.outcome.rawValue),
                 "elapsed_ms": .int(Int(prewarm.elapsedSeconds * 1000)),
@@ -465,7 +481,10 @@ extension PlaybackController {
                 hdrMaster = String(data: data, encoding: .utf8)
             } catch {
                 guard !Task.isCancelled, generation == playbackGeneration else { return }
-                if case PlexError.http = error { plexLateStart.startAnswered() }
+                switch error {
+                case PlexError.http, PlexError.unauthorized: plexStartEnded(answered: true)
+                default: plexStartEnded(answered: false)
+                }
             }
         }
         if let hdrMaster,

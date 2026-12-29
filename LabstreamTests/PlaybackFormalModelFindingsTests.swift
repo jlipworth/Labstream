@@ -288,6 +288,70 @@ struct PlaybackFormalModelFindingsTests {
         #expect(route.count(.stop, .began) == 1)
     }
 
+    /// #827: for a capped HDR film the app requests the start first, then AVPlayer requests it again.
+    /// AVPlayer's answer says nothing about a first request that got none.
+    @Test("#827: a ready player does not cover the app's own unanswered start", arguments: [
+        (nil, 3), (200, 1), (500, 1), (401, 1),
+    ] as [(Int?, Int)])
+    func aReadyPlayerDoesNotCoverAnUnansweredStart(status: Int?, stops: Int) async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        if let status { route.statuses.withValue { $0[.start] = status } } else { route.fail([.start]) }
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000,
+                                            stopResendDelays: [0.05, 0.1], transfer: "smpte2084")
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil && !controller.restartInFlight })
+        try #require(route.count(.start, .began) == 1)
+        controller.plexLateStart.startAnswered() // As the item's readiness does.
+        controller.stop()
+        await controller.waitForPendingStopRequests()
+        #expect(route.sessions(.stop) == Array(repeating: controller.sessionID, count: stops))
+    }
+
+    enum PlexSelection: CaseIterable { case subtitle, audio }
+
+    /// #826: a restart that waits for its selection request is replaced, and the request then fails.
+    /// The old restart used to go on and give the player a new session id.
+    @Test("#826: a replaced restart's failed selection leaves the playing session alone",
+          arguments: PlexSelection.allCases)
+    func aReplacedRestartsFailedSelectionKeepsTheSession(selection: PlexSelection) async throws {
+        let preferences = TestUserDefaults()
+        preferences.defaults.set(SubtitleAutoSelectMode.manual.rawValue,
+                                 forKey: PlaybackPreferences.Keys.subtitleAutoSelectMode)
+        if selection == .audio { preferences.defaults.set("de", forKey: PlaybackPreferences.Keys.preferredAudioLanguage) }
+        let kind: PlexFixtureRoute.Kind = selection == .audio ? .audioSelection : .subtitleSelection
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000, preferences: preferences.defaults)
+        defer { route.hold([]); route.releaseHeld(); controller.stop() }
+        func attached() -> Bool { controller.player.currentItem != nil && !controller.restartInFlight }
+
+        route.statuses.withValue { $0[kind] = 500 } // Not accepted, so each restart sends it again.
+        controller.start()
+        try #require(await eventually { attached() })
+        route.hold([kind])
+        controller.reload(bitrateKbps: 3000)
+        try #require(await eventually { route.count(kind, .began) == 2 })
+        let replaced = try #require(controller.playbackTask)
+        // Left uncancelled, so that its request can fail late and it has to notice the newer generation.
+        controller.playbackTask = nil
+
+        route.hold([])
+        controller.reload(bitrateKbps: 2000)
+        try #require(await eventually { route.count(.decision, .began) == 2 && attached() })
+        let playing = try #require(route.sessions(.decision).last)
+        try #require(controller.sessionID == playing)
+
+        route.releaseHeld()
+        await replaced.value
+        #expect(controller.sessionID == playing, "the replaced restart renewed the session")
+        #expect(route.count(.decision, .began) == 2)
+        await controller.sendPausedKeepaliveTick()
+        #expect(route.sessions(.ping) == [playing])
+        let stops = route.count(.stop, .began)
+        controller.stop()
+        await controller.waitForPendingStopRequests()
+        #expect(route.sessions(.stop).dropFirst(stops).contains(playing), "Close did not stop the playing session")
+    }
+
     /// #529: a restart replaces a start that is still unanswered. Each has its own session, and Plex
     /// may still handle either start after Close.
     /// For a capped HDR film the app sends the start (#680), so the restart arrives during it.
@@ -1336,19 +1400,21 @@ struct PlaybackFormalModelFindingsTests {
     /// for that pass delays.
     private func makePlexController(route: PlexFixtureRoute, maxVideoBitrateKbps: Int,
                                     stopResendDelays: [TimeInterval] = [],
-                                    transfer: String = "bt709") -> PlaybackController {
+                                    transfer: String = "bt709",
+                                    preferences: UserDefaults = .standard) -> PlaybackController {
         let identity = ClientIdentity(clientIdentifier: "formal-model-fixture", product: "Labstream",
                                       version: "1", deviceName: "Test")
         let controller = PlaybackController(
             item: MediaItem(ratingKey: "fixture", title: "Fixture", type: "movie", viewOffset: 120_000, media: [
                 Media(id: 1, part: [Part(id: 10, key: "/part/10", streams: [
                     PMSKit.Stream(id: 1, streamType: 1, codec: "hevc", colorTrc: transfer),
+                    PMSKit.Stream(id: 2, streamType: 2, codec: "aac", languageCode: "deu", selected: false),
                 ])]),
             ]),
             sessionSource: .plex(PlexPlaybackSession(server: URL(string: "https://192.0.2.10:32400")!,
                                                      token: "fixture-token")),
             identity: identity, client: PlexClient(session: route.session, identity: identity),
-            maxVideoBitrateKbps: maxVideoBitrateKbps)
+            maxVideoBitrateKbps: maxVideoBitrateKbps, trackPreferenceDefaults: preferences)
         controller.plexLateStart.resendDelays = stopResendDelays
         return controller
     }
@@ -1403,7 +1469,7 @@ private final class EventLog {
 /// Records every Plex control-plane request a controller sends and can hold the responses of
 /// chosen kinds until released, so a test can put a start or stop "on the wire".
 private final class PlexFixtureRoute: @unchecked Sendable {
-    enum Kind: Hashable, Sendable { case decision, start, stop, playbackInfo, other }
+    enum Kind: Hashable, Sendable { case decision, start, stop, ping, subtitleSelection, audioSelection, playbackInfo, other }
     enum Phase: Sendable { case began, answered, cancelled, failed }
     struct Event: Sendable {
         let kind: Kind
@@ -1417,6 +1483,8 @@ private final class PlexFixtureRoute: @unchecked Sendable {
     private(set) var session: URLSession!
     private var stub: TestURLProtocolStub?
     let stopStatus = TestLockedBox(200)
+    /// HTTP statuses of the other kinds, 200 unless set.
+    let statuses = TestLockedBox<[Kind: Int]>([:])
     let transportFailure = TestLockedBox(URLError.Code.notConnectedToInternet)
     private let videoDecision: String
     private let holding = TestLockedBox<Set<Kind>>([])
@@ -1497,6 +1565,10 @@ private final class PlexFixtureRoute: @unchecked Sendable {
         if path.hasSuffix("/decision") { return .decision }
         if path.hasSuffix("start.m3u8") { return .start }
         if path.hasSuffix("/transcode/universal/stop") { return .stop }
+        if path.hasSuffix("/transcode/universal/ping") { return .ping }
+        if path.contains("/library/parts/") {
+            return request.url?.query?.contains("audioStreamID=") == true ? .audioSelection : .subtitleSelection
+        }
         return .other
     }
 
@@ -1516,9 +1588,11 @@ private final class PlexFixtureRoute: @unchecked Sendable {
             #"{"MediaContainer":{"generalDecisionCode":1001,"Metadata":[{"Media":[{"Part":[{"Stream":[{"streamType":1,"decision":"\#(videoDecision)"}]}]}]}]}}"#
         case .playbackInfo: #"{"PlaySessionId":"rejected","MediaSources":[{"Id":"other","TranscodingUrl":"/stream.m3u8"}]}"#
         case .start: "#EXTM3U\n"
-        case .stop, .other: "{}"
+        case .stop, .ping, .subtitleSelection, .audioSelection, .other: "{}"
         }
-        return (HTTPURLResponse(url: request.url!, statusCode: Self.kind(of: request) == .stop ? stopStatus.value : 200, httpVersion: "HTTP/1.1",
+        let kind = Self.kind(of: request)
+        let status = kind == .stop ? stopStatus.value : statuses.value[kind] ?? 200
+        return (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
                                 headerFields: nil)!, Data(body.utf8))
     }
 

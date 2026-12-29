@@ -37,6 +37,18 @@ struct PlexLateStartPolicyTests {
         #expect(policy.neverAnswered == ["a", "b"])
     }
 
+    /// #827: the app's own request got no answer, then AVPlayer's request for the same session worked.
+    @Test func aLaterAnswerForTheSameSessionDoesNotCoverALostRequest() {
+        var policy = PlexLateStartPolicy()
+        policy.startSent(session: "a")
+        policy.startReplaced(at: 100)
+        policy.startSent(session: "a")
+        policy.startAnswered()
+        #expect(policy.unansweredSessions(at: 129) == ["a"])
+        #expect(policy.unansweredSessions(at: 130).isEmpty)
+        #expect(policy.neverAnswered == ["a"])
+    }
+
     @Test func aFailureKeepsTheSessionsUntilCloseOrARestart() {
         var policy = PlexLateStartPolicy()
         policy.startSent(session: "a")
