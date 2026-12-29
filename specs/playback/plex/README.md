@@ -13,7 +13,7 @@ scripts/check-tla-specs.sh --deep specs/playback/plex/Deep-BackToBack.cfg
 - **Stop judgement:** a Plex stop carries only a `sessionID`. Each stop records the sessions it names and the number of starts sent before it; `StopNeverKillsSuccessor` fails if a stop ends a job started after the stop.
 - **Recent fixes verified:** #527 & #530 (failure-overlay restart joins `pendingStopTasks` and sends final stop), #539 (Retry re-sends an unconfirmed failure stop and requires HTTP confirmation, else LS-PB-008), #529 (`FreshIdPerRestart`: a new id for each restart, a stop nothing cancels, and a final stop that also names unconfirmed sessions).
 - **Session change before the decision:** `TaskRenews` is its own step. If the decision then fails, the current session never existed, so every stop also names the unconfirmed older ones. `Current-RetryAfterLostStop` checks that Retry starts only once they are all stopped.
-- **Simplifications:** a stop's requests, one per session, are a single request here and are answered together. The app forgets a replaced start after 30 seconds; the model never does.
+- **Simplifications:** a stop's requests, one per session, are a single request here and are answered together. The app stops repeating for a replaced start after 30 seconds, and then Close stops it once; the model always repeats. A quick second restart sends its own stop here and shares the first one's in the app.
 
 ## Bitrate changes and late stops
 

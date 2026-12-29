@@ -34,6 +34,7 @@ struct PlexLateStartPolicyTests {
         #expect(policy.unansweredSessions(at: 129) == ["a", "b"])
         #expect(policy.unansweredSessions(at: 130) == ["b"])
         #expect(policy.unansweredSessions(at: 140).isEmpty)
+        #expect(policy.neverAnswered == ["a", "b"])
     }
 
     @Test func aFailureKeepsTheSessionsUntilCloseOrARestart() {
@@ -45,6 +46,7 @@ struct PlexLateStartPolicyTests {
         policy.startSent(session: "c")
         policy.failed(at: 100)
         #expect(policy.unansweredSessions(at: 10_000) == ["b", "c"])
+        #expect(policy.neverAnswered == ["a", "b", "c"])
         policy.startReplaced(at: 10_000) // Retry.
         #expect(policy.unansweredSessions(at: 10_029) == ["b", "c"])
         #expect(policy.unansweredSessions(at: 10_030).isEmpty)

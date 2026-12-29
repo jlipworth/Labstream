@@ -40,13 +40,19 @@ public struct PlexLateStartPolicy: Sendable {
     /// the error stays on screen, because the network may be down until then.
     public mutating func failed(at uptime: TimeInterval) {
         unanswered = unansweredSessions(at: uptime)
-        replaced = [:]
+        replaced = replaced.filter { !unanswered.contains($0.key) }
     }
 
     /// The sessions whose start may still arrive after a stop sent at `uptime`.
     public func unansweredSessions(at uptime: TimeInterval) -> Set<String> {
         guard !resendDelays.isEmpty else { return [] }
         return unanswered.union(replaced.filter { uptime - $0.value < Self.replacedStartWindow }.keys)
+    }
+
+    /// Every session whose start was never answered, however old. Close stops each of them once,
+    /// because its start may have arrived long ago, after the only stop.
+    public var neverAnswered: Set<String> {
+        resendDelays.isEmpty ? [] : unanswered.union(replaced.keys)
     }
 
     /// Calls `stop` after each delay, counted from now, one call at a time.

@@ -1476,6 +1476,8 @@ final class PlaybackController {
     /// transcode, so repeated teardowns (dismantle + explicit stop paths) send it exactly once.
     /// Cleared by `beginStreaming` when a new transcode is started (#527).
     var sentTranscodeStop = false
+    /// Restart stops on their way, so a quick second restart waits for one instead of sending it again.
+    @ObservationIgnored var plexStopsInFlight: [String: Task<Void, Never>] = [:]
     /// Close has sent its stops, so another teardown sends none.
     @ObservationIgnored var sentFinalPlexStops = false
     /// Which sessions' `start.m3u8` may still reach Plex after their stop (#525).
@@ -1498,7 +1500,8 @@ final class PlaybackController {
         let now = ProcessInfo.processInfo.systemUptime
         if tracksFailedAttempt { plexLateStart.failed(at: now) }
         let late = plexLateStart.unansweredSessions(at: now)
-        let sessions = sentTranscodeStop ? unconfirmedPlexStops : unconfirmedPlexStops.union([sessionID])
+        var sessions = sentTranscodeStop ? unconfirmedPlexStops : unconfirmedPlexStops.union([sessionID])
+        if !tracksFailedAttempt { sessions.formUnion(plexLateStart.neverAnswered) }
         guard !sessions.isEmpty || !late.isEmpty else { return }
         sentTranscodeStop = true
         let repeats = late.isEmpty ? nil : repeatPlexStops(of: late, server: server, token: token)
@@ -1507,7 +1510,8 @@ final class PlaybackController {
             return
         }
         sentFinalPlexStops = true
-        pendingStopTasks += sessions.map { sendPlexStop(of: $0, server: server, token: token) }
+        // No time limit but the client's own: nothing waits for these, and nothing sends them again.
+        pendingStopTasks += sessions.map { sendPlexStop(of: $0, server: server, token: token, within: nil) }
         if let repeats { pendingStopTasks.append(repeats) }
     }
 

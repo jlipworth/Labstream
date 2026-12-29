@@ -140,8 +140,8 @@ VARIABLES
     st,     \* in memory, per controller: what PlaybackController holds
     wire,   \* remote: start requests sent and not yet acted on
     ghost   \* per controller: bookkeeping for the properties.  No client
-            \* action decides anything from it; `issued` also bounds the
-            \* model.
+            \* action decides anything from it, except that `late` is what
+            \* PlexLateStartPolicy holds; `issued` also bounds the model.
 
 ownVars == <<st, wire, ghost>>
 \* Controller state this module never changes.
@@ -677,7 +677,7 @@ KeepsSession(t) == t.warm \/ t.gen = 1
 TaskRenews(c) ==
     LET t == task[c] IN
     /\ t # NoTask
-    /\ ~t.ask /\ ~KeepsSession(t)
+    /\ ~KeepsSession(t)
     /\ \/ t.pc = "begin" /\ ~(t.stopping /\ StopsPreviousFirst)
        \/ t.pc = "awaitStop" /\ StopWaitOver(c, t.stop)
     /\ st[c].sess + 1 < MaxGeneration
@@ -736,11 +736,9 @@ TaskIssuesStart(c, early) ==
 TaskAsksConsent(c) ==
     LET t == task[c] IN
     /\ t # NoTask
-    /\ \/ /\ t.ask
-          /\ \/ t.pc = "begin" /\ ~(t.stopping /\ StopsPreviousFirst)
-             \/ t.pc = "awaitStop" /\ StopWaitOver(c, t.stop)
-       \* The decision itself can ask for consent.
-       \/ t.pc = "decide" /\ ConsentPossible /\ ~st[c].approved
+    /\ t.pc = "decide"
+    \* The decision itself can ask for consent.
+    /\ t.ask \/ (ConsentPossible /\ ~st[c].approved)
     /\ item' = Upd(item, c, Detached(c))
     /\ SendStop(c, Names(c))
     /\ task' = Upd(task, c,

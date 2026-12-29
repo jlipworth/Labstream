@@ -471,8 +471,8 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   Playing lists the film twice after a restart.
 - Giving up on that wait does not cancel the stop, and neither does a newer restart. PMS applies a
   stop even after the client has hung up, so under a reused id it ended the replacement. Now it
-  names only the old transcode. An unanswered stop is dropped after 10 seconds to free its
-  connection. A lost stop is covered twice: PMS ends a client's previous
+  names only the old transcode. A restart's unanswered stop is dropped after 10 seconds to free its
+  connection, and a quick second restart waits for the same stop instead of sending another. A lost stop is covered twice: PMS ends a client's previous
   transcode when that client asks for a new one, and every later stop, from
   a restart, a failure, Retry or Close, also names the sessions whose stop was never answered
   (`unconfirmedPlexStops`). This was measured on PMS 1.43.6
@@ -511,7 +511,7 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   matters only if the server hands out the same id again (#536).
 - The Plex final-stop latch is re-armed for every new transcode, so Close after a restart from the
   error overlay stops the replacement; a failure followed by Close with no restart still sends
-  exactly one stop, unless a start is unanswered.
+  exactly one stop, unless a start is unanswered or a stop is unconfirmed.
 - Plex handles a `start.m3u8` even after the client cancelled it. A stop that arrives first gets a
   404 and ends nothing, and the transcode then runs on with nobody watching, for over 55 seconds in a test (#525).
   Only `start.m3u8` creates a session. A decision, or a late playlist or segment request, does not.
@@ -519,7 +519,7 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   again 1, 5, 15 and 30 seconds later, each with a ten-second limit (`PlexLateStartPolicy`). The
   repeats name every session whose start may still arrive. The app's own start counts as answered when
   its response arrives, and AVPlayer's when the item becomes ready. A start that a restart replaced
-  counts for 30 seconds. Retry does not wait for the repeats, and they cannot end its session, because
+  counts for 30 seconds. After that, Close still stops its session once. Retry does not wait for the repeats, and they cannot end its session, because
   it has its own id (#529). A start handled more than 30 seconds after the stop, or while the app is
   suspended, can still run until the server ends it. After a failure, the sessions are kept for Close,
   which sends its stops again if any was unanswered.

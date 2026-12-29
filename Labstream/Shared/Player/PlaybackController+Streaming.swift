@@ -66,7 +66,12 @@ extension PlaybackController {
     /// request: PMS applies a stop even after the client hung up, and it only names old ids.
     func stopPreviousTranscode(server: URL, token: String) async {
         let (answered, end) = AsyncStream<Void>.makeStream()
-        let stops = unconfirmedPlexStops.union([sessionID]).map { sendPlexStop(of: $0, server: server, token: token) }
+        let stops = unconfirmedPlexStops.union([sessionID]).map { id in
+            if let running = plexStopsInFlight[id] { return running }
+            let stop = sendPlexStop(of: id, server: server, token: token, within: Self.plexStopTimeout)
+            plexStopsInFlight[id] = stop
+            return stop
+        }
         let timeout = stopPreviousTranscodeTimeout
         Task {
             for stop in stops { await stop.value }
@@ -77,20 +82,23 @@ extension PlaybackController {
         timer.cancel()
     }
 
-    /// How long an unanswered stop may hold one of the client's few connections to the server.
+    /// How long a restart's unanswered stop may hold one of the client's few connections to the server.
     /// `unconfirmedPlexStops` keeps the session for the next stop.
     static let plexStopTimeout: TimeInterval = 10
 
     /// Send one stop. `id` stays in `unconfirmedPlexStops` until Plex confirms it.
-    func sendPlexStop(of id: String, server: URL, token: String) -> Task<Void, Never> {
+    func sendPlexStop(of id: String, server: URL, token: String,
+                      within timeout: TimeInterval?) -> Task<Void, Never> {
         let req = TranscodeRequest.stop(server: server, token: token, identity: identity, sessionID: id)
         let client = self.client
         unconfirmedPlexStops.insert(id)
         return Task { [weak self] in
-            let confirmed = await Self.firstResult(within: Self.plexStopTimeout) {
+            let send: @MainActor () async -> Bool = {
                 do { try await client.send(req) } catch PlexError.http(404) {} catch { return false }
                 return true
             }
+            let confirmed = if let timeout { await Self.firstResult(within: timeout, send) } else { await send() }
+            self?.plexStopsInFlight[id] = nil
             if confirmed { self?.unconfirmedPlexStops.remove(id) }
         }
     }

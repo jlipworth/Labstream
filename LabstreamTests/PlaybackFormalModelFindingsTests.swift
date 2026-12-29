@@ -313,7 +313,7 @@ struct PlaybackFormalModelFindingsTests {
         controller.stop()
         await controller.waitForPendingStopRequests()
         let stops = route.sessions(.stop)
-        #expect(stops.filter { $0 == sessions[0] }.count == 3, "the restart's stop and two repeats")
+        #expect(stops.filter { $0 == sessions[0] }.count == 4, "the restart's stop, Close's and two repeats")
         #expect(stops.filter { $0 == sessions[1] }.count == 3, "Close's stop and two repeats")
     }
 
@@ -524,7 +524,7 @@ struct PlaybackFormalModelFindingsTests {
         try #require(await eventually { route.count(.stop, .began) == 1 })
         controller.reload(bitrateKbps: 3000)
         try #require(await eventually { route.count(.decision, .began) == 2 })
-        #expect(route.sessions(.stop) == [old, old])
+        #expect(route.sessions(.stop) == [old], "the second restart waits for the same stop")
         #expect(route.count(.stop, .cancelled) == 0, "the second restart cancelled the first one's stop")
         #expect(route.sessions(.decision).last != old)
         #expect(await !eventually(within: 0.4) { route.count(.decision, .began) > 2 })
@@ -999,7 +999,7 @@ struct PlaybackFormalModelFindingsTests {
         }
         #expect(Set(route.sessions(.stop).dropFirst(3)) == sessions)
         #expect(route.count(.stop, .began) == 5)
-        #expect(controller.unconfirmedPlexStops.isEmpty)
+        #expect(controller.unconfirmedPlexStops.isEmpty && controller.plexStopsInFlight.isEmpty)
         controller.stop()
         await controller.waitForPendingStopRequests()
         #expect(route.count(.stop, .began) == (retries ? 6 : 5), "a second teardown sent more stops")
