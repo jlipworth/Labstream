@@ -10,12 +10,12 @@
       "FixB18": "TRUE",
       "FixB28": "TRUE",
       "FixB44": "TRUE",
-      "FixC1": "FALSE",
+      "FixC1": "TRUE",
       "FixB27": "FALSE",
       "FixB27Fence": "FALSE",
-      "FixB30": "FALSE",
-      "ReserveUnits": "0",
-      "FixB30Reuse": "FALSE",
+      "FixB30": "TRUE",
+      "ReserveUnits": "4",
+      "FixB30Reuse": "TRUE",
       "StableSortsFirst": "FALSE",
       "UnlinkFails": "TRUE",
       "SyncFails": "TRUE",
@@ -26,12 +26,7 @@
       "BoundEnvironment": "FALSE",
       "EnvBudget": "0"
     },
-    "invariants": [
-      "TypeOK",
-      "NoOrphanFile",
-      "JobAccountable",
-      "JobKeptWhileNeeded"
-    ]
+    "invariants": ["TypeOK", "NoOrphanFile", "JobAccountable", "JobKeptWhileNeeded"]
   },
   "presets": {
     "selection": {
@@ -85,14 +80,21 @@
       "expect": "violation LastOwnerReclaims",
       "constants": { "Mutation": "\"keepAll\"" }
     },
+    "Current-NoReserve": {
+      "expect": "pass",
+      "constants": { "DiskFrees": "TRUE", "FixB30": "FALSE", "ReserveUnits": "0" },
+      "invariants_add": ["DeletionIntentDurableBeforeUnlink", "DurablePlayableHasBody"]
+    },
     "Current-OneRow": {
       "expect": "pass",
-      "constants": { "DiskFrees": "TRUE" }
+      "constants": { "DiskFrees": "TRUE" },
+      "invariants_add": ["DeletionIntentDurableBeforeUnlink", "DurablePlayableHasBody"]
     },
     "Current-TwoRows": {
       "expect": "pass",
       "symmetry": "RowSymmetry",
-      "constants": { "Rows": "{r1, r2}", "DiskFrees": "TRUE" }
+      "constants": { "Rows": "{r1, r2}", "DiskFrees": "TRUE", "ReserveUnits": "1" },
+      "invariants_add": ["DeletionIntentDurableBeforeUnlink", "DurablePlayableHasBody"]
     },
     "Faithful-B18-off": {
       "expect": "violation JobAccountable",
@@ -120,6 +122,23 @@
         "PromoFails": "FALSE"
       }
     },
+    "Faithful-B30-off": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": {
+        "InitKinds": "{\"complete\", \"prep\"}",
+        "LegacyFiles": "{{}}",
+        "UnlinkFails": "FALSE",
+        "SyncFails": "FALSE",
+        "PromoFails": "FALSE",
+        "BoundEnvironment": "TRUE",
+        "EnvBudget": "3",
+        "FixB30": "FALSE",
+        "ReserveUnits": "0"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["DeleteReclaimsOnFullVolume"]
+    },
     "Faithful-B44-off": {
       "expect": "violation JobKeptWhileNeeded",
       "constants": {
@@ -132,6 +151,20 @@
         "DiskFills": "FALSE",
         "PromoFails": "FALSE"
       }
+    },
+    "Faithful-C1-off": {
+      "expect": "violation DeletionIntentDurableBeforeUnlink",
+      "constants": {
+        "InitKinds": "{\"complete\"}",
+        "LegacyFiles": "{{}}",
+        "UnlinkFails": "FALSE",
+        "SyncFails": "FALSE",
+        "PromoFails": "FALSE",
+        "FixC1": "FALSE",
+        "FixB30": "FALSE",
+        "ReserveUnits": "0"
+      },
+      "invariants_add": ["DeletionIntentDurableBeforeUnlink", "DurablePlayableHasBody"]
     },
     "Finding-B27-LegacyPromotionWedgesDelete": {
       "expect": "violation TEMPORAL",
@@ -149,31 +182,17 @@
       "invariants": ["TypeOK"],
       "properties": ["DeleteNotWedgedBehindPromotion"]
     },
-    "Finding-B30-FullVolumeDelete": {
-      "expect": "violation TEMPORAL",
+    "Liveness-FullVolume": {
+      "expect": "pass",
       "specification": "FairSpec",
       "constants": {
-        "InitKinds": "{\"complete\", \"prep\"}",
+        "InitKinds": "{\"complete\", \"completeJob\", \"prep\", \"failedJob\", \"finalizing\"}",
         "LegacyFiles": "{{}}",
-        "UnlinkFails": "FALSE",
-        "SyncFails": "FALSE",
-        "PromoFails": "FALSE",
         "BoundEnvironment": "TRUE",
-        "EnvBudget": "3"
+        "EnvBudget": "4"
       },
       "invariants": ["TypeOK"],
-      "properties": ["DeleteReclaimsOnFullVolume"]
-    },
-    "Finding-C1-UnlinkBeforeDurableIntent": {
-      "expect": "violation DeletionIntentDurableBeforeUnlink",
-      "constants": {
-        "InitKinds": "{\"complete\"}",
-        "LegacyFiles": "{{}}",
-        "UnlinkFails": "FALSE",
-        "SyncFails": "FALSE",
-        "PromoFails": "FALSE"
-      },
-      "invariants_add": ["DeletionIntentDurableBeforeUnlink", "DurablePlayableHasBody"]
+      "properties": ["DeleteReclaims", "DeletedRowJobCancelled"]
     },
     "Liveness-OneRow": {
       "expect": "pass",
@@ -205,12 +224,9 @@
       "expect": "violation TEMPORAL",
       "specification": "FairSpec",
       "constants": {
-        "FixC1": "TRUE",
         "FixB27": "TRUE",
         "FixB27Fence": "TRUE",
-        "FixB30": "TRUE",
         "ReserveUnits": "3",
-        "FixB30Reuse": "TRUE",
         "BoundEnvironment": "TRUE",
         "EnvBudget": "4"
       },
@@ -221,13 +237,11 @@
       "expect": "violation TEMPORAL",
       "specification": "FairSpec",
       "constants": {
-        "FixC1": "TRUE",
         "FixB27": "TRUE",
         "FixB27Fence": "TRUE",
-        "FixB30": "TRUE",
-        "ReserveUnits": "4",
         "BoundEnvironment": "TRUE",
-        "EnvBudget": "4"
+        "EnvBudget": "4",
+        "FixB30Reuse": "FALSE"
       },
       "invariants": ["TypeOK"],
       "properties": ["DeleteReclaims"]
@@ -235,11 +249,7 @@
     "Proposed-B27-GeneratedPathsNoFence": {
       "expect": "pass",
       "constants": {
-        "FixC1": "TRUE",
         "FixB27": "TRUE",
-        "FixB30": "TRUE",
-        "ReserveUnits": "4",
-        "FixB30Reuse": "TRUE",
         "DiskFrees": "TRUE"
       },
       "invariants_add": ["DeletionIntentDurableBeforeUnlink", "DurablePlayableHasBody"]
@@ -249,11 +259,7 @@
       "specification": "FairSpec",
       "constants": {
         "InitKinds": "{\"legacy\"}",
-        "FixC1": "TRUE",
         "FixB27": "TRUE",
-        "FixB30": "TRUE",
-        "ReserveUnits": "4",
-        "FixB30Reuse": "TRUE",
         "BoundEnvironment": "TRUE",
         "EnvBudget": "4"
       },
@@ -264,12 +270,8 @@
       "expect": "pass",
       "specification": "FairSpec",
       "constants": {
-        "FixC1": "TRUE",
         "FixB27": "TRUE",
         "FixB27Fence": "TRUE",
-        "FixB30": "TRUE",
-        "ReserveUnits": "4",
-        "FixB30Reuse": "TRUE",
         "BoundEnvironment": "TRUE",
         "EnvBudget": "4"
       },
@@ -279,12 +281,8 @@
     "Proposed-Safety": {
       "expect": "pass",
       "constants": {
-        "FixC1": "TRUE",
         "FixB27": "TRUE",
         "FixB27Fence": "TRUE",
-        "FixB30": "TRUE",
-        "ReserveUnits": "4",
-        "FixB30Reuse": "TRUE",
         "DiskFrees": "TRUE"
       },
       "invariants_add": ["DeletionIntentDurableBeforeUnlink", "DurablePlayableHasBody"]

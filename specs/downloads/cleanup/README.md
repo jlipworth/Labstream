@@ -45,8 +45,9 @@ for, needed jobs survive and deletion can reclaim storage and cancel server work
   a job, finalizing or awaiting a legacy promotion.
 - Crash, power loss that drops unsynced journal entries, full volume and failed
   rename, unlink or sync. Full-volume writes fail for a whole snapshot, independent
-  of row count. The proposed cases vary the reserved write capacity and whether a
-  deletion can preempt a legacy promotion.
+  of row count, unless a Delete spends one of its four reserved writes. The reserve
+  is refilled only while no Delete is under way. The proposed cases let a deletion
+  preempt a legacy promotion.
 - Separate files per row. Abandonment, legacy tombstone import and quarantine import
   are outside this model. `DownloadStoreAttemptStagingTests.removalFollowsTheStoredPathOrder`
   checks which of the two files is removed first across four stable file names.
@@ -55,9 +56,26 @@ for, needed jobs survive and deletion can reclaim storage and cancel server work
 
 | TLC case | Store behavior | Simulator check |
 | --- | --- | --- |
-| [C1](https://github.com/jlipworth/Labstream/issues/479) `Finding-C1-UnlinkBeforeDurableIntent` | Recovery registers the failed deletion with `preparedRevision = 0`. It can unlink the body while the disk index still describes it as playable. | `DownloadStorePersistenceTests.fullVolumeDeleteKeepsTheDiskIndexAndBodyConsistent(explicitRecovery: true)` |
 | [B27](https://github.com/jlipworth/Labstream/issues/392) `Finding-B27-LegacyPromotionWedgesDelete` | When a legacy promotion has lost both bodies, the store refuses local deletion and the reservation for journaled deletion. | `DownloadStoreAttemptStagingTests.missingLegacyBodyDoesNotBlockDelete` |
-| [B30](https://github.com/jlipworth/Labstream/issues/393) `Finding-B30-FullVolumeDelete` | A second Delete cannot write the intent on a full volume, so it frees no space. The same deletion completes once writes succeed. | `DownloadStorePersistenceTests.fullVolumeDeleteKeepsTheDiskIndexAndBodyConsistent(explicitRecovery: false)` |
 
-The C1 and B30 tests inject a file-write-out-of-space error at the index writer and
-inspect actual file and index contents. They leave the simulator volume intact.
+## Delete on a full volume
+
+`DownloadDeletionReserve` holds space for Delete's writes on a full volume
+([#393](https://github.com/jlipworth/Labstream/issues/393), B30). The modeled rows need four. The
+app keeps six, because a second server-cleanup entry, or a server job together with a failed queued
+step, adds a write the model does not have. Also, a restarted deletion waits for
+its own intent before it unlinks ([#479](https://github.com/jlipworth/Labstream/issues/479), C1).
+
+| TLC case | What it shows |
+| --- | --- |
+| `Liveness-FullVolume` | Delete finishes on a volume that nothing else ever frees, with crashes and failed unlinks. |
+| `Current-OneRow`, `Current-TwoRows`, `Current-NoReserve` | The disk index marks a row for deletion before its file goes. A playable row always has its body, also when the reserve is missing. |
+| `Faithful-B30-off` | Without the reserve, Delete never finishes. |
+| `Faithful-C1-off` | With the reserve used up, a restarted deletion that waits for nothing unlinks the body of a row the disk still calls playable. |
+| `Mutant-B30-ReserveTooSmall` | Three writes are not enough for a row with a server job and no file. |
+| `Mutant-B30-RetapNeedsFreshWrite` | If each new tap wrote the intent again, no fixed reserve would be enough. |
+
+`DownloadDeleteOnFullVolumeTests` runs the same steps in Swift, on a simulated volume and on a
+real full APFS image (Mac only), with a relaunch after each step.
+`DownloadStorePersistenceTests.fullVolumeDeleteKeepsTheDiskIndexAndBodyConsistent` covers Delete
+and recovery with no reserve left.

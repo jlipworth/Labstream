@@ -254,9 +254,9 @@ struct DownloadStorePersistenceTests {
         }
     }
 
-    /// DownloadsCleanup C1 and B30 start from the same failed deletion intent.
-    /// A user retry submits a new snapshot. A lifecycle flush re-registers the
-    /// worker against the pending in-memory intent. Neither has a durable proof.
+    /// DownloadsCleanup C1 (#479): with no reserve left, neither a second Delete nor a lifecycle
+    /// flush may unlink a body while the index on disk still describes it as playable.
+    /// `DownloadDeleteOnFullVolumeTests` covers Delete with the reserve (B30, #393).
     @Test(arguments: [false, true])
     func fullVolumeDeleteKeepsTheDiskIndexAndBodyConsistent(explicitRecovery: Bool) async throws {
         try await withTemporaryDirectory { directory in
@@ -290,15 +290,14 @@ struct DownloadStorePersistenceTests {
                     return
                 }
                 try #require(try Data(contentsOf: index) == original)
-                withKnownIssue("C1 (#479) recovery unlinks a body still referenced by the on-disk index") {
-                    #expect(FileManager.default.fileExists(atPath: record.localURL.path))
-                }
             } else {
-                let result = await store.resolveRowDeletion(store.submitRemove(for: key))
-                withKnownIssue("B30 (#393) a second Delete cannot reclaim space on a full volume") {
-                    #expect(result == .removed(key) && !FileManager.default.fileExists(atPath: record.localURL.path))
+                guard case .persistenceFailed = await store.resolveRowDeletion(store.submitRemove(for: key)) else {
+                    Issue.record("a second Delete cannot save its intent either")
+                    return
                 }
             }
+            #expect(FileManager.default.fileExists(atPath: record.localURL.path))
+            #expect(try Data(contentsOf: index) == original)
             // The same operation completes as soon as the index can commit.
             full.withValue { $0 = false }
             #expect(await store.resolveRowDeletion(store.submitRemove(for: key)) == .removed(key))
