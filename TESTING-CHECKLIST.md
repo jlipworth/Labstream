@@ -233,8 +233,8 @@ layout code changed.
       and close/reopen. Confirm picture, sound, HDR output, and server-session cleanup.
 - [ ] Through a local compatibility proxy, Stats shows Observed as
       “Unavailable (local proxy)”, not localhost transfer speed.
-- [ ] Local proxy stop (#533, #534): on Emby, resume a transcoded HLS title partway through, seek,
-      change quality, then Close while it is buffering. Each restart plays from the right place, and
+- [ ] Local proxy stop (#524, #533, #534): on Emby, resume a transcoded HLS title partway through, seek,
+      change quality, then Close while it is buffering. Resume it again and Close straight after a seek. Each restart plays from the right place, and
       the server sees no segment request after Close. Repeat on Plex with the experimental Dolby
       Vision signalling setting on and a Profile 8 title.
 - [ ] With manual/Off subtitle preferences, stale account-selected source metadata does not
