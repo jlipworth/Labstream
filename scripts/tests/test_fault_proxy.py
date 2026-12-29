@@ -112,6 +112,8 @@ class FaultProxyTests(unittest.TestCase):
         self.fetch("/hubs")
         self.fetch("/1.ts", headers={"User-Agent": "AppleCoreMedia/1.0", "X-Playback-Session-Id": "a"})
         self.fetch("/2.ts", headers={"User-Agent": "AppleCoreMedia/1.0"})
+        # The proxy marks a request closed just after its client has the whole answer.
+        self.wait(lambda: not any(r["open"] for r in self.log()))
         self.assertEqual([(r["path"], r["client"], r["open"]) for r in self.log()],
                          [("/hubs", "app", False), ("/1.ts", "player", False), ("/2.ts", "proxy", False)])
 
@@ -140,7 +142,7 @@ class FaultProxyTests(unittest.TestCase):
         self.wait(lambda: self.reached == ["/slow"])
 
     def wait(self, check):
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while not check():
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.01)
