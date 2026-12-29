@@ -10,14 +10,16 @@ app at this proxy and post rules to /__faults first:
 `path` is a regular expression matched against the path and query. `times` limits how many requests a
 rule applies to; without it the rule stays. Posting replaces the earlier rules. The first matching
 rule with uses left applies. Every other request passes through unchanged. A delayed request whose
-client leaves meanwhile never reaches the server. A redirect keeps the path and query. With `mbps`, all
+client leaves meanwhile never reaches the server, unless the rule also has `"deliver": true`: then it arrives
+late anyway, as one already on its way would. A redirect keeps the path and query. With `mbps`, all
 responses under that rule together get no more than that, like a slow connection. GET /__faults returns
 the rules, with `times` counting the uses left.
 
 GET /__requests lists what arrived, oldest first, so a test can check what was asked for and when it
 stopped. `open` is true until the response has ended. `client` is `app` for the app's own requests,
 `player` for AVPlayer's, and `proxy` for AVPlayer's sent on by the app's local playback proxy, which
-drops the X-Playback-Session-Id header.
+drops the X-Playback-Session-Id header. A Jellyfin or Emby playback report also lists its `session`,
+`play_method` and `position` in seconds.
 """
 from __future__ import annotations
 
@@ -63,7 +65,7 @@ class FaultProxy(http.server.ThreadingHTTPServer):
     def set_rules(self, rules: list[dict]) -> None:
         prepared = []
         for rule in rules:
-            if unknown := set(rule) - {"path", "fail", "delay", "redirect", "times", "mbps"}:
+            if unknown := set(rule) - {"path", "fail", "delay", "deliver", "redirect", "times", "mbps"}:
                 raise ValueError(f"unknown keys {sorted(unknown)}")
             limit = {"limit": SpeedLimit(rule["mbps"])} if "mbps" in rule else {}
             prepared.append({**rule, "path": re.compile(rule["path"]), **limit})
@@ -116,11 +118,22 @@ class Relay(http.server.BaseHTTPRequestHandler):
         if self.path == REQUESTS:
             return self.answer(200, json.dumps(self.server.requests).encode())
         entry = {"at": round(time.time(), 3), "method": self.command, "path": self.path, "client": self.client(), "open": True}
+        entry |= self.report(body)
         self.server.requests.append(entry)
         try:
             self.forward(body)
         finally:
             entry["open"] = False
+
+    def report(self, body: bytes | None) -> dict:
+        if "/Sessions/Playing" not in self.path:
+            return {}
+        try:
+            values = json.loads(body or b"{}")
+            return {"session": values.get("PlaySessionId"), "play_method": values.get("PlayMethod"),
+                    "position": values.get("PositionTicks", 0) // 10_000_000}
+        except (ValueError, AttributeError, TypeError):
+            return {}  # Not one of the app's own reports.
 
     def client(self) -> str:
         if not self.headers.get("User-Agent", "").startswith("AppleCoreMedia"):
@@ -134,7 +147,9 @@ class Relay(http.server.BaseHTTPRequestHandler):
 
     def forward(self, body: bytes | None) -> None:
         rule = self.server.take(self.path)
-        if rule.get("delay") and self.client_left(rule["delay"]):
+        if rule.get("delay") and rule.get("deliver"):
+            time.sleep(rule["delay"])
+        elif rule.get("delay") and self.client_left(rule["delay"]):
             return
         if "fail" in rule:
             return self.answer(rule["fail"])

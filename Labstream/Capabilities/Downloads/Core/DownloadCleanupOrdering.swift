@@ -59,10 +59,11 @@ enum DownloadCleanupOrdering {
         }
         let reservation = submittedReservation ?? store.submitDeletionPending(for: key, cleanupIntents: candidates)
         guard case .accepted = reservation else { return .staleOrMissing }
+        let reserve = store.deletionReserve
         let journalWork = DownloadStoreWork<Result> {
             var durable: [DurableDownloadCleanupIntent] = []
             for candidate in candidates {
-                switch journal.ensure(candidate) {
+                switch journal.ensure(candidate, reserve: reserve) {
                 case .committed(let intent): durable.append(intent)
                 case .conflictingID: return .deletionPending(key, .conflictingID)
                 case .failed(let failure): return .deletionPending(key, .persistence(failure))

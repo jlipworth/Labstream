@@ -29,6 +29,7 @@
       "RetryNeedsConfirmedStop": "TRUE",
       "FailureRestartJoinsPendingStops": "TRUE",
       "CloseSendsFinalStop": "TRUE",
+      "CloseRepeatsStop": "TRUE",
       "FixStartAfterOwnStops": "FALSE",
       "FixRestartResetsStopLatch": "TRUE"
     },
@@ -111,6 +112,12 @@
         "CleanAfterAckedClose"
       ]
     },
+    "Current-LateStartAfterClose": {
+      "expect": "pass",
+      "note": "Close repeats its stop, so a start that lands after the first one is still stopped (#525).",
+      "constants": { "MaxUserActions": "1", "MaxGeneration": "11", "LateStarts": "TRUE", "StopEndsAllUnderId": "TRUE" },
+      "invariants": ["TypeOK", "CleanAfterAckedClose"]
+    },
     "Current-RestartFromFailure": {
       "expect": "pass",
       "constants": { "MaxGeneration": "21", "MaxUserActions": "3", "RestartFromFailure": "TRUE" }
@@ -140,6 +147,11 @@
       "expect": "violation LiveStopNeverKillsSuccessor",
       "constants": { "RestartFromFailure": "TRUE", "FailureRestartJoinsPendingStops": "FALSE" },
       "invariants": ["LiveStopNeverKillsSuccessor"]
+    },
+    "Faithful-LateStartOutlivesStop-off": {
+      "expect": "violation CleanAfterAckedClose",
+      "constants": { "LateStarts": "TRUE", "CloseRepeatsStop": "FALSE" },
+      "invariants": ["CleanAfterAckedClose"]
     },
     "Faithful-RestartAfterFailureSkipsFinalStop-off": {
       "expect": "violation NoOrphans",
@@ -187,11 +199,6 @@
       "expect": "violation ConsentBoundary",
       "constants": { "MaxGeneration": "19", "StopsCanBeLate": "TRUE", "ConsentPossible": "TRUE" },
       "invariants": ["TypeOK", "ConsentBoundary"]
-    },
-    "Finding-LateStartOutlivesStop": {
-      "expect": "violation CleanAfterAckedClose",
-      "constants": { "LateStarts": "TRUE" },
-      "invariants": ["CleanAfterAckedClose"]
     },
     "Finding-LateStartPilesUp": {
       "expect": "violation OneEncoder",
@@ -352,6 +359,11 @@
       },
       "invariants": ["TypeOK"],
       "properties": ["StartWaitsForLateStop"]
+    },
+    "Witness-CloseRepeatsAfterLateStart": {
+      "expect": "violation NoRepeatAfterLateStart",
+      "constants": { "MaxUserActions": "0", "LateStarts": "TRUE" },
+      "invariants": ["TypeOK", "NoRepeatAfterLateStart"]
     },
     "Witness-AdaptiveAfterLateAck": {
       "expect": "violation NoReplacementAfterLateAck",

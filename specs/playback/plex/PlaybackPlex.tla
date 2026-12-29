@@ -3,6 +3,7 @@
 \* MODELS: Labstream/Shared/Networking/PlexClient.swift
 \* MODELS: PMSKit/Sources/PMSKit/PlexSessionConfiguration.swift
 \* MODELS: PMSKit/Sources/PMSKit/Transcode/TranscodeRequest.swift
+\* MODELS: PMSKit/Sources/PMSKit/Transcode/PlexLateStartPolicy.swift
 \* MODELS: Labstream/Shared/Player/PlaybackController+Streaming.swift
 \* MODELS: Labstream/Shared/Player/PlaybackController+Recovery.swift
 \* MODELS: Labstream/Shared/Player/PlaybackRestartIntent.swift
@@ -99,6 +100,9 @@ CONSTANTS
         \* #530: a quality or track change while a failure shows joins
         \* pendingStopTasks first, as retry() does
     CloseSendsFinalStop,
+    CloseRepeatsStop,
+        \* #525: Close repeats its stop while a start is unanswered.  FALSE
+        \* is the old single stop
 
     \* Proposed fixes.  FALSE is the code as it stands.
     FixStartAfterOwnStops,
@@ -119,7 +123,8 @@ ASSUME /\ MaxUserActions \in Nat
                     WaitsForPreviousStop, BoundedStopWait,
                     DetachesBeforeStart, RetryJoinsPendingStops,
                     RetryNeedsConfirmedStop, FailureRestartJoinsPendingStops,
-                    CloseSendsFinalStop, FixStartAfterOwnStops,
+                    CloseSendsFinalStop, CloseRepeatsStop,
+                    FixStartAfterOwnStops,
                     FixRestartResetsStopLatch} :
               b \in BOOLEAN
        /\ ConsentPossible \in BOOLEAN
@@ -184,13 +189,14 @@ IsPTask(t) ==
 \* change while a failure shows, FailureRestartJoinsPendingStops); `warmArmed` is
 \* ~startupDeadlineRetryAttempted; `consent` is
 \* videoTranscodeConsent.generation (0 for nil); `approved` is
-\* videoTranscodeApprovedForCurrentItem.
+\* videoTranscodeApprovedForCurrentItem; `repeat` is Close's repeated stop.
 StRecords ==
     [life : {"new", "open", "closed"}, failed : BOOLEAN, latch : BOOLEAN,
      retryGen : Gens, retryKind : {"retry", "restart"},
      warmArmed : BOOLEAN, userLeft : 0..MaxUserActions, abrLeft : 0..MaxAdaptations,
      consent : Gens, approved : BOOLEAN,
-     failStop : StopIds \cup {NoStop}, restop : StopIds \cup {NoStop}]
+     failStop : StopIds \cup {NoStop}, restop : StopIds \cup {NoStop},
+     repeat : {"none", "due", "sent"}]
 
 \* ghost[c].
 \*   issued      start requests sent so far
@@ -246,7 +252,8 @@ Init ==
                 [life |-> "new", failed |-> FALSE, latch |-> FALSE,
                  retryGen |-> 0, retryKind |-> "retry", warmArmed |-> TRUE,
                  userLeft |-> MaxUserActions, abrLeft |-> MaxAdaptations, consent |-> 0,
-                 approved |-> FALSE, failStop |-> NoStop, restop |-> NoStop]]
+                 approved |-> FALSE, failStop |-> NoStop, restop |-> NoStop,
+                 repeat |-> "none"]]
     /\ wire = [c \in Controllers |-> {}]
     /\ ghost = [c \in Controllers |->
                    [issued |-> 0, landed |-> 0, itemSeq |-> 0,
@@ -524,7 +531,24 @@ Close(c) ==
     /\ Terminal(c, FALSE, FALSE, CloseSendsFinalStop)
     /\ st' = [st EXCEPT
            ![c].life = "closed", ![c].retryGen = 0, ![c].restop = NoStop,
-           ![c].latch = CloseSendsFinalStop \/ @, ![c].consent = 0]
+           ![c].latch = CloseSendsFinalStop \/ @, ![c].consent = 0,
+           ![c].repeat = IF CloseRepeatsStop /\ WireAfterCancel(c) # {}
+                         THEN "due" ELSE "none"]
+
+\* The last of Close's repeated stops (PlexLateStartPolicy).  The client
+\* cannot see a late start land.  That the schedule outlasts it is an
+\* assumption, made here by waiting for the wire to be empty.  The earlier
+\* repeats end nothing this one would not, so they are left out.
+CloseRepeats(c) ==
+    /\ st[c].repeat = "due"
+    /\ wire[c] = {}
+    /\ SendStop(c)
+    /\ pendingStops' = Upd(pendingStops, c,
+           pendingStops[c] \cup {ServerStopTicket(NewStop(c))})
+    /\ st' = [st EXCEPT ![c].repeat = "sent"]
+    /\ ghost' = [ghost EXCEPT ![c].stopLog = @ \cup {LoggedStop(c)},
+                              ![c].finalStop = NewStopId(c)]
+    /\ UNCHANGED <<gen, itemGen, item, task, unwinding, idleVars, wire>>
 
 \* The item fails or a watchdog fires: handlePlaybackFailure and the
 \* timeouts that end in surfaceFailure.
@@ -799,7 +823,7 @@ Next ==
     \/ \E c \in Controllers :
           \/ Start(c) \/ UserQuality(c) \/ Retry(c) \/ RetryProceeds(c)
           \/ RetryRestops(c) \/ RetryRestopConfirmed(c) \/ RetryRefused(c)
-          \/ Close(c) \/ Fail(c) \/ StartFails(c) \/ WarmRetry(c)
+          \/ Close(c) \/ CloseRepeats(c) \/ Fail(c) \/ StartFails(c) \/ WarmRetry(c)
           \/ AbrSwitch(c) \/ PlayerNeedsConsent(c) \/ Approve(c) \/ Decline(c)
           \/ TaskStep(c)
           \/ ServerStarts(c)
@@ -902,10 +926,16 @@ FinalStopAcked(c) ==
 CleanAfterAckedClose ==
     \A c \in Controllers :
         (/\ st[c].life = "closed"
+         /\ st[c].repeat # "due"
          /\ FinalStopAcked(c)
          /\ wire[c] = {}
          /\ InFlightFrom(c, Sid(c)) = {})
         => Live(c) = {}
+
+\* Negative witness: a repeated stop is acknowledged after a start landed.
+NoRepeatAfterLateStart ==
+    \A c \in Controllers :
+        ~(st[c].repeat = "sent" /\ FinalStopAcked(c) /\ JobsOf(c) # {})
 
 \* While the consent choice shows, nothing is attached and no job the
 \* client owns runs: "Stop any copy/audio-conversion job before

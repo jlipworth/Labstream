@@ -7,7 +7,8 @@ Uses scripts/fixture-servers.py (run `up` first). Every platform signs in to Jel
 sign-in form, browses the Movies library and plays a film. The rest of each platform's journeys use
 a direct session. Before the tests the servers' watch state is rewound and the app forgets the sort
 and filter it saved for them. A few tests need a failed or slow request; they reach the servers
-through scripts/fault_proxy.py, which this script runs. The build finishes before the simulator
+through scripts/fault_proxy.py, which this script runs. With --own-plex the Plex tests use a throwaway
+copy of the Plex server instead of the shared one, for a test that deletes something. The build finishes before the simulator
 boots, and the simulator is always shut down after.
 Screenshots land in build/fixture-simulator-check/<platform>/. Playback passing here is not proof of
 a correct picture, so look at them.
@@ -15,12 +16,15 @@ a correct picture, so look at them.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import importlib.util
 import json
 import plistlib
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -41,6 +45,40 @@ PLATFORMS = {"iphone": MOBILE, "iphone69": MOBILE, "ipad": MOBILE, "duo": DUO,
                                                               "LabstreamVisionUITests/LabstreamVisionLiveFixtureServerUITests"])}
 
 
+# Deletes one of the film's files, so it runs only with --own-plex.
+OWN_PLEX_TEST = "testAPlexDownloadReportsAVersionRemovedFromTheServer"
+OWN_PLEX_FOLDER = "Movies/Copper Lantern (2019)"
+
+
+@contextlib.contextmanager
+def own_plex():
+    """The port of a disposable Plex server: the saved state of the shared one, with its own copy of one film."""
+    spec = importlib.util.spec_from_file_location("fixture_servers", SERVERS)
+    servers = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(servers)
+    shared = servers.container("plex")
+    media = Path(servers.load_state()["media"])
+    saved = servers.CACHE / "states" / f"plex-{servers.running()[shared]}"  # What the shared server started from.
+    # Docker Desktop shares the home folder but not every temporary one.
+    with tempfile.TemporaryDirectory(prefix="own-plex-", dir=servers.CACHE) as folder:
+        copy = Path(folder) / "film"
+        shutil.copytree(media / OWN_PLEX_FOLDER, copy)
+        name = servers.docker("create", "--cpus", "2", "-p", "127.0.0.1::32400", "-v", f"{media}:/media:ro",
+                              "-v", f"{copy}:/media/{OWN_PLEX_FOLDER}", "-e", "ALLOWED_NETWORKS=0.0.0.0/0.0.0.0",
+                              "-e", "TZ=UTC", servers.docker("inspect", "--format", "{{.Image}}", shared))
+        try:
+            with (saved / "config.tar").open("rb") as archive:
+                subprocess.run(["docker", "cp", "-a", "-", f"{name}:/config"], stdin=archive, check=True)
+            servers.docker("start", name)
+            port = int(servers.docker("port", name, "32400/tcp").split()[0].rsplit(":", 1)[1])
+            servers.PORTS["plex"] = (port, 32400)
+            servers.wait_until_ready("plex", json.loads((saved / "session.json").read_text()))
+            servers.call("plex", "/:/prefs", "PUT", query={"allowMediaDeletion": 1})
+            yield port
+        finally:
+            servers.docker("rm", "-f", "-v", name)
+
+
 def output(*command: object) -> str:
     return subprocess.run([str(part) for part in command], cwd=REPO, check=True, capture_output=True, text=True).stdout
 
@@ -51,9 +89,12 @@ def active_simulators() -> dict[str, str]:
     return {device["udid"]: device["name"] for devices in runtimes for device in devices if device["state"] != "Shutdown"}
 
 
-def runner_environment(proxies: dict[str, FaultProxy]) -> dict[str, str]:
+def runner_environment(proxies: dict[str, FaultProxy], plex_port: int | None = None) -> dict[str, str]:
     """xcodebuild passes TEST_RUNNER_ variables to the tests. These are throwaway local values."""
     arguments = {backend: output(SERVERS, "launch-args", backend).split() for backend in ("plex", "jellyfin", "emby")}
+    if plex_port:
+        plex = arguments["plex"]
+        plex[plex.index("--fixture-server-url") + 1] = f"http://127.0.0.1:{plex_port}"
     jellyfin = arguments["jellyfin"]
     values = {f"LABSTREAM_FIXTURE_ARGS_{backend.upper()}": " ".join(parts) for backend, parts in arguments.items()}
     for backend, parts in arguments.items():  # Tests that need a failed or slow request use these addresses.
@@ -63,6 +104,8 @@ def runner_environment(proxies: dict[str, FaultProxy]) -> dict[str, str]:
     values |= {"LABSTREAM_LIVE_CATALOG_ALLOWED": "1", "LABSTREAM_LIVE_LIBRARY": "Movies", "LABSTREAM_LIVE_TITLE": "Amber Coast",
                "LABSTREAM_LIVE_AUTH_SERVER": jellyfin[jellyfin.index("--fixture-server-url") + 1],
                "LABSTREAM_LIVE_AUTH_USERNAME": "fixture", "LABSTREAM_LIVE_AUTH_PASSWORD": "fixture-password"}
+    if plex_port:
+        values["LABSTREAM_FIXTURE_OWN_PLEX"] = "1"
     return ui_checkpoint_driver.runner_environment(values)
 
 
@@ -92,7 +135,10 @@ def main() -> int:
     parser.add_argument("--allow-simulator", action="store_true", help="confirm this run holds the one-simulator lease")
     parser.add_argument("--skip-build", action="store_true", help="reuse the last build; only while sources are unchanged")
     parser.add_argument("--only", action="append", metavar="TEST", help="run just this test method, or Class/method for another class; repeatable")
+    parser.add_argument("--own-plex", action="store_true", help=f"use a throwaway Plex server; needed by {OWN_PLEX_TEST}")
     args = parser.parse_args()
+    if OWN_PLEX_TEST in (args.only or []) and not args.own_plex:
+        parser.error(f"{OWN_PLEX_TEST} deletes a file; pass --own-plex")
     if not args.allow_simulator:
         parser.error("this boots a simulator; pass --allow-simulator once you hold the lease")
     if subprocess.run([SERVERS, "status"], cwd=REPO, capture_output=True).returncode:
@@ -108,6 +154,8 @@ def main() -> int:
               "-destination", f"id={simulator}", "-derivedDataPath", str(derived), "CODE_SIGNING_ALLOWED=NO",
               "-parallel-testing-enabled", "NO", "-collect-test-diagnostics", "never",
               *(f"-only-testing:{test}" for test in tests)]
+    if not args.own_plex and not args.only and scheme == MOBILE[0]:
+        common.append(f"-skip-testing:{MOBILE[2][-1]}/{OWN_PLEX_TEST}")
     shutil.rmtree(results, ignore_errors=True)
     results.mkdir(parents=True)
 
@@ -127,7 +175,8 @@ def main() -> int:
                     raise SystemExit(f"Build failed. See {log.name}")
     # Look for other simulators while holding the lease, so none can start in between.
     result = {}
-    with acquire(default_path(), lane, LEASE_WAIT_SECONDS, result):
+    with acquire(default_path(), lane, LEASE_WAIT_SECONDS, result), (
+            own_plex() if args.own_plex else contextlib.nullcontext()) as plex_port:
         active = active_simulators()
         if active.pop(simulator, None):  # Left on by an earlier step in this worktree.
             output("xcrun", "simctl", "shutdown", simulator)
@@ -135,7 +184,7 @@ def main() -> int:
             raise SystemExit(f"{', '.join(active.values())} is active. Wait for its owner, then rerun with --skip-build.")
         subprocess.run([SERVERS, "rewind"], check=True)  # Shows its message when it waits for another command.
         proxies: dict[str, FaultProxy] = {}
-        environment = runner_environment(proxies)
+        environment = runner_environment(proxies, plex_port)
         arguments = [environment[f"TEST_RUNNER_LABSTREAM_FIXTURE_ARGS_{name}"].split() for name in ("PLEX", "JELLYFIN", "EMBY")]
         containers = Path.home() / f"Library/Developer/CoreSimulator/Devices/{simulator}/data/Containers/Data/Application"
         for preferences in containers.glob("*/Library/Preferences/org.labstream.Labstream.plist"):  # Safe while shut down.

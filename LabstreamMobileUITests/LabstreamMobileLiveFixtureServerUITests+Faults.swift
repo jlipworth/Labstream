@@ -10,14 +10,21 @@ extension LabstreamMobileLiveFixtureServerUITests {
         "emby": "/Users/[^/]+/Items/(?!Latest|Resume)[^/?]+([?]|$)",
     ]
 
-    /// Opens a film's page through the proxy, with every request working.
+    /// Launches the app at a film's page through the proxy, with every request working.
     @MainActor
-    private func openFilm(_ backend: String, _ arguments: String...) async throws -> (app: XCUIApplication, play: XCUIElement) {
+    private func openPage(_ title: String, on backend: String, _ arguments: [String] = []) async throws -> XCUIApplication {
         try await setFaults([], for: backend)
-        let app = try fixtureServerApp(backend, ["--ui-testing-open-item", "Amber Coast"] + arguments)
+        let app = try fixtureServerApp(backend, ["--ui-testing-open-item", title] + arguments)
         let url = try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-url")) + 1
         app.launchArguments[url] = try fixtureServerValue("FAULTS", backend)
         app.launch()
+        return app
+    }
+
+    /// Opens a film's page through the proxy, with every request working.
+    @MainActor
+    private func openFilm(_ backend: String, _ arguments: String...) async throws -> (app: XCUIApplication, play: XCUIElement) {
+        let app = try await openPage("Amber Coast", on: backend, arguments)
         let play = app.buttons.matching(NSPredicate(format: "label IN %@", ["Play", "Resume"])).firstMatch
         XCTAssertTrue(play.waitForExistence(timeout: 30), "\(backend) detail")
         // The chapters come from the item's own details, so they have loaded.
@@ -49,7 +56,7 @@ extension LabstreamMobileLiveFixtureServerUITests {
     }
 
     @MainActor
-    private func setFaults(_ rules: [[String: Any]], for backend: String) async throws {
+    func setFaults(_ rules: [[String: Any]], for backend: String) async throws {
         try await faults(backend, posting: rules)
     }
 
@@ -214,6 +221,80 @@ extension LabstreamMobileLiveFixtureServerUITests {
         checkpoint("largest-text-message")
     }
 
+    // MARK: #525: Plex handles a start after Close
+
+    /// The session ids Plex is converting now, asked directly.
+    @MainActor
+    private func plexTranscodes() async throws -> [String] {
+        let arguments = try fixtureServerValue("ARGS", "plex").split(separator: " ").map(String.init)
+        func value(_ name: String) throws -> String { arguments[try XCTUnwrap(arguments.firstIndex(of: name)) + 1] }
+        var request = URLRequest(url: try XCTUnwrap(URL(string: value("--fixture-server-url") + "/transcode/sessions")))
+        request.setValue(try value("--fixture-server-token"), forHTTPHeaderField: "X-Plex-Token")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (body, _) = try await URLSession.shared.data(for: request)
+        let container = (try JSONSerialization.jsonObject(with: body) as? [String: Any])?["MediaContainer"] as? [String: Any]
+        return try XCTUnwrap(container)["TranscodeSession"].map { ($0 as? [[String: Any]] ?? []).compactMap { $0["key"] as? String } } ?? []
+    }
+
+    /// What reached the proxy on `path`, oldest first.
+    @MainActor
+    private func plexRequests(_ path: String) async throws -> [[String: Any]] {
+        let url = try XCTUnwrap(URL(string: fixtureServerValue("FAULTS", "plex") + "/__requests"))
+        let (body, _) = try await URLSession(configuration: .ephemeral).data(from: url)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [[String: Any]])
+            .filter { ($0["path"] as? String)?.contains(path) == true }
+    }
+
+    @MainActor
+    func testPlexStopsAStartThatArrivesAfterClose() async throws {
+        let (app, play) = try await openFilm("plex")
+        defer { app.terminate() }
+        let stops = try await plexRequests("/universal/stop").count
+        let starts = try await plexRequests("/start.m3u8").count
+        try await setFaults([["path": "/start.m3u8", "delay": 12, "deliver": true, "times": 1]], for: "plex")
+        play.tap()
+        var held: [String: Any]?
+        for _ in 0..<100 where held == nil {
+            try await Task.sleep(for: .milliseconds(100))
+            held = try await plexRequests("/start.m3u8").dropFirst(starts).first
+        }
+        let path = try XCTUnwrap(held?["path"] as? String, "the player asked for a stream")
+        let session = try XCTUnwrap(URLComponents(string: path)?.queryItems?.first { $0.name == "session" }?.value)
+        closePlayer(in: app)
+        XCTAssertTrue(play.waitForExistence(timeout: 5), "Close returns to the film at once")
+
+        var appeared = false, running = false
+        for _ in 0..<120 {
+            running = try await plexTranscodes().contains { $0.contains(session) }
+            if running { appeared = true } else if appeared { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertTrue(appeared, "the late start created a transcode")
+        XCTAssertFalse(running, "a repeated stop ended it")
+        checkpoint("plex-late-start-closed")
+
+        // A new player is unaffected, and a Close while it plays sends one stop.
+        play.tap()
+        let timeline = app.descendants(matching: .any)["playback.timeline"].firstMatch
+        XCTAssertTrue(timeline.waitForExistence(timeout: 45), "player controls")
+        assertAdvances(timeline, "the next player plays")
+        let next = try await plexRequests("/start.m3u8").last?["path"] as? String
+        let nextSession = try XCTUnwrap(URLComponents(string: try XCTUnwrap(next))?.queryItems?.first { $0.name == "session" }?.value)
+        XCTAssertNotEqual(nextSession, session)
+        try await Task.sleep(for: .seconds(20)) // Past the first player's last repeated stop.
+        // The controls have hidden by now. A tap on the picture brings them back.
+        let surface = app.descendants(matching: .any)["playback.surface"].firstMatch
+        for _ in 0..<5 where !timeline.waitForExistence(timeout: 2) && surface.exists { surface.tap() }
+        assertAdvances(timeline, "the first player's stops leave it alone")
+        closePlayer(in: app)
+        try await Task.sleep(for: .seconds(6))
+        let sent = try await plexRequests("/universal/stop").dropFirst(stops).compactMap { $0["path"] as? String }
+        XCTAssertGreaterThan(sent.filter { $0.contains(session) }.count, 1)
+        XCTAssertEqual(sent.filter { $0.contains(nextSession) }.count, 1, "one stop after normal playback")
+        let left = try await plexTranscodes().contains { $0.contains(nextSession) }
+        XCTAssertFalse(left)
+    }
+
     // MARK: Sign-in and downloads
 
     /// Signs in with the real form at an address that redirects to the server under another host name.
@@ -272,46 +353,175 @@ extension LabstreamMobileLiveFixtureServerUITests {
         let (app, _) = try await openFilm("jellyfin")
         defer { app.terminate() }
         try await setFaults([["path": "(?i)static=true", "delay": 20]], for: "jellyfin")
+        startDownload(in: app)
+        chooseDownloadAction("Pause", for: "Amber Coast", in: app)
+        waitForDownloadStatus("BEGINSWITH[c]", "Paused", 15, in: app)
+        checkpoint("download-paused")
+        try await setFaults([], for: "jellyfin")
+        chooseDownloadAction("Resume", for: "Amber Coast", in: app)
+        waitForDownloadStatus("BEGINSWITH[c]", "Downloaded", 90, in: app)
+        checkpoint("download-finished")
+        deleteDownload("Amber Coast", in: app)
+    }
+
+    /// #741: Resume while the server fails the item's lookup waits, says why, and finishes by itself.
+    @MainActor
+    func testAPlexDownloadResumedDuringAnOutageFinishesByItself() async throws {
+        let app = try await pausedPlexVersion()
+        defer { app.terminate() }
+        let details = try XCTUnwrap(Self.itemDetails["plex"])
+        try await setFaults([["path": details, "fail": 503]], for: "plex")
+        chooseDownloadAction("Resume", for: "Copper Lantern", in: app)
+        waitForDownloadStatus("CONTAINS", "The server can’t be reached.", 20, in: app)
+        checkpoint("download-waits-for-server")
+        try await setFaults([], for: "plex")
+        waitForDownloadStatus("BEGINSWITH[c]", "Downloaded", 120, in: app)
+        checkpoint("download-finished-after-outage")
+        deleteDownload("Copper Lantern", in: app)
+    }
+
+    /// #741: the server answers and no longer lists the saved version. Deletes that version, so it
+    /// runs only with `--own-plex`, against a throwaway server.
+    @MainActor
+    func testAPlexDownloadReportsAVersionRemovedFromTheServer() async throws {
+        guard ProcessInfo.processInfo.environment["LABSTREAM_FIXTURE_OWN_PLEX"] == "1" else {
+            throw XCTSkip("Run scripts/fixture-simulator-check.py with --own-plex.")
+        }
+        let app = try await pausedPlexVersion()
+        defer { app.terminate() }
+        let server = try XCTUnwrap(URL(string: try fixtureServerValue("FAULTS", "plex")))
+        func send(_ path: String, _ method: String = "GET") async throws -> Data {
+            var request = URLRequest(url: try XCTUnwrap(URL(string: path, relativeTo: server)))
+            request.httpMethod = method
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            let (body, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, "\(method) \(path)")
+            return body
+        }
+        struct Films: Decodable {
+            struct Container: Decodable { let Metadata: [Film] }
+            struct Film: Decodable { let ratingKey: String; let title: String; let Media: [Version] }
+            struct Version: Decodable { let id: Int; let height: Int }
+            let MediaContainer: Container
+        }
+        let films = try JSONDecoder().decode(Films.self, from: try await send("/library/all?type=1&title=Copper%20Lantern"))
+        let film = try XCTUnwrap(films.MediaContainer.Metadata.first { $0.title == "Copper Lantern" })
+        let version = try XCTUnwrap(film.Media.first { $0.height == 480 })
+        _ = try await send("/library/metadata/\(film.ratingKey)/media/\(version.id)", "DELETE")
+        try await setFaults([], for: "plex")
+        chooseDownloadAction("Resume", for: "Copper Lantern", in: app)
+        waitForDownloadStatus("CONTAINS", "The saved server version is no longer available.", 30, in: app)
+        checkpoint("download-version-removed")
+        deleteDownload("Copper Lantern", in: app)
+    }
+
+    /// The film's 480p file, paused before any of it arrives. Choosing an existing version skips the
+    /// playback check of the original, which asks for the same kind of address.
+    @MainActor
+    private func pausedPlexVersion() async throws -> XCUIApplication {
+        let app = try await openPage("Copper Lantern", on: "plex")
+        try await setFaults([["path": "^/library/parts/", "delay": 30]], for: "plex")
+        startDownload(in: app) {
+            let options = app.descendants(matching: .any)
+            XCTAssertTrue(options.matching(NSPredicate(format: "identifier BEGINSWITH 'download.option.'")).firstMatch
+                .waitForExistence(timeout: 20), "the choices load")
+            // The file is below the presets, and its row exists only once it is near the screen.
+            let version = options.matching(NSPredicate(
+                format: "identifier BEGINSWITH 'download.option.480p' AND identifier CONTAINS 'H264'")).firstMatch
+            self.scroll(to: version, in: app)
+            version.tap()
+        }
+        chooseDownloadAction("Pause", for: "Copper Lantern", in: app)
+        waitForDownloadStatus("BEGINSWITH[c]", "Paused", 15, in: app)
+        return app
+    }
+
+    /// Starts a download from a film's page and opens Offline.
+    @MainActor
+    private func startDownload(in app: XCUIApplication, choosing: () -> Void = {}) {
         let download = app.buttons["Download"].firstMatch
+        XCTAssertTrue(download.waitForExistence(timeout: 30), "the page offers Download")
         scroll(to: download, in: app)
         download.tap()
         let sheet = app.navigationBars["Download"]
         XCTAssertTrue(sheet.waitForExistence(timeout: 10), "the download options open")
+        choosing()
         let start = sheet.buttons["Download"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 10))
+        tab("Offline", in: app).tap()
+        XCTAssertTrue(downloadStatus(in: app).waitForExistence(timeout: 20), "the download is listed")
+    }
+
+    @MainActor
+    private func downloadStatus(in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "download.status").firstMatch
+    }
+
+    @MainActor
+    private func chooseDownloadAction(_ action: String, for title: String, in app: XCUIApplication) {
+        app.staticTexts[title].firstMatch.tap()
+        let button = app.buttons[action].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10), "the row offers \(action)")
+        button.tap()
+    }
+
+    @MainActor
+    private func waitForDownloadStatus(_ comparison: String, _ text: String, _ seconds: TimeInterval, in app: XCUIApplication) {
+        let status = downloadStatus(in: app)
+        let matches = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value \(comparison) %@", text), object: status)
+        XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: seconds), .completed,
+                       "\(text), but the status is \(String(describing: status.value))")
+    }
+
+    @MainActor
+    private func deleteDownload(_ title: String, in app: XCUIApplication) {
+        let delete = app.buttons["Delete Download"].firstMatch
+        app.staticTexts[title].firstMatch.press(forDuration: 1)
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        let confirm = app.buttons["Delete Download"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(downloadStatus(in: app).waitForNonExistence(timeout: 15), "the download is removed")
+    }
+
+    /// #737: one failed `PlaybackInfo` must not end an Emby download. The sheet reads `PlaybackInfo`
+    /// too, for about six seconds, so the rule is set once it has finished.
+    @MainActor
+    func testEmbyDownloadFinishesWhenItsFirstPlaybackInfoFails() async throws {
+        let (app, _) = try await openFilm("emby")
+        defer { app.terminate() }
+        let download = app.buttons["Download"].firstMatch
+        scroll(to: download, in: app)
+        download.tap()
+        let sheet = app.navigationBars["Download"]
+        let start = sheet.buttons["Download"]
+        XCTAssertTrue(start.waitForExistence(timeout: 20), "the download options open")
+        try await Task.sleep(for: .seconds(10))
+        try await setFaults([["path": "/PlaybackInfo", "fail": 500, "times": 1]], for: "emby")
         start.tap()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 10))
 
         tab("Offline", in: app).tap()
         let status = app.descendants(matching: .any).matching(identifier: "download.status").firstMatch
         XCTAssertTrue(status.waitForExistence(timeout: 20), "the download is listed")
-        func choose(_ action: String) {
-            app.staticTexts["Amber Coast"].firstMatch.tap()
-            let button = app.buttons[action].firstMatch
-            XCTAssertTrue(button.waitForExistence(timeout: 10), "the row offers \(action)")
-            button.tap()
-        }
-        func waitForStatus(_ text: String, _ seconds: TimeInterval) {
-            let matches = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "value BEGINSWITH[c] %@", text), object: status)
-            XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: seconds), .completed,
-                           "\(text), but the status is \(String(describing: status.value))")
-        }
-        choose("Pause")
-        waitForStatus("Paused", 15)
-        checkpoint("download-paused")
-        try await setFaults([], for: "jellyfin")
-        choose("Resume")
-        let delete = app.buttons["Delete Download"].firstMatch
-        waitForStatus("Downloaded", 90)
-        checkpoint("download-finished")
+        let finished = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value BEGINSWITH[c] %@", "Downloaded"), object: status)
+        let result = await XCTWaiter.fulfillment(of: [finished], timeout: 90)
+        XCTAssertEqual(result, .completed, "the status is \(String(describing: status.value))")
+        checkpoint("emby-download-after-failure")
+        let left = try await faults("emby")
+        XCTAssertEqual(left.first?["times"] as? Int, 0, "the download's first PlaybackInfo failed")
 
         app.staticTexts["Amber Coast"].firstMatch.press(forDuration: 1)
+        let delete = app.buttons["Delete Download"].firstMatch
         XCTAssertTrue(delete.waitForExistence(timeout: 5))
         delete.tap()
-        let confirm = app.buttons["Delete Download"].firstMatch
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-        confirm.tap()
+        XCTAssertTrue(delete.waitForExistence(timeout: 5), "deleting asks first")
+        delete.tap()
         XCTAssertTrue(status.waitForNonExistence(timeout: 15), "the download is removed")
     }
 

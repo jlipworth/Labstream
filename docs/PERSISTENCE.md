@@ -159,6 +159,41 @@ share the versioned Downloads root: it lives in a protected sibling authority di
 deletion or destructive schema reset cannot erase the only cleanup authority. Quarantined unsupported
 roots are reclaimed on a utility queue after the new current root is durable and again on relaunch.
 
+### Delete on a full volume
+
+Delete saves its intent before it touches a file, and each index or journal write creates a new
+file. On a full volume that would stop the deletion that could free the space. `DownloadStore`
+therefore keeps six files named `download-delete-reserve-N` in the authority directory. Each
+holds at least 2 MB, or twice the index if that is larger. When a write that the user's Delete
+needs runs out of space, `DownloadDeletionReserve` removes one file and tries again. The order of
+writes and unlinks is the same as on any other volume, so a crash at any point leaves either a row
+with its files or a deletion that the next launch finishes.
+
+- Only the user's Delete, and a deletion already saved at launch, may use the files. Progress,
+  resume data and the removal a Retry makes may not. A progress update saved together with an
+  unsaved deletion step does.
+- Delete normally makes at most four writes: the pending mark, the server-cleanup journal, the
+  deletion intent and the row's removal. A second server-cleanup entry and a failed file step
+  queued ahead of the deletion add one each. One file covers each write, in case something else
+  fills the volume in between.
+- A deletion step that is already on disk is never written again, so Delete can be tried any
+  number of times.
+- The files are created at launch, and restored after a deletion and now and then after an ordinary
+  index write. That covers downloads made by older versions from the first launch with room for the
+  files.
+- If the reserve is missing or used up, nothing is unlinked before its intent is saved. The row
+  stays, asks for free storage, and Delete can be tried again.
+
+**Why not an emergency protocol?** It would need a durable record that takes no space. On a full
+200 MB APFS image (macOS 27.3), creating an empty file, renaming and truncating all failed with
+"no space left". Only unlinking worked, and the space it freed could be written at once.
+Overwriting a file in place also worked, but APFS writes such data to new blocks and does not
+promise them, and an index torn by a crash could not be read. `DownloadDeleteOnFullVolumeTests`
+repeats the deletion on a real full image, with a relaunch after every step.
+
+Local Time Machine snapshots on a Mac can keep the blocks of a removed file. Then neither the
+reserve nor the deletion frees space until macOS drops the snapshot.
+
 Persistence consumers name their contract explicitly: download/background-completion barriers,
 recoverable checkpoints, best-effort buffered diagnostics, or ephemeral state. The diagnostic JSONL
 sink batches on one serial queue, flushes on true aggregate inactivity, and rotates before an incoming
@@ -233,8 +268,7 @@ for the process lifetime. A season transaction with indeterminate durability has
 and needs exact commit proof; it is not relabeled unreadable or compensated speculatively.
 
 Delete may queue behind a normal promotion, but preempting a wedged legacy promotion remains
-unresolved. A completely full volume can prevent a durable deletion intent from being prepared;
-there is no emergency bytes-first deletion protocol. Retry after space is available. A bounded
+unresolved. A bounded
 wake or a 4 MiB append buffer does not establish a global inherited-backlog memory ceiling or
 bound lifetime append write amplification.
 

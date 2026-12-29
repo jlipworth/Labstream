@@ -71,8 +71,11 @@ public struct DownloadRowPresentation: Sendable, Equatable {
     public var compactStatusText: String {
         if row.isRetrying { return "Retrying" }
         if row.isWaitingForAdmission {
-            return row.statusCaption == DownloadRowStatusCaptionPolicy.queuePausedWaitingCaption
-                ? "Paused" : "Queued"
+            switch row.statusCaption {
+            case DownloadRowStatusCaptionPolicy.queuePausedWaitingCaption: return "Paused"
+            case DownloadRowStatusCaptionPolicy.serverWaitingCaption: return "Waiting"
+            default: return "Queued"
+            }
         }
         let percent: String? = row.displayProgress.flatMap { value in
             guard value.isFinite, value > 0, value < 0.999 else { return nil }

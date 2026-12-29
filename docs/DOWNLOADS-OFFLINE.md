@@ -482,6 +482,20 @@ User-facing expectations worth setting (the "downloads disclaimer"):
   handoff cannot run while the app is suspended; Emby Convert job identity is persisted so polling
   can resume after relaunch. Once either route hands off to a static file, the byte transfer can use
   the static recovery path.
+- A Plex Resume or Retry looks the item up first, because the saved Part decides which file to
+  fetch. `CurrentItemLookup` keeps the possible answers apart (#741):
+  - No connection, a timeout, a server error or an unreadable reply says nothing about the item. The
+    row keeps its version and bytes, reads **Waiting for the server…** with "The server can’t be
+    reached", and admission retries it with its usual backoff and limit. After the limit the row stays
+    failed with that reason and Retry.
+  - HTTP 401 or 403 asks for sign-in and does not retry.
+  - HTTP 404 or 410, an empty item list, or an item without the saved Part means the version is gone.
+    Only this shows "The saved server version is no longer available".
+
+  Each lookup gives up after 20 seconds. Pausing the row while it waits or looks the item up ends that
+  try, a late reply starts nothing, and a file download then reads Paused, also after a relaunch.
+  A Plex preparation that names a server job is still looked up by that job and keeps polling
+  through an outage.
 - Fresh and resumed Plex optimize jobs inspect metadata before creating work. They reuse an
   existing render only when it is a server-optimized part (under
   Plex's "Plex Versions" path) that matches the requested tier: resolution as a bounding box
@@ -543,6 +557,7 @@ User-facing expectations worth setting (the "downloads disclaimer"):
 | `DownloadVolumeFreeSpace` | Purgeable-inclusive free-space measurement used by storage-full parking. |
 | `DownloadStore`, async contract and path leases | Schema-v5 index state, exact-attempt work/mutation admission, bounded submit/resolve, off-lock filesystem observations and physical path exclusion. |
 | `DownloadArtifactLifecycleCoordinator` and file-effect seams | Order attempt-scoped resume/checkpoint/promotion/deletion work with its terminal persistence outcome. |
+| `DownloadDeletionReserve` | Space set aside so the user's Delete can save its steps on a full volume. |
 | `DownloadWorkRegistry` | Attempt-scoped side-cache and encoder-task ownership. |
 | `DownloadCleanupIntentJournal` | Independent durable, credential-free server-cleanup authority for all three backends: Jellyfin/Emby encoders, Emby Convert jobs and Plex optimize queue items. |
 | `DownloadCleanupIntentRunner` | The only executor of journaled cleanup: eligibility, ownership recheck, bounded concurrency and per-intent backoff with its own wake-up. |
@@ -711,7 +726,9 @@ cannot overwrite a newer recovery attempt.
 - **Unreadable indexes and malformed current ownership** remain fail-closed.
 
 **Delete** stops exactly its attempt: tracked tasks, any OS task carrying that attempt's marker,
-prep pollers and keepalive. It never stops a replacement attempt.
+prep pollers and keepalive. It never stops a replacement attempt. It also works on a full volume,
+using space set aside for its own writes
+([Persistence](PERSISTENCE.md#delete-on-a-full-volume)).
 
 A row being deleted, whether behind a row-deletion barrier or as a capsule, admits no new work:
 - transfer start, resume and finalization;
@@ -881,6 +898,7 @@ available on visionOS, iOS/iPadOS and macOS; tvOS has no Downloads settings.
   backoff of 1, 5, 15, 30 and then 60 seconds. The manager releases supervision before the
   deferral write returns. A records refresh in that interval can start the same episode again
   before its delay is recorded ([#621](https://github.com/jlipworth/Labstream/issues/621)).
+  A retry that failed for a server or network reason records its delay before that write (#741).
   A definitive refusal (signed out, source gone, storage) stays a visible failure.
   Pause and delete invalidate the current generation. Even if Resume keeps the same
   attempt, only the current start can act on a season metadata or route response.
@@ -976,7 +994,7 @@ The models in `specs/downloads/` cover different decisions at different scales.
 | `session/` | Which transfers can send keepalives? Can a redelivery, failed rename or crash lose a body before publication? |
 | `range-train/` | Can a recovered segment join this file? Does a changed validator consume a restart and retire the previous file's displayed bytes? |
 | `side-assets/` | Does a completed row fetch assets for the saved Part? Can one launch recover missing work while another backend is offline? |
-| `cleanup/` | Can a stale confirmation delete a replacement? Can a queued delete lose a shared file, strand a job or unlink a file before the intent is durable? |
+| `cleanup/` | Can a stale confirmation delete a replacement? Can a queued delete lose a shared file, strand a job or unlink a file before the intent is durable? Does it finish on a full volume? |
 | `wake/` and `storage/` | What work survives an OS wake or a failed write? What counts against the storage limit? |
 
 Each model declares its Swift inputs on `\* MODELS:` lines. Its folder README explains bounds,

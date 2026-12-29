@@ -24,7 +24,7 @@ media details out of commits and public issues.
   `status` includes hold time, queue positions and wait times. `status --today` summarizes the
   day's waits and holds from a small local log beside the lock, and warns about long ones.
   `held` exits 0 when the calling process inherited the lease, so nested wrappers reuse the
-  same turn. See
+  same turn. A nested `run` that can't see its own job's lease exits 2 instead of waiting for it. See
   [hosted checks and per-platform runs](../docs/DEVELOPMENT.md#shared-xcode-host-lease).
 - `workflow-state.py` — worktree-local validation/docs receipts, resume checkpoints and
   stable review finding IDs. `show` is read-only. Other subcommands explicitly write only
@@ -373,6 +373,7 @@ scripts/live-probe.sh --fixtures [probe-name]   # local fixture servers; every p
 - `decision` — universal-transcode decision wire shape.
 - `plex-browse` — sections, library browsing, and TV hierarchy decoding.
 - `plex-identity` — the server address test works without a token.
+- `plex-late-start` — a start Plex handles after Close's stop, and the repeated stops that end it (#525).
 - `plex-timeline` — progress round trip and transcode-session stop cleanup.
 - `playqueue-mutation` — ephemeral queue creation, play-next, and shuffle mutations.
 - `download` — direct-original versus optimizer route decision.
@@ -455,3 +456,6 @@ them. Each no-ops when its environment is absent. Export the relevant ignored en
   configured item's conversion completes before the probe deletes the job, Emby leaves a rendered
   file beside the source media. Set it only with explicit approval from the server owner, and only
   for a long-running test item.
+- `EMBY_LIVE_DROP_SECONDS=30 swift test --package-path PMSKit --filter LiveEmbyDroppedRequestProbe` —
+  drops Emby reads and counts how often the next download `PlaybackInfo` fails because of it, with
+  and without the second request (#737). It stresses the server, so use a disposable one.

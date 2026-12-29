@@ -115,6 +115,14 @@ class FaultProxyTests(unittest.TestCase):
         self.assertEqual([(r["path"], r["client"], r["open"]) for r in self.log()],
                          [("/hubs", "app", False), ("/1.ts", "player", False), ("/2.ts", "proxy", False)])
 
+    def test_playback_reports_list_their_session_method_and_position(self):
+        self.fetch("/Sessions/Playing/Progress", json.dumps(
+            {"PlaySessionId": "a", "PlayMethod": "Transcode", "PositionTicks": 125_000_000}).encode())
+        self.fetch("/Sessions/Playing", b"not json")
+        first, second = self.log()
+        self.assertEqual((first["method"], first["session"], first["play_method"], first["position"]), ("POST", "a", "Transcode", 12))
+        self.assertNotIn("session", second)
+
     def test_a_client_that_leaves_during_a_delay_never_reaches_the_server(self):
         self.rules({"path": "slow", "delay": 30})
         with socket.create_connection(("127.0.0.1", self.proxy.server_port)) as client:
@@ -122,6 +130,14 @@ class FaultProxyTests(unittest.TestCase):
             self.wait(lambda: [r["open"] for r in self.log()] == [True])
         self.wait(lambda: [r["open"] for r in self.log()] == [False])
         self.assertEqual(self.reached, [])
+
+    def test_a_delivered_request_arrives_after_its_client_left(self):
+        self.rules({"path": "slow", "delay": 0.3, "deliver": True})
+        with socket.create_connection(("127.0.0.1", self.proxy.server_port)) as client:
+            client.sendall(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+            self.wait(lambda: [r["open"] for r in self.log()] == [True])
+        self.assertEqual(self.reached, [])
+        self.wait(lambda: self.reached == ["/slow"])
 
     def wait(self, check):
         deadline = time.monotonic() + 5

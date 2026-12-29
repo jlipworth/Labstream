@@ -196,6 +196,9 @@ public final class DownloadManager {
         /// back URLSession resume data. NOT a hard failure — the partial + resume blob are kept
         /// and the row is `.paused`; the UI shows a "will resume" affordance rather than a red error.
         case interruptedResumable
+        /// The server gave no usable answer about the saved item (#741): no connection, a timeout
+        /// or a server error. It says nothing about whether the item is still there.
+        case serverUnreachable
     }
 
     /// Compatibility alias for older app call sites (`DownloadManager.DownloadChoice`). The actual
@@ -1951,13 +1954,32 @@ extension DownloadManager {
         guard let releaseKey = attemptKey(for: record) else { return }
         // P4.6: a pause ends the row's supervised start and forgets its request, so no granted
         // continuation can start it afterwards (B64).
+        let wasSupervised = admission.supervised[ratingKey] != nil
         withdrawAdmission(ratingKey: ratingKey)
-        if isWaitingForAdmission(record) {
+        // #741: a file download whose try has just failed asks to wait once that failure is saved.
+        // A pause in between is a pause of the wait.
+        let isAboutToWait = wasSupervised && record.lifecycle == .failed
+            && StaticRangeRecoveryPolicy.isStaticRangeRecord(record)
+        if isWaitingForAdmission(record) || isAboutToWait {
             // A planned row parks synchronously and keeps its first-start intent (B65); a parked
             // row waiting for its retry just withdraws the request.
             let event: DownloadLifecycleEvent = record.lifecycle == .planned
                 ? .pause(.user) : .admissionWithdrawn
             _ = submitImmediateManagerEvent(event, for: releaseKey, context: "user_pause_waiting")
+            // #741: a file download that failed for a passing reason was waiting to continue, so record
+            // the pause itself: the row reads Paused, offers Resume and stays so after a relaunch.
+            // Other failed rows keep their status, because Retry and Resume take different routes there.
+            if record.lifecycle == .failed, StaticRangeRecoveryPolicy.isStaticRangeRecord(record) {
+                _ = submitImmediateManagerEvent(.backendUnavailable(.user), for: releaseKey,
+                                                context: "user_pause_waiting")
+            }
+            // #741: a granted retry of a failed row keeps that status while it looks the item up.
+            // End its continuation and any automatic resume too, or a late reply starts the
+            // transfer the user just stopped.
+            retryState.removeAll(ratingKey)
+            staticRangeRecovery.removePendingResume(ratingKey)
+            staticRangeRecovery.removeManualQueueResume(ratingKey)
+            releaseUnsavedStart(ratingKey: ratingKey)
             lastError[ratingKey] = .interruptedResumable
             refreshRecords()
             return
@@ -2011,12 +2033,16 @@ extension DownloadManager {
         clearOptimizeProgress(ratingKey: ratingKey)
         setOptionalSideAssetHydrationParked(true, for: releaseKey)
         releaseInFlight(for: releaseKey, cancellationMode: .preservingSideCache)
-        // A start still saving its replacement attempt holds the slot under that new attempt.
-        // End it too, or its token outlives the pause and passes for the resumed start (#622).
-        if let unsaved = inFlightAttempts.owner(forRatingKey: ratingKey), store.record(for: unsaved) == nil {
-            releaseInFlight(for: unsaved, cancellationMode: .preservingSideCache)
-        }
+        releaseUnsavedStart(ratingKey: ratingKey)
         refreshRecords()
+    }
+
+    /// A start still saving its replacement attempt holds the slot under that new attempt. A pause
+    /// ends it too, or its token outlives the pause and passes for the resumed start (#622).
+    private func releaseUnsavedStart(ratingKey: String) {
+        guard let unsaved = inFlightAttempts.owner(forRatingKey: ratingKey),
+              store.record(for: unsaved) == nil else { return }
+        releaseInFlight(for: unsaved, cancellationMode: .preservingSideCache)
     }
 
     /// F3 (#474): a body that finished as a user pause landed finalizes and completes, and a
@@ -2426,7 +2452,7 @@ extension DownloadManager {
         case .notAuthenticated: return .auth
         case .optimizeFailed, .optimizeTimedOut, .noOptimizedPart: return .server
         case .storageFull, .storageLimitExceeded: return .storage
-        case .transferFailed, .interruptedResumable: return .network
+        case .transferFailed, .interruptedResumable, .serverUnreachable: return .network
         case .invalidDownload: return .validation
         }
     }
@@ -2875,6 +2901,7 @@ extension DownloadManager {
             return nil
         }
         recordDownloadDiagnostic("downloads.retry", for: ratingKey)
+        let serverWasUnreachable = lastError[ratingKey] == .serverUnreachable
         lastError[ratingKey] = nil
         // #95: a recoverably-interrupted (`.paused`) row with persisted resume data should
         // CONTINUE from its byte offset rather than discarding the partial and restarting. This
@@ -3063,7 +3090,7 @@ extension DownloadManager {
             if namesPrepJob, let metadata, !backendSession.matchesPersistedServer(metadata) {
                 self.recordDownloadDiagnostic("downloads.retry_deferred", for: ratingKey,
                     fields: DownloadDiagnostics.backend("Plex", reason: "plex_session_mismatch"))
-                await self.rejectPlexPrepRetry(for: retryAttemptKey, reason: .server,
+                await self.rejectPlexRetry(for: retryAttemptKey, reason: .server,
                     error: .transferFailed("Waiting for the original Plex server session."))
                 return
             }
@@ -3072,11 +3099,13 @@ extension DownloadManager {
                     fields: DownloadDiagnostics.backend("Plex", reason: "retry_failed_row"))
                 self.releaseInFlight(for: retryAttemptKey)
             }
-            let currentItem = await self.fetchCurrentMediaItem(ratingKey: ratingKey,
-                                                               server: server,
-                                                               token: token,
-                                                               identity: self.appModel.identity) ?? item
+            // A silent server takes the whole time limit to fail. Keep saying why the row waits.
+            if serverWasUnreachable { self.lastError[ratingKey] = .serverUnreachable }
+            let lookup = await self.fetchCurrentMediaItem(ratingKey: ratingKey, server: server, token: token,
+                                                          identity: self.appModel.identity)
+            let currentItem = lookup.item ?? item
             guard self.retryAttemptCanContinue(for: retryAttemptKey, token: retryToken) else { return }
+            self.lastError[ratingKey] = nil
 
             // #478: the server may still be rendering for this row. Pick that job up again unless
             // it is proven unusable.
@@ -3087,7 +3116,7 @@ extension DownloadManager {
                 prepJob = job
                 if let targetName = self.plexPrepRetryTarget(for: retryAttemptKey, job: job, item: currentItem) {
                     guard await self.restartPlexPrepDeadline(for: retryAttemptKey) else {
-                        await self.rejectPlexPrepRetry(for: retryAttemptKey, reason: .internalError,
+                        await self.rejectPlexRetry(for: retryAttemptKey, reason: .internalError,
                             error: .transferFailed("The download could not be saved safely. Check storage and try again."))
                         return
                     }
@@ -3096,6 +3125,24 @@ extension DownloadManager {
                     await self.resumePausedPlexServerPrep(record: record, targetName: targetName)
                     return
                 }
+            }
+
+            // #741: without the item there is no version to choose. Only an answer that the item is
+            // gone is final; an outage fails for a reason that admission retries with backoff.
+            switch lookup {
+            case .found:
+                break
+            case .gone:
+                await self.rejectPlexRetryForMissingSource(for: retryAttemptKey, reason: "persisted_item_missing")
+                return
+            case .authRejected:
+                await self.rejectPlexRetry(for: retryAttemptKey, reason: .auth, error: .notAuthenticated)
+                return
+            case .unavailable(let reason):
+                self.recordDownloadDiagnostic("downloads.retry_lookup_unavailable", for: ratingKey,
+                    fields: DownloadDiagnostics.backend("Plex", reason: reason.rawValue))
+                await self.rejectPlexRetry(for: retryAttemptKey, reason: reason, error: .serverUnreachable)
+                return
             }
 
             // #131/#184: static retries must preserve the exact Part identity whenever possible,
@@ -3111,16 +3158,8 @@ extension DownloadManager {
                                                             fallbackPartIndex: partIndex,
                                                             in: currentItem)
                 guard let retryChoice = resolved.choice else {
-                    self.recordDownloadDiagnostic("downloads.retry_failed", for: ratingKey,
-                        fields: DownloadDiagnostics.backend("Plex", reason: "persisted_source_part_missing"))
-                    self.lastError[ratingKey] = .transferFailed(
-                        "The saved server version is no longer available. Choose another version and retry.")
-                    self.clearStaticRangePendingResume(ratingKey: ratingKey)
-                    self.releaseInFlight(for: retryAttemptKey)
-                    guard await self.applyLifecycleEvent(
-                        .retryRejected(.sourceMissing), for: retryAttemptKey,
-                        context: "retry_part_missing") else { return }
-                    self.refreshRecords()
+                    await self.rejectPlexRetryForMissingSource(for: retryAttemptKey,
+                                                               reason: "persisted_source_part_missing")
                     return
                 }
                 self.releaseInFlight(for: retryAttemptKey)
@@ -3172,7 +3211,7 @@ extension DownloadManager {
             // #478: the row is about to forget its queue title, so its cancel must be durable first.
             if let prepJob {
                 guard await self.journalReplacedPlexPrepJob(for: retryAttemptKey, job: prepJob) else {
-                    await self.rejectPlexPrepRetry(for: retryAttemptKey, reason: .internalError,
+                    await self.rejectPlexRetry(for: retryAttemptKey, reason: .internalError,
                         error: .transferFailed("The download could not be saved safely. Check storage and try again."))
                     return
                 }
@@ -3230,14 +3269,24 @@ extension DownloadManager {
                 target.partIndex)
     }
 
-    /// End a Plex prep Retry that could not go ahead. The row, its queue title and its job stay.
-    private func rejectPlexPrepRetry(for key: DownloadAttemptKey, reason: DownloadFailureReason,
-                                     error: DownloadError) async {
+    /// End a Plex Retry whose saved item or version the server no longer lists.
+    private func rejectPlexRetryForMissingSource(for key: DownloadAttemptKey, reason: String) async {
+        recordDownloadDiagnostic("downloads.retry_failed", for: key.ratingKey,
+            fields: DownloadDiagnostics.backend("Plex", reason: reason))
+        await rejectPlexRetry(for: key, reason: .sourceMissing, error: .transferFailed(
+            "The saved server version is no longer available. Choose another version and retry."))
+    }
+
+    /// End a Plex Retry that could not go ahead. The row, its checkpoint, its queue title and its
+    /// server job stay. Admission alone decides whether the row waits and tries again.
+    private func rejectPlexRetry(for key: DownloadAttemptKey, reason: DownloadFailureReason,
+                                 error: DownloadError) async {
         clearRetryHandoff(ratingKey: key.ratingKey)
         retryState.removeRetrying(key.ratingKey)
+        clearStaticRangePendingResume(ratingKey: key.ratingKey)
         lastError[key.ratingKey] = error
         let fence = managerActionGenerations[key.ratingKey, default: 0]
-        _ = await applyLifecycleEvent(.retryRejected(reason), for: key, context: "retry_plex_prep")
+        _ = await applyLifecycleEvent(.retryRejected(reason), for: key, context: "retry_plex_rejected")
         guard managerContinuationIsCurrent(key, fence: fence) else { return }
         refreshRecords()
     }
@@ -4289,7 +4338,7 @@ extension DownloadManager {
         guard let deletedAttemptKey = rowAttemptKey else { return }
         let deletionSubmission = wasDeletionPending
             ? store.submitCompletePendingDeletion(for: deletedAttemptKey)
-            : store.submitRemove(for: deletedAttemptKey)
+            : store.submitUserDeletion(for: deletedAttemptKey)
         // No rating-key runtime/session/server side effect is allowed until the exact Store owner
         // has installed its deletion barrier. A replacement that won since the rendered action
         // was captured makes submission stale and leaves the replacement entirely untouched.
@@ -5416,7 +5465,8 @@ extension DownloadManager {
         // pu-33: a row waiting for admission says so instead of reading as active work.
         if let waiting = DownloadRowStatusCaptionPolicy.admissionWaitingCaption(
             lifecycle: record.lifecycle, intent: record.admissionIntent,
-            isQueuePaused: isQueuePaused, isExempt: admission.isExempt(record.ratingKey)) {
+            isQueuePaused: isQueuePaused, isExempt: admission.isExempt(record.ratingKey),
+            isServerUnreachable: lastError[record.ratingKey] == .serverUnreachable) {
             return waiting
         }
         let isActive = activeJobs.contains(record.ratingKey) || record.status == .downloading
@@ -5453,6 +5503,7 @@ extension DownloadManager {
         case .transferFailed(let m):   return "Download failed: \(m)"
         case .invalidDownload(let m):  return "Download invalid: \(m)"
         case .interruptedResumable:    return "Download paused — tap Resume to continue."
+        case .serverUnreachable:       return "The server can’t be reached."
         }
     }
 
@@ -5767,17 +5818,53 @@ extension DownloadManager {
                                          ownJobID: ownJobID)
     }
 
+    /// What the server said about an item. Callers must not read a missing answer as a missing
+    /// item (#741).
+    enum CurrentItemLookup {
+        case found(MediaItem)
+        /// The server answered and no longer has the item.
+        case gone
+        /// HTTP 401 or 403.
+        case authRejected
+        /// No usable answer, with the failure category that admission may retry.
+        case unavailable(DownloadFailureReason)
+
+        var item: MediaItem? {
+            if case .found(let item) = self { return item }
+            return nil
+        }
+
+        @MainActor init(_ error: Error) {
+            if DownloadManager.isDefinitiveMissingItem(error) {
+                self = .gone
+                return
+            }
+            switch error {
+            case PlexError.unauthorized, PlexError.http(403): self = .authRejected
+            case PlexError.http, PlexError.decoding: self = .unavailable(.server)
+            default: self = .unavailable(.network)
+            }
+        }
+    }
+
     func fetchCurrentMediaItem(ratingKey: String, server: URL, token: String,
-                                       identity: ClientIdentity) async -> MediaItem? {
+                               identity: ClientIdentity) async -> CurrentItemLookup {
         // Use the full detail shape, not the lean optimize status shape, so any offline
         // snapshot refreshed from this item carries chapters and part/stream metadata.
         // Optimized downloads need that source metadata just as much as original downloads:
         // the optimized MP4 itself is downloaded later, but chapters and external text
         // subtitles come from the source item.
         let req = Self.currentMediaItemRequest(ratingKey: ratingKey, server: server,
-                                               token: token, identity: identity)
-        return (try? await appModel.client.send(req, as: MetadataResponse.self))?
-            .mediaContainer.metadata.first
+                                               token: token, identity: identity).withBrowseTimeout()
+        do {
+            let container = try await appModel.client.send(req, as: MetadataResponse.self).mediaContainer
+            if let item = container.metadata.first { return .found(item) }
+            // Entries that can't be read are dropped while decoding, so an empty list proves the
+            // item is gone only when the server also counted none.
+            return (container.size ?? 0) == 0 ? .gone : .unavailable(.server)
+        } catch {
+            return CurrentItemLookup(error)
+        }
     }
 
     static func currentMediaItemRequest(ratingKey: String, server: URL, token: String,

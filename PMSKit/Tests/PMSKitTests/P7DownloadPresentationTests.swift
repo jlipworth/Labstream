@@ -36,6 +36,9 @@ struct P7DownloadPresentationTests {
         #expect(held.compactStatusText == "Paused")
         // Resumed by hand during Pause All and waiting for a free slot.
         #expect(waiting(caption: "Waiting for a download slot").actions == [.pause, .delete])
+        let forServer = waiting(caption: DownloadRowStatusCaptionPolicy.serverWaitingCaption)
+        #expect(forServer.actions == [.pause, .delete])
+        #expect(forServer.compactStatusText == "Waiting")
     }
 
     @Test(arguments: DownloadLifecycle.allCases)

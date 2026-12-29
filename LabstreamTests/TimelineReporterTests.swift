@@ -8,7 +8,10 @@ import Testing
 @Suite("Serialized playback reports", .timeLimit(.minutes(1)))
 struct TimelineReporterTests {
     enum Scenario: CaseIterable, Sendable {
-        case accepted, rejected, replacement, stopped
+        case accepted, rejected, replacement, replacementAfterRejection, stopped
+
+        var changesSession: Bool { self == .replacement || self == .replacementAfterRejection }
+        var acceptsStart: Bool { self == .accepted || self == .replacement }
     }
 
     @Test(arguments: Scenario.allCases, [MediaBrowserPlaybackProgressSession.Backend.jellyfin, .emby])
@@ -50,7 +53,7 @@ struct TimelineReporterTests {
         #expect(first?.url?.path == "/Sessions/Playing")
 
         // Keep the response pending until the next report has been queued.
-        if scenario == .replacement {
+        if scenario.changesSession {
             session.withValue { $0.playSessionID = "second" }
             reporter.report(state: .playing, force: false, positionMs: 200)
         } else {
@@ -59,19 +62,21 @@ struct TimelineReporterTests {
                             force: false, positionMs: 200)
         }
         session.withValue { $0.playSessionID = "unqueued" }
-        responses.continuation.yield(scenario == .rejected || scenario == .stopped ? 500 : 204)
+        responses.continuation.yield(scenario.acceptsStart ? 204 : 500)
         let next = await sent.next()
         responses.continuation.yield(204)
         let request = try #require(next)
         let body = try #require(request.httpBody)
         let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
         #expect(json["PositionTicks"] as? Int == 2_000_000)
-        #expect(json["PlaySessionId"] as? String == (scenario == .replacement ? "second" : "first"))
+        #expect(json["PlaySessionId"] as? String == (scenario.changesSession ? "second" : "first"))
         switch scenario {
         case .accepted:
             #expect(request.url?.path == "/Sessions/Playing/Progress")
             #expect(json["IsPaused"] as? Bool == true)
-        case .rejected, .replacement:
+        case .replacement: // Another start would count another play (#712).
+            #expect(request.url?.path == "/Sessions/Playing/Progress")
+        case .rejected, .replacementAfterRejection:
             #expect(request.url?.path == "/Sessions/Playing")
         case .stopped:
             #expect(request.url?.path == "/Sessions/Playing/Stopped")

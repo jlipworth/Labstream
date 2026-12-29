@@ -233,8 +233,8 @@ layout code changed.
       and close/reopen. Confirm picture, sound, HDR output, and server-session cleanup.
 - [ ] Through a local compatibility proxy, Stats shows Observed as
       “Unavailable (local proxy)”, not localhost transfer speed.
-- [ ] Local proxy stop (#533, #534): on Emby, resume a transcoded HLS title partway through, seek,
-      change quality, then Close while it is buffering. Each restart plays from the right place, and
+- [ ] Local proxy stop (#524, #533, #534): on Emby, resume a transcoded HLS title partway through, seek,
+      change quality, then Close while it is buffering. Resume it again and Close straight after a seek. Each restart plays from the right place, and
       the server sees no segment request after Close. Repeat on Plex with the experimental Dolby
       Vision signalling setting on and a Profile 8 title.
 - [ ] With manual/Off subtitle preferences, stale account-selected source metadata does not
@@ -303,10 +303,14 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
 - [ ] Plex timeline updates on play/pause/stop and near-end watched state. Jellyfin/Emby
       video progress likewise updates Continue Watching after reopen.
 - [ ] On Jellyfin and Emby, play a film briefly without completing it. Verify one play-count
-      increment per session, including when pausing during startup. Check a new session separately.
+      increment per viewing, including when pausing during startup and after a quality change, an
+      audio change and a far jump (#712). Opening the film again adds another.
 - [ ] On Plex, Jellyfin and Emby, Retry after a playback failure, play on, then close. Separately,
       let a film end, scrub back, play on, then close. Each time the server shows the film playing
       again, keeps the new position and ends the session on close. Jellyfin and Emby add one play.
+- [ ] On Plex, press Play and close the player before the picture appears, once at Original and once
+      at a lower quality (#525). It closes at once, and the server dashboard shows no conversion a
+      minute later. Then play another film at once: it plays normally.
 - [ ] Long pause: pause a Plex transcode or Direct Stream session for 2+ minutes (Apple TV
       first, where 30–60 s used to fail), then press Play. Playback resumes at the paused position
       with no `LS-PB-002 · HTTP 404` card. Diagnostics show `playback.paused_keepalive_started`,
@@ -377,6 +381,10 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
 - [ ] Validate SDR, HDR10/HLG, supported Dolby Vision with fallback, and no-fallback Dolby
       Vision policy using appropriate samples. Treat visual HDR/DV correctness as a physical
       display gate, especially on Apple Vision Pro.
+
+- [ ] **Plex, HDR film at a limited quality (#680):** choose 4 Mbps for an HDR10 film that Plex has to
+      convert. It must play, resume and seek with colors close to Original on an SDR and an HDR display.
+      Repeat with a Plex server that has HDR tone mapping turned on, and with a Dolby Vision film.
 
 ### Platform-specific video behavior
 
@@ -579,6 +587,10 @@ background-session registration, or migration/recovery work.
       preparation does not use a transfer slot). A waiting row reads **Waiting for a download
       slot…** in Offline and the current-download sheets (**Queued** on iPhone/iPad), never "Downloading optimized…" with a
       spinner.
+- [ ] Plex Resume during an outage (#741): pause a large original or existing-version download partway,
+      make the server unreachable, and tap Resume. The row says the server can’t be reached and offers
+      Pause. Bring the server back within about two minutes: the download continues by itself from
+      where it stopped. Repeat, and pause while it waits: it stays stopped until you resume it.
 - [ ] Plex Retry (#478): start an optimize download, sign out of Plex on the server side while it is
       preparing so the row fails, sign in again and tap Retry. Plex's own list still shows one
       conversion for the item, and the row goes on preparing and then downloads it.
@@ -767,6 +779,8 @@ claiming background durability.
 - [ ] Delete paused and in-prep rows: confirmation explains supported unfinished server-job
       cancellation and retention of finished server versions. Replace the attempt while the
       confirmation is open; accepting the old confirmation leaves the replacement intact.
+- [ ] Fill the device's storage completely, then delete a finished download. The row goes away and
+      its space is free without removing anything else first, and it stays gone after a relaunch.
 - [ ] Cold-launch restricted Offline, enter Cinema from a local row, exit, then Reconnect.
       The row receives focus once; the return is acknowledged by identity and does not replay
       on normal Root. Repeat with a newer pending return and with blocked readable recovery;
@@ -844,6 +858,10 @@ Run the common music rows against Plex and at least one Jellyfin and Emby librar
       visionOS, video uses a scoped `MPNowPlayingSession` and music keeps the process-wide
       lease; `pauseForVideo()` only parks music commands. tvOS does not publish video Now
       Playing.
+- [ ] #789 (untested on a device): with a Jellyfin or Emby server that answers only on home Wi-Fi,
+      start a song. While it still loads, take a call and turn Wi-Fi off. No other song starts
+      during the call. After it, the same song is tried again. Repeat with disconnected headphones
+      and with Pause instead of the call. Music stays paused until Play.
 - [ ] Changing backend/server/user/auth session clears the old queue before any stale track ID
       can resolve against the new session.
 - [ ] Plex music timeline/scrobble updates server progress. Record the current limitation for
