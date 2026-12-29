@@ -136,8 +136,8 @@ reports from that attempt are dropped. Reporting begins again when a stream load
 stop (Retry, or a quality change or server-side seek after the end), or when the viewer scrubs
 back from the end and playback moves. The new attempt then sends its own progress and final stop.
 Jellyfin and Emby add a play for every accepted start. Once an earlier attempt's start was
-accepted, later attempts report progress, even in a new play session. A quality change or
-server-side seek during the first attempt still starts its new session.
+accepted, later attempts report progress, even in a new play session. So does a new session after a
+quality change or server-side seek during the first attempt.
 
 Jellyfin Original is now guarded before any media segment request: compatible H.264/HEVC
 sources may use explicit `VideoCodec=copy` with fMP4 segments while audio is copied or
@@ -361,7 +361,8 @@ paused.
   Close. Each tick re-checks that the item, lifecycle and pause still hold. Ping failures are
   logged (`playback.paused_keepalive_ping_failed`) and never fail playback.
 - **Timeline session correlation.** Plex timelines and starts carry the viewing's `playbackSessionID` as
-  `X-Plex-Session-Identifier`, in both a header and a query item.
+  `X-Plex-Session-Identifier`. Timelines send it in both a header and a query item, starts only in the
+  query.
 - **Session-expiry one-shot reopen.** This is the one exception to "no silent auto-retry" for Plex
   delivery failures. When a Plex stream that has already played gets HTTP 404/410 from the
   error-log delivery route or `handlePlaybackFailure`, `PlexSessionExpiryReopenPolicy` allows
@@ -518,9 +519,10 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   Close and a failure therefore send their stop at once. If a start was unanswered, they send the stop
   again 1, 5, 15 and 30 seconds later, each with a ten-second limit (`PlexLateStartPolicy`). The
   repeats name every session whose start may still arrive. The app's own start counts as answered when
-  its response arrives, and AVPlayer's when the item becomes ready. A start that a restart replaced
-  counts for 30 seconds. After that, Close still stops its session once. Retry does not wait for the repeats, and they cannot end its session, because
-  it has its own id (#529). A start handled more than 30 seconds after the stop, or while the app is
+  its response arrives, and AVPlayer's when the item becomes ready. If the app's own start got no
+  answer, a later answer for the same session does not cover it (#827). That start, and one that a
+  restart replaced, count for 30 seconds. After that, Close still stops their sessions once. Retry does
+  not wait for the repeats, and they cannot end its session, because it has its own id (#529). A start handled more than 30 seconds after the stop, or while the app is
   suspended, can still run until the server ends it. After a failure, the sessions are kept for Close,
   which sends its stops again if any was unanswered.
 - One gap remains. Plex ends a client's running transcode when it handles another decision or start

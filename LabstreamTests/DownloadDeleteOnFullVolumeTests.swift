@@ -169,6 +169,33 @@ struct DownloadDeleteOnFullVolumeTests {
         }
     }
 
+    /// #828: creating every file with 12 MB free left too little to save the index.
+    @Test(arguments: [(3.0, 0), (12.25, 4), (100, 6)] as [(Double, Int)])
+    func aFirstLaunchLeavesRoomForOrdinarySaves(freeMegabytes: Double, created: Int) throws {
+        try DownloadTestFiles.withTemporaryDirectory("reserve-low") { directory in
+            let volume = TestLockedBox(Int(freeMegabytes * Double(1 << 20)))
+            @Sendable func reserved() -> [Int] {
+                (0..<6).compactMap {
+                    var info = stat()
+                    let path = directory.appendingPathComponent("download-delete-reserve-\($0)").path
+                    return lstat(path, &info) == 0 ? Int(info.st_size) : nil
+                }
+            }
+            @Sendable func free() -> Int { volume.value - reserved().reduce(0, +) }
+            let reserve = DownloadDeletionReserve(directory: directory, configuration: .init(
+                refillInterval: 0, freeBytes: { UInt64(max(0, free())) }))
+            reserve.refill()
+            reserve.waitForRefillForTesting()
+            #expect(reserved() == Array(repeating: 2 << 20, count: created), "no short file is left either")
+            #expect(free() >= min(volume.value, 4 << 20))
+
+            volume.withValue { $0 = 100 << 20 }
+            reserve.noteIndexWrite(bytes: 100)
+            reserve.waitForRefillForTesting()
+            #expect(reserved() == Array(repeating: 2 << 20, count: 6), "the next save with room restores the rest")
+        }
+    }
+
     private func unitAllocations(in directory: URL) throws -> [Int] {
         try (0..<4).map { index in
             var info = stat()
@@ -217,6 +244,21 @@ struct DownloadDeleteOnFullVolumeTests {
             }
             #expect(finished, "\(kind)")
         }
+    }
+
+    /// #828: the first launch of this version on a nearly full device.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] == nil),
+          .timeLimit(.minutes(5)))
+    func aFirstLaunchOnANearlyFullVolumeCanStillSave() throws {
+        let volume = try TestVolume()
+        let directory = try volume.makeStoreDirectory()
+        try volume.fill(leaving: 12 << 20 | 1 << 18)
+        let reserve = DownloadDeletionReserve(directory: directory)
+        reserve.refill()
+        reserve.waitForRefillForTesting()
+        #expect((1..<6).contains(reserve.availableUnits))
+        try DownloadIndexFileCommitter().commit(Data(repeating: 1, count: 1 << 20),
+                                                to: directory.appendingPathComponent("index.json"))
     }
 
     private func launch(_ directory: URL, on volume: TestVolume, stepsBeforeDeath: Int = .max,
@@ -495,6 +537,17 @@ private final class TestVolume: Sendable {
             }
         }
         throw CocoaError(.fileWriteUnknown)
+    }
+
+    func fill(leaving bytes: Int) throws {
+        var info = statfs()
+        try #require(Darwin.statfs(mount.path, &info) == 0)
+        let free = Int(info.f_bavail) * Int(info.f_bsize)
+        try #require(free > bytes)
+        try Data(repeating: 0x5A, count: free - bytes).write(to: filler)
+        let descriptor = Darwin.open(filler.path, O_WRONLY)
+        try #require(descriptor >= 0 && fcntl(descriptor, F_FULLFSYNC) == 0)
+        _ = Darwin.close(descriptor)
     }
 
     /// A store can still write here, for example to refill its reserve. Renaming its folder first

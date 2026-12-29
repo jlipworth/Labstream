@@ -23,6 +23,7 @@ final class DownloadDeletionReserve: @unchecked Sendable {
         var refillInterval: TimeInterval = 60
         /// Test seams for a simulated full volume.
         var hasRoom: @Sendable () -> Bool = { true }
+        var freeBytes: (@Sendable () -> UInt64)?
         var didRelease: @Sendable () -> Void = {}
 
         static let live = Self()
@@ -137,23 +138,23 @@ final class DownloadDeletionReserve: @unchecked Sendable {
         return Int(info.st_size)
     }
 
-    /// An extension that fails cannot be undone on a full volume, so it must fit with room to spare.
-    private func hasRoomToExtend(_ descriptor: Int32, by bytes: Int) -> Bool {
+    private func freeBytes() -> UInt64 {
+        if let simulated = configuration.freeBytes { return simulated() }
         var info = statfs()
-        guard Darwin.fstatfs(descriptor, &info) == 0 else { return false }
-        return UInt64(info.f_bavail) * UInt64(info.f_bsize) > UInt64(bytes) + (16 << 20)
+        guard Darwin.statfs(directory.path, &info) == 0 else { return 0 }
+        return UInt64(info.f_bavail) * UInt64(info.f_bsize)
     }
 
     /// Create a file, or extend one left short by an interrupted refill or a smaller index.
     /// Writes real bytes: a sparse file would hold no space.
     private func fill(_ url: URL, bytes: Int) -> Bool {
         let existing = size(of: url)
+        // A new file leaves room to save the index and the small files beside it (#828). An extension
+        // that fails cannot be undone on a full volume, so it leaves more.
+        let spare = existing == nil ? 2 * bytes : 16 << 20
+        guard freeBytes() > UInt64(bytes - (existing ?? 0) + spare) else { return false }
         let descriptor = Darwin.open(url.path, O_WRONLY | O_CREAT | O_APPEND, S_IRUSR | S_IWUSR)
         guard descriptor >= 0 else { return false }
-        if existing != nil, !hasRoomToExtend(descriptor, by: bytes - (existing ?? 0)) {
-            _ = Darwin.close(descriptor)
-            return false
-        }
         let chunk = [UInt8](repeating: 0xA5, count: 1 << 18)
         var remaining = bytes - (existing ?? 0)
         while remaining > 0 {
