@@ -251,7 +251,11 @@ PausedSt(r) ==
             IF ~MutantPauseErasesIntent THEN Apply(s, EvPause("user"))
             \* Injected: the pause forgets that the row was waiting for its first start.
             ELSE RPause([s EXCEPT !.admissionIntent = "none"], "user")
-        ELSE Apply(s, Ev("admissionWithdrawn"))
+        ELSE LET withdrawn == Apply(s, Ev("admissionWithdrawn")) IN
+             \* #741: a failed file download records the pause; other failed rows
+             \* keep their status.
+             IF s.lifecycle = "failed" /\ r \notin ForwardRows \cup ReuseRows
+                THEN Apply(withdrawn, EvBackendUnavailable("user")) ELSE withdrawn
     ELSE IF s.lifecycle \in Active THEN Apply(s, EvPause("user"))
     ELSE s
 
