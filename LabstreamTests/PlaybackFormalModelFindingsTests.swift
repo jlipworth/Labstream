@@ -1073,33 +1073,44 @@ struct PlaybackFormalModelFindingsTests {
     func twoQuickReopensLeaveAtMostOneExtraEncoder() async throws {
         let log = EventLog()
         var live: Set<String> = ["session-0"]
+        var mostLive = 1
         var opened = 0
+        // True for each session whose first stop came before the next stream was attached. This holds
+        // however slow the test is. A limit on its total time failed on a busy Mac (#545).
+        var stoppedBeforeAttach: [Bool] = []
+        weak var playing: PlaybackController?
+        let stopped: @MainActor (String) -> Void = { id in
+            guard live.remove(id) != nil else { return }
+            stoppedBeforeAttach.append(playing?.player.currentItem == nil)
+        }
         let streamURL = try #require(URL(string: "https://192.0.2.10/videos/fixture/master.m3u8"))
         let session = MediaBrowserPlaybackSession(
             streamURL: streamURL, backend: .jellyfin, backendLabel: "Jellyfin", httpHeaders: [:],
             playSessionID: "session-0", sourceMetadata: .init(videoCodec: "hevc"),
             playMethod: .transcode, transcodeReasons: [], progressSession: nil,
-            onStop: { live.remove("session-0") },
+            onStop: { stopped("session-0") },
             reopener: { request in
                 opened += 1
                 let id = "session-\(opened)"
                 live.insert(id)
+                mostLive = max(mostLive, live.count)
                 log.append("negotiate-\(request.bitrateKbps)")
                 return RemoteStreamOpenResult(url: streamURL, headers: [:], playSessionId: id,
-                                              onStop: { live.remove(id) })
+                                              onStop: { stopped(id) })
             })
         let controller = makeMediaBrowserController(session: session, maxVideoBitrateKbps: 4000)
+        playing = controller
         defer { controller.stop() }
         controller.start()
-        try #require(await eventually { controller.player.currentItem != nil }, "the initial stream never attached")
-        let firstReload = ContinuousClock.now
+        try #require(await eventually(within: 30) { controller.player.currentItem != nil }, "the initial stream never attached")
         controller.reload(bitrateKbps: 3000)
-        try #require(await eventually { session.playSessionID == "session-1" }, "first replacement never attached")
+        try #require(await eventually(within: 30) { session.playSessionID == "session-1" },
+                     "first replacement never attached")
         controller.reload(bitrateKbps: 2000)
-        try #require(await eventually { session.playSessionID == "session-2" }, "second replacement never attached")
-        // Both attached inside the 2 s deferred-stop delay, so the model's ordering was reached.
-        try #require(firstReload.duration(to: .now) < .milliseconds(1_500))
-        #expect(live.count <= 2, "live encoders after two quick reopens: \(live.sorted())")
+        try #require(await eventually(within: 30) { session.playSessionID == "session-2" },
+                     "second replacement never attached")
+        #expect(mostLive == 2, "live encoders after two quick reopens: \(live.sorted())")
+        #expect(stoppedBeforeAttach == [true, true], "an old session's stop waited for the new stream")
     }
 
     /// #683: Jellyfin converted the old position beside the new one for two seconds, which more than
