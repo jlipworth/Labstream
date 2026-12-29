@@ -258,6 +258,15 @@ struct DownloadAdmissionPolicyTests {
         #expect(C.admissionWaitingCaption(lifecycle: .paused, intent: .retryRequested,
                                           isQueuePaused: true, isExempt: true)
             == "Waiting for a download slot…")
+        // #741: a slot is free; the server is what the row waits for. Pause All still comes first.
+        #expect(C.admissionWaitingCaption(lifecycle: .failed, intent: .retryRequested,
+                                          isQueuePaused: false, isExempt: false, isServerUnreachable: true)
+            == "Waiting for the server…")
+        #expect(C.admissionWaitingCaption(lifecycle: .failed, intent: .retryRequested,
+                                          isQueuePaused: true, isExempt: false, isServerUnreachable: true)
+            == "Waiting — downloads paused")
+        #expect(C.admissionWaitingCaption(lifecycle: .failed, intent: nil,
+                                          isQueuePaused: false, isExempt: false, isServerUnreachable: true) == nil)
         #expect(C.admissionWaitingCaption(lifecycle: .paused, intent: .seasonPlanned,
                                           isQueuePaused: false, isExempt: false) == nil)
         #expect(C.admissionWaitingCaption(lifecycle: .failed, intent: nil,
