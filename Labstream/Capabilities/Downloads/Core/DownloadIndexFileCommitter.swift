@@ -27,6 +27,12 @@ struct DownloadIndexFileCommitter: Sendable {
         let replacementMayHaveOccurred: Bool
     }
 
+    /// Whether a commit failed because the volume is full.
+    static func isOutOfSpace(_ error: any Error) -> Bool {
+        if let failure = error as? CommitFailure { return failure.errnoCode == ENOSPC }
+        return DownloadDiskSpacePolicy.isOutOfSpace(error)
+    }
+
     typealias StageHook = @Sendable (Stage) throws -> Void
 
     struct DurabilityOperations: Sendable {
@@ -89,6 +95,7 @@ struct DownloadIndexFileCommitter: Sendable {
             try? FileManager.default.removeItem(at: temporary)
             if let failure = error as? CommitFailure { throw failure }
             let code = (error as? POSIXFailure)?.code
+                ?? (DownloadDiskSpacePolicy.isOutOfSpace(error) ? ENOSPC : nil)
             throw CommitFailure(
                 stage: stage,
                 errorType: String(reflecting: type(of: error)),
@@ -158,13 +165,31 @@ struct DownloadIndexFileCommitter: Sendable {
         }
 
         try afterWrite()
-        try CredentialArtifactStorage.applyProtectionAndBackupExclusion(
-            to: url,
-            protection: CredentialArtifactStorage.authArtifactProtection
-        )
+        try applyAttributes(to: url, descriptor: descriptor)
         if let code = durability.fullSync(descriptor) { throw POSIXFailure(code: code) }
         guard Darwin.close(descriptor) == 0 else { throw POSIXFailure(code: errno) }
         closeRequired = false
+    }
+
+    /// Attributes need space too. On a full volume Foundation reports only an unexplained
+    /// `OSStatus -20`, so ask the file system for the reason. If it has none, room has just
+    /// appeared and the attributes are worth another try.
+    private func applyAttributes(to url: URL, descriptor: Int32) throws {
+        var attempts = 0
+        while true {
+            do {
+                return try CredentialArtifactStorage.applyProtectionAndBackupExclusion(
+                    to: url, protection: CredentialArtifactStorage.authArtifactProtection)
+            } catch {
+                let name = "org.labstream.space-check"
+                guard Darwin.fsetxattr(descriptor, name, [1] as [UInt8], 1, 0, 0) == 0 else {
+                    throw POSIXFailure(code: errno)
+                }
+                _ = Darwin.fremovexattr(descriptor, name, 0)
+                attempts += 1
+                if attempts == 3 { throw error }
+            }
+        }
     }
 
     private func syncDirectory(_ directory: URL) throws {

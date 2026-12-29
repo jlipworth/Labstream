@@ -38,11 +38,11 @@
 (*    disk.  "This revision is committed" is "this row's durable copy      *)
 (*    equals its in-memory copy" (Durable).                                *)
 (*  - The volume is full or not.  When it is full every index and journal  *)
-(*    commit fails; unlinking a file makes room again.  The PROPOSED       *)
-(*    reserve (FixB30) is counted in writes: ReserveUnits full-snapshot or *)
-(*    journal writes that a Delete may make on a full volume.  Each such   *)
-(*    write uses one unit up, and the units come back only when the volume *)
-(*    has room again (RefillReserve).                                      *)
+(*    commit fails; unlinking a file makes room again.  The reserve        *)
+(*    (FixB30, DownloadDeletionReserve) is counted in writes: ReserveUnits *)
+(*    files, each given up for one full-snapshot or journal write that a   *)
+(*    Delete makes on a full volume.  They come back once no Delete is     *)
+(*    under way and the volume has room (RefillReserve).                   *)
 (*  - The deletion recipe is unlinked in the order Swift sorts it          *)
 (*    (stageRowDeletionLocked sorts, executeRowDeletion keeps the order).  *)
 (*    The working body is `.attempt-stage-v1-<digest>.stage`; the stable   *)
@@ -50,10 +50,9 @@
 (*  - An unlink can fail with the file still there, and the directory sync *)
 (*    after the unlinks can fail.  Both leave the intent queued with       *)
 (*    failedArtifactIOIntentIDs set.                                       *)
-(*  - A Delete tapped again for an intent with no live ticket registers a  *)
-(*    new one whose prepared revision is a fresh snapshot (submitRemove    *)
-(*    calls enqueueAttemptPersistenceLocked), so it needs one more index   *)
-(*    write even when the disk already holds the intent (`fresh`).         *)
+(*  - A Delete tapped again reuses an intent the disk already holds        *)
+(*    (restartedPreparedRevisionLocked).  With FixB30Reuse off it waits    *)
+(*    for a fresh snapshot, one more index write each time (`fresh`).      *)
 (*  - A row has at most one server job, and every job is resumable (an     *)
 (*    Emby Convert job): a failed row keeps it for Retry.  Encoders,       *)
 (*    abandonment intents and the ownership recheck against other rows are *)
@@ -64,6 +63,7 @@
 (* Lifecycle and history change only through Reduce (DownloadsReducer.tla).*)
 (***************************************************************************)
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadStore.swift
+\* MODELS: Labstream/Capabilities/Downloads/Core/DownloadDeletionReserve.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadManager+CleanupRunner.swift
 \* MODELS: Labstream/Capabilities/Downloads/Core/DownloadCleanupOrdering.swift
@@ -84,15 +84,15 @@ CONSTANTS
     FixB18,            \* a journal write is reported committed only after a full sync
     FixB28,            \* Delete journals server cleanup and cancels only after the row is gone
     FixB44,            \* a failed row keeps its Convert job for Retry
-    FixC1,             \* PROPOSED (not in the code): a re-registered row deletion still
-                       \*   waits for its intent to be durable before it unlinks
+    FixC1,             \* a re-registered row deletion still waits for its intent to be
+                       \*   durable before it unlinks
     FixB27,            \* PROPOSED (not in the code): Delete preempts a legacy validated promotion
     FixB27Fence,       \* PROPOSED (not in the code): that Delete and the launch recovery
                        \*   exclude each other
-    FixB30,            \* PROPOSED (not in the code): reserved capacity for Delete's own writes
-    ReserveUnits,      \* PROPOSED: how many writes that reserve covers on a full volume
-    FixB30Reuse,       \* PROPOSED (not in the code): a Delete tapped again reuses an intent
-                       \*   the disk already holds instead of waiting for a fresh snapshot
+    FixB30,            \* reserved capacity for Delete's own writes
+    ReserveUnits,      \* how many writes that reserve covers on a full volume
+    FixB30Reuse,       \* a Delete tapped again reuses an intent the disk already holds
+                       \*   instead of waiting for a fresh snapshot
     StableSortsFirst,  \* the stable name sorts before `.attempt-stage-v1-...` (its first
                        \*   character is below "."); FALSE for every generated name
     UnlinkFails,       \* an unlink may fail with the file still there
@@ -126,7 +126,7 @@ VARIABLES
     \* ---- durable: files, the volume, the cleanup journal ----
     files,     \* [Rows -> SUBSET FileNames]
     full,      \* BOOLEAN   the volume has no free block
-    reserve,   \* 0..ReserveUnits  writes the PROPOSED reserve still covers
+    reserve,   \* 0..ReserveUnits  writes the reserve still covers
     jrnl,      \* [Rows -> JournalEntries]  download-cleanup-intents.json
     jSynced,   \* [Rows -> BOOLEAN]  the entry would survive power loss
     \* ---- the server (survives Crash) ----
@@ -288,9 +288,12 @@ Commit ==
     /\ UNCHANGED <<files, full, jrnl, jSynced, job, userWants, up, mIdx, wk, waived,
                    headIO, todo, delFail, saved, prep, recov, budget>>
 
-\* PROPOSED: the reserve is put back as soon as the volume has room for it.
+\* DownloadDeletionReserve.refill, after a deleted row's removal is committed, at launch and
+\* now and then after an ordinary index write.  Leaving out a refill during a Delete is the
+\* harder case: its writes must fit in what the reserve held when it began.
 RefillReserve ==
     /\ up /\ FixB30 /\ ~full /\ reserve < ReserveUnits
+    /\ \A r \in Rows : ~DeleteInFlight(r)
     /\ reserve' = ReserveUnits
     /\ UNCHANGED <<dIdx, files, full, jrnl, jSynced, job, userWants, up, memVars, budget>>
 
@@ -594,7 +597,8 @@ AutoRetryHead(r) ==
 \* explicit: true.  resumeAfterPersistence and the background-completion flush
 \* call it for every row through currentArtifactLifecycleWatermark, and so
 \* does another row's failed head.  The head's ticket is gone, so a new one
-\* is registered with preparedRevision 0.
+\* is registered.  A row deletion's waits for its intent to be durable
+\* (FixC1); with the fix off it has preparedRevision 0 and waits for nothing.
 ExplicitRecover(r) ==
     /\ ExplicitRecovery /\ Spend
     /\ up /\ wk[r] = "idle" /\ mIdx[r].present /\ mIdx[r].queue # <<>>
@@ -849,7 +853,7 @@ Gone(r) == ~dIdx[r].present /\ files[r] = {}
 
 \* A Delete the user keeps asking for ends with the row and its bytes gone.
 DeleteReclaims == \A r \in Rows : userWants[r] ~> Gone(r)
-\* The same property under the names of the open issues it is checked for.
+\* The same property under the names of the issues it is checked for.
 DeleteNotWedgedBehindPromotion == DeleteReclaims
 DeleteReclaimsOnFullVolume == DeleteReclaims
 

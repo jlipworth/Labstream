@@ -2,6 +2,7 @@ import Foundation
 import CryptoKit
 import Darwin
 import PMSKit
+import Synchronization
 
 // `DownloadStatus`, `OfflineMetadata`, and `DownloadRecord` — the pure, Codable value
 // types persisted on each offline row — live in PMSKit (`Downloads/OfflineDownloadModels.swift`)
@@ -904,7 +905,14 @@ final class DownloadStore: @unchecked Sendable {
     private let indexURL: URL                        // baseDirectory/index.json
     private let cleanupAuthorityDirectory: URL       // survives destructive Downloads-root reset
     private let fileManager: FileManager
-    private let indexWriter: RevisionedPersistenceWriter<[Row]>
+    private struct IndexSnapshot: Sendable {
+        let rows: [Row]
+        /// The newest step of a user's Delete that these rows carry.
+        let userDeletionRevision: UInt64
+    }
+    private let indexWriter: RevisionedPersistenceWriter<IndexSnapshot>
+    /// Space for the writes of the user's Delete on a full volume (#393).
+    let deletionReserve: DownloadDeletionReserve
     private let rootIndexPersistence: IndexPersistence
     private let artifactFilesystem: DownloadArtifactFilesystem
     private let storeFilesystem: DownloadStoreFilesystem
@@ -932,6 +940,15 @@ final class DownloadStore: @unchecked Sendable {
     private let artifactWorkerQueue = DispatchQueue(
         label: "com.visionplay.download-artifact-lifecycle", qos: .utility)
     private var nextPersistenceRevision: UInt64 = 0 // guarded by `lock`
+    /// Attempts the user asked to delete, and every deletion already on disk at launch. The app's
+    /// own new removals, such as Retry replacing a row, never use the reserve.
+    private var userDeletionKeys: Set<DownloadAttemptKey> = [] // guarded by `lock`
+    private var newestUserDeletionRevision: UInt64 = 0 // guarded by `lock`
+    /// The snapshot that first carried each deletion step staged by this process: a row-deletion
+    /// intent, or an attempt's pending-deletion mark. A step loaded from disk has no entry, because
+    /// it is already durable.
+    private var rowDeletionStagedRevisions: [UUID: PersistenceTicket] = [:] // guarded by `lock`
+    private var deletionPendingStagedRevisions: [DownloadAttemptKey: PersistenceTicket] = [:] // guarded by `lock`
     /// Nil until the worker publishes classification AND the loaded row map. An unloaded map
     /// is never a missing/current index; admission, cleanup and persistence remain closed.
     private var startupSchemaProbe: DownloadIndexCoding.StartupProbe? // guarded by `lock`
@@ -990,6 +1007,7 @@ final class DownloadStore: @unchecked Sendable {
          availableStorageBytes: @escaping @Sendable (URL) -> Int64? = {
              DownloadVolumeFreeSpace.measure(directory: $0)?.bytes
          },
+         deletionReserve: DownloadDeletionReserve.Configuration = .live,
          startupOnWorker: Bool = false,
          startupRepairWillBegin: @escaping @Sendable () -> Void = {}) {
         self.availableStorageBytes = availableStorageBytes
@@ -1013,11 +1031,25 @@ final class DownloadStore: @unchecked Sendable {
         let authority = dir.deletingLastPathComponent().appendingPathComponent(
             ".\(dir.lastPathComponent)-download-authority", isDirectory: true)
         self.cleanupAuthorityDirectory = authority
-        self.indexWriter = RevisionedPersistenceWriter<[Row]>(
-            encode: { rows in
-                try DownloadIndexCoding.encode(rows)
+        let reserve = DownloadDeletionReserve(directory: authority, configuration: deletionReserve)
+        self.deletionReserve = reserve
+        // The writer encodes and commits one snapshot at a time on one queue.
+        let userDeletion = Mutex((carried: UInt64(0), saved: UInt64(0)))
+        self.indexWriter = RevisionedPersistenceWriter<IndexSnapshot>(
+            encode: { snapshot in
+                userDeletion.withLock { $0.carried = snapshot.userDeletionRevision }
+                return try DownloadIndexCoding.encode(snapshot.rows)
             },
-            commit: { data in try indexPersistence.atomicWrite(data, indexURL) },
+            commit: { data in
+                // Only a snapshot with a deletion step that is not on disk yet may use the reserve.
+                if userDeletion.withLock({ $0.carried > $0.saved }) {
+                    try reserve.write { try indexPersistence.atomicWrite(data, indexURL) }
+                    userDeletion.withLock { $0.saved = $0.carried }
+                } else {
+                    try indexPersistence.atomicWrite(data, indexURL)
+                    reserve.noteIndexWrite(bytes: data.count)
+                }
+            },
             failureObserver: { failure in
                 NSLog("DownloadStore: index %@ failed at revision %llu (%@)",
                       failure.stage.rawValue,
@@ -1160,6 +1192,8 @@ final class DownloadStore: @unchecked Sendable {
         }
         stageHeldBodyDeletionJobs()
         recoverPendingArtifactIntents()
+        deletionReserve.noteIndexWrite(
+            bytes: DownloadFileStat.logicalSize(at: indexURL) ?? 0)
         Self.scheduleUnsupportedRootReclamation(
             parent: dir.deletingLastPathComponent(),
             rootName: dir.lastPathComponent,
@@ -2253,11 +2287,30 @@ final class DownloadStore: @unchecked Sendable {
         } else {
             headTicket = artifactLifecycle.register(
                 key: key, generation: head.generation, intentID: head.id,
-                preparedRevision: .init(revision: 0))
+                preparedRevision: restartedPreparedRevisionLocked(for: head, key: key))
             artifactLifecycleTickets[head.id] = headTicket
         }
         activeArtifactIntentIDs.insert(head.id)
         return (head, headTicket)
+    }
+
+    /// What a restarted queue head waits for. A row deletion unlinks as soon as this revision is
+    /// committed, so it must be one that carries the deletion (#479). A deletion the disk already
+    /// holds needs no new write, which a full volume might refuse (#393). The other operations
+    /// commit or check their own state before they touch a file.
+    private func restartedPreparedRevisionLocked(
+        for intent: Row.ArtifactIntent, key: DownloadAttemptKey
+    ) -> PersistenceTicket {
+        guard case .rowDeletion = intent.operation,
+              !isSavedLocked(rowDeletionStagedRevisions[intent.id]) else { return .init(revision: 0) }
+        return enqueueDeletionPersistenceLocked(for: key)
+    }
+
+    /// Whether the deletion step first carried by `staged` is on disk. Nil means it was loaded
+    /// from there.
+    private func isSavedLocked(_ staged: PersistenceTicket?) -> Bool {
+        guard let staged else { return true }
+        return indexWriter.state.committedRevision >= staged.revision
     }
 
     /// Schedule a durable queue head according to its operation. Successor submissions can be the
@@ -2878,17 +2931,21 @@ final class DownloadStore: @unchecked Sendable {
             lock.unlock()
             return .staleOrMissing
         }
+        userDeletionKeys.insert(key)
         if row.deletionPending {
             // The first durable reservation is authoritative. A retry may rebuild candidates with
             // fresh UUIDs; never replace exact crash-recovery authority once captured.
-            let ticket = enqueueAttemptPersistenceLocked()
+            // One already on disk needs no new write, which a full volume might refuse (#393).
+            let ticket = isSavedLocked(deletionPendingStagedRevisions[key])
+                ? PersistenceTicket(revision: 0) : enqueueDeletionPersistenceLocked(for: key)
             lock.unlock()
             return .accepted(change: .noChange, ticket: ticket)
         }
         row.deletionPending = true
         row.deletionPendingCleanupIntents = cleanupIntents
         setRowLocked(row, for: key.ratingKey)
-        let ticket = enqueueAttemptPersistenceLocked()
+        let ticket = enqueueDeletionPersistenceLocked(for: key)
+        deletionPendingStagedRevisions[key] = ticket
         lock.unlock()
         return .accepted(change: .applied, ticket: ticket)
     }
@@ -3425,7 +3482,8 @@ final class DownloadStore: @unchecked Sendable {
         let candidateRows = Array(rows.values)
         nextPersistenceRevision += 1
         let ticket = PersistenceTicket(revision: nextPersistenceRevision)
-        indexWriter.submit(revision: ticket.revision, snapshot: candidateRows)
+        indexWriter.submit(revision: ticket.revision, snapshot: IndexSnapshot(
+            rows: candidateRows, userDeletionRevision: newestUserDeletionRevision))
         lock.unlock()
 
         let writerResult = indexWriter.waitSynchronouslyForOutcome(through: ticket.revision)
@@ -4540,6 +4598,7 @@ final class DownloadStore: @unchecked Sendable {
             failedArtifactPreparedRevisions.removeValue(forKey: ticket.intentID)
             failedArtifactIOIntentIDs.remove(ticket.intentID)
             artifactLifecycleTickets.removeValue(forKey: ticket.intentID)
+            rowDeletionStagedRevisions.removeValue(forKey: ticket.intentID)
             if staticCheckpointOutcomes[ticket] == nil {
                 staticCheckpointAwaitingResultIDs.remove(ticket)
             }
@@ -4609,7 +4668,7 @@ final class DownloadStore: @unchecked Sendable {
         artifactRetirementKeys.insert(ticket.key)
         let failed = row.pendingArtifactIntents.removeFirst()
         setRowLocked(row, for: ticket.key.ratingKey)
-        let transition = enqueueAttemptPersistenceLocked()
+        let transition = enqueueDeletionPersistenceLocked(for: ticket.key)
         lock.unlock()
         let outcome = waitForPersistence(through: transition)
         guard outcome.result.committed(through: transition) else {
@@ -4682,7 +4741,7 @@ final class DownloadStore: @unchecked Sendable {
         let scheduled = pending.map { key, intent -> (DownloadAttemptKey, Row.ArtifactIntent, DownloadArtifactLifecycleCoordinator.Ticket) in
             let ticket = artifactLifecycleTickets[intent.id] ?? artifactLifecycle.register(
                 key: key, generation: intent.generation, intentID: intent.id,
-                preparedRevision: .init(revision: 0))
+                preparedRevision: restartedPreparedRevisionLocked(for: intent, key: key))
             artifactLifecycleTickets[intent.id] = ticket
             switch intent.operation {
             case .staticCheckpoint:
@@ -6021,11 +6080,17 @@ final class DownloadStore: @unchecked Sendable {
     func submitCompletePendingDeletion(
         for key: DownloadAttemptKey
     ) -> RowDeletionSubmission {
-        submitRemove(for: key, requiresDeletionPending: true)
+        submitRemove(for: key, requiresDeletionPending: true, requestedByUser: true)
     }
 
     func submitRemove(for key: DownloadAttemptKey) -> RowDeletionSubmission {
         submitRemove(for: key, requiresDeletionPending: false)
+    }
+
+    /// The user's Delete. Unlike the app's own removals it may use the space reserved for a full
+    /// volume (#393).
+    func submitUserDeletion(for key: DownloadAttemptKey) -> RowDeletionSubmission {
+        submitRemove(for: key, requiresDeletionPending: false, requestedByUser: true)
     }
 
     /// Retry's replace-by-removal: like `submitRemove`, and the replacement seeded next inherits
@@ -6037,7 +6102,8 @@ final class DownloadStore: @unchecked Sendable {
     private func submitRemove(
         for key: DownloadAttemptKey,
         requiresDeletionPending: Bool,
-        retainingTruncation: Bool = false
+        retainingTruncation: Bool = false,
+        requestedByUser: Bool = false
     ) -> RowDeletionSubmission {
         lock.lock()
         guard var existing = rows[key.ratingKey], existing.attemptID == key.attemptID,
@@ -6046,15 +6112,20 @@ final class DownloadStore: @unchecked Sendable {
             lock.unlock()
             return .immediate(.staleOrMissing)
         }
+        let isNewUserRequest = requestedByUser && userDeletionKeys.insert(key).inserted
         if let deletion = existing.pendingArtifactIntents.first(where: {
             guard case .rowDeletion(_, let pendingRequired, _) = $0.operation else { return false }
             return pendingRequired == requiresDeletionPending
         }) {
             if let ticket = artifactLifecycleTickets[deletion.id] {
+                // Joining the app's own removal: its write may be failing without the reserve.
+                if isNewUserRequest, !isSavedLocked(rowDeletionStagedRevisions[deletion.id]) {
+                    _ = enqueueDeletionPersistenceLocked(for: key)
+                }
                 rowDeletionWaiterCounts[RowDeletionTicketEpoch(ticket), default: 0] += 1
                 lock.unlock(); return .accepted(ticket: ticket)
             }
-            let prepared = enqueueAttemptPersistenceLocked()
+            let prepared = restartedPreparedRevisionLocked(for: deletion, key: key)
             let ticket = artifactLifecycle.register(key: key, generation: deletion.generation,
                 intentID: deletion.id, preparedRevision: prepared)
             artifactLifecycleTickets[deletion.id] = ticket
@@ -6088,7 +6159,8 @@ final class DownloadStore: @unchecked Sendable {
                                     persistedOwnershipFlag: false))
         row.pendingArtifactIntents.append(intent)
         setRowLocked(row, for: key.ratingKey)
-        let prepared = enqueueAttemptPersistenceLocked()
+        let prepared = enqueueDeletionPersistenceLocked(for: key)
+        rowDeletionStagedRevisions[intent.id] = prepared
         let ticket = artifactLifecycle.register(key: key, generation: intent.generation,
             intentID: intent.id, preparedRevision: prepared)
         artifactLifecycleTickets[intent.id] = ticket
@@ -6208,7 +6280,7 @@ final class DownloadStore: @unchecked Sendable {
         sideAssetPublicationOwners = sideAssetPublicationOwners.filter { $0.value.key.ratingKey != ticket.key.ratingKey }
         sideAssetHydrationCache.removeValue(forKey: ticket.key.ratingKey)
         schedulePathLeaseWakeIfNeededLocked()
-        let terminal = enqueueAttemptPersistenceLocked()
+        let terminal = enqueueDeletionPersistenceLocked(for: ticket.key)
         lock.unlock()
         let outcome = waitForPersistence(through: terminal)
         guard outcome.result.committed(through: terminal) else {
@@ -6228,18 +6300,23 @@ final class DownloadStore: @unchecked Sendable {
         // store-side bookkeeping, or one deleted row poisons/stalls every later boundary.
         let orphanedIntentIDs = removed.pendingArtifactIntents.map(\.id)
             .filter { $0 != ticket.intentID }
-        lock.withLock {
+        let usedReserve = lock.withLock { () -> Bool in
             artifactRetirementKeys.remove(ticket.key)
+            deletionPendingStagedRevisions.removeValue(forKey: ticket.key)
             for intentID in orphanedIntentIDs {
                 activeArtifactIntentIDs.remove(intentID)
                 pendingResumeArtifactData.removeValue(forKey: intentID)
                 artifactLifecycleTickets.removeValue(forKey: intentID)
                 startupArtifactCleanupIntentIDs.remove(intentID)
+                rowDeletionStagedRevisions.removeValue(forKey: intentID)
             }
             if (rowDeletionWaiterCounts[epoch] ?? 0) > 0 {
                 rowDeletionOutcomes[epoch] = .removed(ticket.key)
             }
+            return userDeletionKeys.remove(ticket.key) != nil
         }
+        // The files are gone, so there is room to put back what this Delete may have used.
+        if usedReserve { deletionReserve.refill() }
         for intentID in orphanedIntentIDs { artifactLifecycle.abandonIntent(intentID) }
         release(); completeArtifactLifecycle(ticket)
     }
@@ -6416,6 +6493,12 @@ final class DownloadStore: @unchecked Sendable {
         }
         lock.lock(); defer { lock.unlock() }
         rows = loaded
+        // A deletion already on disk keeps its claim on the reserve until its row is gone.
+        userDeletionKeys = Set(loaded.values.compactMap { row in
+            guard let attemptID = row.attemptID,
+                  row.deletionPending || Self.hasPendingRowDeletion(row) else { return nil }
+            return DownloadAttemptKey(ratingKey: row.ratingKey, attemptID: attemptID)
+        })
         startupSchemaProbe = probe
         // Register the repair revision BEFORE the first unlock so no concurrent exact-attempt
         // `.noChange` barrier can observe a clean writer during retired-asset deletion.
@@ -6464,6 +6547,13 @@ final class DownloadStore: @unchecked Sendable {
         enqueuePersistenceLocked()
     }
 
+    /// Submit a step of a row's deletion. If the user asked for it, the write may use the reserve
+    /// until this revision is on disk.
+    private func enqueueDeletionPersistenceLocked(for key: DownloadAttemptKey) -> PersistenceTicket {
+        if userDeletionKeys.contains(key) { newestUserDeletionRevision = nextPersistenceRevision + 1 }
+        return enqueuePersistenceLocked()
+    }
+
     private func enqueuePersistenceLocked() -> PersistenceTicket {
         // Defense in depth for legacy/global write entry points:
         // no snapshot can overwrite the real index unless startup probed an admissible schema
@@ -6471,7 +6561,9 @@ final class DownloadStore: @unchecked Sendable {
         guard isStartupProbeAdmissibleLocked else { return PersistenceTicket(revision: nextPersistenceRevision) }
         nextPersistenceRevision += 1
         let ticket = PersistenceTicket(revision: nextPersistenceRevision)
-        indexWriter.submit(revision: ticket.revision, snapshot: Array(rows.values))
+        // A newer snapshot replaces a queued one, so it inherits an unsaved deletion step.
+        indexWriter.submit(revision: ticket.revision, snapshot: IndexSnapshot(
+            rows: Array(rows.values), userDeletionRevision: newestUserDeletionRevision))
         #if DEBUG
         persistenceDidSubmitForP6Testing?(ticket)
         #endif
@@ -6558,7 +6650,7 @@ final class DownloadStore: @unchecked Sendable {
     }
 
     private static func mapPersistenceResult(
-        _ result: RevisionedPersistenceWriter<[Row]>.FlushResult
+        _ result: RevisionedPersistenceWriter<IndexSnapshot>.FlushResult
     ) -> PersistenceFlushResult {
         switch result {
         case .committed(let revision):

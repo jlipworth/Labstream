@@ -712,7 +712,7 @@ struct P6ReconcileCleanupTests {
 
 @Suite("P6 review regression pins", .downloadTestFiles, .serialized)
 struct P6ReviewRegressionTests {
-    @Test("cleanup journal failure and held index commit leave MainActor responsive", arguments: [false, true])
+    @Test("cleanup journal failure and a held write leave MainActor responsive", arguments: [false, true])
     func cleanupRecoveryHeartbeat(relaunch: Bool) async throws {
         let fixture = try P6Fixture()
         let initial = fixture.store()
@@ -734,9 +734,15 @@ struct P6ReviewRegressionTests {
         let journal = DownloadCleanupIntentJournal(directory: fixture.directory, persistence: .init(
             read: DownloadCleanupIntentJournal.Persistence.live.read,
             encode: { try JSONEncoder().encode($0) },
-            commit: { _, _ in journalEntered.signal(true); throw CocoaError(.fileWriteUnknown) }))
+            commit: { _, _ in
+                journalEntered.signal(true)
+                // After a relaunch the pending mark is already on disk and is not written again
+                // (#393), so the journal is the write to hold.
+                if relaunch { hold.hit() }
+                throw CocoaError(.fileWriteUnknown)
+            }))
         let store = fixture.store(index: .init { data, url in
-            hold.hit()
+            if !relaunch { hold.hit() }
             try DownloadIndexFileCommitter().commit(data, to: url)
         })
         let pair = await MainActor.run {

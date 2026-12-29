@@ -122,6 +122,7 @@ final class DownloadTestFiles: Sendable {
         availableStorageBytes: @escaping @Sendable (URL) -> Int64? = {
             DownloadVolumeFreeSpace.measure(directory: $0)?.bytes
         },
+        deletionReserve: DownloadDeletionReserve.Configuration = .none,
         startupOnWorker: Bool = false,
         startupRepairWillBegin: @escaping @Sendable () -> Void = {}
     ) -> DownloadStore {
@@ -134,7 +135,8 @@ final class DownloadTestFiles: Sendable {
             indexPersistence: indexPersistence,
             artifactFilesystem: artifactFilesystem, checkpointFilesystem: checkpointFilesystem,
             promotionFilesystem: promotionFilesystem, storeFilesystem: storeFilesystem,
-            availableStorageBytes: availableStorageBytes, startupOnWorker: startupOnWorker,
+            availableStorageBytes: availableStorageBytes, deletionReserve: deletionReserve,
+            startupOnWorker: startupOnWorker,
             startupRepairWillBegin: startupRepairWillBegin)
         owner.onCleanup {
             if let startup = store.initialStartupSubmission {
@@ -142,6 +144,7 @@ final class DownloadTestFiles: Sendable {
             }
             await store.drainArtifactWorkerForP6Testing()
             _ = await store.flushPersistence(timeout: 5)
+            store.deletionReserve.waitForRefillForTesting()
         }
         return store
     }

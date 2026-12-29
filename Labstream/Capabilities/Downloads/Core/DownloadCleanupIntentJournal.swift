@@ -97,8 +97,10 @@ final class DownloadCleanupIntentJournal: @unchecked Sendable {
     /// Return an existing exact operation or durably append the proposed authority. UUID is the
     /// queue identity, not the operation identity: a retry after an earlier partial success must
     /// reuse the already-durable value rather than append a duplicate operation with a fresh UUID.
+    /// Delete passes its `reserve`, so that a full volume cannot stop it here (#393).
     @discardableResult
-    func ensure(_ proposed: DurableDownloadCleanupIntent) -> AddResult {
+    func ensure(_ proposed: DurableDownloadCleanupIntent,
+                reserve: DownloadDeletionReserve? = nil) -> AddResult {
         lock.lock(); defer { lock.unlock() }
         var values: [DurableDownloadCleanupIntent]
         switch readLocked() {
@@ -113,7 +115,7 @@ final class DownloadCleanupIntentJournal: @unchecked Sendable {
         }) {
             return existingCommittedLocked(existing)
         }
-        return appendLocked(proposed, to: &values)
+        return appendLocked(proposed, to: &values, reserve: reserve)
     }
 
     /// One locked read/encode/commit for a discovery sweep. Existing semantic operations retain
@@ -156,7 +158,8 @@ final class DownloadCleanupIntentJournal: @unchecked Sendable {
     /// append or two concurrent retries can both observe absence and persist duplicate authority.
     private func appendLocked(
         _ intent: DurableDownloadCleanupIntent,
-        to values: inout [DurableDownloadCleanupIntent]
+        to values: inout [DurableDownloadCleanupIntent],
+        reserve: DownloadDeletionReserve? = nil
     ) -> AddResult {
         if let existing = values.first(where: { $0.id == intent.id }) {
             return existing == intent ? existingCommittedLocked(intent) : .conflictingID(existing)
@@ -168,7 +171,11 @@ final class DownloadCleanupIntentJournal: @unchecked Sendable {
         } catch {
             return .failed(Self.failure(.encode, error))
         }
-        if let error = DurableJournalCommit.commit(data, to: fileURL, using: persistence.commit) {
+        let commit: (Data, URL) throws -> Void = { [persistence] data, url in
+            guard let reserve else { return try persistence.commit(data, url) }
+            try reserve.write { try persistence.commit(data, url) }
+        }
+        if let error = DurableJournalCommit.commit(data, to: fileURL, using: commit) {
             return .failed(Self.failure(.commit, error))
         }
         return .committed(intent)
