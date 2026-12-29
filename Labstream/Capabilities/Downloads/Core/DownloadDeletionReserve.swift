@@ -141,7 +141,7 @@ final class DownloadDeletionReserve: @unchecked Sendable {
     private func freeBytes() -> UInt64 {
         if let simulated = configuration.freeBytes { return simulated() }
         var info = statfs()
-        guard Darwin.statfs(directory.path, &info) == 0 else { return 0 }
+        guard statfs(directory.path, &info) == 0 else { return 0 }
         return UInt64(info.f_bavail) * UInt64(info.f_bsize)
     }
 

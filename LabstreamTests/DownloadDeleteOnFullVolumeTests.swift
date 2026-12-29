@@ -541,7 +541,7 @@ private final class TestVolume: Sendable {
 
     func fill(leaving bytes: Int) throws {
         var info = statfs()
-        try #require(Darwin.statfs(mount.path, &info) == 0)
+        try #require(statfs(mount.path, &info) == 0)
         let free = Int(info.f_bavail) * Int(info.f_bsize)
         try #require(free > bytes)
         try Data(repeating: 0x5A, count: free - bytes).write(to: filler)
