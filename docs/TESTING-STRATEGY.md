@@ -634,6 +634,34 @@ can't be loaded. The page reuses details for ten seconds, so those tests wait be
 The code in the message shows that the request failed. When no message should appear, a GET of
 `/__faults` shows that the request was made.
 
+### Slow connections
+
+A rule with `mbps` holds every response it matches to one shared speed, so `[{"path": "", "mbps": 5}]`
+gives the app a 5 Mbps connection. `LabstreamMobileLiveSlowConnectionUITests` uses it to play a converted
+film for five minutes over a connection that is too slow. These tests run only when named, one at a time:
+
+```sh
+scripts/fixture-simulator-check.py iphone --allow-simulator \
+  --only LabstreamMobileLiveSlowConnectionUITests/testPlexSlowConnection
+scripts/playback-freezes.py build/fixture-simulator-check/iphone/app-diagnostics.jsonl
+```
+
+Each server has a `…SlowConnection` test at 90% of the speed the film needs and a `…SlowerConnection` test at
+75%. They start with speed to spare, because on a slow start AVPlayer first buffers more than five minutes
+can use up. `testEmbyResumesOnASlowConnection` resumes a film through the app's local playback proxy instead.
+
+The tests measure and don't judge: a pass only means that the player opened. `playback-freezes.py` reads the
+app's diagnostic log and lists each freeze, any automatic quality change and any failure, for each launch in
+the log. The last launch is the newest. The next run deletes the results folder, so copy it first.
+
+Keep three things in mind when reading the numbers:
+
+- The synthetic film needs less than its quality setting allows. The speeds in the test were measured from
+  the servers' own segments. Measure them again if the film, the setting or a server version changes.
+- A busy Mac can also stop a film. Each test waits up to four minutes for the load to fall and prints it.
+- The app reads no connection speed from a loopback address, so Adaptive Bitrate can go back up here when it
+  would not on a real connection.
+
 ### Codec check
 
 `scripts/codec-check.py` plays a short clip of each codec found in films, TV and music from real
