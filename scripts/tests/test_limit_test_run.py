@@ -45,6 +45,15 @@ class ProgressTests(unittest.TestCase):
     def test_an_issue_line_is_not_an_end(self):
         self.assertTrue(self.running("◇ Test a() started.", "✘ Test a() recorded an issue at A.swift:3:5: x").running)
 
+    def test_app_log_output_inside_a_line_does_not_hide_the_end_of_a_test(self):
+        progress = self.running(
+            "◇ Test duplicateRelease() started.", "◇ Test encodeDoesNotGuessTheOutput() started.", "◇ Test hangs() started.",
+            "stOutputBarrier✔ Test duplicateRelease() passed after 7.772 seconds.",
+            "✔ Test encodeDoesNot2026-12-28 23:45:19.180382-0500 App[1:2] [Downloads] using injected session",
+            "2026-12-28 23:45:19.180390-0500 App[1:2] another line",
+            "GuessTheOutput() passed after 5.733 seconds.")
+        self.assertEqual(progress.describe(), ["still running: hangs()"])
+
     def test_two_swift_tests_with_one_name_are_counted_separately(self):
         progress = self.running("◇ Test a() started.", "◇ Test a() started.", "✔ Test a() passed after 1 seconds.")
         self.assertEqual(progress.describe(), ["still running: a()"])
@@ -57,7 +66,7 @@ class ProgressTests(unittest.TestCase):
         self.assertTrue(self.running("Test Case 'A.testLinux' started at 2026-01-01 10:00:00.000").running)
 
     def test_a_long_list_is_cut_short(self):
-        progress = self.running(*(f"◇ Test t{number}() started." for number in range(12)))
+        progress = self.running(*(f"◇ Test t{number}() started." for number in range(22)))
         self.assertEqual(progress.describe()[-1], "and 2 more")
 
 

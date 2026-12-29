@@ -42,16 +42,20 @@ STALL_LIMIT, RUN_LIMIT = 6 * 60, 20 * 60
 # One UI test can work for minutes, and a full UI suite takes much longer than a hosted one.
 UI_STALL_LIMIT, UI_RUN_LIMIT = 10 * 60, 30 * 60
 TIMED_OUT = 124
-SHOWN = 10
+SHOWN = 20
 
 # Xcode's format for parallel runs, which doesn't say when a test starts.
 PARALLEL = re.compile(r"Test case '.+' (passed|failed|skipped) on '")
 ESCAPES = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 XCTEST = re.compile(r"Test Case '(.+?)' (started|passed|failed|skipped)\b")
 # For example "◇ Test loads() started." and "✔ Test "Loads" with 2 test cases passed after 0.1 seconds."
-SWIFT_TESTING = re.compile(r"^\W*Test (?!run |case |Case |Suite )(.+?)(?: with \d+ test cases?)? "
+# The app's log can come before it on the same line. The symbol is an SF Symbol in some terminals.
+MARK = r"(?:^|[◇✔✘➜━\U00100000-\U0010ffff])\s*"
+SWIFT_TESTING = re.compile(MARK + r"Test (?!run |case |Case |Suite )(.+?)(?: with \d+ test cases?)? "
                            r"(started\.|passed after |failed after |skipped)")
-SWIFT_TESTING_ENDED = re.compile(r"^\W*Test run with .+ (?:passed|failed) after ")
+SWIFT_TESTING_ENDED = re.compile(MARK + r"Test run with .+ (?:passed|failed) after ")
+# The app's log can also cut such a line in two. The rest follows on a later line.
+CUT = re.compile(r"([◇✔✘➜\U00100000-\U0010ffff]\s*Test .*?)\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.")
 
 
 class Progress:
@@ -61,6 +65,7 @@ class Progress:
         self.running: Counter[str] = Counter()
         self.last = ""  # The last test that started or ended.
         self.xctest = ""
+        self.cut = ""
 
     def read(self, line: str) -> bool:
         """Return whether the line shows progress."""
@@ -72,7 +77,8 @@ class Progress:
             self.xctest = name if event == "started" else ""
             if self.xctest:
                 self.running[name] = 1
-        elif match := SWIFT_TESTING.search(line):
+        elif match := SWIFT_TESTING.search(line) or (self.cut and SWIFT_TESTING.search(self.cut + line)):
+            self.cut = ""
             name, event = match.groups()
             self.running[name] += 1 if event == "started." else -1
             self.running = +self.running
@@ -80,6 +86,8 @@ class Progress:
             self.running = Counter({self.xctest: 1} if self.xctest else {})
             return True
         else:
+            if match := CUT.search(line):
+                self.cut = match[1]
             return bool(PARALLEL.search(line))
         self.last = name
         return True
