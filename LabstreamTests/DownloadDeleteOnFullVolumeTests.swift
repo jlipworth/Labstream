@@ -436,22 +436,33 @@ private final class TestVolume: Sendable {
 
     init() throws {
         let folder = DownloadTestFiles.temporaryDirectory
-        let image = folder.appendingPathComponent("volume.dmg")
         let mount = folder.appendingPathComponent("volume", isDirectory: true)
         self.mount = mount
         filler = mount.appendingPathComponent("filler")
-        try Self.hdiutil("create", "-quiet", "-size", "64m", "-fs", "APFS", "-type", "UDIF",
-                         "-volname", "LabstreamFullVolumeTest", image.path)
+        let imageName = "full-volume-\(UUID().uuidString)"
         // Registered before any store on the volume, so it runs after they have finished.
         DownloadTestFiles.onCleanup {
             for _ in 0..<5 {
-                if (try? Self.hdiutil("detach", "-quiet", "-force", mount.path)) != nil { return }
+                if (try? Self.detachImages(named: imageName, in: folder)) == true { return }
                 try? await Task.sleep(for: .seconds(1))
             }
-            Issue.record("the test disk image is still mounted at \(mount.path)")
+            Issue.record("the test disk image \(imageName) is still attached")
         }
-        try Self.hdiutil("attach", "-quiet", "-nobrowse", "-owners", "on",
-                         "-mountpoint", mount.path, image.path)
+        // Creating an image can hang inside macOS while it reuses the disk number of one that was
+        // just removed. Stop it, detach what it left and start again.
+        for attempt in 1...3 {
+            let image = folder.appendingPathComponent("\(imageName)-\(attempt).dmg")
+            do {
+                try Self.hdiutil("create", "-quiet", "-size", "64m", "-fs", "APFS", "-type", "UDIF",
+                                 "-volname", "LabstreamFullVolumeTest", image.path)
+                try Self.hdiutil("attach", "-quiet", "-nobrowse", "-owners", "on",
+                                 "-mountpoint", mount.path, image.path)
+                return
+            } catch {
+                _ = try? Self.detachImages(named: imageName, in: folder)
+                if attempt == 3 { throw error }
+            }
+        }
     }
 
     func makeStoreDirectory() throws -> URL {
@@ -506,12 +517,42 @@ private final class TestVolume: Sendable {
         }
     }
 
-    private static func hdiutil(_ arguments: String...) throws {
+    /// Detach every image whose file name starts with `name`, mounted or not. True once none is left.
+    private static func detachImages(named name: String, in folder: URL) throws -> Bool {
+        func attached() throws -> [String] {
+            let list = folder.appendingPathComponent("\(name)-info.plist")
+            try hdiutil("info", "-plist", output: list)
+            let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: list), format: nil)
+            let images = (info as? [String: Any])?["images"] as? [[String: Any]] ?? []
+            return images.compactMap { image in
+                guard let path = image["image-path"] as? String,
+                      URL(fileURLWithPath: path).lastPathComponent.hasPrefix(name) else { return nil }
+                // The whole disk has the shortest name.
+                return (image["system-entities"] as? [[String: Any]] ?? [])
+                    .compactMap { $0["dev-entry"] as? String }.min { $0.count < $1.count }
+            }
+        }
+        for device in try attached() { try? hdiutil("detach", "-quiet", "-force", device) }
+        return try attached().isEmpty
+    }
+
+    private static func hdiutil(_ arguments: String..., output: URL? = nil) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
         process.arguments = arguments
+        if let output {
+            try Data().write(to: output)
+            process.standardOutput = try FileHandle(forWritingTo: output)
+        }
         try process.run()
-        process.waitUntilExit()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        while process.isRunning {
+            if ContinuousClock.now >= deadline {
+                kill(process.processIdentifier, SIGKILL)
+                throw POSIXError(.ETIMEDOUT)
+            }
+            usleep(20_000)
+        }
         guard process.terminationStatus == 0 else { throw CocoaError(.executableLoad) }
     }
 }
