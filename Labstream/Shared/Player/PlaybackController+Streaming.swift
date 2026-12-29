@@ -393,10 +393,17 @@ extension PlaybackController {
         let mayConvertHDR = copyMaster == nil
             && (sourceVideo == nil || (sourceVideo?.hdrMetadata?.format ?? .sdr) != .sdr)
         if mayConvertHDR {
-            let data = try? await client.send(PlexRequest(url: streamURL, method: "GET",
-                headers: PlexHeaders.media(identity: identity, token: token)))
-            guard !Task.isCancelled, generation == playbackGeneration else { return }
-            hdrMaster = data.flatMap { String(data: $0, encoding: .utf8) }
+            plexLateStart.startSent()
+            do {
+                let data = try await client.send(PlexRequest(url: streamURL, method: "GET",
+                    headers: PlexHeaders.media(identity: identity, token: token)))
+                guard !Task.isCancelled, generation == playbackGeneration else { return }
+                plexLateStart.startAnswered()
+                hdrMaster = String(data: data, encoding: .utf8)
+            } catch {
+                guard !Task.isCancelled, generation == playbackGeneration else { return }
+                if case PlexError.http = error { plexLateStart.startAnswered() }
+            }
         }
         if let hdrMaster,
            let child = PlexHLSMediaPlaylistPolicy.mediaPlaylist(in: hdrMaster,
