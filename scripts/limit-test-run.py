@@ -3,9 +3,12 @@
 
     scripts/limit-test-run.py [--stall SECONDS] [--run SECONDS] -- xcodebuild test ...
 
-This watches the output, which names every XCTest and Swift Testing test as it starts and ends. That
-works the same for both libraries, for xcodebuild and `swift test`, and for tests with no limit of
-their own.
+Xcode's per-test timeouts, which xcodebuild-versioned.sh turns on, end one hung app test and let the
+others go on. This is the limit for everything else: `swift test`, a run that hangs between tests,
+and a run that takes too long as a whole.
+
+It watches the output, which names every XCTest and Swift Testing test as it starts and ends. That
+works the same for both libraries, and for xcodebuild and `swift test`.
 
 Two limits apply. `--stall` is the longest time without any test starting or ending, counted from the
 first test. A slow run keeps making progress, so only a hang reaches it. `--run` covers everything,
@@ -99,6 +102,33 @@ def products(command: list[str]) -> Path | None:
     if xctestrun := argument(command, "-xctestrun"):
         return Path(xctestrun).resolve().parent
     return None
+
+
+def processes(parent: int) -> dict[int, str]:
+    """Everything below a process, with start times so a reused PID is never taken for the old one."""
+    listing = subprocess.run(["ps", "-axo", "pid=,ppid=,lstart="], capture_output=True, text=True).stdout
+    rows = [line.split(None, 2) for line in listing.splitlines()]
+    children: dict[int, list[tuple[int, str]]] = {}
+    for pid, parent_pid, start in rows:
+        children.setdefault(int(parent_pid), []).append((int(pid), start.strip()))
+    found: dict[int, str] = {}
+    waiting = [parent]
+    while waiting:
+        for pid, start in children.get(waiting.pop(), []):
+            found[pid] = start
+            waiting.append(pid)
+    return found
+
+
+def stop_left(before: dict[int, str]) -> None:
+    """Stop those that left the process group, as the test process of `swift test` does."""
+    for pid, start in before.items():
+        now = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        if now == start:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 def stop_apps(folder: Path) -> None:
@@ -230,8 +260,11 @@ def run(command: list[str], stall: float, limit: float) -> int:
     except BrokenPipeError:
         stopped = "lost the reader of its output."
     finally:
+        # Look first. Once their parent has ended, they can't be told apart from anything else.
+        below = processes(process.pid)
         # A caller that cancels this waits only 5 seconds before it kills it.
         terminate_process_group(process, grace=3)
+        stop_left(below)
         os.close(reader)
     if not stopped:
         return process.returncode if process.returncode >= 0 else 128 - process.returncode

@@ -98,9 +98,11 @@ class LimitedRunTests(unittest.TestCase):
         result = self.limited("while True:\n    print('noise', flush=True)\n    time.sleep(.05)", "◇ Test hangs() started.", stall=1)
         self.assertEqual(result.returncode, 124)
 
-    def test_a_hung_swift_test_is_named_although_it_holds_output_back_from_a_pipe(self):
+    def test_a_hung_swift_test_is_named_and_its_test_process_stops(self):
         fake = self.root / "swift"
-        fake.write_text(f"#!{sys.executable}\nimport time\nprint('\\x1b[90m◇\\x1b[0m Test hangs() started.')\ntime.sleep(600)\n",
+        fake.write_text(f"#!{sys.executable}\nimport time\nprint('\\x1b[90m◇\\x1b[0m Test hangs() started.')\n"
+                        "import subprocess\nchild = subprocess.Popen(['sleep', '600'], start_new_session=True)\n"
+                        f"open({str(self.root / 'pid')!r}, 'w').write(str(child.pid))\ntime.sleep(600)\n",
                         encoding="utf-8")
         fake.chmod(0o755)
         result = subprocess.run([sys.executable, str(SCRIPTS / "limit-test-run.py"), "--stall", "1", "--run", str(LIMIT),
@@ -108,6 +110,8 @@ class LimitedRunTests(unittest.TestCase):
         self.assertEqual(result.returncode, 124)
         self.assertIn("limit-test-run: still running: hangs()\n", result.stderr)
         self.assertTrue(result.stdout.endswith("started.\n"))  # Not a terminal's line ending.
+        # SwiftPM gives the test process a group of its own, which stopping `swift test` doesn't reach.
+        self.assertFalse(self.alive(int((self.root / "pid").read_text())))
 
     def test_the_stall_limit_waits_for_the_first_test_but_the_run_limit_does_not(self):
         built = self.limited("time.sleep(2)\nprint('◇ Test a() started.')\nprint('✔ Test a() passed after 1 seconds.')", stall=1)
@@ -210,15 +214,18 @@ class LimitedRunTests(unittest.TestCase):
 
     def test_the_xcodebuild_wrapper_limits_only_test_actions(self):
         fake = self.root / "xcodebuild"
-        fake.write_text("#!/bin/sh\necho \"parent: $(ps -o command= -p $PPID)\"\n")
+        fake.write_text("#!/bin/sh\necho \"parent: $(ps -o command= -p $PPID)\"\necho \"$@\"\n")
         fake.chmod(0o755)
         env = {k: v for k, v in os.environ.items() if k not in (xcode_lease.FD_ENV, xcode_lease.TOKEN_ENV)}
         env |= {"PATH": f"{self.root}{os.pathsep}{os.environ['PATH']}", xcode_lease.PATH_ENV: str(self.root / "lease")}
-        for action, expected in (("test", True), ("test-without-building", True), ("build", False), ("build-for-testing", False)):
+        for action, plan, allowance in (("test", "AppTests", "300"), ("test-without-building", "AppUITests", "480"),
+                                        ("build", "", None), ("build-for-testing", "AppUITests", None)):
             with self.subTest(action=action):
-                output = subprocess.run([str(SCRIPTS / "xcodebuild-versioned.sh"), "-scheme", "App", action], env=env,
+                expected = allowance is not None
+                output = subprocess.run([str(SCRIPTS / "xcodebuild-versioned.sh"), "-testPlan", plan, action], env=env,
                                         capture_output=True, text=True, timeout=LIMIT, check=True).stdout
                 self.assertEqual("limit-test-run.py" in output, expected, output)
+                self.assertEqual(f"-test-timeouts-enabled YES -default-test-execution-time-allowance {allowance} " in output, expected, output)
 
 
 class HangCheckTests(unittest.TestCase):

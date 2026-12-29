@@ -26,6 +26,8 @@ fi
 is_debug=false
 use_live_date=false
 limit=()
+timeouts=()
+allowance=300
 prev_arg=""
 for arg in "$@"; do
   if [ "$prev_arg" = "-configuration" ]; then
@@ -45,8 +47,14 @@ for arg in "$@"; do
   if [ "$arg" = "test" ] || [ "$arg" = "test-without-building" ]; then
     limit=(python3 "$(dirname "${BASH_SOURCE[0]}")/limit-test-run.py" --)
   fi
+  case "$arg" in *UITests*) allowance=480 ;; esac
   prev_arg="$arg"
 done
+# Xcode ends one hung XCTest or Swift Testing test, reports it and goes on with the others. This
+# is shorter than the limit without progress in limit-test-run.py, so Xcode gets there first.
+if ((${#limit[@]})); then
+  timeouts=(-test-timeouts-enabled YES -default-test-execution-time-allowance "$allowance")
+fi
 
 if [ "$dirty" = "clean" ] && [ "$is_debug" = true ] && [ "$use_live_date" = false ]; then
   built_at="$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y%m%dT%H%M%SZ HEAD 2>/dev/null || date -u +%Y%m%dT%H%M%SZ)"
@@ -57,4 +65,5 @@ fi
 slug="${commit_count}-${commit}-${dirty}"
 echo "xcodebuild-versioned: LABSTREAM_BUILD_SLUG=${slug} LABSTREAM_BUILD_DATE_UTC=${built_at}" >&2
 exec python3 "$(dirname "${BASH_SOURCE[0]}")/xcodebuild-lease.py" run --lane xcodebuild -- \
-  ${limit[@]+"${limit[@]}"} xcodebuild "LABSTREAM_BUILD_SLUG=${slug}" "LABSTREAM_BUILD_DATE_UTC=${built_at}" "$@"
+  ${limit[@]+"${limit[@]}"} xcodebuild "LABSTREAM_BUILD_SLUG=${slug}" "LABSTREAM_BUILD_DATE_UTC=${built_at}" \
+  ${timeouts[@]+"${timeouts[@]}"} "$@"
