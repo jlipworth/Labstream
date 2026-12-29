@@ -895,6 +895,7 @@ available on visionOS, iOS/iPadOS and macOS; tvOS has no Downloads settings.
   backoff of 1, 5, 15, 30 and then 60 seconds. The manager releases supervision before the
   deferral write returns. A records refresh in that interval can start the same episode again
   before its delay is recorded ([#621](https://github.com/jlipworth/Labstream/issues/621)).
+  A retry that failed for a server or network reason records its delay before that write (#741).
   A definitive refusal (signed out, source gone, storage) stays a visible failure.
   Pause and delete invalidate the current generation. Even if Resume keeps the same
   attempt, only the current start can act on a season metadata or route response.

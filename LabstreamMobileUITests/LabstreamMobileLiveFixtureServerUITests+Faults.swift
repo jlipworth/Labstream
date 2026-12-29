@@ -422,9 +422,12 @@ extension LabstreamMobileLiveFixtureServerUITests {
         let app = try await openPage("Copper Lantern", on: "plex")
         try await setFaults([["path": "^/library/parts/", "delay": 30]], for: "plex")
         startDownload(in: app) {
-            let version = app.descendants(matching: .any).matching(NSPredicate(
+            let options = app.descendants(matching: .any)
+            XCTAssertTrue(options.matching(NSPredicate(format: "identifier BEGINSWITH 'download.option.'")).firstMatch
+                .waitForExistence(timeout: 20), "the choices load")
+            // The file is below the presets, and its row exists only once it is near the screen.
+            let version = options.matching(NSPredicate(
                 format: "identifier BEGINSWITH 'download.option.480p' AND identifier CONTAINS 'H264'")).firstMatch
-            XCTAssertTrue(version.waitForExistence(timeout: 20), "the 480p file is offered")
             self.scroll(to: version, in: app)
             version.tap()
         }

@@ -1068,6 +1068,43 @@ struct SeasonPlannerIntegrationTests {
         #expect(h.store.record(for: id)?.metadata?.sourcePartID == 11)
     }
 
+    /// The retry request is visible before its save returns. A refresh in between must find the
+    /// delay already recorded, or it starts the row again at once.
+    @Test func anOutageDelaysTheNextTryBeforeItsRequestIsSaved() async throws {
+        let hold = P6Hold()
+        let commitsUntilHold = TestLockedBox(0)
+        let h = try await makeHarness("resume-outage-write", beforeIndexCommit: {
+            let holds = commitsUntilHold.withValue { count -> Bool in
+                guard count > 0 else { return false }
+                count -= 1
+                return count == 0
+            }
+            if holds { hold.hit() }
+        })
+        defer { hold.release.signal() }
+        let id = "episode-1"
+        h.manager.admission.now = { 100 }
+        let (key, first) = try await resumeHeldAtLookup(h, id: id)
+        _ = await h.store.flushPersistence(through: h.store.currentPersistenceTicket(), timeout: 10)
+
+        // The failure is saved first, then the request to try again.
+        hold.arm()
+        commitsUntilHold.withValue { $0 = 2 }
+        answer(.noConnection, id: id, in: h)
+        try #require(await hold.acknowledgement.wait(seconds: 5) == true)
+        try #require(h.store.record(for: key)?.admissionIntent == .retryRequested)
+        h.manager.refreshRecords()
+        await h.manager.admissionPumpTask?.value
+        h.manager.pumpAdmission()
+        try #require(hold.isHeld)
+        #expect(h.manager.admission.supervised.isEmpty)
+        #expect(h.manager.admission.requestStates[id]?.eligibleAt == 101)
+        hold.release.signal()
+        try #require(await h.completions.wait(for: [first]))
+        #expect(h.manager.admission.requestStates[id]?.deferrals == 1)
+        #expect(h.gate.metadataIDs == [id])
+    }
+
     @Test func aLongOutageStopsAtTheRetryLimitAndSaysWhy() async throws {
         let h = try await makeHarness("resume-long-outage")
         let id = "episode-1"

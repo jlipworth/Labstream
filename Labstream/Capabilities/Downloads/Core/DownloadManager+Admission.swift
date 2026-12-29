@@ -278,11 +278,15 @@ extension DownloadManager {
             let reason = store.lifecycleState(for: key)?.history.lastFailure
             let deferrals = admission.requestStates[id]?.deferrals ?? 0
             if reason == .server || reason == .network,
-               deferrals < Self.maximumTransientAdmissionDeferrals,
-               await applyLifecycleEvent(.admissionRequested(.retryRequested), for: key,
-                                   context: "admission_transient_failure") {
-                noteAdmissionDeferral(id, reason: "transient_failure")
-                return
+               deferrals < Self.maximumTransientAdmissionDeferrals {
+                // #741: the request is visible to an admission pass before its save returns, so the
+                // delay comes first. Otherwise a refresh in between starts the row again at once.
+                admission.recordDeferral(id)
+                if await applyLifecycleEvent(.admissionRequested(.retryRequested), for: key,
+                                             context: "admission_transient_failure") {
+                    recordAdmissionDeferralDiagnostic(id, reason: "transient_failure")
+                    return
+                }
             }
             admission.clearRequest(id)
             if record.admissionIntent != nil {
@@ -313,6 +317,10 @@ extension DownloadManager {
 
     private func noteAdmissionDeferral(_ id: String, reason: String) {
         admission.recordDeferral(id)
+        recordAdmissionDeferralDiagnostic(id, reason: reason)
+    }
+
+    private func recordAdmissionDeferralDiagnostic(_ id: String, reason: String) {
         recordDownloadDiagnostic("downloads.admission_deferred", for: id, fields: ["reason": .label(reason)])
     }
 
