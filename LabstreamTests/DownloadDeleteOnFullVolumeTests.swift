@@ -486,11 +486,16 @@ private final class TestVolume: Sendable {
         throw CocoaError(.fileWriteUnknown)
     }
 
+    /// A store can still write here, for example to refill its reserve. Renaming its folder first
+    /// leaves a late write nowhere to land (#518). A full volume refuses a rename, so the filler
+    /// goes first.
     func empty() throws {
+        try FileManager.default.removeItem(at: filler)
         for item in try FileManager.default.contentsOfDirectory(at: mount, includingPropertiesForKeys: nil)
-        where UUID(uuidString: item.lastPathComponent) != nil
-            || item.lastPathComponent == filler.lastPathComponent {
-            try FileManager.default.removeItem(at: item)
+        where UUID(uuidString: item.lastPathComponent) != nil {
+            let removed = mount.appendingPathComponent("removed-\(item.lastPathComponent)", isDirectory: true)
+            try FileManager.default.moveItem(at: item, to: removed)
+            try FileManager.default.removeItem(at: removed)
         }
     }
 
