@@ -27,7 +27,7 @@ is_debug=false
 use_live_date=false
 limit=()
 timeouts=()
-allowance=300
+ui_tests=false
 prev_arg=""
 for arg in "$@"; do
   if [ "$prev_arg" = "-configuration" ]; then
@@ -47,13 +47,14 @@ for arg in "$@"; do
   if [ "$arg" = "test" ] || [ "$arg" = "test-without-building" ]; then
     limit=(python3 "$(dirname "${BASH_SOURCE[0]}")/limit-test-run.py" --)
   fi
-  case "$arg" in *UITests*) allowance=480 ;; esac
+  case "$arg" in *UITests*) ui_tests=true ;; esac
   prev_arg="$arg"
 done
-# Xcode ends one hung XCTest or Swift Testing test, reports it and goes on with the others. This
-# is shorter than the limit without progress in limit-test-run.py, so Xcode gets there first.
-if ((${#limit[@]})); then
-  timeouts=(-test-timeouts-enabled YES -default-test-execution-time-allowance "$allowance")
+# Xcode ends one hung UI test, reports it and goes on with the others. This is shorter than the
+# limit without progress in limit-test-run.py, so Xcode gets there first. It stays off for hosted
+# tests: about a thousand start at once, and with it on they stalled and failed (#823).
+if ((${#limit[@]})) && [ "$ui_tests" = true ]; then
+  timeouts=(-test-timeouts-enabled YES -default-test-execution-time-allowance 480)
 fi
 
 if [ "$dirty" = "clean" ] && [ "$is_debug" = true ] && [ "$use_live_date" = false ]; then

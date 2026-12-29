@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import subprocess
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -206,10 +207,16 @@ class RegressionTests(unittest.TestCase):
         parent = ("import subprocess,sys,time,pathlib; "
                   f"p=subprocess.Popen([sys.executable,'-c',{child!r}]); "
                   f"pathlib.Path({str(pidfile)!r}).write_text(str(p.pid)); time.sleep(30)")
-        outcome = runner.execute([sys.executable, "-c", parent], self.root / "descendant.log", .3)
+        outcome = runner.execute([sys.executable, "-c", parent], self.root / "descendant.log", 2)
         self.assertEqual(outcome["execution"], "timeout")
         pid = int(pidfile.read_text())
-        state = subprocess.run(["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True).stdout.strip()
+        # A killed process can still be listed for a moment.
+        deadline = time.monotonic() + 15
+        while True:
+            state = subprocess.run(["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True).stdout.strip()
+            if not state or state.startswith("Z") or time.monotonic() > deadline:
+                break
+            time.sleep(.05)
         self.assertTrue(not state or state.startswith("Z"), state)
 
     def test_green_saved_package_requires_full_requested_grid(self):

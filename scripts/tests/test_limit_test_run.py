@@ -229,14 +229,17 @@ class LimitedRunTests(unittest.TestCase):
         fake.chmod(0o755)
         env = {k: v for k, v in os.environ.items() if k not in (xcode_lease.FD_ENV, xcode_lease.TOKEN_ENV)}
         env |= {"PATH": f"{self.root}{os.pathsep}{os.environ['PATH']}", xcode_lease.PATH_ENV: str(self.root / "lease")}
-        for action, plan, allowance in (("test", "AppTests", "300"), ("test-without-building", "AppUITests", "480"),
-                                        ("build", "", None), ("build-for-testing", "AppUITests", None)):
+        for action, plan, limited, timeouts in (
+            ("test", "AppTests", True, False), ("test-without-building", "AppUITests", True, True),
+            ("build", "", False, False), ("build-for-testing", "AppUITests", False, False)):
             with self.subTest(action=action):
-                expected = allowance is not None
                 output = subprocess.run([str(SCRIPTS / "xcodebuild-versioned.sh"), "-testPlan", plan, action], env=env,
                                         capture_output=True, text=True, timeout=LIMIT, check=True).stdout
-                self.assertEqual("limit-test-run.py" in output, expected, output)
-                self.assertEqual(f"-test-timeouts-enabled YES -default-test-execution-time-allowance {allowance} " in output, expected, output)
+                self.assertEqual("limit-test-run.py" in output, limited, output)
+                # Xcode's own timeouts made hosted tests stall and fail (#823).
+                self.assertEqual("-test-timeouts-enabled YES -default-test-execution-time-allowance 480 " in output,
+                                 timeouts, output)
+                self.assertEqual("-test-timeouts-enabled" in output, timeouts, output)
 
 
 class HangCheckTests(unittest.TestCase):
