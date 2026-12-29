@@ -440,12 +440,34 @@ extension PlaybackController {
         #endif
         let copyMasterURL = streamURL
         diagnostics.applyHDRDisplayEligibility(AVPlayer.eligibleForHDRPlayback)
-        if let copyMaster,
-           let child = PlexHLSMediaPlaylistPolicy.mediaPlaylist(in: copyMaster,
-               baseURL: streamURL, hdrDisplayEligible: diagnostics.playerDisplayHDREligible) {
+        var hdrMaster = copyMaster
+        // A limited or converted HDR film needs the same choice (#680). An item from a play queue can
+        // lack its stream details, so treat that as possible HDR. If this request fails, AVPlayer
+        // opens the master and reports the error itself.
+        let sourceVideo = item.media?[safe: mediaIndex]?.part.first?.videoStreams.first
+        let mayConvertHDR = copyMaster == nil
+            && (sourceVideo == nil || (sourceVideo?.hdrMetadata?.format ?? .sdr) != .sdr)
+        if mayConvertHDR {
+            plexLateStart.startSent(session: sessionID)
+            do {
+                let data = try await client.send(PlexRequest(url: streamURL, method: "GET",
+                    headers: PlexHeaders.media(identity: identity, token: token)))
+                guard !Task.isCancelled, generation == playbackGeneration else { return }
+                plexLateStart.startAnswered()
+                hdrMaster = String(data: data, encoding: .utf8)
+            } catch {
+                guard !Task.isCancelled, generation == playbackGeneration else { return }
+                if case PlexError.http = error { plexLateStart.startAnswered() }
+            }
+        }
+        if let hdrMaster,
+           let child = PlexHLSMediaPlaylistPolicy.mediaPlaylist(in: hdrMaster,
+               baseURL: streamURL, hdrDisplayEligible: diagnostics.playerDisplayHDREligible,
+               undeclaredHDRPossible: mayConvertHDR) {
             streamURL = child
             recordTranscodeDiagnostic("transcode.media_playlist_selected", fields: [
-                "reason": .label("single_hdr_variant_sdr_display"),
+                "reason": .label(hdrMaster.contains("VIDEO-RANGE=")
+                    ? "single_hdr_variant_sdr_display" : "hdr_source_undeclared_range"),
                 "stream_url_shape": .urlShape(child),
             ])
         }
@@ -494,7 +516,9 @@ extension PlaybackController {
         // source, route the Plex HLS session through the loopback proxy so the master
         // playlist gains SUPPLEMENTAL-CODECS/VIDEO-RANGE. Failure falls back to the direct
         // URL — this lane must never be worse than today.
-        if let injection = DolbyVisionGuard.playlistInjection(for: item, mediaIndex: mediaIndex) {
+        // It has nothing to add to once a media playlist was chosen.
+        if streamURL == copyMasterURL,
+           let injection = DolbyVisionGuard.playlistInjection(for: item, mediaIndex: mediaIndex) {
             let proxy = MediaSessionProxy(dolbyVisionInjection: injection,
                                           extraUpstreamHeaders: PlexHeaders.media(identity: identity,
                                                                                   token: token))
@@ -871,6 +895,10 @@ extension PlaybackController {
         }
     }
 
+    /// Stand up `proxy` and make it this playback's proxy, or stop it if the attempt is no longer
+    /// current. Nothing may be awaited between the check and the write: Close, a failure or a newer
+    /// restart in such a gap left a proxy without an owner (#524). Whoever takes a proxy out of the
+    /// slot stops it.
     func installRemoteHLSProxy(_ proxy: MediaSessionProxy,
                                forStream url: URL,
                                generation: Int) async throws -> URL? {
@@ -879,9 +907,7 @@ extension PlaybackController {
             await proxy.stop(generation: handle.generation)
             return nil
         }
-        if let oldProxy = remoteHLSProxy, let oldGeneration = remoteHLSProxyGeneration {
-            await oldProxy.stop(generation: oldGeneration)
-        }
+        stopRemoteHLSProxyIfNeeded()
         remoteHLSProxy = proxy
         remoteHLSProxyGeneration = handle.generation
         return handle.localURL

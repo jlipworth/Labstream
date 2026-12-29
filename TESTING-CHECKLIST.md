@@ -233,8 +233,8 @@ layout code changed.
       and close/reopen. Confirm picture, sound, HDR output, and server-session cleanup.
 - [ ] Through a local compatibility proxy, Stats shows Observed as
       “Unavailable (local proxy)”, not localhost transfer speed.
-- [ ] Local proxy stop (#533, #534): on Emby, resume a transcoded HLS title partway through, seek,
-      change quality, then Close while it is buffering. Each restart plays from the right place, and
+- [ ] Local proxy stop (#524, #533, #534): on Emby, resume a transcoded HLS title partway through, seek,
+      change quality, then Close while it is buffering. Resume it again and Close straight after a seek. Each restart plays from the right place, and
       the server sees no segment request after Close. Repeat on Plex with the experimental Dolby
       Vision signalling setting on and a Profile 8 title.
 - [ ] With manual/Off subtitle preferences, stale account-selected source metadata does not
@@ -380,6 +380,10 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
 - [ ] Validate SDR, HDR10/HLG, supported Dolby Vision with fallback, and no-fallback Dolby
       Vision policy using appropriate samples. Treat visual HDR/DV correctness as a physical
       display gate, especially on Apple Vision Pro.
+
+- [ ] **Plex, HDR film at a limited quality (#680):** choose 4 Mbps for an HDR10 film that Plex has to
+      convert. It must play, resume and seek with colors close to Original on an SDR and an HDR display.
+      Repeat with a Plex server that has HDR tone mapping turned on, and with a Dolby Vision film.
 
 ### Platform-specific video behavior
 

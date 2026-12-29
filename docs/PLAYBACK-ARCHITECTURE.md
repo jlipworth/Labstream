@@ -89,6 +89,11 @@ control-plane success is not a claim that live rendering or every platform has p
 For a single HDR variant on an SDR display, the bounded media-playlist selector can open
 its same-origin child directly after master prewarming. It rejects alternate media tracks,
 multiple variants, and cross-origin children, and never rewrites encoded color metadata.
+At a limited quality or after approved conversion, an HDR source uses the same selector on every
+display. Plex converts HDR without tone mapping when the server cannot tone-map: it sends 8-bit H.264
+still marked PQ, and its master does not declare `VIDEO-RANGE`. AVPlayer rejects that master but plays
+the media playlist, with color matching the copied HEVC in decoded SDR frames. This was measured with
+HDR10 only. HLG, Dolby Vision and servers that tone-map use the same rule but are untested.
 Actual HDR/SDR presentation and seek acceptance remain open; preparation alone is insufficient.
 
 Automatic bitrate downshift still does not turn Original into an unapproved capped encode.
@@ -292,9 +297,13 @@ Current invariants:
   server, running handlers are cancelled, open connections are closed and the session is
   invalidated. It does not wait for the server. A failed start and a re-open end their session the
   same way, and a stop for an older generation does nothing. Because a stop cuts connections
-  mid-response, the controller detaches the player item first. The exception is the open race
-  in #524, which can stop the proxy of the item that is playing. A session replaced after a wedged
+  mid-response, the controller detaches the player item first. A session replaced after a wedged
   request still finishes the requests it has.
+- `PlaybackController` holds at most one proxy in a slot. A restart checks that it is still the
+  current attempt and swaps its new proxy in, with no `await` in between; otherwise it stops the
+  proxy it created. Whoever takes a proxy out of the slot (a restart, Close or a failure) queues its
+  stop in `pendingStopTasks`. So an older attempt cannot leave a proxy running after Close, or stop
+  the proxy of the item that is playing (#524).
 - Failure handling scans the complete error log for the startup-deadline/variant-removal
   codes; a notification can cover more than its last appended event.
 - A startup-deadline abandonment gets at most one automatic warm retry. The allowance is

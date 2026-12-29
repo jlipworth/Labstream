@@ -43,7 +43,7 @@
       "ExpiryRequiresPlayback": "TRUE",
       "ExpiryRearmTicks": "3",
       "ExpiryOneShot": "TRUE",
-      "FixProxyRecheck": "FALSE",
+      "FixProxySwap": "TRUE",
       "FixJoinCancelledTasks": "FALSE",
       "FixSettleSurvivesAttach": "TRUE",
       "FixRestartResetsStopLatch": "TRUE",
@@ -56,7 +56,7 @@
       "SeekHoldFencing",
       "PauseIntent",
       "DetachBeforeStop",
-      "ProxyOwnershipOutsideYieldRace",
+      "ProxyOwnership",
       "NoOrphansOutsideLostAnswer",
       "CloseStaysEnabled"
     ]
@@ -165,6 +165,15 @@
       "invariants": ["TypeOK", "NoFailure", "SeekIntentSurvivesAttach"],
       "properties": ["BoundedRestarts"]
     },
+    "Current-ProxyDoesNotEvict": {
+      "expect": "pass",
+      "constants": {
+        "MaxGeneration": "9", "UserSeeks": "FALSE", "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE", "EnvFails": "FALSE"
+      },
+      "invariants": ["TypeOK", "ProxyOwnership"],
+      "properties": ["NeverEvicted"]
+    },
     "Current-RestartsKeepSeekBudget": {
       "expect": "pass",
       "note": "A jump, an unattended restart and another jump.",
@@ -243,12 +252,12 @@
       "invariants_remove": ["NoOrphansOutsideLostAnswer"],
       "properties": ["BoundedRestarts", "PlexReloadPreservesHold"]
     },
-    "Mutant-NoStop-CloseCleansUpOutsideRaceAndLost": {
+    "Mutant-NoStop-CloseCleansUpOutsideLost": {
       "expect": "violation TEMPORAL",
       "specification": "FairSpec",
       "constants": { "SessionIds": "{s1}", "MaxUserActions": "0", "UsesProxy": "FALSE", "CloseSendsFinalStop": "FALSE" },
       "invariants": ["TypeOK"],
-      "properties": ["CloseCleansUpOutsideRaceAndLost"]
+      "properties": ["CloseCleansUpOutsideLost"]
     },
     "Mutant-NoStop-AbandonedSessionStoppedOutsideLost": {
       "expect": "violation TEMPORAL",
@@ -277,6 +286,33 @@
       "expect": "violation DetachBeforeStop",
       "constants": { "StopDetachesFirst": "FALSE" },
       "invariants": ["TypeOK", "DetachBeforeStop"]
+    },
+    "Faithful-ProxyAfterCleanup-off": {
+      "expect": "violation ProxyOwnership",
+      "constants": { "FixProxySwap": "FALSE" },
+      "invariants": ["TypeOK", "ProxyOwnership"]
+    },
+    "Faithful-ProxyAfterCleanup-Liveness-off": {
+      "expect": "violation TEMPORAL",
+      "specification": "FairSpec",
+      "constants": {
+        "SessionIds": "{s1, s2}",
+        "MaxGeneration": "6",
+        "MaxUserActions": "1",
+        "CancelDropsAnswer": "FALSE",
+        "FixProxySwap": "FALSE"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["CloseCleansUp"]
+    },
+    "Faithful-ProxyEvictsPlayingItem-off": {
+      "expect": "violation NeverEvicted",
+      "constants": {
+        "MaxGeneration": "9", "UserSeeks": "FALSE", "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE", "EnvFails": "FALSE", "FixProxySwap": "FALSE"
+      },
+      "invariants": ["TypeOK"],
+      "properties": ["NeverEvicted"]
     },
     "Faithful-RestartAfterFailureSkipsFinalStop-off": {
       "expect": "violation NoOrphansOutsideLostAnswer",
@@ -336,44 +372,9 @@
     "Finding-CancelledReopenLosesAnswer-JoinFix": {
       "expect": "violation JoinCoversCleanup",
       "constants": {
-        "FixProxyRecheck": "TRUE",
         "FixJoinCancelledTasks": "TRUE"
       },
       "invariants": ["TypeOK", "JoinCoversCleanup"]
-    },
-    "Finding-ProxyEvictsPlayingItem": {
-      "expect": "violation NeverEvicted",
-      "constants": {
-        "MaxGeneration": "9", "UserSeeks": "FALSE", "UserPauses": "FALSE",
-        "ResumeSeeks": "FALSE", "EnvFails": "FALSE"
-      },
-      "invariants": ["TypeOK"],
-      "properties": ["NeverEvicted"]
-    },
-    "Proposed-ProxyDoesNotEvict": {
-      "expect": "pass",
-      "constants": {
-        "MaxGeneration": "9", "UserSeeks": "FALSE", "UserPauses": "FALSE",
-        "ResumeSeeks": "FALSE", "EnvFails": "FALSE", "FixProxyRecheck": "TRUE"
-      },
-      "invariants": ["TypeOK", "ProxyOwnership"],
-      "properties": ["NeverEvicted"]
-    },
-    "Finding-ProxyAfterCleanup": {
-      "expect": "violation ProxyOwnership",
-      "invariants": ["TypeOK", "ProxyOwnership"]
-    },
-    "Finding-ProxyAfterCleanup-Liveness": {
-      "expect": "violation TEMPORAL",
-      "specification": "FairSpec",
-      "constants": {
-        "SessionIds": "{s1, s2}",
-        "MaxGeneration": "6",
-        "MaxUserActions": "1",
-        "CancelDropsAnswer": "FALSE"
-      },
-      "invariants": ["TypeOK"],
-      "properties": ["CloseCleansUp"]
     },
     "Finding-StopNoJoin": {
       "expect": "violation JoinCoversCleanup",
@@ -395,7 +396,7 @@
       "constants": { "UserSeeks": "FALSE", "UserPauses": "FALSE", "ResumeSeeks": "FALSE", "UsesProxy": "FALSE" },
       "invariants": ["TypeOK"],
       "properties": [
-        "CloseCleansUpOutsideRaceAndLost",
+        "CloseCleansUpOutsideLost",
         "AbandonedSessionStoppedOutsideLost",
         "RetryRuns",
         "SeekHoldReleased"
@@ -422,7 +423,7 @@
       "constants": { "SessionIds": "{s1, s2}", "MaxGeneration": "6", "MaxUserActions": "1" },
       "invariants": ["TypeOK"],
       "properties": [
-        "CloseCleansUpOutsideRaceAndLost",
+        "CloseCleansUpOutsideLost",
         "AbandonedSessionStoppedOutsideLost",
         "RetryRuns",
         "SeekHoldReleased"
@@ -440,9 +441,9 @@
       "properties": ["BoundedRestarts"]
     },
     "Mutant-CleanupKeepsProxy": {
-      "expect": "violation ProxyOwnershipOutsideYieldRace",
+      "expect": "violation ProxyOwnership",
       "constants": { "CleanupClearsProxySlot": "FALSE" },
-      "invariants": ["TypeOK", "ProxyOwnershipOutsideYieldRace"]
+      "invariants": ["TypeOK", "ProxyOwnership"]
     },
     "Mutant-CloseSkipsFinalStop": {
       "expect": "violation NoOrphansOutsideLostAnswer",
@@ -533,7 +534,6 @@
       "constants": {
         "StopLatchPerSession": "FALSE",
         "CancelDropsAnswer": "FALSE",
-        "FixProxyRecheck": "TRUE",
         "FixJoinCancelledTasks": "TRUE"
       },
       "invariants": [
@@ -554,7 +554,6 @@
       "expect": "pass",
       "constants": {
         "CancelDropsAnswer": "FALSE",
-        "FixProxyRecheck": "TRUE",
         "FixJoinCancelledTasks": "TRUE"
       },
       "invariants": [
@@ -580,7 +579,6 @@
         "ResumeSeeks": "FALSE",
         "UsesProxy": "FALSE",
         "CancelDropsAnswer": "FALSE",
-        "FixProxyRecheck": "TRUE",
         "FixJoinCancelledTasks": "TRUE"
       },
       "invariants": ["TypeOK"],
@@ -594,7 +592,6 @@
         "MaxGeneration": "6",
         "MaxUserActions": "1",
         "CancelDropsAnswer": "FALSE",
-        "FixProxyRecheck": "TRUE",
         "FixJoinCancelledTasks": "TRUE"
       },
       "invariants": ["TypeOK"],
