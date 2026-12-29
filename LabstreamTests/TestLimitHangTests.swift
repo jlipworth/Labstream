@@ -5,8 +5,8 @@ import Testing
 import XCTest
 
 @Suite struct TestLimitSwiftTestingHang {
-    /// Ignores cancellation, which is all that `.timeLimit` does to a test that runs too long.
-    @Test(.timeLimit(.minutes(1))) func swiftTestingHangsOnPurpose() async {
+    /// It has no `.timeLimit`, because Xcode would then end it before the limits this proves.
+    @Test func swiftTestingHangsOnPurpose() async {
         await withUnsafeContinuation { (_: UnsafeContinuation<Void, Never>) in }
     }
 }

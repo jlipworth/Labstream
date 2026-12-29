@@ -3,9 +3,9 @@
 
     scripts/limit-test-run.py [--stall SECONDS] [--run SECONDS] -- xcodebuild test ...
 
-Swift Testing's `.timeLimit` only cancels a test, so one that ignores cancellation still hangs, and
-Xcode's own test timeouts don't cover both test libraries. This watches the output instead, which
-names every XCTest and Swift Testing test as it starts and ends.
+This watches the output, which names every XCTest and Swift Testing test as it starts and ends. That
+works the same for both libraries, for xcodebuild and `swift test`, and for tests with no limit of
+their own.
 
 Two limits apply. `--stall` is the longest time without any test starting or ending, counted from the
 first test. A slow run keeps making progress, so only a hang reaches it. `--run` covers everything,
@@ -18,6 +18,7 @@ are the command's own. Start it after taking the Xcode lease, so time in the que
 from __future__ import annotations
 
 import argparse
+import errno
 from collections import Counter
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ import selectors
 import signal
 import subprocess
 import sys
+import termios
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -41,6 +43,7 @@ SHOWN = 10
 
 # Xcode's format for parallel runs, which doesn't say when a test starts.
 PARALLEL = re.compile(r"Test case '.+' (passed|failed|skipped) on '")
+ESCAPES = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 XCTEST = re.compile(r"Test Case '(.+?)' (started|passed|failed|skipped)\b")
 # For example "◇ Test loads() started." and "✔ Test "Loads" with 2 test cases passed after 0.1 seconds."
 SWIFT_TESTING = re.compile(r"^\W*Test (?!run |case |Case |Suite )(.+?)(?: with \d+ test cases?)? "
@@ -58,6 +61,7 @@ class Progress:
 
     def read(self, line: str) -> bool:
         """Return whether the line shows progress."""
+        line = ESCAPES.sub("", line)
         if match := XCTEST.search(line):
             name, event = match.groups()
             # XCTest runs one test at a time, so a new one also ends one whose last line was lost.
@@ -134,19 +138,42 @@ def report(lines: list[str]) -> None:
         pass  # Whoever read the output has gone.
 
 
-def watch(process: subprocess.Popen, progress: Progress, stall: float, limit: float) -> str:
+def output_pair(command: list[str]) -> tuple[int, int]:
+    """Where to read the command's output, and where the command writes it."""
+    if "swift" not in (os.path.basename(part) for part in command):
+        return os.pipe()  # xcodebuild writes each line at once.
+    # The tests that `swift test` runs hold their output back unless it goes to a terminal, so a
+    # test that hangs would never be named.
+    reader, writer = os.openpty()
+    settings = termios.tcgetattr(writer)
+    settings[1] &= ~termios.OPOST  # Keep line endings as they are.
+    termios.tcsetattr(writer, termios.TCSANOW, settings)
+    return reader, writer
+
+
+def read_output(reader: int) -> bytes:
+    try:
+        return os.read(reader, 65536)
+    except OSError as error:
+        if error.errno == errno.EIO:  # How Linux reports that a terminal's writers have gone.
+            return b""
+        raise
+
+
+def watch(process: subprocess.Popen, reader: int, progress: Progress, stall: float, limit: float) -> str:
     """Pass the output on until the command ends. Return why it has to be stopped, if it does."""
     started, moved, pending, reading = time.monotonic(), None, b"", True
     with selectors.DefaultSelector() as selector:
-        selector.register(process.stdout, selectors.EVENT_READ)
+        selector.register(reader, selectors.EVENT_READ)
         while True:
             if reading and selector.select(timeout=0.5):
-                if chunk := os.read(process.stdout.fileno(), 65536):
-                    write(1, chunk)
+                if chunk := read_output(reader):
+                    # Read the lines before passing them on, so an interrupt never misses a printed one.
                     *lines, pending = (pending + chunk).split(b"\n")
                     # A list, because every line has to be read.
                     if any([progress.read(line.decode(errors="replace")) for line in lines]):
                         moved = time.monotonic()
+                    write(1, chunk)
                 else:
                     reading = False
             elif process.poll() is not None:
@@ -175,23 +202,26 @@ def run(command: list[str], stall: float, limit: float) -> int:
         signal.signal(number, interrupted)
     lease_fd = inherited(default_path())
     progress = Progress()
+    reader, writer = output_pair(command)
     # As in xcode_lease, an interrupt waits until the new process group has an owner.
     mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
     try:
-        # xcodebuild and the tests can hold output back when it goes to a pipe.
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, bufsize=0, start_new_session=True,
-                                   env={**os.environ, "NSUnbufferedIO": "YES"},
+        # TERM keeps SwiftPM from redrawing its progress line now that it writes to a terminal.
+        process = subprocess.Popen(command, stdout=writer, start_new_session=True,
+                                   env={**os.environ, "NSUnbufferedIO": "YES", "TERM": "dumb"},
                                    pass_fds=() if lease_fd is None else (lease_fd,),
                                    preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask))
     except OSError as error:
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         print(f"limit-test-run: {error}", file=sys.stderr)
         return 127
+    finally:
+        os.close(writer)
     stopped, at_limit = "was interrupted.", False
     try:
         try:
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-            stopped = watch(process, progress, stall, limit)
+            stopped = watch(process, reader, progress, stall, limit)
             at_limit = bool(stopped)
         finally:
             interruptible = False
@@ -202,7 +232,7 @@ def run(command: list[str], stall: float, limit: float) -> int:
     finally:
         # A caller that cancels this waits only 5 seconds before it kills it.
         terminate_process_group(process, grace=3)
-        process.stdout.close()
+        os.close(reader)
     if not stopped:
         return process.returncode if process.returncode >= 0 else 128 - process.returncode
     if folder := products(command):

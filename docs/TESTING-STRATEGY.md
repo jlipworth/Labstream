@@ -237,8 +237,10 @@ destination and exits with 124. Look for lines that start with `limit-test-run:`
 needs other limits. `agent-tvos-run.sh` and `agent-playback-run.py` keep their own shorter limits.
 
 The limits work from the output because it names the tests of both libraries as they start and end.
-Swift Testing's `.timeLimit` only cancels the test's task, so a test that ignores cancellation still
-hangs. Add `.timeLimit` when a test should fail with its own message, not as the only protection.
+A Swift Testing test can also set its own `.timeLimit`. When it runs out in an Xcode run, Xcode
+reports that test, restarts the test host and goes on with the other tests. With `swift test` it only
+cancels the test's task, so a test that ignores cancellation still hangs. Add `.timeLimit` when a
+test should fail with its own message, not as the only protection.
 
 `scripts/check-test-limits.py LANE` proves the limits on a Mac or simulator. It runs one test that
 hangs on purpose for each library and checks what is left behind. Those tests are compiled only for

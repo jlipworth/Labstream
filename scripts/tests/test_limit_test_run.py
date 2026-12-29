@@ -98,6 +98,17 @@ class LimitedRunTests(unittest.TestCase):
         result = self.limited("while True:\n    print('noise', flush=True)\n    time.sleep(.05)", "◇ Test hangs() started.", stall=1)
         self.assertEqual(result.returncode, 124)
 
+    def test_a_hung_swift_test_is_named_although_it_holds_output_back_from_a_pipe(self):
+        fake = self.root / "swift"
+        fake.write_text(f"#!{sys.executable}\nimport time\nprint('\\x1b[90m◇\\x1b[0m Test hangs() started.')\ntime.sleep(600)\n",
+                        encoding="utf-8")
+        fake.chmod(0o755)
+        result = subprocess.run([sys.executable, str(SCRIPTS / "limit-test-run.py"), "--stall", "1", "--run", str(LIMIT),
+                                 "--", str(fake), "test"], capture_output=True, text=True, timeout=2 * LIMIT)
+        self.assertEqual(result.returncode, 124)
+        self.assertIn("limit-test-run: still running: hangs()\n", result.stderr)
+        self.assertTrue(result.stdout.endswith("started.\n"))  # Not a terminal's line ending.
+
     def test_the_stall_limit_waits_for_the_first_test_but_the_run_limit_does_not(self):
         built = self.limited("time.sleep(2)\nprint('◇ Test a() started.')\nprint('✔ Test a() passed after 1 seconds.')", stall=1)
         self.assertEqual(built.returncode, 0, built.stderr)
