@@ -843,6 +843,8 @@ separate. tvOS builds shared policies/player code but no Downloads capability.
   - the `tv` profile scales to the requested bitrate and caps at 1080p; true 4K needs
     `profile:"custom"`, which requires container, video-codec, and audio-codec criteria (HTTP 400
     without them) and has no resolution field;
+  - `POST /Sync/Jobs` can answer HTTP 500 after creating the job (6 of 15 such answers on 4.10.3), so
+    never repeat it; the saved job baseline lets Retry find the job instead;
   - a Sync job cannot select a media source, so a repeat convert can transcode an earlier derived
     copy; the download path reuses a matching converted source instead of creating a new job.
 - **visionOS wake silently restarts custom-`Range` request bodies, and resume data cannot

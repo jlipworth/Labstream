@@ -63,6 +63,15 @@ source size feeds the shared storage policy. One container policy uses the first
 token, trimmed and lowercased, consistently for Original eligibility, static requests and destination
 extensions; a persisted static retry extension remains stable across seed replacement.
 
+Emby can answer one request with HTTP 500 because the app dropped another (#709). An Emby download
+therefore sends `PlaybackInfo` once more after a 500, and only a 500, if the attempt still owns its
+row and the account hasn't changed. Convert does the same for the item's versions before a job
+exists, and for the two job lists it checks before creating or recovering a job. Convert's create,
+delete and item refresh requests are sent once: Emby can answer 500 to a create and still have made
+the job. The job status and finished-copy checks already ask again on their next round. Jellyfin did
+not show this and is asked once. The download sheet's own `PlaybackInfo` reads are not repeated yet
+(#709). Diagnostics record `downloads.emby_read_repeated`.
+
 Emby Convert keeps original text-subtitle source identity independently of its output media source.
 Fresh conversion, existing-version reuse, relaunch and retry preserve that optional v5 metadata.
 Media/BIF use the output; text repair resolves the proven original by ID, never a synthetic media
