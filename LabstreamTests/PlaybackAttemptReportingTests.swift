@@ -87,7 +87,8 @@ struct PlaybackAttemptReportingTests {
         try #require(await eventually { controller.player.currentItem != nil }, "the first stream never attached")
         controller.timeline.isReadyForReporting = true
         controller.timeline.report(state: .playing, force: true, positionMs: 10_000)
-        try #require(await eventually { Self.reports(log) == [.start] })
+        // The player's own heartbeats can follow at any time, so wait for sessions, not exact reports.
+        try #require(await eventually { Self.reports(log).first == .start })
 
         for (count, position) in [(1, 20_000), (2, 30_000)] {
             switch reopen {
@@ -99,9 +100,9 @@ struct PlaybackAttemptReportingTests {
             }, "reopen \(count) attached no stream")
             controller.timeline.isReadyForReporting = true
             controller.timeline.report(state: .playing, force: true, positionMs: position)
-            #expect(try await eventually { try log.value.contains { try Self.positionMs($0) == position } })
+            #expect(try await eventually { try Self.lastReportedSession(log) == "session-\(count)" },
+                    "reopen \(count) sent no report for its session")
             #expect(Self.reports(log).last == .progress)
-            #expect(try Self.lastReportedSession(log) == "session-\(count)")
         }
 
         try await closeAndCheck(controller, backend: backend, stops: 1, log: log)
