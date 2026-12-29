@@ -48,6 +48,9 @@
 #   TLC_TIER        default (skip deep configs), deep (run them too) or deep-only
 #   TLC_WORKERS     TLC -workers value (default: auto)
 #   TLC_HEAP        JVM max heap (default: 4g)
+#   TLC_PASSED_DIR  absolute path of a folder for passed TLC checks (default: unset, off). A check
+#                   that already passed there with exactly the same inputs is reported as `reuse`
+#                   and not run again. See specs/README.md, "Reusing passed checks".
 #
 # Exit status: 0 all checks passed; 1 a check failed; 2 the checks could not run (no Java, no
 # tla2tools.jar, a bad argument or header).
@@ -66,6 +69,7 @@ GENERATED_CFGS_DIR="$CACHE_DIR/generated-cfgs"
 JAR="$CACHE_DIR/tla2tools-${TLA_VERSION}.jar"
 WORKERS="${TLC_WORKERS:-auto}"
 HEAP="${TLC_HEAP:-4g}"
+PASSED_DIR="${TLC_PASSED_DIR:-}"
 
 die() { printf 'check-tla-specs: %s\n' "$*" >&2; exit 2; }
 
@@ -133,6 +137,33 @@ cfg_header() {
       if (!seen++) print
     }
   ' "$1"
+}
+
+# The code that runs and judges a check. Bash and each python3 call may read it at different
+# times, so a run whose code changed since it started reuses and saves nothing.
+runner_digest() { cat "${BASH_SOURCE[0]}" "$TLA_CONFIGS_PY" | sha256_of; }
+
+# `lookup` or `save` ($1) a passed TLC check for the config in the main loop. More arguments go to
+# tla_configs.py, which lists what the fingerprint covers. Fails when the check must run or its
+# result must not be saved.
+passed_check() {
+  local command="$1" java_version folder folders=() search=(--search "$dir")
+  shift
+  if [[ "$(runner_digest)" != "$RUNNER_DIGEST" ]]; then
+    printf 'check-tla-specs: not reusing or saving %s: the check scripts changed during this run\n' \
+      "$display" >&2
+    return 1
+  fi
+  # A version manager's java can depend on the folder, so ask where TLC runs.
+  java_version="$(cd "$dir" && "$JAVA_BIN" -version 2>&1)" || return 1
+  if [[ -n "$lib" ]]; then
+    IFS=":" read -r -a folders <<<"$lib"
+    for folder in "${folders[@]}"; do search+=(--search "$folder"); done
+  fi
+  python3 "$TLA_CONFIGS_PY" "$command" --folder "$PASSED_DIR" --name "$display" \
+    --config "$cfg" --spec "$spec" --jar "$JAR" "${search[@]}" --file "$JAVA_BIN" \
+    --value "$RUNNER_DIGEST" --value "$java_version" --value "$WORKERS" --value "$HEAP" \
+    --value "$expect" --value "$properties" "$@"
 }
 
 GENERATED_DIR="$CACHE_DIR/generated"
@@ -243,6 +274,11 @@ if [[ ${#TARGETS[@]} -eq 0 ]]; then
 fi
 
 [[ -f "$TLA_CONFIGS_PY" ]] || die "missing helper: $TLA_CONFIGS_PY"
+if [[ -n "$PASSED_DIR" && "$LIST_ONLY" -eq 0 ]]; then
+  [[ "$PASSED_DIR" == /* ]] || die "TLC_PASSED_DIR must be an absolute path: $PASSED_DIR"
+  mkdir -p "$PASSED_DIR" || die "TLC_PASSED_DIR cannot be created: $PASSED_DIR"
+  RUNNER_DIGEST="$(runner_digest)"
+fi
 RESOLVE_ARGS=(--specs-root "$SPECS_DIR" --tier "$TIER_MODE")
 if [[ "$LIST_ONLY" -eq 0 ]]; then
   RESOLVE_ARGS+=(--out-dir "$GENERATED_CFGS_DIR")
@@ -281,6 +317,8 @@ ensure_table status/DownloadsPresentationTable DownloadsFormalModelStatusTests.p
 FAILURES=0
 FAILED_MODULES=""
 SUMMARY=()
+RAN=0
+REUSED=0
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/check-tla-specs.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -468,9 +506,20 @@ while IFS=$'\t' read -r cfg logical_cfg dir cfg_module; do
   fi
   out="$(output_path "$logical_cfg")"
   log="$out/tlc.log"
+  lib="$(tla_library_path "$dir")"
+  before=""
+  if [[ -n "$PASSED_DIR" ]] && found="$(passed_check lookup)"; then
+    # The first line is the fingerprint. A second line is the saved pass.
+    { read -r before; IFS=$'\t' read -r passed_at got states || true; } <<<"$found"
+    if [[ -n "$passed_at" ]]; then
+      REUSED=$((REUSED + 1))
+      SUMMARY+=("reuse tlc    $display  [expect: $expect; got: $got; $states; passed $passed_at, not run again]")
+      continue
+    fi
+  fi
+  RAN=$((RAN + 1))
   rm -rf "$out"
   mkdir -p "$out"
-  lib="$(tla_library_path "$dir")"
   started=$SECONDS
   others=""
   rest_log=""
@@ -520,6 +569,11 @@ while IFS=$'\t' read -r cfg logical_cfg dir cfg_module; do
     esac
   fi
   elapsed=$((SECONDS - started))
+  if [[ "$outcome" == ok && -n "$before" ]]; then
+    # A result that can't be saved is still a result, so go on.
+    passed_check save --before "$before" --log "$log" ${rest_log:+--log "$rest_log"} \
+      --got "$got" --states "${states:-? states}" || true
+  fi
   if [[ "$outcome" == "ok" && "$expect" == "pass" ]]; then
     :
   else
@@ -542,6 +596,9 @@ done <<<"$SKIPPED_RECORDS"
 
 printf '\n===== check-tla-specs summary (tla2tools %s; tier: %s) =====\n' "$TLA_VERSION" "$TIER_MODE"
 printf '%s\n' "${SUMMARY[@]}"
+if [[ -n "$PASSED_DIR" ]]; then
+  printf 'TLC checks: %d run now, %d reused from earlier runs\n' "$RAN" "$REUSED"
+fi
 if [[ $FAILURES -gt 0 ]]; then
   printf '%d check(s) failed\n' "$FAILURES"
   exit 1

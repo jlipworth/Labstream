@@ -96,6 +96,46 @@ Each invocation extracts the standard TLA+ modules into its own temporary direct
 Runs in the same worktree still share logs, generated configs and TLC state under `build/tla/`.
 Run one at a time or give each invocation a different absolute `TLA_CACHE_DIR`.
 
+### Reusing passed checks
+
+A long run that is stopped, or repeated after a change that doesn't touch the model, can skip the
+TLC checks that already passed. This is off by default. To turn it on, set `TLC_PASSED_DIR` to the
+absolute path of a folder of your own outside the repository. Several worktrees can share it. Never
+set it in CI, where every check must run.
+
+Before each check the script computes a fingerprint of everything that can affect the result. If a
+check with that fingerprint passed before, the summary shows it as `reuse` with the date (UTC) and
+TLC isn't started. Otherwise TLC runs, and the result is saved only when it matches `EXPECT`. SANY
+still parses every module on every run. The summary counts the checks run now and the reused ones
+separately, so report both numbers when you quote a run.
+
+The fingerprint covers:
+
+- the raw bytes of the model, its config with defaults and presets applied, and every module it
+  imports, including `base/` and generated tables. A comment or a space counts as a change;
+- any file that would take the place of an imported or standard module, because TLC looks in the
+  config's own folder before `base/`;
+- `check-tla-specs.sh`, `tla_configs.py`, `tla2tools.jar`, the `java` program and what
+  `java -version` prints;
+- `TLC_WORKERS`, `TLC_HEAP`, the system type and the locale variables.
+
+It leaves out file locations and the config's name, so identical files in two worktrees match.
+
+A check always runs, and isn't saved, when its inputs are in doubt. The script then says why:
+
+- an import can't be found, or is a standard module that isn't known to be repeatable
+  (`STANDARD_MODULES` in `tla_configs.py`);
+- the model or config mentions `RandomElement`, `JavaTime`, `TLCGet` or `TLCSet`;
+- `JAVA_TOOL_OPTIONS` or a similar variable gives Java extra options, or `CommunityModules.jar` is
+  beside `tla2tools.jar`, where TLC would load it;
+- an input changed during the check, even if it was changed back;
+- TLC's log lists a module that the fingerprint doesn't cover.
+
+A damaged saved file counts as not checked. A reused check leaves the logs under `build/tla/` as they
+were, so an old log there may be from another run. If several runs share a lock, take it before
+starting the script, because it looks for each saved result just before that check. To check
+everything again, unset the variable. Deleting the folder is always safe.
+
 ## Configs
 
 Each module folder stores its TLC runs in a single `configs.json` manifest (shared `defaults`,

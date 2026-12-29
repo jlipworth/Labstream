@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -772,6 +773,332 @@ Note == "(* INSTANCE DownloadsReducerTable *)"
         texts = sorted(p.read_text(encoding="utf-8") for _, p in pairs)
         self.assertTrue(any("X = 1" in t for t in texts))
         self.assertTrue(any("X = 2" in t for t in texts))
+
+
+class PassedCheckTests(unittest.TestCase):
+    """TLC_PASSED_DIR: a check that already passed with the same inputs is not run again.
+
+    A stand-in plays TLC. It lists the modules it was told to read, as TLC does, and follows the
+    config's FAKE line: `pass` (default), `violation`, `fail`, `crash`, `stop` (kills the runner)
+    or `edit FILE` (changes that file during the check and then restores its text).
+    """
+
+    JAVA = r"""#!/bin/sh
+case "$*" in
+  *-version*) echo "openjdk version ${FAKE_JAVA_VERSION:-21}" >&2; exit 0 ;;
+  *tlc2.TLC*) ;;
+  *) exit 0 ;;
+esac
+while [ $# -gt 0 ]; do
+  if [ "$1" = -config ]; then config="$2"; fi
+  shift
+done
+basename "$config" .cfg >> "$FAKE_LOG"
+for module in ${FAKE_PARSED-Alpha Shared Naturals}; do echo "Parsing file /somewhere/$module.tla"; done
+set -- $(sed -n 's/^\\\* FAKE: //p' "$config")
+if [ -e "$FAKE_LOG.stop" ] && [ "$1" = stop ]; then kill -9 "$PPID"; kill -9 $$; fi
+case "${1:-pass}" in
+  violation) echo "Error: Invariant Small is violated."; status=12 ;;
+  fail) echo "Error: Invariant Other is violated."; status=12 ;;
+  crash) echo "Exception in thread main"; exit 1 ;;
+  edit) cp "$2" "$FAKE_LOG.copy"; echo changed >> "$2"; cat "$FAKE_LOG.copy" > "$2" ;;
+esac
+[ -n "${status:-}" ] || echo "Model checking completed. No error has been found."
+echo "10 states generated, 7 distinct states found, 0 states left on queue."
+echo "Finished in 00s at (2026-01-01 00:00:00)"
+exit "${status:-0}"
+"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.passed = self.tmp / "passed"
+        self.log = self.tmp / "tlc-runs"
+        self.root = self.checkout("one")
+
+    def checkout(self, name: str) -> Path:
+        """A small worktree with its own copy of the scripts and a stand-in java and jar."""
+        root = self.tmp / name
+        (root / "scripts").mkdir(parents=True)
+        shutil.copy(REPO / "scripts" / "tla_configs.py", root / "scripts")
+        (root / "build" / "tla").mkdir(parents=True)
+        self.set_jar(root, b"jar")
+        java = root / "java"
+        java.write_text(self.JAVA, encoding="utf-8")
+        java.chmod(0o755)
+        area = root / "specs" / "area"
+        self.put(area / "base" / "Shared.tla", "---- MODULE Shared ----\nEXTENDS Naturals\n====\n")
+        self.put(area / "alpha" / "Alpha.tla", "---- MODULE Alpha ----\nEXTENDS Shared\n====\n")
+        self.put(area / "alpha" / "Current-One.cfg",
+                 "\\* SPEC: Alpha\n\\* EXPECT: pass\nSPECIFICATION Spec\n")
+        return root
+
+    @staticmethod
+    def put(path: Path, text: str) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    @staticmethod
+    def set_jar(root: Path, content: bytes):
+        (root / "build" / "tla" / "tla2tools-v1.7.4.jar").write_bytes(content)
+        runner = re.sub(r'^TLA_JAR_SHA256="[0-9a-f]{64}"$',
+                        f'TLA_JAR_SHA256="{hashlib.sha256(content).hexdigest()}"',
+                        SCRIPT.read_text(encoding="utf-8"), flags=re.MULTILINE)
+        (root / "scripts" / "check-tla-specs.sh").write_text(runner, encoding="utf-8")
+
+    def alpha(self, name: str = "", root: Path | None = None) -> Path:
+        return (root or self.root) / "specs" / "area" / "alpha" / name
+
+    def config(self, name: str, fake: str, expect: str = "pass", body: str = "") -> Path:
+        return self.put(self.alpha(f"{name}.cfg"), f"\\* SPEC: Alpha\n\\* EXPECT: {expect}\n"
+                        f"\\* FAKE: {fake}\nSPECIFICATION Spec\n{body}")
+
+    def check(self, *targets: Path, root: Path | None = None, passed: str | None = "",
+              **env: str) -> tuple[subprocess.CompletedProcess, list[str]]:
+        """Run the script. Returns its result and the configs TLC was started for."""
+        root = root or self.root
+        self.log.unlink(missing_ok=True)
+        clean = {key: value for key, value in os.environ.items()
+                 if not key.startswith(("TLC_", "TLA_", "LC_")) and not key.endswith("JAVA_OPTIONS")
+                 and key not in ("LANG", "JAVA_TOOL_OPTIONS")}
+        if passed is not None:
+            clean["TLC_PASSED_DIR"] = passed or str(self.passed)
+        result = subprocess.run(
+            ["bash", str(root / "scripts" / "check-tla-specs.sh"), *map(str, targets or [root / "specs"])],
+            capture_output=True, text=True,
+            env={**clean, "JAVA": str(root / "java"), "FAKE_LOG": str(self.log), **env})
+        return result, self.log.read_text().split() if self.log.exists() else []
+
+    def assert_ran(self, *names: str, **options):
+        result, ran = self.check(**options)
+        self.assertEqual(ran, list(names), result.stdout + result.stderr)
+        return result
+
+    def saved(self) -> list[Path]:
+        return sorted(self.passed.glob("*")) if self.passed.exists() else []
+
+    def test_a_passed_check_is_reused_and_counted_separately(self):
+        first = self.assert_ran("Current-One")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("TLC checks: 1 run now, 0 reused from earlier runs", first.stdout)
+        second = self.assert_ran()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertRegex(second.stdout, r"(?m)^reuse tlc    specs/area/alpha/Current-One\.cfg  \[expect: pass; "
+                         r"got: no violation; 7 distinct; passed \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC, not run again\]$")
+        self.assertIn("TLC checks: 0 run now, 1 reused from earlier runs", second.stdout)
+
+    def test_nothing_is_saved_reused_or_reported_without_the_variable(self):
+        self.assert_ran("Current-One")
+        before = [(path, path.read_bytes()) for path in self.saved()]
+        for env in ({}, {"TLC_PASSED_DIR": ""}):
+            result = self.assert_ran("Current-One", passed=None, **env)
+            self.assertNotIn("reuse", result.stdout + result.stderr)
+            self.assertNotIn("run now", result.stdout)
+        self.assertEqual([(path, path.read_bytes()) for path in self.saved()], before)
+
+    def test_each_kind_of_input_is_part_of_the_fingerprint(self):
+        script = self.root / "scripts" / "check-tla-specs.sh"
+        helper = self.root / "scripts" / "tla_configs.py"
+        shared = self.alpha("../base/Shared.tla")
+
+        def append(path: Path, text: str):
+            return lambda: path.write_text(path.read_text(encoding="utf-8") + text, encoding="utf-8")
+
+        changes = {
+            "model comment": append(self.alpha("Alpha.tla"), "\\* note\n"),
+            "model spacing": append(self.alpha("Alpha.tla"), " \n"),
+            "imported base module": append(shared, "\n"),
+            "module in the config's folder that hides the base one": lambda: self.put(
+                self.alpha("Shared.tla"), shared.read_text(encoding="utf-8")),
+            "module that hides a standard one": lambda: self.put(
+                self.alpha("Sequences.tla"), "---- MODULE Sequences ----\n====\n"),
+            "config": append(self.alpha("Current-One.cfg"), "INVARIANT Small\n"),
+            "runner": append(script, "\n"),
+            "config helper": append(helper, "\n"),
+            "java program": append(self.root / "java", "\n"),
+            "TLC": lambda: self.set_jar(self.root, b"another jar"),
+        }
+        self.assert_ran("Current-One")
+        for name, change in changes.items():
+            with self.subTest(name):
+                self.assert_ran()
+                change()
+                self.assert_ran("Current-One")
+        for name, env in {
+            "java version": {"FAKE_JAVA_VERSION": "22"}, "heap": {"TLC_HEAP": "1g"},
+            "workers": {"TLC_WORKERS": "1"}, "locale": {"LC_ALL": "C"},
+        }.items():
+            with self.subTest(name):
+                self.assert_ran()
+                self.assert_ran("Current-One", **env)
+                self.assert_ran(**env)
+
+    def test_manifest_settings_are_compared_after_defaults_and_presets(self):
+        self.alpha("Current-One.cfg").unlink()
+
+        def manifest(size: str, preset: str, note: str, expect: str = "pass"):
+            self.put(self.alpha("configs.json"), json.dumps({
+                "defaults": {"spec": "Alpha", "constants": {"Size": size}},
+                "presets": {"Big": {"spec": "Alpha", "constants": {"Size": preset}}},
+                "configs": {"Current-A": {"expect": expect, "note": note},
+                            "Current-B": {"expect": "pass", "preset": "Big"}}}))
+
+        manifest("1", "2", "")
+        self.assert_ran("Current-A", "Current-B")
+        manifest("1", "2", "A note changes nothing.")
+        self.assert_ran()
+        manifest("3", "2", "")
+        self.assert_ran("Current-A")
+        manifest("3", "4", "")
+        self.assert_ran("Current-B")
+        manifest("3", "4", "", "violation Small")
+        self.assertEqual(self.assert_ran("Current-A").returncode, 1)
+
+    def test_a_generated_table_is_part_of_the_fingerprint(self):
+        name = "DownloadsReducerTable"
+        self.put(self.alpha("Alpha.tla"), f"---- MODULE Alpha ----\nEXTENDS Shared, {name}\n====\n")
+
+        def table(text: str):
+            self.put(self.root / "build" / "tla" / "generated" / f"{name}.tla", text)
+            self.put(self.root / "specs" / "downloads" / "base" / f"{name}.sha256",
+                     hashlib.sha256(text.encode()).hexdigest())
+
+        env = {"FAKE_PARSED": f"Alpha Shared {name}"}
+        table("one")
+        self.assert_ran("Current-One", **env)
+        self.assert_ran(**env)
+        table("two")
+        self.assert_ran("Current-One", **env)
+
+    def test_a_stopped_section_continues_with_the_remaining_checks(self):
+        self.config("Current-Three", "stop")
+        self.config("Current-Two", "pass")
+        stop = Path(f"{self.log}.stop")
+        stop.touch()
+        result, ran = self.check()
+        self.assertLess(result.returncode, 0)
+        self.assertEqual(ran, ["Current-One", "Current-Three"])
+        stop.unlink()
+        result = self.assert_ran("Current-Three", "Current-Two")
+        self.assertIn("TLC checks: 2 run now, 1 reused from earlier runs", result.stdout)
+        self.assert_ran()
+
+    def test_only_the_expected_result_is_saved(self):
+        self.alpha("Current-One.cfg").unlink()
+        self.config("Bad-Crash", "crash")
+        self.config("Bad-CrashExpectingViolation", "crash", "violation Small")
+        self.config("Bad-Other", "fail", "violation Small")
+        self.config("Bad-Pass", "pass", "violation Small")
+        self.config("Bad-Violation", "violation")
+        bad = ["Bad-Crash", "Bad-CrashExpectingViolation", "Bad-Other", "Bad-Pass", "Bad-Violation"]
+        for _ in range(2):
+            self.assertEqual(self.assert_ran(*bad).returncode, 1)
+            self.assertEqual(self.saved(), [])
+        self.config("Finding-One", "violation", "violation Small")
+        self.assert_ran(*bad, "Finding-One")
+        self.assertIn("got: Small; 7 distinct; passed", self.assert_ran(*bad).stdout)
+
+    def test_a_split_check_is_saved_only_when_both_runs_are_as_expected(self):
+        self.alpha("Current-One.cfg").unlink()
+        self.config("Finding-Two", "pass", "violation TEMPORAL Settles", "PROPERTY Settles Served\n")
+        self.assertEqual(self.assert_ran("only-Settles").returncode, 1)
+        java = self.root / "java"
+        text = java.read_text(encoding="utf-8")
+        temporal = ('case "$config" in *only-*) echo "Error: Temporal properties were violated."; '
+                    'status=13 ;; *without-*) %s ;; esac\n[ -n "${status')
+        java.write_text(text.replace('[ -n "${status', temporal % "exit 1", 1), encoding="utf-8")
+        for _ in range(2):
+            self.assertEqual(self.assert_ran("only-Settles", "without-Settles").returncode, 1)
+        self.assertEqual(self.saved(), [])
+        java.write_text(text.replace('[ -n "${status', temporal % ":", 1), encoding="utf-8")
+        self.assertEqual(self.assert_ran("only-Settles", "without-Settles").returncode, 0)
+        self.assertIn("got: TEMPORAL (Settles); the others hold (Served);", self.assert_ran().stdout)
+
+    def test_an_input_that_changes_during_the_check_drops_the_result(self):
+        # The stand-in restores the text, so only the file's change time shows it.
+        for path in (self.alpha("Alpha.tla"), self.alpha("../base/Shared.tla")):
+            self.config("Current-One", f"edit {path}")
+            for _ in range(2):
+                result = self.assert_ran("Current-One")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("an input changed during the check", result.stderr)
+            self.assertEqual(self.saved(), [])
+
+    def test_a_script_that_changes_during_the_run_stops_reuse(self):
+        self.config("Current-Two", "pass")
+        self.assert_ran("Current-One", "Current-Two")
+        for path in self.saved():
+            path.unlink()
+        helper = self.root / "scripts" / "tla_configs.py"
+        java = self.root / "java"
+        java.write_text(java.read_text(encoding="utf-8").replace(
+            "set -- ", f'echo "# more" >> "{helper}"\nset -- ', 1), encoding="utf-8")
+        result = self.assert_ran("Current-One", "Current-Two")
+        self.assertIn("the check scripts changed during this run", result.stderr)
+        self.assertEqual(self.saved(), [])
+
+    def test_two_worktrees_with_identical_files_share_a_result(self):
+        other = self.checkout("two")
+        self.assert_ran("Current-One")
+        self.assert_ran(root=other)
+        self.put(self.alpha("Alpha.tla", other), "---- MODULE Alpha ----\nEXTENDS Shared\n\n====\n")
+        self.assert_ran("Current-One", root=other)
+        self.assert_ran()
+
+    def test_doubtful_inputs_are_never_saved(self):
+        model = self.alpha("Alpha.tla")
+        text = model.read_text(encoding="utf-8")
+        beside_jar = self.root / "build" / "tla" / "CommunityModules.jar"
+        cases = [
+            ("unknown import", "Missing was not found", "EXTENDS Shared, Missing", {}),
+            ("random standard module", "Randomization was not found", "EXTENDS Shared, Randomization", {}),
+            ("random operator", "mentions RandomElement", "EXTENDS Shared, TLC\nX == RandomElement({1})", {}),
+            ("java options", "JAVA_TOOL_OPTIONS is set", None, {"JAVA_TOOL_OPTIONS": "-Dx=y"}),
+            ("a module our import search missed", "TLC also read Hidden", None,
+             {"FAKE_PARSED": "Alpha Shared Hidden"}),
+            ("no list of modules", "does not list the modules", None, {"FAKE_PARSED": ""}),
+            ("extra class path", "CommunityModules.jar is beside", None, {}),
+        ]
+        for name, reason, clause, env in cases:
+            with self.subTest(name):
+                model.write_text(text.replace("EXTENDS Shared", clause) if clause else text, encoding="utf-8")
+                if name == "extra class path":
+                    beside_jar.touch()
+                for _ in range(2):
+                    result = self.assert_ran("Current-One", **env)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(reason, result.stderr)
+                self.assertEqual(self.saved(), [])
+
+    def test_a_damaged_result_counts_as_not_checked(self):
+        self.assert_ran("Current-One")
+        [path] = self.saved()
+        good = path.read_bytes()
+        record = json.loads(good)
+        for damaged in (b"", good[:-20], b"\xff\xfe", b"[]", b"null",
+                        json.dumps({**record, "key": "0" * 64}).encode(),
+                        json.dumps({**record, "passed": "yesterday"}).encode(),
+                        json.dumps({**record, "got": 1}).encode()):
+            with self.subTest(damaged):
+                path.write_bytes(damaged)
+                self.assert_ran("Current-One")
+                self.assert_ran()
+        self.assertEqual(self.saved(), [path], "no temporary files may stay behind")
+
+    def test_an_unusable_folder_is_an_error(self):
+        result, ran = self.check(passed="relative/folder")
+        self.assertEqual((result.returncode, ran), (2, []))
+        self.assertIn("must be an absolute path", result.stderr)
+        self.passed.write_text("a file")
+        result, ran = self.check()
+        self.assertEqual((result.returncode, ran), (2, []))
+        self.assertIn("cannot be created", result.stderr)
+
+    def test_no_pipeline_sets_the_folder(self):
+        for path in (REPO / ".woodpecker").glob("*.yml"):
+            self.assertNotIn("TLC_PASSED_DIR", path.read_text(encoding="utf-8"), path.name)
 
 
 def real_java() -> str | None:

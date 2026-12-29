@@ -8,9 +8,11 @@ per-config deltas under `configs`.
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import json
 import os
+import platform
 import re
 import sys
 import tempfile
@@ -701,6 +703,135 @@ def module_imports(modules: list[Path]) -> set[str]:
     return names
 
 
+# --- Reusing a check that already passed (TLC_PASSED_DIR in check-tla-specs.sh). ---
+# A wrong reuse is worse than a repeated check, so every doubt raises NotReusable and TLC runs.
+
+# Modules inside tla2tools.jar whose results depend only on the model. Randomization, Toolbox and
+# RealTime are left out: a model that uses them is always checked.
+STANDARD_MODULES = {"Bags", "FiniteSets", "Integers", "Naturals", "Reals", "Sequences", "TLC"}
+# Operators of the TLC module that can differ between two runs of the same model.
+VARIABLE_OPERATORS = re.compile(rb"\b(RandomElement|JavaTime|TLCGet|TLCSet)\b")
+# Java reads extra options, including agents and class paths, from these.
+JAVA_OPTION_VARIABLES = ("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "OPENJ9_JAVA_OPTIONS",
+                         "IBM_JAVA_OPTIONS")
+LOCALE_VARIABLES = ("LC_ALL", "LC_CTYPE", "LANG")
+PARSED_FILE = re.compile(r"^Parsing file (.+)\.tla$", re.MULTILINE)
+
+
+class NotReusable(Exception):
+    """This check's inputs or result can't be trusted for reuse."""
+
+
+def fingerprint(config: Path, spec: str, search: list[Path], jar: Path, files: list[Path],
+                values: list[str]) -> tuple[str, str, set[str]]:
+    """(key, stamp, module names) of one check.
+
+    The key covers the content of every input and no location. `search` lists the folders TLC looks
+    in, in its order. The stamp also covers each file's identity and change time, to notice a file
+    that changed during a run and was then changed back.
+    """
+    for name in JAVA_OPTION_VARIABLES:
+        if os.environ.get(name):
+            raise NotReusable(f"{name} is set")
+    # The jar's manifest puts this file on the class path, where it can replace operators.
+    if os.path.lexists(jar.parent / "CommunityModules.jar"):
+        raise NotReusable("CommunityModules.jar is beside tla2tools.jar")
+
+    inputs: list[list[Any]] = [["values", *values], ["system", platform.system(), platform.machine()]]
+    inputs += [[name, os.environ.get(name)] for name in LOCALE_VARIABLES]
+    stamps = []
+
+    def content(label: str, path: Path) -> bytes:
+        with path.open("rb") as handle:
+            data = handle.read()
+            info = os.fstat(handle.fileno())
+        inputs.append([label, hashlib.sha256(data).hexdigest()])
+        stamps.append([label, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns])
+        return data
+
+    # TLC tries the config's own folder first, even for a name imported by a module in base/, so
+    # follow names, not module_file()'s paths. Every file that could answer to a name counts, in
+    # search order. That includes one that would hide a standard module.
+    def candidates(name: str) -> list[tuple[int, Path]]:
+        found = [(index, folder / f"{name}.tla") for index, folder in enumerate(search)]
+        return [(index, path) for index, path in found if os.path.lexists(path)]
+
+    try:
+        for index, path in enumerate([jar, *files]):
+            content(f"file {index}", path)
+        texts = [content("config", config)]
+        _, imports = module_dependencies(
+            [f"{spec}.tla"], lambda path: bool(candidates(Path(path).stem)),
+            lambda path: "\n".join(file.read_text(encoding="utf-8")
+                                   for _, file in candidates(Path(path).stem)))
+        names = imports | {spec}
+        for name in sorted(names | STANDARD_MODULES):
+            found = candidates(name)
+            if not found and name not in STANDARD_MODULES:
+                raise NotReusable(f"module {name} was not found")
+            texts += [content(f"module {index} {name}", path) for index, path in found]
+    except (OSError, UnicodeError) as exc:
+        raise NotReusable(f"an input could not be read: {exc}") from exc
+    for text in texts:
+        if match := VARIABLE_OPERATORS.search(text):
+            raise NotReusable(f"it mentions {match[0].decode()}, which can differ between runs")
+
+    def digest(value: Any) -> str:
+        return hashlib.sha256(json.dumps(value).encode("utf-8")).hexdigest()
+
+    return digest(inputs), digest(stamps), names
+
+
+def read_passed(folder: Path, key: str) -> dict[str, str] | None:
+    """The saved pass for `key`, or None when there is none or the file is damaged."""
+    try:
+        record = json.loads((folder / f"{key}.json").read_text(encoding="utf-8"))
+        if set(record) != {"key", "passed", "got", "states"} or record["key"] != key:
+            return None
+        if not all(isinstance(value, str) and value.isprintable() for value in record.values()):
+            return None
+        datetime.datetime.strptime(record["passed"], "%Y-%m-%d %H:%M:%S UTC")
+        return record
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def save_passed(folder: Path, key: str, names: set[str], logs: list[Path], got: str, states: str) -> None:
+    """Save a pass, once TLC's own logs confirm that the fingerprint covers every module it read."""
+    for log in logs:
+        parsed = {re.split(r"[/\\]", path)[-1] for path in
+                  PARSED_FILE.findall(log.read_text(encoding="utf-8", errors="replace"))}
+        if not parsed:
+            raise NotReusable("TLC's log does not list the modules it read")
+        if unknown := sorted(parsed - names - STANDARD_MODULES):
+            raise NotReusable(f"TLC also read {', '.join(unknown)}")
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    dest = folder / f"{key}.json"
+    dest.unlink(missing_ok=True)  # Only a damaged file can be here, or the same pass from another run.
+    _atomic_write_if_changed(dest, json.dumps(
+        {"key": key, "passed": now, "got": got, "states": states}) + "\n")
+
+
+def passed_command(args: argparse.Namespace) -> int:
+    """`lookup` prints the fingerprint, then any saved pass. `save` needs that same fingerprint."""
+    try:
+        key, stamp, names = fingerprint(args.config, args.spec, args.search, args.jar, args.file, args.value)
+        if args.cmd == "lookup":
+            record = read_passed(args.folder, key)
+            print(f"{key}:{stamp}")
+            if record:
+                print("\t".join((record["passed"], record["got"], record["states"])))
+        elif f"{key}:{stamp}" != args.before:
+            raise NotReusable("an input changed during the check")
+        else:
+            save_passed(args.folder, key, names, args.log, args.got, args.states)
+    except (NotReusable, OSError, ValueError) as exc:
+        print(f"check-tla-specs: {'not reusing' if args.cmd == 'lookup' else 'not saving'} "
+              f"a result for {args.name}: {exc}", file=sys.stderr)
+        return 3
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -711,7 +842,25 @@ def main(argv: list[str] | None = None) -> int:
     p_resolve.add_argument("--out-dir", type=Path, help="Materialize manifest configs into this directory")
     p_resolve.add_argument("targets", nargs="+")
 
+    for command in ("lookup", "save"):
+        p_passed = sub.add_parser(command, help=f"{command} a saved pass of one TLC check")
+        p_passed.add_argument("--folder", type=Path, required=True, help="where passes are saved")
+        p_passed.add_argument("--name", required=True, help="the config, for messages only")
+        p_passed.add_argument("--config", type=Path, required=True)
+        p_passed.add_argument("--spec", required=True)
+        p_passed.add_argument("--jar", type=Path, required=True)
+        p_passed.add_argument("--search", type=Path, action="append", required=True)
+        p_passed.add_argument("--file", type=Path, action="append", default=[])
+        p_passed.add_argument("--value", action="append", default=[])
+        if command == "save":
+            p_passed.add_argument("--before", required=True, help="what lookup printed before the run")
+            p_passed.add_argument("--log", type=Path, action="append", required=True)
+            p_passed.add_argument("--got", required=True)
+            p_passed.add_argument("--states", required=True)
+
     args = parser.parse_args(argv)
+    if args.cmd in ("lookup", "save"):
+        return passed_command(args)
     try:
         modules, configs, skipped = resolve_targets(args.targets, args.specs_root, args.tier)
         if args.out_dir is not None:
