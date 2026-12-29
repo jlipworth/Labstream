@@ -54,6 +54,7 @@ final class TimelineReporter {
     private var listen = Listen()
     private var isSendInFlight = false
     private var sendCoalescer = TimelineSendCoalescer<PendingSend>()
+    /// Lives as long as the reporter, so a reopened stream does not count as another play.
     private var mediaBrowserStartAuthority = MediaBrowserPlaybackStartAuthority()
     /// Where the attempt played to its end; nil unless that end was its final stop.
     private var endedAtMs: Int?
@@ -121,8 +122,7 @@ final class TimelineReporter {
     /// A stream is being loaded. After a final stop this is a new attempt (Retry, or a seek or
     /// quality change after the end); a reload in mid-attempt changes nothing.
     func beginAttempt() {
-        // The replacement stream has a new server session, but it is still the same viewing.
-        if resumeReporting() { mediaBrowserStartAuthority.beginLaterAttempt() }
+        resumeReporting()
     }
 
     /// The item played to its end: send this attempt's final stop.
@@ -140,14 +140,12 @@ final class TimelineReporter {
         report(state: .playing, force: true, positionMs: positionMs)
     }
 
-    @discardableResult
-    private func resumeReporting() -> Bool {
+    private func resumeReporting() {
         endedAtMs = nil
-        guard sendCoalescer.beginAttempt() else { return false }
+        guard sendCoalescer.beginAttempt() else { return }
         lastTimelineState = nil
         lastReportedSessionKey = nil
         lastReportedSecond = -1
-        return true
     }
 
     private var currentPositionMs: Int {
@@ -350,8 +348,7 @@ final class TimelineReporter {
                                                                     state: state,
                                                                     positionMs: positionMs) else { return }
                     try await mediaBrowserProgressExecutor.send(pending.request)
-                    mediaBrowserStartAuthority.recordAccepted(event: pending.event,
-                                                              sessionKey: session.sessionKey)
+                    mediaBrowserStartAuthority.recordAccepted(event: pending.event)
                 case .mediaBrowserMarkPlayed(let request, let executor):
                     _ = try await executor.send(request)
                 }
@@ -369,8 +366,7 @@ final class TimelineReporter {
                                              state: TimelineRequest.State,
                                              positionMs: Int) -> (request: URLRequest,
                                                                   event: MediaBrowserPlaybackProgressEvent)? {
-        let sessionKey = session.sessionKey
-        let event = mediaBrowserStartAuthority.event(for: state, sessionKey: sessionKey)
+        let event = mediaBrowserStartAuthority.event(for: state)
         do {
             let request = try session.request(for: event,
                                               positionMs: positionMs,
