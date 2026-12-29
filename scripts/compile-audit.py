@@ -232,8 +232,10 @@ def measure(command: list[str], *, cwd: pathlib.Path, log: pathlib.Path,
             variant: str, commit: str, pair_order: int, group: str, lane: str,
             scenario: str, repetition: int, dd: pathlib.Path | None,
             env: dict[str, str] | None = None) -> dict[str, object]:
+    # Outside /usr/bin/time, so the limiter is not part of the measurement.
+    limit = [sys.executable, str(ROOT / "scripts/limit-test-run.py"), "--"] if scenario == "test_coverage" else []
     with log.open("w") as output:
-        result = subprocess.run(["/usr/bin/time", "-lp", *command], cwd=cwd,
+        result = subprocess.run([*limit, "/usr/bin/time", "-lp", *command], cwd=cwd,
                                 stdout=output, stderr=subprocess.STDOUT, text=True, env=env)
     make_log_private(log)
     text = log.read_text(errors="replace")

@@ -33,6 +33,7 @@
     "pmskit-correctness": {
       "kind": "correctness",
       "command": [
+        "scripts/limit-test-run.py", "--",
         "swift", "test", "--package-path", "PMSKit",
         "--skip", "Live.*ProbeTests"
       ]
@@ -244,6 +245,7 @@
         "-destination", "platform=macOS,arch=arm64",
         "-derivedDataPath", "{output_dir}/macos-hosted",
         "-skip-testing:LabstreamMacTests/DebugPlexBrowseProbeTests",
+        "-collect-test-diagnostics", "never",
         "test", "CODE_SIGNING_ALLOWED=NO", "-enableCodeCoverage", "NO",
         "CODE_SIGN_ENTITLEMENTS=Config/LabstreamMacDevelopment.entitlements"
       ]

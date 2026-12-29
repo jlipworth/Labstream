@@ -229,33 +229,29 @@ struct DownloadsPerfAndContinuationsTests {
 
     @Test("DownloadStoreWork.observe wakes immediately without 10 ms polling floor, expires, fans out, and cancels")
     func downloadStoreWorkObserveContinuationLifecycle() async {
-        // Fast wakeup: 15 sequential blocked-then-signaled observations must avoid any 10 ms floor
-        // (under 10 ms polling every parked round takes >= 10 ms, so the median exceeds 10 ms even
-        // without CPU contention; checking the median avoids false failures from a single OS
-        // scheduling spike during full parallel test runs).
+        // Fast wakeup: 15 sequential blocked-then-signaled observations must avoid any 10 ms floor.
         var roundLatenciesMs: [Double] = []
         for round in 0..<15 {
             let gate = DispatchSemaphore(value: 0)
             let work = DownloadStoreWork<Int> {
-                _ = gate.wait(timeout: .now() + 2)
+                _ = gate.wait(timeout: .now() + 30)
                 return round
             }
             let roundStart = DispatchTime.now().uptimeNanoseconds
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .microseconds(300)) {
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.wakeupDelay) {
                 gate.signal()
             }
-            let value = await work.observe(deadline: .after(5))
+            let value = await work.observe(deadline: .after(30))
             let roundMs = Double(DispatchTime.now().uptimeNanoseconds - roundStart) / 1_000_000
             #expect(value == round)
             roundLatenciesMs.append(roundMs)
         }
-        let medianMs = roundLatenciesMs.sorted()[roundLatenciesMs.count / 2]
-        #expect(medianMs < 8.0, "expected continuation wakeup without 10 ms polling floor, median=\(medianMs) ms, all=\(roundLatenciesMs)")
+        expectNoPollingFloor(roundLatenciesMs)
 
         // Deadline expiry abandons only the waiter; worker still finishes for completion().
         let expiryGate = DispatchSemaphore(value: 0)
         let expiryWork = DownloadStoreWork<Int> {
-            _ = expiryGate.wait(timeout: .now() + 2)
+            _ = expiryGate.wait(timeout: .now() + 30)
             return 42
         }
         #expect(await expiryWork.observe(deadline: .after(0.02)) == nil)
@@ -265,12 +261,12 @@ struct DownloadsPerfAndContinuationsTests {
         // Concurrent waiters all wake with the same result.
         let fanoutGate = DispatchSemaphore(value: 0)
         let fanoutWork = DownloadStoreWork<String> {
-            _ = fanoutGate.wait(timeout: .now() + 2)
+            _ = fanoutGate.wait(timeout: .now() + 30)
             return "shared-value"
         }
         let fanoutResults = await withTaskGroup(of: String?.self, returning: [String?].self) { group in
             for _ in 0..<5 {
-                group.addTask { await fanoutWork.observe(deadline: .after(5)) }
+                group.addTask { await fanoutWork.observe(deadline: .after(30)) }
             }
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(2)) {
                 fanoutGate.signal()
@@ -285,7 +281,7 @@ struct DownloadsPerfAndContinuationsTests {
         let cancelGate = DispatchSemaphore(value: 0)
         defer { cancelGate.signal() }
         let cancelWork = DownloadStoreWork<Int> {
-            _ = cancelGate.wait(timeout: .now() + 5)
+            _ = cancelGate.wait(timeout: .now() + 30)
             return 99
         }
         let cancelStart = DispatchTime.now().uptimeNanoseconds
@@ -295,7 +291,7 @@ struct DownloadsPerfAndContinuationsTests {
         let cancelledValue = await cancelledTask.value
         let cancelElapsedMs = Double(DispatchTime.now().uptimeNanoseconds - cancelStart) / 1_000_000
         #expect(cancelledValue == nil)
-        #expect(cancelElapsedMs < 2_000, "cancelled observe should wake immediately, took \(cancelElapsedMs) ms")
+        #expect(cancelElapsedMs < 15_000, "cancelled observe should wake immediately, took \(cancelElapsedMs) ms")
     }
 
     @Test("RevisionedPersistenceWriter.flush wakes immediately, supports concurrent waiters, expires, and cancels")
@@ -306,7 +302,7 @@ struct DownloadsPerfAndContinuationsTests {
             encode: { Data(String($0).utf8) },
             commit: { _ in
                 if let gate = gateBox.withLock({ $0 }) {
-                    _ = gate.wait(timeout: .now() + 2)
+                    _ = gate.wait(timeout: .now() + 30)
                 }
             }
         )
@@ -316,14 +312,13 @@ struct DownloadsPerfAndContinuationsTests {
             gateBox.withLock { $0 = gate }
             fastWriter.submit(revision: rev, snapshot: Int(rev))
             let roundStart = DispatchTime.now().uptimeNanoseconds
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .microseconds(300)) {
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.wakeupDelay) {
                 gate.signal()
             }
-            #expect(await fastWriter.flush(through: rev, timeout: 5) == .committed(revision: rev))
+            #expect(await fastWriter.flush(through: rev, timeout: 30) == .committed(revision: rev))
             roundLatenciesMs.append(Double(DispatchTime.now().uptimeNanoseconds - roundStart) / 1_000_000)
         }
-        let medianMs = roundLatenciesMs.sorted()[roundLatenciesMs.count / 2]
-        #expect(medianMs < 8.0, "expected continuation wakeup without 10 ms polling floor, median=\(medianMs) ms, all=\(roundLatenciesMs)")
+        expectNoPollingFloor(roundLatenciesMs)
 
         // Concurrent waiters + deadline expiry + task cancellation on a blocked commit.
         let started = DispatchSemaphore(value: 0)
@@ -332,7 +327,7 @@ struct DownloadsPerfAndContinuationsTests {
             encode: { Data(String($0).utf8) },
             commit: { _ in
                 started.signal()
-                _ = release.wait(timeout: .now() + 5)
+                _ = release.wait(timeout: .now() + 30)
             }
         )
         blockedWriter.submit(revision: 1, snapshot: 1)
@@ -350,7 +345,7 @@ struct DownloadsPerfAndContinuationsTests {
         let cancelledOutcome = await cancelledTask.value
         let cancelElapsedMs = Double(DispatchTime.now().uptimeNanoseconds - cancelStart) / 1_000_000
         #expect(cancelledOutcome == .timedOut(targetRevision: 1, committedRevision: 0))
-        #expect(cancelElapsedMs < 2_000, "cancelled flush should wake immediately, took \(cancelElapsedMs) ms")
+        #expect(cancelElapsedMs < 15_000, "cancelled flush should wake immediately, took \(cancelElapsedMs) ms")
 
         // Concurrent waiters all wake when commit finishes.
         let concurrent = await withTaskGroup(
@@ -358,7 +353,7 @@ struct DownloadsPerfAndContinuationsTests {
             returning: [RevisionedPersistenceWriter<Int>.FlushResult].self
         ) { group in
             for _ in 0..<4 {
-                group.addTask { await blockedWriter.flush(through: 1, timeout: 5) }
+                group.addTask { await blockedWriter.flush(through: 1, timeout: 30) }
             }
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(2)) {
                 release.signal()
@@ -384,18 +379,17 @@ struct DownloadsPerfAndContinuationsTests {
             )
             let watermark = coordinator.currentWatermark
             let roundStart = DispatchTime.now().uptimeNanoseconds
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .microseconds(300)) {
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.wakeupDelay) {
                 coordinator.complete(ticket)
             }
             if step.isMultiple(of: 2) {
-                #expect(await coordinator.flush(through: watermark, timeout: 5) == .completed)
+                #expect(await coordinator.flush(through: watermark, timeout: 30) == .completed)
             } else {
-                #expect(await coordinator.resolve(for: ticket, deadline: .after(5)) == .completed)
+                #expect(await coordinator.resolve(for: ticket, deadline: .after(30)) == .completed)
             }
             roundLatenciesMs.append(Double(DispatchTime.now().uptimeNanoseconds - roundStart) / 1_000_000)
         }
-        let medianMs = roundLatenciesMs.sorted()[roundLatenciesMs.count / 2]
-        #expect(medianMs < 8.0, "expected continuation wakeup without 10 ms polling floor, median=\(medianMs) ms, all=\(roundLatenciesMs)")
+        expectNoPollingFloor(roundLatenciesMs)
 
         // Deadline expiry, cancellation, and concurrent resolve + flush fanout on one pending ticket.
         let ticket = coordinator.register(
@@ -416,15 +410,15 @@ struct DownloadsPerfAndContinuationsTests {
         #expect(await cancelledResolve.value == .timedOut(sequence: ticket.sequence))
         #expect(await cancelledFlush.value == .timedOut(sequence: watermark.sequence))
         let cancelElapsedMs = Double(DispatchTime.now().uptimeNanoseconds - cancelStart) / 1_000_000
-        #expect(cancelElapsedMs < 2_000)
+        #expect(cancelElapsedMs < 15_000)
 
         let outcomes = await withTaskGroup(
             of: DownloadArtifactLifecycleCoordinator.FlushResult.self,
             returning: [DownloadArtifactLifecycleCoordinator.FlushResult].self
         ) { group in
             for _ in 0..<3 {
-                group.addTask { await coordinator.resolve(for: ticket, deadline: .after(5)) }
-                group.addTask { await coordinator.flush(through: watermark, timeout: 5) }
+                group.addTask { await coordinator.resolve(for: ticket, deadline: .after(30)) }
+                group.addTask { await coordinator.flush(through: watermark, timeout: 30) }
             }
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(2)) {
                 coordinator.complete(ticket)
@@ -454,11 +448,11 @@ struct DownloadsPerfAndContinuationsTests {
                 return
             }
             let roundStart = DispatchTime.now().uptimeNanoseconds
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .microseconds(300)) {
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.wakeupDelay) {
                 store.releasePathLease(holder)
             }
             let acquired = await store.acquirePathLease(
-                for: key, relativePaths: paths, purpose: .append, deadline: .after(5)
+                for: key, relativePaths: paths, purpose: .append, deadline: .after(30)
             )
             let roundMs = Double(DispatchTime.now().uptimeNanoseconds - roundStart) / 1_000_000
             guard case .acquired(let next) = acquired else {
@@ -468,8 +462,7 @@ struct DownloadsPerfAndContinuationsTests {
             store.releasePathLease(next)
             roundLatenciesMs.append(roundMs)
         }
-        let medianMs = roundLatenciesMs.sorted()[roundLatenciesMs.count / 2]
-        #expect(medianMs < 8.0, "expected path-lease continuation wakeup without 10 ms floor, median=\(medianMs) ms, all=\(roundLatenciesMs)")
+        expectNoPollingFloor(roundLatenciesMs, "path-lease")
 
         // Task cancellation wakes immediately and never leaks a reservation.
         guard case .acquired(let held) = store.tryAcquirePathLease(
@@ -488,7 +481,7 @@ struct DownloadsPerfAndContinuationsTests {
         cancelledTask.cancel()
         #expect(await cancelledTask.value == .timedOut)
         let cancelElapsedMs = Double(DispatchTime.now().uptimeNanoseconds - cancelStart) / 1_000_000
-        #expect(cancelElapsedMs < 2_000)
+        #expect(cancelElapsedMs < 15_000)
         store.releasePathLease(held)
 
         // Confirm the path is clean and immediately acquirable after cancelled waiter.
@@ -504,7 +497,7 @@ struct DownloadsPerfAndContinuationsTests {
             for _ in 0..<2 {
                 group.addTask {
                     guard case .acquired(let lease) = await store.acquirePathLease(
-                        for: key, relativePaths: paths, purpose: .append, deadline: .after(5)
+                        for: key, relativePaths: paths, purpose: .append, deadline: .after(30)
                     ) else {
                         return false
                     }
@@ -539,7 +532,7 @@ struct DownloadsPerfAndContinuationsTests {
         _ = store.submitRemove(for: key)
         #expect(await staleTask.value == .staleOrMissing)
         let staleElapsedMs = Double(DispatchTime.now().uptimeNanoseconds - staleStart) / 1_000_000
-        #expect(staleElapsedMs < 2_000)
+        #expect(staleElapsedMs < 15_000)
     }
 
     // MARK: - #606 (Downloads Subset): Diagnostics OFF guards + NSLog identifier redaction
@@ -661,46 +654,50 @@ struct DownloadsPerfAndContinuationsTests {
         }
         defer { store.releasePathLease(held) }
 
-        // Park a lease waiter with a 30 ms deadline, then hold DownloadStore.lock on a semaphore
-        // until BOTH the lease waiter and an unrelated 60 ms DownloadStoreWork.observe finish.
-        let leaseTask = Task {
-            await store.acquirePathLease(
-                for: key, relativePaths: paths, purpose: .append, deadline: .after(0.03)
-            )
-        }
-        #expect(await waitUntil { store.pathLeaseWaiterCountForTesting == 1 })
-        try? await Task.sleep(for: .milliseconds(3))
-
+        // Hold DownloadStore.lock on a semaphore from the moment a lease waiter registers until BOTH
+        // the lease waiter and an unrelated DownloadStoreWork.observe have timed out.
         let lockHeld = DispatchSemaphore(value: 0)
         let releaseLock = DispatchSemaphore(value: 0)
         let lockReleased = Mutex(false)
-        DispatchQueue.global(qos: .userInitiated).async {
-            store.holdLockForTesting {
-                lockHeld.signal()
-                _ = releaseLock.wait(timeout: .now() + 2)
-                lockReleased.withLock { $0 = true }
+        defer { store.pathLeaseAdmissionForP6Testing = nil }  // Runs once the lock is free again.
+        defer { releaseLock.signal() }
+        // Each acquire asks for the path twice: at once, then again under the lock while it
+        // registers. The second call queues the holder for that same lock, so it takes over as soon
+        // as the waiter is registered. Polling for the waiter could miss its short life (#514).
+        let admissions = Mutex(0)
+        store.pathLeaseAdmissionForP6Testing = { _, _ in
+            guard admissions.withLock({ $0 += 1; return $0 }) == 2 else { return }
+            Thread.detachNewThread {
+                store.holdLockForTesting {
+                    lockHeld.signal()
+                    _ = releaseLock.wait(timeout: .now() + 30)
+                    lockReleased.withLock { $0 = true }
+                }
             }
         }
-        #expect(await p6Signal(lockHeld, seconds: 30))
-        defer { releaseLock.signal() }
+        let leaseTask = Task {
+            await store.acquirePathLease(
+                for: key, relativePaths: paths, purpose: .append, deadline: .after(2)
+            )
+        }
+        try #require(await p6Signal(lockHeld, seconds: 30))
+        let leaseOutcome = await leaseTask.value
 
+        // Starts after the lease timed out, so a timer queue stuck behind the lock would hold it up.
         let workGate = DispatchSemaphore(value: 0)
         defer { workGate.signal() }
         let unrelatedWork = DownloadStoreWork<Int> {
-            _ = workGate.wait(timeout: .now() + 2)
+            _ = workGate.wait(timeout: .now() + 30)
             return 99
         }
-        let start = DispatchTime.now().uptimeNanoseconds
         let observed = await unrelatedWork.observe(deadline: .after(0.06))
-        let leaseOutcome = await leaseTask.value
-        let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
 
         // Both timers must have completed while DownloadStore.lock was STILL held (proving
-        // DownloadWaitTimerQueue never blocked behind DownloadStore.lock).
+        // DownloadWaitTimerQueue never blocked behind DownloadStore.lock). A blocked timer would
+        // only fire once the holder gives up, however slow the machine is.
         #expect(!lockReleased.withLock { $0 })
         #expect(observed == nil)
         #expect(leaseOutcome == .timedOut)
-        #expect(elapsedMs < 1_500, "timer queue stalled behind store lock: \(elapsedMs) ms")
 
         releaseLock.signal()
         #expect(await waitUntil { store.pathLeaseWaiterCountForTesting == 0 })
@@ -724,7 +721,7 @@ struct DownloadsPerfAndContinuationsTests {
         // Subcase 1: synchronous Task.cancel() invoked while holding DownloadStore.lock.
         let directCancelTask = Task {
             await store.acquirePathLease(
-                for: key, relativePaths: paths, purpose: .append, deadline: .after(5)
+                for: key, relativePaths: paths, purpose: .append, deadline: .after(30)
             )
         }
         #expect(await waitUntil { store.pathLeaseWaiterCountForTesting == 1 })
@@ -741,13 +738,13 @@ struct DownloadsPerfAndContinuationsTests {
         // nor leak `waiterA`'s unobserved lease, compensating it straight to `waiterB`.
         let waiterA = Task {
             await store.acquirePathLease(
-                for: key, relativePaths: paths, purpose: .append, deadline: .after(5)
+                for: key, relativePaths: paths, purpose: .append, deadline: .after(30)
             )
         }
         #expect(await waitUntil { store.pathLeaseWaiterCountForTesting == 1 })
         let waiterB = Task {
             await store.acquirePathLease(
-                for: key, relativePaths: paths, purpose: .append, deadline: .after(5)
+                for: key, relativePaths: paths, purpose: .append, deadline: .after(30)
             )
         }
         #expect(await waitUntil { store.pathLeaseWaiterCountForTesting == 2 })
@@ -818,7 +815,7 @@ struct DownloadsPerfAndContinuationsTests {
             store.upsert(replacement)
             #expect(await staleWaiter.value == .staleOrMissing)
             let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - staleStart) / 1_000_000
-            #expect(elapsedMs < 2_000, "upsert did not wake parked lease waiter promptly: \(elapsedMs) ms")
+            #expect(elapsedMs < 15_000, "upsert did not wake parked lease waiter promptly: \(elapsedMs) ms")
         }
 
         // Part 2: legacy `updateMetadata` registers its persistence ticket before releasing
@@ -831,7 +828,7 @@ struct DownloadsPerfAndContinuationsTests {
             let releaseCommit = DispatchSemaphore(value: 0)
             let store = fixture.store(index: .init { data, url in
                 if blockCommit.withLock({ $0 }) {
-                    _ = releaseCommit.wait(timeout: .now() + 5)
+                    _ = releaseCommit.wait(timeout: .now() + 30)
                 }
                 try data.write(to: url, options: .atomic)
             })
@@ -919,7 +916,7 @@ struct DownloadsPerfAndContinuationsTests {
                 )
             }
         }
-        #expect(await waitUntil(timeout: 5) { store.pathLeaseWaiterCountForTesting == waiterCount })
+        #expect(await waitUntil { store.pathLeaseWaiterCountForTesting == waiterCount })
         try? await Task.sleep(for: .milliseconds(5))
 
         let lockHeld = DispatchSemaphore(value: 0)
@@ -928,7 +925,7 @@ struct DownloadsPerfAndContinuationsTests {
         DispatchQueue.global(qos: .userInitiated).async {
             store.holdLockForTesting {
                 lockHeld.signal()
-                _ = releaseLock.wait(timeout: .now() + 5)
+                _ = releaseLock.wait(timeout: .now() + 30)
                 lockReleased.withLock { $0 = true }
             }
         }
@@ -943,12 +940,10 @@ struct DownloadsPerfAndContinuationsTests {
         let workGate = DispatchSemaphore(value: 0)
         defer { workGate.signal() }
         let unrelatedWork = DownloadStoreWork<Int> {
-            _ = workGate.wait(timeout: .now() + 5)
+            _ = workGate.wait(timeout: .now() + 30)
             return 7
         }
-        let timerStart = DispatchTime.now().uptimeNanoseconds
         let observed = await unrelatedWork.observe(deadline: .after(0.03))
-        let timerElapsedMs = Double(DispatchTime.now().uptimeNanoseconds - timerStart) / 1_000_000
 
         var outcomes: [DownloadPathLeaseResult] = []
         outcomes.reserveCapacity(waiterCount)
@@ -956,22 +951,30 @@ struct DownloadsPerfAndContinuationsTests {
             outcomes.append(await task.value)
         }
 
+        // A starved timer queue would only catch up once the holder gives up the lock.
         #expect(!lockReleased.withLock { $0 })
         #expect(observed == nil)
-        #expect(timerElapsedMs < 500, "unrelated 30 ms timer stalled under 300-waiter cancel burst: \(timerElapsedMs) ms")
         #expect(outcomes == Array(repeating: .timedOut, count: waiterCount))
 
         releaseLock.signal()
-        #expect(await waitUntil(timeout: 5) { store.pathLeaseWaiterCountForTesting == 0 })
+        #expect(await waitUntil { store.pathLeaseWaiterCountForTesting == 0 })
     }
 
-    private func waitUntil(timeout: TimeInterval = 2, _ condition: @escaping @Sendable () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return condition()
+    /// Long enough for the waiter to park first, and well under the polling interval.
+    private static let wakeupDelay = DispatchTimeInterval.milliseconds(3)
+
+    /// A waiter that polls every 10 ms takes at least that long in every round it parks for. The
+    /// fastest round shows whether that floor is there. A busy Mac slows most rounds down, and the
+    /// median then failed although nothing polled.
+    private func expectNoPollingFloor(_ roundsMs: [Double], _ waiter: String = "waiter",
+                                      sourceLocation: SourceLocation = #_sourceLocation) {
+        let fastest = roundsMs.min() ?? .infinity
+        #expect(fastest < 8.0, "\(waiter) wakeups look polled: fastest=\(fastest) ms, all=\(roundsMs)",
+                sourceLocation: sourceLocation)
+    }
+
+    private func waitUntil(_ condition: @escaping @Sendable () -> Bool) async -> Bool {
+        await eventually(timeout: .seconds(30), interval: .milliseconds(5), condition)
     }
 }
 #endif

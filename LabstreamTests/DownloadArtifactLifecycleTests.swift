@@ -62,14 +62,14 @@ struct DownloadArtifactLifecycleTests {
             key: key, generation: 1, intentID: UUID(),
             preparedRevision: .init(revision: 1))
         let watermark = coordinator.currentWatermark
-        async let first = coordinator.flush(through: watermark, timeout: 1)
-        async let second = coordinator.flush(through: watermark, timeout: 1)
+        // Only the failure below may end these waits. The limit just stops a broken test (#766).
+        async let first = coordinator.flush(through: watermark, timeout: 30)
+        async let second = coordinator.flush(through: watermark, timeout: 30)
+        // Lets both waits park first. A wait that starts later sees the same failure at once.
         try await Task.sleep(for: .milliseconds(10))
         coordinator.failArtifact(ticket, errorType: "Injected")
         let results = await [first, second]
-        #expect(results.allSatisfy {
-            $0 == .failed(.artifact(errorType: "Injected"))
-        })
+        #expect(results == Array(repeating: .failed(.artifact(errorType: "Injected")), count: 2))
     }
 
     @Test func ticketWaitIsNotMisattributedEarlierFailure() throws {
@@ -221,7 +221,7 @@ struct DownloadArtifactLifecycleTests {
                 Issue.record("submission rejected")
                 return
             }
-            #expect(await signal(writeStarted, timeout: 1))
+            #expect(await signal(writeStarted))
             #expect(store.record(for: key)?.metadata?.resumeDataRelativePath == nil)
             releaseWrite.signal()
             #expect(await store.resolve(DownloadStore.AttemptResumeDataSubmission.accepted(ticket: ticket), deadline: .after(30)) == .applied)
@@ -271,7 +271,7 @@ struct DownloadArtifactLifecycleTests {
             let result = await store.flushLifecycleAndPersistence(
                 through: store.currentPersistenceTicket(),
                 artifactWatermark: watermark,
-                timeout: 1)
+                timeout: 30)
             guard case .committed = result else {
                 Issue.record("recovery flush failed: \(result)"); return
             }
@@ -305,7 +305,7 @@ struct DownloadArtifactLifecycleTests {
                     for: key, Data("second".utf8)) else {
                     Issue.record("second submission rejected"); return
                 }
-                guard await signal(seam.retried, timeout: 2) else {
+                guard await signal(seam.retried) else {
                     Issue.record("successor submission never restarted the failed head"); return
                 }
                 #expect(await store.resolve(DownloadStore.AttemptResumeDataSubmission.accepted(ticket: second), deadline: .after(30)) == .applied)
@@ -317,7 +317,7 @@ struct DownloadArtifactLifecycleTests {
                 guard case .accepted(_, let clear) = store.submitClearResumeData(for: key) else {
                     Issue.record("clear submission rejected"); return
                 }
-                guard await signal(seam.retried, timeout: 2) else {
+                guard await signal(seam.retried) else {
                     Issue.record("clear submission never restarted the failed head"); return
                 }
                 #expect(await store.resolveArtifact(clear, deadline: .after(30)) == .completed)
@@ -337,7 +337,7 @@ struct DownloadArtifactLifecycleTests {
                   case .accepted(_, let clear) = store.submitClearResumeData(for: key) else {
                 Issue.record("queue submission failed"); return
             }
-            #expect(await signal(gate.started, timeout: 1))
+            #expect(await signal(gate.started))
             gate.release.signal()
             #expect(await store.resolve(DownloadStore.AttemptResumeDataSubmission.accepted(ticket: replace), deadline: .after(30)) == .applied)
             #expect(await store.resolveArtifact(clear, deadline: .after(30)) == .completed)
@@ -359,7 +359,7 @@ struct DownloadArtifactLifecycleTests {
                     for: key, Data("second".utf8)) else {
                 Issue.record("queue submission failed"); return
             }
-            #expect(await signal(gate.started, timeout: 1))
+            #expect(await signal(gate.started))
             gate.release.signal()
             #expect(await store.resolve(DownloadStore.AttemptResumeDataSubmission.accepted(ticket: first), deadline: .after(30)) == .applied)
             #expect(await store.resolve(DownloadStore.AttemptResumeDataSubmission.accepted(ticket: second), deadline: .after(30)) == .applied)
@@ -390,7 +390,7 @@ struct DownloadArtifactLifecycleTests {
                     for: key, Data("first".utf8)) else {
                 Issue.record("seed/first submission failed"); return
             }
-            #expect(await signal(gate.started, timeout: 1))
+            #expect(await signal(gate.started))
             guard case .accepted = store.submitResumeData(
                 for: key, Data("second".utf8)) else {
                 Issue.record("successor submission failed"); return
@@ -404,7 +404,7 @@ struct DownloadArtifactLifecycleTests {
             guard case .committed = await store.flushLifecycleAndPersistence(
                 through: store.currentPersistenceTicket(),
                 artifactWatermark: watermark,
-                timeout: 10) else {
+                timeout: 30) else {
                 Issue.record("head/successor retry did not drain"); return
             }
             #expect(store.resumeData(for: key) == Data("second".utf8))
@@ -427,7 +427,7 @@ struct DownloadArtifactLifecycleTests {
             guard case .accepted(_, let clear) = store.submitClearResumeData(for: key) else {
                 Issue.record("clear submission failed"); return
             }
-            #expect(await signal(removal.started, timeout: 1))
+            #expect(await signal(removal.started))
             removal.release.signal()
             guard case .failed(.persistence) = await store.resolveArtifact(clear, deadline: .after(30)) else {
                 Issue.record("expected terminal clear failure"); return
@@ -435,7 +435,7 @@ struct DownloadArtifactLifecycleTests {
             let watermark = store.currentArtifactLifecycleWatermark()
             guard case .committed = await store.flushLifecycleAndPersistence(
                 through: store.currentPersistenceTicket(), artifactWatermark: watermark,
-                timeout: 1) else {
+                timeout: 30) else {
                 Issue.record("restored clear did not drain"); return
             }
             #expect(store.record(for: key)?.metadata?.resumeDataRelativePath == nil)
@@ -458,17 +458,17 @@ struct DownloadArtifactLifecycleTests {
                 for: key, Data("first".utf8)) else {
                 Issue.record("first submission failed"); return
             }
-            #expect(await signal(removal.started, timeout: 1))
+            #expect(await signal(removal.started))
             guard case .accepted = store.submitResumeData(
                 for: key, Data("second".utf8)) else {
                 Issue.record("successor submission failed"); return
             }
             guard case .committed = await store.flushPersistence(
-                through: store.currentPersistenceTicket(), timeout: 1) else {
+                through: store.currentPersistenceTicket(), timeout: 30) else {
                 Issue.record("successor preparation did not commit"); return
             }
             removal.release.signal()
-            #expect(await signal(index.terminalStarted, timeout: 1))
+            #expect(await signal(index.terminalStarted))
             _ = store.currentArtifactLifecycleWatermark()
             try await Task.sleep(for: .milliseconds(30))
             #expect(removal.writeCount == 1)
@@ -481,7 +481,7 @@ struct DownloadArtifactLifecycleTests {
             guard case .committed = await store.flushLifecycleAndPersistence(
                 through: store.currentPersistenceTicket(),
                 artifactWatermark: retryWatermark,
-                timeout: 1) else {
+                timeout: 30) else {
                 Issue.record("restored head/successor did not drain"); return
             }
             #expect(store.resumeData(for: key) == Data("second".utf8))
@@ -616,13 +616,8 @@ struct DownloadArtifactLifecycleTests {
             .filter { $0.lastPathComponent.contains(".resume-") }
     }
 
-    private func signal(_ semaphore: DispatchSemaphore, timeout: TimeInterval) async -> Bool {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: semaphore.wait(
-                    timeout: .now() + timeout) == .success)
-            }
-        }
+    private func signal(_ semaphore: DispatchSemaphore) async -> Bool {
+        await p6Signal(semaphore, seconds: 30)
     }
 }
 

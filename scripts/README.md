@@ -247,6 +247,13 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   [iOS/iPadOS](../docs/MOBILE-IOS.md).
 - `run-bounded-command.py` and `bounded_process.py` — bound the lifetime of a command
   and its process group, including nested builds using an inherited Xcode lease.
+- `limit-test-run.py [--stall SECONDS] [--run SECONDS] -- COMMAND` — stops a test command when no
+  test starts or ends for too long, or when the whole run takes too long. It names the tests that
+  were running, cleans up and exits with 124. `xcodebuild-versioned.sh` uses it for every test
+  action. See [time limits](../docs/TESTING-STRATEGY.md#time-limits-for-test-runs).
+- `check-test-limits.py LANE` — proves those limits on a hosted lane with one XCTest and one Swift
+  Testing test that hang on purpose. Simulator lanes also need the lane's `--iphone-sim-id` or
+  `--tvos-sim-id`, and `--allow-simulator`.
 - `agent-simulator-common.sh` — helpers shared by the three simulator runners. The runners
   check simulator ownership and availability, collect screenshots, video and bounded logs,
   and write `run.json`. Passive launches compare the installed executable and Debug dylib
@@ -353,7 +360,9 @@ See [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers) f
   `--compare` with an earlier result to see what a change did.
 - `fixture-simulator-check.py` — runs the server-backed UI journeys on one worktree simulator. Needs
   `--allow-simulator` and always shuts the simulator down. The `*-ui-smoke` lanes run a few of them.
-- `fault_proxy.py` — a loopback proxy that fails, delays or redirects chosen requests to a fixture server. The
+- `playback-freezes.py` — lists the freezes, automatic quality changes and failures in an app diagnostic log.
+  See [Slow connections](../docs/TESTING-STRATEGY.md#slow-connections).
+- `fault_proxy.py` — a loopback proxy that fails, delays, slows or redirects chosen requests to a fixture server. The
   simulator check starts it. See [Failed and slow requests](../docs/TESTING-STRATEGY.md#failed-and-slow-requests).
 
 ## Opt-in live-server probes

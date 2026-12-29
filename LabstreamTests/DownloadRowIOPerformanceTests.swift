@@ -10,7 +10,7 @@ struct DownloadRowIOPerformanceTests {
     @Test func repeatedPresentationAndProgressReadsDoNotStat() async throws {
         let filesystem = DownloadPerformanceFileManager()
         let f = try await P7PlaybackFixture(status: .paused, fileManager: filesystem)
-        #expect(await f.store.resolve(f.store.submitResumeData(for: f.key, Data([1]), displayBytes: 600), deadline: .after(5)) == .applied)
+        #expect(await f.store.resolve(f.store.submitResumeData(for: f.key, Data([1]), displayBytes: 600), deadline: .after(30)) == .applied)
         _ = await f.store.updateMetadataAsync(for: f.key) { $0.sourcePartSize = 1_000 }
         f.manager.refreshRecords()
         for task in f.manager.resumePresenceWorkers.values { await task.value }
@@ -33,16 +33,34 @@ struct DownloadRowIOPerformanceTests {
         await f.finish()
     }
 
+    /// Holds the check that a resume file exists. Any refresh starts one, including a background
+    /// refresh the test did not ask for. Writing the file uses another seam, so it is never held.
+    private func holdingPresenceChecks(_ hold: P6Hold, except ignored: TestLockedBox<String?> = .init(nil))
+        -> DownloadStoreFilesystem {
+        DownloadStoreFilesystem(before: { operation, url in
+            let name = url.lastPathComponent
+            if operation == .stat, name.contains(".resume-"), name != ignored.value { hold.hit() }
+        })
+    }
+
     @Test func blobReplaceAndDeleteInvalidateExactGeneration() async throws {
-        let f = try await P7PlaybackFixture(status: .paused)
-        #expect(await f.store.resolve(f.store.submitResumeData(for: f.key, Data([1]), displayBytes: 600), deadline: .after(5)) == .applied)
+        let hold = P6Hold(limit: 30)
+        let firstFile = TestLockedBox<String?>(nil)
+        let f = try await P7PlaybackFixture(status: .paused,
+                                            filesystem: holdingPresenceChecks(hold, except: firstFile))
+        #expect(await f.store.resolve(f.store.submitResumeData(for: f.key, Data([1]), displayBytes: 600), deadline: .after(30)) == .applied)
         f.manager.refreshRecords()
         for task in f.manager.resumePresenceWorkers.values { await task.value }
         let first = try #require(f.store.resumePresenceIdentity(for: f.key))
         #expect(f.manager.cachedResumePresence(for: f.key))
-        #expect(await f.store.resolve(f.store.submitResumeData(for: f.key, Data([2]), displayBytes: 700), deadline: .after(5)) == .applied)
+        // With the check for the second file held, only the first file's result could be served (#514).
+        firstFile.withValue { $0 = first.relativePath }
+        hold.arm()
+        defer { hold.release.signal() }
+        #expect(await f.store.resolve(f.store.submitResumeData(for: f.key, Data([2]), displayBytes: 700), deadline: .after(30)) == .applied)
         #expect(f.store.resumePresenceIdentity(for: f.key) != first)
         #expect(!f.manager.cachedResumePresence(for: f.key))
+        hold.release.signal()
         f.manager.refreshRecords()
         for task in f.manager.resumePresenceWorkers.values { await task.value }
         #expect(f.manager.cachedResumePresence(for: f.key))
@@ -52,17 +70,19 @@ struct DownloadRowIOPerformanceTests {
     }
 
     @Test func heldResumeObservationCannotPublishForReplacement() async throws {
-        let filesystem = DownloadPerformanceFileManager()
-        let f = try await P7PlaybackFixture(status: .paused, fileManager: filesystem)
-        #expect(await f.store.resolve(f.store.submitResumeData(for: f.key, Data([1]), displayBytes: 600), deadline: .after(5)) == .applied)
-        filesystem.hold.arm()
+        let hold = P6Hold(limit: 30)
+        let f = try await P7PlaybackFixture(status: .paused, filesystem: holdingPresenceChecks(hold))
+        // Armed before the write, so a background refresh can't check the file first.
+        hold.arm()
+        defer { hold.release.signal() }
+        #expect(await f.store.resolve(f.store.submitResumeData(for: f.key, Data([1]), displayBytes: 600), deadline: .after(30)) == .applied)
         f.manager.refreshRecords()
-        _ = await filesystem.hold.acknowledgement.wait()
+        try #require(await hold.acknowledgement.wait(seconds: 30) == true)
         let workers = Array(f.manager.resumePresenceWorkers.values)
         let replacement = f.files.record("b", status: .paused, filename: "replacement.mp4")
         _ = await f.store.createAttemptOwnedRecordAsync(replacement, attemptID: replacement.attemptID!, replacing: f.key.attemptID)
         f.manager.refreshRecords()
-        filesystem.hold.release.signal()
+        hold.release.signal()
         for worker in workers { await worker.value }
         #expect(!f.manager.cachedResumePresence(for: f.key))
         #expect(f.manager.offlineLibrarySnapshot.rows.first?.attemptID == replacement.attemptID)
@@ -96,12 +116,10 @@ struct DownloadRowIOPerformanceTests {
 final class DownloadPerformanceFileManager: FileManager, @unchecked Sendable {
     let stats = TestLockedBox(0)
     let mainStats = TestLockedBox(0)
-    let hold = P6Hold()
     let attributeHold = P6Hold()
     override func fileExists(atPath path: String) -> Bool {
         stats.withValue { $0 += 1 }
         if Thread.isMainThread { mainStats.withValue { $0 += 1 } }
-        if path.contains(".resume-") { hold.hit() }
         return super.fileExists(atPath: path)
     }
     override func attributesOfItem(atPath path: String) throws -> [FileAttributeKey: Any] {

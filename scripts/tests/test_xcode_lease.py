@@ -18,6 +18,7 @@ import xcode_lease
 from xcode_lease import FD_ENV, TOKEN_ENV, acquire, status
 
 CLI = [sys.executable, str(SCRIPTS / "xcodebuild-lease.py")]
+LIMIT = 60  # Only stops a broken test. No check depends on how fast the machine is.
 # Exclusive creation detects overlapping commands. Closing stdin releases one holder.
 COMMAND = """
 from pathlib import Path
@@ -27,6 +28,16 @@ with Path("inside").open("x"):
         print(sys.argv[1], file=log)
     sys.stdin.read()
 Path("inside").unlink()
+"""
+# Once the file "later" exists, an hour has passed on the queue's clock.
+SKIPPING_CLOCK = """
+import runpy, sys, time
+from pathlib import Path
+real, later = time.clock_gettime, Path("later").absolute()
+time.clock_gettime = lambda clock: real(clock) + 3600 * later.exists()
+sys.argv = sys.argv[1:]
+sys.path.insert(0, str(Path(sys.argv[0]).parent))
+runpy.run_path(sys.argv[0], run_name="__main__")
 """
 # Run the CLI as Apple's Python 3.9 would: time.monotonic() starts near zero in each process.
 PRIVATE_CLOCK = """
@@ -53,11 +64,11 @@ class LeaseQueueTests(unittest.TestCase):
         self.addCleanup(cm.__exit__, None, None, None)
         return value
 
-    def request(self, lane, timeout=None, private_clock=False):
+    def request(self, lane, timeout=None, clock=None):
         options = [] if timeout is None else ["--wait-timeout", str(timeout)]
         env = {k: v for k, v in os.environ.items() if k not in (FD_ENV, TOKEN_ENV)}
         proc = self.enterContext(subprocess.Popen(
-            [sys.executable, *(["-c", PRIVATE_CLOCK] if private_clock else []), CLI[1],
+            [sys.executable, *(["-c", clock] if clock else []), CLI[1],
              "--lock", self.lock, "run", "--lane", lane, *options,
              "--", sys.executable, "-c", COMMAND, lane, "private-argument"],
             cwd=self.root, env=env, text=True, stdin=subprocess.PIPE,
@@ -66,13 +77,13 @@ class LeaseQueueTests(unittest.TestCase):
         return proc
 
     def finish(self, proc, code=0):
-        _, err = proc.communicate(timeout=8)
+        _, err = proc.communicate(timeout=LIMIT)
         self.assertEqual(proc.returncode, code, err)
         self.assertNotIn("private-argument", err)
         return err
 
     def queued(self, *processes):
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + LIMIT
         while True:
             snapshot = status(self.lock)
             if [w["pid"] for w in snapshot["queue"]] == [p.pid for p in processes]:
@@ -93,9 +104,9 @@ class LeaseQueueTests(unittest.TestCase):
             # Registration of the second waiter proves the first has left the gate.
             self.suspend(first)
             subprocess.run([*CLI, "run", "--wait-timeout", "0", "--", *CLI, "held"],
-                           pass_fds=(fd,), check=True, timeout=5)
+                           pass_fds=(fd,), check=True, timeout=LIMIT)
             wrong_token = subprocess.run([*CLI, "held"], env={**os.environ, TOKEN_ENV: "wrong"},
-                                         pass_fds=(fd,), timeout=5)
+                                         pass_fds=(fd,), timeout=LIMIT)
             self.assertEqual(wrong_token.returncode, 1)
             self.queued(first, second)
 
@@ -148,12 +159,18 @@ class LeaseQueueTests(unittest.TestCase):
         self.assertFalse(ticket.exists())
 
     def test_expired_suspended_waiter_cannot_block_or_start_late(self):
+        # The clock moves only when the test says so. A real 2-second timeout could run out before
+        # both waiters had joined (#794).
         with acquire(self.lock, "holder", 0):
-            stalled = self.request("stalled", 2)
+            stalled = self.request("stalled", 1800, SKIPPING_CLOCK)
             self.queued(stalled)
-            follower = self.request("follower")
+            ticket, = self.directory.glob("*.wait")
+            follower = self.request("follower", 7200, SKIPPING_CLOCK)
             self.queued(stalled, follower)
             self.suspend(stalled)
+        self.queued(stalled, follower)  # The lease is free, but the first waiter still has its turn.
+        os.utime(ticket, (time.time() - 3600,) * 2)
+        (self.root / "later").touch()
         self.finish(follower)
         stalled.send_signal(signal.SIGCONT)
         self.finish(stalled, 75)
@@ -180,7 +197,7 @@ class LeaseQueueTests(unittest.TestCase):
             self.assertAlmostEqual(ticket["deadline"] - ticket["started"], 3600)
             second = self.request("label --private-argument")
             self.queued(first, second)
-            raw = subprocess.check_output([*CLI, "--lock", self.lock, "status"], text=True, timeout=5)
+            raw = subprocess.check_output([*CLI, "--lock", self.lock, "status"], text=True, timeout=LIMIT)
             self.assertNotIn(os.environ[TOKEN_ENV], raw)
             self.assertNotIn("private-argument", raw)
             snapshot = json.loads(raw)
@@ -198,7 +215,7 @@ class LeaseQueueTests(unittest.TestCase):
         with acquire(self.lock, "holder", 0):
             waiters = []
             for lane, private in (("first", False), ("second", True), ("third", False), ("fourth", True)):
-                waiters.append(self.request(lane, private_clock=private))
+                waiters.append(self.request(lane, clock=PRIVATE_CLOCK if private else None))
                 snapshot = self.queued(*waiters)
             time.sleep(.3)
             snapshot = status(self.lock)
@@ -211,19 +228,23 @@ class LeaseQueueTests(unittest.TestCase):
         with acquire(self.lock, "holder", 0):
             newer = self.request("newer")
             self.queued(newer)
+            # Files written moments apart can get the same time, and then sort by name (#794).
+            joined = time.time()
+            os.utime(next(self.directory.glob("*.wait")), (joined - 2,) * 2)
             # The older copy counts from its own start, so its deadline looks long past.
             ticket = self.directory / f"{20_000_000:020d}-old.wait"
             with ticket.open("w") as old:
                 fcntl.flock(old, fcntl.LOCK_EX)
                 json.dump({"pid": 1, "lane": "old", "started": .02, "deadline": 60.02}, old)
                 old.flush()
+                os.utime(ticket, (joined - 1,) * 2)
                 last = self.request("last")
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + LIMIT
                 while len(status(self.lock)["queue"]) < 3 and time.monotonic() < deadline:
                     time.sleep(.01)
                 queue = status(self.lock)["queue"]
                 self.assertEqual([w["lane"] for w in queue], ["newer", "old", "last"])
-                self.assertLess(queue[1]["waited_seconds"], 10)
+                self.assertLess(queue[1]["waited_seconds"], time.time() - joined + 2)
                 # It still expires once it has really waited past its timeout.
                 os.utime(ticket, (time.time() - 61,) * 2)
                 self.assertEqual([w["lane"] for w in status(self.lock)["queue"]], ["newer", "last"])
@@ -249,14 +270,14 @@ class LeaseLogTests(unittest.TestCase):
         return proc
 
     def run_job(self, code="pass", *options):
-        return self.start(code, *options).wait(timeout=15)
+        return self.start(code, *options).wait(timeout=LIMIT)
 
     def records(self):
         return [json.loads(line) for line in self.log.read_text().split("\n") if line]
 
     def summary(self):
         return subprocess.check_output([*CLI, "--lock", self.lock, "status", "--today"],
-                                       env=self.env, text=True, timeout=5)
+                                       env=self.env, text=True, timeout=LIMIT)
 
     def test_jobs_timeouts_and_cancelled_waits_are_logged(self):
         self.assertEqual(self.run_job("raise SystemExit(7)"), 7)
@@ -265,14 +286,14 @@ class LeaseLogTests(unittest.TestCase):
             self.assertEqual(self.run_job("pass", "--wait-timeout", "0"), 75)
             self.assertEqual(self.run_job("pass", "--wait-timeout", ".2"), 75)
             cancelled = self.start("pass")
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + LIMIT
             while not status(self.lock)["queue"] and time.monotonic() < deadline:
                 time.sleep(.01)
             cancelled.terminate()
-            self.assertEqual(cancelled.wait(timeout=5), 130)
+            self.assertEqual(cancelled.wait(timeout=LIMIT), 130)
             # A nested wrapper reuses the lease, so it isn't a separate job.
             subprocess.run([*CLI, "--lock", self.lock, "run", "--", sys.executable, "-c", "pass"],
-                           pass_fds=(int(os.environ[FD_ENV]),), check=True, timeout=5)
+                           pass_fds=(int(os.environ[FD_ENV]),), check=True, timeout=LIMIT)
         records = self.records()
         self.assertEqual([(r["lane"], r["exit_code"], r["started"] is not None) for r in records],
                          [("job", 7, True), ("job", 137, True), ("job", 75, False), ("job", 130, False),
@@ -314,18 +335,18 @@ class LeaseLogTests(unittest.TestCase):
                                                    "-c", f"raise SystemExit({code})"]), code)
 
     def test_nested_command_without_the_lease_fails_instead_of_waiting_for_itself(self):
-        nested = [*CLI, "--lock", str(self.lock), "run", "--lane", "nested", "--wait-timeout", "30", "--", "true"]
+        nested = [*CLI, "--lock", str(self.lock), "run", "--lane", "nested", "--wait-timeout", str(10 * LIMIT), "--", "true"]
         with acquire(self.lock, "job", 0):
-            hidden = subprocess.run(nested, capture_output=True, text=True, timeout=5)  # Closes the descriptor.
+            hidden = subprocess.run(nested, capture_output=True, text=True, timeout=LIMIT)  # Closes the descriptor.
             self.assertEqual(hidden.returncode, 2)
             self.assertIn("close_fds=False", hidden.stderr)
             self.assertNotIn(os.environ[TOKEN_ENV], hidden.stderr)
             leftover = dict(os.environ)  # For a process that outlives this job.
         self.assertEqual([record["lane"] for record in self.records()], ["job"])  # It never queued.
         # After the job, its token means nothing, whether the lease is free or someone else has it.
-        subprocess.run(nested, env=leftover, check=True, timeout=5)
+        subprocess.run(nested, env=leftover, check=True, timeout=LIMIT)
         with acquire(self.lock, "other", 0):
-            busy = subprocess.run([*nested[:-3], "0", "--", "true"], env=leftover, capture_output=True, timeout=5)
+            busy = subprocess.run([*nested[:-3], "0", "--", "true"], env=leftover, capture_output=True, timeout=LIMIT)
         self.assertEqual(busy.returncode, 75)
 
     def test_python_callers_log_failures(self):
@@ -358,14 +379,25 @@ for number in range(200):
         for limit in (1_000_000, 20_000, 2_000):
             writers = [subprocess.Popen([sys.executable, "-c", code, self.lock, str(limit), str(n)],
                                         env={**self.env, "PYTHONPATH": str(SCRIPTS)}) for n in range(4)]
-            self.assertEqual([w.wait(timeout=20) for w in writers], [0] * 4)
+            self.assertEqual([w.wait(timeout=LIMIT) for w in writers], [0] * 4)
             files = [f for f in (self.log, older) if f.exists()]
             records = [json.loads(line) for f in files for line in f.read_text().split("\n") if line]
             if limit > 20_000:  # Nothing is lost before the older file is replaced.
                 self.assertEqual(len({(r["writer"], r["number"]) for r in records}), 800)
-            for file in files:
-                self.assertLess(file.stat().st_size, limit + 1_000)
-                file.unlink()
+            # A writer that stalls while it rotates lets the others run past the limit meanwhile, so
+            # how far they get depends on the machine. The next write must bring the log back.
+            with mock.patch.object(xcode_lease, "LOG_BYTES", limit):
+                xcode_lease._log(self.lock, {"writer": "last"})
+                self.assertLessEqual(self.log.stat().st_size if self.log.exists() else 0, limit)
+                for file in (self.log, older):
+                    file.unlink(missing_ok=True)
+                # One writer never passes the limit by more than the line that crosses it.
+                for number in range(2 * limit // 1_000 if limit <= 20_000 else 0):
+                    xcode_lease._log(self.lock, {"writer": "x" * 900, "number": number})
+                    for file in (self.log, older):
+                        self.assertLess(file.stat().st_size if file.exists() else 0, limit + 1_000)
+            for file in (self.log, older):
+                file.unlink(missing_ok=True)
 
     def test_today_reports_totals_and_warnings(self):
         now = time.mktime((2026, 1, 15, 12, 0, 0, 0, 0, -1))

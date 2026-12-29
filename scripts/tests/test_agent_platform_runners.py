@@ -8,6 +8,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
+# Only stops a broken run. A busy machine took over 15 seconds for a healthy one (#794).
+RUN_LIMIT = 120
 
 
 def stub(path: Path, body: str) -> None:
@@ -79,22 +81,23 @@ class AgentPlatformRunnerTests(unittest.TestCase):
 
         stub(scripts / "git", 'if [[ $2 == --show-toplevel ]]; then pwd; else echo stub; fi')
         stub(scripts / "worktree-sim.sh", "echo STUB-SIM")
-        if arguments[0] == "duo":
-            # A stand-in ignores the stop signal until it is ready, so wait for that instead of a fixed time.
-            stub(scripts / "sleep", r"""
-                ready() {
-                    case "$1" in
-                        3) [[ -f resizing ]] || { [[ -s resize-failed ]] && ! kill -0 "$(<resize-failed)" 2>/dev/null; } ;;
-                        1) compgen -G 'artifacts/*/*/screen-recording.mp4' >/dev/null ;;
-                        *) true ;;
-                    esac
-                }
-                for _ in {1..160}; do
-                    /bin/sleep 0.05
-                    if ready "$1"; then break; fi
-                done
-                rm -f resize-failed
-            """)
+        # A stand-in ignores the stop signal until it is ready, so wait for that instead of a fixed time.
+        # The runners sleep for 1 second only while they record, and for 0.25 while one stops.
+        stub(scripts / "sleep", r"""
+            ready() {
+                case "$1" in
+                    3) [[ -f resizing ]] || { [[ -s resize-failed ]] && ! kill -0 "$(<resize-failed)" 2>/dev/null; } ;;
+                    1) compgen -G 'artifacts/*/*/screen-recording.mp4' >/dev/null ;;
+                    *) true ;;
+                esac
+            }
+            if [[ $1 == 0.25 ]]; then exec /bin/sleep 0.25; fi
+            for _ in {1..1200}; do
+                /bin/sleep 0.05
+                if ready "$1"; then break; fi
+            done
+            rm -f resize-failed
+        """)
         (scripts / "xcodebuild-lease.py").write_text("raise SystemExit(0)\n")
         stub(scripts / "run-bounded-command.py", r"""
             if [[ $6 == xcrun ]]; then
@@ -110,9 +113,9 @@ class AgentPlatformRunnerTests(unittest.TestCase):
                         mkdir -p "$2"
                         echo stub > "$2/Info.plist"
                         # Let the asynchronous recording stub start before the runner stops it.
-                        for _ in {1..100}; do
+                        for _ in {1..6000}; do
                             [[ ! -f "${2%/*}/screen-recording.mp4" ]] || break
-                            sleep 0.01
+                            /bin/sleep 0.01
                         done ;;
                 esac
                 shift
@@ -121,10 +124,10 @@ class AgentPlatformRunnerTests(unittest.TestCase):
         (scripts / "record.py").write_text(textwrap.dedent("""
             import pathlib, signal, sys
             signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
-            signal.alarm(10)
+            signal.alarm(RUN_LIMIT)
             pathlib.Path(sys.argv[1]).write_bytes(b"stub")
             signal.pause()
-        """))
+        """).replace("RUN_LIMIT", str(RUN_LIMIT)))
         stub(scripts / "xcrun", r"""
             case "$1 $2" in
                 "devicectl device")
@@ -184,7 +187,7 @@ class AgentPlatformRunnerTests(unittest.TestCase):
             cwd=root, env=dict(os.environ, PATH=f"{scripts}{os.pathsep}{os.environ['PATH']}",
                                RUNNING_PID=str(running_pid), SIMULATE_FATAL=str(int(fatal)),
                                RESIZE_ERROR=resize_error, CHECKPOINT=checkpoint, SERVERS=servers),
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, timeout=RUN_LIMIT,
         )
         self.assertEqual(result.returncode, expected_exit, result.stdout + result.stderr)
         receipt = json.loads(next(root.glob("artifacts/*/*/run.json")).read_text())
@@ -246,7 +249,7 @@ class AgentPlatformRunnerTests(unittest.TestCase):
             result = subprocess.run(
                 command, cwd=root, env=dict(os.environ, BASH_ENV=str(root / "env.sh"),
                                             PATH=f"{scripts}{os.pathsep}{os.environ['PATH']}"),
-                text=True, capture_output=True, timeout=15,
+                text=True, capture_output=True, timeout=RUN_LIMIT,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             receipt = json.loads(next(root.glob("artifacts/*/*/run.json")).read_text())
@@ -399,7 +402,7 @@ class AgentPlatformRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "command.log"
             passed = subprocess.run(
-                [str(runner), "--timeout", "2", "--output", str(output), "--",
+                [str(runner), "--timeout", "60", "--output", str(output), "--",
                  "/bin/sh", "-c", "echo bounded-pass"],
                 text=True,
                 capture_output=True,
