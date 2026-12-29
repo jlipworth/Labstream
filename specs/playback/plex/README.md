@@ -46,7 +46,8 @@ Measured on PMS 1.43.6 for [#536](https://github.com/jlipworth/Labstream/issues/
 Close and a failure repeat their stop while a start is unanswered (#525, `CloseRepeatsStop`), including
 one that a restart replaced. The repeats name only those sessions, so none can end what Retry starts.
 
-- `Current-LateStartAfterClose` and, with lost stops, `Current-LateStartLostStop` pass.
+- `Current-LateStartAfterClose` and, with lost stops, `Current-LateStartLostStop` pass. The second
+  is a deep config: it takes about 40 minutes.
   `Faithful-LateStartOutlivesStop-off` and `Faithful-FailureRepeatsStop-off` are the old single stop. The two `Witness-*RepeatsAfterLateStart`
   configs show that a repeated stop is what ends a late job.
 - The model assumes that the last repeat is sent after the start lands. The app allows 30 seconds.

@@ -336,6 +336,7 @@
     },
     "Current-LateStartLostStop": {
       "expect": "pass",
+      "tier": "deep",
       "note": "As above, and any stop may be lost. Close stops again what a failure missed.",
       "constants": {
         "MaxUserActions": "1",
