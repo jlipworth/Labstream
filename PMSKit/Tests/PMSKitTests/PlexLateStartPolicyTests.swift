@@ -2,45 +2,66 @@ import Foundation
 import Testing
 @testable import PMSKit
 
-/// #525: which Closes repeat their Plex stop, and when.
+/// #525: which sessions a Close or a failure stops again.
 struct PlexLateStartPolicyTests {
-    private let delays = PlexLateStartPolicy.defaultResendDelays
-
-    @Test func aCloseWithNoUnansweredStartRepeatsNothing() {
+    @Test func anAnsweredStartNeedsNoRepeat() {
         var policy = PlexLateStartPolicy()
-        #expect(policy.resends(closingAt: 0).isEmpty)
-        policy.startSent()
+        #expect(policy.unansweredSessions(at: 0).isEmpty)
+        policy.startSent(session: "a")
         policy.startAnswered()
-        #expect(policy.resends(closingAt: 0).isEmpty)
         policy.startReplaced(at: 0)
-        #expect(policy.resends(closingAt: 1).isEmpty)
+        #expect(policy.unansweredSessions(at: 1).isEmpty)
     }
 
-    @Test func anUnansweredStartRepeatsTheStopHoweverLongItHasWaited() {
+    @Test func anUnansweredStartCountsHoweverLongItHasWaited() {
         var policy = PlexLateStartPolicy()
-        policy.startSent()
-        #expect(policy.resends(closingAt: 0) == delays)
-        #expect(policy.resends(closingAt: 10_000) == delays)
+        policy.startSent(session: "a")
+        #expect(policy.unansweredSessions(at: 10_000) == ["a"])
+        policy.resendDelays = []
+        #expect(policy.unansweredSessions(at: 0).isEmpty)
     }
 
+    /// #529: each restart has its own session, so the replaced ones are named too.
     @Test func aReplacedStartCountsOnlyWhileItCouldStillArrive() {
         var policy = PlexLateStartPolicy()
-        policy.startSent()
+        policy.startSent(session: "a")
         policy.startReplaced(at: 100)
-        policy.startSent()
-        policy.startAnswered() // The replacement plays.
-        #expect(policy.resends(closingAt: 129) == delays)
-        #expect(policy.resends(closingAt: 130).isEmpty)
+        policy.startSent(session: "b")
+        policy.startReplaced(at: 110)
+        policy.startSent(session: "c")
+        #expect(policy.unansweredSessions(at: 129) == ["a", "b", "c"])
+        policy.startAnswered() // The last one plays.
+        #expect(policy.unansweredSessions(at: 129) == ["a", "b"])
+        #expect(policy.unansweredSessions(at: 130) == ["b"])
+        #expect(policy.unansweredSessions(at: 140).isEmpty)
+        #expect(policy.neverAnswered == ["a", "b"])
     }
 
-    @Test func aFailureKeepsAnUnansweredStartUntilClose() {
+    /// #827: the app's own request got no answer, then AVPlayer's request for the same session worked.
+    @Test func aLaterAnswerForTheSameSessionDoesNotCoverALostRequest() {
         var policy = PlexLateStartPolicy()
-        policy.failed(at: 0)
-        #expect(policy.resends(closingAt: 0).isEmpty)
-        policy.startSent()
+        policy.startSent(session: "a")
         policy.startReplaced(at: 100)
-        policy.failed(at: 110)
-        #expect(policy.resends(closingAt: 10_000) == delays)
+        policy.startSent(session: "a")
+        policy.startAnswered()
+        #expect(policy.unansweredSessions(at: 129) == ["a"])
+        #expect(policy.unansweredSessions(at: 130).isEmpty)
+        #expect(policy.neverAnswered == ["a"])
+    }
+
+    @Test func aFailureKeepsTheSessionsUntilCloseOrARestart() {
+        var policy = PlexLateStartPolicy()
+        policy.startSent(session: "a")
+        policy.startReplaced(at: 0)
+        policy.startSent(session: "b")
+        policy.startReplaced(at: 90)
+        policy.startSent(session: "c")
+        policy.failed(at: 100)
+        #expect(policy.unansweredSessions(at: 10_000) == ["b", "c"])
+        #expect(policy.neverAnswered == ["a", "b", "c"])
+        policy.startReplaced(at: 10_000) // Retry.
+        #expect(policy.unansweredSessions(at: 10_029) == ["b", "c"])
+        #expect(policy.unansweredSessions(at: 10_030).isEmpty)
     }
 
     @Test func resendsRunInOrderAndEndWithCancellation() async {

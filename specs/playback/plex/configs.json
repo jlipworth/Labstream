@@ -29,9 +29,10 @@
       "RetryNeedsConfirmedStop": "TRUE",
       "FailureRestartJoinsPendingStops": "TRUE",
       "CloseSendsFinalStop": "TRUE",
-      "CloseRepeatsStop": "TRUE",
-      "FixStartAfterOwnStops": "FALSE",
-      "FixRestartResetsStopLatch": "TRUE"
+      "FixRestartResetsStopLatch": "TRUE",
+      "FreshIdPerRestart": "TRUE",
+      "StartEndsOtherJobs": "FALSE",
+      "CloseRepeatsStop": "TRUE"
     },
     "invariants": [
       "TypeOK",
@@ -59,72 +60,29 @@
     },
     "Current-LateAck": {
       "expect": "pass",
+      "note": "Stops may be slow or lost, and one the client gave up on may still land (#529).",
       "constants": {
-        "StopEndsAllUnderId": "TRUE",
-        "EnvFails": "FALSE",
+        "StartEndsOtherJobs": "TRUE",
         "StopsCanFail": "TRUE",
         "StopsCanBeLate": "TRUE",
-        "CancelledStopCanLand": "TRUE"
-      },
-      "invariants": [
-        "TypeOK",
-        "OneEncoderOutsideCancelledStops",
-        "LiveStopNeverKillsSuccessor",
-        "NoZombieItem",
-        "NoOrphans",
-        "CleanAfterAckedClose"
-      ]
-    },
-    "Current-LateFail": {
-      "expect": "pass",
-      "constants": {
-        "MaxGeneration": "11",
-        "StopEndsAllUnderId": "TRUE",
-        "MaxUserActions": "1",
-        "StopsCanFail": "TRUE",
-        "StopsCanBeLate": "TRUE",
-        "CancelledStopCanLand": "TRUE"
-      },
-      "invariants": [
-        "TypeOK",
-        "OneEncoderOutsideCancelledStops",
-        "NoZombieItem",
-        "NoOrphans",
-        "CleanAfterAckedClose"
-      ]
-    },
-    "Current-LateFailNoLanding": {
-      "expect": "pass",
-      "constants": {
-        "MaxGeneration": "11",
-        "StopEndsAllUnderId": "TRUE",
-        "MaxUserActions": "1",
-        "StopsCanFail": "TRUE",
-        "StopsCanBeLate": "TRUE",
-        "FixRestartResetsStopLatch": "FALSE"
-      },
-      "invariants": [
-        "TypeOK",
-        "OneEncoderOutsideCancelledStops",
-        "LiveStopNeverKillsSuccessor",
-        "NoZombieItem",
-        "NoOrphans",
-        "CleanAfterAckedClose"
-      ]
+        "CancelledStopCanLand": "TRUE",
+        "EnvFails": "FALSE"
+      }
     },
     "Current-LateStartAfterClose": {
       "expect": "pass",
-      "note": "Close repeats its stop, so a start that lands after the first one is still stopped (#525).",
-      "constants": { "MaxUserActions": "1", "MaxGeneration": "11", "LateStarts": "TRUE", "StopEndsAllUnderId": "TRUE" },
-      "invariants": ["TypeOK", "CleanAfterAckedClose"]
+      "note": "Close or a failure repeats its stop, so a start that lands after the first one is still stopped (#525), also one that a restart replaced.",
+      "constants": {
+        "MaxUserActions": "1",
+        "MaxGeneration": "11",
+        "LateStarts": "TRUE",
+        "RestartFromFailure": "TRUE"
+      },
+      "invariants": ["TypeOK", "CleanAfterAckedClose", "CleanAfterAckedFailure", "StopNeverKillsSuccessor"]
     },
     "Current-RestartFromFailure": {
       "expect": "pass",
       "constants": { "MaxGeneration": "21", "MaxUserActions": "3", "RestartFromFailure": "TRUE" }
-    },
-    "Current-ReusedId": {
-      "expect": "pass",
-      "constants": { "StopEndsAllUnderId": "TRUE", "StopsCanFail": "TRUE" }
     },
     "Deep-BackToBack": {
       "expect": "pass",
@@ -133,7 +91,6 @@
         "Controllers": "{c1, c2}",
         "SessionIds": "{s1, s2}",
         "MaxGeneration": "11",
-        "StopEndsAllUnderId": "TRUE",
         "MaxUserActions": "1",
         "StopsCanFail": "TRUE"
       }
@@ -145,7 +102,11 @@
     },
     "Faithful-FinalStopKillsReplacement-off": {
       "expect": "violation LiveStopNeverKillsSuccessor",
-      "constants": { "RestartFromFailure": "TRUE", "FailureRestartJoinsPendingStops": "FALSE" },
+      "constants": {
+        "RestartFromFailure": "TRUE",
+        "FailureRestartJoinsPendingStops": "FALSE",
+        "FreshIdPerRestart": "FALSE"
+      },
       "invariants": ["LiveStopNeverKillsSuccessor"]
     },
     "Faithful-LateStartOutlivesStop-off": {
@@ -165,15 +126,15 @@
         "StopsCanFail": "TRUE",
         "StopsCanBeLate": "TRUE",
         "CancelledStopCanLand": "TRUE",
-        "RetryNeedsConfirmedStop": "FALSE"
+        "RetryNeedsConfirmedStop": "FALSE",
+        "FreshIdPerRestart": "FALSE"
       },
       "invariants": [
         "TypeOK",
         "OneEncoderOutsideCancelledStops",
         "LiveStopNeverKillsSuccessor",
         "NoZombieItem",
-        "NoOrphans",
-        "CleanAfterAckedClose"
+        "NoOrphans"
       ]
     },
     "Faithful-StopPrevious-off": {
@@ -181,79 +142,21 @@
       "constants": { "StopsPreviousFirst": "FALSE" },
       "invariants": ["OneEncoder"]
     },
-    "Finding-CancelledConsentStopKillsApproved": {
-      "expect": "violation StopNeverKillsSuccessor",
-      "constraints": ["ConsentRoute"],
-      "constants": {
-        "MaxGeneration": "19",
-        "MaxUserActions": "1",
-        "EnvFails": "FALSE",
-        "WarmRetries": "FALSE",
-        "StopsCanBeLate": "TRUE",
-        "ConsentPossible": "TRUE",
-        "CancelledStopCanLand": "TRUE"
-      },
-      "invariants": ["TypeOK", "StopNeverKillsSuccessor"]
-    },
     "Finding-ConsentShowsOverRunningJob": {
       "expect": "violation ConsentBoundary",
       "constants": { "MaxGeneration": "19", "StopsCanBeLate": "TRUE", "ConsentPossible": "TRUE" },
       "invariants": ["TypeOK", "ConsentBoundary"]
     },
+    "Finding-LateStartEndsNewJob": {
+      "expect": "violation OldStartSparesNewJob",
+      "constants": { "LateStarts": "TRUE", "StartEndsOtherJobs": "TRUE" },
+      "invariants": ["TypeOK"],
+      "properties": ["OldStartSparesNewJob"]
+    },
     "Finding-LateStartPilesUp": {
       "expect": "violation OneEncoder",
       "constants": { "LateStarts": "TRUE" },
       "invariants": ["OneEncoder"]
-    },
-    "Finding-LateStopKillsReplacement": {
-      "expect": "violation StopNeverKillsSuccessor",
-      "constants": { "StopsCanBeLate": "TRUE", "CancelledStopCanLand": "TRUE" },
-      "invariants": ["StopNeverKillsSuccessor"]
-    },
-    "Finding-LateStopKillsReplacement-CancelledWait": {
-      "expect": "violation StopNeverKillsSuccessor",
-      "constants": { "CancelledStopCanLand": "TRUE" },
-      "invariants": ["StopNeverKillsSuccessor"]
-    },
-    "Finding-AdaptiveStartBeforeStop": {
-      "expect": "violation StartWaitsForLateStop",
-      "note": "A bitrate decision alone can restart after the two-second wait (#529).",
-      "constants": {
-        "MaxUserActions": "0", "MaxAdaptations": "1", "EnvFails": "FALSE", "WarmRetries": "FALSE",
-        "LateStarts": "TRUE", "StopsCanBeLate": "TRUE"
-      },
-      "invariants": ["TypeOK"],
-      "properties": ["StartWaitsForLateStop"]
-    },
-    "Finding-LateStopPilesUp": {
-      "expect": "violation OneEncoder",
-      "constants": { "StopsCanBeLate": "TRUE" },
-      "invariants": ["OneEncoder"]
-    },
-    "Finding-RetryRestopDoesNotFence": {
-      "expect": "violation LiveStopNeverKillsSuccessor",
-      "constants": {
-        "MaxGeneration": "11",
-        "StopEndsAllUnderId": "TRUE",
-        "MaxUserActions": "1",
-        "StopsCanFail": "TRUE",
-        "StopsCanBeLate": "TRUE",
-        "CancelledStopCanLand": "TRUE",
-        "FixRestartResetsStopLatch": "FALSE"
-      },
-      "invariants": [
-        "TypeOK",
-        "OneEncoderOutsideCancelledStops",
-        "LiveStopNeverKillsSuccessor",
-        "NoZombieItem",
-        "NoOrphans",
-        "CleanAfterAckedClose"
-      ]
-    },
-    "Finding-StopEndsOnlySome": {
-      "expect": "violation CleanAfterAckedClose",
-      "constants": { "StopsCanFail": "TRUE" },
-      "invariants": ["CleanAfterAckedClose"]
     },
     "Finding-WarmStartAddsJob": {
       "expect": "violation OneEncoder",
@@ -277,7 +180,7 @@
       "specification": "FairSpec",
       "constants": {
         "MaxGeneration": "11",
-        "StopEndsAllUnderId": "TRUE",
+        "RestartFromFailure": "TRUE",
         "MaxUserActions": "1",
         "StopsCanFail": "TRUE",
         "StopsCanBeLate": "TRUE",
@@ -293,12 +196,12 @@
     },
     "Mutant-RetrySkipsJoin": {
       "expect": "violation LiveStopNeverKillsSuccessor",
-      "constants": { "RetryJoinsPendingStops": "FALSE" },
+      "constants": { "RetryJoinsPendingStops": "FALSE", "FreshIdPerRestart": "FALSE" },
       "invariants": ["LiveStopNeverKillsSuccessor"]
     },
     "Mutant-StopNotAwaited": {
       "expect": "violation LiveStopNeverKillsSuccessor",
-      "constants": { "WaitsForPreviousStop": "FALSE" },
+      "constants": { "WaitsForPreviousStop": "FALSE", "FreshIdPerRestart": "FALSE" },
       "invariants": ["LiveStopNeverKillsSuccessor"]
     },
     "Mutant-StopNotAwaited-PileUp": {
@@ -335,57 +238,136 @@
       "invariants": [],
       "properties": ["RestartSettles"]
     },
-    "Proposed-Liveness": {
+    "Current-LateFail": {
       "expect": "pass",
-      "specification": "FairSpec",
+      "constants": {
+        "StartEndsOtherJobs": "TRUE",
+        "StopsCanFail": "TRUE",
+        "StopsCanBeLate": "TRUE",
+        "CancelledStopCanLand": "TRUE",
+        "MaxGeneration": "11",
+        "MaxUserActions": "1",
+        "RestartFromFailure": "TRUE"
+      }
+    },
+    "Current-LateAdaptive": {
+      "expect": "pass",
+      "constants": {
+        "StartEndsOtherJobs": "TRUE",
+        "StopsCanFail": "TRUE",
+        "StopsCanBeLate": "TRUE",
+        "CancelledStopCanLand": "TRUE",
+        "MaxUserActions": "1",
+        "MaxAdaptations": "1",
+        "EnvFails": "FALSE",
+        "WarmRetries": "FALSE"
+      }
+    },
+    "Current-StopLost": {
+      "expect": "pass",
+      "note": "A stop may be lost. OneEncoder leaves out jobs whose stop failed.",
+      "constants": { "StopsCanFail": "TRUE" }
+    },
+    "Mutant-ServerKeepsOldJob": {
+      "expect": "violation OneEncoder",
+      "note": "After the two-second wait, one encoder depends on the start ending the old job.",
+      "constants": { "StopsCanBeLate": "TRUE" },
+      "invariants": ["OneEncoder"]
+    },
+    "Faithful-LateStopKillsReplacement-off": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": { "StopsCanBeLate": "TRUE", "CancelledStopCanLand": "TRUE", "FreshIdPerRestart": "FALSE" },
+      "invariants": ["StopNeverKillsSuccessor"]
+    },
+    "Faithful-LateStopKillsReplacement-CancelledWait-off": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constants": { "CancelledStopCanLand": "TRUE", "FreshIdPerRestart": "FALSE" },
+      "invariants": ["StopNeverKillsSuccessor"]
+    },
+    "Faithful-CancelledConsentStopKillsApproved-off": {
+      "expect": "violation StopNeverKillsSuccessor",
+      "constraints": ["ConsentRoute"],
+      "constants": {
+        "MaxGeneration": "19",
+        "MaxUserActions": "1",
+        "EnvFails": "FALSE",
+        "WarmRetries": "FALSE",
+        "StopsCanBeLate": "TRUE",
+        "ConsentPossible": "TRUE",
+        "CancelledStopCanLand": "TRUE",
+        "FreshIdPerRestart": "FALSE"
+      },
+      "invariants": ["TypeOK", "StopNeverKillsSuccessor"]
+    },
+    "Faithful-RetryRestopDoesNotFence-off": {
+      "expect": "violation LiveStopNeverKillsSuccessor",
       "constants": {
         "MaxGeneration": "11",
         "StopEndsAllUnderId": "TRUE",
         "MaxUserActions": "1",
-        "RestartFromFailure": "TRUE",
         "StopsCanFail": "TRUE",
         "StopsCanBeLate": "TRUE",
         "CancelledStopCanLand": "TRUE",
-        "FixStartAfterOwnStops": "TRUE"
+        "FixRestartResetsStopLatch": "FALSE",
+        "FreshIdPerRestart": "FALSE"
       },
-      "invariants": [],
-      "properties": ["RestartSettles", "CloseCleansUp"]
-    },
-    "Proposed-AdaptiveWaits": {
-      "expect": "pass",
-      "constants": {
-        "MaxUserActions": "0", "MaxAdaptations": "1", "EnvFails": "FALSE", "WarmRetries": "FALSE",
-        "LateStarts": "TRUE", "StopsCanBeLate": "TRUE", "FixStartAfterOwnStops": "TRUE"
-      },
-      "invariants": ["TypeOK"],
-      "properties": ["StartWaitsForLateStop"]
+      "invariants": [
+        "TypeOK",
+        "OneEncoderOutsideCancelledStops",
+        "LiveStopNeverKillsSuccessor",
+        "NoZombieItem",
+        "NoOrphans"
+      ]
     },
     "Witness-CloseRepeatsAfterLateStart": {
-      "expect": "violation NoRepeatAfterLateStart",
+      "expect": "violation NoRepeatAfterClose",
       "constants": { "MaxUserActions": "0", "LateStarts": "TRUE" },
-      "invariants": ["TypeOK", "NoRepeatAfterLateStart"]
+      "invariants": ["TypeOK", "NoRepeatAfterClose"]
     },
-    "Witness-AdaptiveAfterLateAck": {
-      "expect": "violation NoReplacementAfterLateAck",
-      "note": "The proposed wait still attaches after a late answer, without a user tap.",
-      "constants": {
-        "MaxUserActions": "0", "MaxAdaptations": "1", "EnvFails": "FALSE", "WarmRetries": "FALSE",
-        "LateStarts": "TRUE", "StopsCanBeLate": "TRUE", "FixStartAfterOwnStops": "TRUE"
-      },
-      "invariants": ["TypeOK", "NoReplacementAfterLateAck"],
-      "properties": ["StartWaitsForLateStop"]
+    "Witness-FailureRepeatsAfterLateStart": {
+      "expect": "violation NoRepeatAfterFailure",
+      "constants": { "MaxUserActions": "0", "LateStarts": "TRUE" },
+      "invariants": ["TypeOK", "NoRepeatAfterFailure"]
     },
-    "Proposed-StartAfterOwnStops": {
+    "Faithful-FailureRepeatsStop-off": {
+      "expect": "violation CleanAfterAckedFailure",
+      "constants": { "MaxUserActions": "0", "LateStarts": "TRUE", "CloseRepeatsStop": "FALSE" },
+      "invariants": ["CleanAfterAckedFailure"]
+    },
+    "Current-LateStartLostStop": {
       "expect": "pass",
-      "properties": ["StartWaitsForLateStop"],
+      "tier": "deep",
+      "note": "As above, and any stop may be lost. Close stops again what a failure missed.",
       "constants": {
-        "StopEndsAllUnderId": "TRUE",
-        "RestartFromFailure": "TRUE",
+        "MaxUserActions": "1",
+        "MaxGeneration": "11",
+        "LateStarts": "TRUE",
         "StopsCanFail": "TRUE",
-        "StopsCanBeLate": "TRUE",
-        "CancelledStopCanLand": "TRUE",
-        "FixStartAfterOwnStops": "TRUE"
-      }
+        "RestartFromFailure": "TRUE"
+      },
+      "invariants": ["TypeOK", "CleanAfterAckedClose", "StopNeverKillsSuccessor"]
+    },
+    "Current-RetryAfterLostStop": {
+      "expect": "pass",
+      "constants": {
+        "MaxUserActions": "2",
+        "MaxGeneration": "11",
+        "WarmRetries": "FALSE",
+        "StopsCanFail": "TRUE",
+        "RestartFromFailure": "TRUE"
+      },
+      "invariants": ["TypeOK", "CleanAfterAckedClose"],
+      "properties": ["RetryLeavesNothing"]
+    },
+    "Witness-RetryAfterLostStop": {
+      "expect": "violation NoRetryAfterLostStop",
+      "constants": {
+        "MaxUserActions": "2",
+        "MaxGeneration": "11",
+        "WarmRetries": "FALSE",
+        "StopsCanFail": "TRUE"
+      },
+      "invariants": ["TypeOK", "NoRetryAfterLostStop"]
     }
   }
 }

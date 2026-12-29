@@ -23,6 +23,8 @@ final class TestHTTPServer: @unchecked Sendable {
         var body = Data()
         /// False announces more bytes than it sends, so the client keeps waiting for the rest.
         var finishes = true
+        /// Closes the connection without an answer.
+        var dropsConnection = false
 
         init(_ text: String = "", headers: [String: String] = [:], finishes: Bool = true) {
             self.init(body: Data(text.utf8), headers: headers, finishes: finishes)
@@ -111,6 +113,7 @@ final class TestHTTPServer: @unchecked Sendable {
     }
 
     private func send(_ response: Response, on connection: NWConnection, next: Data) {
+        guard !response.dropsConnection else { return connection.cancel() }
         let length = response.body.count + (response.finishes ? 0 : 1_000_000)
         var head = "HTTP/1.1 \(response.status) Test\r\nContent-Length: \(length)\r\n"
         for (name, value) in response.headers { head += "\(name): \(value)\r\n" }
