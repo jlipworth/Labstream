@@ -1,1 +1,4 @@
-
+• Plex playback resumes more reliably where you left off, and Labstream checks for a working server address when you switch networks.
+• Skipping ahead in long Jellyfin movies is faster on slower connections.
+• Jellyfin and Emby now count each viewing once, even if you change quality or skip ahead.
+• On Apple TV, pressing Back in Stats closes the panel and keeps your video playing. Returning to a list restores focus to the item you opened.

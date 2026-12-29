@@ -8,7 +8,15 @@ query; verify them in App Store Connect again before any upload or submission.
 
 ## Current status
 
-**TestFlight Internal Only, 2026-12-29.** All four **1.8.3 (build 1675)** Release archives came
+**Submitted for App Review, 2026-12-29.** All four 1.8.3 submissions use **build 1676** from clean
+[`ca6c20b0`](https://github.com/jlipworth/Labstream/commit/ca6c20b027ff) on `main`.
+The archives passed signing, entitlement and privacy checks. Apple processed the uploads
+without warnings or errors on 2026-12-29. All four builds are App Store eligible and in
+Labstream Internal testing. All four versions have updated release notes and manual release selected.
+App Store Connect confirmed **Waiting for Review** on all four platforms at 19:45 UTC.
+Physical-device and reviewer journey checks remain unverified.
+
+**Earlier internal-only build, 2026-12-29.** All four **1.8.3 (build 1675)** Release archives came
 from clean [`04f4a218`](https://github.com/jlipworth/Labstream/commit/04f4a218499473dc8aea088b274d33db866fef36)
 on `main`. The version and build number were set at archive time. The project itself was set to the
 same values afterwards. Changes since 1.8.2 (build 1672) include counting one play per viewing on
@@ -18,20 +26,18 @@ during an outage, retrying an Emby download once after a server error, keeping m
 song fails, and deleting downloads when the device's storage is full.
 
 Apple processed all four uploads on 2026-12-29. Each reported `VALID`, `INTERNAL_ONLY` and `IN_BETA_TESTING`
-in App Store Connect and is in the **Labstream Internal** group. No 1.8.3 App Store version was
-created or submitted for review. The previous internal build was **1.8.2 (build 1672)** on
+in App Store Connect and is in the **Labstream Internal** group. Build 1675 cannot be selected for the App Store. The previous internal build was **1.8.2 (build 1672)** on
 2026-12-27 from `691678e5`.
 
-**App Store.** All four platforms still select **1.8.0 (build 1669)**. iOS, visionOS and macOS
-are live. Apple TV is approved and awaits manual release. [#403](https://github.com/jlipworth/Labstream/issues/403)
+**App Store.** **1.8.0 (build 1669)** is live on all four platforms. [#403](https://github.com/jlipworth/Labstream/issues/403)
 tracks the remaining 1.8.0 device checks.
 
 | Product | Internal TestFlight | App Store selection | App Store state | Open checks |
 | --- | --- | --- | --- | --- |
-| Apple Vision Pro (`Labstream`) | 1.8.3 (1675) | 1.8.0 (1669) | Ready for Sale | Physical headset and TestFlight sweep (#403). |
-| iPhone and iPad (`LabstreamMobile`) | 1.8.3 (1675) | 1.8.0 (1669) | Ready for Sale | Physical iPhone and iPad sweep (#403), Duo screenshots (#419). |
-| Apple TV (`LabstreamTV`) | 1.8.3 (1675) | 1.8.0 (1669) | Pending Developer Release | [Physical Siri Remote checks](TVOS.md#what-simulator-evidence-cannot-prove) (#246, #403). |
-| Mac (`LabstreamMac`) | 1.8.3 (1675) | 1.8.0 (1669) | Ready for Sale | Sandbox and live-host acceptance. |
+| Apple Vision Pro (`Labstream`) | 1.8.3 (1676) | 1.8.3 (1676) | Waiting for Review | Physical headset and TestFlight sweep (#403). |
+| iPhone and iPad (`LabstreamMobile`) | 1.8.3 (1676) | 1.8.3 (1676) | Waiting for Review | Physical iPhone and iPad sweep (#403), Duo screenshots (#419). |
+| Apple TV (`LabstreamTV`) | 1.8.3 (1676) | 1.8.3 (1676) | Waiting for Review | [Physical Siri Remote checks](TVOS.md#what-simulator-evidence-cannot-prove) (#246, #403). |
+| Mac (`LabstreamMac`) | 1.8.3 (1676) | 1.8.3 (1676) | Waiting for Review | Sandbox and live-host acceptance. |
 
 Local fixture checks for 1.8.1 covered Home on all four platforms, including iPhone and iPad layouts.
 On the Apple TV simulator, Back returned focus to the card that opened the detail page. Moving
@@ -109,8 +115,10 @@ Review** after the 2026-12-15 resubmission.
 (Apple's expedite form now takes only the app
 and platform, with no free-text reason). App Review approved macOS at 23:42 UTC the same day, so the
 entitlement explanation in the review notes was enough. macOS was released through the App Store
-Connect API on 2026-12-22 (UTC) and reached **Ready for Sale** with build 1669. tvOS remains approved
-and held at **Pending Developer Release**.
+Connect API on 2026-12-22 (UTC) and reached **Ready for Sale** with build 1669. tvOS remained on hold.
+
+**tvOS released on 2026-12-29.** App Store Connect blocked the 1.8.3 draft until the approved
+1.8.0 (1669) reached **Ready for Sale**.
 
 ### 1.8.0 release build & TestFlight milestones
 
@@ -118,7 +126,7 @@ Full build-by-build TestFlight history (builds 1523–1668) lives in Git history
 
 | Date | Build | Commit | Milestone |
 | --- | --- | --- | --- |
-| 2026-12-06 / 12-11 | **1669** | `19abf9ea` (`v1.8.0-build1669`) | **Shipped App Store build (iOS, visionOS & macOS Ready for Sale; tvOS approved, held).** Adds Plex optimize queue-item folder adoption ([#568](https://github.com/jlipworth/Labstream/pull/568)) on top of all 1.8.0 milestones below. |
+| 2026-12-06 / 12-11 | **1669** | `19abf9ea` (`v1.8.0-build1669`) | **Shipped App Store build (all four platforms Ready for Sale).** Adds Plex optimize queue-item folder adoption ([#568](https://github.com/jlipworth/Labstream/pull/568)) on top of all 1.8.0 milestones below. |
 | 2026-12-05 | 1668 | `0b0b1dec` | Per-server prep cap (25), paced submissions/polls, finished-render slot release, `.stage` playback-probe type fix ([#566](https://github.com/jlipworth/Labstream/pull/566)). |
 | 2026-12-04 | 1666–1667 | `ed65a2be` | Paused Plex keepalive & one-shot session-expiry reopen, tvOS focus/browse/credits-watched fixes, chapter thumbnail cache & prefetch. |
 | 2026-11-26 | 1664 | `4ec0ae24` | Playback TLA+ error-recovery fixes ([#547](https://github.com/jlipworth/Labstream/pull/547)) + Downloads TLA+ fixes ([#505](https://github.com/jlipworth/Labstream/pull/505)). |

@@ -1,1 +1,5 @@
-
+• Plex playback resumes more reliably where you left off, and Labstream checks for a working server address when you switch networks.
+• Skipping ahead in long Jellyfin movies is faster on slower connections.
+• Jellyfin and Emby now count each viewing once, even if you change quality or skip ahead.
+• If you resume a Plex download while the server is offline, Labstream waits for it to reconnect.
+• You can now delete downloads even when your device is completely full.
