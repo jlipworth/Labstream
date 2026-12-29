@@ -988,7 +988,9 @@ branch drift, 4 pending at timeout (or `--once`). No remote pipeline is restarte
 `scripts/xcodebuild-versioned.sh` acquires an OS-backed lock for the Xcode command.
 The four `agent-*-run.sh` platform runners hold the same lease across build, install,
 UI work and teardown. Nested calls reuse an inherited descriptor; the bounded runner
-and native matrix preserve it. This supplements, rather than replaces, simulator
+and native matrix preserve it. Python's `subprocess` closes it by default, so a Python job must
+start nested calls with `close_fds=False`. Without it, a nested call exits 2 at once, because it
+would otherwise wait for its own job. This supplements, rather than replaces, simulator
 identity and sole-booted checks. Manually booted simulators still need the usual lease
 coordination; commands bypassing these wrappers do not participate.
 

@@ -63,6 +63,22 @@ def inherited(path):
         return None
 
 
+class HiddenLeaseError(ValueError):
+    """This process runs inside the job that holds the lease, but can't see the lease."""
+
+
+def _check_not_hidden(path):
+    """Refuse to queue behind the job we are part of, which would wait for us until the timeout."""
+    token = os.environ.get(TOKEN_ENV)
+    if not token or not secrets.compare_digest(str(read_owner(path).get("token", "")).encode(), token.encode()):
+        return
+    with os.fdopen(open_lock(path)) as probe:
+        if _try_lock(probe, fcntl.LOCK_SH):
+            return  # That job has ended. Its owner file stays behind.
+    raise HiddenLeaseError("This command is part of the job that holds the Xcode lease, but the lease wasn't "
+                           "passed on to it, so it would wait for itself. In Python, start it with close_fds=False.")
+
+
 def open_lock(path):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     return os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -218,6 +234,7 @@ def acquire(path, lane, timeout, result=None):
     if existing is not None:
         yield existing
         return
+    _check_not_hidden(path)
     lane = _lane(lane)
     result = {} if result is None else result
     asked, started = time.time(), None
@@ -377,7 +394,8 @@ def main(argv=None):
         # An interrupt after the job finished, such as while logging, doesn't change its code.
         return result.get("exit_code", _exit_code(exc))
     except (OSError, ValueError) as exc:
-        print(f"xcode-lease: {exc if isinstance(exc, TimeoutError) else type(exc).__name__}", file=sys.stderr)
+        shown = exc if isinstance(exc, (TimeoutError, HiddenLeaseError)) else type(exc).__name__
+        print(f"xcode-lease: {shown}", file=sys.stderr)
         return _exit_code(exc)
 
 

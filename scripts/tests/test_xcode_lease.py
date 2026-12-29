@@ -313,6 +313,21 @@ class LeaseLogTests(unittest.TestCase):
                 self.assertEqual(xcode_lease.main(["--lock", str(self.lock), "run", "--", sys.executable,
                                                    "-c", f"raise SystemExit({code})"]), code)
 
+    def test_nested_command_without_the_lease_fails_instead_of_waiting_for_itself(self):
+        nested = [*CLI, "--lock", str(self.lock), "run", "--lane", "nested", "--wait-timeout", "30", "--", "true"]
+        with acquire(self.lock, "job", 0):
+            hidden = subprocess.run(nested, capture_output=True, text=True, timeout=5)  # Closes the descriptor.
+            self.assertEqual(hidden.returncode, 2)
+            self.assertIn("close_fds=False", hidden.stderr)
+            self.assertNotIn(os.environ[TOKEN_ENV], hidden.stderr)
+            leftover = dict(os.environ)  # For a process that outlives this job.
+        self.assertEqual([record["lane"] for record in self.records()], ["job"])  # It never queued.
+        # After the job, its token means nothing, whether the lease is free or someone else has it.
+        subprocess.run(nested, env=leftover, check=True, timeout=5)
+        with acquire(self.lock, "other", 0):
+            busy = subprocess.run([*nested[:-3], "0", "--", "true"], env=leftover, capture_output=True, timeout=5)
+        self.assertEqual(busy.returncode, 75)
+
     def test_python_callers_log_failures(self):
         for error, code in ((SystemExit("failed"), 1), (SystemExit(3), 3), (SystemExit(), 0), (RuntimeError(), 1)):
             with self.assertRaises(type(error)), acquire(self.lock, "caller", 0):

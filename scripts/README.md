@@ -24,7 +24,7 @@ media details out of commits and public issues.
   `status` includes hold time, queue positions and wait times. `status --today` summarizes the
   day's waits and holds from a small local log beside the lock, and warns about long ones.
   `held` exits 0 when the calling process inherited the lease, so nested wrappers reuse the
-  same turn. See
+  same turn. A nested `run` that can't see its own job's lease exits 2 instead of waiting for it. See
   [hosted checks and per-platform runs](../docs/DEVELOPMENT.md#shared-xcode-host-lease).
 - `workflow-state.py` — worktree-local validation/docs receipts, resume checkpoints and
   stable review finding IDs. `show` is read-only. Other subcommands explicitly write only
