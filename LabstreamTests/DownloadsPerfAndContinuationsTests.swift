@@ -229,10 +229,7 @@ struct DownloadsPerfAndContinuationsTests {
 
     @Test("DownloadStoreWork.observe wakes immediately without 10 ms polling floor, expires, fans out, and cancels")
     func downloadStoreWorkObserveContinuationLifecycle() async {
-        // Fast wakeup: 15 sequential blocked-then-signaled observations must avoid any 10 ms floor
-        // (under 10 ms polling every parked round takes >= 10 ms, so the median exceeds 10 ms even
-        // without CPU contention; checking the median avoids false failures from a single OS
-        // scheduling spike during full parallel test runs).
+        // Fast wakeup: 15 sequential blocked-then-signaled observations must avoid any 10 ms floor.
         var roundLatenciesMs: [Double] = []
         for round in 0..<15 {
             let gate = DispatchSemaphore(value: 0)
@@ -241,7 +238,7 @@ struct DownloadsPerfAndContinuationsTests {
                 return round
             }
             let roundStart = DispatchTime.now().uptimeNanoseconds
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .microseconds(300)) {
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.wakeupDelay) {
                 gate.signal()
             }
             let value = await work.observe(deadline: .after(30))
@@ -249,8 +246,7 @@ struct DownloadsPerfAndContinuationsTests {
             #expect(value == round)
             roundLatenciesMs.append(roundMs)
         }
-        let medianMs = roundLatenciesMs.sorted()[roundLatenciesMs.count / 2]
-        #expect(medianMs < 8.0, "expected continuation wakeup without 10 ms polling floor, median=\(medianMs) ms, all=\(roundLatenciesMs)")
+        expectNoPollingFloor(roundLatenciesMs)
 
         // Deadline expiry abandons only the waiter; worker still finishes for completion().
         let expiryGate = DispatchSemaphore(value: 0)
@@ -316,14 +312,13 @@ struct DownloadsPerfAndContinuationsTests {
             gateBox.withLock { $0 = gate }
             fastWriter.submit(revision: rev, snapshot: Int(rev))
             let roundStart = DispatchTime.now().uptimeNanoseconds
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .microseconds(300)) {
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.wakeupDelay) {
                 gate.signal()
             }
             #expect(await fastWriter.flush(through: rev, timeout: 30) == .committed(revision: rev))
             roundLatenciesMs.append(Double(DispatchTime.now().uptimeNanoseconds - roundStart) / 1_000_000)
         }
-        let medianMs = roundLatenciesMs.sorted()[roundLatenciesMs.count / 2]
-        #expect(medianMs < 8.0, "expected continuation wakeup without 10 ms polling floor, median=\(medianMs) ms, all=\(roundLatenciesMs)")
+        expectNoPollingFloor(roundLatenciesMs)
 
         // Concurrent waiters + deadline expiry + task cancellation on a blocked commit.
         let started = DispatchSemaphore(value: 0)
@@ -384,7 +379,7 @@ struct DownloadsPerfAndContinuationsTests {
             )
             let watermark = coordinator.currentWatermark
             let roundStart = DispatchTime.now().uptimeNanoseconds
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .microseconds(300)) {
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.wakeupDelay) {
                 coordinator.complete(ticket)
             }
             if step.isMultiple(of: 2) {
@@ -394,8 +389,7 @@ struct DownloadsPerfAndContinuationsTests {
             }
             roundLatenciesMs.append(Double(DispatchTime.now().uptimeNanoseconds - roundStart) / 1_000_000)
         }
-        let medianMs = roundLatenciesMs.sorted()[roundLatenciesMs.count / 2]
-        #expect(medianMs < 8.0, "expected continuation wakeup without 10 ms polling floor, median=\(medianMs) ms, all=\(roundLatenciesMs)")
+        expectNoPollingFloor(roundLatenciesMs)
 
         // Deadline expiry, cancellation, and concurrent resolve + flush fanout on one pending ticket.
         let ticket = coordinator.register(
@@ -454,7 +448,7 @@ struct DownloadsPerfAndContinuationsTests {
                 return
             }
             let roundStart = DispatchTime.now().uptimeNanoseconds
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .microseconds(300)) {
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.wakeupDelay) {
                 store.releasePathLease(holder)
             }
             let acquired = await store.acquirePathLease(
@@ -468,8 +462,7 @@ struct DownloadsPerfAndContinuationsTests {
             store.releasePathLease(next)
             roundLatenciesMs.append(roundMs)
         }
-        let medianMs = roundLatenciesMs.sorted()[roundLatenciesMs.count / 2]
-        #expect(medianMs < 8.0, "expected path-lease continuation wakeup without 10 ms floor, median=\(medianMs) ms, all=\(roundLatenciesMs)")
+        expectNoPollingFloor(roundLatenciesMs, "path-lease")
 
         // Task cancellation wakes immediately and never leaks a reservation.
         guard case .acquired(let held) = store.tryAcquirePathLease(
@@ -965,6 +958,19 @@ struct DownloadsPerfAndContinuationsTests {
 
         releaseLock.signal()
         #expect(await waitUntil { store.pathLeaseWaiterCountForTesting == 0 })
+    }
+
+    /// Long enough for the waiter to park first, and well under the polling interval.
+    private static let wakeupDelay = DispatchTimeInterval.milliseconds(3)
+
+    /// A waiter that polls every 10 ms takes at least that long in every round it parks for. The
+    /// fastest round shows whether that floor is there. A busy Mac slows most rounds down, and the
+    /// median then failed although nothing polled.
+    private func expectNoPollingFloor(_ roundsMs: [Double], _ waiter: String = "waiter",
+                                      sourceLocation: SourceLocation = #_sourceLocation) {
+        let fastest = roundsMs.min() ?? .infinity
+        #expect(fastest < 8.0, "\(waiter) wakeups look polled: fastest=\(fastest) ms, all=\(roundsMs)",
+                sourceLocation: sourceLocation)
     }
 
     private func waitUntil(_ condition: @escaping @Sendable () -> Bool) async -> Bool {
