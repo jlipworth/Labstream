@@ -79,7 +79,7 @@ List all configs with `scripts/check-tla-specs.sh --list specs/playback/restart`
 - **Open findings (plausible from code review, none reproduced in the app; each has a `Finding-*.cfg`):**
   - `Finding-ProxyEvictsPlayingItem` ([#524](https://github.com/jlipworth/Labstream/issues/524)) follows two restarts. A cancelled task can replace the proxy slot of the attached item. `Proposed-ProxyDoesNotEvict` checks the generation again after stopping the previous proxy.
   - `Finding-ProxyAfterCleanup*`: a task cancelled while suspended at `await oldProxy.stop` can install a stale proxy into the slot after cleanup.
-  - `Finding-StopNoJoin*`: `stop()` cancels `playbackTask` without joining it, so unwinding work or a late start can reach the server after `waitForPendingStopRequests` returns.
+  - `Finding-StopNoJoin*`: `stop()` cancels `playbackTask` without joining it, so unwinding work or a late start can reach the server after `waitForPendingStopRequests` returns. On Plex, Close now repeats its stop for a late start; see [`../plex`](../plex/README.md) (#525).
   - `Finding-CancelledReopenLosesAnswer*`: a cancelled `reopenRemoteStream` whose request the server already acted on exits via `CancellationError` without sending a stop.
 
 `Mutant-NoStop-*` omits the final server stop with proxy races disabled. This tests the

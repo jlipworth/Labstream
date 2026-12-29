@@ -127,7 +127,13 @@ extension DownloadManager {
         // completes (a second `File` source appears on the same item).
         let fetchedFileSources = await fetchEmbyFileSources(server: server, token: token,
                                                             identity: identity,
-                                                            userId: userId, itemId: itemId)
+                                                            userId: userId, itemId: itemId) { request in
+            try await self.sendEmbyRead(request, for: ratingKey, phase: "convert_snapshot") {
+                self.mediaBrowserSessionIsCurrent(session)
+                    && self.embyConvertAttemptIsCurrent(ratingKey: ratingKey, attemptID: attemptID,
+                                                        targetName: targetName)
+            }
+        }
         guard embyConvertAttemptIsCurrent(ratingKey: ratingKey, attemptID: attemptID,
                                           targetName: targetName) else {
             recordStaleEmbyConvertAttempt(ratingKey: ratingKey, phase: "preflight_sources")
@@ -232,9 +238,15 @@ extension DownloadManager {
         do {
             let req = try EmbyConvertRequest.jobListRequest(
                 server: server, token: token, identity: identity)
-            let (data, response) = try await embyConvertSession.serverData(for: req)
-            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                throw DownloadError.transferFailed("Convert baseline HTTP \(http.statusCode)")
+            let data: Data
+            do {
+                data = try await sendEmbyRead(req, for: ratingKey, phase: "convert_baseline") {
+                    self.mediaBrowserSessionIsCurrent(session)
+                        && self.embyConvertAttemptIsCurrent(ratingKey: ratingKey, attemptID: attemptID,
+                                                            targetName: targetName)
+                }
+            } catch MediaBrowserRequestError.httpStatus(let status) {
+                throw DownloadError.transferFailed("Convert baseline HTTP \(status)")
             }
             jobBaseline = try EmbyConvertRequest.decodeJobList(from: data)
             guard jobBaseline.isComplete else {
@@ -309,6 +321,8 @@ extension DownloadManager {
             }
             refreshRecords()
             postWasDispatched = true
+            // Sent once: Emby can answer 500 and still have created the job, so a repeat could
+            // start a second conversion. Retry finds that job through the saved baseline (#737).
             let (data, response) = try await embyConvertSession.serverData(for: req)
             if let http = response as? HTTPURLResponse {
                 createHTTPStatus = http.statusCode
@@ -427,9 +441,16 @@ extension DownloadManager {
         do {
             let req = try EmbyConvertRequest.jobListRequest(
                 server: server, token: token, identity: identity)
-            let (data, response) = try await embyConvertSession.serverData(for: req)
-            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                throw DownloadError.transferFailed("Convert recovery HTTP \(http.statusCode)")
+            let data: Data
+            do {
+                data = try await sendEmbyRead(req, for: ratingKey, phase: "convert_recovery_list") {
+                    guard let live = self.appModel.backendSession(for: .emby), live.baseURL == server,
+                          live.token == token, live.userID == userId else { return false }
+                    return self.embyConvertAttemptIsCurrent(ratingKey: ratingKey, attemptID: attemptID,
+                                                            targetName: targetName)
+                }
+            } catch MediaBrowserRequestError.httpStatus(let status) {
+                throw DownloadError.transferFailed("Convert recovery HTTP \(status)")
             }
             list = try EmbyConvertRequest.decodeJobList(from: data)
             guard list.isComplete else {
@@ -985,15 +1006,19 @@ extension DownloadManager {
 
     /// `embyFileSources`, but nil on any HTTP/transport/decode error so a caller that must not
     /// mistake a failure for "no sources" (the pre-conversion snapshot, B46) can fail closed.
+    /// `send` lets that caller repeat a 500. The polling callers ask again on their next round.
     private func fetchEmbyFileSources(server: URL, token: String, identity: EmbyClientIdentity,
-                                      userId: String, itemId: String) async -> [EmbyMediaSourceInfo]? {
+                                      userId: String, itemId: String,
+                                      send: ((URLRequest) async throws -> Data)? = nil) async
+        -> [EmbyMediaSourceInfo]? {
         do {
             let req = try EmbyPlayback.downloadPlaybackInfoRequest(
                 server: server, token: token, identity: identity, userId: userId, itemId: itemId,
                 mediaSourceId: nil, maxStaticBitrate: 200_000_000)
-            let (data, response) = try await embyConvertSession.serverData(for: req)
-            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                return nil
+            let data = if let send {
+                try await send(req)
+            } else {
+                try await MediaBrowserRequestExecutor(session: embyConvertSession).send(req)
             }
             let sources = try EmbyPlaybackInfoResponse.decode(from: data).mediaSources
             return EmbyConvertedSourcePolicy.fileSources(sources)
