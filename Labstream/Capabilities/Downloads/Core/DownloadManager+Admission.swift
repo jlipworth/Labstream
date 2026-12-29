@@ -282,9 +282,16 @@ extension DownloadManager {
                 // #741: the request is visible to an admission pass before its save returns, so the
                 // delay comes first. Otherwise a refresh in between starts the row again at once.
                 admission.recordDeferral(id)
-                if await applyLifecycleEvent(.admissionRequested(.retryRequested), for: key,
-                                             context: "admission_transient_failure") {
-                    recordAdmissionDeferralDiagnostic(id, reason: "transient_failure")
+                let fence = managerActionGenerations[id, default: 0]
+                let saved = await applyLifecycleEvent(.admissionRequested(.retryRequested), for: key,
+                                                      context: "admission_transient_failure")
+                // A pause or delete during the save owns the row and its request now.
+                guard managerActionGenerations[id, default: 0] == fence else { return }
+                // A failed save leaves the row waiting in memory. Keep its delay and count too, or
+                // it starts again at once for as long as the volume fails.
+                if saved || store.record(for: key).map(isWaitingForAdmission) == true {
+                    recordAdmissionDeferralDiagnostic(
+                        id, reason: saved ? "transient_failure" : "request_write_failed")
                     return
                 }
             }

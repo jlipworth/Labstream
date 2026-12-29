@@ -1954,8 +1954,13 @@ extension DownloadManager {
         guard let releaseKey = attemptKey(for: record) else { return }
         // P4.6: a pause ends the row's supervised start and forgets its request, so no granted
         // continuation can start it afterwards (B64).
+        let wasSupervised = admission.supervised[ratingKey] != nil
         withdrawAdmission(ratingKey: ratingKey)
-        if isWaitingForAdmission(record) {
+        // #741: a file download whose try has just failed asks to wait once that failure is saved.
+        // A pause in between is a pause of the wait.
+        let isAboutToWait = wasSupervised && record.lifecycle == .failed
+            && StaticRangeRecoveryPolicy.isStaticRangeRecord(record)
+        if isWaitingForAdmission(record) || isAboutToWait {
             // A planned row parks synchronously and keeps its first-start intent (B65); a parked
             // row waiting for its retry just withdraws the request.
             let event: DownloadLifecycleEvent = record.lifecycle == .planned

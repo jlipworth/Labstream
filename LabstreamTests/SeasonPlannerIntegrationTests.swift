@@ -1074,12 +1074,7 @@ struct SeasonPlannerIntegrationTests {
         let hold = P6Hold()
         let commitsUntilHold = TestLockedBox(0)
         let h = try await makeHarness("resume-outage-write", beforeIndexCommit: {
-            let holds = commitsUntilHold.withValue { count -> Bool in
-                guard count > 0 else { return false }
-                count -= 1
-                return count == 0
-            }
-            if holds { hold.hit() }
+            if Self.reachesZero(commitsUntilHold) { hold.hit() }
         })
         defer { hold.release.signal() }
         let id = "episode-1"
@@ -1103,6 +1098,74 @@ struct SeasonPlannerIntegrationTests {
         try #require(await h.completions.wait(for: [first]))
         #expect(h.manager.admission.requestStates[id]?.deferrals == 1)
         #expect(h.gate.metadataIDs == [id])
+    }
+
+    /// Counts one index commit. True for the commit that uses up the count.
+    private nonisolated static func reachesZero(_ remaining: TestLockedBox<Int>) -> Bool {
+        remaining.withValue { count in
+            guard count > 0 else { return false }
+            count -= 1
+            return count == 0
+        }
+    }
+
+    /// The row waits in memory even when its request can't be saved. It must still wait its turn.
+    @Test func anOutageKeepsItsDelayWhenTheRequestCannotBeSaved() async throws {
+        let commitsUntilFailure = TestLockedBox(0)
+        let failing = TestLockedBox(false)
+        let h = try await makeHarness("resume-outage-write-fails", beforeIndexCommit: {
+            if Self.reachesZero(commitsUntilFailure) { failing.withValue { $0 = true } }
+            if failing.value { throw CocoaError(.fileWriteUnknown) }
+        })
+        defer { failing.withValue { $0 = false } }
+        let id = "episode-1"
+        h.manager.admission.now = { 100 }
+        let (key, first) = try await resumeHeldAtLookup(h, id: id)
+        _ = await h.store.flushPersistence(through: h.store.currentPersistenceTicket(), timeout: 10)
+
+        commitsUntilFailure.withValue { $0 = 2 }
+        answer(.noConnection, id: id, in: h)
+        try #require(await h.completions.wait(for: [first]))
+        try #require(failing.value, "the save of the request failed")
+        try #require(h.store.record(for: key)?.admissionIntent == .retryRequested)
+        h.manager.refreshRecords()
+        await h.manager.admissionPumpTask?.value
+        h.manager.pumpAdmission()
+        #expect(h.manager.admission.supervised.isEmpty)
+        #expect(h.manager.admission.requestStates[id]?.deferrals == 1)
+        #expect(h.manager.admission.requestStates[id]?.eligibleAt == 101)
+        #expect(h.gate.metadataIDs == [id])
+    }
+
+    /// The failure is saved before the row asks to wait. A pause in between still reads as a pause.
+    @Test func aPauseWhileTheOutageIsSavedReadsPaused() async throws {
+        let hold = P6Hold()
+        let commitsUntilHold = TestLockedBox(0)
+        let h = try await makeHarness("resume-outage-pause-write", beforeIndexCommit: {
+            if Self.reachesZero(commitsUntilHold) { hold.hit() }
+        })
+        defer { hold.release.signal() }
+        let id = "episode-1"
+        h.manager.admission.now = { 100 }
+        let (key, first) = try await resumeHeldAtLookup(h, id: id)
+        _ = await h.store.flushPersistence(through: h.store.currentPersistenceTicket(), timeout: 10)
+
+        hold.arm()
+        commitsUntilHold.withValue { $0 = 1 }
+        answer(.noConnection, id: id, in: h)
+        try #require(await hold.acknowledgement.wait(seconds: 5) == true)
+        try #require(h.store.record(for: key)?.lifecycle == .failed)
+        try #require(h.store.record(for: key)?.admissionIntent == nil)
+        try #require(h.manager.pause(.init(ratingKey: id, attemptID: key.attemptID)))
+        hold.release.signal()
+        try #require(await h.completions.wait(for: [first]))
+        #expect(h.store.record(for: key)?.lifecycle == .paused)
+        #expect(h.store.lifecycleState(for: key)?.history.pauseCause == .user)
+        #expect(h.store.record(for: key)?.admissionIntent == nil)
+        #expect(h.manager.admission.requestStates[id] == nil)
+        #expect(h.manager.offlineLibrarySnapshot.rows.first?.presentation.actions == [.resume, .delete])
+        #expect(h.gate.metadataIDs == [id])
+        try expectChoiceAndBytesKept(key, in: h)
     }
 
     @Test func aLongOutageStopsAtTheRetryLimitAndSaysWhy() async throws {
