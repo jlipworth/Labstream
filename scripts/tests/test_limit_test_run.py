@@ -1,6 +1,7 @@
 """Run the limiter on real processes that print what xcodebuild and swift test print."""
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -138,10 +139,11 @@ class LimitedRunTests(unittest.TestCase):
         """A child, and an app from the run's own build that isn't in its process group."""
         app = self.root / "Build/Products/Debug/App"
         app.parent.mkdir(parents=True)
-        app.symlink_to("/bin/sleep")
+        app.symlink_to(shutil.which("bash"))
         pids = self.root / "pids"
         code = (f"import subprocess\nchild = subprocess.Popen(['sleep', '600'])\n"
-                f"app = subprocess.Popen([{str(app)!r}, '600'], start_new_session=True)\n"
+                f"app = subprocess.Popen([{str(app)!r}, '-c', 'while :; do sleep 1; done'], start_new_session=True)\n"
+                f"time.sleep(.5)\nassert app.poll() is None\n"
                 f"open({str(pids)!r}, 'w').write(f'{{child.pid}} {{app.pid}}')\ntime.sleep(600)")
         lock = self.root / "lease"
         env = {k: v for k, v in os.environ.items() if k not in (xcode_lease.FD_ENV, xcode_lease.TOKEN_ENV)}
