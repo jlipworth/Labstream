@@ -154,7 +154,7 @@ ensure_table() {
   fi
   mkdir -p "$GENERATED_DIR"
   printf 'check-tla-specs: generating %s from PMSKit\n' "${generated#"$ROOT"/}" >&2
-  env "$env_name=$generated" swift test --package-path "$ROOT/PMSKit" --no-parallel \
+  env "$env_name=$generated" python3 "$ROOT/scripts/limit-test-run.py" -- swift test --package-path "$ROOT/PMSKit" --no-parallel \
     --filter "$test" >/dev/null || die "failed to generate $name.tla from PMSKit"
   [[ -f "$generated" ]] || die "$test did not generate $name.tla"
   actual="$(sha256_of <"$generated")"

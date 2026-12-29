@@ -53,6 +53,8 @@ Use --list to print every supported probe name.
 EOF
 }
 
+# One probe waits up to 20 minutes for a real conversion.
+limits=(--stall 1500 --run 5400)
 fixtures=0
 fixture_cache="${LABSTREAM_FIXTURE_CACHE:-$HOME/.cache/labstream/fixture-servers}"
 if [[ "${1:-}" == "--fixtures" ]]; then
@@ -71,7 +73,7 @@ if [[ "${1:-}" == "--fixtures" ]]; then
     set +a
     cd "$(dirname "$0")/../PMSKit"
     # The Plex probes share one client identity, so parallel runs would end each other's sessions.
-    exec swift test --no-parallel --filter 'Live.*Probe'
+    exec ../scripts/limit-test-run.py "${limits[@]}" -- swift test --no-parallel --filter 'Live.*Probe'
   fi
 fi
 
@@ -273,6 +275,7 @@ esac
 
 cd PMSKit
 set +e
-swift test --filter "$swift_filter" 2>&1 | grep -E "$filter_pattern"
+../scripts/limit-test-run.py "${limits[@]}" -- swift test --filter "$swift_filter" 2>&1 |
+  grep -E "$filter_pattern|^limit-test-run: "
 cmd_status=${PIPESTATUS[0]}
 exit "$cmd_status"

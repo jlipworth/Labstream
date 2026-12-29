@@ -83,9 +83,10 @@ def main() -> int:
                        check=True, capture_output=True)
 
     log = args.output / "private-test.log"
-    code, seen = driver.run(command, checkpoint_dir=checkpoints, on_checkpoint=shoot, log_path=log,
-                            cwd=ROOT, env=driver.runner_environment(runner),
-                            secrets=[config[key] for key in shots.LIVE_SECRET_KEYS], timeout=1500)
+    with shots.acquire(shots.default_path(), "live-download-queue-ui", 3600):  # Time in the queue isn't the test's.
+        code, seen = driver.run(command, checkpoint_dir=checkpoints, on_checkpoint=shoot, log_path=log,
+                                cwd=ROOT, env=driver.runner_environment(runner),
+                                secrets=[config[key] for key in shots.LIVE_SECRET_KEYS])
     print(f"checkpoints: {', '.join(seen) or 'none'}")
     print(f"screenshots: {args.output}")
     if code != 0:

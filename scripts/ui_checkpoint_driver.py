@@ -24,6 +24,8 @@ from typing import Callable, Iterable, Mapping
 from xcode_lease import default_path, inherited
 
 CHECKPOINT_ENV = "LABSTREAM_UI_CHECKPOINT_DIR"
+# limit-test-run.py stops UI tests after 30 minutes and names them. This gives it time to do so.
+BACKSTOP = float(os.environ.get("LABSTREAM_TEST_RUN_LIMIT") or 30 * 60) + 5 * 60
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
@@ -50,7 +52,7 @@ def runner_environment(values: Mapping[str, str]) -> dict[str, str]:
 
 def run(command: list[str], *, checkpoint_dir: Path, on_checkpoint: Callable[[str], None],
         log_path: Path, env: Mapping[str, str] | None = None, secrets: Iterable[str] = (),
-        cwd: Path | None = None, timeout: float = 1800) -> tuple[int, list[str]]:
+        cwd: Path | None = None, timeout: float = BACKSTOP) -> tuple[int, list[str]]:
     """Run `command`, servicing checkpoints in order. Returns (exit code, checkpoint names)."""
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     for stale in checkpoint_dir.glob("*.ready"):

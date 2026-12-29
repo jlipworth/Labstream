@@ -877,10 +877,11 @@ def live_drive(session: Path, xctestrun: Path, *, config_path: Path = LIVE_CONFI
             live_shot(session, name)
 
     try:
-        code, seen = driver.run(command, checkpoint_dir=checkpoints, on_checkpoint=shoot,
-                                log_path=session / "private-test.log", cwd=ROOT,
-                                env=driver.runner_environment(runner),
-                                secrets=[config[key] for key in LIVE_SECRET_KEYS])
+        with acquire(default_path(), f"live-capture-{target}-ui", 3600):  # Time in the queue isn't the test's.
+            code, seen = driver.run(command, checkpoint_dir=checkpoints, on_checkpoint=shoot,
+                                    log_path=session / "private-test.log", cwd=ROOT,
+                                    env=driver.runner_environment(runner),
+                                    secrets=[config[key] for key in LIVE_SECRET_KEYS])
     finally:
         if not keep_result:
             shutil.rmtree(result_bundle, ignore_errors=True)

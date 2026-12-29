@@ -3,7 +3,8 @@ set -euo pipefail
 
 # Wrapper for local/agent builds that stamps a source-derived internal Build ID
 # into the generated Info.plist without mutating source/project files.
-# Pass normal xcodebuild arguments after this script.
+# Pass normal xcodebuild arguments after this script. Test actions run under the time limits
+# in limit-test-run.py.
 
 commit="$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
 commit_count="$(git rev-list --count HEAD 2>/dev/null || echo 0)"
@@ -24,6 +25,7 @@ fi
 # keep the live UTC clock.
 is_debug=false
 use_live_date=false
+limit=()
 prev_arg=""
 for arg in "$@"; do
   if [ "$prev_arg" = "-configuration" ]; then
@@ -39,6 +41,10 @@ for arg in "$@"; do
   if [ "$arg" = "archive" ]; then
     use_live_date=true
   fi
+  # The limits start once the lease is held, so time in the queue never counts.
+  if [ "$arg" = "test" ] || [ "$arg" = "test-without-building" ]; then
+    limit=(python3 "$(dirname "${BASH_SOURCE[0]}")/limit-test-run.py" --)
+  fi
   prev_arg="$arg"
 done
 
@@ -51,4 +57,4 @@ fi
 slug="${commit_count}-${commit}-${dirty}"
 echo "xcodebuild-versioned: LABSTREAM_BUILD_SLUG=${slug} LABSTREAM_BUILD_DATE_UTC=${built_at}" >&2
 exec python3 "$(dirname "${BASH_SOURCE[0]}")/xcodebuild-lease.py" run --lane xcodebuild -- \
-  xcodebuild "LABSTREAM_BUILD_SLUG=${slug}" "LABSTREAM_BUILD_DATE_UTC=${built_at}" "$@"
+  ${limit[@]+"${limit[@]}"} xcodebuild "LABSTREAM_BUILD_SLUG=${slug}" "LABSTREAM_BUILD_DATE_UTC=${built_at}" "$@"

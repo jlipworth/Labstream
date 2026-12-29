@@ -796,6 +796,7 @@ class AppStoreScreenshotTests(unittest.TestCase):
                         mock.patch.object(screenshots, "_app_pid", return_value=42), \
                         mock.patch.object(screenshots, "_run", return_value=""), \
                         mock.patch.object(screenshots, "image_properties", return_value=(*pixels, False)), \
+                        mock.patch.object(screenshots, "default_path", return_value=session / "lease"), \
                         mock.patch.object(screenshots, "live_shot") as shot:
                     try:
                         screenshots.live_drive(session, xctestrun, landscape=landscape)

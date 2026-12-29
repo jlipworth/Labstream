@@ -204,6 +204,11 @@ def main() -> int:
                 (results / f"requests-{backend}.jsonl").write_text(re.sub(r"((?:api_key|Token)=)[^&\"]+", r"\1x", log))
         for log in containers.glob("*/Library/Application Support/Labstream/Diagnostics/app-diagnostics.jsonl"):
             shutil.copy2(log, results)  # Written only by tests that turn diagnostics on.
+    log = results / "test-without-building.log"
+    if result["exit_code"] == 124:  # The result bundle of a stopped run may be unusable.
+        print(*(line for line in log.read_text(errors="replace").splitlines() if line.startswith("limit-test-run:")), sep="\n")
+        print(f"Screenshots and logs: {results}")
+        return 1
     if args.platform != "visionos":
         subprocess.run(["xcrun", "xcresulttool", "export", "attachments", "--path", str(results / "result.xcresult"),
                         "--output-path", str(screenshots)], capture_output=True)
