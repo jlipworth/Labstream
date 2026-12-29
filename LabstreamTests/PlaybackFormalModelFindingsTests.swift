@@ -26,7 +26,7 @@ import Testing
 /// sit behind a live prewarm or a Dolby Vision source.
 /// #525 (a Plex start handled after Close's stop) shows only on the server, so the tests here check
 /// the repeated stops. `LivePlexLateStartProbeTests` and the live fixture UI test check the server.
-/// #529's conditional half and #536 are server behaviours and are not pinned here.
+/// #536 is about server behaviours and is not pinned here.
 /// The proxy findings (#533, #534) are pinned in PMSKit's `PlaybackFormalModelFindingsTests`.
 @Suite("Playback formal-model findings (controller)", .serialized)
 @MainActor
@@ -264,7 +264,7 @@ struct PlaybackFormalModelFindingsTests {
         try #require(await eventually { controller.videoTranscodeConsent.isPending }, "no consent choice")
         let generation = try #require(controller.videoTranscodeConsent.generation)
         controller.approveVideoTranscoding(generation: generation)
-        try #require(await eventually { !controller.plexLateStart.resends(closingAt: 0).isEmpty },
+        try #require(await eventually { !controller.plexLateStart.unansweredSessions(at: 0).isEmpty },
                      "the prewarm's start was not tracked")
         try #require(controller.player.currentItem == nil, "the prewarm had already ended")
         let stops = route.count(.stop, .began)
@@ -288,19 +288,55 @@ struct PlaybackFormalModelFindingsTests {
         #expect(route.count(.stop, .began) == 1)
     }
 
-    /// The failure sends one stop and leaves the rest to Close, so nothing can end Retry's session.
-    @Test("#525: a failure with an unanswered start leaves the repeated stops to Close")
-    func failureLeavesRepeatedStopsToClose() async throws {
+    /// #529: a restart replaces a start that is still unanswered. Each has its own session, and Plex
+    /// may still handle either start after Close.
+    /// For a capped HDR film the app sends the start (#680), so the restart arrives during it.
+    @Test("#525: Close repeats the stops of replaced sessions too", arguments: ["bt709", "smpte2084"])
+    func closeRepeatsTheStopsOfReplacedSessions(transfer: String) async throws {
         let route = PlexFixtureRoute(videoDecision: "transcode")
-        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000, stopResendDelays: [0.05, 0.1])
+        route.hold([.start])
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000,
+                                            stopResendDelays: [0.05, 0.1], transfer: transfer)
+        func startSent(_ count: Int) -> Bool {
+            guard route.count(.decision, .began) == count else { return false }
+            return transfer == "bt709" ? controller.player.currentItem != nil && !controller.restartInFlight
+                : route.count(.start, .began) == count
+        }
         controller.start()
-        try #require(await eventually { controller.player.currentItem != nil })
-        controller.surfaceReconnectTimeout()
-        await controller.waitForPendingStopRequests()
-        #expect(route.count(.stop, .began) == 1)
+        try #require(await eventually { startSent(1) })
+        controller.reload(bitrateKbps: 2000)
+        try #require(await eventually { startSent(2) })
+        #expect(transfer == "bt709" || route.sessions(.start) == route.sessions(.decision))
+        let sessions = route.sessions(.decision)
+        try #require(route.sessions(.stop) == [sessions[0]])
+        try #require(await eventually { controller.unconfirmedPlexStops.isEmpty })
         controller.stop()
         await controller.waitForPendingStopRequests()
-        #expect(route.count(.stop, .began) == 4)
+        let stops = route.sessions(.stop)
+        #expect(stops.filter { $0 == sessions[0] }.count == 4, "the restart's stop, Close's and two repeats")
+        #expect(stops.filter { $0 == sessions[1] }.count == 3, "Close's stop and two repeats")
+    }
+
+    /// Retry gets its own session (#529), so the repeats cannot end it and it does not wait for them.
+    @Test("#525: a failure repeats its stop while a start is unanswered, and Retry goes ahead")
+    func failureRepeatsItsStopAndRetryGoesAhead() async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000, stopResendDelays: [0.5, 1])
+        controller.makeRecoveryClient = { PlexClient(session: route.session, identity: $0) }
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil && !controller.restartInFlight })
+        let failed = try #require(route.sessions(.decision).first)
+        controller.surfaceReconnectTimeout()
+        await controller.waitForPendingStopRequests()
+        #expect(route.count(.stop, .began) < 3, "the repeats held Retry's join")
+        controller.retry()
+        try #require(await eventually { route.count(.decision, .began) == 2 })
+        #expect(await eventually(within: 3) { route.count(.stop, .answered) == 3 })
+        #expect(route.sessions(.stop) == [failed, failed, failed], "a repeated stop named Retry's session")
+        #expect(route.sessions(.decision).last != failed)
+        controller.plexLateStart.startAnswered()
+        controller.stop()
+        await controller.waitForPendingStopRequests()
     }
 
     /// #527 guard: the latch still sends one stop per transcode. A failure stops the transcode and
@@ -314,6 +350,7 @@ struct PlaybackFormalModelFindingsTests {
         controller.surfaceReconnectTimeout()
         try #require(controller.playbackError.isFailed)
         try #require(await eventually { route.count(.stop, .began) == 1 }, "failure sent no stop")
+        await controller.waitForPendingStopRequests() // The failure's stop is answered.
         controller.stop()
         await controller.waitForPendingStopRequests()
         #expect(route.count(.stop, .began) == 1, "Close re-sent the stop the failure already sent")
@@ -431,25 +468,23 @@ struct PlaybackFormalModelFindingsTests {
         }
     }
 
-    /// Plex-LateStopPilesUp, pile-up half (#529). The restart's stop of the old transcode is
-    /// unresolved after 2 s; `stopPreviousTranscode` gives up and the replacement goes out under
-    /// the same session id beside the unstopped job (`plex/Finding-LateStopPilesUp.cfg`,
-    /// `OneEncoder`). The conditional "late stop kills the replacement" half is not pinned.
-    /// Both an explicit quality change and an automatic downshift take this path.
+    /// Plex-LateStopKillsReplacement (#529, fixed). The restart waits two seconds for the stop of
+    /// the old transcode and then starts the replacement. Both used to carry one session id, so a
+    /// stop that arrived later ended the replacement
+    /// (`plex/Faithful-LateStopKillsReplacement-off.cfg`). The replacement has its own id now, and
+    /// nothing cancels the stop. Close also stops the old session again if it was never confirmed.
     /// Inject an eligible decision so the adaptive case needs no player stall or clocks.
-    @Test("#529: the replacement does not start under the session while its own stop is unresolved",
+    @Test("#529: a replacement started before its stop is answered has its own session",
           arguments: [PlaybackRestartIntent.qualityChange, .adaptiveBitrate])
-    func replacementIsNotStartedUnderTheSessionWhileItsOwnStopIsUnresolved(
-        intent: PlaybackRestartIntent
-    ) async throws {
+    func aReplacementStartedBeforeItsStopIsAnsweredHasItsOwnSession(intent: PlaybackRestartIntent) async throws {
         let route = PlexFixtureRoute(videoDecision: "transcode")
         let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
         controller.stopPreviousTranscodeTimeout = .milliseconds(100)
         defer { route.hold([]); route.releaseHeld(); controller.stop() }
         controller.start()
         try #require(await eventually { controller.player.currentItem != nil }, "the initial stream never attached")
-        try #require(route.count(.decision, .began) == 1)
         try #require(!controller.isSeeking)
+        let old = try #require(route.sessions(.decision).first)
         route.hold([.stop])
         if intent == .adaptiveBitrate {
             let downshift = controller.adaptiveBitratePolicy.recordStall(
@@ -460,16 +495,68 @@ struct PlaybackFormalModelFindingsTests {
         } else {
             controller.reload(bitrateKbps: 2000)
         }
-        try #require(await eventually { route.count(.stop, .began) == 1 }, "restart sent no stop-previous")
         #expect(!controller.isSeeking, "a Plex bitrate change started an unrelated seek hold")
-        let heldStopSession = try #require(route.events.value.last { $0.kind == .stop }?.session)
-        let replacementSent = await eventually(within: 1) { route.count(.decision, .began) >= 2 }
-        let stopResolved = route.count(.stop, .answered) > 0
-        let replacementSession = route.events.value.last { $0.kind == .decision }?.session
-        withKnownIssue("TLA+ finding Plex-LateStopPilesUp (#529): the replacement starts under the same session while its stop of the old job is unresolved") {
-            #expect(!(replacementSent && !stopResolved && replacementSession == heldStopSession),
-                    "replacement decision went out under the old session id before its stop resolved")
-        }
+        try #require(await eventually { route.count(.decision, .began) == 2 }, "the unanswered stop held the restart")
+        let replacement = try #require(route.sessions(.decision).last)
+        #expect(route.sessions(.stop) == [old])
+        #expect(replacement != old)
+        #expect(controller.sessionID == replacement, "pings and Close name the replacement")
+        #expect(route.playbackIDs == [controller.playbackSessionID], "both starts belong to one viewing")
+        #expect(route.count(.stop, .cancelled) == 0, "the old stop was cancelled")
+
+        controller.stop()
+        #expect(await eventually { route.count(.stop, .began) == 3 })
+        #expect(Set(route.sessions(.stop).dropFirst()) == [old, replacement], "Close left a session unstopped")
+    }
+
+    /// #529: the second restart arrives while the first still waits for its stop.
+    @Test("#529: two quick restarts start one replacement under a new session")
+    func twoQuickRestartsStartOneReplacementUnderANewSession() async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        controller.stopPreviousTranscodeTimeout = .seconds(2)
+        defer { route.hold([]); route.releaseHeld(); controller.stop() }
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil })
+        let old = try #require(route.sessions(.decision).first)
+        route.hold([.stop])
+        controller.reload(bitrateKbps: 2000)
+        try #require(await eventually { route.count(.stop, .began) == 1 })
+        controller.reload(bitrateKbps: 3000)
+        try #require(await eventually { route.count(.decision, .began) == 2 })
+        #expect(route.sessions(.stop) == [old], "the second restart waits for the same stop")
+        #expect(route.count(.stop, .cancelled) == 0, "the second restart cancelled the first one's stop")
+        #expect(route.sessions(.decision).last != old)
+        #expect(await !eventually(within: 0.4) { route.count(.decision, .began) > 2 })
+    }
+
+    @Test("#529: an answered stop is not repeated, and the restart does not wait")
+    func anAnsweredStopIsNotRepeated() async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        controller.stopPreviousTranscodeTimeout = .seconds(60)
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil })
+        controller.reload(bitrateKbps: 2000)
+        try #require(await eventually { route.count(.decision, .began) == 2 }, "the restart waited for the full bound")
+        try #require(await eventually { controller.unconfirmedPlexStops.isEmpty })
+        controller.stop()
+        await controller.waitForPendingStopRequests()
+        #expect(route.sessions(.stop) == route.sessions(.decision))
+    }
+
+    /// The startup-deadline retry sends no stop, because it joins the job that is already running.
+    @Test("#529: the startup-deadline retry keeps its session")
+    func theStartupDeadlineRetryKeepsItsSession() async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        defer { controller.stop() }
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil && !controller.restartInFlight })
+        try #require(controller.attemptStartupDeadlineRetry(codes: [-12889], trigger: "test"))
+        try #require(await eventually { route.count(.decision, .began) == 2 })
+        #expect(Set(route.sessions(.decision)).count == 1)
+        #expect(route.count(.stop, .began) == 0)
     }
 
     /// FinalStopKillsReplacement (#530, fixed). `retry()` joins the pending stops before minting
@@ -863,6 +950,79 @@ struct PlaybackFormalModelFindingsTests {
         #expect(log.count("stop") == 2)
     }
 
+    /// #529: the network drops during a restart, so neither the new id's start nor its stop reaches
+    /// PMS. Retry then stops an id PMS never saw. The 404 must not refuse Retry for good.
+    @Test("#529: Retry works after a restart that never reached the server")
+    func retryWorksAfterARestartThatNeverReachedTheServer() async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        controller.makeRecoveryClient = { PlexClient(session: route.session, identity: $0) }
+        defer { controller.stop() }
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil })
+        route.fail([.stop, .decision])
+        controller.reload(bitrateKbps: 2000)
+        try #require(await eventually { controller.playbackError.isFailed })
+        try #require(await eventually { Set(route.sessions(.stop)).count == 2 && route.count(.stop, .failed) == 3 },
+                     "the failure stops the replacement and the old session")
+        route.fail([])
+        route.stopStatus.withValue { $0 = 404 }
+        let decisions = route.count(.decision, .began)
+        controller.retry()
+        #expect(await eventually { route.count(.decision, .began) == decisions + 1 },
+                "Retry was refused (\(String(describing: controller.playbackError.failure?.code)))")
+    }
+
+    /// #529: the old stop is lost and the replacement's decision fails. Retry has to see both sessions
+    /// stopped, and Close after a failure stops again what the failure's stops missed.
+    @Test("#529: Retry and Close stop again every session whose stop was lost", arguments: [true, false])
+    func lostStopsAreSentAgain(retries: Bool) async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        controller.makeRecoveryClient = { PlexClient(session: route.session, identity: $0) }
+        controller.start()
+        try #require(await eventually { controller.player.currentItem != nil })
+        route.fail([.stop, .decision])
+        controller.reload(bitrateKbps: 2000)
+        try #require(await eventually { controller.playbackError.isFailed && route.count(.stop, .failed) == 3 })
+        let sessions = Set(route.sessions(.decision))
+        try #require(sessions.count == 2)
+        await controller.waitForPendingStopRequests()
+        #expect(controller.unconfirmedPlexStops == sessions)
+        route.fail([])
+        if retries {
+            controller.retry()
+            try #require(await eventually { Set(route.sessions(.decision)).count == 3 })
+        } else {
+            controller.stop()
+            await controller.waitForPendingStopRequests()
+        }
+        #expect(Set(route.sessions(.stop).dropFirst(3)) == sessions)
+        #expect(route.count(.stop, .began) == 5)
+        #expect(controller.unconfirmedPlexStops.isEmpty && controller.plexStopsInFlight.isEmpty)
+        controller.stop()
+        await controller.waitForPendingStopRequests()
+        #expect(route.count(.stop, .began) == (retries ? 6 : 5), "a second teardown sent more stops")
+    }
+
+    /// #804: the first decision fails, so no transcode exists and Plex answers every stop with 404.
+    @Test("#804: Retry works after a failure that came before any transcode")
+    func retryWorksAfterAFailureBeforeAnyTranscode() async throws {
+        let route = PlexFixtureRoute(videoDecision: "transcode")
+        route.stopStatus.withValue { $0 = 404 }
+        let controller = makePlexController(route: route, maxVideoBitrateKbps: 4000)
+        controller.makeRecoveryClient = { PlexClient(session: route.session, identity: $0) }
+        defer { controller.stop() }
+        route.fail([.decision])
+        controller.start()
+        try #require(await eventually { controller.playbackError.isFailed })
+        route.fail([])
+        controller.retry()
+        #expect(await eventually { route.count(.decision, .began) == 2 },
+                "Retry was refused (\(String(describing: controller.playbackError.failure?.code)))")
+        #expect(!controller.playbackError.isFailed)
+    }
+
     @Test(arguments: [401, 403, 503])
     func plexRejectsUnconfirmedStop(status: Int) async throws {
         let route = PlexFixtureRoute(videoDecision: "transcode")
@@ -1249,6 +1409,7 @@ private final class PlexFixtureRoute: @unchecked Sendable {
         let kind: Kind
         let phase: Phase
         let session: String?
+        let playback: String?
         let offset: String?
     }
 
@@ -1313,6 +1474,14 @@ private final class PlexFixtureRoute: @unchecked Sendable {
         events.value.filter { $0.kind == kind && $0.phase == phase }.count
     }
 
+    /// The session ids of the requests of this kind, in the order they were sent.
+    func sessions(_ kind: Kind) -> [String] {
+        events.value.filter { $0.kind == kind && $0.phase == .began }.compactMap(\.session)
+    }
+
+    /// The viewing ids of all decisions.
+    var playbackIDs: Set<String> { Set(events.value.filter { $0.kind == .decision }.compactMap(\.playback)) }
+
     func firstIndex(_ kind: Kind, _ phase: Phase) -> Int? {
         events.value.firstIndex { $0.kind == kind && $0.phase == phase }
     }
@@ -1336,6 +1505,7 @@ private final class PlexFixtureRoute: @unchecked Sendable {
         events.withValue {
             $0.append(Event(kind: Self.kind(of: request), phase: phase,
                             session: query?.first { $0.name == "session" }?.value,
+                            playback: query?.first { $0.name == "X-Plex-Session-Identifier" }?.value,
                             offset: query?.first { $0.name == "offset" }?.value))
         }
     }

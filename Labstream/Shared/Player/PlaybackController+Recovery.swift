@@ -228,7 +228,7 @@ extension PlaybackController {
     /// PMS reaped this playback's universal-transcode job (typically after a long pause the
     /// keepalive could not cover) and segment delivery now returns 404/410. Reopen once in
     /// place at the current playhead through the same restart path a quality change uses (the
-    /// dead job is stopped before the replacement starts under the reused session id), keeping
+    /// dead job is stopped before the replacement starts under a new session id), keeping
     /// pause intent. Returns true when the reopen was launched; otherwise the caller surfaces.
     func attemptSessionExpiredReopen(_ failure: PlaybackFailure, trigger: String) -> Bool {
         guard failure.code == .serverHTTP,
@@ -1142,7 +1142,9 @@ extension PlaybackController {
         captionAppearance.stopPreview()
         player.replaceCurrentItem(with: nil)
         diagnostics.clearDelivery()
-        beginStreaming(resumeOffsetMsOverride: resumeMs, stoppingPreviousTranscode: false)
+        beginStreaming(resumeOffsetMsOverride: resumeMs,
+                       stoppingPreviousTranscode: false,
+                       keepingSession: true)
         return true
     }
 
@@ -1394,8 +1396,8 @@ extension PlaybackController {
         failureRetryTask = nil
         // A quality, audio or subtitle change from the error overlay begins from a failure,
         // just like Retry: join the failed attempt's stops first, as retry() does, so its
-        // exact-session stop cannot end the replacement (Plex reuses the session id) or
-        // overlap it (Jellyfin) (#530). Retry already joined before calling here.
+        // failed transcode does not run beside the replacement (#530). Retry already joined before
+        // calling here.
         if intent != .explicitRetry, playbackError.isFailed {
             let generation = playbackGeneration
             failureRetryTask = Task { @MainActor [weak self] in

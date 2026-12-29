@@ -10,12 +10,15 @@ import CryptoKit
 
 extension PlaybackController {
     /// `stoppingPreviousTranscode` is true on every in-place RESTART (quality/audio reload,
-    /// final-target rebuild) unless failure cleanup already stopped the session: a restart reuses
-    /// `sessionID`, and PMS proved unreliable at reaping the superseded job on its own — a
-    /// live pile-up of software transcoders OOM-killed the server pod (8Gi cgroup) during the
-    /// #25 stall testing. Explicitly stop the old job first (see `stopPreviousTranscode`).
+    /// final-target rebuild) unless failure cleanup already stopped the session: PMS proved
+    /// unreliable at reaping the superseded job on its own — a live pile-up of software
+    /// transcoders OOM-killed the server pod (8Gi cgroup) during the #25 stall testing.
+    /// Explicitly stop the old job first (see `stopPreviousTranscode`).
+    /// `keepingSession` is for the first start and the startup-deadline retry, which joins the
+    /// job already running. Every other start gets its own session id (#529).
     func beginStreaming(resumeOffsetMsOverride: Int? = nil,
                                 stoppingPreviousTranscode: Bool = true,
+                                keepingSession: Bool = false,
                                 finalTargetRebuildGeneration: Int? = nil) {
         videoTranscodeConsent.generation = nil
         beginItemPreparation()
@@ -30,16 +33,18 @@ extension PlaybackController {
         restartInFlightGeneration = generation
         lastRestartUptime = ProcessInfo.processInfo.systemUptime
         // #527: every Plex start goes through here, and the start it makes is a new transcode
-        // (a restart stops the previous job first, under the same session id). Re-arm the final
-        // stop for it, or a stop already sent by surfaceFailure would suppress Close's stop for a
-        // transcode a quality/track change started from the error overlay.
+        // (a restart stops the previous job first). Re-arm the final stop for it, or a stop already
+        // sent by surfaceFailure would suppress Close's stop for a transcode a quality/track change
+        // started from the error overlay.
         sentTranscodeStop = false
+        sentFinalPlexStops = false
         plexLateStart.startReplaced(at: ProcessInfo.processInfo.systemUptime)
         playbackTask = Task { [weak self] in
             guard let self else { return }
             defer { self.endRestartInFlight(generation: generation) }
             await self.startStreaming(resumeOffsetMsOverride: resumeOffsetMsOverride,
                                       stoppingPreviousTranscode: stoppingPreviousTranscode,
+                                      keepingSession: keepingSession,
                                       generation: generation)
             if let finalTargetRebuildGeneration {
                 self.finalTargetRebuildPolicy.finishRebuild(generation: finalTargetRebuildGeneration)
@@ -55,21 +60,75 @@ extension PlaybackController {
         }
     }
 
-    /// Tell PMS to kill this session's current transcoder before we request a new start.m3u8
-    /// for the same `sessionID`. Awaited (so the stop can never race past the new start and
-    /// whack the replacement job) but bounded to 2s: over a dead network — exactly the retry
-    /// path — an unbounded await would stall the rebuild behind URLSession's 60s timeout.
+    /// Tell PMS to kill this session's current transcoder before a replacement starts. The wait
+    /// for the answer is bounded to 2s: over a dead network an unbounded await would stall the
+    /// rebuild behind URLSession's 60s timeout. Neither that bound nor a newer restart cancels the
+    /// request: PMS applies a stop even after the client hung up, and it only names old ids.
     func stopPreviousTranscode(server: URL, token: String) async {
-        let req = TranscodeRequest.stop(server: server, token: token,
-                                        identity: identity, sessionID: sessionID)
-        let client = self.client
-        let timeout = stopPreviousTranscodeTimeout
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { _ = try? await client.send(req) }
-            group.addTask { try? await Task.sleep(for: timeout) }
-            _ = await group.next()
-            group.cancelAll()
+        let (answered, end) = AsyncStream<Void>.makeStream()
+        let stops = unconfirmedPlexStops.union([sessionID]).map { id in
+            if let running = plexStopsInFlight[id] { return running }
+            let stop = sendPlexStop(of: id, server: server, token: token, within: Self.plexStopTimeout)
+            plexStopsInFlight[id] = stop
+            return stop
         }
+        let timeout = stopPreviousTranscodeTimeout
+        Task {
+            for stop in stops { await stop.value }
+            end.finish()
+        }
+        let timer = Task { try? await Task.sleep(for: timeout); end.finish() }
+        for await _ in answered {}  // Also ends when this restart is cancelled.
+        timer.cancel()
+    }
+
+    /// How long a restart's unanswered stop may hold one of the client's few connections to the server.
+    /// `unconfirmedPlexStops` keeps the session for the next stop.
+    static let plexStopTimeout: TimeInterval = 10
+
+    /// Send one stop. `id` stays in `unconfirmedPlexStops` until Plex confirms it.
+    func sendPlexStop(of id: String, server: URL, token: String,
+                      within timeout: TimeInterval?) -> Task<Void, Never> {
+        let req = TranscodeRequest.stop(server: server, token: token, identity: identity, sessionID: id)
+        let client = self.client
+        unconfirmedPlexStops.insert(id)
+        return Task { [weak self] in
+            let send: @MainActor () async -> Bool = {
+                do { try await client.send(req) } catch PlexError.http(404) {} catch { return false }
+                return true
+            }
+            let confirmed = if let timeout { await Self.firstResult(within: timeout, send) } else { await send() }
+            self?.plexStopsInFlight[id] = nil
+            if confirmed { self?.unconfirmedPlexStops.remove(id) }
+        }
+    }
+
+    /// Stop `sessions` again on `plexLateStart`'s schedule (#525).
+    func repeatPlexStops(of sessions: Set<String>, server: URL, token: String) -> Task<Void, Never> {
+        let requests = sessions.map {
+            TranscodeRequest.stop(server: server, token: token, identity: identity, sessionID: $0)
+        }
+        let client = self.client, delays = plexLateStart.resendDelays, timeout = Self.plexStopTimeout
+        recordPlaybackDiagnostic("playback.stop_resends_scheduled", fields: [
+            "count": .int(delays.count), "sessions": .int(requests.count),
+        ])
+        return Task.detached {
+            // Bounded, so an unreachable server cannot hold the task for long.
+            let bounded = client.withTimeoutBound(timeout)
+            defer { bounded.finishAndInvalidate() }
+            await PlexLateStartPolicy.resend(after: delays) {
+                await withTaskGroup(of: Void.self) { group in
+                    for request in requests { group.addTask { _ = try? await bounded.send(request) } }
+                }
+            }
+        }
+    }
+
+    static func newPlexSessionID() -> String { "visionplay-" + UUID().uuidString }
+
+    /// Give the transcode about to start its own session id (#529).
+    func renewPlexSession() {
+        sessionID = Self.newPlexSessionID()
     }
 
     // MARK: - Streaming path
@@ -78,13 +137,14 @@ extension PlaybackController {
     /// bitrate reload resume at the live playhead instead of the item's saved viewOffset.
     func startStreaming(resumeOffsetMsOverride: Int? = nil,
                                 stoppingPreviousTranscode: Bool = true,
+                                keepingSession: Bool = false,
                                 generation: Int) async {
         guard let server, let token else { return }
         guard !Task.isCancelled, generation == playbackGeneration else { return }
         if stoppingPreviousTranscode {
-            // #27: kill the old transcoder before requesting a new start.m3u8 for the same
-            // session, so superseded jobs can't pile up and OOM the server. Persisted so a
-            // restart storm is diagnosable from the log after the fact.
+            // #27: kill the old transcoder before requesting a new start.m3u8, so superseded jobs
+            // can't pile up and OOM the server. Persisted so a restart storm is diagnosable from
+            // the log after the fact.
             playbackLog.notice("transcode: stopping previous job before in-place restart")
             recordTranscodeDiagnostic("transcode.stop_previous", fields: [
                 "reason": .label("in_place_restart"),
@@ -93,10 +153,11 @@ extension PlaybackController {
             guard !Task.isCancelled, generation == playbackGeneration else { return }
             // GH #196: detach the now-dead item immediately. A zombie item whose session was
             // just stopped keeps 404-retrying its segments — and, observed live on a seek
-            // rebuild, its pending media request (at the OLD playhead) lands on the RESTARTED
-            // session and yanks the fresh transcoder to that offset, so the new session's
-            // first segments never appear and the rebuild dies on startup deadlines. Once the
-            // transcode is stopped the old item can only ever 404; cut its network now.
+            // rebuild, its pending media request (at the OLD playhead) landed on the RESTARTED
+            // session (then under the same id) and yanked the fresh transcoder to that offset, so
+            // the new session's first segments never appeared and the rebuild died on startup
+            // deadlines. Once the transcode is stopped the old item can only ever 404; cut its
+            // network now.
             if player.currentItem != nil {
                 captionAppearance.stopPreview()
                 removeObservers()
@@ -226,12 +287,14 @@ extension PlaybackController {
             selectedQualityKbps: maxVideoBitrateKbps,
             directPlayProductionFallback: videoTranscodeApprovedForCurrentItem,
             dolbyVisionGuardActive: dvGuardReason != nil)
+        if !keepingSession { renewPlexSession() }
         let directPlayTranscode = TranscodeRequest(server: server,
                                                    token: token,
                                                    identity: identity,
                                                    metadataKey: metadataKey,
                                                    maxVideoBitrateKbps: requestedCap,
                                                    sessionID: sessionID,
+                                                   playbackSessionID: playbackSessionID,
                                                    mediaIndex: mediaIndex,
                                                    partIndex: 0,
                                                    burnSubtitleStreamID: burnSubtitleStreamID,
@@ -313,7 +376,7 @@ extension PlaybackController {
         }
         var copyMaster: String?
         if maxVideoBitrateKbps <= 0 && !videoTranscodeApprovedForCurrentItem {
-            plexLateStart.startSent()
+            plexLateStart.startSent(session: sessionID)
             do {
                 let data = try await client.send(PlexRequest(url: streamURL, method: "GET",
                     headers: PlexHeaders.media(identity: identity, token: token)))
@@ -361,7 +424,7 @@ extension PlaybackController {
         // attach anyway and the error-log auto-retry below is the backstop.
         if maxVideoBitrateKbps <= 0 {
             // With no master from above (an approved conversion), the prewarm requests start.m3u8.
-            if copyMaster == nil { plexLateStart.startSent() }
+            if copyMaster == nil { plexLateStart.startSent(session: sessionID) }
             let prewarm = await HLSSessionPrewarmer.prewarm(
                 startURL: streamURL,
                 headers: PlexHeaders.media(identity: identity, token: token),
@@ -393,7 +456,7 @@ extension PlaybackController {
         let mayConvertHDR = copyMaster == nil
             && (sourceVideo == nil || (sourceVideo?.hdrMetadata?.format ?? .sdr) != .sdr)
         if mayConvertHDR {
-            plexLateStart.startSent()
+            plexLateStart.startSent(session: sessionID)
             do {
                 let data = try await client.send(PlexRequest(url: streamURL, method: "GET",
                     headers: PlexHeaders.media(identity: identity, token: token)))
@@ -491,7 +554,7 @@ extension PlaybackController {
         let asset = AVURLAsset(url: streamURL, options: assetOptions)
         let playerItem = AVPlayerItem(asset: asset)
         guard !Task.isCancelled, generation == playbackGeneration else { return }
-        plexLateStart.startSent() // AVPlayer requests start.m3u8 itself.
+        plexLateStart.startSent(session: sessionID) // AVPlayer requests start.m3u8 itself.
         load(playerItem, resumeOffsetMs: resumeMs)
     }
 

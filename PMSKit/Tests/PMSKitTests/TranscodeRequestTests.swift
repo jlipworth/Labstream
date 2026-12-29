@@ -52,6 +52,19 @@ private func queryItems(_ url: URL) -> [URLQueryItem] {
     #expect(!maximumNames.contains("maxAudioBitrate"))
 }
 
+/// #529: a restart changes the transcode's session but not the viewing's.
+@Test func everyStartCarriesTheViewingsSession() {
+    let req = TranscodeRequest(server: server, token: "tok", identity: id,
+                               metadataKey: "/library/metadata/101", maxVideoBitrateKbps: 8000,
+                               sessionID: "TRANSCODE", playbackSessionID: "VIEWING", mediaIndex: 0, partIndex: 0)
+        .withForceTranscode(true)
+    for url in [req.decisionURL(), req.startM3U8URL()] {
+        let q = queryItems(url)
+        #expect(q.filter { $0.name == "session" }.map(\.value) == ["TRANSCODE"])
+        #expect(q.filter { $0.name == "X-Plex-Session-Identifier" }.map(\.value) == ["VIEWING"])
+    }
+}
+
 @Test func startURLPercentEncodesReservedQuerySeparators() throws {
     let unsafeIdentity = ClientIdentity(clientIdentifier: "CID;bad=1",
                                         product: "Labstream",

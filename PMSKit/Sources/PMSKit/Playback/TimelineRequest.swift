@@ -35,7 +35,8 @@ public enum TimelineRequest {
     ///   - timeMs: current playback offset in milliseconds.
     ///   - durationMs: total media duration in milliseconds.
     ///   - method: HTTP verb. Defaults to the legacy-working `"GET"`. Official: `"POST"`.
-    ///   - sessionIdentifier: the playback's universal-transcode `session` id. When present it
+    ///   - sessionIdentifier: the id every start of this playback carries
+    ///     (`TranscodeRequest.playbackSessionID`). When present it
     ///     is sent as `X-Plex-Session-Identifier` (header and query) so PMS can correlate the
     ///     timeline with the transcode job it keeps alive (research/14 K5). Nil leaves the
     ///     request unchanged.
