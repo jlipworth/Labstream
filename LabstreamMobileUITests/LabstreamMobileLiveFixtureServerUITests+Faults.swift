@@ -221,6 +221,80 @@ extension LabstreamMobileLiveFixtureServerUITests {
         checkpoint("largest-text-message")
     }
 
+    // MARK: #525: Plex handles a start after Close
+
+    /// The session ids Plex is converting now, asked directly.
+    @MainActor
+    private func plexTranscodes() async throws -> [String] {
+        let arguments = try fixtureServerValue("ARGS", "plex").split(separator: " ").map(String.init)
+        func value(_ name: String) throws -> String { arguments[try XCTUnwrap(arguments.firstIndex(of: name)) + 1] }
+        var request = URLRequest(url: try XCTUnwrap(URL(string: value("--fixture-server-url") + "/transcode/sessions")))
+        request.setValue(try value("--fixture-server-token"), forHTTPHeaderField: "X-Plex-Token")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (body, _) = try await URLSession.shared.data(for: request)
+        let container = (try JSONSerialization.jsonObject(with: body) as? [String: Any])?["MediaContainer"] as? [String: Any]
+        return try XCTUnwrap(container)["TranscodeSession"].map { ($0 as? [[String: Any]] ?? []).compactMap { $0["key"] as? String } } ?? []
+    }
+
+    /// What reached the proxy on `path`, oldest first.
+    @MainActor
+    private func plexRequests(_ path: String) async throws -> [[String: Any]] {
+        let url = try XCTUnwrap(URL(string: fixtureServerValue("FAULTS", "plex") + "/__requests"))
+        let (body, _) = try await URLSession(configuration: .ephemeral).data(from: url)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [[String: Any]])
+            .filter { ($0["path"] as? String)?.contains(path) == true }
+    }
+
+    @MainActor
+    func testPlexStopsAStartThatArrivesAfterClose() async throws {
+        let (app, play) = try await openFilm("plex")
+        defer { app.terminate() }
+        let stops = try await plexRequests("/universal/stop").count
+        let starts = try await plexRequests("/start.m3u8").count
+        try await setFaults([["path": "/start.m3u8", "delay": 12, "deliver": true, "times": 1]], for: "plex")
+        play.tap()
+        var held: [String: Any]?
+        for _ in 0..<100 where held == nil {
+            try await Task.sleep(for: .milliseconds(100))
+            held = try await plexRequests("/start.m3u8").dropFirst(starts).first
+        }
+        let path = try XCTUnwrap(held?["path"] as? String, "the player asked for a stream")
+        let session = try XCTUnwrap(URLComponents(string: path)?.queryItems?.first { $0.name == "session" }?.value)
+        closePlayer(in: app)
+        XCTAssertTrue(play.waitForExistence(timeout: 5), "Close returns to the film at once")
+
+        var appeared = false, running = false
+        for _ in 0..<120 {
+            running = try await plexTranscodes().contains { $0.contains(session) }
+            if running { appeared = true } else if appeared { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertTrue(appeared, "the late start created a transcode")
+        XCTAssertFalse(running, "a repeated stop ended it")
+        checkpoint("plex-late-start-closed")
+
+        // A new player is unaffected, and a Close while it plays sends one stop.
+        play.tap()
+        let timeline = app.descendants(matching: .any)["playback.timeline"].firstMatch
+        XCTAssertTrue(timeline.waitForExistence(timeout: 45), "player controls")
+        assertAdvances(timeline, "the next player plays")
+        let next = try await plexRequests("/start.m3u8").last?["path"] as? String
+        let nextSession = try XCTUnwrap(URLComponents(string: try XCTUnwrap(next))?.queryItems?.first { $0.name == "session" }?.value)
+        XCTAssertNotEqual(nextSession, session)
+        try await Task.sleep(for: .seconds(20)) // Past the first player's last repeated stop.
+        // The controls have hidden by now. A tap on the picture brings them back.
+        let surface = app.descendants(matching: .any)["playback.surface"].firstMatch
+        for _ in 0..<5 where !timeline.waitForExistence(timeout: 2) && surface.exists { surface.tap() }
+        assertAdvances(timeline, "the first player's stops leave it alone")
+        closePlayer(in: app)
+        try await Task.sleep(for: .seconds(6))
+        let sent = try await plexRequests("/universal/stop").dropFirst(stops).compactMap { $0["path"] as? String }
+        XCTAssertGreaterThan(sent.filter { $0.contains(session) }.count, 1)
+        XCTAssertEqual(sent.filter { $0.contains(nextSession) }.count, 1, "one stop after normal playback")
+        let left = try await plexTranscodes().contains { $0.contains(nextSession) }
+        XCTAssertFalse(left)
+    }
+
     // MARK: Sign-in and downloads
 
     /// Signs in with the real form at an address that redirects to the server under another host name.
@@ -409,6 +483,43 @@ extension LabstreamMobileLiveFixtureServerUITests {
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
         XCTAssertTrue(downloadStatus(in: app).waitForNonExistence(timeout: 15), "the download is removed")
+    }
+
+    /// #737: one failed `PlaybackInfo` must not end an Emby download. The sheet reads `PlaybackInfo`
+    /// too, for about six seconds, so the rule is set once it has finished.
+    @MainActor
+    func testEmbyDownloadFinishesWhenItsFirstPlaybackInfoFails() async throws {
+        let (app, _) = try await openFilm("emby")
+        defer { app.terminate() }
+        let download = app.buttons["Download"].firstMatch
+        scroll(to: download, in: app)
+        download.tap()
+        let sheet = app.navigationBars["Download"]
+        let start = sheet.buttons["Download"]
+        XCTAssertTrue(start.waitForExistence(timeout: 20), "the download options open")
+        try await Task.sleep(for: .seconds(10))
+        try await setFaults([["path": "/PlaybackInfo", "fail": 500, "times": 1]], for: "emby")
+        start.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 10))
+
+        tab("Offline", in: app).tap()
+        let status = app.descendants(matching: .any).matching(identifier: "download.status").firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 20), "the download is listed")
+        let finished = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value BEGINSWITH[c] %@", "Downloaded"), object: status)
+        let result = await XCTWaiter.fulfillment(of: [finished], timeout: 90)
+        XCTAssertEqual(result, .completed, "the status is \(String(describing: status.value))")
+        checkpoint("emby-download-after-failure")
+        let left = try await faults("emby")
+        XCTAssertEqual(left.first?["times"] as? Int, 0, "the download's first PlaybackInfo failed")
+
+        app.staticTexts["Amber Coast"].firstMatch.press(forDuration: 1)
+        let delete = app.buttons["Delete Download"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        XCTAssertTrue(delete.waitForExistence(timeout: 5), "deleting asks first")
+        delete.tap()
+        XCTAssertTrue(status.waitForNonExistence(timeout: 15), "the download is removed")
     }
 
     @MainActor

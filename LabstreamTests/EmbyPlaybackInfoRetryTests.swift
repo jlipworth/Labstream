@@ -211,11 +211,7 @@ final class PlaybackInfoServer: @unchecked Sendable {
             case .status(let status): Self.finish(held, status: status, body: "interrupted")
             case .transport(let code): held.fail(URLError(code))
             case .hold: break
-            case .session(let id):
-                Self.finish(held, status: 200, body: """
-                {"PlaySessionId":"\(id)","MediaSources":[{"Id":"wanted","Container":"mp4","SupportsDirectPlay":true,\
-                "SupportsDirectStream":true,"DirectStreamUrl":"/videos/fixture/stream.mp4"}]}
-                """)
+            case .session(let id): Self.finish(held, status: 200, body: Self.answer(session: id))
             }
         })
         session = URLSession(configuration: stub.configuration)
@@ -226,12 +222,23 @@ final class PlaybackInfoServer: @unchecked Sendable {
     var playbackInfoCount: Int { state.value.playbackInfo }
     var otherCount: Int { state.value.other }
 
-    func answerHeld(status: Int) {
+    func answerHeld(status: Int) { finishHeld(status: status, body: "interrupted") }
+
+    func answerHeld(session id: String) { finishHeld(status: 200, body: Self.answer(session: id)) }
+
+    private static func answer(session id: String) -> String {
+        """
+        {"PlaySessionId":"\(id)","MediaSources":[{"Id":"wanted","Container":"mp4","VideoCodec":"h264","SupportsDirectPlay":true,\
+        "SupportsDirectStream":true,"DirectStreamUrl":"/videos/fixture/stream.mp4"}]}
+        """
+    }
+
+    private func finishHeld(status: Int, body: String) {
         let held = state.withValue { value -> [TestHeldURLRequest] in
             defer { value.held = [] }
             return value.held
         }
-        for request in held where !request.isFinished { Self.finish(request, status: status, body: "interrupted") }
+        for request in held where !request.isFinished { Self.finish(request, status: status, body: body) }
     }
 
     private static func finish(_ held: TestHeldURLRequest, status: Int, body: String) {
