@@ -1,17 +1,20 @@
-"""A loopback proxy that fails, delays or redirects chosen requests to one fixture server.
+"""A loopback proxy that fails, delays, slows or redirects chosen requests to one fixture server.
 
 A healthy server cannot be asked to time out or return an error, so UI tests that need one point the
 app at this proxy and post rules to /__faults first:
 
     [{"path": "^/hubs", "fail": 503, "times": 1}, {"path": "/decision", "delay": 6}]
     [{"path": "", "redirect": "http://localhost:18096"}]
+    [{"path": "", "mbps": 5}]
 
 `path` is a regular expression matched against the path and query. `times` limits how many requests a
 rule applies to; without it the rule stays. Posting replaces the earlier rules. The first matching
 rule with uses left applies. Every other request passes through unchanged. A delayed request whose
 client leaves meanwhile never reaches the server, unless the rule also has `"deliver": true`: then it arrives
-late anyway, as one already on its way would. A redirect keeps the path and query. GET /__faults returns the rules, with `times`
-counting the uses left.
+late anyway, as one already on its way would. A redirect keeps the path and query. With `mbps`, all
+responses under that rule together get no more than that, like a slow connection. Responses already
+under way keep the limit they started with. GET /__faults returns
+the rules, with `times` counting the uses left.
 
 GET /__requests lists what arrived, oldest first, so a test can check what was asked for and when it
 stopped. `open` is true until the response has ended. `client` is `app` for the app's own requests,
@@ -35,6 +38,22 @@ REQUESTS = "/__requests"
 HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "upgrade"}
 
 
+class SpeedLimit:
+    """One connection's speed, shared by every response that uses it."""
+
+    def __init__(self, mbps: float):
+        if not mbps > 0:
+            raise ValueError("mbps must be above zero")
+        self.seconds_per_byte, self.free_at, self.lock = 8 / (mbps * 1e6), 0.0, threading.Lock()
+
+    def wait(self, size: int) -> None:
+        with self.lock:
+            # A pause always lasts a little too long. Up to 50 ms of that is made up on the next one.
+            self.free_at = max(self.free_at, time.monotonic() - 0.05) + size * self.seconds_per_byte
+            pause = self.free_at - time.monotonic()
+        time.sleep(max(0, pause))
+
+
 class FaultProxy(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
@@ -47,15 +66,17 @@ class FaultProxy(http.server.ThreadingHTTPServer):
     def set_rules(self, rules: list[dict]) -> None:
         prepared = []
         for rule in rules:
-            if unknown := set(rule) - {"path", "fail", "delay", "deliver", "redirect", "times"}:
+            if unknown := set(rule) - {"path", "fail", "delay", "deliver", "redirect", "times", "mbps"}:
                 raise ValueError(f"unknown keys {sorted(unknown)}")
-            prepared.append({**rule, "path": re.compile(rule["path"])})
+            limit = {"limit": SpeedLimit(rule["mbps"])} if "mbps" in rule else {}
+            prepared.append({**rule, "path": re.compile(rule["path"]), **limit})
         with self.lock:
             self.rules = prepared
 
     def remaining(self) -> list[dict]:
         with self.lock:
-            return [{**rule, "path": rule["path"].pattern} for rule in self.rules]
+            return [{key: value.pattern if key == "path" else value for key, value in rule.items() if key != "limit"}
+                    for rule in self.rules]
 
     def take(self, path: str) -> dict:
         """The rule for this request, using up one of its `times`."""
@@ -146,7 +167,10 @@ class Relay(http.server.BaseHTTPRequestHandler):
                     self.send_header(key, value)
             self.send_header("Connection", "close")
             self.end_headers()
-            while chunk := response.read1(65536):
+            limit = rule.get("limit")
+            while chunk := response.read1(16384 if limit else 65536):
+                if limit:
+                    limit.wait(len(chunk))
                 self.wfile.write(chunk)
         except (BrokenPipeError, ConnectionResetError):
             pass  # The app gave up on this request.

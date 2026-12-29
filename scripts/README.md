@@ -353,7 +353,9 @@ See [Local fixture servers](../docs/TESTING-STRATEGY.md#local-fixture-servers) f
   `--compare` with an earlier result to see what a change did.
 - `fixture-simulator-check.py` — runs the server-backed UI journeys on one worktree simulator. Needs
   `--allow-simulator` and always shuts the simulator down. The `*-ui-smoke` lanes run a few of them.
-- `fault_proxy.py` — a loopback proxy that fails, delays or redirects chosen requests to a fixture server. The
+- `playback-freezes.py` — lists the freezes, automatic quality changes and failures in an app diagnostic log.
+  See [Slow connections](../docs/TESTING-STRATEGY.md#slow-connections).
+- `fault_proxy.py` — a loopback proxy that fails, delays, slows or redirects chosen requests to a fixture server. The
   simulator check starts it. See [Failed and slow requests](../docs/TESTING-STRATEGY.md#failed-and-slow-requests).
 
 ## Opt-in live-server probes

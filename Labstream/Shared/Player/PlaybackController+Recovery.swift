@@ -957,7 +957,11 @@ extension PlaybackController {
     /// Cancel the stall watchdog (genuine resume, teardown, or retry).
     func cancelStallWatchdog() {
         if !stallWatchdogObservers.isEmpty {
-            recordPlaybackDiagnostic("playback.stall_watchdog_cancelled")
+            recordPlaybackDiagnostic("playback.stall_watchdog_cancelled", fields: [
+                "waited_ms": .int(stallWaitingSince.map {
+                    Int((ProcessInfo.processInfo.systemUptime - $0) * 1000)
+                } ?? 0),
+            ])
         }
         stallWatchdogObservers.reset()
         stallProgressBaseline = nil
