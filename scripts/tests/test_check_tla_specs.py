@@ -6,8 +6,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "check-tla-specs.sh"
@@ -780,28 +782,41 @@ class PassedCheckTests(unittest.TestCase):
 
     A stand-in plays TLC. It lists the modules it was told to read, as TLC does, and follows the
     config's FAKE line: `pass` (default), `violation`, `fail`, `crash`, `stop` (kills the runner)
-    or `edit FILE` (changes that file during the check and then restores its text).
+    `edit FILE` (changes that file during the check, then restores its text and modified time) or
+    `hide FILE` (puts a module there only while the check runs).
     """
 
     JAVA = r"""#!/bin/sh
 case "$*" in
-  *-version*) echo "openjdk version ${FAKE_JAVA_VERSION:-21}" >&2; exit 0 ;;
+  *-version*) echo "openjdk version ${FAKE_JAVA_VERSION:-21}" >&2; cat .java-version 2>/dev/null; exit 0 ;;
   *tlc2.TLC*) ;;
   *) exit 0 ;;
 esac
+library=""
 while [ $# -gt 0 ]; do
-  if [ "$1" = -config ]; then config="$2"; fi
+  case "$1" in
+    -config) config="$2" ;;
+    -DTLA-Library=*) library="$(echo "${1#*=}" | tr : ' ')" ;;
+  esac
   shift
 done
 basename "$config" .cfg >> "$FAKE_LOG"
-for module in ${FAKE_PARSED-Alpha Shared Naturals}; do echo "Parsing file /somewhere/$module.tla"; done
 set -- $(sed -n 's/^\\\* FAKE: //p' "$config")
-if [ -e "$FAKE_LOG.stop" ] && [ "$1" = stop ]; then kill -9 "$PPID"; kill -9 $$; fi
+if [ "$1" = hide ]; then echo > "$2"; fi
+for module in ${FAKE_PARSED-Alpha Shared Naturals}; do
+  for folder in "$PWD" $library /unpacked; do
+    if [ -e "$folder/$module.tla" ]; then break; fi
+  done
+  echo "Parsing file $folder/$module.tla"
+done
+if [ -e "$FAKE_LOG.stop" ] && [ "$1" = stop ]; then kill -9 0; fi
 case "${1:-pass}" in
   violation) echo "Error: Invariant Small is violated."; status=12 ;;
   fail) echo "Error: Invariant Other is violated."; status=12 ;;
   crash) echo "Exception in thread main"; exit 1 ;;
-  edit) cp "$2" "$FAKE_LOG.copy"; echo changed >> "$2"; cat "$FAKE_LOG.copy" > "$2" ;;
+  edit) cp -p "$2" "$FAKE_LOG.copy"; echo changed >> "$2"
+        cat "$FAKE_LOG.copy" > "$2"; touch -r "$FAKE_LOG.copy" "$2" ;;
+  hide) rm "$2" ;;
 esac
 [ -n "${status:-}" ] || echo "Model checking completed. No error has been found."
 echo "10 states generated, 7 distinct states found, 0 states left on queue."
@@ -867,8 +882,9 @@ exit "${status:-0}"
             clean["TLC_PASSED_DIR"] = passed or str(self.passed)
         result = subprocess.run(
             ["bash", str(root / "scripts" / "check-tla-specs.sh"), *map(str, targets or [root / "specs"])],
-            capture_output=True, text=True,
-            env={**clean, "JAVA": str(root / "java"), "FAKE_LOG": str(self.log), **env})
+            capture_output=True, text=True, start_new_session=True,  # `stop` kills this whole group.
+            env={**clean, "JAVA": str(root / "java"), "FAKE_LOG": str(self.log),
+                 "TMPDIR": str(self.tmp), **env})
         return result, self.log.read_text().split() if self.log.exists() else []
 
     def assert_ran(self, *names: str, **options):
@@ -918,6 +934,7 @@ exit "${status:-0}"
             "runner": append(script, "\n"),
             "config helper": append(helper, "\n"),
             "java program": append(self.root / "java", "\n"),
+            "java chosen by the config's folder": lambda: self.put(self.alpha(".java-version"), "22\n"),
             "TLC": lambda: self.set_jar(self.root, b"another jar"),
         }
         self.assert_ran("Current-One")
@@ -996,35 +1013,54 @@ exit "${status:-0}"
         for _ in range(2):
             self.assertEqual(self.assert_ran(*bad).returncode, 1)
             self.assertEqual(self.saved(), [])
-        self.config("Finding-One", "violation", "violation Small")
+        self.config("Finding-One", "violation", "violation Small", "INVARIANT Small\nCHECK_DEADLOCK FALSE\n")
         self.assert_ran(*bad, "Finding-One")
         self.assertIn("got: Small; 7 distinct; passed", self.assert_ran(*bad).stdout)
 
-    def test_a_split_check_is_saved_only_when_both_runs_are_as_expected(self):
+    def test_a_violation_is_reused_only_when_nothing_else_could_be_violated(self):
         self.alpha("Current-One.cfg").unlink()
-        self.config("Finding-Two", "pass", "violation TEMPORAL Settles", "PROPERTY Settles Served\n")
-        self.assertEqual(self.assert_ran("only-Settles").returncode, 1)
-        java = self.root / "java"
-        text = java.read_text(encoding="utf-8")
-        temporal = ('case "$config" in *only-*) echo "Error: Temporal properties were violated."; '
-                    'status=13 ;; *without-*) %s ;; esac\n[ -n "${status')
-        java.write_text(text.replace('[ -n "${status', temporal % "exit 1", 1), encoding="utf-8")
+        names = []
+        for name, body in {
+            "Two": "INVARIANTS Small Large\nCHECK_DEADLOCK FALSE\n",
+            "TwoLines": "INVARIANT Small\nPROPERTY\n  Step\nCHECK_DEADLOCK FALSE\n",
+            "Deadlock": "INVARIANT Small\n",
+        }.items():
+            self.config(f"Finding-{name}", "violation", "violation Small", body)
+            names.append(f"Finding-{name}")
         for _ in range(2):
-            self.assertEqual(self.assert_ran("only-Settles", "without-Settles").returncode, 1)
+            result = self.assert_ran(*sorted(names))
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(result.stderr.count("checks several things"), 3)
         self.assertEqual(self.saved(), [])
-        java.write_text(text.replace('[ -n "${status', temporal % ":", 1), encoding="utf-8")
-        self.assertEqual(self.assert_ran("only-Settles", "without-Settles").returncode, 0)
-        self.assertIn("got: TEMPORAL (Settles); the others hold (Served);", self.assert_ran().stdout)
+
+    def test_a_split_check_is_never_saved(self):
+        java = self.root / "java"
+        java.write_text(java.read_text(encoding="utf-8").replace(
+            '[ -n "${status', 'case "$config" in *only-*) echo "Error: Temporal properties were violated."; '
+            'status=13 ;; esac\n[ -n "${status', 1), encoding="utf-8")
+        self.alpha("Current-One.cfg").unlink()
+        self.config("Finding-Two", "pass", "violation TEMPORAL Settles",
+                    "CHECK_DEADLOCK FALSE\nPROPERTY Settles Served\n")
+        for _ in range(2):
+            self.assertEqual(self.assert_ran("only-Settles", "without-Settles").returncode, 0)
+        self.assertEqual(self.saved(), [])
 
     def test_an_input_that_changes_during_the_check_drops_the_result(self):
         # The stand-in restores the text, so only the file's change time shows it.
-        for path in (self.alpha("Alpha.tla"), self.alpha("../base/Shared.tla")):
+        for path in (self.alpha("Alpha.tla"), self.alpha("../base/Shared.tla"),
+                     self.alpha("Current-One.cfg"), self.root / "build/tla/tla2tools-v1.7.4.jar"):
             self.config("Current-One", f"edit {path}")
             for _ in range(2):
                 result = self.assert_ran("Current-One")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("an input changed during the check", result.stderr)
             self.assertEqual(self.saved(), [])
+
+    def test_a_module_that_is_there_only_during_the_check_drops_the_result(self):
+        self.config("Current-One", f"hide {self.alpha('Shared.tla')}")
+        for _ in range(2):
+            self.assertIn("TLC also read", self.assert_ran("Current-One").stderr)
+        self.assertEqual(self.saved(), [])
 
     def test_a_script_that_changes_during_the_run_stops_reuse(self):
         self.config("Current-Two", "pass")
@@ -1053,10 +1089,10 @@ exit "${status:-0}"
         beside_jar = self.root / "build" / "tla" / "CommunityModules.jar"
         cases = [
             ("unknown import", "Missing was not found", "EXTENDS Shared, Missing", {}),
-            ("random standard module", "Randomization was not found", "EXTENDS Shared, Randomization", {}),
+            ("random standard module", "Randomization can differ", "EXTENDS Shared, Randomization", {}),
             ("random operator", "mentions RandomElement", "EXTENDS Shared, TLC\nX == RandomElement({1})", {}),
             ("java options", "JAVA_TOOL_OPTIONS is set", None, {"JAVA_TOOL_OPTIONS": "-Dx=y"}),
-            ("a module our import search missed", "TLC also read Hidden", None,
+            ("a module our import search missed", "TLC also read /unpacked/Hidden.tla", None,
              {"FAKE_PARSED": "Alpha Shared Hidden"}),
             ("no list of modules", "does not list the modules", None, {"FAKE_PARSED": ""}),
             ("extra class path", "CommunityModules.jar is beside", None, {}),
@@ -1097,8 +1133,116 @@ exit "${status:-0}"
         self.assertIn("cannot be created", result.stderr)
 
     def test_no_pipeline_sets_the_folder(self):
-        for path in (REPO / ".woodpecker").glob("*.yml"):
+        pipelines = list((REPO / ".woodpecker").glob("*.yml"))
+        self.assertTrue(pipelines)
+        for path in pipelines:
             self.assertNotIn("TLC_PASSED_DIR", path.read_text(encoding="utf-8"), path.name)
+
+
+class FingerprintTests(unittest.TestCase):
+    """tla_configs.fingerprint() directly, for inputs the runner can't vary one at a time."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.search = [self.root / "alpha", self.root / "base"]
+        for folder in self.search:
+            folder.mkdir()
+        self.model = self.write("alpha/Alpha.tla", "---- MODULE Alpha ----\nEXTENDS Shared\n====\n")
+        self.shared = self.write("base/Shared.tla", "---- MODULE Shared ----\n====\n")
+        self.config = self.write("alpha/One.cfg", "SPECIFICATION Spec\n")
+        self.jar = self.write("tla2tools.jar", "jar")
+        self.java = self.write("java", "java")
+        clean = {key: value for key, value in os.environ.items() if key not in
+                 (*tla_configs.JAVA_OPTION_VARIABLES, *tla_configs.LOCALE_VARIABLES)}
+        patch = mock.patch.dict(os.environ, clean, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def write(self, relative: str, text: str) -> Path:
+        path = self.root / relative
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def parts(self, expect: str = "pass", values: tuple = ("4",)) -> tuple[str, str]:
+        return tla_configs.fingerprint(self.config, "Alpha", expect, self.search, self.jar,
+                                       [self.java], list(values))[:2]
+
+    def assert_refused(self, reason: str, expect: str = "pass"):
+        with self.assertRaisesRegex(tla_configs.NotReusable, reason):
+            self.parts(expect)
+
+    def test_the_key_covers_content_and_the_stamp_covers_every_rewrite(self):
+        for path in (self.model, self.shared, self.config, self.jar, self.java):
+            with self.subTest(path.name):
+                key, stamp = self.parts()
+                self.assertEqual(self.parts(), (key, stamp))
+                times, data = path.stat(), path.read_bytes()
+                time.sleep(0.02)  # Longer than the file system's clock step.
+                path.write_bytes(data)
+                os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+                self.assertEqual(self.parts()[0], key)
+                self.assertNotEqual(self.parts()[1], stamp)
+                path.write_bytes(data + b"\n")
+                self.assertNotEqual(self.parts()[0], key)
+
+    def test_the_key_covers_values_locale_system_and_module_position(self):
+        keys = {self.parts()[0], self.parts(values=("2",))[0]}
+        for name in tla_configs.LOCALE_VARIABLES:
+            with mock.patch.dict(os.environ, {name: "C"}):
+                keys.add(self.parts()[0])
+        for name in ("system", "machine"):
+            with mock.patch.object(tla_configs.platform, name, return_value="Other"):
+                keys.add(self.parts()[0])
+        self.shared.rename(self.root / "alpha" / "Shared.tla")
+        keys.add(self.parts()[0])
+        self.assertEqual(len(keys), 8)
+
+    def test_everything_doubtful_is_refused(self):
+        for name in tla_configs.JAVA_OPTION_VARIABLES:
+            with mock.patch.dict(os.environ, {name: "-Dx=y"}):
+                self.assert_refused(name)
+        for word in ("RandomElement", "JavaTime", "TLCGet", "TLCSet"):
+            for path in (self.config, self.shared):
+                text = path.read_text(encoding="utf-8")
+                path.write_text(f"{text}X <- {word}\n", encoding="utf-8")
+                self.assert_refused(f"mentions {word}")
+                path.write_text(text, encoding="utf-8")
+        for folder in self.search:
+            (folder / "Shared.class").touch()
+            self.assert_refused("class file")
+            (folder / "Shared.class").unlink()
+        for name in ("Randomization", "RealTime", "Toolbox"):
+            self.model.write_text(f"---- MODULE Alpha ----\nEXTENDS {name}\n====\n", encoding="utf-8")
+            self.assert_refused("can differ between runs")
+            self.write(f"base/{name}.tla", f"---- MODULE {name} ----\n====\n")  # A copy changes nothing.
+            self.assert_refused("can differ between runs")
+
+    def test_counting_what_a_config_checks(self):
+        for text, one in {
+            "INVARIANT A\nCHECK_DEADLOCK FALSE": True,
+            "INVARIANT A \\* B\n(* C\nD *)\nCHECK_DEADLOCK\nFALSE\nCONSTANT N = 1": True,
+            "PROPERTIES\n  A\nCHECK_DEADLOCK FALSE": True,
+            "SPECIFICATION Spec": True,  # Only deadlock.
+            "INVARIANT A": False,
+            "INVARIANT A\nCHECK_DEADLOCK TRUE": False,
+            "INVARIANT A B\nCHECK_DEADLOCK FALSE": False,
+            "INVARIANT\nA\nINVARIANT\nB\nCHECK_DEADLOCK FALSE": False,
+            "INVARIANT A\nPROPERTY B\nCHECK_DEADLOCK FALSE": False,
+            "SPECIFICATION Spec\nCHECK_DEADLOCK FALSE": False,
+        }.items():
+            with self.subTest(text):
+                self.assertEqual(tla_configs.checks_one_thing(text), one)
+
+    def test_a_result_is_renamed_into_place(self):
+        log = self.write("tlc.log", f"Parsing file {self.model}\n")
+        passed = self.root / "passed"
+        passed.mkdir()
+        with mock.patch.object(tla_configs.os, "replace", side_effect=OSError("stopped")):
+            with self.assertRaises(OSError):
+                tla_configs.save_passed(passed, "k", {"Alpha": [self.model]}, self.search, log, "ok", "1")
+        self.assertEqual(list(passed.iterdir()), [])
 
 
 def real_java() -> str | None:
@@ -1128,6 +1272,7 @@ VARIABLE x
 Init == x = 0
 Next == x' = (x + 1) % 3
 Spec == Init /\\ [][Next]_x /\\ WF_x(Next)
+Valid == x < 3
 Small == x < 2
 Grows == [][x' > x]_x
 StaysOne == <>[](x = 1)
@@ -1145,12 +1290,12 @@ Broken == x + "one" = 2
         self.root = Path(tmp.name).resolve()
         (self.root / "Tiny.tla").write_text(self.MODULE, encoding="utf-8")
 
-    def check(self, expect: str, body: str) -> subprocess.CompletedProcess:
+    def check(self, expect: str, body: str, **env: str) -> subprocess.CompletedProcess:
         cfg = self.root / "Case.cfg"
         cfg.write_text(f"\\* SPEC: Tiny\n\\* EXPECT: {expect}\n{body}", encoding="utf-8")
         clean = {key: value for key, value in os.environ.items() if not key.startswith("TLC_")}
         return subprocess.run(["bash", str(SCRIPT), str(cfg)], capture_output=True, text=True,
-                              env={**clean, "JAVA": real_java(), "TLC_WORKERS": "1", "TLC_HEAP": "512m"})
+                              env={**clean, "JAVA": real_java(), "TLC_WORKERS": "1", "TLC_HEAP": "512m", **env})
 
     def assert_ok(self, expect: str, body: str, got: str):
         result = self.check(expect, body)
@@ -1169,6 +1314,15 @@ Broken == x + "one" = 2
         self.assert_ok("violation Grows", "SPECIFICATION Spec\nPROPERTY Grows\n", "Grows")
         self.assert_ok("violation DEADLOCK", "SPECIFICATION Halts\n", "DEADLOCK")
         self.assert_ok("violation TEMPORAL", "SPECIFICATION Spec\nPROPERTY StaysOne\n", "TEMPORAL (StaysOne)")
+
+    def test_a_real_pass_is_saved_and_reused(self):
+        # Fails if TLC's list of the files it read no longer looks as tla_configs.py expects.
+        for expect, body in (("pass", "SPECIFICATION Spec\nINVARIANT Valid\n"),
+                             ("violation Small", "SPECIFICATION Spec\nINVARIANT Small\nCHECK_DEADLOCK FALSE\n")):
+            for line in ("1 run now, 0 reused", "0 run now, 1 reused"):
+                result = self.check(expect, body, TLC_PASSED_DIR=str(self.root / "passed"))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"TLC checks: {line}", result.stdout, result.stderr)
 
     def test_a_different_result_fails(self):
         self.assert_failed("violation Small", "SPECIFICATION Spec\nPROPERTY ReachesTwo\n", "no violation;")

@@ -123,13 +123,16 @@ It leaves out file locations and the config's name, so identical files in two wo
 
 A check always runs, and isn't saved, when its inputs are in doubt. The script then says why:
 
-- an import can't be found, or is a standard module that isn't known to be repeatable
-  (`STANDARD_MODULES` in `tla_configs.py`);
+- it expects a violation but checks more than one invariant, property or deadlock. TLC stops at the
+  first violation it meets, and with several workers that can differ from run to run. This includes
+  every check that is split in two (see [Liveness expectations](#liveness-expectations));
+- an import can't be found, or is a standard module that can differ between runs (`Randomization`,
+  `RealTime` or `Toolbox`);
 - the model or config mentions `RandomElement`, `JavaTime`, `TLCGet` or `TLCSet`;
 - `JAVA_TOOL_OPTIONS` or a similar variable gives Java extra options, or `CommunityModules.jar` is
-  beside `tla2tools.jar`, where TLC would load it;
-- an input changed during the check, even if it was changed back;
-- TLC's log lists a module that the fingerprint doesn't cover.
+  beside `tla2tools.jar`, or a `.class` file is beside the modules, where TLC would load it;
+- an input file changed during the check, even if it was changed back;
+- TLC's log lists a file that the fingerprint doesn't cover.
 
 A damaged saved file counts as not checked. A reused check leaves the logs under `build/tla/` as they
 were, so an old log there may be from another run. If several runs share a lock, take it before

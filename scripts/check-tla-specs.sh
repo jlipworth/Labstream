@@ -161,9 +161,9 @@ passed_check() {
     for folder in "${folders[@]}"; do search+=(--search "$folder"); done
   fi
   python3 "$TLA_CONFIGS_PY" "$command" --folder "$PASSED_DIR" --name "$display" \
-    --config "$cfg" --spec "$spec" --jar "$JAR" "${search[@]}" --file "$JAVA_BIN" \
+    --config "$cfg" --spec "$spec" --expect "$expect" --jar "$JAR" "${search[@]}" --file "$JAVA_BIN" \
     --value "$RUNNER_DIGEST" --value "$java_version" --value "$WORKERS" --value "$HEAP" \
-    --value "$expect" --value "$properties" "$@"
+    "$@"
 }
 
 GENERATED_DIR="$CACHE_DIR/generated"
@@ -569,9 +569,10 @@ while IFS=$'\t' read -r cfg logical_cfg dir cfg_module; do
     esac
   fi
   elapsed=$((SECONDS - started))
-  if [[ "$outcome" == ok && -n "$before" ]]; then
+  # A split check has several properties, so lookup never offers one for reuse.
+  if [[ "$outcome" == ok && -n "$before" && -z "$others" ]]; then
     # A result that can't be saved is still a result, so go on.
-    passed_check save --before "$before" --log "$log" ${rest_log:+--log "$rest_log"} \
+    passed_check save --before "$before" --log "$log" \
       --got "$got" --states "${states:-? states}" || true
   fi
   if [[ "$outcome" == "ok" && "$expect" == "pass" ]]; then
