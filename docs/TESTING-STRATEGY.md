@@ -213,6 +213,42 @@ After the matrix builds/tests selected for a runtime change, complete the canoni
 [install/launch/log/screenshot smoke](DEVELOPMENT.md#install-and-observe-a-simulator-smoke) or the
 applicable named evidence runner. A successful matrix lane alone is not runtime evidence.
 
+### Time limits for test runs
+
+Every test run that the repository's scripts start on a Mac has time limits. A hung test therefore
+ends in minutes and gives the Xcode lease back. `scripts/xcodebuild-versioned.sh` applies them to the
+`test` and `test-without-building` actions. The limits without progress and for the whole run come
+from `scripts/limit-test-run.py`, which every script that calls `swift test` also uses.
+
+| Run | One test | No test starts or ends | Whole run, with its build |
+| --- | --- | --- | --- |
+| Hosted app tests | 5 minutes | 6 minutes | 20 minutes |
+| PMSKit | – | 6 minutes | 20 minutes |
+| UI tests | 8 minutes | 10 minutes | 30 minutes |
+| Live probes | – | 25 minutes | 90 minutes |
+
+Xcode enforces the limit for one test, for XCTest and Swift Testing alike. It reports the test,
+restarts the test host and goes on with the other tests, so the run fails with its usual status and
+the result bundle names the test. The other limits end the whole run.
+
+The limit without progress counts from the first test. A slow but healthy run keeps starting and ending tests,
+so only a hang reaches it. Time spent waiting for the lease never counts. For comparison, full hosted
+runs took 1 to 8 minutes with their builds on a busy Mac.
+
+When a whole run is stopped, the script prints the tests that were still running, stops the command and its child
+processes, stops apps from that run's own build folder, shuts down the simulator named by the
+destination and exits with 124. Look for lines that start with `limit-test-run:`. Set
+`LABSTREAM_TEST_STALL_LIMIT` or `LABSTREAM_TEST_RUN_LIMIT` to a number of seconds for one run that
+needs other limits. `agent-tvos-run.sh` and `agent-playback-run.py` keep their own shorter limits.
+
+These two limits work from the output because it names the tests of both libraries as they start and end.
+A Swift Testing test can also set its own `.timeLimit`, which Xcode enforces in the same way. With
+`swift test` it only cancels the test's task, so a test that ignores cancellation still hangs.
+
+`scripts/check-test-limits.py LANE` proves the limits on a Mac or simulator. It runs one test that
+hangs on purpose for each library and checks what is left behind. Those tests are compiled only for
+that script. Run it after changing the limits, the wrapper or the Xcode version.
+
 ### Run one simulator lane
 
 Coordinate the [simulator turn](DEVELOPMENT.md#simulator-verification-rules) first.

@@ -18,7 +18,8 @@ steps:
   - name: repo-hygiene
     image: alpine:3.24
     commands:
-      - apk add --no-cache bash git python3 py3-pip
+      # Alpine's own ps lacks the options that limit-test-run.py uses on a Mac.
+      - apk add --no-cache bash git procps-ng python3 py3-pip
       - pip install --break-system-packages uv
       - python3 scripts/validate-macos-pipeline.py .woodpecker/macos.yml --default-branch main
       - python3 scripts/validate-macos-pipeline.py .woodpecker/tla.yml --default-branch main

@@ -73,7 +73,8 @@ command=(scripts/native-test-matrix.py full "--$platform-sim-id" "$simid"
 if [[ $platform == visionos ]]; then
   driver=(scripts/ui-test-checkpoints.py --udid "$simid" --out "$out")
 else
-  driver=(scripts/run-bounded-command.py --timeout 1800 --output "$out/test.log")
+  # limit-test-run.py stops the tests after 30 minutes and names them. This is only a backstop.
+  driver=(scripts/run-bounded-command.py --timeout "$(( ${LABSTREAM_TEST_RUN_LIMIT:-1800} + 300 ))" --output "$out/test.log")
 fi
 code=0
 "${driver[@]}" -- "${command[@]}" || code=$?

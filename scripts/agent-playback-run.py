@@ -15,6 +15,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from bounded_process import terminate_process_group
+from xcode_lease import acquire, default_path
 
 SUITE = "PlaybackAgentEvidenceTests"
 # The fixture contract: consent lifecycle (parameterized over Jellyfin/Emby), admission,
@@ -66,8 +67,10 @@ def xcresult_json(kind, bundle):
 
 
 def run(command, log, timeout):
-    with subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
-                          start_new_session=True) as process:
+    # The timeout starts once the lease is held, so time in the queue doesn't use it up.
+    with acquire(default_path(), "playback-evidence", 3600) as lease, \
+            subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
+                             start_new_session=True, pass_fds=(lease,)) as process:
         try:
             return process.wait(timeout=timeout)
         except BaseException:

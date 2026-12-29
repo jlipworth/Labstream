@@ -202,6 +202,8 @@ exit "${status:-13}"
         # Pin the empty fixture jar so even fake runs exercise the real cache check.
         script = self.root / "scripts" / "check.sh"
         script.parent.mkdir(exist_ok=True)
+        for helper in ("limit-test-run.py", "bounded_process.py", "xcode_lease.py"):
+            shutil.copy(REPO / "scripts" / helper, script.parent)
         digest = hashlib.sha256(jar.read_bytes()).hexdigest()
         runner, pins = re.subn(r'^TLA_JAR_SHA256="[0-9a-f]{64}"$', f'TLA_JAR_SHA256="{digest}"',
                                SCRIPT.read_text(encoding="utf-8"), flags=re.MULTILINE)
