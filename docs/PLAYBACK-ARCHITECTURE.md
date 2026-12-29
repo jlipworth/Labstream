@@ -136,8 +136,8 @@ reports from that attempt are dropped. Reporting begins again when a stream load
 stop (Retry, or a quality change or server-side seek after the end), or when the viewer scrubs
 back from the end and playback moves. The new attempt then sends its own progress and final stop.
 Jellyfin and Emby add a play for every accepted start. Once an earlier attempt's start was
-accepted, later attempts report progress, even in a new play session. A quality change or
-server-side seek during the first attempt still starts its new session.
+accepted, later attempts report progress, even in a new play session. So does a new session after a
+quality change or server-side seek during the first attempt.
 
 Jellyfin Original is now guarded before any media segment request: compatible H.264/HEVC
 sources may use explicit `VideoCodec=copy` with fMP4 segments while audio is copied or
@@ -360,14 +360,15 @@ paused.
   new MediaBrowser endpoint is used. The task is cancelled on Play, on a surfaced failure and on
   Close. Each tick re-checks that the item, lifecycle and pause still hold. Ping failures are
   logged (`playback.paused_keepalive_ping_failed`) and never fail playback.
-- **Timeline session correlation.** Plex timelines carry the transcode `session` id as
-  `X-Plex-Session-Identifier`, in both a header and a query item.
+- **Timeline session correlation.** Plex timelines and starts carry the viewing's `playbackSessionID` as
+  `X-Plex-Session-Identifier`. Timelines send it in both a header and a query item, starts only in the
+  query.
 - **Session-expiry one-shot reopen.** This is the one exception to "no silent auto-retry" for Plex
   delivery failures. When a Plex stream that has already played gets HTTP 404/410 from the
   error-log delivery route or `handlePlaybackFailure`, `PlexSessionExpiryReopenPolicy` allows
   exactly one silent in-place reopen at the restart playhead (`playback.session_expired_reopen`).
   It uses the `.sessionExpiredReopen` restart intent, which follows a quality change's recipe:
-  stop the dead job first, then start the replacement under the reused session id. Pause intent is
+  stop the dead job first, then start the replacement under a new session id. Pause intent is
   kept. The allowance re-arms only after three heartbeat ticks of genuine `.playing`, about
   30 seconds of real playback. A transient `.playing` never re-arms it, for the reason given for
   the startup-deadline one-shot. A second expiry before that, any other HTTP status, or a 404
@@ -463,8 +464,20 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   only `.explicitRetry` resets ABR during preparation. Any restart from the error overlay
   clears its diagnosis after the failed attempt’s cleanup succeeds.
 - Every intentional Plex in-place restart that supersedes a transcode (quality/audio
-  reload, Retry, or final-target rebuild) stops the old job first with a bounded wait before
-  requesting the replacement under the reused session id.
+  reload, Retry, or final-target rebuild) stops the old job first. It waits up to two seconds for
+  the answer, then requests the replacement under a new session id (#529). Only the
+  startup-deadline retry keeps the id, because it asks for the job that is already running.
+  Pings and later stops use the current id. Timelines keep one `playbackSessionID` for the whole
+  viewing, and each decision and start carries it as `X-Plex-Session-Identifier`. Without that, Now
+  Playing lists the film twice after a restart.
+- Giving up on that wait does not cancel the stop, and neither does a newer restart. PMS applies a
+  stop even after the client has hung up, so under a reused id it ended the replacement. Now it
+  names only the old transcode. A restart's unanswered stop is dropped after 10 seconds to free its
+  connection, and a quick second restart waits for the same stop instead of sending another. A lost stop is covered twice: PMS ends a client's previous
+  transcode when that client asks for a new one, and every later stop, from
+  a restart, a failure, Retry or Close, also names the sessions whose stop was never answered
+  (`unconfirmedPlexStops`). This was measured on PMS 1.43.6
+  (#536); `scripts/live-probe.sh --fixtures plex-restart` repeats all but the hung-up client.
 - Jellyfin replacement is deliberately ordered differently: detach the old `AVPlayerItem`,
   negotiate the replacement, then stop the prior encoding as the new item attaches. A server that
   runs both conversions sends the first segment much later. A request for the old stream that is
@@ -479,7 +492,8 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   The joined stop owns its own deadline. After confirmation the controller clears the old
   diagnosis and starts the full 20-second reconnect watchdog for the new negotiation. A new
   failure runs normal teardown and reports its own code. Plex skips its usual pre-restart stop
-  because the failed session has already been stopped. Plex requires HTTP success. A definite
+  because the failed session has already been stopped. Plex requires HTTP success or a 404 for
+  every unconfirmed session. A 404 means that nothing runs under that id at that moment. A definite
   connection failure allows an immediate re-send on recovery, while a lost reply consumes the
   remaining observation window. A Jellyfin re-send records its result even when a quality
   change cancels the Retry waiter. MediaBrowser accepts exact-session 404/410 as already gone.
@@ -494,20 +508,28 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
   slow but reachable server, short enough that a user tap is never held indefinitely, and never an
   unbounded retry. The outcome is keyed on a failure epoch, so a late result from an older failure
   cannot clear a newer one. A confirmed re-send does not fence a stop the client already gave up
-  on: on a reused session id that earlier request could still land late (conditional, #536).
+  on. On Plex that is harmless, because the replacement has its own id (#529). On Jellyfin it
+  matters only if the server hands out the same id again (#536).
 - The Plex final-stop latch is re-armed for every new transcode, so Close after a restart from the
   error overlay stops the replacement; a failure followed by Close with no restart still sends
-  exactly one stop, unless a start is unanswered.
+  exactly one stop, unless a start is unanswered or a stop is unconfirmed.
 - Plex handles a `start.m3u8` even after the client cancelled it. A stop that arrives first gets a
   404 and ends nothing, and the transcode then runs on with nobody watching, for over 55 seconds in a test (#525).
   Only `start.m3u8` creates a session. A decision, or a late playlist or segment request, does not.
-  Close therefore sends its stop at once. If a start was unanswered, it sends the stop again 1, 5, 15
-  and 30 seconds later, each with a ten-second limit (`PlexLateStartPolicy`). The app's own start counts as
-  answered when its response arrives, and AVPlayer's when the item becomes ready. A start that a
-  restart replaced counts for 30 seconds. A failure repeats nothing until Close, because Retry
-  reuses the session id and a repeated stop could end its session. If Retry starts first, its start
-  takes over the same server session. A start handled more than 30 seconds after Close, or while the
-  app is suspended, can still run until the server ends it.
+  Close and a failure therefore send their stop at once. If a start was unanswered, they send the stop
+  again 1, 5, 15 and 30 seconds later, each with a ten-second limit (`PlexLateStartPolicy`). The
+  repeats name every session whose start may still arrive. The app's own start counts as answered when
+  its response arrives, and AVPlayer's when the item becomes ready. If the app's own start got no
+  answer, a later answer for the same session does not cover it (#827). That start, and one that a
+  restart replaced, count for 30 seconds. After that, Close still stops their sessions once. Retry does
+  not wait for the repeats, and they cannot end its session, because it has its own id (#529). A start handled more than 30 seconds after the stop, or while the app is
+  suspended, can still run until the server ends it. After a failure, the sessions are kept for Close,
+  which sends its stops again if any was unanswered.
+- One gap remains. Plex ends a client's running transcode when it handles another decision or start
+  from that client, even one the app has cancelled. If a replaced request arrives after the newer
+  start, from a quick second restart or from Retry, it ends the newer transcode. The one-shot
+  session-expiry reopen recovers only if the newer stream had already played. Otherwise the viewer
+  sees an error and can retry.
 - On either MediaBrowser backend, a consent boundary awaits the old session stop before showing
   the choice, and cleans up any rejected newly negotiated session without attaching it.
   On Jellyfin the request records that stop against the old session as it hands it over, before
@@ -959,7 +981,7 @@ and remaining phases.
 | --- | --- |
 | `base/` | An abstract server holding encoding jobs per session id and incarnation, with nondeterministic acknowledgement, latency, failure, session-id reuse and server-recreated jobs; the controller's state and steps as shared operators. |
 | `restart/` | The backend-agnostic controller core: generations, the current and cancelled-but-running tasks, seek hold, restart budgets, `PlaybackRestartIntent`, the Plex session-expiry one-shot reopen, the proxy slot, Close, failure and Retry. |
-| `plex/` | The in-place order: stop the superseded transcode with a bounded wait, detach, start under the reused session id, attach; the consent boundary. |
+| `plex/` | The in-place order: stop the superseded transcode with a bounded wait, detach, start under a new session id, attach; the consent boundary. |
 | `emby/` | Detach, the acknowledged exact-session stop barrier, then negotiate; `priorSessionStopUnconfirmed`; the consent boundary. |
 | `jellyfin/` | Replace first, then the immediate and deferred prior stops and their reused-id skip; the documented overlap window. |
 | `proxy/` | The PMSKit loopback proxy: listener stand-up and stop across actor hops, request handlers, upstream fetches and the upstream `URLSession`. |

@@ -591,7 +591,9 @@ another class, and `--skip-build` reuses the last build. `--own-plex` points the
 server with the shared server's saved state and its own copy of one film, then deletes it.
 `testAPlexDownloadReportsAVersionRemovedFromTheServer` needs it because it deletes a file, and other runs
 leave that test out. `LabstreamMobileLiveProxyUITests` runs only when
-named this way. It resumes a converted Emby film through the app's local playback proxy, seeks, changes
+named this way. `testPlexQualityChangesSurviveLateAndLostStops` changes quality on Plex while its stops
+arrive late or not at all, and checks which transcode the server keeps. The Emby test resumes a
+converted film through the app's local playback proxy, seeks, changes
 quality and closes it while it waits for a segment, then checks that the server gets no more requests for
 it. `testEmbyCloseStraightAfterASeekStopsTheProxy` is a smoke check that closes the player
 as soon as a seek starts. Give each
