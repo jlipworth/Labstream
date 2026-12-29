@@ -278,11 +278,22 @@ extension DownloadManager {
             let reason = store.lifecycleState(for: key)?.history.lastFailure
             let deferrals = admission.requestStates[id]?.deferrals ?? 0
             if reason == .server || reason == .network,
-               deferrals < Self.maximumTransientAdmissionDeferrals,
-               await applyLifecycleEvent(.admissionRequested(.retryRequested), for: key,
-                                   context: "admission_transient_failure") {
-                noteAdmissionDeferral(id, reason: "transient_failure")
-                return
+               deferrals < Self.maximumTransientAdmissionDeferrals {
+                // #741: the request is visible to an admission pass before its save returns, so the
+                // delay comes first. Otherwise a refresh in between starts the row again at once.
+                admission.recordDeferral(id)
+                let fence = managerActionGenerations[id, default: 0]
+                let saved = await applyLifecycleEvent(.admissionRequested(.retryRequested), for: key,
+                                                      context: "admission_transient_failure")
+                // A pause or delete during the save owns the row and its request now.
+                guard managerActionGenerations[id, default: 0] == fence else { return }
+                // A failed save leaves the row waiting in memory. Keep its delay and count too, or
+                // it starts again at once for as long as the volume fails.
+                if saved || store.record(for: key).map(isWaitingForAdmission) == true {
+                    recordAdmissionDeferralDiagnostic(
+                        id, reason: saved ? "transient_failure" : "request_write_failed")
+                    return
+                }
             }
             admission.clearRequest(id)
             if record.admissionIntent != nil {
@@ -313,6 +324,10 @@ extension DownloadManager {
 
     private func noteAdmissionDeferral(_ id: String, reason: String) {
         admission.recordDeferral(id)
+        recordAdmissionDeferralDiagnostic(id, reason: reason)
+    }
+
+    private func recordAdmissionDeferralDiagnostic(_ id: String, reason: String) {
         recordDownloadDiagnostic("downloads.admission_deferred", for: id, fields: ["reason": .label(reason)])
     }
 

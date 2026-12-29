@@ -586,6 +586,10 @@ background-session registration, or migration/recovery work.
       preparation does not use a transfer slot). A waiting row reads **Waiting for a download
       slot…** in Offline and the current-download sheets (**Queued** on iPhone/iPad), never "Downloading optimized…" with a
       spinner.
+- [ ] Plex Resume during an outage (#741): pause a large original or existing-version download partway,
+      make the server unreachable, and tap Resume. The row says the server can’t be reached and offers
+      Pause. Bring the server back within about two minutes: the download continues by itself from
+      where it stopped. Repeat, and pause while it waits: it stays stopped until you resume it.
 - [ ] Plex Retry (#478): start an optimize download, sign out of Plex on the server side while it is
       preparing so the row fails, sign in again and tap Retry. Plex's own list still shows one
       conversion for the item, and the row goes on preparing and then downloads it.

@@ -886,9 +886,17 @@ struct SeasonPlannerIntegrationTests {
     enum StaleReply: CaseIterable { case listsPart, lacksPart, gone, unavailable }
     /// What the resumed start hears, and whether it hears it before or after the older reply.
     enum CurrentReply: CaseIterable {
-        case matchAfterStale, missingAfterStale, matchBeforeStale, missingBeforeStale
+        case matchAfterStale, missingAfterStale, goneAfterStale, unavailableAfterStale
+        case matchBeforeStale, missingBeforeStale, goneBeforeStale, unavailableBeforeStale
         var listsPart: Bool { self == .matchAfterStale || self == .matchBeforeStale }
-        var arrivesFirst: Bool { self == .matchBeforeStale || self == .missingBeforeStale }
+        var isGone: Bool { self == .goneAfterStale || self == .goneBeforeStale }
+        var isUnavailable: Bool { self == .unavailableAfterStale || self == .unavailableBeforeStale }
+        var arrivesFirst: Bool {
+            switch self {
+            case .matchBeforeStale, .missingBeforeStale, .goneBeforeStale, .unavailableBeforeStale: true
+            case .matchAfterStale, .missingAfterStale, .goneAfterStale, .unavailableAfterStale: false
+            }
+        }
     }
 
     /// Pause a row whose start is still waiting for a reply. The session also publishes the
@@ -922,6 +930,8 @@ struct SeasonPlannerIntegrationTests {
     func supersededSeasonRefreshCannotStartAfterResume(stale: StaleReply, reply: CurrentReply) async throws {
         let h = try await makeHarness("resume-refresh")
         let id = "episode-1"
+        let now = h.manager.admission.now()
+        h.manager.admission.now = { now } // An outage waits out its backoff; keep it waiting here.
         let (identity, first) = try await holdFirstRefresh(h, id: id)
         let attempt = try #require(identity.attemptID)
         try await pauseAndSettle(identity, in: h)
@@ -940,7 +950,8 @@ struct SeasonPlannerIntegrationTests {
             #expect(h.manager.admission.isCurrent(id, generation: second))
             #expect(h.gate.transferPaths.isEmpty)
         }
-        h.gate.releaseMetadata(id: id, failing: false, latest: true, partID: reply.listsPart ? 11 : 12)
+        h.gate.releaseMetadata(id: id, failing: reply.isUnavailable, latest: true,
+                               partID: reply.listsPart ? 11 : 12, status: reply.isGone ? 404 : 200)
         try #require(await h.completions.wait(for: [second]))
         if reply.listsPart {
             try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
@@ -963,9 +974,353 @@ struct SeasonPlannerIntegrationTests {
             let key = DownloadAttemptKey(ratingKey: id, attemptID: attempt)
             #expect(current.attemptID == attempt)
             #expect(current.status == .failed)
-            #expect(h.store.lifecycleState(for: key)?.history.lastFailure == .sourceMissing)
+            #expect(h.store.lifecycleState(for: key)?.history.lastFailure
+                == (reply.isUnavailable ? .network : .sourceMissing))
+            #expect(current.admissionIntent == (reply.isUnavailable ? .retryRequested : nil))
             #expect(h.gate.transferPaths.isEmpty)
         }
+    }
+
+    // MARK: - A Plex resume whose item lookup fails (#741)
+
+    /// One answer to the item lookup.
+    enum LookupAnswer: CaseIterable {
+        case noConnection, timeout, serverError, starting, unreadable, unreadableItem
+        case unauthorized, forbidden
+        case notFound, goneForGood, emptyList, versionRemoved
+
+        static let outages: [Self] = [.noConnection, .timeout, .serverError, .starting, .unreadable, .unreadableItem]
+        static let rejections: [Self] = [.unauthorized, .forbidden]
+        static let missing: [Self] = [.notFound, .goneForGood, .emptyList, .versionRemoved]
+    }
+
+    private func answer(_ answer: LookupAnswer, id: String, in h: Harness) {
+        switch answer {
+        case .noConnection: h.gate.releaseMetadata(id: id, failing: true, error: .cannotConnectToHost)
+        case .timeout: h.gate.releaseMetadata(id: id, failing: true, error: .timedOut)
+        case .serverError: h.gate.releaseMetadata(id: id, failing: false, status: 500)
+        case .starting: h.gate.releaseMetadata(id: id, failing: false, status: 503)
+        case .unreadable: h.gate.releaseMetadata(id: id, failing: false, body: Data("<html>".utf8))
+        case .unreadableItem:
+            h.gate.releaseMetadata(id: id, failing: false,
+                                   body: Data(#"{"MediaContainer":{"size":1,"Metadata":[{}]}}"#.utf8))
+        case .unauthorized: h.gate.releaseMetadata(id: id, failing: false, status: 401)
+        case .forbidden: h.gate.releaseMetadata(id: id, failing: false, status: 403)
+        case .notFound: h.gate.releaseMetadata(id: id, failing: false, status: 404)
+        case .goneForGood: h.gate.releaseMetadata(id: id, failing: false, status: 410)
+        case .emptyList:
+            h.gate.releaseMetadata(id: id, failing: false, body: Data(#"{"MediaContainer":{"size":0}}"#.utf8))
+        case .versionRemoved: h.gate.releaseMetadata(id: id, failing: false, partID: 12)
+        }
+    }
+
+    private static let unreachableMessage = "The server can’t be reached."
+
+    /// A paused existing version with three bytes on disk, resumed and waiting for its lookup.
+    private func resumeHeldAtLookup(_ h: Harness, id: String) async throws
+        -> (key: DownloadAttemptKey, generation: UUID) {
+        let key = try await seedSizedRow(id, bytes: 3, host: h.host, in: h.store, sourceBytes: 100)
+        try Data([1, 2, 3]).write(to: try #require(h.store.attemptWorkingFileURL(for: key)))
+        h.manager.refreshRecords()
+        try #require(h.manager.retry(.init(ratingKey: id, attemptID: key.attemptID)))
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        return (key, try #require(h.manager.admission.supervised[id]?.generation))
+    }
+
+    private func expectChoiceAndBytesKept(_ key: DownloadAttemptKey, in h: Harness) throws {
+        let row = try #require(h.store.record(for: key))
+        #expect(row.metadata?.sourcePartID == 11)
+        #expect(row.metadata?.isServerPreparedVersion == true)
+        #expect(h.store.durableStaticRangeCheckpointSize(for: key) == 3)
+    }
+
+    @Test(arguments: LookupAnswer.outages)
+    func aResumeDuringAnOutageWaitsAndContinuesByItself(outage: LookupAnswer) async throws {
+        let h = try await makeHarness("resume-outage")
+        let id = "episode-1"
+        var now: TimeInterval = 100
+        h.manager.admission.now = { now }
+        let (key, first) = try await resumeHeldAtLookup(h, id: id)
+        answer(outage, id: id, in: h)
+        try #require(await h.completions.wait(for: [first]))
+
+        #expect(h.store.record(for: key)?.admissionIntent == .retryRequested)
+        #expect([.network, .server].contains(h.store.lifecycleState(for: key)?.history.lastFailure))
+        try expectChoiceAndBytesKept(key, in: h)
+        let row = try #require(h.manager.offlineLibrarySnapshot.rows.first)
+        #expect(row.errorMessage == Self.unreachableMessage)
+        #expect(row.statusCaption == "Waiting for the server…")
+        #expect(row.presentation.actions == [.pause, .delete])
+        #expect(!h.manager.hasPendingStaticRangeResumes, "only admission may start the row again")
+
+        let backoff = try #require(h.manager.admission.requestStates[id])
+        #expect(backoff.deferrals == 1)
+        #expect(backoff.eligibleAt == now + 1)
+        h.manager.pumpAdmission()
+        #expect(h.gate.metadataIDs == [id])
+        now = backoff.eligibleAt
+        h.manager.pumpAdmission()
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        h.gate.releaseMetadata(id: id, failing: false)
+        try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
+        #expect(h.gate.transferPaths == ["/library/parts/\(id)/file.mp4"])
+        #expect(h.gate.firstTransferRange?.hasPrefix("bytes=3-") == true)
+        #expect(h.store.record(for: id)?.metadata?.sourcePartID == 11)
+    }
+
+    /// The retry request is visible before its save returns. A refresh in between must find the
+    /// delay already recorded, or it starts the row again at once.
+    @Test func anOutageDelaysTheNextTryBeforeItsRequestIsSaved() async throws {
+        let hold = P6Hold()
+        let commitsUntilHold = TestLockedBox(0)
+        let h = try await makeHarness("resume-outage-write", beforeIndexCommit: {
+            if Self.reachesZero(commitsUntilHold) { hold.hit() }
+        })
+        defer { hold.release.signal() }
+        let id = "episode-1"
+        h.manager.admission.now = { 100 }
+        let (key, first) = try await resumeHeldAtLookup(h, id: id)
+        _ = await h.store.flushPersistence(through: h.store.currentPersistenceTicket(), timeout: 10)
+
+        // The failure is saved first, then the request to try again.
+        hold.arm()
+        commitsUntilHold.withValue { $0 = 2 }
+        answer(.noConnection, id: id, in: h)
+        try #require(await hold.acknowledgement.wait(seconds: 5) == true)
+        try #require(h.store.record(for: key)?.admissionIntent == .retryRequested)
+        h.manager.refreshRecords()
+        await h.manager.admissionPumpTask?.value
+        h.manager.pumpAdmission()
+        try #require(hold.isHeld)
+        #expect(h.manager.admission.supervised.isEmpty)
+        #expect(h.manager.admission.requestStates[id]?.eligibleAt == 101)
+        hold.release.signal()
+        try #require(await h.completions.wait(for: [first]))
+        #expect(h.manager.admission.requestStates[id]?.deferrals == 1)
+        #expect(h.gate.metadataIDs == [id])
+    }
+
+    /// Counts one index commit. True for the commit that uses up the count.
+    private nonisolated static func reachesZero(_ remaining: TestLockedBox<Int>) -> Bool {
+        remaining.withValue { count in
+            guard count > 0 else { return false }
+            count -= 1
+            return count == 0
+        }
+    }
+
+    /// The row waits in memory even when its request can't be saved. It must still wait its turn.
+    @Test func anOutageKeepsItsDelayWhenTheRequestCannotBeSaved() async throws {
+        let commitsUntilFailure = TestLockedBox(0)
+        let failing = TestLockedBox(false)
+        let h = try await makeHarness("resume-outage-write-fails", beforeIndexCommit: {
+            if Self.reachesZero(commitsUntilFailure) { failing.withValue { $0 = true } }
+            if failing.value { throw CocoaError(.fileWriteUnknown) }
+        })
+        defer { failing.withValue { $0 = false } }
+        let id = "episode-1"
+        h.manager.admission.now = { 100 }
+        let (key, first) = try await resumeHeldAtLookup(h, id: id)
+        _ = await h.store.flushPersistence(through: h.store.currentPersistenceTicket(), timeout: 10)
+
+        commitsUntilFailure.withValue { $0 = 2 }
+        answer(.noConnection, id: id, in: h)
+        try #require(await h.completions.wait(for: [first]))
+        try #require(failing.value, "the save of the request failed")
+        try #require(h.store.record(for: key)?.admissionIntent == .retryRequested)
+        h.manager.refreshRecords()
+        await h.manager.admissionPumpTask?.value
+        h.manager.pumpAdmission()
+        #expect(h.manager.admission.supervised.isEmpty)
+        #expect(h.manager.admission.requestStates[id]?.deferrals == 1)
+        #expect(h.manager.admission.requestStates[id]?.eligibleAt == 101)
+        #expect(h.gate.metadataIDs == [id])
+    }
+
+    /// The failure is saved before the row asks to wait. A pause in between still reads as a pause.
+    @Test func aPauseWhileTheOutageIsSavedReadsPaused() async throws {
+        let hold = P6Hold()
+        let commitsUntilHold = TestLockedBox(0)
+        let h = try await makeHarness("resume-outage-pause-write", beforeIndexCommit: {
+            if Self.reachesZero(commitsUntilHold) { hold.hit() }
+        })
+        defer { hold.release.signal() }
+        let id = "episode-1"
+        h.manager.admission.now = { 100 }
+        let (key, first) = try await resumeHeldAtLookup(h, id: id)
+        _ = await h.store.flushPersistence(through: h.store.currentPersistenceTicket(), timeout: 10)
+
+        hold.arm()
+        commitsUntilHold.withValue { $0 = 1 }
+        answer(.noConnection, id: id, in: h)
+        try #require(await hold.acknowledgement.wait(seconds: 5) == true)
+        try #require(h.store.record(for: key)?.lifecycle == .failed)
+        try #require(h.store.record(for: key)?.admissionIntent == nil)
+        try #require(h.manager.pause(.init(ratingKey: id, attemptID: key.attemptID)))
+        hold.release.signal()
+        try #require(await h.completions.wait(for: [first]))
+        #expect(h.store.record(for: key)?.lifecycle == .paused)
+        #expect(h.store.lifecycleState(for: key)?.history.pauseCause == .user)
+        #expect(h.store.record(for: key)?.admissionIntent == nil)
+        #expect(h.manager.admission.requestStates[id] == nil)
+        #expect(h.manager.offlineLibrarySnapshot.rows.first?.presentation.actions == [.resume, .delete])
+        #expect(h.gate.metadataIDs == [id])
+        try expectChoiceAndBytesKept(key, in: h)
+    }
+
+    @Test func aLongOutageStopsAtTheRetryLimitAndSaysWhy() async throws {
+        let h = try await makeHarness("resume-long-outage")
+        let id = "episode-1"
+        var now: TimeInterval = 100
+        h.manager.admission.now = { now }
+        var (key, generation) = try await resumeHeldAtLookup(h, id: id)
+        for _ in 0..<DownloadManager.maximumTransientAdmissionDeferrals {
+            answer(.noConnection, id: id, in: h)
+            try #require(await h.completions.wait(for: [generation]))
+            now = try #require(h.manager.admission.requestStates[id]?.eligibleAt)
+            h.manager.pumpAdmission()
+            try #require(await waitUntil { h.gate.heldIDs == [id] })
+            generation = try #require(h.manager.admission.supervised[id]?.generation)
+        }
+        answer(.noConnection, id: id, in: h)
+        try #require(await h.completions.wait(for: [generation]))
+        #expect(h.store.record(for: key)?.status == .failed)
+        #expect(h.store.record(for: key)?.admissionIntent == nil)
+        let row = try #require(h.manager.offlineLibrarySnapshot.rows.first)
+        #expect(row.errorMessage == Self.unreachableMessage)
+        #expect(row.presentation.actions == [.retry, .delete])
+        try expectChoiceAndBytesKept(key, in: h)
+        now += 3_600
+        h.manager.pumpAdmission()
+        #expect(h.manager.admission.supervised.isEmpty)
+    }
+
+    @Test(arguments: LookupAnswer.rejections)
+    func aResumeWithARejectedSignInAsksForSignIn(rejection: LookupAnswer) async throws {
+        let h = try await makeHarness("resume-auth")
+        let id = "episode-1"
+        let (key, first) = try await resumeHeldAtLookup(h, id: id)
+        answer(rejection, id: id, in: h)
+        try #require(await h.completions.wait(for: [first]))
+        #expect(h.store.lifecycleState(for: key)?.history.lastFailure == .auth)
+        #expect(h.store.record(for: key)?.admissionIntent == nil)
+        #expect(h.manager.offlineLibrarySnapshot.rows.first?.errorMessage == "Sign in to download.")
+        try expectChoiceAndBytesKept(key, in: h)
+    }
+
+    @Test(arguments: LookupAnswer.missing)
+    func onlyAnAnswerWithoutTheVersionSaysItIsGone(missing: LookupAnswer) async throws {
+        let h = try await makeHarness("resume-gone")
+        let id = "episode-1"
+        let (key, first) = try await resumeHeldAtLookup(h, id: id)
+        answer(missing, id: id, in: h)
+        try #require(await h.completions.wait(for: [first]))
+        #expect(h.store.lifecycleState(for: key)?.history.lastFailure == .sourceMissing)
+        #expect(h.store.record(for: key)?.admissionIntent == nil)
+        #expect(h.manager.offlineLibrarySnapshot.rows.first?.errorMessage
+            == "Download failed: The saved server version is no longer available. Choose another version and retry.")
+        #expect(h.gate.transferPaths.isEmpty)
+        try expectChoiceAndBytesKept(key, in: h)
+    }
+
+    /// The row keeps its failed status while a later try looks the item up, so Pause must end that
+    /// try as well as the wait.
+    @Test(arguments: [false, true])
+    func aPauseDuringTheOutageIsKept(whileLookingUp: Bool) async throws {
+        let h = try await makeHarness("resume-outage-pause")
+        let id = "episode-1"
+        var now: TimeInterval = 100
+        h.manager.admission.now = { now }
+        let (key, first) = try await resumeHeldAtLookup(h, id: id)
+        answer(.noConnection, id: id, in: h)
+        try #require(await h.completions.wait(for: [first]))
+        try #require(h.store.record(for: key)?.admissionIntent == .retryRequested, "the row waits")
+        let identity = OfflineDownloadRowActionIdentity(ratingKey: id, attemptID: key.attemptID)
+        if whileLookingUp {
+            now = try #require(h.manager.admission.requestStates[id]?.eligibleAt)
+            h.manager.pumpAdmission()
+            try #require(await waitUntil { h.gate.heldIDs == [id] })
+            let second = try #require(h.manager.admission.supervised[id]?.generation)
+            h.manager.refreshRecords()
+            #expect(h.manager.offlineLibrarySnapshot.rows.first?.errorMessage == Self.unreachableMessage,
+                    "a slow lookup keeps saying why")
+            try #require(h.manager.pause(identity))
+            h.gate.releaseMetadata(id: id, failing: false)
+            try #require(await h.completions.wait(for: [second]))
+        } else {
+            try #require(h.manager.pause(identity))
+        }
+        let lookups = h.gate.metadataIDs.count
+        now += 3_600
+        h.manager.pumpAdmission()
+        h.manager.drainPendingStaticRangeResumes()
+        await h.manager.drainManagerOperationsForTesting()
+        #expect(h.manager.admission.supervised.isEmpty)
+        #expect(h.store.record(for: key)?.admissionIntent == nil)
+        #expect(!h.manager.hasPendingStaticRangeResumes)
+        #expect(h.gate.metadataIDs.count == lookups)
+        #expect(h.gate.transferPaths.isEmpty)
+        try expectChoiceAndBytesKept(key, in: h)
+        #expect(h.store.record(for: key)?.lifecycle == .paused)
+        #expect(h.store.lifecycleState(for: key)?.history.pauseCause == .user)
+        let row = try #require(h.manager.offlineLibrarySnapshot.rows.first)
+        #expect(row.presentation.actions == [.resume, .delete])
+        #expect(row.errorMessage == nil)
+
+        // Resume still works afterwards.
+        try #require(h.manager.retry(identity))
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        h.gate.releaseMetadata(id: id, failing: false)
+        try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
+        #expect(h.gate.firstTransferRange?.hasPrefix("bytes=3-") == true)
+    }
+
+    /// An optimize row without a server job is replaced on Retry. An outage must not remove it.
+    @Test func anOptimizeRetryDuringAnOutageKeepsItsRow() async throws {
+        let h = try await makeHarness("optimize-outage")
+        let id = "episode-1"
+        h.manager.admission.now = { 100 }
+        let attemptID = DownloadAttemptID.generated()
+        let key = DownloadAttemptKey(ratingKey: id, attemptID: attemptID)
+        let metadata = OfflineMetadata(
+            ratingKey: id, title: "Episode fixture", type: "episode", mediaIndex: 0, partIndex: 0,
+            sourcePartID: 11, optimizeTargetName: "1080p", backendKind: .plex,
+            backendBaseURLString: "https://\(h.host)", downloadLane: .optimize,
+            resumeMode: .serverPrepThenStatic)
+        try #require(await h.store.createAttemptOwnedRecordAsync(DownloadRecord(
+            ratingKey: id, attemptID: attemptID, title: "Episode fixture",
+            localURL: h.store.destinationURL(ratingKey: id, ext: "mp4"), status: .failed,
+            metadata: metadata), attemptID: attemptID) == .committed(key))
+        h.manager.refreshRecords()
+        try #require(h.manager.retry(.init(ratingKey: id, attemptID: attemptID)))
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        let first = try #require(h.manager.admission.supervised[id]?.generation)
+        answer(.starting, id: id, in: h)
+        try #require(await h.completions.wait(for: [first]))
+        let row = try #require(h.store.record(for: key), "the attempt is kept")
+        #expect(row.admissionIntent == .retryRequested)
+        #expect(row.metadata?.optimizeTargetName == "1080p")
+        #expect(row.metadata?.sourcePartID == 11)
+        #expect(h.manager.offlineLibrarySnapshot.rows.first?.errorMessage == Self.unreachableMessage)
+    }
+
+    /// A finished original that fails its playback check becomes a server conversion. The row's
+    /// snapshot lists no media, so an outage at that moment must wait for the item, not fail it.
+    @Test func theOriginalFallbackWaitsOutAnOutage() async throws {
+        let h = try await makeHarness("fallback-outage")
+        let id = "episode-1"
+        let key = try await seedSizedRow(id, bytes: 0, host: h.host, in: h.store,
+                                         serverPreparedVersion: false, status: .failed, sourceBytes: 100)
+        await h.manager.fallbackOriginalValidationFailureIfPossible(ratingKey: id)
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        answer(.noConnection, id: id, in: h)
+        // The poll asks for the item again.
+        try #require(await waitUntil { h.gate.metadataIDs.count == 2 })
+        let row = try #require(h.store.record(for: key))
+        #expect(row.status == .queued)
+        #expect(row.metadata?.sourcePartID == 11)
+        #expect(row.metadata?.optimizeBaselinePartIDs == [11])
+        #expect(h.manager.lastError[id] == nil)
     }
 
     /// An Original episode whose route is still unknown waits a second time, for the playback
@@ -1533,7 +1888,7 @@ private final class SeasonMetadataGate: @unchecked Sendable {
     /// Select the oldest matching request unless a resumed refresh must win the race.
     /// Any `partID` other than 11 answers without the chosen version.
     func releaseMetadata(id: String? = nil, failing: Bool, latest: Bool = false, partID: Int = 11,
-                         status: Int = 200) {
+                         status: Int = 200, error: URLError.Code = .cannotParseResponse, body: Data? = nil) {
         let request: TestHeldURLRequest? = lock.withLock {
             let index: Int?
             if let id {
@@ -1546,11 +1901,13 @@ private final class SeasonMetadataGate: @unchecked Sendable {
         }
         guard let request, let url = request.url else { return }
         if failing {
-            request.fail(URLError(.cannotParseResponse))
+            request.fail(URLError(error))
             return
         }
         let data: Data
-        if url.path.hasPrefix("/library/metadata/") {
+        if let body {
+            data = body
+        } else if url.path.hasPrefix("/library/metadata/") {
             let item = Self.itemData(url.lastPathComponent, partID: partID)
             data = Data("{\"MediaContainer\":{\"Metadata\":[".utf8) + item + Data("]}}".utf8)
         } else {

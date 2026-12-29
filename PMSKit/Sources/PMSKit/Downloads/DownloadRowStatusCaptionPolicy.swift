@@ -183,18 +183,21 @@ public enum DownloadRowStatusCaptionPolicy {
     public static func admissionWaitingCaption(lifecycle: DownloadLifecycle?,
                                                intent: DownloadAdmissionIntent?,
                                                isQueuePaused: Bool,
-                                               isExempt: Bool) -> String? {
+                                               isExempt: Bool,
+                                               isServerUnreachable: Bool = false) -> String? {
         let waiting = lifecycle == .planned
             || ((lifecycle == .paused || lifecycle == .failed) && intent == .retryRequested)
         guard waiting else { return nil }
         if isQueuePaused && !isExempt { return queuePausedWaitingCaption }
-        return slotWaitingCaption
+        return isServerUnreachable ? serverWaitingCaption : slotWaitingCaption
     }
 
-    /// The two admission-waiting captions, exposed so the compact row vocabulary can tell them
+    /// The admission-waiting captions, exposed so the compact row vocabulary can tell them
     /// apart without re-deriving the queue state.
     public static let queuePausedWaitingCaption = "Waiting — downloads paused"
     public static let slotWaitingCaption = "Waiting for a download slot…"
+    /// #741: the last try got no answer from the server, so a free slot is not what it waits for.
+    public static let serverWaitingCaption = "Waiting for the server…"
 
     public static func caption(_ context: Context) -> String {
         switch phase(context) {
