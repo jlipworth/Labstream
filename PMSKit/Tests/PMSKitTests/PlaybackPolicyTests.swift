@@ -46,6 +46,20 @@ import Testing
                 hdrDisplayEligible: false) == nil)
         }
     }
+    /// #680: Plex converts HDR without tone mapping and does not declare it. The display does not matter.
+    @Test(arguments: [false, true])
+    func undeclaredHDROpensTheMediaPlaylistOnlyForAnHDRSource(hdrDisplayEligible: Bool) {
+        let undeclared = master.replacingOccurrences(of: ",VIDEO-RANGE=PQ", with: "")
+        func child(_ text: String, possible: Bool) -> String? {
+            PlexHLSMediaPlaylistPolicy.mediaPlaylist(in: text, baseURL: base,
+                hdrDisplayEligible: hdrDisplayEligible, undeclaredHDRPossible: possible)?.path
+        }
+        #expect(child(undeclared, possible: true) == "/child.m3u8")
+        #expect(child(undeclared, possible: false) == nil)
+        #expect(child(undeclared + "#EXT-X-MEDIA:TYPE=AUDIO,URI=audio.m3u8", possible: true) == nil)
+        #expect(child(master.replacingOccurrences(of: "=PQ", with: "=SDR"), possible: true) == nil)
+        #expect(child(master, possible: true) == (hdrDisplayEligible ? nil : "/child.m3u8"))
+    }
     @Test func transportProgressDeferralHasAHardDeadline() {
         #expect(PlaybackStallDeadlinePolicy.allowsDeferral(waitingSince: 10, now: 25, interval: 15))
         #expect(!PlaybackStallDeadlinePolicy.allowsDeferral(waitingSince: 10, now: 40, interval: 15))

@@ -35,7 +35,7 @@ Close repeats its stop while a start is unanswered (#525, `CloseRepeatsStop`).
 `Faithful-LateStartOutlivesStop-off` is the old single stop. `Current-LateStartAfterClose` passes,
 and `Witness-CloseRepeatsAfterLateStart` shows that it reaches a repeated stop. The model assumes the last
 repeat is sent after the start lands. The app allows 30 seconds for that. It also assumes that Close knows of every start on the wire. The
-app has to track each request that can create a session: the copy lane's, the prewarm's and AVPlayer's. The config sets
+app has to track each request that can create a session: the copy lane's, the limited HDR lane's (#680), the prewarm's and AVPlayer's. The config sets
 `StopEndsAllUnderId`, which matches Plex 1.43.6. `scripts/live-probe.sh --fixtures plex-late-start`
 checks the order against a real server.
 

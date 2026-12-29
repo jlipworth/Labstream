@@ -52,4 +52,32 @@ struct LiveClientFirstPlaybackProbeTests {
         _ = try? await URLSession.shared.data(for: stop.urlRequest())
         print(">>> LIVE client-first cleanup requested")
     }
+
+    /// #680: a converted HDR film must resolve to its media playlist, because AVPlayer rejects the master.
+    @Test func limitedHDRConversionOffersItsMediaPlaylist() async {
+        let env = ProcessInfo.processInfo.environment
+        guard let config = LiveProbeConfig(env),
+              let key = env["PLEX_LIVE_HDR_METADATA_KEY"], !key.isEmpty else { return }
+        let request = TranscodeRequest(server: config.server, token: config.token,
+            identity: config.identity, metadataKey: key, maxVideoBitrateKbps: 4_000,
+            sessionID: "limited-hdr-probe-\(UUID().uuidString)", mediaIndex: 0, partIndex: 0)
+        do {
+            let (data, _) = try await URLSession.shared.data(for: request.decisionRequest().urlRequest())
+            let decision = try JSONDecoder().decode(DecisionResponse.self, from: data)
+            let url = request.startM3U8URL()
+            let (body, _) = try await URLSession.shared.data(for: PlexRequest(url: url, method: "GET",
+                headers: PlexHeaders.media(identity: config.identity, token: config.token)).urlRequest())
+            let master = try #require(String(data: body, encoding: .utf8))
+            let declared = master.contains("VIDEO-RANGE=")
+            print(">>> LIVE limited HDR video=\(decision.videoDecision ?? "none") declaresRange=\(declared)")
+            try #require(decision.videoDecision == "transcode", "The film must need conversion at 4 Mbps")
+            #expect(PlexHLSMediaPlaylistPolicy.mediaPlaylist(in: master, baseURL: url,
+                hdrDisplayEligible: false, undeclaredHDRPossible: true) != nil)
+        } catch {
+            // Do not print URLSession errors: failing URLs can carry credentials.
+            Issue.record("Limited HDR live probe failed; inspect private server evidence")
+        }
+        _ = try? await URLSession.shared.data(for: TranscodeRequest.stop(server: config.server, token: config.token,
+            identity: config.identity, sessionID: request.sessionID).urlRequest())
+    }
 }
