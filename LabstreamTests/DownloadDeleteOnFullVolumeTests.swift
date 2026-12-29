@@ -494,7 +494,14 @@ private final class TestVolume: Sendable {
         for item in try FileManager.default.contentsOfDirectory(at: mount, includingPropertiesForKeys: nil)
         where UUID(uuidString: item.lastPathComponent) != nil {
             let removed = mount.appendingPathComponent("removed-\(item.lastPathComponent)", isDirectory: true)
-            try FileManager.default.moveItem(at: item, to: removed)
+            // APFS frees the filler's space a little late.
+            var attempts = 0
+            while Darwin.rename(item.path, removed.path) != 0 {
+                let code = errno
+                attempts += 1
+                guard code == ENOSPC, attempts < 100 else { throw POSIXError(.init(rawValue: code) ?? .EIO) }
+                usleep(50_000)
+            }
             try FileManager.default.removeItem(at: removed)
         }
     }
