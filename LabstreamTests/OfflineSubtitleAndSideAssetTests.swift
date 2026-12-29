@@ -31,7 +31,7 @@ struct P7OfflineSubtitleTests {
             }
         }
         defer { observation.invalidate() }
-        let status = await ready.wait(seconds: 10)
+        let status = await ready.wait(seconds: 30)
         try #require(status == .readyToPlay, "AVPlayerItem did not reach readyToPlay (status=\(String(describing: status)))")
     }
 
@@ -113,7 +113,7 @@ struct P7OfflineSubtitleTests {
         let menu = try #require(try await controller.loadSubtitleTracks())
         let sidecar = try #require(menu.tracks.first { $0.id == .offlineSidecar(1) })
         let selection = Task { try await controller.selectSubtitle(sidecar) }
-        _ = await entered.wait()
+        try #require(await entered.wait(seconds: 30) == true, "the sidecar was never parsed")
         try await controller.selectSubtitle(.init(displayName: "Embedded",
             mechanism: .avFoundation(index: 0, option: group.options[0])))
         release.signal(true)

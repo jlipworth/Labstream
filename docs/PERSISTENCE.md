@@ -181,6 +181,9 @@ with its files or a deletion that the next launch finishes.
 - The files are created at launch, and restored after a deletion and now and then after an ordinary
   index write. That covers downloads made by older versions from the first launch with room for the
   files.
+- A new file is created only if twice its size stays free afterwards, normally 4 MB, so an ordinary
+  save still fits (#828). On a nearly full device some or all of the files wait until there is more
+  room.
 - If the reserve is missing or used up, nothing is unlinked before its intent is saved. The row
   stays, asks for free storage, and Delete can be tried again.
 

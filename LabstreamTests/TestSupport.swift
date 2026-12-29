@@ -863,6 +863,8 @@ final class P6Hold: @unchecked Sendable {
     let release = DispatchSemaphore(value: 0)
     private let armed = Mutex(false)
     private let held = Mutex(false)
+    private let limit: TimeInterval
+    init(limit: TimeInterval = 10) { self.limit = limit }
     var isHeld: Bool { held.withLock { $0 } }
     func arm() { armed.withLock { $0 = true } }
     func hit() {
@@ -871,7 +873,7 @@ final class P6Hold: @unchecked Sendable {
         defer { held.withLock { $0 = false } }
         entered.signal()
         acknowledgement.signal(true)
-        _ = release.wait(timeout: .now() + 10)
+        _ = release.wait(timeout: .now() + limit)
     }
 }
 

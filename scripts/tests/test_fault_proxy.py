@@ -84,6 +84,19 @@ class FaultProxyTests(unittest.TestCase):
         response = client.getresponse()
         self.assertEqual((response.status, response.getheader("Location")), (302, target + "/a?b=1"))
 
+    def test_a_speed_limit_is_shared_by_responses_that_run_together(self):
+        self.assertEqual(self.rules({"path": "^/big", "mbps": 1}), 204)
+        path = "/big?" + "x" * 30_000  # Echoed back: about 0.24 s each at 1 Mbps.
+        began = time.monotonic()
+        threads = [threading.Thread(target=self.fetch, args=(path,)) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertGreaterEqual(time.monotonic() - began, 0.35)
+        self.assertEqual(json.loads(self.fetch(CONTROL)[1]), [{"path": "^/big", "mbps": 1}])
+        self.assertEqual(self.rules({"path": "", "mbps": 0}), 400)
+
     def test_new_rules_replace_old_ones_and_bad_rules_change_nothing(self):
         self.rules({"path": "/hubs", "fail": 500})
         self.assertEqual(self.rules({"path": "/hubs", "status": 500}), 400)
@@ -99,6 +112,8 @@ class FaultProxyTests(unittest.TestCase):
         self.fetch("/hubs")
         self.fetch("/1.ts", headers={"User-Agent": "AppleCoreMedia/1.0", "X-Playback-Session-Id": "a"})
         self.fetch("/2.ts", headers={"User-Agent": "AppleCoreMedia/1.0"})
+        # The proxy marks a request closed just after its client has the whole answer.
+        self.wait(lambda: not any(r["open"] for r in self.log()))
         self.assertEqual([(r["path"], r["client"], r["open"]) for r in self.log()],
                          [("/hubs", "app", False), ("/1.ts", "player", False), ("/2.ts", "proxy", False)])
 
@@ -127,7 +142,7 @@ class FaultProxyTests(unittest.TestCase):
         self.wait(lambda: self.reached == ["/slow"])
 
     def wait(self, check):
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while not check():
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.01)

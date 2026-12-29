@@ -627,7 +627,9 @@ another class, and `--skip-build` reuses the last build. `--own-plex` points the
 server with the shared server's saved state and its own copy of one film, then deletes it.
 `testAPlexDownloadReportsAVersionRemovedFromTheServer` needs it because it deletes a file, and other runs
 leave that test out. `LabstreamMobileLiveProxyUITests` runs only when
-named this way. It resumes a converted Emby film through the app's local playback proxy, seeks, changes
+named this way. `testPlexQualityChangesSurviveLateAndLostStops` changes quality on Plex while its stops
+arrive late or not at all, and checks which transcode the server keeps. The Emby test resumes a
+converted film through the app's local playback proxy, seeks, changes
 quality and closes it while it waits for a segment, then checks that the server gets no more requests for
 it. `testEmbyCloseStraightAfterASeekStopsTheProxy` is a smoke check that closes the player
 as soon as a seek starts. Give each
@@ -669,6 +671,34 @@ On iPhone, iPad and Apple TV they also check that Play and Mark Watched say when
 can't be loaded. The page reuses details for ten seconds, so those tests wait before pressing a button.
 The code in the message shows that the request failed. When no message should appear, a GET of
 `/__faults` shows that the request was made.
+
+### Slow connections
+
+A rule with `mbps` holds every response it matches to one shared speed, so `[{"path": "", "mbps": 5}]`
+gives the app a 5 Mbps connection. `LabstreamMobileLiveSlowConnectionUITests` uses it to play a converted
+film for five minutes over a connection that is too slow. These tests run only when named, one at a time:
+
+```sh
+scripts/fixture-simulator-check.py iphone --allow-simulator \
+  --only LabstreamMobileLiveSlowConnectionUITests/testPlexSlowConnection
+scripts/playback-freezes.py build/fixture-simulator-check/iphone/app-diagnostics.jsonl
+```
+
+Each server has a `…SlowConnection` test at 90% of the speed the film needs and a `…SlowerConnection` test at
+75%. They start with speed to spare, because on a slow start AVPlayer first buffers more than five minutes
+can use up. `testEmbyResumesOnASlowConnection` resumes a film through the app's local playback proxy instead.
+
+The tests measure and don't judge: a pass only means that the player opened. `playback-freezes.py` reads the
+app's diagnostic log and lists each freeze, any automatic quality change and any failure, for each launch in
+the log. The last launch is the newest. The next run deletes the results folder, so copy it first.
+
+Keep three things in mind when reading the numbers:
+
+- The synthetic film needs less than its quality setting allows. The speeds in the test were measured from
+  the servers' own segments. Measure them again if the film, the setting or a server version changes.
+- A busy Mac can also stop a film. Each test waits up to four minutes for the load to fall and prints it.
+- Adaptive Bitrate is off in these tests. If you turn it on, note that the app reads no connection speed from
+  a loopback address, so it can go back up here when it would not on a real connection.
 
 ### Codec check
 

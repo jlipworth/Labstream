@@ -202,7 +202,7 @@ def main() -> int:
             if proxy.requests:  # Only the tests that use these proxies.
                 log = "\n".join(map(json.dumps, proxy.requests))
                 (results / f"requests-{backend}.jsonl").write_text(re.sub(r"((?:api_key|Token)=)[^&\"]+", r"\1x", log))
-        for log in containers.glob("*/Library/Application Support/Labstream/Diagnostics/app-diagnostics.jsonl"):
+        for log in containers.glob("*/Library/Application Support/Labstream/Diagnostics/app-diagnostics.jsonl*"):  # Older parts end in .1, .2 and so on.
             shutil.copy2(log, results)  # Written only by tests that turn diagnostics on.
     log = results / "test-without-building.log"
     if result["exit_code"] == 124:  # The result bundle of a stopped run may be unusable.

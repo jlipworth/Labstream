@@ -134,7 +134,7 @@ final class SideAssetFetchCoordinatorTests: DownloadFileTestCase {
             )
         }
 
-        let first = await requests.waitForFirst(timeout: 2)
+        let first = await requests.waitForFirst(timeout: 30)
         let held = try XCTUnwrap(first)
         task.cancel()
         do {
@@ -143,7 +143,7 @@ final class SideAssetFetchCoordinatorTests: DownloadFileTestCase {
         } catch is CancellationError {
             // Expected.
         }
-        let stopped = await requests.waitUntilStopped(held, timeout: 2)
+        let stopped = await requests.waitUntilStopped(held, timeout: 30)
         XCTAssertTrue(stopped)
     }
 
@@ -175,7 +175,8 @@ final class SideAssetFetchCoordinatorTests: DownloadFileTestCase {
     }
 
     func testTwoDownloadIncidentIsGloballyPacedAndFair() async throws {
-        let clock = AdvancingSideAssetClock()
+        let bothUnparked = TestGate()
+        let clock = AdvancingSideAssetClock(holdingSleepsUntil: bothUnparked)
         let recorder = SideAssetStartRecorder(clock: clock)
         let coordinator = SideAssetFetchCoordinator(
             policy: .init(maximumRequestStartsPerSecond: 2, maximumConcurrentRequests: 2),
@@ -196,7 +197,6 @@ final class SideAssetFetchCoordinatorTests: DownloadFileTestCase {
                     requestKey: .init(rawValue: "first-\(index)")
                 ) { await recorder.record(owner: "first") }
             })
-            await Task.yield()
         }
         for index in 0..<52 {
             tasks.append(Task {
@@ -206,13 +206,25 @@ final class SideAssetFetchCoordinatorTests: DownloadFileTestCase {
                     requestKey: .init(rawValue: "second-\(index)")
                 ) { await recorder.record(owner: "second") }
             })
-            await Task.yield()
         }
+        // Both owners must have all their work queued, or the fair order below can't hold.
+        let keys = (0..<32).map { "first-\($0)" } + (0..<52).map { "second-\($0)" }
+        let allQueued = await eventually(timeout: .seconds(30)) {
+            for key in keys {
+                guard await coordinator.waiterCountForTesting(
+                    origin: origin, requestKey: .init(rawValue: key)) == 1 else { return false }
+            }
+            return true
+        }
+        guard allQueued else { return XCTFail("not every request was queued") }
 
         let countWhileParked = await recorder.count
         XCTAssertEqual(countWhileParked, 0)
+        // The first owner starts one request at once. Its next turn must not come before the second
+        // owner can compete for it.
         await coordinator.setParked(false, for: first)
         await coordinator.setParked(false, for: second)
+        await bothUnparked.open()
         for task in tasks { _ = try await task.value }
 
         let admissions = await coordinator.recordedAdmissionsForTesting()
@@ -862,18 +874,21 @@ final class SideAssetFetchCoordinatorTests: DownloadFileTestCase {
         XCTAssertEqual(operationCount, 3)
     }
 
-    private func waitUntil(_ predicate: @escaping () async -> Bool) async {
-        for _ in 0..<1_000 {
-            if await predicate() { return }
-            await Task.yield()
-        }
-        XCTFail("condition was not reached")
+    /// Waits by time. A number of `Task.yield()` calls can run out before a new process has started
+    /// the tasks this waits for (#774).
+    private func waitUntil(file: StaticString = #filePath, line: UInt = #line,
+                           _ predicate: () async -> Bool) async {
+        let reached = await eventually(timeout: .seconds(30), interval: .milliseconds(1), predicate)
+        XCTAssertTrue(reached, "condition was not reached", file: file, line: line)
     }
 }
 
 private final class AdvancingSideAssetClock: @unchecked Sendable {
     private let lock = NSLock()
     private var value: UInt64 = 0
+    private let gate: TestGate?
+
+    init(holdingSleepsUntil gate: TestGate? = nil) { self.gate = gate }
 
     var now: UInt64 { lock.withLock { value } }
 
@@ -881,6 +896,7 @@ private final class AdvancingSideAssetClock: @unchecked Sendable {
         SideAssetCoordinatorClock(
             nowNanoseconds: { [self] in now },
             sleepUntilNanoseconds: { [self] deadline in
+                await gate?.wait()
                 lock.withLock { value = max(value, deadline) }
                 await Task.yield()
             }

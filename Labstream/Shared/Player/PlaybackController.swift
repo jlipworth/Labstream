@@ -232,8 +232,15 @@ final class PlaybackController {
     let qualityDefaultsKey: String
     var qualityPreferenceDefaultsKey: String { qualityDefaultsKey }
 
-    /// Per-playback transcode session id (also reused as the timeline session).
-    let sessionID = "visionplay-" + UUID().uuidString
+    /// This viewing's id on Plex. Timelines and every start carry it, so a restart does not add a
+    /// second Now Playing entry.
+    let playbackSessionID = PlaybackController.newPlexSessionID()
+    /// The current Plex transcode's id, for decisions, pings and stops. A restart gets a new one
+    /// (`renewPlexSession`), so a late stop for the old transcode cannot end it (#529).
+    @ObservationIgnored lazy var sessionID = playbackSessionID
+    /// Sessions whose stop Plex has not answered with success or 404. Every later stop, from a
+    /// restart, a failure, Retry or Close, names them again.
+    @ObservationIgnored var unconfirmedPlexStops: Set<String> = []
 
     // MARK: - Playback speed (R5)
 
@@ -456,7 +463,7 @@ final class PlaybackController {
                                                  mediaBrowserProgressSession: { [weak self] in
                                                      self?.mediaBrowserProgressSession
                                                  },
-                                                 plexSessionIdentifier: sessionSource.kind == .plex ? sessionID : nil)
+                                                 plexSessionIdentifier: sessionSource.kind == .plex ? playbackSessionID : nil)
 
     /// One-shot guard for the resume seek. Replaces the old "self-nil the observation
     /// inside its own callback" pattern (P4 #8): nilling the observation there meant a
@@ -1167,9 +1174,10 @@ final class PlaybackController {
         case .plex(let session):
             // Use the resume override on first start when present; otherwise startStreaming
             // falls back to the item's saved offset.
-            // First start of this controller: no previous job under this sessionID to stop.
+            // First start of this controller: no previous job to stop or replace.
             beginStreaming(resumeOffsetMsOverride: session.initialResumeMsOverride,
-                           stoppingPreviousTranscode: false)
+                           stoppingPreviousTranscode: false,
+                           keepingSession: true)
         }
     }
 
@@ -1468,7 +1476,11 @@ final class PlaybackController {
     /// transcode, so repeated teardowns (dismantle + explicit stop paths) send it exactly once.
     /// Cleared by `beginStreaming` when a new transcode is started (#527).
     var sentTranscodeStop = false
-    /// Whether a `start.m3u8` may still reach Plex after Close's stop (#525).
+    /// Restart stops on their way, so a quick second restart waits for one instead of sending it again.
+    @ObservationIgnored var plexStopsInFlight: [String: Task<Void, Never>] = [:]
+    /// Close has sent its stops, so another teardown sends none.
+    @ObservationIgnored var sentFinalPlexStops = false
+    /// Which sessions' `start.m3u8` may still reach Plex after their stop (#525).
     @ObservationIgnored var plexLateStart = PlexLateStartPolicy()
 
     /// Best-effort: tell PMS to kill this session's transcode job. HLS gives the
@@ -1480,60 +1492,75 @@ final class PlaybackController {
     /// out on its own client bounded by `failedAttemptStopTimeout` rather than the control
     /// client's own timeout. A successful stop confirms cleanup. Rejection or transport failure
     /// marks it unconfirmed.
-    /// If a start is unanswered, Close repeats the stop, because Plex may handle that start later
-    /// (#525). It does so even when a failure already sent this session's stop.
+    /// Plex may handle an unanswered start later, so the stops of such sessions are repeated (#525).
+    /// That is safe after a failure too: Retry starts a session of its own (#529). Close after a
+    /// failure stops again whatever that failure's stops may have missed.
     func sendTranscodeStop(tracksFailedAttempt: Bool = false) {
-        guard isStreaming, let server, let token else { return }
+        guard isStreaming, !sentFinalPlexStops, let server, let token else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if tracksFailedAttempt { plexLateStart.failed(at: now) }
-        let resends = tracksFailedAttempt ? [] : plexLateStart.resends(closingAt: now)
-        guard !sentTranscodeStop || !resends.isEmpty else { return }
+        let late = plexLateStart.unansweredSessions(at: now)
+        var sessions = sentTranscodeStop ? unconfirmedPlexStops : unconfirmedPlexStops.union([sessionID])
+        if !tracksFailedAttempt { sessions.formUnion(plexLateStart.neverAnswered) }
+        guard !sessions.isEmpty || !late.isEmpty else { return }
         sentTranscodeStop = true
+        let repeats = late.isEmpty ? nil : repeatPlexStops(of: late, server: server, token: token)
         if tracksFailedAttempt, let stop = plexFailedAttemptStop(timeout: failedAttemptStopTimeout) {
-            trackFailedAttemptStop(stop)
+            trackFailedAttemptStop(stop) // Retry waits for this, but not for the repeats.
             return
         }
-        let req = TranscodeRequest.stop(server: server, token: token,
-                                        identity: identity, sessionID: sessionID)
-        let client = self.client
-        pendingStopTasks.append(Task.detached { _ = try? await client.send(req) })
-        guard !resends.isEmpty else { return }
-        plexLateStart = PlexLateStartPolicy(resendDelays: []) // A second teardown repeats nothing.
-        recordPlaybackDiagnostic("playback.stop_resends_scheduled", fields: ["count": .int(resends.count)])
-        pendingStopTasks.append(Task.detached {
-            // Bounded, so an unreachable server cannot hold the task for long.
-            let bounded = client.withTimeoutBound(10)
-            defer { bounded.finishAndInvalidate() }
-            await PlexLateStartPolicy.resend(after: resends) { _ = try? await bounded.send(req) }
-        })
+        sentFinalPlexStops = true
+        // No time limit but the client's own: nothing waits for these, and nothing sends them again.
+        pendingStopTasks += sessions.map { sendPlexStop(of: $0, server: server, token: token, within: nil) }
+        if let repeats { pendingStopTasks.append(repeats) }
     }
 
-    /// The Plex exact-session stop for a failed attempt, on a copy of the control client bounded
-    /// by `timeout`. Only a successful stop confirms cleanup.
+    /// The Plex stops for a failed attempt, on a copy of the control client bounded by `timeout`: the
+    /// current session and every one still in `unconfirmedPlexStops`. True once all are confirmed.
     /// Not behind `sentTranscodeStop`: Retry's re-send uses it after the failure set the latch.
     func plexFailedAttemptStop(timeout: TimeInterval) -> (@MainActor () async -> Bool)? {
         guard isStreaming, let server, let token else { return nil }
-        let req = TranscodeRequest.stop(server: server, token: token,
-                                        identity: identity, sessionID: sessionID)
+        unconfirmedPlexStops.insert(sessionID)
+        let requests = unconfirmedPlexStops.map {
+            ($0, TranscodeRequest.stop(server: server, token: token, identity: identity, sessionID: $0))
+        }
         let client = self.client
-        return {
+        return { [weak self] in
             let tracked = client.withTimeoutBound(timeout)
             defer { tracked.finishAndInvalidate() }
-            let deadline = ContinuousClock.now + .seconds(timeout)
-            do {
-                try await tracked.send(req, preservingTransportError: true)
-                return true
-            } catch is PlexError {
-                return false
-            } catch let error as URLError where [.cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
-                                                  .notConnectedToInternet].contains(error.code) {
-                return false
-            } catch {
-                // A lost response can hide an accepted stop. Keep its full observation
-                // window before allowing a re-send under Plex's reused session ID.
-                try? await Task.sleep(until: deadline, clock: .continuous)
-                return false
+            return await withTaskGroup(of: (String, Bool).self) { group in
+                for (session, request) in requests {
+                    group.addTask { (session, await Self.confirmPlexStop(request, on: tracked, within: timeout)) }
+                }
+                var allConfirmed = true
+                for await (session, confirmed) in group {
+                    if confirmed { self?.unconfirmedPlexStops.remove(session) } else { allConfirmed = false }
+                }
+                return allConfirmed
             }
+        }
+    }
+
+    /// Success confirms a stop. So does a 404: Plex runs nothing under the id at that moment, for
+    /// example because the failed start never arrived (#804). `plexLateStart` covers one that still may.
+    nonisolated static func confirmPlexStop(_ request: PlexRequest, on client: PlexClient,
+                                            within timeout: TimeInterval) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        do {
+            try await client.send(request, preservingTransportError: true)
+            return true
+        } catch PlexError.http(404) {
+            return true
+        } catch is PlexError {
+            return false
+        } catch let error as URLError where [.cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
+                                              .notConnectedToInternet].contains(error.code) {
+            return false
+        } catch {
+            // A lost response can hide an accepted stop. Keep its full observation
+            // window before allowing a re-send.
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            return false
         }
     }
 

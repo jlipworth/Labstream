@@ -131,6 +131,47 @@ struct PlexStartRequestTests {
         var approvedUnderOriginal = false
     }
 
+    /// #827: the prewarm of an approved conversion requests the start first. If that got no answer, it
+    /// may still reach Plex, whatever the app's HDR request and AVPlayer get for the same session.
+    @Test(arguments: [false, true], ["bt709", "smpte2084"])
+    func closeRepeatsItsStopAfterAnUnansweredPrewarm(answered: Bool, transfer: String) async throws {
+        // The prewarm and AVPlayer use this server. The app's own client uses the stub.
+        let server = try await TestHTTPServer { request in
+            var response = TestHTTPServer.Response(Self.body(for: request.name))
+            response.dropsConnection = request.name == "start.m3u8" && !answered
+            return response
+        }
+        defer { server.stop() }
+        let names = TestLockedBox<[String]>([])
+        let stub = TestURLProtocolStub(onStart: { held in
+            names.withValue { $0.append(held.url?.lastPathComponent ?? "") }
+            Self.answer(held)
+        })
+        defer { stub.invalidate() }
+        let identity = ClientIdentity(clientIdentifier: "fixture", product: "Labstream", version: "1", deviceName: "Test")
+        let controller = PlaybackController(
+            item: MediaItem(ratingKey: "fixture", title: "Fixture", type: "movie", media: [
+                Media(id: 1, part: [Part(id: 10, key: "/part/10", streams: [
+                    .init(id: 1, streamType: 1, codec: "hevc", colorTrc: transfer),
+                ])]),
+            ]),
+            sessionSource: .plex(PlexPlaybackSession(server: server.baseURL, token: "fixture-token")),
+            identity: identity,
+            client: PlexClient(session: URLSession(configuration: stub.configuration), identity: identity),
+            maxVideoBitrateKbps: 0)
+        controller.videoTranscodeApprovedForCurrentItem = true
+        controller.plexLateStart.resendDelays = [0.05, 0.1]
+
+        await controller.startStreaming(stoppingPreviousTranscode: false, generation: controller.playbackGeneration)
+        try #require(controller.player.currentItem != nil)
+        try #require(server.requests.contains { $0.name == "start.m3u8" })
+        #expect(names.value.contains("start.m3u8") == (transfer != "bt709"))
+        controller.plexLateStart.startAnswered() // As the item's readiness does.
+        controller.stop()
+        await controller.waitForPendingStopRequests()
+        #expect(names.value.filter { $0 == "stop" }.count == (answered ? 1 : 3))
+    }
+
     @Test func restartsDoNotRepeatAnAcceptedSubtitleChoice() async throws {
         let preferences = TestUserDefaults()
         preferences.defaults.set(SubtitleAutoSelectMode.manual.rawValue,

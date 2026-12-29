@@ -11,33 +11,25 @@ import Testing
 struct CleanupRunnerManagerTests {
     @Test("Cleanup runner retains an intent on transient failure and durably retires it on confirmed cleanup")
     func runnerDrainsRetriesAndRetiresJournaledIntent() async throws {
-        struct WireState: Sendable {
-            var deleteStatus = 503
-            var deleteAttempts = 0
-        }
         let directory = try makeDirectory("drain-retry-retire")
         let base = URL(string: "https://\(TestURLProtocolStub.uniqueHost("cleanup-drain"))")!
         let queueTitle = "Item [Labstream drain123]"
-        let wire = TestLockedBox(WireState())
-        let stub = TestURLProtocolStub { request in
-            let path = request.url?.path ?? ""
-            let method = request.httpMethod ?? "GET"
-            var status = 200
+        let deleteAttempts = TestLockedBox(0)
+        let firstDelete = P6Acknowledgement<TestHeldURLRequest>()
+        let stub = TestURLProtocolStub(onStart: { held in
+            let path = held.url?.path ?? ""
+            let method = held.request.httpMethod ?? "GET"
             var body = "{}"
             if path == "/playlists" {
                 body = #"{"MediaContainer":{"Metadata":[{"key":"/playlists/9/items","playlistType":"42"}]}}"#
             } else if path == "/playlists/9/items", method == "GET" {
                 body = #"{"MediaContainer":{"Item":[{"id":42,"title":"Item [Labstream drain123]","Status":{"state":"waiting"}}]}}"#
             } else if path == "/playlists/9/items/42", method == "DELETE" {
-                status = wire.withValue { state in
-                    state.deleteAttempts += 1
-                    return state.deleteStatus
-                }
+                let attempt = deleteAttempts.withValue { $0 += 1; return $0 }
+                if attempt == 1 { return firstDelete.signal(held) }
             }
-            return (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
-                                    headerFields: ["Content-Type": "application/json"])!,
-                    Data(body.utf8))
-        }
+            held.finish(status: 200, body: Data(body.utf8), headers: ["Content-Type": "application/json"])
+        })
         let transport = URLSession(configuration: stub.configuration)
         defer { transport.invalidateAndCancel() }
 
@@ -64,12 +56,17 @@ struct CleanupRunnerManagerTests {
         let manager = DownloadTestFiles.manager(
             appModel: model, store: store, session: session,
             cleanupIntentJournal: journal, registerForBackgroundEvents: false)
-        #expect(await waitUntil { manager.startupRecoveryState == .ready })
-        manager.prepareCleanupRunnerIfNeeded()
+        // Recovery opens the runner, then clears every scheduled retry from a separate task. Hold the
+        // first attempt until that task is done, or it can clear this attempt's retry and run it
+        // again (#783).
+        try #require(await manager.awaitStartupRecoveryForTesting())
+        let held = try #require(await firstDelete.wait(seconds: 30))
+        await manager.launchSweepJournaling?.value
+        held.finish(status: 503, body: Data("{}".utf8), headers: ["Content-Type": "application/json"])
         await manager.cleanupRunner?.waitUntilIdle()
 
         // First pass hit 503: intent remains durable on disk and retry wake is scheduled.
-        #expect(wire.value.deleteAttempts == 1)
+        #expect(deleteAttempts.value == 1)
         guard case .loaded(let afterFailure) = journal.load() else {
             Issue.record("Expected readable journal after transient failure"); return
         }
@@ -78,11 +75,10 @@ struct CleanupRunnerManagerTests {
         #expect(await manager.pendingCleanupBackends() == [.plex])
 
         // Second pass succeeds: runner retires the intent durably from disk.
-        wire.withValue { $0.deleteStatus = 200 }
         manager.cleanupRunner?.resetBackoff(reason: "transient_recovered")
         await manager.cleanupRunner?.waitUntilIdle()
 
-        #expect(wire.value.deleteAttempts == 2)
+        #expect(deleteAttempts.value == 2)
         let reopened = DownloadCleanupIntentJournal(directory: store.durableCleanupAuthorityDirectory)
         guard case .loaded(let afterRetirement) = reopened.load() else {
             Issue.record("Expected readable journal after retirement"); return
@@ -261,8 +257,8 @@ struct CleanupRunnerManagerTests {
         let store = DownloadTestFiles.store(baseDirectory: directory)
         let (manager, _, session) = makeManager(store: store, directory: directory)
         defer { session.invalidateInjectedSessionForTesting() }
-        #expect(await waitUntil { manager.startupRecoveryState == .ready })
         // Seed after startup reconcile, which would otherwise demote a task-less active row.
+        try #require(await manager.awaitStartupRecoveryForTesting())
         let key = DownloadAttemptKey(
             ratingKey: "jellyfin:live", attemptID: DownloadAttemptID(uuid: UUID()))
         let record = DownloadRecord(

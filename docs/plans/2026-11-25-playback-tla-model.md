@@ -28,7 +28,7 @@ does not prove that a server process exited.
 | #526 | Retry stops responding after a quality change from the error overlay | unconditional | **fixed** |
 | #527 | Close sends no Plex stop after a restart from the error overlay | unconditional | **fixed** |
 | #528 | A seek just before a restart's item loads is dropped | unconditional | **fixed** |
-| #529 | A timed-out Plex stop lets the replacement start beside the old transcode | unconditional (pile-up), conditional (kill) | open, pile-up pinned |
+| #529 | A Plex stop that arrives late ends the replacement started under the same id | confirmed on PMS 1.43.6 (the pile-up half was not: PMS ends the old job) | **fixed** |
 | #530 | A restart from the error overlay skips Retry's pending-stop join | unconditional | **fixed** |
 | #531 | A Jellyfin consent request marks a newer session stopped | unconditional | **fixed** |
 | #532 | Two quick Jellyfin reopens leave three encoders | unconditional | narrowed by #683 to stops the server has not answered yet, open |
@@ -46,8 +46,8 @@ does not prove that a server process exited.
 Two cases in #536 depend on how the server handles a reused session id.
 
 - Confirming a second stop may leave the first, timed-out request free to arrive later and
-  end a replacement. See `plex/Finding-RetryRestopDoesNotFence` and
-  `jellyfin/Finding-RetryRestopDoesNotFence-ReusedId`.
+  end a replacement. See `jellyfin/Finding-RetryRestopDoesNotFence-ReusedId`. Plex no longer
+  reuses an id (#529).
 - A server might apply the first stop but lose its response, then give the id to another
   controller. Retry can then end that other playback. `jellyfin/Finding-RetryRestopKillsOtherPlayback`
   isolates this case. `jellyfin/Deep-BackToBack` excludes it with `CONSTRAINT NoRestop`.

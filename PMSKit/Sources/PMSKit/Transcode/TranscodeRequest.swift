@@ -26,6 +26,9 @@ public struct TranscodeRequest: Sendable, Equatable {
     public let maxAudioBitrateKbps: Int?
     /// Per-playback transcode session identifier.
     public let sessionID: String
+    /// The id this viewing's timelines carry. A restart changes `sessionID` but not this, so PMS
+    /// keeps one Now Playing entry and ties it to the new transcode (#529).
+    public let playbackSessionID: String?
     /// Index into the item's `Media` array.
     public let mediaIndex: Int
     /// Index into the chosen `Media`'s `Part` array. INDEPENDENT of `mediaIndex`.
@@ -60,6 +63,7 @@ public struct TranscodeRequest: Sendable, Equatable {
                 maxVideoResolution: String? = nil,
                 maxAudioBitrateKbps: Int? = nil,
                 sessionID: String,
+                playbackSessionID: String? = nil,
                 mediaIndex: Int,
                 partIndex: Int,
                 burnSubtitleStreamID: Int? = nil,
@@ -75,6 +79,7 @@ public struct TranscodeRequest: Sendable, Equatable {
         self.maxVideoResolution = maxVideoResolution ?? Self.resolutionCap(forBitrateKbps: maxVideoBitrateKbps)
         self.maxAudioBitrateKbps = maxAudioBitrateKbps ?? Self.audioBitrateCap(forBitrateKbps: maxVideoBitrateKbps)
         self.sessionID = sessionID
+        self.playbackSessionID = playbackSessionID
         self.mediaIndex = mediaIndex
         self.partIndex = partIndex
         self.burnSubtitleStreamID = burnSubtitleStreamID
@@ -98,6 +103,7 @@ public struct TranscodeRequest: Sendable, Equatable {
              maxVideoResolution: maxVideoResolution,
              maxAudioBitrateKbps: maxAudioBitrateKbps,
              sessionID: sessionID,
+             playbackSessionID: playbackSessionID,
              mediaIndex: mediaIndex,
              partIndex: partIndex,
              burnSubtitleStreamID: burnSubtitleStreamID,
@@ -163,6 +169,10 @@ public struct TranscodeRequest: Sendable, Equatable {
             .init(name: "X-Plex-Client-Profile-Name", value: "Generic"),
             .init(name: "X-Plex-Client-Profile-Extra", value: deviceProfile.clientProfileExtra),
         ]
+
+        if let playbackSessionID {
+            items.append(.init(name: TimelineRequest.sessionIdentifierName, value: playbackSessionID))
+        }
 
         // Match the app's quality ladder semantics. PMS honors maxVideoBitrate, but without an
         // explicit resolution cap a "3 Mbps · 720p" selection can still resolve as a larger

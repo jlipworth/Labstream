@@ -205,7 +205,8 @@ final class P7PlaybackFixture {
     init(status: DownloadStatus = .unverified, position: Int = 30_000,
          index: DownloadStore.IndexPersistence = .live,
          cleanupPersistence: DownloadCleanupIntentJournal.Persistence = .live,
-         fileManager: FileManager = .default) async throws {
+         fileManager: FileManager = .default,
+         filesystem: DownloadStoreFilesystem = .live) async throws {
         files = try P6Fixture()
         let fixtureFiles = files
         let row = try await Task.detached {
@@ -219,7 +220,8 @@ final class P7PlaybackFixture {
             return row
         }.value
         record = row
-        store = DownloadTestFiles.store(baseDirectory: files.directory, fileManager: fileManager, indexPersistence: index)
+        store = DownloadTestFiles.store(baseDirectory: files.directory, fileManager: fileManager, indexPersistence: index,
+                                          storeFilesystem: filesystem)
         session = BackgroundDownloadSession(store: store, protocolClasses: [])
         let requests = self.requests
         networkStub = TestURLProtocolStub { _ in
