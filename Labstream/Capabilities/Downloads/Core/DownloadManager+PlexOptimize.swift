@@ -123,8 +123,16 @@ extension DownloadManager {
             // via `releaseInFlight`, driven from `refreshRecords`, plus the explicit
             // error-path release below.
             serverPrepAttempts.protectQueueTitle(queueTitle, for: attemptKey)
-            let sourceItem = await fetchCurrentMediaItem(ratingKey: ratingKey, server: server,
-                                                         token: token, identity: identity) ?? item
+            let lookup = await fetchCurrentMediaItem(ratingKey: ratingKey, server: server,
+                                                     token: token, identity: identity)
+            let sourceItem = lookup.item ?? item
+            // #741: a row's own snapshot lists no media. When the server gave no answer about the
+            // item, keep the saved source and let the poll below wait for the server, which also
+            // reports a sign-in that stays rejected.
+            let awaitsSource: Bool = switch lookup {
+            case .found, .gone: false
+            case .authRejected, .unavailable: item.media?.isEmpty != false
+            }
             try assertCurrentOptimizeAttempt(attemptKey: attemptKey,
                                              metadata: optimizeMetadata,
                                              targetName: targetName)
@@ -164,6 +172,11 @@ extension DownloadManager {
                 mediaIndex: sourceMediaIndex,
                 partIndex: sourcePartIndex
             )
+            if awaitsSource, let savedPartID = metadata.sourcePartID {
+                optimizeMetadata.sourcePartID = savedPartID
+                optimizeMetadata.sourcePartSize = metadata.sourcePartSize
+                optimizeMetadata.optimizeBaselinePartIDs = [savedPartID]
+            }
             try await replacePlexOptimizeRecord(
                 DownloadRecord(ratingKey: ratingKey, attemptID: attemptKey.attemptID,
                                title: sourceItem.title,
@@ -178,7 +191,7 @@ extension DownloadManager {
                                        server: server, token: token)
             }
             let originalPartIDs = Set(optimizeMetadata.optimizeBaselinePartIDs ?? [])
-            guard !originalPartIDs.isEmpty else {
+            guard awaitsSource || !originalPartIDs.isEmpty else {
                 throw DownloadError.optimizeFailed("No source media parts found before optimize.")
             }
             let part = try await pollForOptimizedPart(
