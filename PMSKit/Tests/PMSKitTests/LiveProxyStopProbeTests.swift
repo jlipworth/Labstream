@@ -218,7 +218,9 @@ struct LiveProxyStopProbeTests {
         request.allHTTPHeaderFields = headers
         let clock = ContinuousClock(), start = clock.now
         let (stream, response) = try await URLSession.shared.bytes(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw URLError(.badServerResponse) }
+        print(">>> PROXY-FRAMING length \(http.value(forHTTPHeaderField: "Content-Length") ?? "none"),",
+              "transfer encoding \(http.value(forHTTPHeaderField: "Transfer-Encoding") ?? "none")")
         var first: Duration?
         var bytes = 0
         for try await _ in stream {

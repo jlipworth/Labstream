@@ -34,6 +34,18 @@ struct MediaSessionProxyStreamingTests {
         return (data, try #require(response as? HTTPURLResponse))
     }
 
+    /// Waits until `count` has started to rise and then not moved for a second.
+    private static func waitUntilStill(_ count: TestLockedBox<Int>) async throws -> Int {
+        var (last, quiet) = (0, 0)
+        while quiet < 10 {
+            try await Task.sleep(for: .milliseconds(100))
+            let now = count.value
+            quiet = now == last && now > 0 ? quiet + 1 : 0
+            last = now
+        }
+        return last
+    }
+
     private static func head(_ lines: String..., status: String = "200 OK") -> Data {
         Data((["HTTP/1.1 \(status)"] + lines).joined(separator: "\r\n").appending("\r\n\r\n").utf8)
     }
@@ -113,17 +125,32 @@ struct MediaSessionProxyStreamingTests {
         }
     }
 
+    enum Cut: CaseIterable { case lengthThenClosed, lengthThenReset, chunkedThenClosed, chunkedThenReset }
+
     @Test("A server that fails halfway breaks the player's response, without a second request",
-          arguments: [true, false])
-    func upstreamFailsHalfway(chunked: Bool) async throws {
+          arguments: Cut.allCases)
+    func upstreamFailsHalfway(cut: Cut) async throws {
         let media = Self.media
+        let chunked = cut == .chunkedThenClosed || cut == .chunkedThenReset
         try await Self.withProxy({ _, wire in
             try await wire.send(Self.head("Content-Type: video/mp2t",
                                           chunked ? "Transfer-Encoding: chunked" : "Content-Length: \(media.count)"))
             if chunked { try await wire.sendChunk(media.prefix(100_000)) } else { try await wire.send(media.prefix(100_000)) }
+            guard cut == .lengthThenReset || cut == .chunkedThenReset else { return }
+            try await Task.sleep(for: .milliseconds(200)) // A reset can drop bytes that were not read yet.
+            wire.reset()
         }) { _, server, url in
-            await #expect(throws: (any Error).self) { try await Self.get(url) }
+            // On the wire: what the proxy itself did.
+            let client = try await RawClient.get(url)
+            defer { client.close() }
+            #expect(await eventually { client.isClosed })
+            let marked = client.received.suffix(5) == Data("0\r\n\r\n".utf8)
+            print(">>> PROXY-CUT \(cut): \(client.bodyCount) body bytes, end marker \(marked), reset \(client.wasReset)")
+            #expect(!marked, "the proxy finished off a segment the server had cut")
             #expect(server.requestCount == 1)
+            // What Apple's HTTP client, which the player uses too, makes of that.
+            await #expect(throws: (any Error).self) { try await Self.get(url) }
+            #expect(server.requestCount == 2)
         }
     }
 
@@ -225,14 +252,7 @@ struct MediaSessionProxyStreamingTests {
         }) { _, _, url in
             let client = try await RawClient.get(url, reads: false)
             defer { client.close() }
-            // Wait until nothing has moved for a second.
-            var (last, quiet) = (-1, 0)
-            while quiet < 10 {
-                try await Task.sleep(for: .milliseconds(100))
-                let now = sent.withValue { $0 }
-                quiet = now == last && now > 0 ? quiet + 1 : 0
-                last = now
-            }
+            let last = try await Self.waitUntilStill(sent)
             print(">>> PROXY-MEMORY: the server could send \(last) of \(blocks) MB to a player that reads nothing")
             #expect(last < blocks / 2, "\(last) of \(blocks) MB left the server")
             client.startReading()
@@ -244,13 +264,17 @@ struct MediaSessionProxyStreamingTests {
     @Test("Stop ends a segment that a stalled player is not reading")
     func stopWithAStalledPlayer() async throws {
         let block = Data(repeating: 7, count: 1 << 20)
+        let sent = TestLockedBox(0)
         try await Self.withProxy({ _, wire in
             try await wire.send(Self.head("Content-Type: video/mp2t", "Content-Length: \(96 * block.count)"))
-            for _ in 0..<96 { try await wire.send(block) }
+            for _ in 0..<96 {
+                try await wire.send(block)
+                sent.withValue { $0 += 1 }
+            }
         }) { proxy, server, url in
             let client = try await RawClient.get(url, reads: false)
             defer { client.close() }
-            try await Task.sleep(for: .seconds(1))
+            _ = try await Self.waitUntilStill(sent)
             #expect(server.openCount == 1)
             await proxy.stop(generation: 1)
             #expect(await eventually { server.openCount == 0 })
@@ -309,6 +333,7 @@ private final class ScriptedServer: @unchecked Sendable {
                 })
             }
         }
+        func reset() { connection.forceCancel() }
         func sendChunk(_ data: Data) async throws {
             try await send(Data("\(String(data.count, radix: 16))\r\n".utf8) + data + Data("\r\n".utf8))
         }
@@ -380,6 +405,7 @@ private final class RawClient: @unchecked Sendable {
     private let start = ContinuousClock.now
     private var data = Data()
     private var closed = false
+    private var failure: NWError?
     private var first: ContinuousClock.Instant?
     private var last: ContinuousClock.Instant?
 
@@ -407,6 +433,7 @@ private final class RawClient: @unchecked Sendable {
                     data.append(piece)
                 }
                 closed = closed || ended
+                failure = failure ?? error
             }
             if !ended { startReading() }
         }
@@ -416,6 +443,8 @@ private final class RawClient: @unchecked Sendable {
 
     var received: Data { lock.withLock { data } }
     var isClosed: Bool { lock.withLock { closed } }
+    /// The connection was cut, not ended.
+    var wasReset: Bool { lock.withLock { failure != nil } }
     var firstByteMs: Double { milliseconds(lock.withLock { first }) }
     var lastByteMs: Double { milliseconds(lock.withLock { last }) }
     var head: String { String(decoding: split.head, as: UTF8.self) }
