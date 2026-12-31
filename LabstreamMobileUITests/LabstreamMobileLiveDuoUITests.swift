@@ -92,6 +92,7 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
     private func browseDetailPlayback(orientation: String?, expectLandscape: Bool) throws {
         continueAfterFailure = false
         let label = orientation ?? "portrait"
+        try rewindEpisode()
         let app = try launchBrowse("jellyfin", orientation: orientation)
         defer { app.terminate() }
 
@@ -134,24 +135,45 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
         assertClear(title, of: column, window: window, context: "summary \(label)")
         assertClear(resume, of: column, window: window, context: "Resume \(label)")
         checkpoint("duo-detail-\(label)")
+        let resumed = Date()
         resume.tap()
-        try checkPlaybackAndClose(in: app, context: label)
+        try checkPlaybackAndClose(in: app, resumed: resumed, context: label)
         try waitForWindow(app, landscape: expectLandscape, context: "return to detail \(label)")
         XCTAssertTrue(title.waitForExistence(timeout: 5) && resume.isHittable, "returned to the episode (\(label))")
     }
 
+    /// XCTest can wait a minute for the rotation's animations before or after any tap (#704). The film
+    /// plays on meanwhile and the controls hide after five seconds, so nothing here counts on them
+    /// still being there.
     @MainActor
-    private func checkPlaybackAndClose(in app: XCUIApplication, context: String) throws {
+    private func checkPlaybackAndClose(in app: XCUIApplication, resumed: Date, context: String) throws {
         let surface = app.descendants(matching: .any)["playback.surface"].firstMatch
         let pause = app.buttons["Pause"].firstMatch
-        XCTAssertTrue(pause.waitForExistence(timeout: 45) && surface.exists, "playing (\(context))")
-        // Pause can appear while the player is rotating. A tap then waits for an
-        // animation notification and can outlive the controls’ five-second auto-hide.
+        XCTAssertTrue(surface.waitForExistence(timeout: 45), "player opens (\(context))")
+        var playing = false
+        for _ in 0..<20 where !playing {
+            playing = pause.waitForExistence(timeout: 2)
+            if !playing { app.revealPlayerControls() }
+        }
+        XCTAssertTrue(playing, "playing (\(context))")
         try waitForWindow(app, landscape: true, context: "player rotation \(context)")
-        XCTAssertTrue(pause.isHittable, "Pause hittable after rotation (\(context))")
-        pause.tap()
+
+        // Read the position before the first tap. After a long wait the film may be further on, but
+        // never by more than the time since Resume.
+        var start: Int?, allowed = 320...400
+        for _ in 0..<20 {
+            start = app.visiblePlaybackRemainingSeconds
+            allowed = min(320, 355 - Int(Date().timeIntervalSince(resumed)))...400
+            if let start, allowed.contains(start) { break }
+            if start == nil { app.revealPlayerControls() }
+            usleep(500_000)
+        }
+        let left = try XCTUnwrap(start, "remaining time (\(context))")
+        XCTAssertTrue(allowed.contains(left), "resume the episode (\(context)): \(left)s left, not \(allowed)")
+
         let play = app.buttons["Play"].firstMatch
-        XCTAssertTrue(play.waitForExistence(timeout: 5), "paused (\(context))")
+        press("Pause", in: app, context: context) { play.waitForExistence(timeout: 2) }
+        // The controls stay while the player is paused.
         let window = try waitForWindow(app, landscape: true, context: "player \(context)")
         let close = app.buttons["Close"].firstMatch
         for element in [play, close, app.sliders["playback.timeline"]] {
@@ -160,17 +182,60 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
             XCTAssertTrue(element.isHittable, "\(element.label) hittable (\(context))")
         }
         let first = try app.playbackRemainingSeconds()
-        XCTAssertEqual(first, 360, accuracy: 40, "resume the episode (\(context))")
         checkpoint("duo-player-\(context)")
-        let time = app.playbackRemainingTime
-        let changed = NSPredicate(format: "exists == true AND label != %@", time.label)
         play.tap()
-        let tick = XCTNSPredicateExpectation(predicate: changed, object: time)
-        XCTAssertEqual(XCTWaiter().wait(for: [tick], timeout: 5), .completed, "clock moved (\(context))")
-        let second = try app.playbackRemainingSeconds()
+        var second = first
+        for _ in 0..<10 where second >= first {
+            usleep(500_000)
+            if let now = app.visiblePlaybackRemainingSeconds { second = now } else { app.revealPlayerControls() }
+        }
         XCTAssertLessThan(second, first, "playhead advances (\(context)): \(first)s → \(second)s")
-        close.tap()
-        XCTAssertTrue(surface.waitForNonExistence(timeout: 10), "player dismissed (\(context))")
+        press("Close", in: app, context: context) { surface.waitForNonExistence(timeout: 5) }
+    }
+
+    /// Taps a player control until `done`. A tap that waited for animations can find the controls
+    /// hidden and only bring them back. They can also hide just before one quick tap, but not before
+    /// two, so a control that ignores taps still fails.
+    @MainActor
+    private func press(_ name: String, in app: XCUIApplication, context: String, until done: () -> Bool) {
+        var quickMisses = 0
+        for _ in 0..<6 {
+            let visible = app.buttons[name].firstMatch.exists, began = Date()
+            app.tapPlayerControl(name)
+            let quick = Date().timeIntervalSince(began) < 3
+            if done() { return }
+            if visible, quick { quickMisses += 1 }
+            XCTAssertLessThan(quickMisses, 2, "\(name) ignores taps (\(context))")
+        }
+        XCTFail("\(name) has no effect (\(context))")
+    }
+
+    /// Puts the episode these tests share back to four minutes in, so one test cannot move the next
+    /// one's starting point.
+    @MainActor
+    private func rewindEpisode() throws {
+        XCUIApplication().terminate() // A failed test can leave the player running and saving its position.
+        let arguments = try fixtureServerValue("ARGS", "jellyfin").split(separator: " ").map(String.init)
+        func value(_ name: String) throws -> String {
+            arguments[try XCTUnwrap(arguments.firstIndex(of: "--fixture-server-\(name)")) + 1]
+        }
+        struct Episode: Decodable {
+            struct Progress: Decodable { let PlaybackPositionTicks: Int }
+            let Id: String, Name: String, SeriesName: String?, UserData: Progress
+        }
+        struct Page: Decodable { let Items: [Episode] }
+        let items = try value("url") + "/Users/" + value("user") + "/Items"
+        let headers = ["Authorization": "MediaBrowser Token=\"\(try value("token"))\"", "Content-Type": "application/json"]
+        let list = try XCTUnwrap(URL(string: items + "?Recursive=true&IncludeItemTypes=Episode"))
+        func episode() throws -> Episode {
+            try XCTUnwrap(JSONDecoder().decode(Page.self, from: fetch(list, headers: headers).body).Items
+                .first { $0.SeriesName == "Atlas Station" && $0.Name.contains("S01E03") }, "Atlas Station S01E03")
+        }
+        let position = 240 * 10_000_000
+        let progress = try XCTUnwrap(URL(string: items + "/" + episode().Id + "/UserData"))
+        let answer = fetch(progress, posting: try JSONEncoder().encode(["PlaybackPositionTicks": position]), headers: headers)
+        XCTAssertTrue((200..<300).contains(answer.status ?? 0), "the server accepts the position")
+        XCTAssertEqual(try episode().UserData.PlaybackPositionTicks, position, "the episode starts four minutes in")
     }
 
     // MARK: - Folded Settings sheet

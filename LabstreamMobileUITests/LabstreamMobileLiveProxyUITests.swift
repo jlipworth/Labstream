@@ -17,6 +17,9 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
         let path: String
         let client: String
         let open: Bool
+        let at: Double
+        /// When the server began to answer, or nil if the request never got there.
+        let forwarded: Double?
         var isMedia: Bool { path.contains(".ts") || path.contains(".m3u8") || path.contains(".mp4") }
         func query(_ name: String) -> String? {
             URLComponents(string: path)?.queryItems?.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
@@ -26,12 +29,16 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
     /// The server whose requests a test reads.
     private var backend = "emby"
 
+    /// The proxy lists requests from the whole run. These came before this test.
+    private var earlierRequests = 0
+
     /// The first stop reaches the server six seconds late, after the app gave up waiting and started
-    /// the replacement. Later ones never arrive while the film plays.
+    /// the replacement. `deliver` sends it on even if the app has hung up by then. Later ones never arrive while the film plays.
     @MainActor
     func testPlexQualityChangesSurviveLateAndLostStops() throws {
         backend = "plex"
-        try setFaults([["path": "/universal/stop", "delay": 6, "times": 1], ["path": "/universal/stop", "delay": 50]])
+        earlierRequests = try requests().count
+        try setFaults([["path": "/universal/stop", "delay": 6, "deliver": true, "times": 1], ["path": "/universal/stop", "delay": 50]])
         let app = try fixtureServerApp("plex", [
             "--ui-testing-capture", "--ui-testing-open-item", "Drift Harbor",
             "-homeMaxVideoBitrateKbps", "8000", "-remoteMaxVideoBitrateKbps", "8000", "-diagnosticLoggingEnabled", "YES"])
@@ -70,9 +77,16 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
             XCTAssertEqual(now.started.count, count, "each restart has its own session")
             XCTAssertEqual(now.running, now.started.suffix(1), "only the replacement runs")
             let sent = try requests().filter { $0.path.contains("/universal/stop") || $0.path.contains("/universal/decision") }
-            let stop = sent.firstIndex { $0.path.contains("/stop") && $0.query("session") == now.started[count - 2] }
-            let start = sent.firstIndex { $0.path.contains("/decision") && $0.query("session") == now.started[count - 1] }
-            XCTAssertLessThan(try XCTUnwrap(stop, "the old session is stopped"), try XCTUnwrap(start), "before the restart")
+            let stop = try XCTUnwrap(sent.firstIndex { $0.path.contains("/stop") && $0.query("session") == now.started[count - 2] },
+                                     "the old session is stopped")
+            let start = try XCTUnwrap(sent.firstIndex { $0.path.contains("/decision") && $0.query("session") == now.started[count - 1] })
+            XCTAssertLessThan(stop, start, "before the restart")
+            if count == 2 {
+                let arrived = try XCTUnwrap(sent[stop].forwarded, "the late stop reaches the server")
+                XCTAssertGreaterThan(arrived, sent[start].at, "after the replacement started")
+            } else {
+                XCTAssertNil(sent[stop].forwarded, "the lost stop never reaches the server")
+            }
             expectMoving(app, "quality-\(kbps)", within: 225...480)
         }
 
@@ -205,10 +219,7 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
     /// The film's clock, or nil if the controls hid before it could be read. The film runs ten minutes.
     @MainActor
     private func position(_ app: XCUIApplication) -> Int? {
-        guard let label = try? app.playbackRemainingTime.snapshot().label else { return nil }
-        let parts = label.dropFirst("Remaining ".count).split(separator: ":").map { Int($0) }
-        guard !parts.isEmpty, !parts.contains(nil) else { return nil }
-        return 600 - parts.reduce(0) { $0 * 60 + ($1 ?? 0) }
+        app.visiblePlaybackRemainingSeconds.map { 600 - $0 }
     }
 
     /// Drag the timeline. The controls stay for five seconds after they appear, so let old ones hide
@@ -282,7 +293,7 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
 
     @MainActor
     private func requests() throws -> [Request] {
-        try JSONDecoder().decode([Request].self, from: fetch(control("/__requests")).body)
+        Array(try JSONDecoder().decode([Request].self, from: fetch(control("/__requests")).body).dropFirst(earlierRequests))
     }
 
     @MainActor
@@ -293,22 +304,5 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
 
     private func control(_ path: String) throws -> URL {
         try XCTUnwrap(URL(string: fixtureServerValue("FAULTS", backend) + path))
-    }
-
-    @MainActor
-    private func fetch(_ url: URL, posting body: Data? = nil,
-                       headers: [String: String] = [:]) -> (status: Int?, body: Data) {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
-        request.httpMethod = body == nil ? "GET" : "POST"
-        request.allHTTPHeaderFields = headers
-        request.httpBody = body
-        let done = expectation(description: "fetch \(url.lastPathComponent)")
-        nonisolated(unsafe) var result: (status: Int?, body: Data) = (nil, Data())
-        URLSession(configuration: .ephemeral).dataTask(with: request) { data, response, _ in
-            result = ((response as? HTTPURLResponse)?.statusCode, data ?? Data())
-            done.fulfill()
-        }.resume()
-        wait(for: [done], timeout: 10)
-        return result
     }
 }

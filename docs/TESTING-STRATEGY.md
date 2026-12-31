@@ -191,7 +191,8 @@ moves the control group into the trailing half. `LabstreamMobileLiveDuoUITests` 
 → playback in folded portrait and both folded-landscape rotations (the DEBUG
 `--ui-testing-orientation` route, because the Duo simulator ignores `XCUIDevice.orientation`),
 checking that content clears the measured vertical-bar column. The test pauses to check
-the resume point and the Play, Close and timeline controls. It resumes, waits for the clock
+the resume point and the Play, Close and timeline controls. Each of these tests first puts the
+episode's saved position back. It resumes, waits for the clock
 to advance, then closes the player and checks the original episode and window orientation.
 `scripts/fixture-simulator-check.py duo` also checks the show grid in both rotations, plays an album track,
 switches to Libraries, then checks the inset player and advances to the next track.
@@ -612,6 +613,9 @@ These checks do not replace hardware, HDR, private corpus or remote-network evid
 It releases the [Xcode host lease](DEVELOPMENT.md#shared-xcode-host-lease) after the build,
 then queues again and holds the lease through the simulator check, watch-state rewind,
 journeys and shutdown. Screenshots land in `build/fixture-simulator-check/PLATFORM/screenshots/`.
+XCTest can wait a minute for animations and still pass a test. The runner warns about each test that
+did and saves the counts and durations as `animationTimeouts` in `animation-timeouts.json` beside the
+screenshots folder. The warnings don't change the result.
 
 | Platform | Journeys |
 | --- | --- |
@@ -656,11 +660,14 @@ each rule fails or delays the requests whose path matches it:
 
 A delayed request whose client leaves is dropped, unless the rule also has `"deliver": true`. Then it
 reaches the server late, as one already on its way would. `testPlexStopsAStartThatArrivesAfterClose`
-uses that to check that Plex converts nothing after Close.
+uses that to check that Plex converts nothing after Close, and `testPlexQualityChangesSurviveLateAndLostStops`
+to deliver a stop after its replacement started.
 
 `times` limits how often a rule applies. An empty list restores normal service. A GET
 returns the rules with the uses left, so a test can check that its fault happened. `GET /__requests` lists
-every request that arrived, and whether the app, AVPlayer or the app's local playback proxy sent it. For a
+every request that arrived, when the server began to answer it (`forwarded`, null if it never got there),
+and whether the app, AVPlayer or the app's local playback proxy sent it. The list covers the whole run, so a
+test should skip what was there when it started. For a
 Jellyfin or Emby playback report it adds the play session, play method and position. The Apple TV tests use
 the rules to check Retry on Home and in Search, moving on while a library page loads, stepping to an episode
 that loads slowly or not at all, and Back and Play/Pause while a video prepares. The iPhone and iPad

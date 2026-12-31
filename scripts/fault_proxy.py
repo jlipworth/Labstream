@@ -17,7 +17,8 @@ under way keep the limit they started with. GET /__faults returns
 the rules, with `times` counting the uses left.
 
 GET /__requests lists what arrived, oldest first, so a test can check what was asked for and when it
-stopped. `open` is true until the response has ended. `client` is `app` for the app's own requests,
+stopped. `at` is when it arrived. `forwarded` is when the server began to answer it, or null if it never got
+there. `open` is true until the response has ended. `client` is `app` for the app's own requests,
 `player` for AVPlayer's, and `proxy` for AVPlayer's sent on by the app's local playback proxy, which
 drops the X-Playback-Session-Id header. A Jellyfin or Emby playback report also lists its `session`,
 `play_method` and `position` in seconds.
@@ -118,11 +119,12 @@ class Relay(http.server.BaseHTTPRequestHandler):
             return self.answer(204)
         if self.path == REQUESTS:
             return self.answer(200, json.dumps(self.server.requests).encode())
-        entry = {"at": round(time.time(), 3), "method": self.command, "path": self.path, "client": self.client(), "open": True}
+        entry = {"at": round(time.time(), 3), "method": self.command, "path": self.path, "client": self.client(),
+                 "forwarded": None, "open": True}
         entry |= self.report(body)
         self.server.requests.append(entry)
         try:
-            self.forward(body)
+            self.forward(body, entry)
         finally:
             entry["open"] = False
 
@@ -146,7 +148,7 @@ class Relay(http.server.BaseHTTPRequestHandler):
         readable, _, _ = select.select([self.connection], [], [], seconds)
         return bool(readable) and not self.connection.recv(1, socket.MSG_PEEK)
 
-    def forward(self, body: bytes | None) -> None:
+    def forward(self, body: bytes | None, entry: dict) -> None:
         rule = self.server.take(self.path)
         if rule.get("delay") and rule.get("deliver"):
             time.sleep(rule["delay"])
@@ -161,6 +163,7 @@ class Relay(http.server.BaseHTTPRequestHandler):
         try:
             upstream.request(self.command, self.path, body, headers)
             response = upstream.getresponse()
+            entry["forwarded"] = round(time.time(), 3)
             self.send_response(response.status)
             for key, value in response.getheaders():
                 if key.lower() not in HOP_BY_HOP:

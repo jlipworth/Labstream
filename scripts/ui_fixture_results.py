@@ -1,5 +1,6 @@
 """Check one exported XCTest result or summarize a complete server-free UI sweep."""
 from collections import Counter, defaultdict
+from collections.abc import Iterable, Iterator
 import json
 from pathlib import Path
 import re
@@ -24,10 +25,9 @@ def declared_cases(selected: dict[str, set[str]]) -> set[str]:
     return tests
 
 
-def animation_timeouts(folder: Path) -> Counter[str]:
+def animation_timeouts(log: Path) -> Counter[str]:
     """XCTest can wait a minute for animations and still pass the test."""
     counts = Counter()
-    log = folder / "test.log"
     if not log.is_file():
         return counts
     start = re.compile(r"Test Case '-\[(?:\w+\.)?(\w+) (test\w+)\]' started\b")
@@ -45,26 +45,41 @@ def animation_timeouts(folder: Path) -> Counter[str]:
     return counts
 
 
-def cases(platform: str, folder: Path) -> tuple[dict[str, str], dict[str, dict]]:
-    pending = json.loads((folder / "tests.json").read_text())["testNodes"]
-    timeouts = animation_timeouts(folder)
-    warnings = {}
-    found = {}
+def test_cases(report: dict) -> Iterator[dict]:
+    """Every test case in `xcresulttool get test-results tests` output."""
+    pending = list(report["testNodes"])
     while pending:
         node = pending.pop()
         pending.extend(node.get("children", []))
-        if node.get("nodeType") != "Test Case":
-            continue
+        if node.get("nodeType") == "Test Case":
+            yield node
+
+
+def animation_warnings(log: Path, nodes: Iterable[dict]) -> dict[str, dict]:
+    """The tests that waited a minute for animations, how often, and how long each test took."""
+    seconds = {node["nodeIdentifier"]: value for node in nodes
+               if isinstance(value := node.get("durationInSeconds"), (float, int))}
+    return {case: {"count": count, "testSeconds": seconds.get(case)} for case, count in animation_timeouts(log).items()}
+
+
+def print_animation_warnings(platform: str, warnings: dict[str, dict]) -> None:
+    for case, warning in warnings.items():
+        count, seconds = warning["count"], warning["testSeconds"]
+        unit = "time" if count == 1 else "times"
+        duration = f" The test took {seconds:.1f}s." if seconds is not None else ""
+        print(f"warning: {platform} {case} timed out {count} {unit} waiting for animations.{duration}",
+              file=sys.stderr)
+
+
+def cases(platform: str, folder: Path) -> tuple[dict[str, str], dict[str, dict]]:
+    nodes = list(test_cases(json.loads((folder / "tests.json").read_text())))
+    found = {}
+    for node in nodes:
         key = node["nodeIdentifier"]
         if key in found or node["result"] not in ("Passed", "Skipped"):
             raise SystemExit(f"Duplicate or unsuccessful test: {key}")
         found[key] = node["result"]
-        if timeouts[key]:
-            seconds = node.get("durationInSeconds")
-            warnings[key] = {
-                "count": timeouts[key],
-                "testSeconds": seconds if isinstance(seconds, (float, int)) else None,
-            }
+    warnings = {case: warning for case, warning in animation_warnings(folder / "test.log", nodes).items() if case in found}
 
     # A missing extension can disappear from every export, including the summary counts.
     manifest = json.loads(Path("scripts/native-test-matrix.json").read_text())
@@ -93,12 +108,7 @@ def check_lane(platform: str, folder: Path) -> None:
         raise SystemExit(1)
 
     results, warnings = cases(platform, folder)
-    for case, warning in warnings.items():
-        count, seconds = warning["count"], warning["testSeconds"]
-        unit = "time" if count == 1 else "times"
-        duration = f" The test took {seconds:.1f}s." if seconds is not None else ""
-        print(f"warning: {platform} {case} timed out {count} {unit} waiting for animations.{duration}",
-              file=sys.stderr)
+    print_animation_warnings(platform, warnings)
     counts = Counter(results.values())
     if counts["Passed"] != passed or counts["Skipped"] != skipped:
         raise SystemExit(f"{platform}: test counts do not match the XCTest summary")

@@ -26,6 +26,16 @@ extension XCUIApplication {
         return try components.reduce(0) { try $0 * 60 + XCTUnwrap(Int($1), label) }
     }
 
+    /// The time left on the player's clock, or nil while the controls are hidden. Reads one snapshot,
+    /// so the controls can't hide between finding the clock and reading it.
+    @MainActor
+    var visiblePlaybackRemainingSeconds: Int? {
+        guard let label = try? playbackRemainingTime.snapshot().label else { return nil }
+        let parts = label.dropFirst("Remaining ".count).split(separator: ":").map { Int($0) }
+        guard !parts.isEmpty, !parts.contains(nil) else { return nil }
+        return parts.reduce(0) { $0 * 60 + ($1 ?? 0) }
+    }
+
     /// Measure the vertical tab bar on either side of the scene. Horizontal tab bars
     /// don't take any of the content's width.
     @MainActor
@@ -47,9 +57,20 @@ extension XCUIApplication {
             coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: control.midX - frame.minX, dy: control.midY - frame.minY)).tap()
         } else {
-            // Above the centered transport controls. `windows.firstMatch` can be zero-size on iPad.
-            coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+            tapPicture()
         }
+    }
+
+    /// Bring hidden player controls back.
+    @MainActor
+    func revealPlayerControls() {
+        if !sliders["playback.timeline"].firstMatch.exists { tapPicture() }
+    }
+
+    @MainActor
+    private func tapPicture() {
+        // Above the centered transport controls. `windows.firstMatch` can be zero-size on iPad.
+        coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
     }
 }
 
@@ -59,6 +80,23 @@ private final class WindowSample {
 }
 
 extension XCTestCase {
+    /// One request to a fixture server or its fault proxy, finished before the test continues.
+    @MainActor
+    func fetch(_ url: URL, posting body: Data? = nil, headers: [String: String] = [:]) -> (status: Int?, body: Data) {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        request.httpMethod = body == nil ? "GET" : "POST"
+        request.allHTTPHeaderFields = headers
+        request.httpBody = body
+        let done = expectation(description: "fetch \(url.lastPathComponent)")
+        nonisolated(unsafe) var result: (status: Int?, body: Data) = (nil, Data())
+        URLSession(configuration: .ephemeral).dataTask(with: request) { data, response, _ in
+            result = ((response as? HTTPURLResponse)?.statusCode, data ?? Data())
+            done.fulfill()
+        }.resume()
+        wait(for: [done], timeout: 10)
+        return result
+    }
+
     /// Opens a player menu, picks one of its options and closes the menu.
     @MainActor
     func choosePlayerOption(_ option: XCUIElement, from menu: String, in app: XCUIApplication) {

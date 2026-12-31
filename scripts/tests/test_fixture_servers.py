@@ -47,6 +47,28 @@ class SimulatorCheckTests(unittest.TestCase):
             simulator_check.forget_library_choices(preferences, ["fixture"])
             self.assertEqual(plistlib.loads(preferences.read_bytes()), kept)
 
+    def test_minute_long_animation_waits_are_reported_with_the_test_they_slowed(self):
+        wait = "    t =   103.88s App animations complete notification not received, will attempt to continue."
+        case = "Test Case '-[LabstreamMobileUITests.LabstreamMobileLiveDuoUITests testPortrait]'"
+        log = "\n".join([wait, f"{case} started.", wait, "[checkpoint] home: captured", wait,
+                         f"{case} passed (152.340 seconds).", wait])
+        key = "LabstreamMobileLiveDuoUITests/testPortrait()"
+        tests = {"testNodes": [{"nodeType": "Test Suite", "children": [
+            {"nodeType": "Test Case", "nodeIdentifier": key, "result": "Passed", "durationInSeconds": 152.34}]}]}
+        for name, text, report, expected in (
+                ("finished", log, tests, {"duo": {key: {"count": 2, "testSeconds": 152.34}}}),
+                ("stopped at the time limit", log, None, {"duo": {key: {"count": 2, "testSeconds": None}}}),
+                ("no waits", f"{case} started.\n", tests, {})):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                results, printed = pathlib.Path(folder), io.StringIO()
+                (results / "test-without-building.log").write_text(text)
+                with contextlib.redirect_stderr(printed):
+                    simulator_check.report_animation_timeouts("duo", results, report)
+                self.assertEqual(json.loads((results / "animation-timeouts.json").read_text()), {"animationTimeouts": expected})
+                self.assertEqual(printed.getvalue().count("\n"), len(expected))
+                if expected:
+                    self.assertIn(f"warning: duo {key} timed out 2 times", printed.getvalue())
+
 
 class MediaTests(unittest.TestCase):
     def test_catalog_titles_are_unique_and_cover_the_alphabet(self):

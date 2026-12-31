@@ -11,7 +11,8 @@ through scripts/fault_proxy.py, which this script runs. With --own-plex the Plex
 copy of the Plex server instead of the shared one, for a test that deletes something. The build finishes before the simulator
 boots, and the simulator is always shut down after.
 Screenshots land in build/fixture-simulator-check/<platform>/. Playback passing here is not proof of
-a correct picture, so look at them.
+a correct picture, so look at them. XCTest can wait a minute for animations and still pass a test, so the
+run also prints how often each test did, and saves the counts in animation-timeouts.json there.
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import ui_checkpoint_driver
+import ui_fixture_results
 from fault_proxy import FaultProxy
 from xcode_lease import acquire, default_path
 
@@ -129,6 +131,15 @@ def forget_library_choices(preferences: Path, server_ids: list[str]) -> None:
         preferences.write_bytes(plistlib.dumps(kept, fmt=plistlib.FMT_BINARY))
 
 
+def report_animation_timeouts(platform: str, results: Path, tests: dict | None = None) -> None:
+    """Warn about tests that waited a minute for animations, passed or not. `tests` adds their durations."""
+    nodes = ui_fixture_results.test_cases(tests) if tests else []
+    warnings = ui_fixture_results.animation_warnings(results / "test-without-building.log", nodes)
+    ui_fixture_results.print_animation_warnings(platform, warnings)
+    (results / "animation-timeouts.json").write_text(json.dumps(
+        {"animationTimeouts": {platform: warnings} if warnings else {}}, sort_keys=True, indent=2) + "\n")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("platform", choices=PLATFORMS)
@@ -206,6 +217,7 @@ def main() -> int:
             shutil.copy2(log, results)  # Written only by tests that turn diagnostics on.
     log = results / "test-without-building.log"
     if result["exit_code"] == 124:  # The result bundle of a stopped run may be unusable.
+        report_animation_timeouts(args.platform, results)
         print(*(line for line in log.read_text(errors="replace").splitlines() if line.startswith("limit-test-run:")), sep="\n")
         print(f"Screenshots and logs: {results}")
         return 1
@@ -216,6 +228,8 @@ def main() -> int:
     print(f"{args.platform}: {summary['passedTests']} passed, {summary['failedTests']} failed, {summary['skippedTests']} skipped")
     for failure in summary.get("testFailures", []):
         print(f"  {failure['testName']}: {failure['failureText']}")
+    report_animation_timeouts(args.platform, results, json.loads(output(
+        "xcrun", "xcresulttool", "get", "test-results", "tests", "--path", results / "result.xcresult")))
     print(f"Screenshots and logs: {results}")
     # A skipped test means the servers or arguments never reached it.
     return 1 if result["exit_code"] or summary["skippedTests"] or not summary["passedTests"] else 0
