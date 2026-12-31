@@ -97,7 +97,7 @@ struct TimelineReporterTests {
     enum StopAnswer: CaseIterable, Sendable { case none, refused }
 
     /// A server that doesn't confirm the replaced session's stop delays the new session's reports by
-    /// no more than the limit, and is asked three times at most (#810).
+    /// no more than the limit. It is asked three times, and once more before the final stop (#810).
     @Test(arguments: StopAnswer.allCases)
     func unconfirmedStopOfAReplacedSessionIsBounded(_ answer: StopAnswer) async throws {
         let identity = ClientIdentity(clientIdentifier: "timeline-test", product: "Labstream",
@@ -138,7 +138,45 @@ struct TimelineReporterTests {
         session.withValue { $0.playSessionID = "second" }
         for _ in 1...3 { await send(.playing, "Stopped first", "Progress second") }
         await send(.playing, "Progress second")
-        await send(.stopped, "Stopped second")
+        await send(.stopped, "Stopped first", "Stopped second")
+    }
+
+    /// Two reopens while the server hangs: one stop without an answer can't hold back the other (#810).
+    @Test func everyReplacedSessionIsStoppedAtOnce() async throws {
+        let identity = ClientIdentity(clientIdentifier: "timeline-test", product: "Labstream",
+                                      version: "1", deviceName: "Test")
+        let server = try #require(URL(string: "https://fixture.invalid"))
+        let session = TestLockedBox(MediaBrowserPlaybackProgressSession(
+            backend: .emby, server: server, token: "fixture", userID: "user",
+            identity: identity, itemID: "item", mediaSourceID: "source",
+            playSessionID: "first", playMethod: .transcode))
+        let log = TestLockedBox<[String]>([])
+        let executor = MediaBrowserRequestExecutor { request in
+            let data = try #require(request.httpBody)
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let id = try #require(body["PlaySessionId"] as? String)
+            let event = try #require(request.url?.lastPathComponent)
+            try Task.checkCancellation() // As URLSession does, a cancelled task sends nothing.
+            log.withValue { $0.append("\(event) \(id)") }
+            if event == "Stopped" { try await Task.sleep(for: .seconds(600)) }
+            return (Data(), try #require(HTTPURLResponse(url: server, statusCode: 204,
+                                                         httpVersion: nil, headerFields: nil)))
+        }
+        let reporter = TimelineReporter(
+            item: MediaItem(ratingKey: "item", title: "Fixture", type: "movie", duration: 60_000),
+            server: nil, token: nil, identity: identity, client: PlexClient(identity: identity),
+            player: AVPlayer(), mediaBrowserProgressSession: { session.value },
+            mediaBrowserProgressExecutor: executor)
+        reporter.replacedSessionStopLimit = 3 // Leaves a busy host time to start both.
+        reporter.isReadyForReporting = true
+        for id in ["first", "second", "third"] {
+            session.withValue { $0.playSessionID = id }
+            reporter.report(state: .playing, force: true, positionMs: 1_000)
+            #expect(await eventually(within: 20) { log.value.last?.hasSuffix(" \(id)") == true })
+        }
+        #expect(log.value.prefix(3) == ["Playing first", "Stopped first", "Progress second"])
+        #expect(Set(log.value.dropFirst(3).dropLast()) == ["Stopped first", "Stopped second"])
+        #expect(log.value.last == "Progress third")
     }
 
     /// #690: a kept episode list must not outlive a report that moved its resume point.

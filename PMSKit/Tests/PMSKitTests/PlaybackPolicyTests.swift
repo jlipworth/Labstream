@@ -533,8 +533,8 @@ struct PlaybackSafetyContractTests {
     /// Emby saves the position of a session that was replaced and never stopped (#810).
     @Test func replacedSessionsAreDueUntilConfirmedOrOutOfAttempts() {
         var sessions = MediaBrowserReplacedSessions<String>()
-        func due(before id: String) -> [String] {
-            sessions.takeDue(before: id).map { "\($0.session)@\($0.positionMs)" }
+        func due(before id: String, isFinalStop: Bool = false) -> [String] {
+            sessions.takeDue(before: id, isFinalStop: isFinalStop).map { "\($0.session)@\($0.positionMs)" }
         }
         #expect(due(before: "a").isEmpty)
         sessions.recordReport("A", playSessionID: "a", positionMs: 1)
@@ -547,6 +547,8 @@ struct PlaybackSafetyContractTests {
         sessions.recordStopped(playSessionID: "b")
         #expect(due(before: "c") == ["A@2"])
         #expect(due(before: "c").isEmpty, "three attempts at most")
+        #expect(due(before: "c", isFinalStop: true) == ["A@2"], "and one more before the final stop")
+        sessions.recordStopped(playSessionID: "a")
 
         sessions.recordReport("C", playSessionID: "c", positionMs: 10)
         sessions.recordStopped(playSessionID: "c")

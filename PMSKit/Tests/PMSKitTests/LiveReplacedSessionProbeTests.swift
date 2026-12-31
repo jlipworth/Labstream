@@ -64,7 +64,7 @@ struct LiveReplacedSessionProbeTests {
             func report(_ event: MediaBrowserPlaybackProgressRequestEvent,
                         _ playback: MediaBrowserPlaybackOpenResult, seconds: Int) async throws {
                 if stopsReplacedSession {
-                    for entry in replaced.takeDue(before: playback.playSessionId) {
+                    for entry in replaced.takeDue(before: playback.playSessionId, isFinalStop: event == .stopped) {
                         try await send(.stopped, entry.session, seconds: entry.positionMs / 1_000)
                         replaced.recordStopped(playSessionID: entry.playSessionID)
                     }

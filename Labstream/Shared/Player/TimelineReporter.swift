@@ -350,7 +350,7 @@ final class TimelineReporter {
                 case .mediaBrowser(let session):
                     guard case .timeline(let state, let positionMs, _) = send.kind else { return }
                     if session.backend == .emby {
-                        await stopReplacedSessions(before: session)
+                        await stopReplacedSessions(before: session, isFinalStop: state == .stopped)
                         replacedSessions.recordReport(session, playSessionID: session.playSessionID,
                                                       positionMs: positionMs)
                     }
@@ -376,26 +376,36 @@ final class TimelineReporter {
     }
 
     /// Emby saves a session's last position when it times out, so end the ones this stream replaced.
-    private func stopReplacedSessions(before session: MediaBrowserPlaybackProgressSession) async {
-        let due = replacedSessions.takeDue(before: session.playSessionID)
+    private func stopReplacedSessions(before session: MediaBrowserPlaybackProgressSession,
+                                      isFinalStop: Bool) async {
+        let due = replacedSessions.takeDue(before: session.playSessionID, isFinalStop: isFinalStop)
         guard !due.isEmpty else { return }
         let confirmed = await PlaybackController.firstResult(within: replacedSessionStopLimit) {
-            var allConfirmed = true
-            for entry in due {
-                do {
-                    try await self.mediaBrowserProgressExecutor.send(
-                        entry.session.request(for: .stopped, positionMs: entry.positionMs, isPaused: false))
-                    self.replacedSessions.recordStopped(playSessionID: entry.playSessionID)
-                } catch {
-                    allConfirmed = false
+            // Together, so one that gets no answer can't keep the others from being sent.
+            await withTaskGroup(of: Bool.self) { group in
+                for entry in due {
+                    group.addTask { await self.stopReplacedSession(entry) }
                 }
+                return await group.reduce(true) { $0 && $1 }
             }
-            return allConfirmed
         }
         AppDiagnostics.record(.timeline, "mediabrowser_progress.replaced_session_stop", fields: [
             "sessions": .int(due.count),
             "confirmed": .bool(confirmed),
         ])
+    }
+
+    private func stopReplacedSession(
+        _ entry: MediaBrowserReplacedSessions<MediaBrowserPlaybackProgressSession>.Entry
+    ) async -> Bool {
+        do {
+            try await mediaBrowserProgressExecutor.send(
+                entry.session.request(for: .stopped, positionMs: entry.positionMs, isPaused: false))
+            replacedSessions.recordStopped(playSessionID: entry.playSessionID)
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func mediaBrowserProgressRequest(session: MediaBrowserPlaybackProgressSession,

@@ -669,7 +669,7 @@ fail a Plex item's lookup while a paused download resumes.
 
 The `…CountsOnePlay…` tests read the play count from Jellyfin and Emby after a track change, a
 quality change, jumps, a start report that the server refused, and Retry. Each viewing must add one play.
-They read the resume position again 70 seconds after closing, because Emby can save an older one when it
+The test with jumps reads the resume position again 70 seconds after closing, because Emby can save an older one when it
 times out a session that a reopened stream left behind.
 They use Amber Coast, Fen Light and Dusk Meridian, and put those films' watch state back afterwards.
 

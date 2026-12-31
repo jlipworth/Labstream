@@ -947,10 +947,13 @@ session's first report, `TimelineReporter` sends `Sessions/Playing/Stopped` for 
 of the viewing that is still open, at that session's own last position. `MediaBrowserReplacedSessions`
 keeps the list. This covers every reopen, because they all report through the same queue.
 
-- The stop holds back reports only, never the stream. A report waits 3 seconds at most.
+- The stop holds back reports only, never the stream. A report waits 3 seconds at most. Closing just
+  after a reopen can wait twice, once for the report already under way and once for the final stop.
 - At that limit, or if Emby refuses the stop, the report goes out anyway. The stop is tried again
-  before the next report, three times in all. If none is confirmed, Emby may still save the older
-  position a minute later. The next report corrects it while the film plays, but not after it is closed.
+  before the next report, three times in all, and once more before the final stop. If none is
+  confirmed, Emby may still save the older position a minute later. It may also handle a stop it
+  answered too late after the final one. The next report corrects either while the film plays, but
+  nothing does after it is closed.
 - A stop adds no play, and the new session's report shows the film as playing again.
 - If the old session was in the last part of the film, the stop marks it watched. The timeout did the
   same a minute later.

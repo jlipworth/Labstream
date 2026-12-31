@@ -170,7 +170,8 @@ extension LabstreamMobileLiveFixtureServerUITests {
     }
 
     /// Emby times out a session that was never stopped about a minute after its last report, and saves
-    /// that older position (#810). Long enough for any session a reopened stream left behind.
+    /// that older position (#810). Only for a long film closed well past its start: the servers save no
+    /// position in the first 5%, and Jellyfin saves none at all for a film under five minutes.
     @MainActor
     private func assertPositionHolds(_ film: Film, plays: Int) async throws {
         let closed = try await film.watched()
@@ -202,7 +203,6 @@ extension LabstreamMobileLiveFixtureServerUITests {
         choosePlayerOption(app.buttons["playback.quality.3000"].firstMatch, from: "Quality", in: app)
         session = try await assertPlaying(film, after: session, plays: 1, copiesVideo: false, "quality")
         try await assertClosed(app, film, session: session, plays: 1)
-        try await assertPositionHolds(film, plays: 1)
 
         pressPlay(in: app)
         session = try await assertPlaying(film, after: session, plays: 2, copiesVideo: true, "opened-again")
@@ -225,7 +225,6 @@ extension LabstreamMobileLiveFixtureServerUITests {
         choosePlayerOption(app.buttons["playback.quality.3000"].firstMatch, from: "Quality", in: app)
         session = try await assertPlaying(film, after: session, plays: 1, copiesVideo: false, "converted")
         try await assertClosed(app, film, session: session, plays: 1)
-        try await assertPositionHolds(film, plays: 1)
     }
 
     @MainActor
@@ -268,9 +267,14 @@ extension LabstreamMobileLiveFixtureServerUITests {
         try await setFaults([], for: backend)
         retry.tap()
         session = try await assertPlaying(film, after: session, plays: 1, from: 2_990, copiesVideo: false, "retry")
+        // Two sessions replaced just before closing, the older one ten minutes back.
+        jump(toChapter: 7)
+        session = try await assertPlaying(film, after: session, plays: 1, from: 3_590, copiesVideo: false, "jump-before-closing")
+        choosePlayerOption(app.buttons["playback.quality.3000"].firstMatch, from: "Quality", in: app)
+        session = try await assertPlaying(film, after: session, plays: 1, from: 3_590, copiesVideo: false, "quality-before-closing")
         try await assertClosed(app, film, session: session, plays: 1)
         try await assertPositionHolds(film, plays: 1)
         let saved = try await film.watched().PlaybackPositionTicks / 10_000_000
-        XCTAssertGreaterThanOrEqual(saved, 2_990, "\(backend): the resume position")
+        XCTAssertGreaterThanOrEqual(saved, 3_590, "\(backend): the resume position")
     }
 }

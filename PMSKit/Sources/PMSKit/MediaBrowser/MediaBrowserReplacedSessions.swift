@@ -5,7 +5,8 @@
 /// even when the viewer has closed the film further on (#810).
 ///
 /// The caller stops every session from `takeDue` before it reports the next one. A stop is offered
-/// again before the following report until `recordStopped`, at most `maxAttempts` times.
+/// again before the following report until `recordStopped`, at most `maxAttempts` times, and once
+/// more before a final stop, after which nothing would correct the position.
 /// Jellyfin keeps the newer position by itself, and a stop that arrives late there hides the new
 /// session, so only Emby uses this.
 public struct MediaBrowserReplacedSessions<Session: Sendable>: Sendable {
@@ -23,13 +24,16 @@ public struct MediaBrowserReplacedSessions<Session: Sendable>: Sendable {
 
     public init() {}
 
-    /// The sessions to stop before `playSessionID` reports. Counts as one attempt for each.
-    public mutating func takeDue(before playSessionID: String) -> [Entry] {
-        open.removeAll { $0.playSessionID != playSessionID && $0.attempts >= Self.maxAttempts }
-        for index in open.indices where open[index].playSessionID != playSessionID {
+    /// The sessions to stop before `playSessionID` reports. Counts as one attempt for each, so send
+    /// them all.
+    public mutating func takeDue(before playSessionID: String, isFinalStop: Bool) -> [Entry] {
+        var due: [Entry] = []
+        for index in open.indices where open[index].playSessionID != playSessionID
+            && (isFinalStop || open[index].attempts < Self.maxAttempts) {
             open[index].attempts += 1
+            due.append(open[index])
         }
-        return open.filter { $0.playSessionID != playSessionID }
+        return due
     }
 
     /// A report is being sent. Whether it is accepted doesn't matter: its answer can be lost, and a
