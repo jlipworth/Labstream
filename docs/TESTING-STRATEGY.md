@@ -565,6 +565,12 @@ library that differs from the manifest. Item IDs, tokens and exact file bytes ca
 machines, so tests must look items up instead of hard-coding IDs. After an intended change to the
 media or an image, run `reset`, review `verify`, then record it with `verify --update`.
 
+`status` calls a server outdated when its media, image or setup would come out differently today. The
+media part is a dry run of the generator with each encode replaced by its FFmpeg command and inputs, so
+a new film or generation step counts by itself. The setup part follows the setup functions to every
+function and constant they use, and an edited comment in one of those counts too. Container names, CPU
+limits, cleanup and timeouts don't count, so changing them never asks for a new `up`.
+
 Debug and PerformanceAudit builds open a session directly with the arguments from
 `scripts/fixture-servers.py launch-args plex|jellyfin|emby`. The app accepts them only for loopback
 HTTP addresses and keeps the session in memory. Plex runs without an account, so Plex sign-in and

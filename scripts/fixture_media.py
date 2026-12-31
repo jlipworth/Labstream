@@ -6,20 +6,21 @@ and a running clock, so a captured frame shows which item is playing and where a
 from __future__ import annotations
 
 import datetime
+import functools
 import hashlib
-import inspect
 import json
 import os
 import shlex
 import shutil
 import struct
 import subprocess
-import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
 FFMPEG = "/usr/lib/jellyfin-ffmpeg/ffmpeg"
+ENCODE = [FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 ENCODE_JOBS = 8
 ENCODE_CPU_SHARE = 0.5  # Leave the rest of the machine usable while generating.
@@ -101,12 +102,6 @@ def catalog_title(index: int) -> tuple[str, int]:
              "Juniper", "Kestrel", "Lantern", "Meridian", "Nimbus", "Orbit", "Prism", "Quarry",
              "Raven", "Summit", "Tidal", "Umbra", "Vesper", "Willow", "Xenon", "Yarrow", "Zephyr"]
     return f"{first[index % 26]} {index:04d}", 1970 + index % 55
-
-
-def recipe_hash() -> str:
-    """Changes whenever this file or the catalog changes, so stale media is never reused."""
-    source = inspect.getsource(sys.modules[__name__])
-    return hashlib.sha256(source.encode()).hexdigest()[:12]
 
 
 # MARK: subtitles
@@ -337,21 +332,57 @@ def _link_catalog(root: Path) -> None:
                                           plot="Synthetic catalog entry.", rating=1 + index % 90 / 10))
 
 
-def _encode(root: Path, jobs: list[list[str]], store: Path, image: str) -> None:
+def _key(root: Path, job: list[str], image: str) -> str:
+    """Identifies an encode by everything that decides its content: the image, the command and its input files."""
+    *arguments, output = map(str, job)
+    inputs = [(root / a).read_bytes() for a in arguments if a.startswith("work/") and (root / a).is_file()]
+    command = [image, *ENCODE, *arguments, Path(output).suffix]
+    return hashlib.sha256(json.dumps(command).encode() + b"".join(inputs)).hexdigest()[:24]
+
+
+def _generate(root: Path, image: str, encode) -> None:
+    """Make every file of the library. `recipe_hash` runs this too, so a step added here is always in the hash."""
+    encode(root, _plan(root), image)
+    _link_catalog(root)
+    shutil.rmtree(root / "work")
+
+
+def digest(root: Path) -> str:
+    """Hash the path and content of every file."""
+    total = hashlib.sha256()
+    for path in sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()):
+        total.update(f"{path}\0{hashlib.sha256((root / path).read_bytes()).hexdigest()}\n".encode())
+    return total.hexdigest()[:12]
+
+
+@functools.cache
+def recipe_hash(image: str) -> str:
+    """Changes whenever a generated file would, so stale media is never reused.
+
+    This generates the library with each encode replaced by its key. Nothing else counts, so how the
+    encode container is started or cleaned up can change without making healthy servers look outdated.
+    """
+    def pretend(root: Path, jobs: list[list[str]], image: str) -> None:
+        for job in jobs:
+            _write(root / job[-1], _key(root, job, image))
+
+    with tempfile.TemporaryDirectory(prefix="labstream-fixture-recipe-") as folder:
+        _generate(Path(folder), image, pretend)
+        return digest(Path(folder))
+
+
+def _encode(root: Path, jobs: list[list[str]], image: str, store: Path) -> None:
     """Run the jobs in one container. Each output is stored by content key, so an edited recipe
     only encodes what changed."""
     store.mkdir(parents=True, exist_ok=True)
     scripts, links = [], []
     for job in jobs:
         *arguments, output = map(str, job)
-        inputs = [(root / a).read_bytes() for a in arguments if a.startswith("work/") and (root / a).is_file()]
-        key = hashlib.sha256(json.dumps([image, arguments]).encode() + b"".join(inputs)).hexdigest()[:24]
-        stored = store / f"{key}{Path(output).suffix}"
+        stored = store / f"{_key(root, job, image)}{Path(output).suffix}"
         links.append((stored, root / output))
         if not stored.exists():
             seconds = max([int(part.split("d=")[1].split(",")[0].split(":")[0]) for part in arguments if "d=" in part])
-            command = [FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *arguments,
-                       f"/store/tmp-{stored.name}"]
+            command = [*ENCODE, *arguments, f"/store/tmp-{stored.name}"]
             text = f"cd /out && {shlex.join(command)} && mv /store/tmp-{stored.name} /store/{stored.name}\n"
             scripts.append((seconds, "1920" in " ".join(arguments), text))
     # Longest first, so a slow encode never starts last and runs alone.
@@ -387,14 +418,12 @@ def ensure(cache: Path, image: str) -> Path:
     remove_encoder(cache)  # First, because it writes to the same temporary files.
     for leftover in (cache / "encoded").glob("tmp-*"):
         leftover.unlink()
-    final = cache / f"media-{recipe_hash()}"
+    final = cache / f"media-{recipe_hash(image)}"
     if final.is_dir():
         return final
-    root = cache / f"media-{recipe_hash()}.partial"
+    root = final.with_suffix(".partial")
     shutil.rmtree(root, ignore_errors=True)
     root.mkdir(parents=True)
-    _encode(root, _plan(root), cache / "encoded", image)
-    _link_catalog(root)
-    shutil.rmtree(root / "work")
+    _generate(root, image, functools.partial(_encode, store=cache / "encoded"))
     root.rename(final)
     return final
