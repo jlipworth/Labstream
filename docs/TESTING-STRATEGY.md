@@ -153,6 +153,41 @@ manifest and its topology tests in the same change whenever target membership or
 root changes. Git discovery includes deleted paths and both endpoints of renames, including
 working-tree changes when requested; filenames are read with NUL delimiters.
 
+### Early check of the app tests
+
+After the lanes, the `affected` plan names the app-hosted suites that use the changed code and
+prints a command that runs only those. Run it after each fix to find a stale app test early. It
+reads the Swift source as text, so planning works on Linux without Xcode. It keeps no list to
+maintain.
+
+A suite is picked when it, or a helper in its file, names:
+
+- a top-level type or function with changed lines, or
+- a type together with one of its methods that leads to the change. For example, no app test names
+  `DownloadLifecycleReducer`, but many call `DownloadStore.reconcile`, which uses it.
+
+**The early check never replaces the full lanes.** It can miss a suite, for example one that reaches
+the change through two other types. The plan also says when it can't help:
+
+- **Too many:** more than half of the suites use the change. Run the full lane it names.
+- **None found**, or a file is **not traced:** only the full lanes cover that change. This is normal
+  for project settings, resources and extensions of system types.
+
+Each suite is listed once, on `macos-hosted` if it runs there, because that lane needs no simulator.
+Suites that run only on a simulator get a second command. `--changed-file` counts the whole file as
+changed, so it usually picks more suites than a comparison of commits.
+
+`--suite` limits any hosted lane in the same way:
+
+```sh
+scripts/native-test-matrix.py full --run --lane macos-hosted --suite DownloadLifecycleStoreTests
+```
+
+The run uses the same build wrapper as the full lane, with its host lease and time limit. An unknown
+suite, or one that the lane doesn't compile, is refused before the build. Afterwards the result
+bundle must show a passed test in every named suite, because `xcodebuild` also succeeds when a
+filter matches nothing. The bundle is kept at `build/native-test-matrix/<lane>/suites.xcresult`.
+
 ### Server-free UI suites
 
 Use `full` for the complete fixture classes on a device. The `affected` tier keeps the
