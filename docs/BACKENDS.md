@@ -126,6 +126,8 @@ screen must not add its own repeat. Home already asks again for a failed rail an
 repeat off. `MediaBrowserRequestExecutor.isRead` decides what may be repeated: any GET, and the
 `PlaybackInfo` POST. Watched state, playback reports, encoder stops and conversions are sent once.
 Jellyfin did not show this and is asked once. Diagnostics record `browse.emby_read_repeated`.
+On the fixture server about 1 in 50 repeats failed the same way, also after a 100 ms pause, so a
+stray error can still reach the screen, but rarely.
 
 `LibraryCatalogLoader` maps one native Plex section or Jellyfin/Emby view enumeration into ordered
 descriptors. The app-lifetime `LibraryCatalogRepository` caches and coalesces only within the exact
