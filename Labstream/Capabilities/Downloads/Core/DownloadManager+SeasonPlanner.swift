@@ -209,6 +209,15 @@ extension DownloadManager {
         guard let metadata = record.metadata,
               seasonAdmissionStillCurrent(record, generation: generation) else { return }
         let backend = metadata.resolvedBackendKind(ratingKey: record.ratingKey)
+        // #829: a row can wait, or be paused, while another Plex server is selected. Ending without
+        // work makes admission try it again later.
+        func waitsForSavedPlexServer() -> Bool {
+            guard backend == .plex, !savedPlexServerIsSelected(metadata) else { return false }
+            if anotherPlexServerIsSelected(for: record) { lastError[record.ratingKey] = .savedServerNotSelected }
+            return true
+        }
+        guard !waitsForSavedPlexServer() else { return }
+        if lastError[record.ratingKey] == .savedServerNotSelected { lastError[record.ratingKey] = nil }
         let snapshotItem = metadata.makeMediaItem()
         let planner = DownloadItemPlanner(appModel: appModel, downloadManager: self)
         let item: MediaItem
@@ -232,7 +241,10 @@ extension DownloadManager {
         }
         // Refresh suspends before a start-attempt exists. Deletion/replacement must
         // revoke admission instead of letting the public enqueue API recreate the row.
-        guard seasonAdmissionStillCurrent(record, generation: generation) else { return }
+        guard seasonAdmissionStillCurrent(record, generation: generation),
+              !waitsForSavedPlexServer() else { return }
+        // Read only now: the refresh may have moved to another address of the same server.
+        let plexSession = backend == .plex ? appModel.backendSession(for: .plex) : nil
         var choice: DownloadIntentChoice = {
             if metadata.isServerPreparedVersion == true { return .existingVersion }
             switch metadata.resolvedDownloadLane() {
@@ -277,7 +289,7 @@ extension DownloadManager {
         case .plex:
             await download(item, choice: choice, mediaIndex: mediaIndex, partIndex: partIndex,
                            audioStreamIndex: metadata.audioStreamIndex,
-                           allowReplacingExistingActiveRow: true)
+                           allowReplacingExistingActiveRow: true, using: plexSession)
         case .jellyfin:
             await downloadJellyfin(item, choice: choice, mediaIndex: mediaIndex, partIndex: partIndex,
                                    audioStreamIndex: metadata.audioStreamIndex,

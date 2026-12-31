@@ -197,6 +197,14 @@ struct ContentView: View {
             }
             #endif
         }
+        // #829: selecting another Plex server keeps browse ready, so nothing above runs. Downloads
+        // that waited for this server continue now.
+        // The whole session counts, because old rows know their server only by its address.
+        .onChange(of: appModel.backendSession(for: .plex)) { _, session in
+            #if !os(tvOS)
+            if session != nil { downloadManager.plexServerWasSelected() }
+            #endif
+        }
         // #136: queued music `MediaItem`s are only meaningful for the backend/server/user/session
         // that produced them. Clear playback when the active browse session changes so Next/remote
         // controls never resolve a stale queue against a different server or backend.
