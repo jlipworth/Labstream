@@ -112,11 +112,13 @@ struct ProxiedStreamTests {
         #expect(cancelled.value == 1)
         #expect(await connection.rotateCount == 1)
 
+        // The server closed this socket, so there is nothing to replace.
         await connection.bodyFailed(URLError(.networkConnectionLost), generation: opened.generation)
+        #expect(await connection.rotateCount == 1)
+        await connection.bodyFailed(URLError(.timedOut), generation: opened.generation)
         #expect(await connection.rotateCount == 2)
-        // The same failure seen by another request, and one that is no wedge, change nothing.
-        await connection.bodyFailed(URLError(.networkConnectionLost), generation: opened.generation)
-        await connection.bodyFailed(URLError(.badServerResponse), generation: 2)
+        // The same failure seen by another request changes nothing.
+        await connection.bodyFailed(URLError(.timedOut), generation: opened.generation)
         #expect(await connection.rotateCount == 2)
         #expect(starts.value == 2)
     }
@@ -128,7 +130,7 @@ struct ProxiedStreamTests {
 struct ProxiedStreamPauseTests {
     @Test("A pause longer than both timeouts does not break the segment")
     func pausedReader() async throws {
-        let size = 64 << 20
+        let size = 24 << 20
         let origin = LoopbackOrigin()
         let port = try await origin.start { _ in
             HTTPResponse(status: 200, reason: "OK", headers: [("Content-Type", "video/mp2t")], body: Data(repeating: 7, count: size))

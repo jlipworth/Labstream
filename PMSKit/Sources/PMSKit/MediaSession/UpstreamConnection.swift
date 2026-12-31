@@ -47,7 +47,7 @@ actor UpstreamConnection {
     /// The whole response. See `open`.
     func send(_ request: URLRequest, maximumBytes: Int? = nil) async throws -> (Data, HTTPURLResponse) {
         try await open(request, followsRedirects: maximumBytes == nil) { stream in
-            (try await stream.collect(upTo: maximumBytes), stream.response)
+            try await stream.whole(upTo: maximumBytes)
         }.value
     }
 
@@ -85,9 +85,11 @@ actor UpstreamConnection {
     }
 
     /// A body failed after the player had received part of it. It cannot be retried here, but the
-    /// player will ask again, and must not get the same wedged socket.
+    /// player will ask again, and must not get the same silent socket. A socket the server closed is
+    /// gone already, so it does not use up the budget: that happens when a player pauses for long.
     func bodyFailed(_ error: any Error, generation: Int) {
-        guard !Task.isCancelled, makeAttempt().generation == generation else { return }
+        guard !Task.isCancelled, (error as? URLError)?.code == .timedOut,
+              makeAttempt().generation == generation else { return }
         _ = rotateIfWedged(error, generation: generation)
     }
 
@@ -118,6 +120,10 @@ struct UpstreamStream: Sendable {
     let next: @Sendable () async throws -> Data?
     /// Stop the request. Harmless once it has ended.
     let cancel: @Sendable () -> Void
+
+    func whole(upTo limit: Int?) async throws -> (Data, HTTPURLResponse) {
+        (try await collect(upTo: limit), response)
+    }
 
     /// The rest of the body, added to `start`.
     func collect(upTo limit: Int? = nil, after start: Data = Data()) async throws -> Data {
@@ -158,7 +164,7 @@ struct UpstreamFetchAttempt: Sendable {
     /// The whole response. A bounded one is metadata, which must not follow a redirect.
     func response(for request: URLRequest, maximumBytes: Int?) async throws -> (Data, HTTPURLResponse) {
         try await open(request, maximumBytes == nil) { stream in
-            (try await stream.collect(upTo: maximumBytes), stream.response)
+            try await stream.whole(upTo: maximumBytes)
         }
     }
 }

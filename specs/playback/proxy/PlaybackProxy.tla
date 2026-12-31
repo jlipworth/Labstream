@@ -24,7 +24,7 @@
 (*            a `cancel` block; ListenerReady, ListenerFails (the          *)
 (*            listener's state handler), Accept (newConnectionHandler)     *)
 (*   Handler  HeadArrives, HeadAbort (readHead), FetchStart (serve calls   *)
-(*            UpstreamConnection.send), FetchOk, FetchFail (send's catch,  *)
+(*            UpstreamConnection.open), FetchOk, FetchFail (open's catch,  *)
 (*            on the connection actor), Rotate (SessionBox.rotate and the  *)
 (*            retry), FetchFail2, StartBody and BodyEnds (media is passed  *)
 (*            on as it arrives), PlayerLeaves (watchForHangUp)             *)
@@ -121,7 +121,7 @@ VARIABLES
     staleIgnored, \* a stop for another live generation was ignored
     stopSawNil,   \* a stop arrived while no session was current
     casRejected,  \* SessionBox.rotate refused a stale generation
-    staleRetry,   \* send's catch took the stale-generation retry
+    staleRetry,   \* open's catch took the stale-generation retry
     reopenTore    \* a re-open tore down a live session
 
 callerVars == <<cpc, catt, chgen, cwant, copens>>
@@ -447,7 +447,7 @@ Accept(o) ==
                    staleRetry, reopenTore>>
 
 -----------------------------------------------------------------------------
-\* Handlers: readHead, the handler Task, serve and UpstreamConnection.send.
+\* Handlers: readHead, the handler Task, serve and UpstreamConnection.open.
 
 HandlerStep(i, newH) ==
     /\ hs' = [hs EXCEPT ![i] = newH]
@@ -466,7 +466,7 @@ HeadAbort(i) ==
     /\ HandlerStep(i, [hs[i] EXCEPT !.pc = "done"])
     /\ HUnchanged /\ UNCHANGED <<upVars, ghostVars>>
 
-\* connection.send: makeAttempt() captures the current session and generation and the
+\* connection.open: makeAttempt() captures the current session and generation and the
 \* request goes out.  An actor step of the attempt's UpstreamConnection.
 FetchStart(i) ==
     /\ hs[i].pc = "pre"
@@ -525,7 +525,7 @@ FetchFail2(i) ==
     /\ HandlerStep(i, [hs[i] EXCEPT !.pc = "done"])
     /\ HUnchanged /\ UNCHANGED <<upVars, ghostVars>>
 
-\* The first fetch throws; send's catch on the connection actor.  A cancelled handler ends
+\* The first fetch throws; open's catch on the connection actor.  A cancelled handler ends
 \* there.  If the session generation moved on, retry once on the current session.  Otherwise a
 \* cancelled fetch is not a wedge, a non-wedge error surfaces, and a wedge with budget left
 \* takes the budget and goes on to rotate in the same actor step (busy holds the actor).

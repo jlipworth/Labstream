@@ -295,7 +295,7 @@ Current invariants:
 - The proxy passes media on as it arrives, because AVPlayer gives up on a segment after 3 seconds
   without a byte (#822). Playlists are read whole first, since they are rewritten. A failed request is
   retried only until the first media bytes arrive. After that a failure cuts the player's connection, so a
-  partial segment never looks complete, and a wedged session is replaced for the next request. A
+  partial segment never looks complete, and a session that went silent is replaced for the next request. A
   response without a length goes out in chunks. When the player reads slowly the upstream request is
   suspended at about 1 MB unread, and when it leaves the request is cancelled.
 - Every open of `MediaSessionProxy` owns its own listener, connections, handler tasks and upstream
