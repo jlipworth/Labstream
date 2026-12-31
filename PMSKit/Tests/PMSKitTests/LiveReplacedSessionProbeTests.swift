@@ -8,10 +8,10 @@ import Testing
 /// Opt-in, like the other live probes. Reports to a TEST ACCOUNT, so it needs the timeline write
 /// opt-in and a film with no watch state, which it clears again. Reports go out in the order the
 /// app's `TimelineReporter` uses, with the same `MediaBrowserReplacedSessions`.
-@Suite(.serialized)
 struct LiveReplacedSessionProbeTests {
-    /// Without the stop this only records what Emby does; `true` is what the app sends.
-    @Test(arguments: [false, true])
+    /// Without the stop this only records what Emby does; `true` is what the app sends. One at a time,
+    /// because both use the same film.
+    @Test(.serialized, arguments: [false, true])
     func emby(stopsReplacedSession: Bool) async throws {
         let result = try await closeAfterReopen(.emby, .emby(), stopsReplacedSession: stopsReplacedSession)
         guard let result, stopsReplacedSession else { return }
