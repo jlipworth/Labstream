@@ -215,7 +215,8 @@ applicable named evidence runner. A successful matrix lane alone is not runtime 
 
 ### Time limits for test runs
 
-Every test run that the repository's scripts start on a Mac has time limits. A hung test therefore
+Every test run that the repository's scripts start on a Mac has time limits, and so do the PMSKit
+tests in CI. A hung test therefore
 ends in minutes and gives the Xcode lease back. `scripts/xcodebuild-versioned.sh` applies them to the
 `test` and `test-without-building` actions. The limits without progress and for the whole run come
 from `scripts/limit-test-run.py`, which every script that calls `swift test` also uses.
@@ -371,7 +372,12 @@ Woodpecker provides the repository's default public, portable CI surface:
   to skip when their opt-in environment is absent; the pipeline does not select them as live
   acceptance. XCTest and
   Swift Testing are separate invocations because their combined runner deadlocks under
-  swift-corelibs-foundation; see that pipeline for the exact flags.
+  swift-corelibs-foundation; see that pipeline for the exact flags. Both run through
+  `scripts/limit-test-run.py`, so a hung test is stopped, named and fails the job
+  ([time limits](#time-limits-for-test-runs)).
+
+In these Linux jobs, every other step that downloads something or runs tests is limited with `timeout`.
+It ends a hung step with an error, but can't say which test was running.
 
 [Native macOS CI](MACOS-CI.md) uses enrolled, labelled agents. The three pipelines run
 only on manual builds of `main`. Never run fork pull requests on these agents. `macos.yml`
