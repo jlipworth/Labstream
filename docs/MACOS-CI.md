@@ -45,10 +45,12 @@ these files and `.woodpecker/codecs.yml` with `scripts/validate-macos-pipeline.p
 - **One turn.** The run holds the [Xcode lease](DEVELOPMENT.md#shared-xcode-host-lease) from start to end, or
   uses its caller's.
 - **One simulator.** It sets up this checkout's own simulator, boots it only when no other one is on, and
-  shuts it down before it goes on. It deletes a simulator that it created itself.
+  shuts it down before it goes on. It deletes a simulator that it created itself. After an interruption,
+  the next run does that.
 - **Every result.** A failure doesn't stop the other platforms. The run ends with one table, also saved as
   `summary.txt`. It exits with 1 when anything failed or was skipped, or when no test passed in a test run.
-  The table counts single tests that were skipped, but they don't fail the run.
+  The table counts single tests that were skipped, but they don't fail the run. A missing tool or SDK
+  stops the run before it starts.
 
 ## Check main on a shared Mac
 
@@ -73,7 +75,7 @@ output is removed after each platform and when the run is interrupted. If the sc
 do that, the next run removes it. The PMSKit tests build in `PMSKit/.build`, as they do outside CI. Each log
 is cut to its last `MACOS_CI_MAX_LOG_MB` (default 10), and an `.xcresult` larger than
 `MACOS_CI_MAX_RESULT_MB` (default 250) is deleted and fails the run. `MACOS_CI_OUTPUT_DIR` overrides the
-run's evidence directory. The Woodpecker workflow sets `MACOS_CI_ARTIFACT_ROOT` to the runner-owned
+run's directory, which must not hold evidence yet. The Woodpecker workflow sets `MACOS_CI_ARTIFACT_ROOT` to the runner-owned
 persistent artifact directory. Runs there older than seven days are deleted and at most ten are retained.
 These defaults can be tightened with `MACOS_CI_RETENTION_DAYS` and `MACOS_CI_MAX_RUNS`.
 

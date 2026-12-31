@@ -57,6 +57,7 @@ elif name == "xcodebuild":
             (Path(root) / ".used").touch()
         print("◇ Test hangs() started.", flush=True)
         if f"hang {{scheme}}" in fails:
+            (state / "hung.pid").write_text(str(os.getpid()))
             time.sleep(120)
         print("✔ Test hangs() passed after 0.1 seconds.", flush=True)
     sys.exit(65 if f"{{action}} {{scheme}}" in fails else 0)
@@ -65,6 +66,8 @@ elif args[0] == "--sdk":
 elif args[0] == "xcresulttool":
     print((Path(args[args.index("--path") + 1]) / "summary").read_text())
 elif args[1:3] == ["list", "devices"]:
+    if "list" in fails:
+        sys.exit(1)
     if args[3:] == ["booted"]:
         for udid, device in devices.items():
             if device["state"] == "Booted":
@@ -86,6 +89,9 @@ elif args[1] in ("bootstatus", "shutdown", "delete"):
     log(f"{{args[1]}} {{args[2]}}")
     if f"{{args[1]}} {{args[2]}}" in fails:
         sys.exit(1)
+    if args[1] == "shutdown":
+        time.sleep(float(os.environ.get("FAKE_SLOW_SHUTDOWN", 0)))
+        devices = json.loads((state / "devices.json").read_text())
     if args[1] == "delete":
         del devices[args[2]]
     else:
@@ -145,7 +151,7 @@ class NativeCheckRunTests(unittest.TestCase):
             self.assertLessEqual(len(booted), 0 if event.startswith("bootstatus") else 1, self.events)
         runs = self.repo / "build/ci-macos"
         self.assertEqual(list(runs.glob("*/work")), [], "build output was left behind")
-        [summary] = runs.glob("*/evidence/summary.txt")
+        summary = max(runs.glob("*/evidence/summary.txt"), key=lambda path: path.stat().st_mtime_ns)
         self.summary = text = summary.read_text()
         self.assertIn(text.strip(), output)
         rows = {}
@@ -222,19 +228,91 @@ class NativeCheckRunTests(unittest.TestCase):
         self.assertIn("still running: hangs()", rows["iphone", "app-hosted tests"][1])
         self.assertEqual(rows["tvos", "app-hosted tests"][0], "passed")
 
-    def test_an_interrupted_run_turns_its_simulator_off_and_reports(self):
-        process = self.start("--platform", "iphone", fail="hang LabstreamMobile")
-        self.addCleanup(process.kill)
+    def wait_for(self, condition, message):
         deadline = time.monotonic() + 60
-        events = self.state / "events"
-        while not events.exists() or "test LabstreamMobile" not in events.read_text():
-            self.assertLess(time.monotonic(), deadline, "the tests never started")
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, message)
             time.sleep(0.05)
-        process.send_signal(signal.SIGTERM)
+
+    def interrupt(self, number, **env):
+        """Interrupt a run whose iPhone tests hang. Returns its output."""
+        process = self.start("--platform", "iphone", fail="hang LabstreamMobile", **env)
+        self.addCleanup(process.kill)
+        self.wait_for((self.state / "hung.pid").exists, "the tests never started")
+        process.send_signal(number)
         output, _ = process.communicate(timeout=60)
         self.assertNotEqual(process.returncode, 0, output)
-        self.assertEqual(self.devices()[IPHONE]["state"], "Shutdown", output)
+        [summary] = (self.repo / "build/ci-macos").glob("*/evidence/summary.txt")
+        self.assertRegex(summary.read_text(), r"mobile-hosted +stopped")
+        return output
+
+    def is_off(self):
+        return self.devices().get(IPHONE, {}).get("state") != "Booted"
+
+    def test_an_interrupted_run_turns_its_simulator_off_and_the_next_one_cleans_up(self):
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(number=number):
+                shutil.rmtree(self.repo / "build", ignore_errors=True)
+                (self.state / "hung.pid").unlink(missing_ok=True)
+                output = self.interrupt(number)
+                self.assertTrue(self.is_off(), output)
+                self.check("--platform", "visionos", code=0)
+                self.assertEqual(self.devices(), {})
+                self.assertFalse((self.repo / ".simid-iphone").exists())
+
+    def test_nohup_still_protects_a_run_from_a_closed_terminal(self):
+        process = subprocess.Popen(
+            ["nohup", sys.executable, str(self.repo / "scripts/xcodebuild-lease.py"), "run", "--", sys.executable,
+             str(self.repo / "scripts/run-bounded-command.py"), "--timeout", "60", "--output", str(self.root / "log"),
+             "--", "sh", "-c", f"touch {self.root}/started; sleep 1; echo finished"],
+            env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(process.kill)
+        self.wait_for((self.root / "started").exists, "it never started")
+        process.send_signal(signal.SIGHUP)
+        process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 0)
+        self.assertIn("finished", (self.root / "log").read_text())
+
+    def test_a_slow_shutdown_does_not_cost_the_results(self):
+        self.interrupt(signal.SIGTERM, FAKE_SLOW_SHUTDOWN="7")
+        self.wait_for(self.is_off, "the simulator stayed on")
+
+    def test_a_run_inside_its_callers_lease_stops_its_step_when_only_it_is_stopped(self):
+        caller = ('"$1" --platform iphone & echo $! > "$FAKE_STATE/script.pid"; wait $!; '
+                  'case "$(ps -o stat= -p "$(cat "$FAKE_STATE/hung.pid")")" in ""|Z*) echo step-ended ;; esac')
+        process = subprocess.Popen(
+            [sys.executable, str(self.repo / "scripts/xcodebuild-lease.py"), "run", "--", "bash", "-c", caller, "caller",
+             str(self.repo / "scripts/ci-macos-apple-platforms.sh")],
+            env={**self.env, "FAKE_FAIL": "hang LabstreamMobile"}, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(process.kill)
+        self.wait_for((self.state / "hung.pid").exists, "the tests never started")
+        os.kill(int((self.state / "script.pid").read_text()), signal.SIGTERM)
+        output, _ = process.communicate(timeout=60)
+        self.assertIn("step-ended", output)
         self.assertEqual(self.finished(output)["-", "mobile-hosted"][0], "stopped")
+        self.assertEqual(self.devices(), {}, output)
+
+    def test_old_evidence_is_never_read_as_new(self):
+        old = self.root / "chosen"
+        (old / "evidence").mkdir(parents=True)
+        process = self.start("--platform", "macos", MACOS_CI_OUTPUT_DIR=str(old))
+        self.assertIn("already holds evidence", process.communicate(timeout=60)[0])
+        self.assertEqual(process.returncode, 1)
+
+    def test_only_a_simulator_this_run_created_is_deleted(self):
+        setup = ["scripts/worktree-sim.sh", "--platform", "tvos", "setup"]
+        subprocess.run(setup, cwd=self.repo, env=self.env, check=True, capture_output=True)
+        (self.repo / ".simid-tvos").unlink()
+        self.check("--platform", "tvos", code=0)
+        self.assertEqual(list(self.devices()), [TV], "it existed before, although its record was missing")
+        self.devices({})
+        self.check("--platform", "tvos", code=0)
+        self.assertEqual(self.devices(), {}, "the record was outdated, so this run created it")
+
+    def test_nothing_boots_when_the_simulators_cannot_be_listed(self):
+        rows = self.check("--platform", "tvos", code=1, fail="list")
+        self.assertEqual(rows["tvos", "app-hosted tests"][0], "SKIPPED")
+        self.assertFalse([event for event, _ in self.events if event.startswith("bootstatus")])
 
     def test_only_the_chosen_platforms_are_checked(self):
         self.check("--platform", "visionos", code=0)

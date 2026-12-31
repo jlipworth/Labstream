@@ -118,6 +118,8 @@ fi
 run_id="${CI_PIPELINE_NUMBER:-${WOODPECKER_BUILD_NUMBER:-local}}-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 runs_root="${artifact_root:-$repo_root/build/ci-macos}"
 output_dir="${MACOS_CI_OUTPUT_DIR:-$runs_root/$run_id}"
+# Old results in the same place could be read as this run's.
+[[ ! -e "$output_dir/evidence" ]] || fail "$output_dir already holds evidence from another run"
 mkdir -p "$output_dir/evidence" "$output_dir/work" "$runs_root"
 output_dir="$(cd -- "$output_dir" && pwd -P)"
 evidence_dir="$output_dir/evidence"
@@ -182,13 +184,26 @@ bounded() { # seconds, log, command...
   python3 scripts/run-bounded-command.py --timeout "$seconds" --output "$log" -- "$@"
 }
 
-is_booted() { xcrun simctl list devices booted | grep -F "$1" >/dev/null; }
-
-shut_down_simulator() {
-  [[ -n "$simulator" ]] || return 0
+# Returns 1 when the simulator is still on, or when that can't be told.
+shut_down_simulator() { # id
+  local booted
   # It fails when the simulator is already off, as it is after a test run was stopped at a limit.
-  bounded 60 "$evidence_dir/simulator-shutdown.log" xcrun simctl shutdown "$simulator" || true
-  is_booted "$simulator" || simulator=""
+  bounded 60 "$evidence_dir/simulator-shutdown.log" xcrun simctl shutdown "$1" || true
+  booted="$(xcrun simctl list devices booted)" && [[ "$booted" != *"$1"* ]]
+}
+
+# Each simulator that a run creates has such a file until it is deleted. An interrupted run can leave
+# one behind, and a CI agent's next run can have another checkout, so the files are beside the runs.
+created_prefix="$runs_root/created-simulator-"
+
+delete_created_simulator() { # id
+  local id_file
+  bounded 120 "$evidence_dir/simulator-delete.log" xcrun simctl delete "$1" ||
+    [[ "$(xcrun simctl list devices || printf '%s' "$1")" != *"$1"* ]] || return 1
+  rm -f -- "$created_prefix$1"
+  for id_file in .simid-iphone .simid-tvos; do
+    if [[ -f "$id_file" && "$(cat "$id_file")" == "$1" ]]; then rm -f -- "$id_file"; fi
+  done
 }
 
 free_build_output() {
@@ -200,15 +215,25 @@ cleanup() {
   trap - EXIT
   trap '' INT TERM HUP
   set +e
-  # The simulator goes first: whoever interrupts this may kill it after a few seconds.
-  shut_down_simulator
+  # The lease kills an interrupted run after 5 seconds. Start what matters most first, and leave what the
+  # next run can do for last. The shutdown has its own session, so it goes on even then.
   if [[ -n "$step_pid" ]]; then
     kill "$step_pid" 2>/dev/null
-    wait "$step_pid" 2>/dev/null
-    shut_down_simulator
     record - "$step" stopped "" "the run was interrupted, and later checks didn't run"
   fi
+  if [[ -n "$simulator" ]]; then
+    bounded 60 "$evidence_dir/simulator-shutdown.log" xcrun simctl shutdown "$simulator" &
+  fi
   print_table
+  wait
+  if [[ -n "$simulator" ]]; then
+    # Again, because a test run that was still stopping can have turned it back on.
+    if ! shut_down_simulator "$simulator"; then
+      printf 'ci-macos: simulator %s may still be running\n' "$simulator" >&2
+    elif [[ -f "$created_prefix$simulator" ]]; then
+      delete_created_simulator "$simulator"
+    fi
+  fi
   free_build_output
   printf 'ci-macos: evidence=%s status=%s\n' "$evidence_dir" "$status"
   exit "$status"
@@ -233,7 +258,8 @@ run_step() { # name, seconds, command...
   step="$1"
   shift 2
   printf 'ci-macos: running %s\n' "$step"
-  bounded "$seconds" "$log" "$@" &
+  # Not through bounded(): bash 3.2 would then put its own process between this one and the step.
+  python3 scripts/run-bounded-command.py --timeout "$seconds" --output "$log" -- "$@" &
   step_pid=$!
   step_status=0
   wait "$step_pid" || step_status=$?
@@ -257,8 +283,8 @@ run_lane() { # lane, seconds, extra native-test-matrix.py arguments...
 
 failure_details() { # name
   local limits
-  limits="$(grep -E '^(limit-test-run: (stopped|still running)|run-bounded-command: timed out)' \
-    "$evidence_dir/$1.log" | sed 's/^[a-z-]*: //' | head -n 5 | paste -sd ';' - || true)"
+  limits="$(LC_ALL=C grep -E '^(limit-test-run: (stopped|still running)|run-bounded-command: timed out)' \
+    "$evidence_dir/$1.log" | LC_ALL=C sed 's/^[a-z-]*: //' | head -n 5 | paste -sd ';' - || true)"
   printf 'exit %s%s' "$step_status" "${limits:+: $limits}"
 }
 
@@ -317,37 +343,43 @@ hosted_tests() { # platform, lane, extra native-test-matrix.py arguments...
   record "$platform" "app-hosted tests" "$result" "$step_time" "$details"
 }
 
-# Sets simulator and created, or sets reason and returns 1.
+# Sets simulator, or sets reason and returns 1.
 boot_simulator() { # platform
-  local id_file=".simid-$1"
-  created=false
-  [[ -f "$id_file" ]] || created=true
+  local before booted id
+  before="$(xcrun simctl list devices)" || { reason="the simulators couldn't be listed"; return 1; }
   bounded 300 "$evidence_dir/$1-simulator-setup.log" scripts/worktree-sim.sh --platform "$1" setup ||
     { reason="the simulator couldn't be set up, see $1-simulator-setup.log"; return 1; }
+  id="$(cat ".simid-$1")"
+  if [[ "$before" != *"$id"* ]]; then : >"$created_prefix$id"; fi
   # Never boot a second one. It isn't this run's to shut down.
-  if xcrun simctl list devices booted | grep -F '(Booted)' >"$evidence_dir/$1-already-booted.log"; then
+  booted="$(xcrun simctl list devices booted)" || { reason="the simulators couldn't be listed"; return 1; }
+  if [[ "$booted" == *"(Booted)"* ]]; then
+    printf '%s\n' "$booted" >"$evidence_dir/$1-already-booted.log"
     reason="another simulator is already booted, see $1-already-booted.log"
     return 1
   fi
-  simulator="$(cat "$id_file")"
+  simulator="$id"
   run_step "$1-simulator-boot" 300 xcrun simctl bootstatus "$simulator" -b
   ((step_status == 0)) || { reason="the simulator didn't boot, see $1-simulator-boot.log"; return 1; }
 }
 
 simulator_tests() { # platform, lane
+  local id
   reason=""
   if boot_simulator "$1"; then
     hosted_tests "$1" "$2" "--$1-sim-id" "$simulator" --allow-simulator
   else
     record "$1" "app-hosted tests" SKIPPED "" "$reason"
   fi
-  shut_down_simulator
-  if [[ -n "$simulator" ]]; then
-    record "$1" "shut down" FAILED "" "the simulator is still running"
+  if [[ -n "$simulator" ]] && ! shut_down_simulator "$simulator"; then
+    record "$1" "shut down" FAILED "" "the simulator may still be running"
     simulator=""
-  elif [[ "$created" == true && -f ".simid-$1" ]]; then
-    bounded 120 "$evidence_dir/$1-simulator-teardown.log" scripts/worktree-sim.sh --platform "$1" teardown ||
-      printf 'ci-macos: could not delete the simulator this run created\n' >&2
+    return
+  fi
+  simulator=""
+  id="$(cat ".simid-$1" 2>/dev/null || true)"
+  if [[ -n "$id" && -f "$created_prefix$id" ]]; then
+    delete_created_simulator "$id" || printf 'ci-macos: could not delete the simulator this run created\n' >&2
   fi
 }
 
@@ -360,19 +392,23 @@ simulator_tests() { # platform, lane
   xcodebuild -showsdks
 } >"$evidence_dir/toolchain.txt"
 
-# An interrupted run can also leave one of this worktree's own simulators on.
+# An interrupted run can also leave its simulator behind, or one of this checkout's own ones on.
+for name in "$created_prefix"*; do
+  [[ -f "$name" ]] || continue
+  id="${name#"$created_prefix"}"
+  shut_down_simulator "$id" && delete_created_simulator "$id" ||
+    printf 'ci-macos: could not delete simulator %s, which an earlier run created\n' "$id" >&2
+done
 for name in iphone tvos; do
   if [[ -f ".simid-$name" ]]; then
-    simulator="$(cat ".simid-$name")"
-    shut_down_simulator
-    simulator=""
+    shut_down_simulator "$(cat ".simid-$name")" || true  # One that stays on is reported before the next boot.
   fi
 done
 
 if is_selected pmskit; then
   run_lane pmskit-correctness 1500
   # Each library prints its own total last.
-  count="$(awk '/Executed [0-9]+ tests?/ {sub(/.*Executed /, ""); xctest = $1}
+  count="$(LC_ALL=C awk '/Executed [0-9]+ tests?/ {sub(/.*Executed /, ""); xctest = $1}
                 /Test run with [0-9]+ tests?/ {sub(/.*Test run with /, ""); testing = $1}
                 END {print xctest + testing}' "$evidence_dir/pmskit-correctness.log")"
   if ((step_status)); then
