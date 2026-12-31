@@ -83,7 +83,7 @@ final class MediaSessionProxyTests: XCTestCase {
             origin.stop()
         }
 
-        let config = PlexSessionConfiguration.mediaUpstream(timeout: 2, resourceTimeout: 5)
+        let config = PlexSessionConfiguration.mediaUpstream(timeout: 2)
         let box = SessionBox(config: config, delegate: nil)
         let request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/sibling")!)
         let attempt = box.makeAttempt()

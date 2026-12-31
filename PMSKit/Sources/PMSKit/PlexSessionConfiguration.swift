@@ -35,16 +35,12 @@ public enum PlexSessionConfiguration {
     /// that ceiling so a legitimate prime completes inside it; a socket that produces nothing
     /// past the deadline is treated as wedged and triggers a rotate.
     ///
-    /// `timeout` maps to `timeoutIntervalForRequest`, which resets whenever data arrives, so
-    /// it only trips a genuinely silent socket. `resourceTimeout` bounds the WHOLE transfer:
-    /// a tens-of-MB video-copy segment flowing slowly over WAN, or read slowly by a player with a
-    /// full buffer, can legitimately take minutes — it must not be killed by the
-    /// wedge deadline and misclassified as a rotate-worthy socket failure.
-    public static func mediaUpstream(timeout: TimeInterval = 20,
-                                     resourceTimeout: TimeInterval = 300) -> URLSessionConfiguration {
+    /// `timeout` counts silence, not the whole transfer: a tens-of-MB video-copy segment flowing
+    /// slowly over WAN, or read slowly by a player with a full buffer, can legitimately take many
+    /// minutes. The proxy applies it itself, and only while it waits for the server (see `SessionBox`).
+    public static func mediaUpstream(timeout: TimeInterval = 20) -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
-        config.timeoutIntervalForResource = resourceTimeout
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil
         config.httpCookieStorage = nil

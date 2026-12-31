@@ -603,7 +603,7 @@ Spec == Init /\ [][Next]_vars
 \* have started; none on the caller's choices (stand up, tear down, stop) or on a client
 \* connecting.  The head read is fair: readHead has no deadline, so this assumes the client
 \* eventually sends its head or closes (AVPlayer releases its sockets).  A fetch is fair
-\* because the upstream URLSession bounds it (20 s idle, 300 s per resource).  A body is fair too:
+\* because StreamReceiver gives up on a server that is silent for 20 s.  A body is fair too:
 \* this assumes the player keeps reading, leaves, or is stopped.
 Fairness(responsivePeer) ==
     /\ \A k \in Attempts : WF_vars(QueueStep(k))

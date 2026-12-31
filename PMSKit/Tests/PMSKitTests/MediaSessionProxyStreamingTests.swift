@@ -46,8 +46,10 @@ struct MediaSessionProxyStreamingTests {
         return last
     }
 
+    /// The scripted server closes after each answer and must say so. Otherwise the next request can
+    /// arrive on a connection that is about to close.
     private static func head(_ lines: String..., status: String = "200 OK") -> Data {
-        Data((["HTTP/1.1 \(status)"] + lines).joined(separator: "\r\n").appending("\r\n\r\n").utf8)
+        Data((["HTTP/1.1 \(status)"] + lines + ["Connection: close"]).joined(separator: "\r\n").appending("\r\n\r\n").utf8)
     }
 
     @Test("A slow segment reaches the player while it is still downloading")
@@ -115,7 +117,7 @@ struct MediaSessionProxyStreamingTests {
                 }
                 try await wire.sendChunk(Data())
             } else {
-                try await wire.send(Self.head("Content-Type: video/mp2t", "Connection: close"))
+                try await wire.send(Self.head("Content-Type: video/mp2t"))
                 try await wire.send(media)
             }
         }) { _, _, url in
@@ -125,18 +127,21 @@ struct MediaSessionProxyStreamingTests {
         }
     }
 
-    enum Cut: CaseIterable { case lengthThenClosed, lengthThenReset, chunkedThenClosed, chunkedThenReset }
+    /// Not here: a server that closes a chunked answer without its end marker. `URLSession` reports that
+    /// as complete, so neither the proxy nor a player on a direct connection can tell. The Emby and Plex
+    /// servers the probes use send a length with every segment.
+    enum Cut: CaseIterable { case lengthThenClosed, lengthThenReset, chunkedThenReset }
 
     @Test("A server that fails halfway breaks the player's response, without a second request",
           arguments: Cut.allCases)
     func upstreamFailsHalfway(cut: Cut) async throws {
         let media = Self.media
-        let chunked = cut == .chunkedThenClosed || cut == .chunkedThenReset
+        let chunked = cut == .chunkedThenReset
         try await Self.withProxy({ _, wire in
             try await wire.send(Self.head("Content-Type: video/mp2t",
                                           chunked ? "Transfer-Encoding: chunked" : "Content-Length: \(media.count)"))
             if chunked { try await wire.sendChunk(media.prefix(100_000)) } else { try await wire.send(media.prefix(100_000)) }
-            guard cut == .lengthThenReset || cut == .chunkedThenReset else { return }
+            guard cut != .lengthThenClosed else { return }
             try await Task.sleep(for: .milliseconds(200)) // A reset can drop bytes that were not read yet.
             wire.reset()
         }) { _, server, url in

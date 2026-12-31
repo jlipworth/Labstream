@@ -128,7 +128,7 @@ struct ProxiedStreamTests {
 /// How long a player may pause in the middle of a segment.
 @Suite("Proxied stream pauses", .timeLimit(.minutes(1)))
 struct ProxiedStreamPauseTests {
-    @Test("A pause longer than both timeouts does not break the segment")
+    @Test("A player may pause for longer than the server may stay silent")
     func pausedReader() async throws {
         let size = 24 << 20
         let origin = LoopbackOrigin()
@@ -136,13 +136,35 @@ struct ProxiedStreamPauseTests {
             HTTPResponse(status: 200, reason: "OK", headers: [("Content-Type", "video/mp2t")], body: Data(repeating: 7, count: size))
         }
         defer { origin.stop() }
-        let box = SessionBox(config: PlexSessionConfiguration.mediaUpstream(timeout: 1, resourceTimeout: 3), delegate: nil)
+        let box = SessionBox(config: PlexSessionConfiguration.mediaUpstream(timeout: 1), delegate: nil)
         defer { box.close() }
         let stream = try await box.makeAttempt().start(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/0.ts")!), true)
         var count = try #require(try await stream.next()).count
-        try await Task.sleep(for: .seconds(5))
+        try await Task.sleep(for: .seconds(4))
         while let piece = try await stream.next() { count += piece.count }
         #expect(count == size)
+    }
+
+    @Test("A server that goes silent times out, before the answer or in the middle", arguments: [true, false])
+    func silentServer(afterFirstBytes: Bool) async throws {
+        let gate = ControlledAsyncCall<Int, Void>()
+        let origin = LoopbackOrigin()
+        let port = try await origin.start { _ in
+            if !afterFirstBytes { try? await gate.call(0) }
+            return HTTPResponse(status: 200, reason: "OK", headers: [("Content-Type", "video/mp2t")], body: Data([7]),
+                                rest: HTTPBodyRest(length: 2, next: { try await gate.call(0); return nil }, cancel: {}))
+        }
+        defer { origin.stop() }
+        let box = SessionBox(config: PlexSessionConfiguration.mediaUpstream(timeout: 0.5), delegate: nil)
+        defer { box.close() }
+        let error = await #expect(throws: URLError.self) {
+            let stream = try await box.makeAttempt().start(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/0.ts")!), true)
+            while try await stream.next() != nil {}
+        }
+        #expect(error?.code == .timedOut)
+        // The request itself has ended too, so the server sees the connection close.
+        #expect(await eventually { origin.openConnectionCount == 0 })
+        for index in 0..<(await gate.startedCount) { await gate.succeed(at: index, with: ()) }
     }
 }
 #endif

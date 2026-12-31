@@ -406,6 +406,8 @@ public actor MediaSessionProxy {
 /// `close()` returns.
 final class SessionBox: UpstreamTransport, @unchecked Sendable {
     private let config: URLSessionConfiguration
+    /// How long a request may wait for the server without receiving anything.
+    private let silenceLimit: TimeInterval
     private let delegate: URLSessionDelegate?
     #if DEBUG
     private let rejectRedirects: Bool
@@ -417,18 +419,30 @@ final class SessionBox: UpstreamTransport, @unchecked Sendable {
 
     #if DEBUG
     init(config: URLSessionConfiguration, delegate: URLSessionDelegate?, rejectRedirects: Bool = false) {
-        self.config = config
+        (self.config, silenceLimit) = Self.untimed(config)
         self.delegate = delegate
         self.rejectRedirects = rejectRedirects
-        self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        self.session = URLSession(configuration: self.config, delegate: delegate, delegateQueue: nil)
     }
     #else
     init(config: URLSessionConfiguration, delegate: URLSessionDelegate?) {
-        self.config = config
+        (self.config, silenceLimit) = Self.untimed(config)
         self.delegate = delegate
-        self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        self.session = URLSession(configuration: self.config, delegate: delegate, delegateQueue: nil)
     }
     #endif
+
+    /// `URLSession` can time a request out while it is suspended for a player that has paused. So its
+    /// own limits are lifted, and `StreamReceiver` applies the request limit while it waits for the server.
+    private static func untimed(_ config: URLSessionConfiguration) -> (URLSessionConfiguration, TimeInterval) {
+        let limit = config.timeoutIntervalForRequest
+        let untimed = config.copy() as! URLSessionConfiguration
+        untimed.timeoutIntervalForRequest = noLimit
+        untimed.timeoutIntervalForResource = noLimit
+        return (untimed, limit)
+    }
+
+    private static let noLimit: TimeInterval = 7 * 24 * 3600
 
     func makeAttempt() -> UpstreamFetchAttempt {
         let generation = lock.withLock { self.generation }
@@ -444,9 +458,11 @@ final class SessionBox: UpstreamTransport, @unchecked Sendable {
     /// request is cancelled with the caller. Throws `.cancelled` without making a task if that
     /// session was already replaced or closed.
     private func start(_ request: URLRequest, generation: Int, followsRedirects: Bool) async throws -> UpstreamStream {
-        let receiver = StreamReceiver(followsRedirects: followsRedirects)
+        let receiver = StreamReceiver(followsRedirects: followsRedirects, silenceLimit: silenceLimit)
+        var request = request
+        request.timeoutInterval = Self.noLimit
         let response = try await withTaskCancellationHandler {
-            let started = lock.withLock { () -> Bool in
+            let started = lock.withLock { [request] () -> Bool in
                 guard let session, generation == self.generation else { return false }
                 return receiver.start { session.dataTask(with: request) }
             }
@@ -497,6 +513,7 @@ private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked
     private static let highWater = 1 << 20
 
     private let followsRedirects: Bool
+    private let silenceLimit: TimeInterval
     private let lock = NSLock()
     private var task: URLSessionDataTask?
     private var isCancelled = false
@@ -507,7 +524,14 @@ private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked
     private var headWaiter: CheckedContinuation<HTTPURLResponse, any Error>?
     private var bodyWaiter: CheckedContinuation<Data?, any Error>?
 
-    init(followsRedirects: Bool) { self.followsRedirects = followsRedirects }
+    /// When the current waiter began to wait. Time in which the player is not reading never counts.
+    private var waitingSince = DispatchTime.now()
+    private var isDeadlineArmed = false
+
+    init(followsRedirects: Bool, silenceLimit: TimeInterval) {
+        self.followsRedirects = followsRedirects
+        self.silenceLimit = silenceLimit
+    }
 
     /// Make and resume the task, unless already cancelled.
     func start(_ make: () -> URLSessionDataTask) -> Bool {
@@ -536,6 +560,7 @@ private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked
                 if let response { return .success(response) }
                 if let end { return .failure(Self.failure(end)) }
                 headWaiter = continuation
+                startWaiting()
                 return nil
             }
             if let ready { continuation.resume(with: ready) }
@@ -553,6 +578,7 @@ private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked
                     }
                     if let end { return end.map { nil } }
                     bodyWaiter = continuation
+                    startWaiting()
                     return nil
                 }
                 if let ready { continuation.resume(with: ready) }
@@ -560,6 +586,44 @@ private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked
         } onCancel: {
             cancel()
         }
+    }
+
+    /// Call with the lock held.
+    private func startWaiting() {
+        waitingSince = .now()
+        if !isDeadlineArmed { armDeadline() }
+    }
+
+    /// Call with the lock held. One check at a time is scheduled, however many pieces arrive.
+    private func armDeadline() {
+        isDeadlineArmed = true
+        DispatchQueue.global().asyncAfter(deadline: waitingSince + silenceLimit) { [weak self] in self?.checkDeadline() }
+    }
+
+    private func checkDeadline() {
+        lock.lock()
+        isDeadlineArmed = false
+        guard headWaiter != nil || bodyWaiter != nil else { return lock.unlock() }
+        guard waitingSince + silenceLimit <= .now() else {
+            armDeadline()
+            return lock.unlock()
+        }
+        let task = task
+        lock.unlock()
+        finish(.failure(URLError(.timedOut)))
+        task?.cancel()
+    }
+
+    /// The first end counts: cancelling a timed-out request ends it a second time.
+    private func finish(_ result: Result<Void, any Error>) {
+        lock.lock()
+        let end = end ?? result
+        self.end = end
+        let (head, body) = (headWaiter, bodyWaiter)
+        (headWaiter, bodyWaiter) = (nil, nil)
+        lock.unlock()
+        head?.resume(throwing: Self.failure(end))
+        body?.resume(with: end.map { nil })
     }
 
     private static func failure(_ end: Result<Void, any Error>) -> any Error {
@@ -604,15 +668,8 @@ private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        let result: Result<Void, any Error> = error.map { .failure($0) } ?? .success(())
-        lock.lock()
-        end = result
-        self.task = nil
-        let (head, body) = (headWaiter, bodyWaiter)
-        (headWaiter, bodyWaiter) = (nil, nil)
-        lock.unlock()
-        head?.resume(throwing: Self.failure(result))
-        body?.resume(with: result.map { nil })
+        lock.withLock { self.task = nil }
+        finish(error.map { .failure($0) } ?? .success(()))
     }
 }
 

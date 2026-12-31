@@ -297,7 +297,8 @@ Current invariants:
   retried only until the first media bytes arrive. After that a failure cuts the player's connection, so a
   partial segment never looks complete, and a session that went silent is replaced for the next request. A
   response without a length goes out in chunks. When the player reads slowly the upstream request is
-  suspended at about 1 MB unread, and when it leaves the request is cancelled.
+  suspended at about 1 MB unread, and when it leaves the request is cancelled. A server that stays silent for
+  20 seconds fails the request, but only while the proxy waits for it: a paused player costs nothing.
 - Every open of `MediaSessionProxy` owns its own listener, connections, handler tasks and upstream
   `URLSession`. Once `stop(generation:)` returns, no connection is served, no request goes to the
   server, running handlers are cancelled, open connections are closed and the session is
