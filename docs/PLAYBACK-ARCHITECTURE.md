@@ -345,6 +345,22 @@ adaptive bitrate is enabled, it may move among bounded transcode rungs below tha
 forward-buffer duration remains a hint, not a guarantee; a full server throttle window, a
 single-rendition copy stream, or AVPlayer's realized buffer is not itself an adaptive bitrate ladder.
 
+`AdaptiveBitratePolicy` keeps it from moving back and forth between two rungs (#821):
+
+- A rung it stepped down from has failed. That rung and higher ones need a known speed with 25% to
+  spare. The speed is unknown while nothing loads and whenever the stream comes from the app's local
+  proxy, so such a stream stays at the lower rung.
+- When a raised stream stalls, or fails or is refused by the server within three minutes, it goes
+  back down at once, without the 60-second pause between changes. That way back starts no pause
+  either, so a further stall can step down again. A step up needs room for two changes in the
+  ten-minute limit of four, so its way back always fits. A second outright failure shows its error,
+  and so do sign-in problems and an unconfirmed Emby stop.
+- Each step up that had to be undone doubles the wait before the next: 3 minutes, then 6, 12 and so on.
+
+Failed rungs belong to one film on one network. A quality the viewer picks clears them and the longer
+wait. Another network clears only the failed rungs, so a network that keeps changing can't cause
+bouncing either. Retry, seeks and track changes clear neither, because the connection may be the same.
+
 ### Paused sessions and session expiry
 
 AVPlayer's periodic timeline heartbeat does not fire while paused, and paused HLS stops
@@ -461,7 +477,7 @@ jumps cannot stack restarts. A jump still waiting when the new item loads carrie
 - Track, quality, explicit-Retry, and adaptive-bitrate replacements enter the controller through
   a typed `PlaybackRestartIntent`. Its value-only `PlaybackRestartPlan` is reason-specific: every
   intent resets the final target, rearms the startup-deadline retry, and tears down observers;
-  only `.explicitRetry` resets ABR during preparation. Any restart from the error overlay
+  only `.explicitRetry` lifts the ABR change limits during preparation. Any restart from the error overlay
   clears its diagnosis after the failed attempt’s cleanup succeeds.
 - Every intentional Plex in-place restart that supersedes a transcode (quality/audio
   reload, Retry, or final-target rebuild) stops the old job first. It waits up to two seconds for
