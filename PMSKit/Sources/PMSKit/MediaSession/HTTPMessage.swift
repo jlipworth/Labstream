@@ -119,7 +119,9 @@ struct HTTPBodyRest: Sendable {
     struct WrongLength: Error {}
 
     /// Length of the whole body, including the bytes already in `HTTPResponse.body`. Nil when the
-    /// server did not say. The body is then sent in chunks, whose end marker shows it is complete.
+    /// server did not say. The body is then sent in chunks, whose end marker follows once `next`
+    /// reports the end. `URLSession` also reports that for a chunked answer the server cut short by
+    /// closing the connection, so that one case cannot be told apart.
     let length: Int?
     /// The next bytes, or nil after the last.
     let next: @Sendable () async throws -> Data?

@@ -128,8 +128,7 @@ struct MediaSessionProxyStreamingTests {
     }
 
     /// Not here: a server that closes a chunked answer without its end marker. `URLSession` reports that
-    /// as complete, so neither the proxy nor a player on a direct connection can tell. The Emby and Plex
-    /// servers the probes use send a length with every segment.
+    /// as complete, so the proxy cannot tell. The probes print whether the real servers send a length.
     enum Cut: CaseIterable { case lengthThenClosed, lengthThenReset, chunkedThenReset }
 
     @Test("A server that fails halfway breaks the player's response, without a second request",

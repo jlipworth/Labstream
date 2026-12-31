@@ -609,14 +609,13 @@ private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked
             return lock.unlock()
         }
         let task = task
-        lock.unlock()
-        finish(.failure(URLError(.timedOut)))
+        finishAndUnlock(.failure(URLError(.timedOut)))
         task?.cancel()
     }
 
-    /// The first end counts: cancelling a timed-out request ends it a second time.
-    private func finish(_ result: Result<Void, any Error>) {
-        lock.lock()
+    /// Call with the lock held, so that nothing can arrive between a decision to end and the end. The
+    /// first end counts: cancelling a timed-out request ends it a second time.
+    private func finishAndUnlock(_ result: Result<Void, any Error>) {
         let end = end ?? result
         self.end = end
         let (head, body) = (headWaiter, bodyWaiter)
@@ -668,8 +667,9 @@ private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        lock.withLock { self.task = nil }
-        finish(error.map { .failure($0) } ?? .success(()))
+        lock.lock()
+        self.task = nil
+        finishAndUnlock(error.map { .failure($0) } ?? .success(()))
     }
 }
 

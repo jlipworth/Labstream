@@ -136,11 +136,11 @@ struct ProxiedStreamPauseTests {
             HTTPResponse(status: 200, reason: "OK", headers: [("Content-Type", "video/mp2t")], body: Data(repeating: 7, count: size))
         }
         defer { origin.stop() }
-        let box = SessionBox(config: PlexSessionConfiguration.mediaUpstream(timeout: 1), delegate: nil)
+        let box = SessionBox(config: PlexSessionConfiguration.mediaUpstream(timeout: 2), delegate: nil)
         defer { box.close() }
         let stream = try await box.makeAttempt().start(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/0.ts")!), true)
         var count = try #require(try await stream.next()).count
-        try await Task.sleep(for: .seconds(4))
+        try await Task.sleep(for: .seconds(5))
         while let piece = try await stream.next() { count += piece.count }
         #expect(count == size)
     }
@@ -157,11 +157,13 @@ struct ProxiedStreamPauseTests {
         defer { origin.stop() }
         let box = SessionBox(config: PlexSessionConfiguration.mediaUpstream(timeout: 0.5), delegate: nil)
         defer { box.close() }
+        let received = TestLockedBox(0)
         let error = await #expect(throws: URLError.self) {
             let stream = try await box.makeAttempt().start(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/0.ts")!), true)
-            while try await stream.next() != nil {}
+            while let piece = try await stream.next() { received.withValue { $0 += piece.count } }
         }
         #expect(error?.code == .timedOut)
+        #expect(received.value == (afterFirstBytes ? 1 : 0))
         // The request itself has ended too, so the server sees the connection close.
         #expect(await eventually { origin.openConnectionCount == 0 })
         for index in 0..<(await gate.startedCount) { await gate.succeed(at: index, with: ()) }
