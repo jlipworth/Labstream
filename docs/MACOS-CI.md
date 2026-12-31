@@ -30,27 +30,52 @@ these files and `.woodpecker/codecs.yml` with `scripts/validate-macos-pipeline.p
 
 ## What the job proves
 
-`scripts/ci-macos-apple-platforms.sh` performs:
+`scripts/ci-macos-apple-platforms.sh` checks one commit, one platform at a time:
 
-1. a Darwin/arm64, disk-space, Xcode, visionOS SDK, and iOS SDK preflight;
-2. an unsigned visionOS Simulator build of the `Labstream` scheme;
-3. an unsigned iOS Simulator build of `LabstreamMobile`, the universal
-   iPhone/iPad application target;
-4. the PMSKit unit suite (`--no-parallel`) with an isolated SwiftPM scratch
-   directory, skipping the live probes (`--skip 'Live.*ProbeTests'`) like the
-   [core validation command](DEVELOPMENT.md#core-validation-commands).
+| Platform | App build | App-hosted tests |
+| --- | --- | --- |
+| `pmskit` | – | The package's own tests, without the live probes |
+| `visionos` | `Labstream` | None exist yet |
+| `macos` | `LabstreamMac` | On the Mac itself |
+| `iphone` | `LabstreamMobile`, for iPhone and iPad | On an iPhone simulator |
+| `tvos` | `LabstreamTV` | On an Apple TV simulator |
 
-Each Xcode action receives its own DerivedData directory and `.xcresult`
-bundle. Logs, toolchain facts, and result bundles are written beneath
-`build/ci-macos/<run>/evidence`. DerivedData and SwiftPM build state are removed
-through an exit/signal trap; the evidence remains for bounded collection by
-the CI system. Each log is tail-truncated to `MACOS_CI_MAX_LOG_MB` (default
-10), and any `.xcresult` larger than `MACOS_CI_MAX_RESULT_MB` (default 250) is
-deleted and fails the run. `MACOS_CI_OUTPUT_DIR` overrides the run's evidence
-directory. The Woodpecker workflow sets `MACOS_CI_ARTIFACT_ROOT` to the
-runner-owned persistent artifact directory. Runs older than seven days are
-deleted and at most ten runs are retained. These defaults can be tightened with
-`MACOS_CI_RETENTION_DAYS` and `MACOS_CI_MAX_RUNS`.
+- **Same commands as elsewhere.** The builds and tests are lanes of `scripts/native-test-matrix.py`, with
+  the usual [time limits](TESTING-STRATEGY.md#time-limits-for-test-runs). A build may take 15 minutes.
+- **One turn.** The run holds the [Xcode lease](DEVELOPMENT.md#shared-xcode-host-lease) from start to end, or
+  uses its caller's.
+- **One simulator.** It sets up this checkout's own simulator, boots it only when no other one is on, and
+  shuts it down before it goes on. It deletes a simulator that it created itself.
+- **Every result.** A failure doesn't stop the other platforms. The run ends with one table, also saved as
+  `summary.txt`. It exits with 1 when anything failed or was skipped, or when no test passed in a test run.
+  The table counts single tests that were skipped, but they don't fail the run.
+
+## Check main on a shared Mac
+
+After a batch of merges, run this from a clean checkout of `main`. It waits for its turn.
+
+```bash
+./scripts/ci-macos-apple-platforms.sh
+```
+
+Choose platforms to repeat a failure or to keep the turn short. `--platform` also takes a comma-separated list:
+
+```bash
+./scripts/ci-macos-apple-platforms.sh --platform macos --platform iphone
+```
+
+It needs 100 GB free by default. Set `MACOS_CI_MIN_FREE_GB` on a Mac with less.
+
+## Evidence and cleanup
+
+Logs, toolchain facts and the test runs' `.xcresult` bundles go to `build/ci-macos/<run>/evidence`. Build
+output is removed after each platform and when the run is interrupted. If the script is killed before it can
+do that, the next run removes it. The PMSKit tests build in `PMSKit/.build`, as they do outside CI. Each log
+is cut to its last `MACOS_CI_MAX_LOG_MB` (default 10), and an `.xcresult` larger than
+`MACOS_CI_MAX_RESULT_MB` (default 250) is deleted and fails the run. `MACOS_CI_OUTPUT_DIR` overrides the
+run's evidence directory. The Woodpecker workflow sets `MACOS_CI_ARTIFACT_ROOT` to the runner-owned
+persistent artifact directory. Runs there older than seven days are deleted and at most ten are retained.
+These defaults can be tightened with `MACOS_CI_RETENTION_DAYS` and `MACOS_CI_MAX_RUNS`.
 
 This is deliberately runner-local retention, not a claim that Woodpecker has a
 built-in artifact store. Off-host upload remains disabled until an existing
@@ -59,9 +84,11 @@ backend would also need a trusted uploader executable installed on the host;
 no storage secrets belong in this repository.
 
 The workflow never requests signing, provisioning, a developer identity,
-physical devices, TestFlight, or App Store access. It also does not boot a
-simulator. Simulator launch smoke, artifact upload behavior, cancellation
-behavior, and cleanup must be validated after the physical runner exists.
+physical devices, TestFlight, or App Store access.
+
+The app-hosted tests have not run on an enrolled agent yet. They start the real Mac app and simulators, so
+the agent may need a logged-in desktop session, as for [codec playback](#codec-playback). Simulator use,
+cancellation and cleanup must be validated there before the lane is used routinely.
 
 ## Codec playback
 
@@ -90,7 +117,7 @@ The runner-provisioning repository owns:
 
 - Xcode 27.1 or newer and its first-launch components (the iOS 27.1 SDK is required for the
   iPhone Duo layout; visionOS, tvOS and macOS still build on the bundled 27.0 SDKs);
-- current iOS/iPadOS and visionOS simulator SDKs/runtimes;
+- current iOS/iPadOS, tvOS and visionOS simulator SDKs, and iOS and tvOS runtimes for the app-hosted tests;
 - Git, Swift, Xcode Command Line Tools, and at least 100 GB free space;
 - the Woodpecker agent and mandatory labels;
 - one-workflow concurrency and workspace retention limits.

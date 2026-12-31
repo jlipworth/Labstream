@@ -381,10 +381,11 @@ It ends a hung step with an error, but can't say which test was running.
 
 [Native macOS CI](MACOS-CI.md) uses enrolled, labelled agents. The three pipelines run
 only on manual builds of `main`. Never run fork pull requests on these agents. `macos.yml`
-builds unsigned visionOS and iOS/iPadOS apps and tests PMSKit. `tla.yml` runs the default
+tests PMSKit, builds all four apps unsigned and runs the app-hosted tests on Mac, iPhone and
+Apple TV. [The same script](MACOS-CI.md#check-main-on-a-shared-mac) checks `main` on a shared Mac
+after a batch of merges. `tla.yml` runs the default
 TLA+ tier and drift check with Homebrew `openjdk`. Setting `CODEC_SET` selects `codecs.yml`
-and skips the other two. App-hosted tests, simulator smoke and host Mac smoke remain local
-checks.
+and skips the other two. UI tests, simulator smoke and host Mac smoke remain local checks.
 
 ## Simulator checks
 
