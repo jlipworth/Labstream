@@ -163,19 +163,22 @@ maintain.
 A suite is picked when it, or a helper in its file, names:
 
 - a top-level type or function with changed lines, or
-- a type together with one of its methods that leads to the change. For example, no app test names
-  `DownloadLifecycleReducer`, but many call `DownloadStore.reconcile`, which uses it.
+- a type together with one of its methods or properties that leads to the change. For example, no
+  app test names `DownloadLifecycleReducer`, but many call `DownloadStore.reconcile`, which uses it.
 
 **The early check never replaces the full lanes.** It can miss a suite, for example one that reaches
-the change through two other types. The plan also says when it can't help:
+the change through two other types or only through an initializer. The plan also says when it can't
+help:
 
-- **Too many:** more than half of the suites use the change. Run the full lane it names.
-- **None found**, or a file is **not traced:** only the full lanes cover that change. This is normal
-  for project settings, resources and extensions of system types.
+- **Too many:** more than half of the suites match. Run the full lane it names.
+- **No suite found**, listed per file: only the full lanes cover that change. This is normal for
+  project settings, resources and much of the interface code.
+- **Only partly traced:** some changed code has no name to follow, such as an extension of a system
+  type. Suites may be missing.
 
-Each suite is listed once, on `macos-hosted` if it runs there, because that lane needs no simulator.
-Suites that run only on a simulator get a second command. `--changed-file` counts the whole file as
-changed, so it usually picks more suites than a comparison of commits.
+Suites found on `macos-hosted` are listed there, because that lane needs no simulator. A suite gets a
+second command only if just its iPhone or Apple TV code uses the change. `--changed-file` counts the
+whole file as changed, so it usually picks more suites than a comparison of commits.
 
 `--suite` limits any hosted lane in the same way:
 

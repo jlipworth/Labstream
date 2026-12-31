@@ -46,7 +46,7 @@ class SelectionTests(unittest.TestCase):
         found = self.pick(everything(REDUCER))
         self.assertEqual(found.suites, ["ReconcileTests"])
         self.assertEqual(found.available, {"ReconcileTests", "RenameTests", "TextTests"})
-        self.assertEqual(found.untraced, [])
+        self.assertEqual((found.reached, found.unclear), ({REDUCER}, set()))
 
     def test_only_suites_that_the_platform_compiles_are_picked(self):
         self.assertEqual(self.pick(everything(REDUCER), "macOS").suites, ["MacTests", "ReconcileTests"])
@@ -61,10 +61,31 @@ class SelectionTests(unittest.TestCase):
         sources = {**SOURCES, "LabstreamTests/GoneTests.swift": "struct GoneTests {\n @Test func a() { Gone() }\n}\n"}
         self.assertEqual(affected.select(sources, {STORE: change}, "iOS").suites, ["GoneTests"])
 
-    def test_an_extension_of_a_system_type_is_reported_as_not_traced(self):
+    def test_a_stored_property_leads_to_the_change_but_a_local_variable_does_not(self):
+        path = "Labstream/Shared/Log.swift"
+        for body, expected in (("static let shared = Reducer()\n    func log() { shared.add() }", ["LogTests"]),
+                               ("func other() { let log = Reducer() }", [])):
+            sources = {**SOURCES, path: f"enum Log {{\n    {body}\n}}\n",
+                       "LabstreamTests/LogTests.swift": "struct LogTests {\n @Test func a() { Log.log() }\n}\n"}
+            found = affected.select(sources, everything(REDUCER), "iOS").suites
+            self.assertEqual([name for name in found if name == "LogTests"], expected)
+
+    def test_each_file_that_reaches_no_suite_is_reported(self):
+        unused = "PMSKit/Sources/PMSKit/Unused.swift"
+        text = "struct Unused {\n}\n"
+        changes = {**everything(REDUCER), unused: affected.Change(new=text, new_lines=None)}
+        found = affected.select({**SOURCES, unused: text}, changes, "iOS")
+        self.assertEqual((found.suites, found.unclear), (["ReconcileTests"], {unused}))
+
+    def test_a_global_above_a_type_does_not_belong_to_it(self):
+        text = "let limit = 1\n@MainActor\nstruct Below {\n}\n"
+        self.assertEqual(affected._touched(text, {1}, {"Below"}), (set(), True))
+        self.assertEqual(affected._touched(text, {2}, {"Below"}), ({"Below"}, False))
+
+    def test_an_extension_of_a_system_type_is_reported_as_unclear(self):
         change = affected.Change(SOURCES[STORE], SOURCES[STORE], set(), {7})
         found = self.pick({STORE: change})
-        self.assertEqual((found.suites, found.untraced), ([], [STORE]))
+        self.assertEqual((found.suites, found.unclear), ([], {STORE}))
 
     def test_a_changed_suite_picks_itself(self):
         self.assertIn("RenameTests", self.pick(everything("LabstreamTests/OtherTests.swift")).suites)
@@ -72,14 +93,18 @@ class SelectionTests(unittest.TestCase):
     def test_conditions(self):
         for condition, platform, expected in (
             ("!os(tvOS)", "tvOS", False), ("os(iOS) || os(visionOS)", "iOS", True),
-            ("DEBUG && !os(macOS)", "macOS", False), ("canImport(UIKit)", "macOS", True),
-            ("compiler(>=6.0)", "iOS", True), ("os(macOS) // Mac", "iOS", True),
+            ("DEBUG && !os(macOS)", "macOS", False), ("canImport(UIKit)", "macOS", None),
+            ("!canImport(FoundationNetworking)", "iOS", None), ("compiler(>=6.0)", "iOS", None),
+            ("os(tvOS) && !canImport(UIKit)", "iOS", False), ("LABSTREAM_HANGING_TESTS", "macOS", False),
+            ("DEBUG && (os(macOS) || SIGNAL_LAB_HOST)", "macOS", True), ("!SIGNAL_LAB_HOST", "iOS", True),
         ):
             with self.subTest(condition=condition):
                 self.assertEqual(affected._holds(condition, platform), expected)
         text = "#if os(macOS)\na\n#elseif os(iOS)\nb\n#else\nc\n#endif\nd"
         self.assertEqual(affected.for_platform(text, "iOS").split(), ["b", "d"])
         self.assertEqual(affected.for_platform(text, "tvOS").split(), ["c", "d"])
+        unknown = "#if canImport(A)\na\n#elseif os(iOS)\nb\n#else\nc\n#endif"
+        self.assertEqual(affected.for_platform(unknown, "iOS").split(), ["a", "b"])
 
     def test_the_real_sources_are_read_completely(self):
         """A brace that is matched wrongly would hide every declaration after it."""
@@ -139,6 +164,14 @@ class EarlyCheckTests(unittest.TestCase):
         self.assertEqual(first["command"][:5],
                          ["scripts/native-test-matrix.py", "full", "--run", "--lane", "macos-hosted"])
 
+    def test_a_suite_the_mac_lane_did_not_pick_is_left_for_a_simulator_lane(self):
+        # The iOS half of this suite uses a layout that the Mac app doesn't compile.
+        check = self.check("--changed-file", "Labstream/Shared/Player/PlayerChromeComponents.swift")
+        lanes = {run["lane"]: run for run in check["runs"]}
+        self.assertNotIn("PlaybackTransportStatusStateTests", lanes["macos-hosted"]["suites"])
+        self.assertIn("PlaybackTransportStatusStateTests", lanes["mobile-hosted"]["suites"])
+        self.assertIn("--iphone-sim-id", lanes["mobile-hosted"]["command"])
+
     def test_too_many_suites_name_the_full_lane(self):
         run = self.check("--changed-file", "LabstreamTests/TestSupport.swift")["runs"][0]
         self.assertTrue(run["too_many"])
@@ -148,7 +181,7 @@ class EarlyCheckTests(unittest.TestCase):
     def test_files_that_cannot_be_traced_name_the_full_lanes(self):
         text = self.plan("--changed-file", "Config/Example.xcconfig")
         self.assertIn("no hosted suite was found", text)
-        self.assertIn("not traced to any suite, only the full lanes cover it: Config/Example.xcconfig", text)
+        self.assertIn("no suite found, only the full lanes cover it: Config/Example.xcconfig", text)
         self.assertNotIn("early check", self.plan("--changed-file", "docs/README.md"))
 
 
@@ -189,7 +222,7 @@ class SuiteRunTests(unittest.TestCase):
         self.assertEqual(self.run_suites([], "--suite", "MovieVersionCollapserTests", code=65)[0], 65)
 
     def test_an_unknown_or_uncompiled_suite_never_starts_a_run(self):
-        for name in ("NoSuchTests", "CinemaAppRoutingTests", "DebugPlexBrowseProbeTests"):
+        for name in ("NoSuchTests", "CinemaAppRoutingTests", "DebugPlexBrowseProbeTests", "TestLimitXCTestHang"):
             status, errors, command = self.run_suites([], "--suite", name)
             self.assertEqual((status, command), (2, None))
             self.assertIn(name, errors)

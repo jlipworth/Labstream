@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field
 from functools import cache
+from itertools import product
 from pathlib import Path
 import re
 import subprocess
@@ -24,6 +25,7 @@ WORD = re.compile(r"\w+")
 LITERAL = re.compile(r'#"(?:.|\n)*?"#|"""(?:.|\n)*?"""|"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*(?:.|\n)*?\*/')
 DECLARATION = re.compile(r"(?<!import )\b(struct|class|enum|actor|protocol|extension|typealias|func)\s+(\w+)")
 MEMBER = re.compile(r"\bfunc\s+(\w+)|\bvar\s+(\w+)[^=\n{]*(?=\{)")
+STORED = re.compile(r"\b(?:let|var)\s+(\w+)([^\n]*)")
 TEST = re.compile(r"@Test\b|\bfunc\s+test\w*\s*\(\s*\)")
 HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
@@ -50,7 +52,8 @@ class Change:
 class Selection:
     suites: list[str]
     available: set[str]
-    untraced: list[str]  # Changed files with code that belongs to no named declaration.
+    reached: set[str]  # Changed files that led to a suite.
+    unclear: set[str]  # Changed files that didn't, or whose changes are partly outside any named declaration.
 
 
 def is_source(path: str) -> bool:
@@ -115,19 +118,19 @@ def without_literals(text: str) -> str:
 
 def for_platform(text: str, platform: str) -> str:
     """Blank the `#if` branches that this platform's Debug build leaves out."""
-    lines, stack = [], []  # Per open #if: whether this branch is on, and whether any was so far.
+    lines, stack = [], []  # Per open #if: whether this branch is kept, and whether one surely was compiled.
     for line in text.split("\n"):
         word, _, condition = line.strip().partition(" ")
         if word == "#if":
-            on = _holds(condition, platform)
-            stack.append((on, on))
+            holds = _holds(condition, platform)
+            stack.append((holds is not False, holds is True))
         elif word in ("#elseif", "#else") and stack:
-            taken = stack[-1][1]
-            on = not taken and (word == "#else" or _holds(condition, platform))
-            stack[-1] = (on, taken or on)
+            holds = word == "#else" or _holds(condition, platform)
+            done = stack[-1][1]
+            stack[-1] = (not done and holds is not False, done or holds is True)
         elif word == "#endif" and stack:
             stack.pop()
-        elif all(on for on, _ in stack):
+        elif all(kept for kept, _ in stack):
             lines.append(line)
             continue
         lines.append("")
@@ -138,18 +141,28 @@ def compiled(text: str, platform: str) -> str:
     return for_platform(without_literals(text), platform)
 
 
-def _holds(condition: str, platform: str) -> bool:
+def _holds(condition: str, platform: str) -> bool | None:
+    """Whether a condition is true, or None when the source alone can't tell."""
     condition = re.sub(r"\bos\((\w+)\)", lambda m: str(m[1] == platform), condition)
-    condition = re.sub(r"\btargetEnvironment\(\w+\)", str(platform != "macOS"), condition)
-    # Keep code behind any other condition. Too many suites is better than too few.
-    condition = re.sub(r"\b(?!True\b|False\b)\w+(?:\([^)]*\))?", "True", condition)
-    condition = condition.replace("&&", " and ").replace("||", " or ").replace("!", " not ")
-    if re.sub(r"\b(True|False|and|or|not)\b|[()\s]", "", condition):
-        return True
-    try:
-        return bool(eval(condition.strip(), {"__builtins__": {}}))  # Only the words checked above.
+    unknown = []
+
+    def replace(match: re.Match[str]) -> str:
+        if match[0] in ("True", "False"):
+            return match[0]
+        if "(" not in match[0]:  # A flag. DEBUG is the only one that hosted lanes set.
+            return str(match[0] in ("DEBUG", "true"))
+        unknown.append(match[0])  # For example canImport(UIKit).
+        return f"u[{len(unknown) - 1}]"
+    condition = re.sub(r"\b[A-Za-z_]\w*(?:\([^)]*\))?", replace, condition)
+    condition = condition.replace("&&", " and ").replace("||", " or ").replace("!", " not ").strip()
+    if re.sub(r"\b(?:True|False|and|or|not)\b|\bu\[\d+\]|[()\s]", "", condition):
+        return None
+    try:  # Only the words checked above are left to evaluate.
+        results = {bool(eval(condition, {"__builtins__": {}, "u": values}))
+                   for values in product((True, False), repeat=len(unknown))}
     except SyntaxError:
-        return True
+        return None
+    return results.pop() if len(results) == 1 else None
 
 
 def _block_end(text: str, start: int) -> int:
@@ -170,9 +183,10 @@ def declarations(text: str) -> list[Declaration]:
             at = len(text) if at < 0 else at
         else:
             at = _block_end(text, match.end())
-        # Attributes and modifiers above belong to it, for example @Suite(...).
-        start = max(text.rfind("}", 0, match.start()), text.rfind("\n\n", 0, match.start())) + 1
-        start += len(text[start:]) - len(text[start:].lstrip())
+        # Attributes on the lines above belong to it, for example @Suite(...).
+        start = text.rfind("\n", 0, match.start()) + 1
+        while (above := text.rfind("\n", 0, max(start - 1, 0)) + 1) < start and text[above:start].lstrip()[:1] == "@":
+            start = above
         found.append(Declaration(match[1], match[2], text.count("\n", 0, start) + 1,
                                  text.count("\n", 0, at) + 1, text[start:at]))
     return found
@@ -192,26 +206,50 @@ def _touched(text: str, lines: set[int] | None, known: set[str]) -> tuple[set[st
     return names, bool(rest)
 
 
-def _callers(sources: dict[str, str], changed: set[str], known: set[str]) -> dict[str, set[str]]:
+@cache
+def _words(text: str) -> frozenset[str]:
+    return frozenset(WORD.findall(text))
+
+
+@cache
+def _members(text: str) -> tuple[frozenset[str], list[tuple[str, set[str]]]]:
+    """The types in a file, and its methods and properties with the words each one uses."""
+    types, members = set(), []
+    for declaration in declarations(text):
+        if declaration.kind in ("protocol", "typealias"):
+            continue
+        body = declaration.text
+        members += [(match[1] or match[2], set(WORD.findall(body, match.end(), _block_end(body, match.end()))))
+                    for match in MEMBER.finditer(body)]
+        if declaration.kind != "func":
+            types.add(declaration.name)
+            members += [(match[1], set(WORD.findall(match[2]))) for match in STORED.finditer(_outer(body))]
+    return frozenset(types), members
+
+
+def _outer(body: str) -> str:
+    """The body of a type without what is inside its methods and nested types."""
+    parts, depth, at = [], 0, 0
+    for match in re.finditer(r"[{}]", body):
+        if depth == 1:
+            parts.append(body[at:match.start()])
+        depth += 1 if match[0] == "{" else -1
+        at = match.end()
+    return "\n".join(parts)
+
+
+def _callers(code: dict[str, str], changed: set[str], known: set[str]) -> dict[str, set[str]]:
     """Members that lead to a changed declaration, by type. Follows calls within each file."""
     found: dict[str, set[str]] = defaultdict(set)
-    for text in sources.values():
-        if changed.isdisjoint(WORD.findall(text)):
+    for path, text in code.items():
+        if path.startswith(TESTS) or changed.isdisjoint(_words(text)):
             continue
-        members, types = [], set()
-        for declaration in declarations(text):
-            if declaration.kind in ("protocol", "typealias"):
-                continue
-            if declaration.name in known and declaration.kind != "func":
-                types.add(declaration.name)
-            body = declaration.text
-            members += [(match[1] or match[2], set(WORD.findall(body, match.end(), _block_end(body, match.end()))))
-                        for match in MEMBER.finditer(body)]
+        types, members = _members(text)
         reached: set[str] = set()
         while more := {name for name, words in members
                        if name not in reached and not words.isdisjoint(changed | reached)}:
             reached |= more
-        for name in types:
+        for name in types & known:
             found[name] |= reached
     return found
 
@@ -240,20 +278,22 @@ def select(sources: dict[str, str], changes: dict[str, Change], platform: str) -
     """Pick suites for one test target, from the sources that target and its app compile."""
     code = {path: compiled(text, platform) for path, text in sources.items()}
     known = {d.name for text in code.values() for d in declarations(text) if d.kind != "extension"}
-    changed: set[str] = set()
-    untraced = []
-    for path, change in sorted(changes.items()):
+    available = suites(code)
+    picked: set[str] = set()
+    reached, unclear = set(), set()
+    for path, change in changes.items():
         old, new = compiled(change.old, platform), compiled(change.new, platform)
         gone = {d.name for d in declarations(old) if d.kind != "extension"}
         old_names, old_rest = _touched(old, change.old_lines, known | gone)
         new_names, new_rest = _touched(new, change.new_lines, known)
-        changed |= old_names | new_names
-        if old_rest or new_rest:
-            untraced.append(path)
-    callers = _callers({path: text for path, text in code.items() if not path.startswith(TESTS)},
-                       changed, known)
-    available = suites(code)
-    picked = [name for name, words in available.items()
-              if name in changed or not words.isdisjoint(changed)
-              or any(name in words and not words.isdisjoint(members) for name, members in callers.items())]
-    return Selection(sorted(picked), set(available), untraced)
+        changed = old_names | new_names
+        callers = _callers(code, changed, known)
+        found = {name for name, words in available.items()
+                 if name in changed or not words.isdisjoint(changed)
+                 or any(name in words and not words.isdisjoint(members) for name, members in callers.items())}
+        picked |= found
+        if found:
+            reached.add(path)
+        if old_rest or new_rest or changed and not found:
+            unclear.add(path)
+    return Selection(sorted(picked), set(available), reached, unclear)

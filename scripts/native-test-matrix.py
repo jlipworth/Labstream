@@ -229,9 +229,9 @@ def early_check(manifest: dict[str, Any], names: list[str], changed: list[str], 
     """The hosted suites that use the changed code, to run before the full lanes in the plan."""
     hosted = [name for name in names if manifest["lanes"][name]["kind"] == "hosted"
               and manifest["lanes"][name].get("status", "ready") == "ready"]
-    # The Mac lane goes first, because it needs no simulator. The others add only what it lacks.
+    # The Mac lane goes first, because it needs no simulator. The others add only what it didn't pick.
     hosted.sort(key=lambda name: manifest["lanes"][name].get("simulator") is not None)
-    runs, covered = [], set()
+    runs, covered, reached, unclear = [], set(), set(), set()
     untraced = {path for path in changed if path not in changes and not path.startswith("PMSKit/Tests/")
                 and set(affected_lanes(manifest, [path])) & set(hosted)}
     for name in hosted:
@@ -239,10 +239,11 @@ def early_check(manifest: dict[str, Any], names: list[str], changed: list[str], 
         mine = lane_sources(manifest, name, sources)
         paths = lane_sources(manifest, name, changes)
         found = affected_suites.select(mine, paths, lane_platform(lane))
-        untraced.update(found.untraced)
+        reached |= found.reached
+        unclear |= found.unclear
         skipped = lane_suites(lane, "-skip-testing:")
         suites = [suite for suite in found.suites if suite not in covered | skipped]
-        covered |= found.available
+        covered.update(found.suites)
         if not suites:
             continue
         run = {"lane": name, "suites": suites, "total": len(found.available - skipped)}
@@ -256,7 +257,8 @@ def early_check(manifest: dict[str, Any], names: list[str], changed: list[str], 
                 *(part for suite in suites for part in ("--suite", suite)),
             ]
         runs.append(run)
-    return {"runs": runs, "untraced": sorted(untraced), "full_lanes": hosted}
+    return {"runs": runs, "no_suite": sorted(untraced | unclear - reached),
+            "partly_traced": sorted(unclear & reached), "full_lanes": hosted}
 
 
 def print_early_check(check: dict[str, Any]) -> None:
@@ -265,15 +267,17 @@ def print_early_check(check: dict[str, Any]) -> None:
         return
     print("early check (can miss a suite, so the full lanes above still have to run):")
     for run in check["runs"]:
-        count = f"{len(run['suites'])} of {run['total']} suites use the changed code"
+        count = f"{len(run['suites'])} of {run['total']} suites for the changed code"
         if run["too_many"]:
             print(f"- {run['lane']}: {count}. Too many to pick from, so run {run['lane']} in full.")
         else:
             print(f"- {run['lane']}: {count}: {shlex.join(run['command'])}")
     if not check["runs"]:
         print(f"- no hosted suite was found for this change. Run in full: {full}")
-    for path in check["untraced"]:
-        print(f"- not traced to any suite, only the full lanes cover it: {path}")
+    for path in check["no_suite"]:
+        print(f"- no suite found, only the full lanes cover it: {path}")
+    for path in check["partly_traced"]:
+        print(f"- only partly traced, so suites may be missing: {path}")
 
 
 def lane_platform(lane: dict[str, Any]) -> str:
@@ -372,7 +376,9 @@ def read_sources(args: argparse.Namespace) -> tuple[dict[str, str], dict[str, af
             paths = {path.removeprefix("./") for path in args.changed_file}
             return sources, {path: affected_suites.Change(new=sources[path], new_lines=None)
                              for path in sorted(paths & sources.keys())}
-        head = None if args.include_working_tree else args.head
+        # The files on disk belong to HEAD, not to another commit named by --head.
+        ids = [affected_suites.git(REPO_ROOT, "rev-parse", name) for name in ("HEAD", args.head)]
+        head = None if args.include_working_tree and ids[0] == ids[1] else args.head
         return (affected_suites.read_sources(REPO_ROOT, head),
                 affected_suites.read_changes(REPO_ROOT, args.base, head))
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
