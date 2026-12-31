@@ -6,7 +6,8 @@ import Testing
 @testable import PMSKit
 
 /// Runs the real `MediaSessionProxy` against a real Emby or Plex server with a plain HTTP client:
-/// is the media passed through unchanged, and does `stop` end everything (#533, #534)?
+/// is the media passed through unchanged, does it arrive in time on a slow connection (#822), and does
+/// `stop` end everything (#533, #534)?
 ///
 /// OPT-IN, like every live probe: without the server variables it prints a skip line. Run it with
 /// `scripts/live-probe.sh [--fixtures] proxy-emby` or `proxy-plex`. It starts conversions under its own
@@ -175,7 +176,21 @@ struct LiveProxyStopProbeTests {
             #expect(observer.count == released, "re-opening after a stop released a session")
         }
 
-        // 3. Stop with a request running and open again with no pause at all.
+        // 3. A segment that takes longer than the 3 seconds AVPlayer waits for a first byte.
+        let whole = try await get(direct.segments[start], headers: headers)
+        relay.limit(bytesPerSecond: Double(whole.count) / 4.5)
+        let slowPlaylist = try await Playlist.load(handle.localURL)
+        for (route, url, sent) in [("direct", try #require(relay.route(direct.segments[start])), headers),
+                                   ("proxied", slowPlaylist.segments[start], [:])] {
+            let slow = try await timedGet(url, headers: sent)
+            print(">>> \(label) slow \(route): first byte after \(slow.first), complete after \(slow.total), \(slow.bytes) bytes")
+            #expect(slow.total > .seconds(3), "the connection was not slow enough to show anything")
+            #expect(slow.first < .seconds(3), "\(route): AVPlayer would have given up")
+            #expect(slow.bytes > 2_000)
+        }
+        relay.limit(bytesPerSecond: nil)
+
+        // 4. Stop with a request running and open again with no pause at all.
         let busy = handle.localURL
         let running = Task { try await get(busy) }
         await proxy.stop(generation: handle.generation)
@@ -195,6 +210,22 @@ struct LiveProxyStopProbeTests {
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         return data
+    }
+
+    private static func timedGet(_ url: URL, headers: [String: String]) async throws
+        -> (first: Duration, total: Duration, bytes: Int) {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        request.allHTTPHeaderFields = headers
+        let clock = ContinuousClock(), start = clock.now
+        let (stream, response) = try await URLSession.shared.bytes(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        var first: Duration?
+        var bytes = 0
+        for try await _ in stream {
+            if first == nil { first = clock.now - start }
+            bytes += 1
+        }
+        return (try #require(first), clock.now - start, bytes)
     }
 
     private struct Playlist {
@@ -269,11 +300,14 @@ private final class CountingRelay: @unchecked Sendable {
     private let lock = NSLock()
     private var log: [Request] = []
     private var holdAfter: Int?
+    private var bytesPerSecond: Double?
     private let listener: NWListener
     private let server: NWEndpoint
 
     var requests: [Request] { lock.withLock { log } }
     func hold(afterBytes bytes: Int?) { lock.withLock { holdAfter = bytes } }
+    /// Slow each connection down to this speed. Nil removes the limit.
+    func limit(bytesPerSecond speed: Double?) { lock.withLock { bytesPerSecond = speed } }
 
     private init(server: NWEndpoint) throws {
         self.server = server
@@ -358,7 +392,8 @@ private final class CountingRelay: @unchecked Sendable {
                                  completion: .contentProcessed { _ in link.client.cancel() })
                 link.server.cancel()
             } else if !held {
-                pumpResponses(link)
+                let pause = lock.withLock { bytesPerSecond.map { Double(data?.count ?? 0) / $0 } ?? 0 }
+                if pause > 0 { queue.asyncAfter(deadline: .now() + pause) { self.pumpResponses(link) } } else { pumpResponses(link) }
             }
         }
     }
