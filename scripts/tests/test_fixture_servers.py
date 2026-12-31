@@ -122,6 +122,8 @@ class RevisionTests(unittest.TestCase):
                                        ("fixture_media.py", '"-nostdin", ', '"-nostdin", "-bitexact", '),
                                        ("fixture_media.py", "Synthetic catalog entry.", "Catalog entry."),
                                        ("fixture_media.py", 'b"free", index', 'b"free", index + 1'),
+                                       ("fixture_media.py", '    shutil.rmtree(root / "work")\n', '    shutil.rmtree(root / "work")\n    (root / "Empty").mkdir()\n'),
+                                       ("fixture_media.py", '    shutil.rmtree(root / "work")\n', '    shutil.rmtree(root / "work")\n    os.utime(root / "Movies", (0, 0))\n'),
                                        ("fixture-servers.py", "jellyfin/jellyfin:12.4@", "jellyfin/jellyfin:12.5@")]):  # Its FFmpeg encodes.
             with self.subTest(edit):
                 self.assertEqual([backend for backend in before if after[backend] == before[backend]], [])
@@ -132,6 +134,9 @@ class RevisionTests(unittest.TestCase):
                  ({"plex"}, "fixture-servers.py", '"-e", "TZ=UTC"', '"-e", "TZ=CET"'),
                  ({"plex"}, "fixture_media.py", '"Movie Night"', '"Film Night"'),
                  (both, "fixture-servers.py", 'PASSWORD = "fixture", ', 'PASSWORD = "tester", '),
+                 (both | {"plex"}, "fixture-servers.py", "{root}:/media:ro", "{root}:/media"),
+                 (both | {"plex"}, "fixture-servers.py", ":/config/.", ":/config/data/."),
+                 (both | {"plex"}, "fixture-servers.py", "if actual != expected:", "if not actual:"),
                  (both | {"plex"}, "fixture_media.py", 'RESUME_SECONDS = "Drift Harbor", 240', 'RESUME_SECONDS = "Drift Harbor", 250')]
         for (changed, *_), (edit, after) in zip(cases, self.after([case[1:] for case in cases])):
             with self.subTest(edit):
@@ -158,6 +163,15 @@ class RevisionTests(unittest.TestCase):
         for script in scripts:
             self.assertRegex(script, rf"^cd /out && {re.escape(' '.join(media.ENCODE))} [^\n]* /store/tmp-(\S+) && mv /store/tmp-\1 /store/\1\n$")
             self.assertEqual(script.count("&&"), 2)
+
+    def test_up_reads_the_source_before_the_slow_work(self):
+        """Otherwise an edit during an encode would label the old setup with the new revision."""
+        events = []
+        with mock.patch.object(servers, "revision", side_effect=lambda backend: events.append(backend) or backend), \
+                mock.patch.object(servers, "running", return_value={}), \
+                mock.patch.object(servers, "remove", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            servers.up()
+        self.assertEqual(events, list(servers.IMAGES))
 
     def test_servers_built_with_the_old_hash_stay_current_until_something_changes(self):
         def status(live: dict[str, str]) -> int:

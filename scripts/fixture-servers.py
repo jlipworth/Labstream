@@ -60,8 +60,6 @@ IMAGES = {
     "emby": "emby/embyserver@sha256:b5c1a00316672f54d91fbc96b8e5376d6a06590ddf728fcb7dd59976bbf8bab5",
     "plex": "plexinc/pms-docker:1.43.6.11212-fa660d0cd@sha256:78be67b5a53da4ca21c9c78614486b9e54a39715f2c4eb558b451c7ff49e02ff",
 }
-# Plex writes its allowed networks into the settings that a saved state keeps.
-ENVIRONMENT = {"plex": ["-e", "ALLOWED_NETWORKS=0.0.0.0/0.0.0.0", "-e", "TZ=UTC"]}
 # Live transcoding would otherwise take every core. A fixed cap also keeps timings comparable.
 SERVER_CPUS = 4
 PORTS = {"jellyfin": (18096, 8096), "emby": (18097, 8096), "plex": (18098, 32400)}
@@ -419,12 +417,18 @@ def verify(state: dict, update: bool = False) -> int:
 
 # MARK: lifecycle
 
-def create(backend: str, root: Path) -> None:
+def server_options(backend: str, root: Path | str) -> list[str]:
+    """The Docker options that a server can notice. They are part of its revision, so add new ones here."""
     host, inner = PORTS[backend]
-    cpus = min(SERVER_CPUS, int(docker("info", "--format", "{{.NCPU}}")))
     # Loopback only: anyone who can reach these ports is an administrator.
+    extra = ["-e", "ALLOWED_NETWORKS=0.0.0.0/0.0.0.0", "-e", "TZ=UTC"] if backend == "plex" else []
+    return ["-p", f"127.0.0.1:{host}:{inner}", "-v", f"{root}:/media:ro", *extra]
+
+
+def create(backend: str, root: Path) -> None:
+    cpus = min(SERVER_CPUS, int(docker("info", "--format", "{{.NCPU}}")))
     docker("create", "--name", container(backend), "--label", LABEL, "--label", f"{LABEL}.revision={revision(backend)}",
-           "--cpus", str(cpus), "-p", f"127.0.0.1:{host}:{inner}", "-v", f"{root}:/media:ro", *ENVIRONMENT.get(backend, []), IMAGES[backend])
+           "--cpus", str(cpus), *server_options(backend, root), IMAGES[backend])
 
 
 def setup_recipe(entry: types.FunctionType) -> dict[str, object]:
@@ -461,13 +465,13 @@ def setup_recipe(entry: types.FunctionType) -> dict[str, object]:
 
 
 # How long to wait for a server doesn't change what it ends up with.
-WAITING = {"wait_for", "expect", "NotYet"}
+WAITING = {"wait_for"}
 # Servers built while the hash covered the whole media file (#778), by the revision that describes the same
 # media and setup today. Any real change gives a new revision, which is not listed, so they then need `up`.
 BUILT_BEFORE = {
-    "33f73d6b47df": {"b2745571364a", "c635af529e78"},  # Jellyfin
-    "aacb5ff4d22b": {"c5bed4f765c9", "24cdb0139cc4"},  # Emby
-    "7bdaca618267": {"c16527ef1244", "62d726b2d8ac"},  # Plex
+    "000aa38ea6cb": {"b2745571364a", "c635af529e78"},  # Jellyfin
+    "c53663cae3c5": {"c5bed4f765c9", "24cdb0139cc4"},  # Emby
+    "b454a6c427c2": {"c16527ef1244", "62d726b2d8ac"},  # Plex
 }
 
 
@@ -476,7 +480,8 @@ def revision(backend: str) -> str:
     """Identifies a provisioned state: the media, the server image and the code that set it up."""
     setup = setup_recipe(provision_plex if backend == "plex" else provision_media_browser)
     # JSON rejects a value it can't describe, instead of hashing something that differs per run.
-    parts = [media.recipe_hash(IMAGES["jellyfin"]), IMAGES[backend], ENVIRONMENT.get(backend), setup]
+    parts = [media.recipe_hash(IMAGES["jellyfin"]), IMAGES[backend], server_options(backend, "media"), setup,
+             *map(inspect.getsource, (bring_up, save_snapshot))]
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=dataclasses.asdict).encode()).hexdigest()[:12]
 
 
@@ -612,6 +617,8 @@ def write_env_files(state: dict) -> None:
 
 
 def up() -> int:
+    for backend in IMAGES:
+        revision(backend)  # Reads the source now. Encoding takes minutes, and an edit meanwhile must not count.
     if state_file().exists() and all_current(running()):
         write_env_files(load_state())  # Newer code can add variables without needing new servers.
         print("Fixture servers are already up.")

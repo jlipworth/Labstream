@@ -15,6 +15,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -348,10 +349,13 @@ def _generate(root: Path, image: str, encode) -> None:
 
 
 def digest(root: Path) -> str:
-    """Hash the path and content of every file."""
-    total = hashlib.sha256()
-    for path in sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()):
-        total.update(f"{path}\0{hashlib.sha256((root / path).read_bytes()).hexdigest()}\n".encode())
+    """Hash every path and file content, and each date that was set on purpose. Other dates are from just now."""
+    total, now = hashlib.sha256(), time.time()
+    for name in sorted(path.relative_to(root).as_posix() for path in root.rglob("*")):
+        path = root / name
+        content = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
+        date = int(path.stat().st_mtime)
+        total.update(f"{name}\0{content}\0{date if abs(now - date) > 3600 else ''}\n".encode())
     return total.hexdigest()[:12]
 
 
@@ -373,7 +377,7 @@ def recipe_hash(image: str) -> str:
 
 def _encode(root: Path, jobs: list[list[str]], image: str, store: Path) -> None:
     """Run the jobs in one container. Each output is stored by content key, so an edited recipe
-    only encodes what changed."""
+    only encodes what changed. Docker options here are not in the key, so none may change the output."""
     store.mkdir(parents=True, exist_ok=True)
     scripts, links = [], []
     for job in jobs:
