@@ -37,8 +37,8 @@ public enum PlexSessionConfiguration {
     ///
     /// `timeout` maps to `timeoutIntervalForRequest`, which resets whenever data arrives, so
     /// it only trips a genuinely silent socket. `resourceTimeout` bounds the WHOLE transfer:
-    /// the proxy is store-and-forward (`URLSession.data`), so a tens-of-MB video-copy segment
-    /// flowing slowly over WAN can legitimately take minutes — it must not be killed by the
+    /// a tens-of-MB video-copy segment flowing slowly over WAN, or read slowly by a player with a
+    /// full buffer, can legitimately take minutes — it must not be killed by the
     /// wedge deadline and misclassified as a rotate-worthy socket failure.
     public static func mediaUpstream(timeout: TimeInterval = 20,
                                      resourceTimeout: TimeInterval = 300) -> URLSessionConfiguration {
