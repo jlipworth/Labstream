@@ -416,6 +416,11 @@ scripts/live-probe.sh --fixtures [probe-name]   # local fixture servers; every p
   response decoding. Copy `emby-live.env.example`. Timeline acceptance always mutates a TEST
   ACCOUNT resume point and requires both the explicit write opt-in and a distinct offset; the probe
   verifies the write and verifies restoration before reporting PASS.
+- `emby-replaced-session` — reopens a film under a new play session, closes it further on and reads
+  the saved position again 70 seconds later, first without and then with a stop for the replaced
+  session (#810). It also checks that the film shows as playing and counts one play. It needs the write
+  opt-in and a film with no watch state, which it clears again. `jellyfin-replaced-session` checks that
+  Jellyfin keeps the newer position without that stop. Each takes about 75 seconds per case.
 - `emby-trickplay` — GET-only Emby ThumbnailSet/Thumbnail/index.bif trick-play preview probe; copy
   `emby-live.env.example` and follows the same ignored-env-file/VERDICT-SKIP convention.
 

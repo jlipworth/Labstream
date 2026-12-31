@@ -56,6 +56,11 @@ final class TimelineReporter {
     private var sendCoalescer = TimelineSendCoalescer<PendingSend>()
     /// Lives as long as the reporter, so a reopened stream does not count as another play.
     private var mediaBrowserStartAuthority = MediaBrowserPlaybackStartAuthority()
+    /// Emby sessions a reopened stream left behind, stopped before the new session reports (#810).
+    private var replacedSessions = MediaBrowserReplacedSessions<MediaBrowserPlaybackProgressSession>()
+    /// How long a report waits for those stops. It then goes out anyway, and the stop is tried again
+    /// before the next report. The stream itself never waits. Internal so tests can shorten it.
+    var replacedSessionStopLimit: TimeInterval = 3
     /// Where the attempt played to its end; nil unless that end was its final stop.
     private var endedAtMs: Int?
     /// Playback this close to the end is still the end, not a viewer who scrubbed back.
@@ -343,12 +348,20 @@ final class TimelineReporter {
                 case .plex(let request, let client):
                     try await client.send(request)
                 case .mediaBrowser(let session):
-                    guard case .timeline(let state, let positionMs, _) = send.kind,
-                          let pending = mediaBrowserProgressRequest(session: session,
+                    guard case .timeline(let state, let positionMs, _) = send.kind else { return }
+                    if session.backend == .emby {
+                        await stopReplacedSessions(before: session)
+                        replacedSessions.recordReport(session, playSessionID: session.playSessionID,
+                                                      positionMs: positionMs)
+                    }
+                    guard let pending = mediaBrowserProgressRequest(session: session,
                                                                     state: state,
                                                                     positionMs: positionMs) else { return }
                     try await mediaBrowserProgressExecutor.send(pending.request)
                     mediaBrowserStartAuthority.recordAccepted(event: pending.event)
+                    if pending.event == .stopped {
+                        replacedSessions.recordStopped(playSessionID: session.playSessionID)
+                    }
                 case .mediaBrowserMarkPlayed(let request, let executor):
                     _ = try await executor.send(request)
                 }
@@ -360,6 +373,29 @@ final class TimelineReporter {
                 if case .scrobble = send.kind { retryScrobbleIfAllowed(send) }
             }
         }
+    }
+
+    /// Emby saves a session's last position when it times out, so end the ones this stream replaced.
+    private func stopReplacedSessions(before session: MediaBrowserPlaybackProgressSession) async {
+        let due = replacedSessions.takeDue(before: session.playSessionID)
+        guard !due.isEmpty else { return }
+        let confirmed = await PlaybackController.firstResult(within: replacedSessionStopLimit) {
+            var allConfirmed = true
+            for entry in due {
+                do {
+                    try await self.mediaBrowserProgressExecutor.send(
+                        entry.session.request(for: .stopped, positionMs: entry.positionMs, isPaused: false))
+                    self.replacedSessions.recordStopped(playSessionID: entry.playSessionID)
+                } catch {
+                    allConfirmed = false
+                }
+            }
+            return allConfirmed
+        }
+        AppDiagnostics.record(.timeline, "mediabrowser_progress.replaced_session_stop", fields: [
+            "sessions": .int(due.count),
+            "confirmed": .bool(confirmed),
+        ])
     }
 
     private func mediaBrowserProgressRequest(session: MediaBrowserPlaybackProgressSession,
