@@ -18,7 +18,7 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
         let client: String
         let open: Bool
         let at: Double
-        /// When the server began to answer, or nil if the request never got there.
+        /// When the server began to answer. Still nil once `open` is false if the request never got there.
         let forwarded: Double?
         var isMedia: Bool { path.contains(".ts") || path.contains(".m3u8") || path.contains(".mp4") }
         func query(_ name: String) -> String? {
@@ -84,10 +84,18 @@ final class LabstreamMobileLiveProxyUITests: XCTestCase {
             if count == 2 {
                 let arrived = try XCTUnwrap(sent[stop].forwarded, "the late stop reaches the server")
                 XCTAssertGreaterThan(arrived, sent[start].at, "after the replacement started")
-            } else {
-                XCTAssertNil(sent[stop].forwarded, "the lost stop never reaches the server")
             }
             expectMoving(app, "quality-\(kbps)", within: 225...480)
+            if count == 3 {
+                // The app gives up after ten seconds. Only then is it certain that the stop is lost.
+                func lost() throws -> Request? {
+                    try requests().first { $0.path.contains("/universal/stop") && $0.query("session") == now.started[1] }
+                }
+                for _ in 0..<20 where try lost()?.open == true { usleep(500_000) }
+                let request = try XCTUnwrap(lost())
+                XCTAssertFalse(request.open, "the app gives up on the lost stop")
+                XCTAssertNil(request.forwarded, "the lost stop never reaches the server")
+            }
         }
 
         try setFaults([])

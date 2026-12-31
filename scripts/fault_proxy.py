@@ -17,8 +17,8 @@ under way keep the limit they started with. GET /__faults returns
 the rules, with `times` counting the uses left.
 
 GET /__requests lists what arrived, oldest first, so a test can check what was asked for and when it
-stopped. `at` is when it arrived. `forwarded` is when the server began to answer it, or null if it never got
-there. `open` is true until the response has ended. `client` is `app` for the app's own requests,
+stopped. `at` is when it arrived. `forwarded` is when the server began to answer it. It is null until
+then, and stays null if the request was never passed on or got no answer. `open` is true until the response has ended. `client` is `app` for the app's own requests,
 `player` for AVPlayer's, and `proxy` for AVPlayer's sent on by the app's local playback proxy, which
 drops the X-Playback-Session-Id header. A Jellyfin or Emby playback report also lists its `session`,
 `play_method` and `position` in seconds.

@@ -57,7 +57,7 @@ def test_cases(report: dict) -> Iterator[dict]:
 
 def animation_warnings(log: Path, nodes: Iterable[dict]) -> dict[str, dict]:
     """The tests that waited a minute for animations, how often, and how long each test took."""
-    seconds = {node["nodeIdentifier"]: value for node in nodes
+    seconds = {node.get("nodeIdentifier"): value for node in nodes
                if isinstance(value := node.get("durationInSeconds"), (float, int))}
     return {case: {"count": count, "testSeconds": seconds.get(case)} for case, count in animation_timeouts(log).items()}
 

@@ -93,7 +93,8 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
         continueAfterFailure = false
         let label = orientation ?? "portrait"
         try rewindEpisode()
-        let app = try launchBrowse("jellyfin", orientation: orientation)
+        let earlierReports = try playbackReports().count
+        let app = try launchBrowse("jellyfin", orientation: orientation, throughProxy: true)
         defer { app.terminate() }
 
         let card = titleButton(app, "Atlas Station")  // The episode that starts four minutes in.
@@ -137,7 +138,7 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
         checkpoint("duo-detail-\(label)")
         let resumed = Date()
         resume.tap()
-        try checkPlaybackAndClose(in: app, resumed: resumed, context: label)
+        try checkPlaybackAndClose(in: app, resumed: resumed, earlierReports: earlierReports, context: label)
         try waitForWindow(app, landscape: expectLandscape, context: "return to detail \(label)")
         XCTAssertTrue(title.waitForExistence(timeout: 5) && resume.isHittable, "returned to the episode (\(label))")
     }
@@ -146,7 +147,8 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
     /// plays on meanwhile and the controls hide after five seconds, so nothing here counts on them
     /// still being there.
     @MainActor
-    private func checkPlaybackAndClose(in app: XCUIApplication, resumed: Date, context: String) throws {
+    private func checkPlaybackAndClose(in app: XCUIApplication, resumed: Date, earlierReports: Int,
+                                       context: String) throws {
         let surface = app.descendants(matching: .any)["playback.surface"].firstMatch
         let pause = app.buttons["Pause"].firstMatch
         XCTAssertTrue(surface.waitForExistence(timeout: 45), "player opens (\(context))")
@@ -158,8 +160,18 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
         XCTAssertTrue(playing, "playing (\(context))")
         try waitForWindow(app, landscape: true, context: "player rotation \(context)")
 
-        // Read the position before the first tap. After a long wait the film may be further on, but
-        // never by more than the time since Resume.
+        // Where the player started, from its first report to the server. No wait can change that. A
+        // report sent before the player has moved to the resume point says about zero, so skip those.
+        var started: Int?
+        for _ in 0..<20 where started == nil {
+            started = try playbackReports().dropFirst(earlierReports).compactMap(\.position).first { $0 > 30 }
+            if started == nil { usleep(500_000) }
+        }
+        let origin = try XCTUnwrap(started, "the player reports its position (\(context))")
+        XCTAssertTrue((230...260).contains(origin), "resume the episode (\(context)): started at \(origin)s, not 240s")
+
+        // The clock on screen, read before the first tap. After a long wait the film may be further
+        // on, but never by more than the time since Resume.
         var start: Int?, allowed = 320...400
         for _ in 0..<20 {
             start = app.visiblePlaybackRemainingSeconds
@@ -169,7 +181,7 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
             usleep(500_000)
         }
         let left = try XCTUnwrap(start, "remaining time (\(context))")
-        XCTAssertTrue(allowed.contains(left), "resume the episode (\(context)): \(left)s left, not \(allowed)")
+        XCTAssertTrue(allowed.contains(left), "the clock shows the resumed episode (\(context)): \(left)s left, not \(allowed)")
 
         let play = app.buttons["Play"].firstMatch
         press("Pause", in: app, context: context) { play.waitForExistence(timeout: 2) }
@@ -190,24 +202,39 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
             if let now = app.visiblePlaybackRemainingSeconds { second = now } else { app.revealPlayerControls() }
         }
         XCTAssertLessThan(second, first, "playhead advances (\(context)): \(first)s → \(second)s")
-        press("Close", in: app, context: context) { surface.waitForNonExistence(timeout: 5) }
+        press("Close", in: app, context: context) { surface.waitForNonExistence(timeout: 2) }
     }
 
-    /// Taps a player control until `done`. A tap that waited for animations can find the controls
-    /// hidden and only bring them back. They can also hide just before one quick tap, but not before
-    /// two, so a control that ignores taps still fails.
+    /// Taps a player control on freshly shown controls, which stay for five seconds. If the reveal and
+    /// the tap took less than that, the control was there and has to work. Otherwise XCTest waited for
+    /// animations and the controls may have hidden first, so try again.
     @MainActor
     private func press(_ name: String, in app: XCUIApplication, context: String, until done: () -> Bool) {
-        var quickMisses = 0
+        let timeline = app.sliders["playback.timeline"].firstMatch
         for _ in 0..<6 {
-            let visible = app.buttons[name].firstMatch.exists, began = Date()
+            _ = timeline.waitForNonExistence(timeout: 8)
+            let revealed = Date()
+            app.revealPlayerControls()
+            guard app.buttons[name].firstMatch.waitForExistence(timeout: 2) else { continue }
             app.tapPlayerControl(name)
-            let quick = Date().timeIntervalSince(began) < 3
+            let quick = Date().timeIntervalSince(revealed) < 5
             if done() { return }
-            if visible, quick { quickMisses += 1 }
-            XCTAssertLessThan(quickMisses, 2, "\(name) ignores taps (\(context))")
+            XCTAssertFalse(quick, "\(name) ignores a tap (\(context))")
         }
         XCTFail("\(name) has no effect (\(context))")
+    }
+
+    private struct PlaybackReport: Decodable {
+        let path: String
+        let position: Int?
+    }
+
+    /// The playback reports Jellyfin got through the fault proxy in this whole run, oldest first.
+    @MainActor
+    private func playbackReports() throws -> [PlaybackReport] {
+        let list = try XCTUnwrap(URL(string: fixtureServerValue("FAULTS", "jellyfin") + "/__requests"))
+        return try JSONDecoder().decode([PlaybackReport].self, from: fetch(list).body)
+            .filter { $0.path.contains("/Sessions/Playing") }
     }
 
     /// Puts the episode these tests share back to four minutes in, so one test cannot move the next
@@ -270,9 +297,16 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
     // MARK: - Helpers
 
     @MainActor
-    private func launchBrowse(_ backend: String, orientation: String?, _ route: String...) throws -> XCUIApplication {
+    private func launchBrowse(_ backend: String, orientation: String?, throughProxy: Bool = false,
+                              _ route: String...) throws -> XCUIApplication {
         let app = try fixtureServerApp(backend, ["--ui-testing-capture"] + route
             + (orientation.map { ["--ui-testing-orientation", $0] } ?? []))
+        if throughProxy {
+            let proxy = try fixtureServerValue("FAULTS", backend)
+            let rules = fetch(try XCTUnwrap(URL(string: proxy + "/__faults")), posting: Data("[]".utf8))
+            XCTAssertEqual(rules.status, 204, "the proxy passes everything on")
+            app.launchArguments[try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-url")) + 1] = proxy
+        }
         app.launch()
         return app
     }

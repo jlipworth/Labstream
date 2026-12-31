@@ -70,6 +70,32 @@ class SimulatorCheckTests(unittest.TestCase):
                     self.assertIn(f"warning: duo {key} timed out 2 times", printed.getvalue())
 
 
+    def test_a_run_reports_its_animation_waits_and_keeps_its_result(self):
+        case, key = "Test Case '-[UITests.Duo testPortrait]'", "Duo/testPortrait()"
+        log = f"{case} started.\n    t =   103.88s App animations complete notification not received, will attempt to continue.\n"
+        details = {"testNodes": [{"nodeType": "Test Case", "nodeIdentifier": key, "durationInSeconds": 80}, {"nodeType": "Test Case"}]}
+        broken = subprocess.CalledProcessError(1, "xcresulttool")
+        for name, exit_code, failed, tests, seconds, expected in (
+                ("passed", 0, 0, details, 80, 0), ("failed", 65, 1, details, 80, 1),
+                ("no details", 0, 0, broken, None, 0), ("time limit", 124, 0, broken, None, 1)):
+            def output(*command, tests=tests, failed=failed):
+                if "summary" in command:
+                    return json.dumps({"passedTests": 1, "failedTests": failed, "skippedTests": 0})
+                if isinstance(tests, Exception):
+                    raise tests
+                return json.dumps(tests)
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.object(simulator_check, "output", output), \
+                    mock.patch.object(simulator_check.subprocess, "run"), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as printed:
+                results = pathlib.Path(folder)
+                (results / "test-without-building.log").write_text(log)
+                self.assertEqual(simulator_check.finish("duo", results, exit_code), expected)
+                self.assertEqual(json.loads((results / "animation-timeouts.json").read_text()),
+                                 {"animationTimeouts": {"duo": {key: {"count": 1, "testSeconds": seconds}}}})
+                self.assertIn(key, printed.getvalue())
+
+
 class MediaTests(unittest.TestCase):
     def test_catalog_titles_are_unique_and_cover_the_alphabet(self):
         titles = [media.catalog_title(index)[0] for index in range(media.CATALOG_COUNT)]

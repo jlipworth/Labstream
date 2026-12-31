@@ -190,10 +190,10 @@ device orientation), the chrome envelope stays put across reveal and hide, and t
 moves the control group into the trailing half. `LabstreamMobileLiveDuoUITests` adds browse → detail
 → playback in folded portrait and both folded-landscape rotations (the DEBUG
 `--ui-testing-orientation` route, because the Duo simulator ignores `XCUIDevice.orientation`),
-checking that content clears the measured vertical-bar column. The test pauses to check
-the resume point and the Play, Close and timeline controls. Each of these tests first puts the
-episode's saved position back. It resumes, waits for the clock
-to advance, then closes the player and checks the original episode and window orientation.
+checking that content clears the measured vertical-bar column. Each test first puts the
+episode's saved position back. It checks the resume point in the app's first report to Jellyfin and on the
+player's clock, then pauses and checks the Play, Close and timeline controls. It plays on until the clock
+advances, closes the player and checks the original episode and window orientation.
 `scripts/fixture-simulator-check.py duo` also checks the show grid in both rotations, plays an album track,
 switches to Libraries, then checks the inset player and advances to the next track.
 Shared and mobile-platform paths also select `mobile-ui-smoke` for playing a film and the lock check.
@@ -665,7 +665,7 @@ to deliver a stop after its replacement started.
 
 `times` limits how often a rule applies. An empty list restores normal service. A GET
 returns the rules with the uses left, so a test can check that its fault happened. `GET /__requests` lists
-every request that arrived, when the server began to answer it (`forwarded`, null if it never got there),
+every request that arrived, when the server began to answer it (`forwarded`, null until then or if it was never passed on),
 and whether the app, AVPlayer or the app's local playback proxy sent it. The list covers the whole run, so a
 test should skip what was there when it started. For a
 Jellyfin or Emby playback report it adds the play session, play method and position. The Apple TV tests use
