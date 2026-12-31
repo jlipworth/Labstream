@@ -26,7 +26,8 @@
 (*   Handler  HeadArrives, HeadAbort (readHead), FetchStart (serve calls   *)
 (*            UpstreamConnection.send), FetchOk, FetchFail (send's catch,  *)
 (*            on the connection actor), Rotate (SessionBox.rotate and the  *)
-(*            retry), FetchFail2                                           *)
+(*            retry), FetchFail2, StartBody and BodyEnds (media is passed  *)
+(*            on as it arrives), PlayerLeaves (watchForHangUp)             *)
 (*                                                                         *)
 (* A standUpLoopback call is an attempt o in 1..MaxOpens.  Its listener,   *)
 (* its UpstreamConnection and the handlers that listener accepts are       *)
@@ -73,7 +74,7 @@ CONSTANTS
 ASSUME MaxOpens \in Nat \ {0} /\ MaxConns \in Nat /\ RotateBudget \in Nat
 
 Attempts == 1..MaxOpens
-HandlerPcs == {"head", "pre", "fetch", "rotate", "fetch2", "done"}
+HandlerPcs == {"head", "pre", "fetch", "rotate", "fetch2", "body", "done"}
 CallerPcs == {"idle", "awaitStart", "open", "done"}
 
 VARIABLES
@@ -476,12 +477,46 @@ FetchStart(i) ==
     /\ UNCHANGED <<upVars, down, stopKill, crossCancel, lateAccept, badRotate, staleIgnored,
                    stopSawNil, casRejected, staleRetry, reopenTore>>
 
-\* A fetch returns a response; the handler sends it and closes.  A cancelled session's
+\* A fetch returns a whole response (a playlist); the handler sends it and closes.  A cancelled session's
 \* fetches only fail.
 FetchOk(i) ==
     /\ hs[i].pc \in {"fetch", "fetch2"}
     /\ hs[i].g \notin deadGens[Slot(hs[i].o)]
     /\ HandlerStep(i, [hs[i] EXCEPT !.pc = "done"])
+    /\ HUnchanged /\ UNCHANGED <<upVars, ghostVars>>
+
+\* The first bytes of media arrive.  The handler answers the player and passes the rest on, still
+\* reading from the session its fetch used.
+StartBody(i) ==
+    /\ hs[i].pc \in {"fetch", "fetch2"}
+    /\ ~hs[i].cx
+    /\ hs[i].g \notin deadGens[Slot(hs[i].o)]
+    /\ HandlerStep(i, [hs[i] EXCEPT !.pc = "body"])
+    /\ HUnchanged /\ UNCHANGED <<upVars, ghostVars>>
+
+\* The body ends or fails.  Bytes have been sent, so there is no retry.  A wedge may still replace
+\* the session for later requests (bodyFailed, one step on the connection actor).
+BodyEnds(i) ==
+    /\ hs[i].pc = "body"
+    /\ LET h == hs[i]
+           o == h.o
+           k == Slot(o)
+       IN
+       /\ HandlerStep(i, [h EXCEPT !.pc = "done"])
+       /\ \/ UNCHANGED upVars
+          \/ /\ ~h.cx /\ busy[o] = 0 /\ budget[o] > 0
+             /\ boxGen[k] = h.g
+             /\ budget' = [budget EXCEPT ![o] = @ - 1]
+             /\ boxGen' = IF boxValid[k] THEN [boxGen EXCEPT ![k] = @ + 1] ELSE boxGen
+             /\ UNCHANGED <<boxValid, deadGens, busy>>
+    /\ HUnchanged /\ UNCHANGED ghostVars
+
+\* The player closes its connection while its handler runs: the handler's Task is cancelled, as by
+\* a stop, but the proxy stays open.
+PlayerLeaves(i) ==
+    /\ hs[i].pc \in {"pre", "fetch", "rotate", "fetch2", "body"}
+    /\ ~hs[i].cx
+    /\ HandlerStep(i, [hs[i] EXCEPT !.cx = TRUE])
     /\ HUnchanged /\ UNCHANGED <<upVars, ghostVars>>
 
 \* The single retry fails: the error surfaces as a 502.
@@ -553,14 +588,14 @@ Rotate(i) ==
 -----------------------------------------------------------------------------
 HandlerProgress(i) ==
     \/ HeadArrives(i) \/ HeadAbort(i) \/ FetchStart(i) \/ FetchOk(i)
-    \/ FetchFail(i) \/ FetchFail2(i) \/ Rotate(i)
+    \/ FetchFail(i) \/ FetchFail2(i) \/ Rotate(i) \/ StartBody(i) \/ BodyEnds(i)
 
 Next ==
     \/ \E c \in Controllers : CallStandUp(c) \/ Resume(c) \/ Teardown(c) \/ CallerStop(c)
     \/ \E g \in stops : DeliverStop(g)
     \/ \E k \in Attempts : QueueStep(k)
     \/ \E o \in Attempts : ListenerReady(o) \/ ListenerFails(o) \/ Accept(o)
-    \/ \E i \in 1..Len(hs) : HandlerProgress(i)
+    \/ \E i \in 1..Len(hs) : HandlerProgress(i) \/ PlayerLeaves(i)
 
 Spec == Init /\ [][Next]_vars
 
@@ -568,7 +603,8 @@ Spec == Init /\ [][Next]_vars
 \* have started; none on the caller's choices (stand up, tear down, stop) or on a client
 \* connecting.  The head read is fair: readHead has no deadline, so this assumes the client
 \* eventually sends its head or closes (AVPlayer releases its sockets).  A fetch is fair
-\* because the upstream URLSession bounds it (20 s idle, 300 s per resource).
+\* because the upstream URLSession bounds it (20 s idle, 300 s per resource).  A body is fair too:
+\* this assumes the player keeps reading, leaves, or is stopped.
 Fairness(responsivePeer) ==
     /\ \A k \in Attempts : WF_vars(QueueStep(k))
     /\ \A o \in Attempts : WF_vars(ListenerReady(o))

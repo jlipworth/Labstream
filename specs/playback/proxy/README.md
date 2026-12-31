@@ -41,6 +41,10 @@ assumption even when the upstream request and teardown steps are fair.
 
 ## Scope limits
 
+- Media is passed on as it arrives (#822). `StartBody` is the moment the first bytes reach the player. After
+  it a failure cannot be retried, only replace the session for later requests (`BodyEnds`). `PlayerLeaves`
+  cancels one handler while the proxy stays open. Framing, lengths and holding back a fast server are not
+  modelled: `ProxiedStreamTests` and `MediaSessionProxyStreamingTests` cover them.
 - `UpstreamSessionReleased` follows the current session of each `SessionBox`. That a rotated-out session drains and is then released, and that each session is released exactly once, is covered by `MediaSessionProxyLifecycleTests`.
 - `FetchStart` picks the session and starts the request in one step. In Swift a rotate can land between them. `SessionBox` then refuses the request, and `send` retries it once on the current session.
 - Dropping a proxy without `stop` is not modelled. Its `deinit` ends the session.

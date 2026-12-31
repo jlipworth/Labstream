@@ -242,10 +242,10 @@ public actor MediaSessionProxy {
         return req
     }
 
-    private static func forwardResponse(_ resp: HTTPURLResponse, body: Data) -> HTTPResponse {
+    private static func forwardResponse(_ resp: HTTPURLResponse, body: Data, rest: HTTPBodyRest? = nil) -> HTTPResponse {
         // Forward upstream response headers except framing/encoding ones we (re)compute.
         // Notably preserves Content-Range/Accept-Ranges so 206 range responses stay valid;
-        // body length is reset by `HTTPResponse.serialized()`.
+        // body length is set again by `HTTPResponse`.
         let drop: Set<String> = ["content-length", "connection", "transfer-encoding", "content-encoding"]
         var headers: [(name: String, value: String)] = []
         for (k, v) in resp.allHeaderFields {
@@ -254,7 +254,20 @@ public actor MediaSessionProxy {
             headers.append((name, value))
         }
         return HTTPResponse(status: resp.statusCode, reason: Self.reason(resp.statusCode),
-                            headers: headers, body: body)
+                            headers: headers, body: body, rest: rest)
+    }
+
+    /// Pass media on as it arrives: the player gives up on a segment after 3 silent seconds (#822).
+    private static func forwardStream(_ body: ProxiedBody, rest: UpstreamStream, connection: UpstreamConnection,
+                                      generation: Int) -> HTTPResponse {
+        forwardResponse(body.response, body: body.data, rest: HTTPBodyRest(length: body.length, next: {
+            do {
+                return try await rest.next()
+            } catch {
+                await connection.bodyFailed(error, generation: generation)
+                throw error
+            }
+        }, cancel: rest.cancel))
     }
 
     /// One inbound request → upstream fetch (with rotate) → playlist rewrite → response.
@@ -268,14 +281,20 @@ public actor MediaSessionProxy {
         }
         let req = makeUpstreamRequest(url: upstreamURL, head: head, extraHeaders: extraHeaders)
         do {
-            let (data, resp) = try await connection.send(req)
+            let (body, generation) = try await connection.open(req) {
+                try await ProxiedBody.read($0, method: head.method)
+            }
+            let resp = body.response
             // The redirect rule refused this one, and AVPlayer would follow it by itself.
             guard resp.value(forHTTPHeaderField: "Location") == nil || !(300..<400).contains(resp.statusCode) else {
+                body.rest?.cancel()
                 return HTTPResponse(status: 502, reason: "Bad Gateway", headers: [], body: Data())
             }
+            if let rest = body.rest {
+                return forwardStream(body, rest: rest, connection: connection, generation: generation)
+            }
             let contentType = resp.value(forHTTPHeaderField: "Content-Type")
-            let body = rewriter?.rewrite(data, contentType: contentType) ?? data
-            return forwardResponse(resp, body: body)
+            return forwardResponse(resp, body: rewriter?.rewrite(body.data, contentType: contentType) ?? body.data)
         } catch {
             return HTTPResponse(status: 502, reason: "Bad Gateway", headers: [], body: Data())
         }
@@ -306,7 +325,20 @@ public actor MediaSessionProxy {
             req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         }
         do {
-            let limit: Int? = resource == .initialization ? 1_048_576 : (resource == .playlist ? 262_144 : nil)
+            if resource == .segment {
+                let (body, generation) = try await connection.open(req) {
+                    try await ProxiedBody.read($0, method: head.method)
+                }
+                guard body.response.url == upstreamURL, [200, 206].contains(body.response.statusCode) else {
+                    body.rest?.cancel()
+                    throw P7HDR10Playlist.Rejection.unsupported
+                }
+                // Byte-identical media, including original RPU/EL NALs. Redirects
+                // must not escape through a Location response to AVPlayer either.
+                guard let rest = body.rest else { return forwardResponse(body.response, body: body.data) }
+                return forwardStream(body, rest: rest, connection: connection, generation: generation)
+            }
+            let limit: Int? = resource == .initialization ? 1_048_576 : 262_144
             let (data, resp) = try await connection.send(req, maximumBytes: limit)
             NSLog("P7HDR10 candidate resource=%@ status=%d bytes=%d same_url=%d",
                   String(describing: resource), resp.statusCode, data.count, resp.url == upstreamURL ? 1 : 0)
@@ -343,13 +375,10 @@ public actor MediaSessionProxy {
                 return HTTPResponse(status: partial ? 206 : 200, reason: partial ? "Partial Content" : "OK",
                                     headers: headers, body: normalized.subdata(in: range))
             case .segment:
-                guard [200, 206].contains(resp.statusCode) else { throw P7HDR10Playlist.Rejection.unsupported }
-                // Byte-identical media, including original RPU/EL NALs. Redirects
-                // must not escape through a Location response to AVPlayer either.
+                break // Answered above.
             }
             let contentType = resp.value(forHTTPHeaderField: "Content-Type")
-            let body = resource == .segment ? data : (rewriter?.rewrite(data, contentType: contentType) ?? data)
-            return forwardResponse(resp, body: body)
+            return forwardResponse(resp, body: rewriter?.rewrite(data, contentType: contentType) ?? data)
         } catch {
             return HTTPResponse(status: 502, reason: "Bad Gateway", headers: [], body: Data())
         }
@@ -403,60 +432,30 @@ final class SessionBox: UpstreamTransport, @unchecked Sendable {
 
     func makeAttempt() -> UpstreamFetchAttempt {
         let generation = lock.withLock { self.generation }
-        #if DEBUG
-        var attempt = UpstreamFetchAttempt(generation: generation) { [self] req in
-            try await fetch(req, generation: generation,
-                            taskDelegate: rejectRedirects ? NoMediaRedirect() : ServerRedirectPolicy.shared)
-        }
-        attempt.boundedFetch = { [self] req, limit in
-            try await run(generation: generation) { session, continuation in
-                let task = session.dataTask(with: req)
-                task.delegate = BoundedMediaFetch(limit: limit, continuation: continuation)
-                return task
-            }
-        }
-        return attempt
-        #else
-        return UpstreamFetchAttempt(generation: generation) { [self] req in
-            try await fetch(req, generation: generation, taskDelegate: ServerRedirectPolicy.shared)
-        }
-        #endif
-    }
-
-    private func fetch(_ request: URLRequest, generation: Int,
-                       taskDelegate: URLSessionTaskDelegate) async throws -> (Data, HTTPURLResponse) {
-        try await run(generation: generation) { session, continuation in
-            let task = session.dataTask(with: request) { data, response, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else if let data, let http = response as? HTTPURLResponse {
-                    continuation.resume(returning: (data, http))
-                } else {
-                    continuation.resume(throwing: URLError(.badServerResponse))
-                }
-            }
-            task.delegate = taskDelegate
-            return task
+        return UpstreamFetchAttempt(generation: generation) { [self] request, followsRedirects in
+            #if DEBUG
+            let followsRedirects = followsRedirects && !rejectRedirects
+            #endif
+            return try await start(request, generation: generation, followsRedirects: followsRedirects)
         }
     }
 
-    /// Run the task `make` builds on `generation`'s session, cancelling it with the caller. Throws
-    /// `.cancelled` without making a task if that session was already replaced or closed.
-    private func run(generation: Int,
-                     make: (URLSession, UpstreamContinuation) -> URLSessionDataTask) async throws
-        -> (Data, HTTPURLResponse) {
-        let slot = CancellableTaskSlot()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let started = lock.withLock { () -> Bool in
-                    guard let session, generation == self.generation else { return false }
-                    return slot.start { make(session, continuation) }
-                }
-                if !started { continuation.resume(throwing: URLError(.cancelled)) }
+    /// Start `request` on `generation`'s session and return once the response head has arrived. The
+    /// request is cancelled with the caller. Throws `.cancelled` without making a task if that
+    /// session was already replaced or closed.
+    private func start(_ request: URLRequest, generation: Int, followsRedirects: Bool) async throws -> UpstreamStream {
+        let receiver = StreamReceiver(followsRedirects: followsRedirects)
+        let response = try await withTaskCancellationHandler {
+            let started = lock.withLock { () -> Bool in
+                guard let session, generation == self.generation else { return false }
+                return receiver.start { session.dataTask(with: request) }
             }
+            guard started else { throw URLError(.cancelled) }
+            return try await receiver.head()
         } onCancel: {
-            slot.cancel()
+            receiver.cancel()
         }
+        return UpstreamStream(response: response, next: { try await receiver.next() }, cancel: { receiver.cancel() })
     }
 
     /// Compare-and-swap the current generation. New requests immediately use the replacement;
@@ -488,19 +487,34 @@ final class SessionBox: UpstreamTransport, @unchecked Sendable {
     }
 }
 
-private typealias UpstreamContinuation = CheckedContinuation<(Data, HTTPURLResponse), Error>
+/// Receives one response and hands its body to one reader. When the reader falls behind, the request
+/// is suspended, so a slow player slows the server down instead of filling memory.
+///
+/// The session calls the delegate methods on its serial queue and always ends with
+/// `didCompleteWithError`.
+private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    /// Unread bytes that suspend the request. What the system has already read still arrives.
+    private static let highWater = 1 << 20
 
-/// Joins a `URLSessionTask` to the Swift task awaiting it, whichever of start and cancel is first.
-private final class CancellableTaskSlot: @unchecked Sendable {
+    private let followsRedirects: Bool
     private let lock = NSLock()
+    private var task: URLSessionDataTask?
     private var isCancelled = false
-    private var task: URLSessionTask?
+    private var isSuspended = false
+    private var response: HTTPURLResponse?
+    private var unread = Data()
+    private var end: Result<Void, any Error>?
+    private var headWaiter: CheckedContinuation<HTTPURLResponse, any Error>?
+    private var bodyWaiter: CheckedContinuation<Data?, any Error>?
+
+    init(followsRedirects: Bool) { self.followsRedirects = followsRedirects }
 
     /// Make and resume the task, unless already cancelled.
-    func start(_ make: () -> URLSessionTask) -> Bool {
+    func start(_ make: () -> URLSessionDataTask) -> Bool {
         lock.withLock {
             guard !isCancelled else { return false }
             let task = make()
+            task.delegate = self
             self.task = task
             task.resume()
             return true
@@ -508,68 +522,99 @@ private final class CancellableTaskSlot: @unchecked Sendable {
     }
 
     func cancel() {
-        let task = lock.withLock { () -> URLSessionTask? in
-            isCancelled = true
-            return self.task
-        }
+        lock.lock()
+        isCancelled = true
+        let task = task
+        lock.unlock()
+        // The waiters are resumed by the completion this brings about.
         task?.cancel()
     }
-}
 
-#if DEBUG
-/// Candidate requests use this per-task redirect policy before credentials can follow a redirect. Existing
-/// session trust configuration remains owned by SessionBox; redirects cannot change source.
-private class NoMediaRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest,
-                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(nil)
+    func head() async throws -> HTTPURLResponse {
+        try await withCheckedThrowingContinuation { continuation in
+            let ready = lock.withLock { () -> Result<HTTPURLResponse, any Error>? in
+                if let response { return .success(response) }
+                if let end { return .failure(Self.failure(end)) }
+                headWaiter = continuation
+                return nil
+            }
+            if let ready { continuation.resume(with: ready) }
+        }
     }
-}
 
-/// Collects one small response, giving up as soon as it exceeds `limit`. The session calls it on
-/// its serial delegate queue and always finishes with `didCompleteWithError`.
-private final class BoundedMediaFetch: NoMediaRedirect, URLSessionDataDelegate, @unchecked Sendable {
-    private let limit: Int
-    private let continuation: UpstreamContinuation
-    private var data = Data()
-    private var exceededLimit = false
+    func next() async throws -> Data? {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let ready = lock.withLock { () -> Result<Data?, any Error>? in
+                    if !unread.isEmpty {
+                        defer { unread = Data() }
+                        if isSuspended { isSuspended = false; task?.resume() }
+                        return .success(unread)
+                    }
+                    if let end { return end.map { nil } }
+                    bodyWaiter = continuation
+                    return nil
+                }
+                if let ready { continuation.resume(with: ready) }
+            }
+        } onCancel: {
+            cancel()
+        }
+    }
 
-    init(limit: Int, continuation: UpstreamContinuation) {
-        self.limit = limit
-        self.continuation = continuation
+    private static func failure(_ end: Result<Void, any Error>) -> any Error {
+        if case .failure(let error) = end { return error }
+        return URLError(.badServerResponse)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        guard followsRedirects else { return completionHandler(nil) }
+        ServerRedirectPolicy.shared.urlSession(session, task: task, willPerformHTTPRedirection: response,
+                                               newRequest: request, completionHandler: completionHandler)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
-        exceededLimit = response.expectedContentLength > Int64(limit)
-        completionHandler(exceededLimit ? .cancel : .allow)
+        guard let http = response as? HTTPURLResponse else { return completionHandler(.cancel) }
+        let waiter = lock.withLock {
+            self.response = http
+            defer { headWaiter = nil }
+            return headWaiter
+        }
+        waiter?.resume(returning: http)
+        completionHandler(.allow)
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
-        guard !exceededLimit else { return }
-        guard data.count + chunk.count <= limit else {
-            exceededLimit = true
-            dataTask.cancel()
-            return
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let waiter = lock.withLock { () -> CheckedContinuation<Data?, any Error>? in
+            if let waiter = bodyWaiter {
+                bodyWaiter = nil
+                return waiter
+            }
+            unread.append(data)
+            if unread.count >= Self.highWater, !isSuspended {
+                isSuspended = true
+                dataTask.suspend()
+            }
+            return nil
         }
-        data.append(chunk)
+        waiter?.resume(returning: data)
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if exceededLimit {
-            continuation.resume(throwing: URLError(.dataLengthExceedsMaximum))
-        } else if let error {
-            continuation.resume(throwing: error)
-        } else if let http = task.response as? HTTPURLResponse {
-            continuation.resume(returning: (data, http))
-        } else {
-            continuation.resume(throwing: URLError(.badServerResponse))
-        }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        let result: Result<Void, any Error> = error.map { .failure($0) } ?? .success(())
+        lock.lock()
+        end = result
+        self.task = nil
+        let (head, body) = (headWaiter, bodyWaiter)
+        (headWaiter, bodyWaiter) = (nil, nil)
+        lock.unlock()
+        head?.resume(throwing: Self.failure(result))
+        body?.resume(with: result.map { nil })
     }
 }
-#endif
 
 /// Thread-safe holder for the playlist rewriter, populated immediately after the loopback
 /// listener binds (its port — and thus the loopback base — is not known until then).

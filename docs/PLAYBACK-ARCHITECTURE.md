@@ -292,6 +292,12 @@ Current invariants:
   strip `starttimeticks` from the playlist and inject a playlist start-time offset, then
   attaches AVPlayer to the loopback URL. If proxy standup fails, it falls back to the original
   remote URL. Zero-offset starts skip the proxy; progressive/direct streams skip both.
+- The proxy passes media on as it arrives, because AVPlayer gives up on a segment after 3 seconds
+  without a byte (#822). Playlists are read whole first, since they are rewritten. A failed request is
+  retried only until the first media bytes arrive. After that a failure cuts the player's connection, so a
+  partial segment never looks complete, and a wedged session is replaced for the next request. A
+  response without a length goes out in chunks. When the player reads slowly the upstream request is
+  suspended at about 1 MB unread, and when it leaves the request is cancelled.
 - Every open of `MediaSessionProxy` owns its own listener, connections, handler tasks and upstream
   `URLSession`. Once `stop(generation:)` returns, no connection is served, no request goes to the
   server, running handlers are cancelled, open connections are closed and the session is
