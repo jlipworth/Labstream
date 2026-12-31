@@ -6,11 +6,13 @@ import Testing
 @testable import PMSKit
 
 /// Drops a few Emby reads, then sends a download's `PlaybackInfo`, and counts how often Emby answers
-/// HTTP 500 because of it (#737). This stresses the server, so it is opt-in: point it at a
-/// disposable Emby server and set `EMBY_LIVE_DROP_SECONDS` (30 finds several failures).
+/// HTTP 500 because of it (#737). Search and item details are measured the same way (#709). This
+/// stresses the server, so it is opt-in: set `EMBY_LIVE_DROP_SECONDS` (30 finds several failures)
+/// and prefer an Emby server nobody else is testing against.
 ///
 ///   set -a; source EMBY-ENV-FILE; set +a
 ///   EMBY_LIVE_DROP_SECONDS=30 swift test --package-path PMSKit --filter LiveEmbyDroppedRequestProbe
+@Suite(.serialized)
 struct LiveEmbyDroppedRequestProbeTests {
     private actor Tally {
         private(set) var statuses: [Int] = []
@@ -66,6 +68,58 @@ struct LiveEmbyDroppedRequestProbeTests {
         #expect(busy <= 0, "no request may leave a playing or transcoding session behind")
     }
 
+    enum Screen: String, CaseIterable, Sendable { case search, details }
+
+    /// Changing the search text drops one search per library. Opening another page drops its reads.
+    @Test(arguments: Screen.allCases)
+    func aBrowseReadAsksOnceMoreWhenEmbyFailsIt(screen: Screen) async throws {
+        guard let cfg = LiveMediaBrowserConfig.emby(),
+              let seconds = ProcessInfo.processInfo.environment["EMBY_LIVE_DROP_SECONDS"].flatMap(Double.init),
+              seconds > 0 else {
+            print(">>> EMBY-DROP VERDICT: SKIP — set EMBY_LIVE_* and EMBY_LIVE_DROP_SECONDS")
+            return
+        }
+        let tally = Tally()
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let executor = MediaBrowserRequestExecutor { request in
+            let (data, response) = try await session.serverData(for: request)
+            await tally.add((response as? HTTPURLResponse)?.statusCode ?? 0)
+            return (data, response)
+        }
+        let details = try MediaBrowserLibrary(dialect: .emby).itemRequest(
+            server: cfg.server, token: cfg.token, identity: cfg.embyIdentity,
+            userId: cfg.userId, itemId: cfg.itemId)
+
+        var tries = 0, firstFailures = 0, finalFailures = 0
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            switch screen {
+            case .search: try await drop((0..<4).map { _ in try search(cfg) })
+            case .details: try await dropReads(cfg)
+            }
+            tries += 1
+            do {
+                _ = try await executor.sendRepeatingServerError(screen == .search ? search(cfg) : details)
+            } catch MediaBrowserRequestError.httpStatus {
+                finalFailures += 1
+            }
+            let statuses = await tally.take()
+            if statuses.first == 500 { firstFailures += 1 }
+            #expect(statuses.count == (statuses.first == 500 ? 2 : 1))
+        }
+        print(">>> EMBY-DROP \(screen.rawValue) tries=\(tries) failedWithoutRepeat=\(firstFailures) failedWithRepeat=\(finalFailures)")
+        if firstFailures == 0 { print(">>> EMBY-DROP VERDICT: INCONCLUSIVE — Emby failed no request; run it longer") }
+        #expect(finalFailures == 0)
+    }
+
+    private func search(_ cfg: LiveMediaBrowserConfig) throws -> URLRequest {
+        try MediaBrowserLibrary(dialect: .emby).itemsRequest(
+            server: cfg.server, token: cfg.token, identity: cfg.embyIdentity, userId: cfg.userId,
+            recursive: true, limit: 50, searchTerm: String("abcdefghilmnoprst".randomElement()!),
+            fields: MediaBrowserMetadataFieldProfiles.search.fields)
+    }
+
     /// Start library, Home and artwork reads and abandon them within 10 ms.
     private func dropReads(_ cfg: LiveMediaBrowserConfig) async throws {
         let sort = ["SortName", "DateCreated", "PremiereDate", "Random"].randomElement()!
@@ -79,6 +133,10 @@ struct LiveEmbyDroppedRequestProbeTests {
             read(cfg, "/Items/\(cfg.itemId)/Images/Primary",
                  [URLQueryItem(name: "maxWidth", value: String(Int.random(in: 100...900)))]),
         ]
+        try await drop(reads)
+    }
+
+    private func drop(_ reads: [URLRequest]) async throws {
         // A session per round: cancelling it closes the connections, which is what Emby reacts to.
         let session = URLSession(configuration: .ephemeral)
         for read in reads { session.dataTask(with: read).resume() }
