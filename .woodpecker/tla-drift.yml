@@ -25,4 +25,5 @@ steps:
       # Woodpecker clones shallowly by default; a shallow PR clone may have no merge base
       # with the target branch, so deepen it before computing the range.
       - if [ "$$(git rev-parse --is-shallow-repository)" = true ]; then timeout -k 10 300 git fetch --no-tags --unshallow origin "+refs/heads/$$TARGET:refs/remotes/origin/$$TARGET"; else timeout -k 10 300 git fetch --no-tags origin "+refs/heads/$$TARGET:refs/remotes/origin/$$TARGET"; fi
-      - python scripts/check-tla-drift.py "origin/$$TARGET...HEAD"
+      # Woodpecker's clone is partial, so this can still download missing objects.
+      - timeout -k 10 300 python scripts/check-tla-drift.py "origin/$$TARGET...HEAD"

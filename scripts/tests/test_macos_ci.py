@@ -92,7 +92,7 @@ class LinuxPipelineLimitTests(unittest.TestCase):
         self.assertIn("--disable-xctest", runs[1])
 
     def test_every_linux_step_that_can_hang_has_a_time_limit(self):
-        can_hang = re.compile(r"(?:apt-get|apk add|pip install|git fetch|ssh-keyscan|mkdocs|"
+        can_hang = re.compile(r"(?:apt-get|apk add|pip install|git fetch|python scripts/check-tla-drift|ssh-keyscan|mkdocs|"
                               r"\S*ci-hygiene\.sh|\S*ci-gitleaks\.sh|python3 scripts/tests/)")
         for name in ("pmskit.yml", "hygiene.yml", "docs.yml", "tla-drift.yml"):
             found = 0
