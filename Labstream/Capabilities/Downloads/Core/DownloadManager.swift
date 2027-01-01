@@ -199,6 +199,9 @@ public final class DownloadManager {
         /// The server gave no usable answer about the saved item (#741): no connection, a timeout
         /// or a server error. It says nothing about whether the item is still there.
         case serverUnreachable
+        /// Another Plex server is selected than the one this download came from (#829). The row
+        /// waits, and continues when its own server is selected again.
+        case savedServerNotSelected
     }
 
     /// Compatibility alias for older app call sites (`DownloadManager.DownloadChoice`). The actual
@@ -1957,9 +1960,10 @@ extension DownloadManager {
         let wasSupervised = admission.supervised[ratingKey] != nil
         withdrawAdmission(ratingKey: ratingKey)
         // #741: a file download whose try has just failed asks to wait once that failure is saved.
-        // A pause in between is a pause of the wait.
-        let isAboutToWait = wasSupervised && record.lifecycle == .failed
-            && StaticRangeRecoveryPolicy.isStaticRangeRecord(record)
+        // A pause in between is a pause of the wait. The same goes for any row that its own try has
+        // just parked (#829).
+        let isAboutToWait = wasSupervised && (record.lifecycle == .paused
+            || record.lifecycle == .failed && StaticRangeRecoveryPolicy.isStaticRangeRecord(record))
         if isWaitingForAdmission(record) || isAboutToWait {
             // A planned row parks synchronously and keeps its first-start intent (B65); a parked
             // row waiting for its retry just withdraws the request.
@@ -2450,7 +2454,7 @@ extension DownloadManager {
     static func lifecycleFailureReason(for error: DownloadError) -> DownloadFailureReason {
         switch error {
         case .notAuthenticated: return .auth
-        case .optimizeFailed, .optimizeTimedOut, .noOptimizedPart: return .server
+        case .optimizeFailed, .optimizeTimedOut, .noOptimizedPart, .savedServerNotSelected: return .server
         case .storageFull, .storageLimitExceeded: return .storage
         case .transferFailed, .interruptedResumable, .serverUnreachable: return .network
         case .invalidDownload: return .validation
@@ -2881,6 +2885,10 @@ extension DownloadManager {
         if finalizeCompletedStaticRangeIfNeeded(record: record, reason: "manual_retry") {
             return nil
         }
+        if anotherPlexServerIsSelected(for: record) {
+            await parkPlexRetryForSavedServer(for: currentKey)
+            return nil
+        }
         if deferStaticRangeRetryIfBackendUnavailable(record: record, reason: "retry_backend_not_ready") {
             return nil
         }
@@ -3084,14 +3092,11 @@ extension DownloadManager {
             }
             let server = backendSession.baseURL
             let token = backendSession.token
-            // #478: a prep row's job lives on its own server. Never look it up, or start it over,
-            // on a different one.
+            // #478, #829: the item, its files and any prep job live on the row's own server. Never
+            // look them up, or start them over, on a different one.
             let namesPrepJob = DownloadDeletePolicy.plexOptimizeCleanupQueueTitle(for: record) != nil
-            if namesPrepJob, let metadata, !backendSession.matchesPersistedServer(metadata) {
-                self.recordDownloadDiagnostic("downloads.retry_deferred", for: ratingKey,
-                    fields: DownloadDiagnostics.backend("Plex", reason: "plex_session_mismatch"))
-                await self.rejectPlexRetry(for: retryAttemptKey, reason: .server,
-                    error: .transferFailed("Waiting for the original Plex server session."))
+            guard self.savedPlexServerIsSelected(metadata) else {
+                await self.parkPlexRetryForSavedServer(for: retryAttemptKey)
                 return
             }
             if self.activeJobs.contains(ratingKey) {
@@ -3106,6 +3111,12 @@ extension DownloadManager {
             let currentItem = lookup.item ?? item
             guard self.retryAttemptCanContinue(for: retryAttemptKey, token: retryToken) else { return }
             self.lastError[ratingKey] = nil
+            // #829: the user can select another server while this one answers. From here on the
+            // retry keeps `backendSession`, the session that answered, and never reads it again.
+            guard self.savedPlexServerIsSelected(metadata) else {
+                await self.parkPlexRetryForSavedServer(for: retryAttemptKey)
+                return
+            }
 
             // #478: the server may still be rendering for this row. Pick that job up again unless
             // it is proven unusable.
@@ -3170,7 +3181,8 @@ extension DownloadManager {
                 await self.download(currentItem, choice: retryChoice,
                                     mediaIndex: resolved.mediaIndex, partIndex: resolved.partIndex,
                                     audioStreamIndex: metadata?.audioStreamIndex,
-                                    allowReplacingExistingActiveRow: allowActiveRowReplacement)
+                                    allowReplacingExistingActiveRow: allowActiveRowReplacement,
+                                    using: backendSession)
                 self.refreshRecords()
                 return
             }
@@ -3186,7 +3198,8 @@ extension DownloadManager {
                 await self.download(currentItem, choice: .existingVersion,
                                     mediaIndex: mediaIndex, partIndex: partIndex,
                                     audioStreamIndex: metadata?.audioStreamIndex,
-                                    allowReplacingExistingActiveRow: allowActiveRowReplacement)
+                                    allowReplacingExistingActiveRow: allowActiveRowReplacement,
+                                    using: backendSession)
                 self.refreshRecords()
                 return
             }
@@ -3226,7 +3239,8 @@ extension DownloadManager {
             if prepJob != nil { self.cleanupRunner?.kick(reason: "plex_prep_replaced") }
             await self.download(currentItem, choice: choice, mediaIndex: mediaIndex, partIndex: partIndex,
                                 audioStreamIndex: metadata?.audioStreamIndex,
-                                allowReplacingExistingActiveRow: allowActiveRowReplacement)
+                                allowReplacingExistingActiveRow: allowActiveRowReplacement,
+                                using: backendSession)
             self.refreshRecords()
         }
     }
@@ -3291,25 +3305,71 @@ extension DownloadManager {
         refreshRecords()
     }
 
+    /// Whether Plex is signed in to the server this download came from. A row that never recorded
+    /// its server accepts any.
+    func savedPlexServerIsSelected(_ metadata: OfflineMetadata?) -> Bool {
+        guard let live = appModel.backendSession(for: .plex) else { return false }
+        return metadata.map(live.matchesPersistedServer) ?? true
+    }
+
+    /// Whether Plex is signed in, but to another server than this row's. Signed out is not that:
+    /// those rows ask for sign-in.
+    func anotherPlexServerIsSelected(for record: DownloadRecord) -> Bool {
+        DownloadJobSnapshot(record: record).backend == .plex
+            && appModel.backendSession(for: .plex) != nil
+            && !savedPlexServerIsSelected(record.metadata)
+    }
+
+    /// #829: end a Plex Resume or Retry because another server is selected. The row keeps its
+    /// checkpoint and waits without a limit; admission tries it again. A failed conversion stays
+    /// failed underneath, because its Retry checks its server job in a way that Resume does not.
+    private func parkPlexRetryForSavedServer(for key: DownloadAttemptKey) async {
+        recordDownloadDiagnostic("downloads.retry_deferred", for: key.ratingKey,
+            fields: DownloadDiagnostics.backend("Plex", reason: "plex_session_mismatch"))
+        clearRetryHandoff(ratingKey: key.ratingKey)
+        retryState.removeRetrying(key.ratingKey)
+        clearStaticRangePendingResume(ratingKey: key.ratingKey)
+        lastError[key.ratingKey] = .savedServerNotSelected
+        let fence = managerActionGenerations[key.ratingKey, default: 0]
+        let isFailedConversion = store.record(for: key).map {
+            $0.lifecycle == .failed && !StaticRangeRecoveryPolicy.isStaticRangeRecord($0)
+        } ?? false
+        let event: DownloadLifecycleEvent = isFailedConversion
+            ? .retryRejected(.server) : .backendUnavailable(.awaitingSession)
+        _ = await applyLifecycleEvent(event, for: key, context: "retry_plex_other_server")
+        guard managerContinuationIsCurrent(key, fence: fence) else { return }
+        refreshRecords()
+    }
+
+    /// The user selected a Plex server. Downloads that waited for it continue now instead of at
+    /// the end of their delay.
+    func plexServerWasSelected() {
+        for record in store.records where lastError[record.ratingKey] == .savedServerNotSelected
+            && isWaitingForAdmission(record) && savedPlexServerIsSelected(record.metadata) {
+            // From here on the row can only be waiting for a slot.
+            lastError[record.ratingKey] = nil
+            admission.endDeferrals(record.ratingKey)
+        }
+        refreshRecords()
+        resumePendingServerPrepDownloads()
+        resumePendingStaticRangeDownloads()
+        scheduleAdmissionPump()
+    }
+
     /// Resume a paused or failed Plex server-prep row by reattaching to its existing optimize queue item.
     ///
     /// The persisted queue identity and dispatch evidence are reconciled before any create.
     private func resumePausedPlexServerPrep(record: DownloadRecord, targetName: String) async {
         guard let key = attemptKey(for: record) else { return }
-        guard let backendSession = appModel.backendSession(for: .plex) else {
+        guard appModel.backendSession(for: .plex) != nil else {
             lastError[record.ratingKey] = .notAuthenticated
             clearRetryHandoff(ratingKey: record.ratingKey)
             retryState.removeRetrying(record.ratingKey)
             refreshRecords()
             return
         }
-        if let metadata = record.metadata, !backendSession.matchesPersistedServer(metadata) {
-            recordDownloadDiagnostic("downloads.paused_optimize_resume_skip", for: record.ratingKey,
-                fields: ["target": .label(targetName), "reason": .label("plex_session_mismatch")])
-            lastError[record.ratingKey] = .transferFailed("Waiting for the original Plex server session.")
-            clearRetryHandoff(ratingKey: record.ratingKey)
-            retryState.removeRetrying(record.ratingKey)
-            refreshRecords()
+        guard savedPlexServerIsSelected(record.metadata) else {
+            await parkPlexRetryForSavedServer(for: key)
             return
         }
         recordDownloadDiagnostic("downloads.paused_optimize_resume", for: record.ratingKey,
@@ -5420,7 +5480,9 @@ extension DownloadManager {
                     ?? staticRangeExpectedBytes(for: record)
             },
             errorMessage: { record in
-                guard record.status == .failed || record.status == .paused,
+                // A planned row is queued, but only the user can end its wait for another server.
+                guard record.status == .failed || record.status == .paused || record.lifecycle == .planned
+                        && lastError[record.ratingKey] == .savedServerNotSelected,
                       let error = lastError[record.ratingKey] else { return nil }
                 // Ordinary paused rows keep the richer progress/byte caption. A blocked Resume,
                 // however, must surface why the tap could not reattach to Plex instead of looking
@@ -5466,7 +5528,8 @@ extension DownloadManager {
         if let waiting = DownloadRowStatusCaptionPolicy.admissionWaitingCaption(
             lifecycle: record.lifecycle, intent: record.admissionIntent,
             isQueuePaused: isQueuePaused, isExempt: admission.isExempt(record.ratingKey),
-            isServerUnreachable: lastError[record.ratingKey] == .serverUnreachable) {
+            isServerUnreachable: lastError[record.ratingKey] == .serverUnreachable
+                || lastError[record.ratingKey] == .savedServerNotSelected) {
             return waiting
         }
         let isActive = activeJobs.contains(record.ratingKey) || record.status == .downloading
@@ -5504,6 +5567,7 @@ extension DownloadManager {
         case .invalidDownload(let m):  return "Download invalid: \(m)"
         case .interruptedResumable:    return "Download paused — tap Resume to continue."
         case .serverUnreachable:       return "The server can’t be reached."
+        case .savedServerNotSelected:  return "Waiting for this download’s own Plex server. Select it in Settings to continue."
         }
     }
 
@@ -5859,9 +5923,9 @@ extension DownloadManager {
         do {
             let container = try await appModel.client.send(req, as: MetadataResponse.self).mediaContainer
             if let item = container.metadata.first { return .found(item) }
-            // Entries that can't be read are dropped while decoding, so an empty list proves the
-            // item is gone only when the server also counted none.
-            return (container.size ?? 0) == 0 ? .gone : .unavailable(.server)
+            // Entries that can't be read are dropped while decoding, so an empty result alone does
+            // not prove that the item is gone.
+            return container.isProvenEmpty ? .gone : .unavailable(.server)
         } catch {
             return CurrentItemLookup(error)
         }

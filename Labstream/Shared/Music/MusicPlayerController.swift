@@ -70,7 +70,7 @@ final class MusicPlayerController {
     /// Index into `queue` of the playing track; `nil` when nothing has been loaded.
     private(set) var currentIndex: Int?
 
-    /// Whether playback is actively running (mirrors the player's `timeControlStatus`).
+    /// Whether playback is running or waiting for data (mirrors the player, see `isPlaying(was:status:rate:)`).
     private(set) var isPlaying = false
 
     /// Set by Now Playing's "go to artist/album" taps; `RootView` consumes it by
@@ -962,7 +962,7 @@ extension MusicPlayerController {
         // player's final paused transition can be mistaken for state of the incoming reporter.
         installPlayerObservers(generation: generation)
         if resume { player.play() }
-        isPlaying = resume || player.timeControlStatus != .paused
+        isPlaying = resume || isPlayerPlaying(was: true)
 
         AppDiagnostics.record(.music, "music.track_started", fields: [
             "prepared": .bool(item != nil),
@@ -1217,7 +1217,7 @@ extension MusicPlayerController {
                 guard self.ensureCurrentQueueSession(), !self.isWaitingForAddress,
                       self.playerShowsCurrentItem else { return }
                 let state: TimelineRequest.State =
-                    self.player.timeControlStatus == .paused ? .paused : .playing
+                    self.isPlayerPlaying(was: true) ? .playing : .paused
                 self.reporter?.report(state: state, force: false)
                 // Progress-based scrobble (P9 #11): mark played once past ~90%, with
                 // didPlayToEnd as the backstop.
@@ -1234,22 +1234,39 @@ extension MusicPlayerController {
             }
         })
 
-        // Mirror play/pause into observable state, report the flip to PMS, and keep the
-        // system Now Playing rate in sync (covers remote-initiated changes too).
-        playerObservers.store(player.observe(\.timeControlStatus, options: [.new]) { [weak self] avPlayer, _ in
-            guard let self else { return }
-            let status = avPlayer.timeControlStatus
-            Task { @MainActor in
-                guard self.lifecycleCallbacks.accepts(.musicStatus, generation: generation),
-                      !self.catchUpWithPlayer(), !self.isWaitingForAddress else { return }
-                let playing = status != .paused
-                guard playing != self.isPlaying else { return }
-                self.isPlaying = playing
-                self.reporter?.report(state: playing ? .playing : .paused, force: true)
-                self.discardPreparedTrackIfStale()
-                self.updateNowPlayingPlaybackState()
-            }
+        // Both can change alone, so a pause may show up in only one of them.
+        playerObservers.store(player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.mirrorPlayerState(generation: generation) }
         })
+        playerObservers.store(player.observe(\.rate, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.mirrorPlayerState(generation: generation) }
+        })
+    }
+
+    /// Whether music plays, given what `isPlaying` says now. Just after `play()` on a new item,
+    /// `timeControlStatus` can say paused for some milliseconds while `rate` stays 1 and the song
+    /// starts anyway (#782). At the end of an item, and maybe on a pause, `rate` drops first. So
+    /// only both together end playing, and only `rate` starts it.
+    nonisolated static func isPlaying(was wasPlaying: Bool, status: AVPlayer.TimeControlStatus, rate: Float) -> Bool {
+        rate != 0 || (wasPlaying && status != .paused)
+    }
+
+    private func isPlayerPlaying(was wasPlaying: Bool) -> Bool {
+        Self.isPlaying(was: wasPlaying, status: player.timeControlStatus, rate: player.rate)
+    }
+
+    /// Mirror play/pause into observable state, report the flip to PMS, and keep the system Now
+    /// Playing rate in sync (covers remote-initiated changes too). This reads the player as it is
+    /// now: the pause that triggered it may be over, for example when a song repeats.
+    private func mirrorPlayerState(generation: MusicPlaybackLifecycle.Generation) {
+        guard lifecycleCallbacks.accepts(.musicStatus, generation: generation),
+              !catchUpWithPlayer(), !isWaitingForAddress else { return }
+        let playing = isPlayerPlaying(was: isPlaying)
+        guard playing != isPlaying else { return }
+        isPlaying = playing
+        reporter?.report(state: playing ? .playing : .paused, force: true)
+        discardPreparedTrackIfStale()
+        updateNowPlayingPlaybackState()
     }
 
     private func removeTrackObservers() {

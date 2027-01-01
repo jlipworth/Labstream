@@ -530,6 +530,31 @@ struct PlaybackSafetyContractTests {
         #expect(MediaBrowserPlaybackStartAuthority().event(for: .playing) == .playing, "a new viewing starts again")
     }
 
+    /// Emby saves the position of a session that was replaced and never stopped (#810).
+    @Test func replacedSessionsAreDueUntilConfirmedOrOutOfAttempts() {
+        var sessions = MediaBrowserReplacedSessions<String>()
+        func due(before id: String, isFinalStop: Bool = false) -> [String] {
+            sessions.takeDue(before: id, isFinalStop: isFinalStop).map { "\($0.session)@\($0.positionMs)" }
+        }
+        #expect(due(before: "a").isEmpty)
+        sessions.recordReport("A", playSessionID: "a", positionMs: 1)
+        sessions.recordReport("A", playSessionID: "a", positionMs: 2)
+        #expect(due(before: "a").isEmpty, "the current session is never stopped here")
+
+        #expect(due(before: "b") == ["A@2"], "at its own last position")
+        sessions.recordReport("B", playSessionID: "b", positionMs: 9)
+        #expect(due(before: "c") == ["A@2", "B@9"], "an unconfirmed stop outlives another reopen")
+        sessions.recordStopped(playSessionID: "b")
+        #expect(due(before: "c") == ["A@2"])
+        #expect(due(before: "c").isEmpty, "three attempts at most")
+        #expect(due(before: "c", isFinalStop: true) == ["A@2"], "and one more before the final stop")
+        sessions.recordStopped(playSessionID: "a")
+
+        sessions.recordReport("C", playSessionID: "c", positionMs: 10)
+        sessions.recordStopped(playSessionID: "c")
+        #expect(due(before: "d").isEmpty, "a session that ended with its own stop")
+    }
+
     private static func httpResponse(status: Int) -> HTTPURLResponse {
         HTTPURLResponse(url: URL(string: "https://media.example.test/Sessions/Playing")!,
                         statusCode: status,

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Observation
 import PMSKit
 import Testing
 @testable import Labstream
@@ -15,6 +16,8 @@ struct MusicNextTrackPreparationTests {
         let model: AppModel
         let player: MusicPlayerController
         let reports = TestLockedBox<[String]>([])
+        /// The positions of the pauses reported to Plex, in milliseconds.
+        let pauses = TestLockedBox<[Int]>([])
         private let stub: TestURLProtocolStub
         let missing = TestLockedBox<Set<String>>([])
         /// Songs whose file isn't audio.
@@ -38,7 +41,7 @@ struct MusicNextTrackPreparationTests {
                 try wav.write(to: folder.appendingPathComponent("\(name).wav"))
             }
             try Data("not audio".utf8).write(to: folder.appendingPathComponent("damaged.wav"))
-            let reports = reports
+            let reports = reports, pauses = pauses
             stub = TestURLProtocolStub { request in
                 let url = request.url!
                 let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -47,6 +50,8 @@ struct MusicNextTrackPreparationTests {
                     reports.withValue { $0.append("play \(value("key"))") }
                 } else if url.path.hasSuffix("timeline"), value("state") == "stopped" {
                     reports.withValue { $0.append("stop \(value("ratingKey")) \(value("time"))") }
+                } else if url.path.hasSuffix("timeline"), value("state") == "paused" {
+                    pauses.withValue { $0.append(Int(value("time")) ?? 0) }
                 }
                 return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data())
             }
@@ -113,6 +118,31 @@ struct MusicNextTrackPreparationTests {
             add(UInt16(2)); add(UInt16(16)); data.append(Data("data".utf8)); add(bytes)
             data.append(Data(count: Int(bytes)))
             return data
+        }
+    }
+
+    /// Notices every time `isPlaying` was false, however briefly. Polling would miss most of them.
+    @MainActor
+    private final class PauseLog {
+        private let player: MusicPlayerController
+        private var sawPause = false
+        var wasEverPaused: Bool { sawPause || !player.isPlaying }
+
+        init(_ player: MusicPlayerController) {
+            self.player = player
+            sawPause = !player.isPlaying
+            track()
+        }
+
+        private func track() {
+            withObservationTracking { _ = player.isPlaying } onChange: { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    // Called before the change, so this is the value that ends now.
+                    if !self.player.isPlaying { self.sawPause = true }
+                    self.track()
+                }
+            }
         }
     }
 
@@ -224,7 +254,20 @@ struct MusicNextTrackPreparationTests {
         #expect(f.plays == ["play a", "play a"])
         #expect(f.player.current?.ratingKey == "a")
         #expect(prepared(f) == nil)
-        #expect(f.player.isPlaying)
+        // A play counts from 90% of the song, so the second one can arrive just before the repeat.
+        #expect(await until { f.player.isPlaying })
+        // The pause at the end of the song must not be reported for the repeat (#782).
+        #expect(f.pauses.value.allSatisfy { $0 > 1000 }, "\(f.pauses.value)")
+    }
+
+    /// Values seen from the real player, see `isPlaying(was:status:rate:)`.
+    @Test func onlyAPauseWithoutARateEndsPlaying() {
+        typealias Player = MusicPlayerController
+        #expect(Player.isPlaying(was: true, status: .paused, rate: 1), "the start of a new song")
+        #expect(Player.isPlaying(was: true, status: .playing, rate: 0), "the end of a song, before the pause")
+        #expect(!Player.isPlaying(was: true, status: .paused, rate: 0))
+        #expect(!Player.isPlaying(was: false, status: .playing, rate: 0), "a pause isn't undone")
+        #expect(Player.isPlaying(was: false, status: .waitingToPlayAtSpecifiedRate, rate: 1))
     }
 
     @Test func repeatAllWrapsToTheFirstSong() async throws {
@@ -400,11 +443,13 @@ struct MusicNextTrackPreparationTests {
         #expect(await until { prepared(f) == "b" })
         let next = try #require(f.player.items.next)
         f.player.handleTrackFailure(URLError(.timedOut))
+        let pauses = PauseLog(f.player)
         await gate.open()
         #expect(await until { f.player.current?.ratingKey == "b" })
         #expect(f.player.items.current === next, "it is loaded already")
         #expect(f.player.isPlaying)
         #expect(await until { f.player.elapsedSeconds > 0.3 })
+        #expect(!pauses.wasEverPaused, "the new song starts without a pause (#782)")
         #expect(checks.value == 1)
     }
 
@@ -847,7 +892,8 @@ struct MusicNextTrackPreparationTests {
     }
 
     @Test func eachRepeatOfASongIsANewStart() async throws {
-        let f = try Fixture(seconds: 1.5, backend: .jellyfin)
+        // Long enough that a slow machine can't reach the end again during the checks.
+        let f = try Fixture(seconds: 4, backend: .jellyfin)
         defer { f.finish() }
         f.player.cycleRepeatMode()
         f.player.cycleRepeatMode()
@@ -856,6 +902,9 @@ struct MusicNextTrackPreparationTests {
         #expect(await until { f.player.items.currentSession?.id != first })
         #expect(f.player.current?.ratingKey == "a")
         #expect(f.player.isPlaying)
+        let pauses = PauseLog(f.player)
+        #expect(await until { f.player.elapsedSeconds > 0.3 })
+        #expect(!pauses.wasEverPaused, "the repeat starts without a pause (#782)")
         #expect(await until { stopped(f) == [first] })
     }
 
