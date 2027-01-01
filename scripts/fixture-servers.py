@@ -23,7 +23,9 @@ must read them from state.json or the env files. After an intended change to the
 from __future__ import annotations
 
 import argparse
+import ast
 import concurrent.futures
+import dataclasses
 import datetime
 import difflib
 import functools
@@ -35,7 +37,9 @@ import shlex
 import shutil
 import subprocess
 import sys
+import textwrap
 import time
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -413,23 +417,80 @@ def verify(state: dict, update: bool = False) -> int:
 
 # MARK: lifecycle
 
-def create(backend: str, root: Path) -> None:
+def server_options(backend: str, root: Path | str) -> list[str]:
+    """The Docker options that a server can notice. They are part of its revision, so add new ones here."""
     host, inner = PORTS[backend]
-    cpus = min(SERVER_CPUS, int(docker("info", "--format", "{{.NCPU}}")))
     # Loopback only: anyone who can reach these ports is an administrator.
     extra = ["-e", "ALLOWED_NETWORKS=0.0.0.0/0.0.0.0", "-e", "TZ=UTC"] if backend == "plex" else []
+    return ["-p", f"127.0.0.1:{host}:{inner}", "-v", f"{root}:/media:ro", *extra]
+
+
+def create(backend: str, root: Path) -> None:
+    cpus = min(SERVER_CPUS, int(docker("info", "--format", "{{.NCPU}}")))
     docker("create", "--name", container(backend), "--label", LABEL, "--label", f"{LABEL}.revision={revision(backend)}",
-           "--cpus", str(cpus), "-p", f"127.0.0.1:{host}:{inner}", "-v", f"{root}:/media:ro", *extra, IMAGES[backend])
+           "--cpus", str(cpus), *server_options(backend, root), IMAGES[backend])
+
+
+def setup_recipe(entry: types.FunctionType) -> dict[str, object]:
+    """The source of a function, and of every function and value it uses from the scripts in this folder.
+
+    Following the code keeps a new helper or constant from being forgotten.
+    """
+    found: dict[str, object] = {}
+
+    def local(module: object) -> bool:
+        return Path(getattr(module, "__file__", None) or "/").resolve().parent == Path(__file__).resolve().parent
+
+    def visit(module: types.ModuleType, name: str) -> None:
+        value, key = getattr(module, name), f"{Path(module.__file__).stem}.{name}"
+        if key in found or name in WAITING or isinstance(value, types.ModuleType):
+            return
+        if not isinstance(value, (types.FunctionType, type)):
+            found[key] = value
+            return
+        home = sys.modules.get(value.__module__)
+        if not local(home):
+            return  # Python's own.
+        found[key] = inspect.getsource(value)
+        for node in ast.walk(ast.parse(textwrap.dedent(found[key]))):
+            if isinstance(node, ast.Name) and hasattr(home, node.id):
+                visit(home, node.id)
+            elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                owner = getattr(home, node.value.id, None)
+                if isinstance(owner, types.ModuleType) and local(owner):
+                    visit(owner, node.attr)
+
+    visit(sys.modules[entry.__module__], entry.__name__)
+    return found
+
+
+# How long to wait for a server doesn't change what it ends up with.
+WAITING = {"wait_for"}
+# Servers built while the hash covered the whole media file (#778), by the revision that describes the same
+# media and setup today. Any real change gives a new revision, which is not listed, so they then need `up`.
+BUILT_BEFORE = {
+    "000aa38ea6cb": {"b2745571364a", "c635af529e78"},  # Jellyfin
+    "c53663cae3c5": {"c5bed4f765c9", "24cdb0139cc4"},  # Emby
+    "b454a6c427c2": {"c16527ef1244", "62d726b2d8ac"},  # Plex
+}
 
 
 @functools.cache  # Read the source once, so an edit during a run cannot change the key.
 def revision(backend: str) -> str:
     """Identifies a provisioned state: the media, the server image and the code that set it up."""
-    code = [configure_plex, provision_plex, plex_describe_movies, plex_describe_catalog,
-            plex_describe_episodes, plex_describe_tracks, plex_edit] if backend == "plex" else [
-        provision_media_browser, media_browser_headers]
-    parts = [media.recipe_hash(), IMAGES[backend], json.dumps(LIBRARIES), *map(inspect.getsource, code)]
-    return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:12]
+    setup = setup_recipe(provision_plex if backend == "plex" else provision_media_browser)
+    # JSON rejects a value it can't describe, instead of hashing something that differs per run.
+    parts = [media.recipe_hash(IMAGES["jellyfin"]), IMAGES[backend], server_options(backend, "media"), setup,
+             *map(inspect.getsource, (bring_up, save_snapshot))]
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=dataclasses.asdict).encode()).hexdigest()[:12]
+
+
+def is_current(backend: str, found: str | None) -> bool:
+    return found == revision(backend) or found in BUILT_BEFORE.get(revision(backend), ())
+
+
+def all_current(live: dict[str, str]) -> bool:
+    return set(live) == set(map(container, IMAGES)) and all(is_current(b, live[container(b)]) for b in IMAGES)
 
 
 def snapshot(backend: str) -> Path:
@@ -550,8 +611,16 @@ def env_files(state: dict) -> dict[str, dict[str, str]]:
     }
 
 
+def write_env_files(state: dict) -> None:
+    for backend, values in env_files(state).items():
+        private_write(CACHE / f"{backend}-live.env", "".join(f"{k}={shlex.quote(v)}\n" for k, v in values.items()))
+
+
 def up() -> int:
-    if state_file().exists() and running() == {container(b): revision(b) for b in IMAGES}:
+    for backend in IMAGES:
+        revision(backend)  # Reads the source now. Encoding takes minutes, and an edit meanwhile must not count.
+    if state_file().exists() and all_current(running()):
+        write_env_files(load_state())  # Newer code can add variables without needing new servers.
         print("Fixture servers are already up.")
         return 0
     remove()
@@ -565,8 +634,7 @@ def up() -> int:
     for stale in [*CACHE.glob("media-*"), *CACHE.glob("states/*")]:
         if stale not in keep:
             discard(stale)
-    for backend, values in env_files(state).items():
-        private_write(CACHE / f"{backend}-live.env", "".join(f"{k}={shlex.quote(v)}\n" for k, v in values.items()))
+    write_env_files(state)
     private_write(state_file(), json.dumps(state, indent=2))
     print(f"Sign in with {USER} / {PASSWORD}. Plex has no account; use launch-args plex.")
     return verify(state)
@@ -587,14 +655,14 @@ def status() -> int:
     live, state = running(), load_state()
     for backend in IMAGES:
         found = live.get(container(backend))
-        label = ("down" if found is None else "outdated, run up" if found != revision(backend)
+        label = ("down" if found is None else "outdated, run up" if not is_current(backend, found)
                  else "up" if backend in state else "incomplete, run up")
         counts = ", ".join(f"{k} {v}" for k, v in state.get(backend, {}).get("counts", {}).items())
         print(f"{backend:<9} {label:<17} {base_url(backend):<29} {counts}")
     print("\nFilms")
     for movie in media.MOVIES:
         print(f"  {movie.title:<15} {movie.proves}")
-    return 0 if state and live == {container(b): revision(b) for b in IMAGES} else 1
+    return 0 if state and all_current(live) else 1
 
 
 def main() -> int:
