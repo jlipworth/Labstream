@@ -57,21 +57,9 @@ extension XCUIApplication {
             coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: control.midX - frame.minX, dy: control.midY - frame.minY)).tap()
         } else {
-            tapPicture()
+            // Above the centered transport controls. `windows.firstMatch` can be zero-size on iPad.
+            coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
         }
-    }
-
-    /// Bring hidden player controls back. Does nothing once the player has closed.
-    @MainActor
-    func revealPlayerControls() {
-        if !sliders["playback.timeline"].firstMatch.exists,
-           descendants(matching: .any)["playback.surface"].firstMatch.exists { tapPicture() }
-    }
-
-    @MainActor
-    private func tapPicture() {
-        // Above the centered transport controls. `windows.firstMatch` can be zero-size on iPad.
-        coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
     }
 }
 
@@ -79,6 +67,11 @@ extension XCUIApplication {
 private final class WindowSample {
     var frame = CGRect.zero
 }
+
+/// Once XCTest misses the end of a rotation, it can wait a minute before and after every tap (#704).
+/// The player's controls hide after five seconds, so no tap can use them then. This DEBUG launch
+/// argument keeps them up. The server-free player tests check that they hide.
+let keepPlayerControls = "--ui-testing-keep-player-controls"
 
 extension XCTestCase {
     /// One request to a fixture server or its fault proxy, finished before the test continues.
@@ -98,42 +91,6 @@ extension XCTestCase {
         return result
     }
 
-    /// Waits for the player and its controls. XCTest can wait a minute for animations after the tap that
-    /// opens the player, and the controls hide after five seconds, so bring them back (#704).
-    @MainActor
-    func assertPlayerControls(in app: XCUIApplication, _ context: String,
-                              file: StaticString = #filePath, line: UInt = #line) {
-        let timeline = app.sliders["playback.timeline"].firstMatch
-        var shown = false
-        for _ in 0..<22 where !shown {
-            shown = timeline.waitForExistence(timeout: 2)
-            if !shown { app.revealPlayerControls() }
-        }
-        XCTAssertTrue(shown, context, file: file, line: line)
-    }
-
-    /// The film plays at least three seconds on, also if the controls hide in between. A clock that
-    /// moves faster than real time is still loading or seeking, so start again from there.
-    @MainActor
-    func assertPlaybackAdvances(in app: XCUIApplication, _ context: String,
-                                file: StaticString = #filePath, line: UInt = #line) {
-        var first: (left: Int, at: Date)?, advanced = false
-        for _ in 0..<60 where !advanced {
-            if let left = app.visiblePlaybackRemainingSeconds {
-                let now = Date()
-                if let start = first, (0...Int(now.timeIntervalSince(start.at)) + 2).contains(start.left - left) {
-                    advanced = start.left - left >= 3
-                } else {
-                    first = (left, now)
-                }
-            } else {
-                app.revealPlayerControls()
-            }
-            if !advanced { usleep(500_000) }
-        }
-        XCTAssertTrue(advanced, context, file: file, line: line)
-    }
-
     /// The clock shows a film resumed with `left` seconds to go. After a long wait it may be further
     /// on, but never by more than the time since `resumed`. Until the player has moved to the resume
     /// point, the clock can show the whole ten minutes. The first reading after that counts.
@@ -146,34 +103,10 @@ extension XCTestCase {
             let played = Int(Date().timeIntervalSince(resumed)) + 5
             allowed = min(left - accuracy, left - played)...left + accuracy
             if let shown, shown < 590 { break }
-            if shown == nil { app.revealPlayerControls() }
             usleep(500_000)
         }
         XCTAssertTrue(shown.map(allowed.contains) == true,
                       "\(context): \(shown.map(String.init) ?? "no") seconds left, not \(allowed)", file: file, line: line)
-    }
-
-    /// Taps a player control on freshly shown controls, which stay for five seconds. If the reveal and
-    /// the tap took less than that, the control was there and has to work. Otherwise XCTest waited for
-    /// animations and the controls may have hidden first, so try again. `done` gets the seconds to wait.
-    @MainActor
-    func pressPlayerControl(_ name: String, in app: XCUIApplication, _ context: String,
-                            file: StaticString = #filePath, line: UInt = #line, until done: (TimeInterval) -> Bool) {
-        let timeline = app.sliders["playback.timeline"].firstMatch
-        for _ in 0..<6 {
-            _ = timeline.waitForNonExistence(timeout: 8)
-            let revealed = Date()
-            app.revealPlayerControls()
-            guard app.buttons[name].firstMatch.waitForExistence(timeout: 2) else {
-                if done(1) { return }
-                continue
-            }
-            app.tapPlayerControl(name)
-            let quick = Date().timeIntervalSince(revealed) < 5
-            if done(quick ? 10 : 2) { return }
-            XCTAssertFalse(quick, "\(name) ignores a tap (\(context))", file: file, line: line)
-        }
-        XCTFail("\(name) has no effect (\(context))", file: file, line: line)
     }
 
     /// Opens a player menu, picks one of its options and closes the menu.

@@ -91,6 +91,7 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
     @MainActor
     private func browseDetailPlayback(orientation: String?, expectLandscape: Bool) throws {
         continueAfterFailure = false
+        executionTimeAllowance = 900 // A minute before and after each of the player's taps still fits.
         let label = orientation ?? "portrait"
         try rewindEpisode()
         let earlierReports = try playbackReports().count
@@ -143,21 +144,12 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 5) && resume.isHittable, "returned to the episode (\(label))")
     }
 
-    /// XCTest can wait a minute for the rotation's animations before or after any tap (#704). The film
-    /// plays on meanwhile and the controls hide after five seconds, so nothing here counts on them
-    /// still being there.
     @MainActor
     private func checkPlaybackAndClose(in app: XCUIApplication, resumed: Date, earlierReports: Int,
                                        context: String) throws {
         let surface = app.descendants(matching: .any)["playback.surface"].firstMatch
         let pause = app.buttons["Pause"].firstMatch
-        XCTAssertTrue(surface.waitForExistence(timeout: 45), "player opens (\(context))")
-        var playing = false
-        for _ in 0..<20 where !playing {
-            playing = pause.waitForExistence(timeout: 2)
-            if !playing { app.revealPlayerControls() }
-        }
-        XCTAssertTrue(playing, "playing (\(context))")
+        XCTAssertTrue(pause.waitForExistence(timeout: 45) && surface.exists, "playing (\(context))")
         try waitForWindow(app, landscape: true, context: "player rotation \(context)")
 
         // Where the player started, from its first report to the server. No wait can change that. A
@@ -170,12 +162,13 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
         let origin = try XCTUnwrap(started, "the player reports its position (\(context))")
         XCTAssertTrue((230...260).contains(origin), "resume the episode (\(context)): started at \(origin)s, not 240s")
 
-        // The clock on screen, read before the first tap.
+        // The clock on screen, read before the first tap, because the film plays on while a tap waits.
         assertClock(in: app, left: 360, accuracy: 40, resumed: resumed, "the resumed episode (\(context))")
 
+        XCTAssertTrue(pause.isHittable, "Pause hittable after rotation (\(context))")
+        pause.tap()
         let play = app.buttons["Play"].firstMatch
-        pressPlayerControl("Pause", in: app, context) { play.waitForExistence(timeout: $0) }
-        // The controls stay while the player is paused.
+        XCTAssertTrue(play.waitForExistence(timeout: 5), "paused (\(context))")
         let window = try waitForWindow(app, landscape: true, context: "player \(context)")
         let close = app.buttons["Close"].firstMatch
         for element in [play, close, app.sliders["playback.timeline"]] {
@@ -185,14 +178,15 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
         }
         let first = try app.playbackRemainingSeconds()
         checkpoint("duo-player-\(context)")
+        let time = app.playbackRemainingTime
+        let changed = NSPredicate(format: "exists == true AND label != %@", time.label)
         play.tap()
-        var second = first
-        for _ in 0..<10 where second >= first {
-            usleep(500_000)
-            if let now = app.visiblePlaybackRemainingSeconds { second = now } else { app.revealPlayerControls() }
-        }
+        let tick = XCTNSPredicateExpectation(predicate: changed, object: time)
+        XCTAssertEqual(XCTWaiter().wait(for: [tick], timeout: 5), .completed, "clock moved (\(context))")
+        let second = try app.playbackRemainingSeconds()
         XCTAssertLessThan(second, first, "playhead advances (\(context)): \(first)s → \(second)s")
-        pressPlayerControl("Close", in: app, context) { surface.waitForNonExistence(timeout: $0) }
+        close.tap()
+        XCTAssertTrue(surface.waitForNonExistence(timeout: 10), "player dismissed (\(context))")
     }
 
     private struct PlaybackReport: Decodable {
@@ -270,7 +264,7 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
     @MainActor
     private func launchBrowse(_ backend: String, orientation: String?, throughProxy: Bool = false,
                               _ route: String...) throws -> XCUIApplication {
-        let app = try fixtureServerApp(backend, ["--ui-testing-capture"] + route
+        let app = try fixtureServerApp(backend, ["--ui-testing-capture", keepPlayerControls] + route
             + (orientation.map { ["--ui-testing-orientation", $0] } ?? []))
         if throughProxy {
             let proxy = try fixtureServerValue("FAULTS", backend)

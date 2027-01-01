@@ -42,6 +42,12 @@ enum DebugUITestLaunchConfiguration {
         DebugFixtureServerSession.current != nil && ProcessInfo.processInfo.arguments.contains("--ui-testing-capture")
     }
 
+    nonisolated static let keepPlayerControlsFlag = "--ui-testing-keep-player-controls"
+
+    /// The player's controls stay up instead of hiding after five seconds. XCTest can wait a minute
+    /// around every tap, so a test that taps them cannot count on reaching them in time (#704).
+    nonisolated static let keepsPlayerControls = ProcessInfo.processInfo.arguments.contains(keepPlayerControlsFlag)
+
     static var initialTab: String? { routeValue(initialTabFlag) }
     static var initialLibraryTitle: String? { routeValue(openLibraryFlag) }
     static var initialSearchQuery: String? { routeValue(searchQueryFlag) }

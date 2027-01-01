@@ -25,7 +25,7 @@ final class LabstreamMobileLiveCatalogUITests: XCTestCase {
             app.activate()
         } else {
             app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
-            app.launchArguments = []
+            app.launchArguments = [keepPlayerControls]
             app.launch()
         }
 
@@ -64,7 +64,7 @@ final class LabstreamMobileLiveCatalogUITests: XCTestCase {
 
         play.tap()
         let chrome = app.buttons["Close"].firstMatch
-        assertPlayerControls(in: app, "Player did not present")
+        XCTAssertTrue(chrome.waitForExistence(timeout: 45), "Player did not present")
         // A playing video never gives the host two identical frames, and the opening seconds are
         // title cards: pause, then skip past the opening so the capture holds a still scene.
         sleep(4)

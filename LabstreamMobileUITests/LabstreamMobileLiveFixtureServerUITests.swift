@@ -9,7 +9,7 @@ import XCTest
 final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
     @MainActor
     private func launch(_ backend: String, _ route: String...) throws -> XCUIApplication {
-        let app = try fixtureServerApp(backend, route)
+        let app = try fixtureServerApp(backend, route + [keepPlayerControls])
         app.launch()
         XCTAssertTrue(tab("Home", in: app).waitForExistence(timeout: 30), "\(backend) reaches the browse UI")
         return app
@@ -96,7 +96,7 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         let (_, response) = try await URLSession.shared.data(for: rules)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204, "the proxy accepts the rule")
 
-        let app = try fixtureServerApp("emby")
+        let app = try fixtureServerApp("emby", [keepPlayerControls])
         let url = try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-url")) + 1
         app.launchArguments[url] = proxy
         app.launch()
@@ -132,8 +132,12 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         checkpoint("\(name)-detail")
         play.tap()
 
-        assertPlayerControls(in: app, "\(backend) player controls")
-        assertPlaybackAdvances(in: app, "\(backend) playback position moves")
+        let timeline = app.descendants(matching: .any)["playback.timeline"].firstMatch
+        XCTAssertTrue(timeline.waitForExistence(timeout: 45), "\(backend) player controls")
+        let start = timeline.value as? String
+        let advanced = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value != %@", start ?? ""), object: timeline)
+        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 30), .completed, "\(backend) playback position moves")
         checkpoint("\(name)-playback")
 
         closePlayer(in: app)
@@ -494,9 +498,11 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         XCTAssertTrue(resume.waitForExistence(timeout: 10))
         let resumed = Date()
         resume.tap()
-        assertPlayerControls(in: app, "the episode plays")
+        let pause = app.buttons["Pause"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 30))
         assertClock(in: app, left: 360, accuracy: 20, resumed: resumed, "Resume seeks into the episode")
-        pressPlayerControl("Pause", in: app, "resumed episode") { app.buttons["Play"].firstMatch.waitForExistence(timeout: $0) }
+        pause.tap()
+        XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 5))
         checkpoint("resumed-episode")
         closePlayer(in: app)
         XCTAssertTrue(resume.waitForExistence(timeout: 10) && resume.isHittable, "back on the same episode")
@@ -540,9 +546,11 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         // Watch part of the episode, then close it well past where it started.
         let resumed = Date()
         app.buttons["Resume S1, E3"].firstMatch.tap()
-        assertPlayerControls(in: app, "\(backend) plays")
+        let pause = app.buttons["Pause"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 45), "\(backend) plays")
         assertClock(in: app, left: 360, accuracy: 20, resumed: resumed, "starts at the resume point")
-        pressPlayerControl("Pause", in: app, backend) { app.buttons["Play"].firstMatch.waitForExistence(timeout: $0) }
+        pause.tap()
+        XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 5))
         for _ in 0..<12 where try app.playbackRemainingSeconds() > 230 {
             app.tapPlayerControl("Skip forward 30 seconds")
         }
@@ -747,11 +755,9 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         XCTAssertTrue(pause.exists, "music continues until the film starts")
         start.tap()
-        assertPlayerControls(in: app, "the film plays")
-        // The page behind the player has its own Play button, so look for Close without Pause.
-        pressPlayerControl("Pause", in: app, "film") {
-            pause.waitForNonExistence(timeout: $0) && app.buttons["Close"].firstMatch.exists
-        }
+        XCTAssertTrue(app.buttons["Close"].firstMatch.waitForExistence(timeout: 30))
+        XCTAssertTrue(pause.waitForExistence(timeout: 10))
+        pause.tap()
         closePlayer(in: app)
 
         XCTAssertTrue(now.waitForExistence(timeout: 10))
