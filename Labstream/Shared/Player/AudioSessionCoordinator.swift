@@ -34,10 +34,10 @@ final class AudioInterruptionResumeAuthority {
 @MainActor
 final class AudioSessionCoordinator {
     // Never called on the Mac.
-    /// Whether the owner's film is still starting, or is about to get another stream.
+    /// Whether the owner's film hasn't played yet.
     var isStarting: (@MainActor () -> Bool)?
     /// The app left the foreground and playback may not go on there.
-    var onBackgroundPause: (@MainActor () -> Void)?
+    var onForegroundLost: (@MainActor (_ inBackground: Bool) -> Void)?
     /// The system, not the listener, paused playback: headphones were disconnected or a call began.
     var onSystemPause: (@MainActor () -> Void)?
     /// A call or other interruption ended and playback may go on. Return true if the owner did that
@@ -88,11 +88,12 @@ final class AudioSessionCoordinator {
     var isPlaying: (@MainActor () -> Bool)?
 
     /// Playback may not go on, because the app went to the background, or stayed inactive while a film was
-    /// playing. The player is already paused, but the owner may be about to give it another item.
-    var onBackgroundPause: (@MainActor () -> Void)?
+    /// playing. The player is already paused. Only the background also decides about an item that the
+    /// owner is about to give it.
+    var onForegroundLost: (@MainActor (_ inBackground: Bool) -> Void)?
 
-    /// Whether the owner's film is still starting, or is about to get another stream. A resign-active
-    /// doesn't pause it then: an alert, Siri or Control Center would leave a film that never starts.
+    /// Whether the owner's film hasn't played yet. A resign-active doesn't pause it then: an alert, Siri
+    /// or Control Center would leave a film that never starts.
     var isStarting: (@MainActor () -> Bool)?
 
     /// Where the app's own lifecycle notices arrive. Tests use their own, so they pause no other player.
@@ -420,7 +421,7 @@ final class AudioSessionCoordinator {
         if wasPlaying {
             player.pause()
         }
-        onBackgroundPause?()
+        onForegroundLost?(reason == "background")
         recordLifecyclePause(reason: reason, outcome: wasPlaying ? "paused" : "already_paused",
                              wasPlaying: wasPlaying)
     }

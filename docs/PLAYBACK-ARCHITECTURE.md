@@ -663,7 +663,7 @@ cancelled by `didBecomeActive`, so a transient inactive phase (a fold, Control C
 of automatic Picture in Picture) does not stall playback; PiP and external playback are honoured
 before pausing. The background pause also holds when the stream is being replaced or hasn't played
 yet: it then counts as the viewer's own, so the new stream doesn't start by itself. A resign-active is
-ignored at that time, on every platform, because an alert, Siri or Control Center would otherwise leave a
+ignored while no picture plays, on every platform, because an alert, Siri or Control Center would otherwise leave a
 film that never starts. Apple TV and Vision Pro have no 400 ms grace for it. Returning to the app
 doesn't resume. Only the end of a call does, when the system allows it. PiP rebinds its content source if a different layer attaches while PiP is
 inactive, and restoring from PiP returns to the still-presented player.

@@ -470,7 +470,10 @@ final class PlaybackController {
         )
         session.onSystemPause = { [weak self] in self?.pausedBySystem() }
         session.isStarting = { [weak self] in self?.isStartingStream ?? false }
-        session.onBackgroundPause = { [weak self] in self?.pausedForBackground() }
+        session.onForegroundLost = { [weak self] inBackground in
+            self?.pausedBySystem()
+            if inBackground { self?.keepBackgroundPause() }
+        }
         session.onSystemResume = { [weak self] in
             guard let self else { return false }
             // The viewer paused during the call. Returning true leaves the film alone.
@@ -1692,15 +1695,16 @@ final class PlaybackController {
     /// The app went to the background. A stream that is being replaced, or hasn't played yet, calls
     /// Play by itself once it is ready, and only the viewer's own pause stops that. So the pause
     /// becomes one. Like every background pause it lasts until the viewer presses Play.
-    func pausedForBackground() {
-        pausedBySystem()
-        guard !userWantsPaused, !playbackError.isFailed || failureRetryTask != nil, isStartingStream else { return }
+    func keepBackgroundPause() {
+        guard !userWantsPaused, !playbackError.isFailed || failureRetryTask != nil,
+              isStartingStream || isJumpWaiting else { return }
         requestPause()
     }
 
     /// The film hasn't played yet, or its stream is being replaced. Either way Play follows by itself.
+    /// A jump that still waits doesn't count, because the old scene plays on until it starts.
     var isStartingStream: Bool {
-        restartInFlight || failureRetryTask != nil || isJumpWaiting || !hasObservedPlayback
+        restartInFlight || failureRetryTask != nil || !hasObservedPlayback
     }
 
     func requestPlay() {

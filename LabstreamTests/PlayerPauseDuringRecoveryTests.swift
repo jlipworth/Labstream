@@ -145,19 +145,20 @@ struct PlayerPauseDuringRecoveryTests {
         try #require(await happens { player.timeControlStatus == .waitingToPlayAtSpecifiedRate })
         // AVPlayer sends a notice with the reason SetRateCalled for each pause, also when that changes
         // nothing. Its own late report of play() has no reason. What follows that is its correction.
-        let calls = TestLockedBox((pauses: 0, corrects: false))
+        let rates = TestLockedBox<[Bool]>([]) // True for SetRateCalled.
         let token = NotificationCenter.default.addObserver(
             forName: AVPlayer.rateDidChangeNotification, object: player, queue: nil) { note in
             let isCall = (note.userInfo ?? [:]).values.contains { "\($0)".contains("SetRateCalled") }
-            calls.withValue {
-                if !isCall { $0.corrects = true } else if !$0.corrects { $0.pauses += 1 }
-            }
+            rates.withValue { $0.append(isCall) }
         }
         defer { NotificationCenter.default.removeObserver(token) }
         notices.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         #expect(await happens { film.controller.userWantsPaused })
         try await Task.sleep(for: .milliseconds(100))
-        #expect(calls.value.pauses == 1)
+        // A late report can also come before the pause.
+        let order = rates.value, pauses = order.drop { !$0 }.prefix { $0 }.count
+        #expect(pauses == 1, "in order: \(order)")
+        await expectPaused(film, "the film plays on")
     }
 
     @Test("Picture in Picture goes on through a replacement", arguments: Server.allCases)
@@ -176,10 +177,10 @@ struct PlayerPauseDuringRecoveryTests {
 
     enum Moment: CaseIterable, Sendable { case firstLoad, replacement }
 
-    /// A system alert, Siri or Control Center. 600 ms is longer than the grace on iPhone and iPad. Apple
+    /// A system alert, Siri or Control Center. A second is longer than the grace on iPhone and iPad. Apple
     /// TV and Vision Pro have none, so there even the short one counts.
     @Test("A film that is starting still starts after the app was inactive",
-          arguments: Server.allCases, [(Moment.firstLoad, 0), (.firstLoad, 600), (.replacement, 0), (.replacement, 600)])
+          arguments: Server.allCases, [(Moment.firstLoad, 0), (.firstLoad, 1_000), (.replacement, 0), (.replacement, 1_000)])
     func anInactiveMomentDoesNotStopAStart(server: Server, when: (moment: Moment, milliseconds: Int)) async throws {
         let (film, notices) = try await filmWithNotices(server)
         defer { film.controller.stop() }
@@ -190,9 +191,11 @@ struct PlayerPauseDuringRecoveryTests {
         notices.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         if when.moment == .replacement { try await replaced(film, old) }
         try await Task.sleep(for: .milliseconds(600)) // A late pause would show by now.
-        film.controller.resumeAfterCompletedSeek(finished: true, currentItem: true)
         #expect(film.controller.player.rate > 0, "the film never starts")
         #expect(!film.controller.isPausedOnPurpose)
+        film.controller.player.pause() // As after the resume seek, which then has to start the film.
+        film.controller.resumeAfterCompletedSeek(finished: true, currentItem: true)
+        #expect(film.controller.player.rate > 0, "the finished resume seek doesn't start the film")
     }
 
     /// The system reports a resign-active first, also on the way to the background.
@@ -237,6 +240,40 @@ struct PlayerPauseDuringRecoveryTests {
         await expectPaused(film, "the film plays on")
         #expect(!film.controller.userWantsPaused)
     }
+
+    /// The old scene plays on until a Plex jump starts.
+    @Test("An inactive moment pauses the scene before a waiting jump, and the jump then starts")
+    func anInactiveMomentBeforeAJump() async throws {
+        let (film, notices) = try await filmWithNotices(.plex)
+        let controller = film.controller, old = controller.player.currentItem
+        defer { controller.stop() }
+        controller.hasObservedPlayback = true
+        controller.finalTargetSettleNanos = 60_000_000_000
+        controller.scheduleFinalTargetRebuild(.init(offsetMs: 600_000, askedByViewer: true), settles: true)
+        try #require(controller.isJumpWaiting)
+        notices.post(name: UIApplication.willResignActiveNotification, object: nil)
+        #expect(await happens { controller.systemPaused }, "the old scene plays on")
+        await expectPaused(film, "the old scene plays on")
+        #expect(!controller.userWantsPaused)
+        notices.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        controller.beginFinalTargetRebuild(.init(offsetMs: 600_000, askedByViewer: true))
+        try await replaced(film, old)
+        #expect(controller.player.rate > 0, "the jump never starts")
+    }
+
+    #if os(iOS)
+    @Test("A film that plays goes on when the app returns within the grace", arguments: Server.allCases)
+    func aPlayingFilmSurvivesAShortMoment(server: Server) async throws {
+        let (film, notices) = try await filmWithNotices(server)
+        defer { film.controller.stop() }
+        film.controller.hasObservedPlayback = true
+        notices.post(name: UIApplication.willResignActiveNotification, object: nil)
+        notices.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        try await Task.sleep(for: .milliseconds(800)) // Twice the grace.
+        #expect(film.controller.player.rate > 0)
+        #expect(!film.controller.isPausedOnPurpose)
+    }
+    #endif
 
     private func filmWithNotices(_ server: Server) async throws -> (Film, NotificationCenter) {
         let notices = NotificationCenter()
