@@ -316,6 +316,62 @@ struct MediaBrowserRequestExecutorTests {
         #expect(await script.count == 1)
     }
 
+    // MARK: Only reads are repeated (#709)
+
+    private static let server = URL(string: "https://media.example.test/emby")!
+    private static let emby = EmbyClientIdentity(client: "Labstream", device: "Test", deviceId: "device", version: "1")
+    private static let library = MediaBrowserLibrary(dialect: .emby)
+
+    @Test func readsAreRepeated() async throws {
+        let requests = try [
+            Self.library.itemsRequest(server: Self.server, token: "t", identity: Self.emby, userId: "u", searchTerm: "a"),
+            Self.library.itemRequest(server: Self.server, token: "t", identity: Self.emby, userId: "u", itemId: "1"),
+            EmbyConvertRequest.jobListRequest(server: Self.server, token: "t", identity: Self.emby),
+            EmbyPlayback.downloadPlaybackInfoRequest(server: Self.server, token: "t", identity: Self.emby,
+                                                     userId: "u", itemId: "1", maxStaticBitrate: 1),
+            EmbyPlayback.compatibleRemuxDownloadPlaybackInfoRequest(
+                server: Self.server, token: "t", identity: Self.emby, userId: "u", itemId: "1", maxStaticBitrate: 1),
+        ]
+        for request in requests {
+            let script = Script([500, 200])
+            _ = try await Self.executor(script).sendRepeatingServerError(request)
+            #expect(await script.count == 2, "\(request.httpMethod ?? "") \(request.url?.path ?? "")")
+        }
+    }
+
+    @Test func requestsThatChangeSomethingAreSentOnce() async throws {
+        var favorite = URLRequest(url: Self.server.appendingPathComponent("Users/u/FavoriteItems/1"))
+        favorite.httpMethod = "POST"
+        var update = URLRequest(url: Self.server.appendingPathComponent("Items/1"))
+        update.httpMethod = "PUT"
+        let requests = try [
+            Self.library.markPlayedRequest(server: Self.server, token: "t", identity: Self.emby, userId: "u",
+                                           itemId: "1", played: true),
+            Self.library.markPlayedRequest(server: Self.server, token: "t", identity: Self.emby, userId: "u",
+                                           itemId: "1", played: false),
+            Self.library.activeEncodingStopRequest(server: Self.server, token: "t", identity: Self.emby,
+                                                   deviceId: "device", playSessionId: "p"),
+            MediaBrowserPlayback.pingRequest(dialect: .emby, server: Self.server, token: "t", identity: Self.emby,
+                                             playSessionId: "p"),
+            EmbyConvertRequest.createJobRequest(server: Self.server, token: "t", identity: Self.emby, userId: "u",
+                                                itemId: "1", quality: "q", profile: "p", bitrate: nil, name: "n"),
+            EmbyConvertRequest.deleteJobRequest(server: Self.server, token: "t", identity: Self.emby, jobId: 1),
+            EmbyConvertRequest.itemRefreshRequest(server: Self.server, token: "t", identity: Self.emby, userId: "u",
+                                                  itemId: "1"),
+        ] + [favorite, update] + ["Playing", "Playing/Progress", "Playing/Stopped"].map {
+            var report = URLRequest(url: Self.server.appendingPathComponent("Sessions/\($0)"))
+            report.httpMethod = "POST"
+            return report
+        }
+        for request in requests {
+            let script = Script([500, 200])
+            await #expect(throws: MediaBrowserRequestError.httpStatus(500)) {
+                try await Self.executor(script).sendRepeatingServerError(request)
+            }
+            #expect(await script.count == 1, "\(request.httpMethod ?? "") \(request.url?.path ?? "")")
+        }
+    }
+
     private static func httpResponse(status: Int) -> HTTPURLResponse {
         HTTPURLResponse(url: URL(string: "https://media.example.test/Items")!,
                         statusCode: status,

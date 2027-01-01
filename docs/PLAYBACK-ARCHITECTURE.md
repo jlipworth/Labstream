@@ -953,6 +953,28 @@ one. `MediaBrowserPlaybackStartAuthority` records the accepted start for the lif
   accepted one but its answer was lost, the app cannot know and sends another, which adds a play.
 - Opening the film again or moving to another episode makes a new controller, and so a new play.
 
+### Stopping the session that was replaced (Emby)
+
+Emby times out a session it was never told to stop, about a minute after that session's last report,
+and saves its position. That could undo the position the film was closed at (#810). So before an Emby
+session's first report, `TimelineReporter` sends `Sessions/Playing/Stopped` for each earlier session
+of the viewing that is still open, at that session's own last position. `MediaBrowserReplacedSessions`
+keeps the list. This covers every reopen, because they all report through the same queue.
+
+- The stop holds back reports only, never the stream. A report waits 3 seconds at most. Closing just
+  after a reopen can wait twice, once for the report already under way and once for the final stop.
+- At that limit, or if Emby refuses the stop, the report goes out anyway. The stop is tried again
+  before the next report, three times in all, and once more before the final stop. If none is
+  confirmed, Emby may still save the older position a minute later. It may also handle a stop it
+  answered too late after the final one. The next report corrects either while the film plays, but
+  nothing does after it is closed.
+- A stop adds no play, and the new session's report shows the film as playing again.
+- If the old session was in the last part of the film, the stop marks it watched. The timeout did the
+  same a minute later.
+- Jellyfin gets no such stop. It keeps the newer position without one, and there a stop that arrives
+  late hides the new session. `scripts/live-probe.sh` checks both servers with
+  `emby-replaced-session` and `jellyfin-replaced-session`.
+
 ## Watched state on exit
 
 `TimelineReporter` owns the watched marker for one controller. The pure

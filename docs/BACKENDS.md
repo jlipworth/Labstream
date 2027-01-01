@@ -69,8 +69,9 @@ row and the account hasn't changed. Convert does the same for the item's version
 exists, and for the two job lists it checks before creating or recovering a job. Convert's create,
 delete and item refresh requests are sent once: Emby can answer 500 to a create and still have made
 the job. The job status and finished-copy checks already ask again on their next round. Jellyfin did
-not show this and is asked once. The download sheet's own `PlaybackInfo` reads are not repeated yet
-(#709). Diagnostics record `downloads.emby_read_repeated`.
+not show this and is asked once. The download sheet's own `PlaybackInfo` reads are repeated the
+same way, but not the item refresh between them. Diagnostics record `downloads.emby_read_repeated`
+for the download and Convert.
 
 Emby Convert keeps original text-subtitle source identity independently of its output media source.
 Fresh conversion, existing-version reuse, relaunch and retry preserve that optional v5 metadata.
@@ -118,6 +119,16 @@ device profiles, active-encoding cleanup, authentication, or downloads.
 Per-library MediaBrowser search and video/music alphabet probes use the app's shared ordered
 bounded fan-out with at most four active requests. Search remains all-or-error; individual failed
 alphabet probes remain omitted/zero-degraded rather than sinking the listing.
+
+Emby browse reads are sent once more after an HTTP 500, and only a 500, because Emby can fail one
+request when the app drops another (#709). This happens in one place, below every screen, so a
+screen must not add its own repeat. Home already asks again for a failed rail and turns the shared
+repeat off. `MediaBrowserRequestExecutor.isRead` decides what may be repeated: any GET, and the
+`PlaybackInfo` POST. Watched state, playback reports, encoder stops and conversions are sent once.
+Jellyfin did not show this and is asked once. Diagnostics record `browse.emby_read_repeated`.
+On the fixture server about 1 in 50 repeats failed the same way, also after a 100 ms pause, so a
+stray error can still reach the screen, but rarely.
+
 `LibraryCatalogLoader` maps one native Plex section or Jellyfin/Emby view enumeration into ordered
 descriptors. The app-lifetime `LibraryCatalogRepository` caches and coalesces only within the exact
 backend plus opaque authenticated authority; failures are retryable, force refresh is serialized,

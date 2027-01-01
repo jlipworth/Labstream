@@ -21,10 +21,17 @@ def main() -> int:
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if args.timeout < 1 or not command:
         parser.error("a positive --timeout and a command are required")
+    signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
     def interrupted(signum, frame):
+        # Once at most, so a second signal can't end the cleanup early and leave the command running.
+        for number in signals:
+            signal.signal(number, signal.SIG_IGN)
         raise KeyboardInterrupt
 
-    signal.signal(signal.SIGTERM, interrupted)
+    for number in signals:
+        if number != signal.SIGHUP or signal.getsignal(number) != signal.SIG_IGN:  # nohup ignores it.
+            signal.signal(number, interrupted)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("w") as output:
         lease_fd = inherited(default_path())

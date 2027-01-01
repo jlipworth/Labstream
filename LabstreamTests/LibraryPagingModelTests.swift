@@ -218,6 +218,32 @@ struct LibraryPagingModelTests {
         #expect(model.slots[3] == nil)
     }
 
+    /// The service has already asked Emby twice, so a joiner must not double that (#709).
+    @Test func joinedCallerDoesNotRepeatAnEmbyServerError() async {
+        let probe = ControlledPageFetch()
+        let source = source(identity: "coalesced-emby-error", probe: probe)
+        let model = LibraryPagingModel()
+        await model.load(source: source) { true }
+
+        let prefetch = Task { await model.loadPage(containing: 2, source: source) { true } }
+        await probe.waitUntilStarted(count: 1)
+        let railJumpJoined = MainActorSignal()
+        let railJump = Task {
+            await model.loadPage(containing: 3, source: source) {
+                railJumpJoined.signal()
+                return true
+            }
+        }
+        await railJumpJoined.wait()
+
+        await probe.fail(attempt: 0, with: EmbyBrowseService.ServiceError.http(500))
+        await prefetch.value
+        await railJump.value
+
+        #expect(await probe.startedCount == 1)
+        #expect(model.slots[3] == nil)
+    }
+
     @Test func joinedCallerRetriesWhenSharedSuccessLeavesItsSlotEmpty() async {
         let probe = ControlledPageFetch()
         let source = source(identity: "coalesced-short-page", probe: probe)
@@ -992,6 +1018,10 @@ private final class ControlledPageFetch: Sendable {
 
     func fail(attempt: Int) async {
         await call.fail(at: attempt)
+    }
+
+    func fail(attempt: Int, with error: any Error) async {
+        await call.fail(at: attempt, with: error)
     }
 
     func waitUntilStarted(count: Int) async {

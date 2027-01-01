@@ -16,7 +16,8 @@
 #   decision, download, download-status, offline-playback-decision, optimize,
 #   phase6-download-candidate, playqueue-mutation, plex-browse, plex-identity, plex-late-start,
 #   plex-restart, plex-timeline, segment, sidecar-subtitle, subtitle-burn, subtitle-off,
-#   emby, emby-trickplay, jellyfin-browse-timeline, proxy-emby, proxy-plex
+#   emby, emby-replaced-session, emby-trickplay, jellyfin-browse-timeline,
+#   jellyfin-replaced-session, proxy-emby, proxy-plex
 set -euo pipefail
 
 ALL_PROBES=(
@@ -37,8 +38,10 @@ ALL_PROBES=(
   subtitle-burn
   subtitle-off
   emby
+  emby-replaced-session
   emby-trickplay
   jellyfin-browse-timeline
+  jellyfin-replaced-session
   proxy-emby
   proxy-plex
 )
@@ -184,6 +187,24 @@ case "$probe" in
     skip_label="EMBY"
     filter_pattern='^>>> (LIVE|EMBY)|error:|warning: .*Live|Test run'
     swift_filter='LiveEmbyProbe'
+    ;;
+  emby-replaced-session)
+    env_var="EMBY_LIVE_ENV"
+    default_env="scripts/emby-live.env"
+    example_env="scripts/emby-live.env.example"
+    missing_behavior="skip"
+    skip_label="REPLACED"
+    filter_pattern='^>>> REPLACED|error:|issue at|Test run'
+    swift_filter='LiveReplacedSessionProbeTests/emby'
+    ;;
+  jellyfin-replaced-session)
+    env_var="JELLYFIN_LIVE_ENV"
+    default_env="scripts/jellyfin-live.env"
+    example_env="scripts/jellyfin-live.env.example"
+    missing_behavior="skip"
+    skip_label="REPLACED"
+    filter_pattern='^>>> REPLACED|error:|issue at|Test run'
+    swift_filter='LiveReplacedSessionProbeTests/jellyfin'
     ;;
   emby-trickplay)
     env_var="EMBY_LIVE_ENV"

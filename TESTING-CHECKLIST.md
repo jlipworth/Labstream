@@ -308,6 +308,8 @@ Run the applicable rows for Plex, Jellyfin, Emby, and a local offline file. The 
 - [ ] On Jellyfin and Emby, play a film briefly without completing it. Verify one play-count
       increment per viewing, including when pausing during startup and after a quality change, an
       audio change and a far jump (#712). Opening the film again adds another.
+- [ ] On Emby, play a film for half a minute, jump far ahead, let it play for 15 seconds and close
+      it. Two minutes later the resume position is still where it was closed (#810).
 - [ ] On Plex, Jellyfin and Emby, Retry after a playback failure, play on, then close. Separately,
       let a film end, scrub back, play on, then close. Each time the server shows the film playing
       again, keeps the new position and ends the session on close. Jellyfin and Emby add one play.
@@ -594,6 +596,10 @@ background-session registration, or migration/recovery work.
       make the server unreachable, and tap Resume. The row says the server can’t be reached and offers
       Pause. Bring the server back within about two minutes: the download continues by itself from
       where it stopped. Repeat, and pause while it waits: it stays stopped until you resume it.
+- [ ] Plex server switch (#829, needs two Plex servers): pause a large original download partway,
+      select the other server in Settings and tap Resume. The row waits for its own Plex server and
+      keeps its progress. Select the first server again: the download continues by itself from where
+      it stopped.
 - [ ] Plex Retry (#478): start an optimize download, sign out of Plex on the server side while it is
       preparing so the row fails, sign in again and tap Retry. Plex's own list still shows one
       conversion for the item, and the row goes on preparing and then downloads it.
