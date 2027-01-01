@@ -48,7 +48,7 @@ struct PlaylistRewriter {
     var dolbyVisionInjection: MediaSessionDolbyVisionInjection?
 
     func rewrite(_ body: Data, contentType: String?) -> Data {
-        guard isPlaylist(contentType: contentType, body: body) else { return body }
+        guard Self.isPlaylist(contentType: contentType, body: body) else { return body }
         guard let text = String(data: body, encoding: .utf8) else { return body }
         var up = upstreamBase.absoluteString
         while up.hasSuffix("/") { up.removeLast() }
@@ -129,12 +129,15 @@ struct PlaylistRewriter {
         return comps.string ?? uri
     }
 
-    private func isPlaylist(contentType: String?, body: Data) -> Bool {
+    /// How every HLS playlist starts.
+    static let firstTag = Data("#EXTM3U".utf8)
+
+    static func isPlaylist(contentType: String?, body: Data) -> Bool {
         if let ct = contentType?.lowercased(),
            ct.contains("mpegurl") || ct.contains("m3u") {
             return true
         }
         // Fallback to content sniffing: HLS playlists start with the #EXTM3U tag.
-        return body.starts(with: Data("#EXTM3U".utf8))
+        return body.starts(with: firstTag)
     }
 }

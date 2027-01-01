@@ -21,25 +21,19 @@ import Foundation
     #endif
 }
 
-// The proxy is store-and-forward: a large segment flowing slowly must not be killed by the
-// whole-transfer deadline while the wedge (request) timeout stays short. A resource timeout
-// equal to the request timeout hard-502'd any proxied transfer over 20s.
-@Test func mediaUpstreamResourceTimeoutBoundsWholeTransferGenerously() {
+// A large segment flowing slowly must not be killed by a whole-transfer deadline, while the silence
+// (request) limit stays short.
+@Test func mediaUpstreamLimitsSilenceAndNotTheWholeTransfer() {
     let config = PlexSessionConfiguration.mediaUpstream(timeout: 20)
 
     #expect(config.timeoutIntervalForRequest == 20)
-    #expect(config.timeoutIntervalForResource == 300)
-    #expect(config.timeoutIntervalForResource > config.timeoutIntervalForRequest)
+    #expect(config.timeoutIntervalForResource > 24 * 3600)
     // Ephemeral: no cache, and fails fast instead of waiting for connectivity.
     #expect(config.urlCache == nil)
     #expect(config.requestCachePolicy == .reloadIgnoringLocalCacheData)
     #if !canImport(FoundationNetworking)
     #expect(config.waitsForConnectivity == false)
     #endif
-
-    let custom = PlexSessionConfiguration.mediaUpstream(timeout: 10, resourceTimeout: 120)
-    #expect(custom.timeoutIntervalForRequest == 10)
-    #expect(custom.timeoutIntervalForResource == 120)
 }
 
 #if canImport(Network)
@@ -68,7 +62,7 @@ import Foundation
         watchdogNanoseconds: 2_000_000_000)
     async let mediaUpstreamResult = requestOutcome(
         request,
-        using: URLSession(configuration: PlexSessionConfiguration.mediaUpstream(timeout: 0.1, resourceTimeout: 5)),
+        using: URLSession(configuration: PlexSessionConfiguration.mediaUpstream(timeout: 0.1)),
         watchdogNanoseconds: 2_000_000_000)
     #expect(await controlPlaneResult == .timedOut)
     #expect(await mediaUpstreamResult == .timedOut)

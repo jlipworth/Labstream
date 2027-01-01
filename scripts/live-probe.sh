@@ -228,11 +228,11 @@ case "$probe" in
     env_var="EMBY_LIVE_ENV"
     default_env="scripts/emby-live.env"
     example_env="scripts/emby-live.env.example"
-    filter_pattern='^>>> PROXY-EMBY|error:|issue at|Test run'
+    filter_pattern='^>>> PROXY-|error:|issue at|Test run'
     swift_filter='LiveProxyStopProbeTests/emby'
     ;;
   proxy-plex)
-    filter_pattern='^>>> PROXY-PLEX|error:|issue at|Test run'
+    filter_pattern='^>>> PROXY-|error:|issue at|Test run'
     swift_filter='LiveProxyStopProbeTests/plex'
     ;;
   *)

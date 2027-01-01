@@ -409,7 +409,8 @@ scripts/live-probe.sh --fixtures [probe-name]   # local fixture servers; every p
 - `sidecar-subtitle` — real SRT/VTT fetch and offline parser coverage.
 - `proxy-emby`, `proxy-plex` — the real `MediaSessionProxy` with a plain HTTP client: segments are
   identical through the proxy, and a stop while a segment is being sent or waited for leaves the
-  server with no request. They count requests with their own relay, so the server address must be
+  server with no request. A segment that needs over 4 seconds on a slowed connection must start to
+  arrive within 3 (#822). They count requests with their own relay, so the server address must be
   plain `http`. They end their own conversions and change no watch state. `proxy-plex` also opens
   `PLEX_LIVE_HDR_METADATA_KEY` with a supplied Dolby Vision label. That covers the playlist, not
   Dolby Vision media.

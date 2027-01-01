@@ -237,6 +237,9 @@ layout code changed.
       change quality, then Close while it is buffering. Resume it again and Close straight after a seek. Each restart plays from the right place, and
       the server sees no segment request after Close. Repeat on Plex with the experimental Dolby
       Vision signalling setting on and a Profile 8 title.
+- [ ] Resume on a slow connection (#822): on Emby, resume a converted film partway through while the
+      connection is slightly slower than the stream. It starts, with pauses to buffer, instead of failing with
+      `LS-PB-003` after about 25 seconds. `testEmbyResumesOnASlowConnection` sets this up on the simulator.
 - [ ] With manual/Off subtitle preferences, stale account-selected source metadata does not
       check a subtitle row. An explicit player selection still wins. If the chosen subtitle
       needs video encoding, consent remains required; switching Off can return to video copy.
