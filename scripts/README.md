@@ -473,5 +473,6 @@ them. Each no-ops when its environment is absent. Export the relevant ignored en
   file beside the source media. Set it only with explicit approval from the server owner, and only
   for a long-running test item.
 - `EMBY_LIVE_DROP_SECONDS=30 swift test --package-path PMSKit --filter LiveEmbyDroppedRequestProbe` —
-  drops Emby reads and counts how often the next download `PlaybackInfo` fails because of it, with
-  and without the second request (#737). It stresses the server, so use a disposable one.
+  drops Emby reads and counts how often the next download `PlaybackInfo` (#737), search or item
+  details request (#709) fails because of it, with and without the second request. It stresses the
+  server, so prefer one nobody else is testing against.

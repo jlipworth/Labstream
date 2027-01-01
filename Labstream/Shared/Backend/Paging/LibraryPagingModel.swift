@@ -589,7 +589,11 @@ extension LibraryPagingModel {
                 "attempt": attempt + 1,
             ])
 
-            if retryPageFlightIfNeeded(flight: flight,
+            // An Emby 500 that gets this far has already been asked twice (#709).
+            // Any other final error still gets this retry, even if the first answer was a 500.
+            let alreadyRepeated = if case EmbyBrowseService.ServiceError.http(500) = error { true } else { false }
+            if !alreadyRepeated,
+               retryPageFlightIfNeeded(flight: flight,
                                         page: page,
                                         start: start,
                                         flightID: flightID,
