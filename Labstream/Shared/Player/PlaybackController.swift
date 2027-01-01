@@ -1080,6 +1080,8 @@ final class PlaybackController {
 
     var stallProgressBaseline: StallProgressSignature?
     var stallWaitingSince: TimeInterval?
+    /// Tests replace what the player has received, because no media arrives there.
+    @ObservationIgnored var receivedMediaForTesting: (() -> StallProgressSignature)?
 
     func applyAdaptiveMaxVideoBitrateKbps(_ kbps: Int) {
         maxVideoBitrateKbps = kbps

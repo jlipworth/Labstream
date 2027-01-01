@@ -1181,6 +1181,7 @@ extension PlaybackController {
     }
 
     func currentStallProgressSignature() -> StallProgressSignature {
+        if let receivedMediaForTesting { return receivedMediaForTesting() }
         guard let item = player.currentItem else {
             return StallProgressSignature(transferredBytes: 0, loadedEndMs: 0)
         }

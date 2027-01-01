@@ -137,9 +137,9 @@ struct AdaptiveBitrateRecoveryTests {
         #expect(on.controller.adaptiveNetworkWatcher == nil)
     }
 
-    /// A film playing at `kbps`, with its first stream attached.
+    /// A film playing at `kbps`, with its first stream attached. `ReconnectTimerTests` uses it too.
     @MainActor
-    private final class Film {
+    final class Film {
         let controller: PlaybackController
         private let route: PlexFixtureRoute
         private let preferences = TestUserDefaults()
