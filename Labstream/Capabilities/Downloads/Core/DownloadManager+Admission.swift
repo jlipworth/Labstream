@@ -266,22 +266,30 @@ extension DownloadManager {
                 return
             }
             // Parked by the start itself (backend not ready, session mismatch): retry with backoff.
+            // The delay comes before the save, as for a transient failure below.
+            deferAdmission(id)
+            let fence = managerActionGenerations[id, default: 0]
             let requested = record.admissionIntent == .retryRequested ? true
                 : await applyLifecycleEvent(.admissionRequested(.retryRequested), for: key, context: "admission_deferred")
-            if requested {
-                noteAdmissionDeferral(id, reason: "parked")
+            guard managerActionGenerations[id, default: 0] == fence else { return }
+            if requested || store.record(for: key).map(isWaitingForAdmission) == true {
+                recordAdmissionDeferralDiagnostic(id, reason: requested ? "parked" : "request_write_failed")
+            } else {
+                admission.clearRequest(id)
             }
         case .failed?:
             // A transient negotiation failure (server error, network) waits and retries with
             // backoff, a bounded number of times; a definitive refusal (signed out, source gone,
-            // storage, validation) stays a visible failure and no longer waits.
+            // storage, validation) stays a visible failure and no longer waits. Another selected
+            // server (#829) is no failure of the row's own server, so it has no limit.
             let reason = store.lifecycleState(for: key)?.history.lastFailure
             let deferrals = admission.requestStates[id]?.deferrals ?? 0
             if reason == .server || reason == .network,
-               deferrals < Self.maximumTransientAdmissionDeferrals {
+               deferrals < Self.maximumTransientAdmissionDeferrals
+                || lastError[id] == .savedServerNotSelected {
                 // #741: the request is visible to an admission pass before its save returns, so the
                 // delay comes first. Otherwise a refresh in between starts the row again at once.
-                admission.recordDeferral(id)
+                deferAdmission(id)
                 let fence = managerActionGenerations[id, default: 0]
                 let saved = await applyLifecycleEvent(.admissionRequested(.retryRequested), for: key,
                                                       context: "admission_transient_failure")
@@ -323,8 +331,20 @@ extension DownloadManager {
     static let maximumTransientAdmissionDeferrals = 6
 
     private func noteAdmissionDeferral(_ id: String, reason: String) {
-        admission.recordDeferral(id)
+        deferAdmission(id)
         recordAdmissionDeferralDiagnostic(id, reason: reason)
+    }
+
+    private func deferAdmission(_ id: String) {
+        admission.recordDeferral(id)
+        // #829: the row's server can be selected again while the row is still being parked, before
+        // `plexServerWasSelected` can see that it waits.
+        if lastError[id] == .savedServerNotSelected, let record = store.record(for: id),
+           savedPlexServerIsSelected(record.metadata) {
+            // Clearing the reason also keeps the next deferral's delay, whatever ends that try.
+            lastError[id] = nil
+            admission.endDeferrals(id)
+        }
     }
 
     private func recordAdmissionDeferralDiagnostic(_ id: String, reason: String) {

@@ -985,13 +985,14 @@ struct SeasonPlannerIntegrationTests {
 
     /// One answer to the item lookup.
     enum LookupAnswer: CaseIterable {
-        case noConnection, timeout, serverError, starting, unreadable, unreadableItem
+        case noConnection, timeout, serverError, starting, unreadable, unreadableItem, unreadableUncountedItem
         case unauthorized, forbidden
-        case notFound, goneForGood, emptyList, versionRemoved
+        case notFound, goneForGood, emptyList, emptyUncountedList, versionRemoved
 
-        static let outages: [Self] = [.noConnection, .timeout, .serverError, .starting, .unreadable, .unreadableItem]
+        static let outages: [Self] = [.noConnection, .timeout, .serverError, .starting, .unreadable,
+                                      .unreadableItem, .unreadableUncountedItem]
         static let rejections: [Self] = [.unauthorized, .forbidden]
-        static let missing: [Self] = [.notFound, .goneForGood, .emptyList, .versionRemoved]
+        static let missing: [Self] = [.notFound, .goneForGood, .emptyList, .emptyUncountedList, .versionRemoved]
     }
 
     private func answer(_ answer: LookupAnswer, id: String, in h: Harness) {
@@ -1004,12 +1005,16 @@ struct SeasonPlannerIntegrationTests {
         case .unreadableItem:
             h.gate.releaseMetadata(id: id, failing: false,
                                    body: Data(#"{"MediaContainer":{"size":1,"Metadata":[{}]}}"#.utf8))
+        case .unreadableUncountedItem: // #830
+            h.gate.releaseMetadata(id: id, failing: false, body: Data(#"{"MediaContainer":{"Metadata":[{}]}}"#.utf8))
         case .unauthorized: h.gate.releaseMetadata(id: id, failing: false, status: 401)
         case .forbidden: h.gate.releaseMetadata(id: id, failing: false, status: 403)
         case .notFound: h.gate.releaseMetadata(id: id, failing: false, status: 404)
         case .goneForGood: h.gate.releaseMetadata(id: id, failing: false, status: 410)
         case .emptyList:
             h.gate.releaseMetadata(id: id, failing: false, body: Data(#"{"MediaContainer":{"size":0}}"#.utf8))
+        case .emptyUncountedList:
+            h.gate.releaseMetadata(id: id, failing: false, body: Data(#"{"MediaContainer":{"Metadata":[]}}"#.utf8))
         case .versionRemoved: h.gate.releaseMetadata(id: id, failing: false, partID: 12)
         }
     }
@@ -1017,10 +1022,12 @@ struct SeasonPlannerIntegrationTests {
     private static let unreachableMessage = "The server can’t be reached."
 
     /// A paused existing version with three bytes on disk, resumed and waiting for its lookup.
-    private func resumeHeldAtLookup(_ h: Harness, id: String) async throws
+    private func resumeHeldAtLookup(_ h: Harness, id: String, bytes: Int = 3) async throws
         -> (key: DownloadAttemptKey, generation: UUID) {
-        let key = try await seedSizedRow(id, bytes: 3, host: h.host, in: h.store, sourceBytes: 100)
-        try Data([1, 2, 3]).write(to: try #require(h.store.attemptWorkingFileURL(for: key)))
+        let key = try await seedSizedRow(id, bytes: bytes, host: h.host, in: h.store, sourceBytes: 100)
+        if bytes > 0 {
+            try Data(repeating: 1, count: bytes).write(to: try #require(h.store.attemptWorkingFileURL(for: key)))
+        }
         h.manager.refreshRecords()
         try #require(h.manager.retry(.init(ratingKey: id, attemptID: key.attemptID)))
         try #require(await waitUntil { h.gate.heldIDs == [id] })
@@ -1275,24 +1282,30 @@ struct SeasonPlannerIntegrationTests {
         #expect(h.gate.firstTransferRange?.hasPrefix("bytes=3-") == true)
     }
 
+    private func seedOptimizeRow(_ id: String, status: DownloadStatus, queueTitle: String? = nil,
+                                 in h: Harness) async throws -> DownloadAttemptKey {
+        let attemptID = DownloadAttemptID.generated()
+        let key = DownloadAttemptKey(ratingKey: id, attemptID: attemptID)
+        let metadata = OfflineMetadata(
+            ratingKey: id, title: "Episode fixture", type: "episode", mediaIndex: 0, partIndex: 0,
+            sourcePartID: 11, optimizeTargetName: "1080p", optimizeQueueTitle: queueTitle, backendKind: .plex,
+            backendBaseURLString: "https://\(h.host)", downloadLane: .optimize,
+            resumeMode: .serverPrepThenStatic)
+        try #require(await h.store.createAttemptOwnedRecordAsync(DownloadRecord(
+            ratingKey: id, attemptID: attemptID, title: "Episode fixture",
+            localURL: h.store.destinationURL(ratingKey: id, ext: "mp4"), status: status,
+            metadata: metadata), attemptID: attemptID) == .committed(key))
+        h.manager.refreshRecords()
+        return key
+    }
+
     /// An optimize row without a server job is replaced on Retry. An outage must not remove it.
     @Test func anOptimizeRetryDuringAnOutageKeepsItsRow() async throws {
         let h = try await makeHarness("optimize-outage")
         let id = "episode-1"
         h.manager.admission.now = { 100 }
-        let attemptID = DownloadAttemptID.generated()
-        let key = DownloadAttemptKey(ratingKey: id, attemptID: attemptID)
-        let metadata = OfflineMetadata(
-            ratingKey: id, title: "Episode fixture", type: "episode", mediaIndex: 0, partIndex: 0,
-            sourcePartID: 11, optimizeTargetName: "1080p", backendKind: .plex,
-            backendBaseURLString: "https://\(h.host)", downloadLane: .optimize,
-            resumeMode: .serverPrepThenStatic)
-        try #require(await h.store.createAttemptOwnedRecordAsync(DownloadRecord(
-            ratingKey: id, attemptID: attemptID, title: "Episode fixture",
-            localURL: h.store.destinationURL(ratingKey: id, ext: "mp4"), status: .failed,
-            metadata: metadata), attemptID: attemptID) == .committed(key))
-        h.manager.refreshRecords()
-        try #require(h.manager.retry(.init(ratingKey: id, attemptID: attemptID)))
+        let key = try await seedOptimizeRow(id, status: .failed, in: h)
+        try #require(h.manager.retry(.init(ratingKey: id, attemptID: key.attemptID)))
         try #require(await waitUntil { h.gate.heldIDs == [id] })
         let first = try #require(h.manager.admission.supervised[id]?.generation)
         answer(.starting, id: id, in: h)
@@ -1321,6 +1334,224 @@ struct SeasonPlannerIntegrationTests {
         #expect(row.metadata?.sourcePartID == 11)
         #expect(row.metadata?.optimizeBaselinePartIDs == [11])
         #expect(h.manager.lastError[id] == nil)
+    }
+
+    // MARK: - Another Plex server is selected (#829)
+
+    /// A second Plex server on its own host. It records every request it gets.
+    @MainActor private final class OtherServer {
+        let gate: SeasonMetadataGate
+        private let stub: TestURLProtocolStub
+        private let model: AppModel
+        private let ownHost: String
+        private let host = "\(UUID().uuidString.lowercased()).other.test.invalid"
+
+        init(_ h: Harness, events: TestEvents) {
+            let gate = SeasonMetadataGate(events: events)
+            self.gate = gate
+            stub = TestURLProtocolStub(route: .host(host), onStart: { gate.receive($0) })
+            model = h.manager.appModel
+            ownHost = h.host
+            let stub = self.stub
+            DownloadTestFiles.onCleanup { stub.invalidate() }
+        }
+
+        func select() { model.serverBaseURL = URL(string: "https://\(host)") }
+        func selectOriginal() { model.serverBaseURL = URL(string: "https://\(ownHost)") }
+        var wasAsked: Bool {
+            !gate.metadataIDs.isEmpty || !gate.transferPaths.isEmpty || !gate.unexpectedPaths.isEmpty
+        }
+    }
+
+    private static let otherServerMessage =
+        "Waiting for this download’s own Plex server. Select it in Settings to continue."
+
+    /// The row waits with its reason, and still waits after more tries than an outage gets.
+    private func expectWaitingForItsServer(_ key: DownloadAttemptKey, clock: TestLockedBox<TimeInterval>,
+                                           in h: Harness) async throws {
+        let id = key.ratingKey
+        let lookups = h.gate.metadataIDs.count
+        for attempt in 0...(DownloadManager.maximumTransientAdmissionDeferrals + 1) {
+            #expect(h.store.record(for: key)?.admissionIntent == .retryRequested, "try \(attempt)")
+            let row = try #require(h.manager.offlineLibrarySnapshot.rows.first)
+            #expect(row.errorMessage == Self.otherServerMessage)
+            #expect(row.statusCaption == "Waiting for the server…")
+            #expect(row.presentation.actions == [.pause, .delete])
+            let eligibleAt = try #require(h.manager.admission.requestStates[id]?.eligibleAt)
+            clock.withValue { $0 = eligibleAt }
+            h.manager.pumpAdmission()
+            let generation = try #require(h.manager.admission.supervised[id]?.generation)
+            try #require(await h.completions.wait(for: [generation]))
+        }
+        #expect(h.gate.metadataIDs.count == lookups, "no server is asked while another one is selected")
+        #expect(h.gate.transferPaths.isEmpty)
+    }
+
+    @Test(arguments: [0, 3], [LookupAnswer?.none, .noConnection])
+    func aServerSelectedDuringTheLookupIsNeverAskedForTheFile(bytes: Int, failure: LookupAnswer?) async throws {
+        let h = try await makeHarness("resume-switch")
+        let other = OtherServer(h, events: events)
+        let id = "episode-1"
+        let clock = TestLockedBox<TimeInterval>(100)
+        h.manager.admission.now = { clock.value }
+        let (key, first) = try await resumeHeldAtLookup(h, id: id, bytes: bytes)
+        other.select()
+        if let failure { answer(failure, id: id, in: h) } else { h.gate.releaseMetadata(id: id, failing: false) }
+        try #require(await h.completions.wait(for: [first]))
+
+        #expect(h.store.record(for: key)?.lifecycle == .paused)
+        #expect(h.store.lifecycleState(for: key)?.history.pauseCause == .awaitingSession)
+        try await expectWaitingForItsServer(key, clock: clock, in: h)
+        #expect(h.store.record(for: key)?.lifecycle == .paused)
+        if bytes > 0 { try expectChoiceAndBytesKept(key, in: h) }
+
+        other.selectOriginal()
+        h.manager.plexServerWasSelected()
+        #expect(h.manager.admission.requestStates[id]?.deferrals == 0)
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        h.gate.releaseMetadata(id: id, failing: false)
+        try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
+        #expect(h.gate.transferPaths == ["/library/parts/\(id)/file.mp4"])
+        #expect(h.gate.firstTransferRange?.hasPrefix("bytes=\(bytes)-") == true)
+        #expect(h.store.record(for: id)?.metadata?.backendBaseURLString == "https://\(h.host)")
+        #expect(!other.wasAsked)
+    }
+
+    /// A failed conversion without a server job is started over on Retry, but only on its server.
+    @Test(arguments: [false, true])
+    func anOptimizeRetryWaitsForItsServer(switchDuringLookup: Bool) async throws {
+        let h = try await makeHarness("optimize-switch")
+        let other = OtherServer(h, events: events)
+        let id = "episode-1"
+        let clock = TestLockedBox<TimeInterval>(100)
+        h.manager.admission.now = { clock.value }
+        let key = try await seedOptimizeRow(id, status: .failed, in: h)
+        if !switchDuringLookup { other.select() }
+        try #require(h.manager.retry(.init(ratingKey: id, attemptID: key.attemptID)))
+        let first = try #require(h.manager.admission.supervised[id]?.generation)
+        if switchDuringLookup {
+            try #require(await waitUntil { h.gate.heldIDs == [id] })
+            other.select()
+            h.gate.releaseMetadata(id: id, failing: false)
+        }
+        try #require(await h.completions.wait(for: [first]))
+        try await expectWaitingForItsServer(key, clock: clock, in: h)
+        #expect(h.store.record(for: key)?.metadata?.optimizeTargetName == "1080p")
+
+        other.selectOriginal()
+        h.manager.plexServerWasSelected()
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        #expect(!other.wasAsked)
+    }
+
+    /// A conversion that lost its poller to a server switch gets a new one when its server is back.
+    @Test func aPreparingConversionContinuesWhenItsServerIsSelected() async throws {
+        let h = try await makeHarness("prep-switch")
+        let other = OtherServer(h, events: events)
+        let id = "episode-1"
+        other.select()
+        let key = try await seedOptimizeRow(id, status: .queued, queueTitle: "Fixture job", in: h)
+        h.manager.resumePendingServerPrepDownloads()
+        #expect(h.manager.serverPrepPollerTaskForTesting(for: key) == nil)
+        other.selectOriginal()
+        h.manager.plexServerWasSelected()
+        #expect(h.manager.serverPrepPollerTaskForTesting(for: key) != nil)
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        #expect(!other.wasAsked)
+    }
+
+    /// A planned row, for example one resumed after a pause, refreshes its item before it starts.
+    @Test func aPlannedStartWaitsForItsServer() async throws {
+        let h = try await makeHarness("planned-switch")
+        let other = OtherServer(h, events: events)
+        let id = "episode-1"
+        let (_, first) = try await holdFirstRefresh(h, id: id)
+        other.select()
+        h.gate.releaseMetadata(id: id, failing: false)
+        try #require(await h.completions.wait(for: [first]))
+        let row = try #require(h.store.record(for: id))
+        #expect(row.lifecycle == .planned)
+        #expect(row.admissionIntent == .seasonPlanned)
+        #expect(h.manager.offlineLibrarySnapshot.rows.first?.errorMessage == Self.otherServerMessage)
+
+        other.selectOriginal()
+        h.manager.plexServerWasSelected()
+        // Before any slot is granted, the row no longer asks for a server that is selected.
+        #expect(h.manager.offlineLibrarySnapshot.rows.first?.errorMessage == nil)
+        #expect(h.manager.offlineLibrarySnapshot.rows.first?.statusCaption == "Waiting for a download slot…")
+        try #require(await waitUntil { h.gate.heldIDs == [id] })
+        h.gate.releaseMetadata(id: id, failing: false)
+        try #require(await waitUntil { !h.gate.transferPaths.isEmpty })
+        #expect(!other.wasAsked)
+    }
+
+    /// The refresh can find its own server at another address. The start must use that address.
+    @Test func aPlannedStartFollowsItsServerToAnotherAddress() async throws {
+        let h = try await makeHarness("planned-move")
+        let moved = OtherServer(h, events: events)
+        let id = "episode-1"
+        let model = h.manager.appModel
+        model.selectedServer = PlexDevice(name: "Fixture", clientIdentifier: "fixture-server", connections: [])
+        model.onPlexConnectionFailed = { moved.select() }
+        _ = try await holdFirstRefresh(h, id: id)
+        h.gate.releaseMetadata(id: id, failing: true, error: .cannotConnectToHost)
+        try #require(await waitUntil { moved.gate.heldIDs == [id] })
+        moved.gate.releaseMetadata(id: id, failing: false)
+        try #require(await waitUntil { !moved.gate.transferPaths.isEmpty })
+        #expect(h.gate.transferPaths.isEmpty)
+    }
+
+    /// The row is parked before it asks to wait. A pause in between still reads as a pause.
+    @Test func aPauseWhileTheRowIsParkedReadsPaused() async throws {
+        let hold = P6Hold()
+        let commitsUntilHold = TestLockedBox(0)
+        let h = try await makeHarness("switch-pause-write", beforeIndexCommit: {
+            if Self.reachesZero(commitsUntilHold) { hold.hit() }
+        })
+        defer { hold.release.signal() }
+        let other = OtherServer(h, events: events)
+        let id = "episode-1"
+        h.manager.admission.now = { 100 }
+        let (key, first) = try await resumeHeldAtLookup(h, id: id)
+        _ = await h.store.flushPersistence(through: h.store.currentPersistenceTicket(), timeout: 10)
+
+        other.select()
+        hold.arm()
+        commitsUntilHold.withValue { $0 = 1 }
+        h.gate.releaseMetadata(id: id, failing: false)
+        try #require(await hold.acknowledgement.wait(seconds: 5) == true)
+        try #require(h.store.record(for: key)?.lifecycle == .paused)
+        try #require(h.store.record(for: key)?.admissionIntent == nil)
+        try #require(h.manager.pause(.init(ratingKey: id, attemptID: key.attemptID)))
+        hold.release.signal()
+        try #require(await h.completions.wait(for: [first]))
+        other.selectOriginal()
+        h.manager.plexServerWasSelected()
+        h.manager.pumpAdmission()
+        #expect(h.manager.admission.supervised.isEmpty)
+        #expect(h.store.record(for: key)?.admissionIntent == nil)
+        let row = try #require(h.manager.offlineLibrarySnapshot.rows.first)
+        #expect(row.errorMessage == nil)
+        #expect(row.presentation.actions == [.resume, .delete])
+        #expect(h.gate.metadataIDs == [id])
+        try expectChoiceAndBytesKept(key, in: h)
+    }
+
+    /// A long transfer can end while another server is selected. That server must not convert it.
+    @Test func theOriginalFallbackNeverAsksAnotherServer() async throws {
+        let h = try await makeHarness("fallback-switch")
+        let other = OtherServer(h, events: events)
+        let id = "episode-1"
+        let key = try await seedSizedRow(id, bytes: 0, host: h.host, in: h.store,
+                                         serverPreparedVersion: false, status: .failed, sourceBytes: 100)
+        other.select()
+        await h.manager.fallbackOriginalValidationFailureIfPossible(ratingKey: id)
+        // The conversion would start in its own task, registered before the call returns.
+        #expect(h.manager.serverPrepPollerTaskForTesting(for: key) == nil)
+        #expect(!h.manager.activeJobs.contains(id))
+        #expect(h.store.record(for: key)?.status == .failed)
+        #expect(h.gate.metadataIDs.isEmpty)
+        #expect(!other.wasAsked)
     }
 
     /// An Original episode whose route is still unknown waits a second time, for the playback
