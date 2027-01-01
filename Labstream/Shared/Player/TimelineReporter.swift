@@ -386,7 +386,9 @@ final class TimelineReporter {
                 for entry in due {
                     group.addTask { await self.stopReplacedSession(entry) }
                 }
-                return await group.reduce(true) { $0 && $1 }
+                var allConfirmed = true
+                for await confirmed in group where !confirmed { allConfirmed = false }
+                return allConfirmed
             }
         }
         AppDiagnostics.record(.timeline, "mediabrowser_progress.replaced_session_stop", fields: [
