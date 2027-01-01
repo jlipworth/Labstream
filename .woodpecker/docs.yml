@@ -16,18 +16,20 @@ steps:
     environment:
       DEPLOY_KEY: { from_secret: github_deploy_key }
     commands:
-      - apt-get update && apt-get install -y --no-install-recommends git openssh-client
+      # Every step that uses the network has a time limit, so a hang fails instead of waiting.
+      - timeout -k 10 300 apt-get update
+      - timeout -k 10 300 apt-get install -y --no-install-recommends git openssh-client
       - rm -rf /var/lib/apt/lists/*
-      - pip install --no-cache-dir -r requirements.txt
-      - mkdocs build --strict
+      - timeout -k 10 300 pip install --no-cache-dir -r requirements.txt
+      - timeout -k 10 300 mkdocs build --strict
       - python scripts/check-doc-links.py --site-dir site
       - python scripts/check-docs-mermaid.py
       - mkdir -p ~/.ssh && chmod 700 ~/.ssh
       - printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519
       - chmod 600 ~/.ssh/id_ed25519
-      - ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+      - timeout -k 10 60 ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
       - git config --global user.name  "woodpecker-ci"
       - git config --global user.email "ci@example.invalid"
       - git remote set-url origin git@github.com:jlipworth/Labstream.git
       - export GIT_SSH_COMMAND="ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes"
-      - mkdocs gh-deploy --force --remote-name origin
+      - timeout -k 10 600 mkdocs gh-deploy --force --remote-name origin

@@ -11,11 +11,15 @@ steps:
   - name: pmskit-tests
     image: swift:6.2
     commands:
+      # limit-test-run.py stops a hung run, names the test and exits with 124. It needs Python and a
+      # full `ps`. This image has that `ps` but no Python.
+      - timeout -k 10 300 apt-get update
+      - timeout -k 10 300 apt-get install -y --no-install-recommends python3
       - cd PMSKit
       # Run the two test runners as SEPARATE invocations. A single `swift test` that drives
       # BOTH XCTest and Swift Testing deadlocks under swift-corelibs-foundation on Linux
       # (each runner passes fine on its own; the hang is in SwiftPM's combined-runner handoff).
       # macOS runs the combined suite fine. --no-parallel keeps the Swift Testing runner off
       # its Linux-flaky parallel path. Keep counts out of this file; the suites grow frequently.
-      - swift test --no-parallel --disable-swift-testing              # XCTest only (builds test targets)
-      - swift test --no-parallel --skip-build --disable-xctest        # Swift Testing only (reuses build)
+      - ../scripts/limit-test-run.py -- swift test --no-parallel --disable-swift-testing         # XCTest only (builds test targets)
+      - ../scripts/limit-test-run.py -- swift test --no-parallel --skip-build --disable-xctest   # Swift Testing only (reuses build)
