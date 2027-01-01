@@ -302,7 +302,8 @@ Current invariants:
   their segments.
 - When the player reads slowly the upstream request is suspended at about 1 MB unread.
   `URLSession` ignores that now and then, so at 8 MB the proxy blocks the session's callbacks and
-  moves new requests to another session. When the player leaves the request is cancelled. A server
+  moves new requests to another session. Requests already running on the blocked session wait until
+  the player reads on or leaves, or time out after 20 seconds. When the player leaves the request is cancelled. A server
   that stays silent for 20 seconds fails the request, but only while the proxy waits for it: a
   paused player costs nothing.
 - Every open of `MediaSessionProxy` owns its own listener, connections, handler tasks and upstream

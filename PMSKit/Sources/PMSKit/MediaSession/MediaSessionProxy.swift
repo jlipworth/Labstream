@@ -641,6 +641,7 @@ private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked
             return lock.unlock()
         }
         let task = task
+        isCancelled = true // Nobody reads what may still arrive.
         finishAndUnlock(.failure(URLError(.timedOut)))
         task?.cancel()
     }
@@ -700,6 +701,7 @@ private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked
         let blocks = isBlocked
         lock.unlock()
         guard blocks else { return }
+        NSLog("MediaSessionProxy: suspend had no effect, holding the session at %d unread bytes (#822)", Self.hardLimit)
         onBlock()
         room.wait()
     }
