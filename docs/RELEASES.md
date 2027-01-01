@@ -8,36 +8,36 @@ query; verify them in App Store Connect again before any upload or submission.
 
 ## Current status
 
-**Submitted for App Review, 2026-12-29.** All four 1.8.3 submissions use **build 1676** from clean
-[`ca6c20b0`](https://github.com/jlipworth/Labstream/commit/ca6c20b027ff) on `main`.
-The archives passed signing, entitlement and privacy checks. Apple processed the uploads
-without warnings or errors on 2026-12-29. All four builds are App Store eligible and in
-Labstream Internal testing. All four versions have updated release notes and manual release selected.
-App Store Connect confirmed **Waiting for Review** on all four platforms at 19:45 UTC.
-Physical-device and reviewer journey checks remain unverified.
-
-**Earlier internal-only build, 2026-12-29.** All four **1.8.3 (build 1675)** Release archives came
-from clean [`04f4a218`](https://github.com/jlipworth/Labstream/commit/04f4a218499473dc8aea088b274d33db866fef36)
+**TestFlight Internal Only, 2027-01-01.** All four **1.8.4 (build 1696)** Release archives came
+from clean [`cc42364d`](https://github.com/jlipworth/Labstream/commit/cc42364d36a8)
 on `main`. The version and build number were set at archive time. The project itself was set to the
-same values afterwards. Changes since 1.8.2 (build 1672) include counting one play per viewing on
-Jellyfin and Emby, stopping leftover Plex conversions after a restart or Close, playing converted
-Plex HDR films at a limited quality, waiting for the server when a paused Plex download is resumed
-during an outage, retrying an Emby download once after a server error, keeping music paused when a
-song fails, and deleting downloads when the device's storage is full.
+same values afterwards. Changes since 1.8.3 (build 1676) include:
 
-Apple processed all four uploads on 2026-12-29. Each reported `VALID`, `INTERNAL_ONLY` and `IN_BETA_TESTING`
-in App Store Connect and is in the **Labstream Internal** group. Build 1675 cannot be selected for the App Store. The previous internal build was **1.8.2 (build 1672)** on
-2026-12-27 from `691678e5`.
+- Jellyfin and Emby films start again on a slow connection instead of failing after 32 seconds.
+- Adaptive Bitrate no longer goes back to a quality that just failed.
+- Emby keeps the resume position when a reopened stream is closed, and resumes films on slow connections.
+- Emby library reads are tried once more after a server error.
+- A Plex download stays on its own server when another one is selected, and is tried again after an empty answer.
+- Music stays marked as playing when a new song starts, and resumes after a call at that moment.
 
-**App Store.** **1.8.0 (build 1669)** is live on all four platforms. [#403](https://github.com/jlipworth/Labstream/issues/403)
-tracks the remaining 1.8.0 device checks.
+Apple processed all four uploads on 2027-01-01. Each reported `VALID`, `INTERNAL_ONLY` and `IN_BETA_TESTING`
+in App Store Connect and is in the **Labstream Internal** group. Build 1696 cannot be selected for the
+App Store, and no 1.8.4 App Store version was created. The previous internal-only build was
+**1.8.3 (build 1675)** on 2026-12-29 from `04f4a218`.
+
+**App Store.** **1.8.3 (build 1676)**, from clean
+[`ca6c20b0`](https://github.com/jlipworth/Labstream/commit/ca6c20b027ff), was submitted on all four
+platforms on 2026-12-29. Apple approved it for iPhone, iPad and Apple TV, and it was released there
+through the App Store Connect API on 2027-01-01. Apple Vision Pro and Mac were still
+**Waiting for Review** that day, with manual release selected, so **1.8.0 (build 1669)** stays live
+on those two. [#403](https://github.com/jlipworth/Labstream/issues/403) tracks the device checks.
 
 | Product | Internal TestFlight | App Store selection | App Store state | Open checks |
 | --- | --- | --- | --- | --- |
-| Apple Vision Pro (`Labstream`) | 1.8.3 (1676) | 1.8.3 (1676) | Waiting for Review | Physical headset and TestFlight sweep (#403). |
-| iPhone and iPad (`LabstreamMobile`) | 1.8.3 (1676) | 1.8.3 (1676) | Waiting for Review | Physical iPhone and iPad sweep (#403), Duo screenshots (#419). |
-| Apple TV (`LabstreamTV`) | 1.8.3 (1676) | 1.8.3 (1676) | Waiting for Review | [Physical Siri Remote checks](TVOS.md#what-simulator-evidence-cannot-prove) (#246, #403). |
-| Mac (`LabstreamMac`) | 1.8.3 (1676) | 1.8.3 (1676) | Waiting for Review | Sandbox and live-host acceptance. |
+| Apple Vision Pro (`Labstream`) | 1.8.4 (1696) | 1.8.3 (1676) | Waiting for Review | Physical headset and TestFlight sweep (#403). |
+| iPhone and iPad (`LabstreamMobile`) | 1.8.4 (1696) | 1.8.3 (1676) | Ready for Sale | Physical iPhone and iPad sweep (#403), Duo screenshots (#419). |
+| Apple TV (`LabstreamTV`) | 1.8.4 (1696) | 1.8.3 (1676) | Ready for Sale | [Physical Siri Remote checks](TVOS.md#what-simulator-evidence-cannot-prove) (#246, #403). |
+| Mac (`LabstreamMac`) | 1.8.4 (1696) | 1.8.3 (1676) | Waiting for Review | Sandbox and live-host acceptance. |
 
 Local fixture checks for 1.8.1 covered Home on all four platforms, including iPhone and iPad layouts.
 On the Apple TV simulator, Back returned focus to the card that opened the detail page. Moving
@@ -141,7 +141,7 @@ Connect universal-purchase record (`LabstreamMobile` covers iPhone and iPad; vis
 macOS each use their own archive). Metadata, screenshots, build selection, review notes, and
 acceptance remain platform-specific.
 
-`1.8.3` is the current source marketing version (`CFBundleShortVersionString`). Every replacement
+`1.8.4` is the current source marketing version (`CFBundleShortVersionString`). Every replacement
 upload for a platform and marketing version must use a higher build number. New versions on
 iOS, visionOS and tvOS can start at build 1. On Mac, [build numbers must increase across all
 versions](https://developer.apple.com/documentation/xcode/preparing-your-app-for-distribution).
@@ -311,7 +311,10 @@ and App Store Connect state before relying on them for a new submission.
       internal testing on 2026-12-27.
 - [x] All four **1.8.3 (build 1675)** internal-only archives from `04f4a218` passed signature,
       provisioning, entitlement and privacy manifest checks. App Store Connect confirmed
-      [internal testing on 2026-12-29](#current-status).
+      internal testing on 2026-12-29.
+- [x] All four **1.8.4 (build 1696)** internal-only archives from `cc42364d` passed signature,
+      provisioning, entitlement and privacy manifest checks. App Store Connect confirmed
+      [internal testing on 2027-01-01](#current-status).
 - [x] App Store Connect processing completes without compliance or binary warnings for every
       **1.7.2 (build 2)** upload, and each build is selected for its platform version.
 - [x] Clean **1.7.2 (build 1490)** archives from `4c8de88c` were built, validated, uploaded, and
