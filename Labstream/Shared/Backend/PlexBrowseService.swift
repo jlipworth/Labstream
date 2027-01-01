@@ -100,7 +100,8 @@ struct PlexBrowseService {
         case missingSession
         case wrongBackend
         case noMetadataItem
-        /// The server lists the item, but the app can't read it (#830).
+        /// The server lists the item, but the app can't read it, or its answer has neither a count
+        /// nor a list (#830).
         case unreadableItem
 
         var errorDescription: String? {

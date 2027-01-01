@@ -131,9 +131,11 @@ final class MusicPlayerController {
         let session = AudioSessionCoordinator(player: player, mode: .default, pausesOnBackground: false)
         session.onSystemPause = { [weak self] in self?.pausedBySystem() }
         session.onSystemResume = { [weak self] in self?.resumeAfterInterruption() ?? false }
-        session.isAboutToPlay = { [weak self] in
-            guard let self, self.isWaitingForAddress else { return false }
-            return self.addressRetry?.state.isPaused == false
+        // The player's status alone can be wrong just after a song starts (#782).
+        session.isPlaying = { [weak self] in
+            guard let self else { return false }
+            if self.isWaitingForAddress { return self.addressRetry?.state.isPaused == false }
+            return self.isPlayerPlaying(was: self.isPlaying)
         }
         return session
     }()
@@ -397,6 +399,7 @@ extension MusicPlayerController {
     /// at-end item can't resume with a plain `play()`.
     func togglePlayPause() {
         guard ensureCurrentQueueSession() else { return }
+        if isPlaying { audioSession.cancelInterruptionResume() }
         if isWaitingForAddress {
             setWaitPaused(isPlaying)
             return

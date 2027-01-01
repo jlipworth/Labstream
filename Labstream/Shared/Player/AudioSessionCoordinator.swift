@@ -39,8 +39,9 @@ final class AudioSessionCoordinator {
     /// A call or other interruption ended and playback may go on. Return true if the owner did that
     /// itself, because its player holds nothing that should simply play.
     var onSystemResume: (@MainActor () -> Bool)?
-    /// True while the owner has stopped its player for a moment but means to play on.
-    var isAboutToPlay: @MainActor () -> Bool = { false }
+    /// Whether the owner plays, or has stopped its player for a moment but means to play on. Decides
+    /// whether playback resumes after a call. Without it, the player's own status does.
+    var isPlaying: (@MainActor () -> Bool)?
 
     init(player: AVPlayer,
          mode: PlatformAudioSessionMode = .moviePlayback,
@@ -49,6 +50,7 @@ final class AudioSessionCoordinator {
 
     func activate() {}
     func deactivate() {}
+    func cancelInterruptionResume() {}
     func installObservers(isCurrent: @escaping @MainActor () -> Bool = { true }) {}
     func reinstallObservers(isCurrent: @escaping @MainActor () -> Bool = { true }) {}
     func removeObservers() {}
@@ -75,8 +77,9 @@ final class AudioSessionCoordinator {
     /// A call or other interruption ended and playback may go on. Return true if the owner did that
     /// itself, because its player holds nothing that should simply play.
     var onSystemResume: (@MainActor () -> Bool)?
-    /// True while the owner has stopped its player for a moment but means to play on.
-    var isAboutToPlay: @MainActor () -> Bool = { false }
+    /// Whether the owner plays, or has stopped its player for a moment but means to play on. Decides
+    /// whether playback resumes after a call. Without it, the player's own status does.
+    var isPlaying: (@MainActor () -> Bool)?
 
     private let player: AVPlayer
 
@@ -313,6 +316,11 @@ final class AudioSessionCoordinator {
         }
     }
 
+    /// The listener paused. The end of a call that is still going on must not undo that.
+    func cancelInterruptionResume() {
+        interruptionResumeAuthority.reset()
+    }
+
     /// Handle an `AVAudioSession.interruptionNotification`.
     ///
     /// `.began`: remember whether we were actively playing (so we don't later resume a
@@ -327,7 +335,7 @@ final class AudioSessionCoordinator {
         case .began:
             // Only flag for resume if playback was actually running; a paused player should
             // stay paused.
-            let wasPlaying = player.timeControlStatus != .paused || isAboutToPlay()
+            let wasPlaying = isPlaying?() ?? (player.timeControlStatus != .paused)
             interruptionResumeAuthority.interruptionBegan(wasPlaying: wasPlaying)
             if wasPlaying {
                 player.pause()

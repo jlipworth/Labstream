@@ -491,7 +491,8 @@ User-facing expectations worth setting (the "downloads disclaimer"):
   - HTTP 401 or 403 asks for sign-in and does not retry.
   - HTTP 404 or 410, an empty item list, or an item without the saved Part means the version is gone.
     Only this shows "The saved server version is no longer available". A list whose entries the app
-    can't read is not empty, with or without an item count (#830).
+    can't read is not empty, with or without an item count, and an answer with neither a count nor
+    a list proves nothing (#830). Both count as an unreadable reply.
 
   Each lookup gives up after 20 seconds. Pausing the row while it waits or looks the item up ends that
   try, a late reply starts nothing, and a file download then reads Paused, also after a relaunch.
