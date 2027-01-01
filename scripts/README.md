@@ -126,11 +126,15 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   run `uv run python scripts/check-doc-links.py --site-dir site` to validate the rendered Pages
   links too, then `uv run python scripts/check-docs-mermaid.py` to verify every published Mermaid
   fence rendered. The `--site-dir` check requires the preceding build.
-- `ci-macos-apple-platforms.sh` — native-runner preflight, isolated unsigned
-  visionOS/iOS/iPadOS builds, PMSKit tests, evidence, and cleanup. See
+- `ci-macos-apple-platforms.sh [--platform NAME]` — builds all four apps, runs the PMSKit and
+  app-hosted tests one platform at a time, and ends with one table of results. For CI and for
+  checking `main` on a shared Mac. See
   [`docs/MACOS-CI.md`](../docs/MACOS-CI.md).
 - `native-test-matrix.py` + `native-test-matrix.json` — plan smoke, affected and full
   validation without running tests. Use `--include-working-tree` for uncommitted changes.
+  The affected plan also prints an
+  [early check](../docs/TESTING-STRATEGY.md#early-check-of-the-app-tests): a command that runs only
+  the app-hosted suites that use the changed code (`--suite`, found by `affected_suites.py`).
   [Run one lane](../docs/TESTING-STRATEGY.md#run-one-simulator-lane) at a time. Each full
   fixture lane (`iphone-ui-full`, `iphone69-ui-full`, `ipad-ui-full`, `duo-ui-full`,
   `tvos-ui-full` and `visionos-ui-full`) requires its worktree simulator, its
@@ -475,5 +479,6 @@ them. Each no-ops when its environment is absent. Export the relevant ignored en
   file beside the source media. Set it only with explicit approval from the server owner, and only
   for a long-running test item.
 - `EMBY_LIVE_DROP_SECONDS=30 swift test --package-path PMSKit --filter LiveEmbyDroppedRequestProbe` —
-  drops Emby reads and counts how often the next download `PlaybackInfo` fails because of it, with
-  and without the second request (#737). It stresses the server, so use a disposable one.
+  drops Emby reads and counts how often the next download `PlaybackInfo` (#737), search or item
+  details request (#709) fails because of it, with and without the second request. It stresses the
+  server, so prefer one nobody else is testing against.

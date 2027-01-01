@@ -11,6 +11,7 @@ import argparse
 import fnmatch
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import affected_suites
 from xcode_lease import default_path, inherited
 
 
@@ -37,6 +39,8 @@ SIMULATOR_ID_FILES = {
 # DownloadTestFiles.swift reads this name. xcodebuild strips TEST_RUNNER_ and passes on the rest.
 DOWNLOAD_ROOT_ENV = "TEST_RUNNER_LABSTREAM_DOWNLOAD_TEST_ROOT"
 DOWNLOAD_ROOT_MARKER = ".used"
+# Above this share of a lane's suites, the early check names the full lane instead.
+TOO_MANY = 0.5
 
 
 class MatrixError(RuntimeError):
@@ -220,7 +224,124 @@ def run_command(command: list[str], *, env: dict[str, str] | None = None) -> int
                           pass_fds=() if lease_fd is None else (lease_fd,)).returncode
 
 
-def run_with_download_root(command: list[str], parent: Path) -> int:
+def early_check(manifest: dict[str, Any], names: list[str], changed: list[str], sources: dict[str, str],
+                changes: dict[str, affected_suites.Change], simulator_ids: dict[str, str | None]) -> dict[str, Any]:
+    """The hosted suites that use the changed code, to run before the full lanes in the plan."""
+    hosted = [name for name in names if manifest["lanes"][name]["kind"] == "hosted"
+              and manifest["lanes"][name].get("status", "ready") == "ready"]
+    # The Mac lane goes first, because it needs no simulator. The others add only what it didn't pick.
+    hosted.sort(key=lambda name: manifest["lanes"][name].get("simulator") is not None)
+    runs, covered, reached, unclear = [], set(), set(), set()
+    untraced = {path for path in changed if path not in changes and not path.startswith("PMSKit/Tests/")
+                and set(affected_lanes(manifest, [path])) & set(hosted)}
+    for name in hosted:
+        lane = manifest["lanes"][name]
+        mine = lane_sources(manifest, name, sources)
+        paths = lane_sources(manifest, name, changes)
+        found = affected_suites.select(mine, paths, lane_platform(lane))
+        reached |= found.reached
+        unclear |= found.unclear
+        skipped = lane_suites(lane, "-skip-testing:")
+        suites = [suite for suite in found.suites if suite not in covered | skipped]
+        covered.update(found.suites)
+        if not suites:
+            continue
+        run = {"lane": name, "suites": suites, "total": len(found.available - skipped)}
+        run["too_many"] = len(suites) > run["total"] * TOO_MANY
+        if not run["too_many"]:
+            simulator = lane.get("simulator")
+            run["command"] = [
+                "scripts/native-test-matrix.py", "full", "--run", "--lane", name,
+                *([f"--{simulator}-sim-id", simulator_ids.get(simulator) or f"<required:{simulator}-sim-id>",
+                   "--allow-simulator"] if simulator else []),
+                *(part for suite in suites for part in ("--suite", suite)),
+            ]
+        runs.append(run)
+    return {"runs": runs, "no_suite": sorted(untraced | unclear - reached),
+            "partly_traced": sorted(unclear & reached), "full_lanes": hosted}
+
+
+def print_early_check(check: dict[str, Any]) -> None:
+    full = ", ".join(check["full_lanes"])
+    if not full:
+        return
+    print("early check (can miss a suite, so the full lanes above still have to run):")
+    for run in check["runs"]:
+        count = f"{len(run['suites'])} of {run['total']} suites for the changed code"
+        if run["too_many"]:
+            print(f"- {run['lane']}: {count}. Too many to pick from, so run {run['lane']} in full.")
+        else:
+            print(f"- {run['lane']}: {count}: {shlex.join(run['command'])}")
+    if not check["runs"]:
+        print(f"- no hosted suite was found for this change. Run in full: {full}")
+    for path in check["no_suite"]:
+        print(f"- no suite found, only the full lanes cover it: {path}")
+    for path in check["partly_traced"]:
+        print(f"- only partly traced, so suites may be missing: {path}")
+
+
+def lane_platform(lane: dict[str, Any]) -> str:
+    destination = lane["command"][lane["command"].index("-destination") + 1]
+    return re.search(r"platform=(\w+)", destination)[1]
+
+
+def lane_target(lane: dict[str, Any]) -> str:
+    """Each hosted test plan has the name of its one hosted target."""
+    return lane["command"][lane["command"].index("-testPlan") + 1]
+
+
+def lane_suites(lane: dict[str, Any], flag: str) -> set[str]:
+    return {part.split("/", 1)[1] for part in lane["command"] if part.startswith(flag) and "/" in part}
+
+
+def lane_sources(manifest: dict[str, Any], name: str, sources: dict[str, Any]) -> dict[str, Any]:
+    """The files that a hosted lane compiles."""
+    project = (REPO_ROOT / "Labstream.xcodeproj/project.pbxproj").read_text()
+    excluded = affected_suites.excluded_tests(project, lane_target(manifest["lanes"][name]))
+    return {path: source for path, source in sources.items()
+            if path not in excluded and name in affected_lanes(manifest, [path])}
+
+
+def only_suites(manifest: dict[str, Any], name: str, command: list[str], wanted: list[str],
+                results: Path) -> list[str]:
+    """Narrow a hosted lane's command to these suites, after checking that its target has them."""
+    lane = manifest["lanes"][name]
+    if lane["kind"] != "hosted":
+        raise MatrixError(f"--suite needs a hosted lane, not {name}")
+    platform = lane_platform(lane)
+    sources = lane_sources(manifest, name, affected_suites.read_sources(REPO_ROOT))
+    code = {path: affected_suites.compiled(text, platform) for path, text in sources.items()}
+    available = affected_suites.suites(code).keys() - lane_suites(lane, "-skip-testing:")
+    if missing := sorted(set(wanted) - available):
+        raise MatrixError(f"{name} has no such suite: {', '.join(missing)}")
+    target = lane_target(lane)
+    command = [part for part in command if part != f"-only-testing:{target}"]
+    at = command.index("-collect-test-diagnostics")
+    return [*command[:at], "-resultBundlePath", str(results),
+            *(f"-only-testing:{target}/{suite}" for suite in wanted), *command[at:]]
+
+
+def check_suites_ran(results: Path, wanted: list[str]) -> int:
+    """Fail unless a test passed in every suite. xcodebuild also succeeds when a filter matches nothing."""
+    export = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(results)],
+                            capture_output=True, text=True)
+    if export.returncode:
+        print(f"native-test-matrix: cannot read the test results: {export.stderr.strip()}", file=sys.stderr)
+        return 1
+    passed, pending = set(), json.loads(export.stdout)["testNodes"]
+    while pending:
+        node = pending.pop()
+        pending.extend(node.get("children", []))
+        if node.get("nodeType") == "Test Case" and node.get("result") == "Passed":
+            passed.add(node["nodeIdentifier"].split("/", 1)[0])
+    if missing := sorted(set(wanted) - passed):
+        print(f"native-test-matrix: no test passed in: {', '.join(missing)}", file=sys.stderr)
+        return 1
+    print(f"native-test-matrix: tests passed in all {len(set(wanted))} suites")
+    return 0
+
+
+def run_with_download_root(command: list[str], parent: Path, *, must_use: bool = True) -> int:
     """Give one hosted run its own download fixture folder, and fail if it leaves anything there.
 
     macOS ignores TMPDIR for FileManager.temporaryDirectory, so the folder is passed by name.
@@ -238,13 +359,30 @@ def run_with_download_root(command: list[str], parent: Path) -> int:
                      for name in left[:20]]
             print(f"native-test-matrix: the run left {len(left)} download test folder(s):\n  "
                   + "\n  ".join(shown), file=sys.stderr)
-        if code == 0 and DOWNLOAD_ROOT_MARKER not in names:
+        if code == 0 and must_use and DOWNLOAD_ROOT_MARKER not in names:
             print("native-test-matrix: the tests did not use the download folder they were given",
                   file=sys.stderr)
             return 1
         return code or int(bool(left))
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+def read_sources(args: argparse.Namespace) -> tuple[dict[str, str], dict[str, affected_suites.Change]]:
+    """All sources, and what changed in them. A file named by hand counts as changed on every line."""
+    try:
+        if args.changed_file:
+            sources = affected_suites.read_sources(REPO_ROOT)
+            paths = {path.removeprefix("./") for path in args.changed_file}
+            return sources, {path: affected_suites.Change(new=sources[path], new_lines=None)
+                             for path in sorted(paths & sources.keys())}
+        # The files on disk belong to HEAD, not to another commit named by --head.
+        ids = [affected_suites.git(REPO_ROOT, "rev-parse", name) for name in ("HEAD", args.head)]
+        head = None if args.include_working_tree and ids[0] == ids[1] else args.head
+        return (affected_suites.read_sources(REPO_ROOT, head),
+                affected_suites.read_changes(REPO_ROOT, args.base, head))
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+        raise MatrixError(f"cannot read the sources: {error}") from error
 
 
 def parser() -> argparse.ArgumentParser:
@@ -261,6 +399,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--format", choices=("text", "json"), default="text")
     result.add_argument("--run", action="store_true", help="execute one explicitly selected lane")
     result.add_argument("--lane", help="lane to execute; required with --run")
+    result.add_argument("--suite", action="append", default=[],
+                        help="with --run and a hosted lane, run only this suite (repeatable)")
     result.add_argument(
         "--allow-simulator",
         action="store_true",
@@ -273,6 +413,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
         manifest = load_manifest(args.manifest)
+        if args.suite and not args.run:
+            raise MatrixError("--suite requires --run")
         if args.tier == "affected":
             paths = sorted(set(args.changed_file)) if args.changed_file else changed_paths(
                 REPO_ROOT, args.base, args.head, args.include_working_tree
@@ -309,12 +451,22 @@ def main(argv: list[str] | None = None) -> int:
                 simulator_id = simulator_ids[entry["simulator"]]
                 assert simulator_id is not None
                 require_worktree_simulator(entry["simulator"], simulator_id)
+            command = entry["command"]
+            results = output_dir / args.lane / "suites.xcresult"
+            if args.suite:
+                command = only_suites(manifest, args.lane, command, args.suite, results)
+                shutil.rmtree(results, ignore_errors=True)  # xcodebuild doesn't replace an old one.
             output_dir.mkdir(parents=True, exist_ok=True)
             if manifest["lanes"][args.lane].get("private_download_root"):
-                return run_with_download_root(entry["command"], output_dir / args.lane)
-            return run_command(entry["command"])
+                # A few suites may not include one that uses the folder.
+                code = run_with_download_root(command, output_dir / args.lane, must_use=not args.suite)
+            else:
+                code = run_command(command)
+            return code or (check_suites_ran(results, args.suite) if args.suite else 0)
 
         payload = {"tier": args.tier, "changed_paths": paths, "lanes": entries}
+        if args.tier == "affected":
+            payload["early_check"] = early_check(manifest, names, paths, *read_sources(args), simulator_ids)
         if args.format == "json":
             print(json.dumps(payload, indent=2, sort_keys=True))
         else:
@@ -331,6 +483,8 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"- {entry['name']}{suffix}: {shlex.join(entry['command'])}")
                 else:
                     print(f"- {entry['name']}{suffix}: BLOCKED - {entry['reason']}")
+            if args.tier == "affected":
+                print_early_check(payload["early_check"])
         return 0
     except MatrixError as error:
         print(f"native-test-matrix: ERROR: {error}", file=sys.stderr)

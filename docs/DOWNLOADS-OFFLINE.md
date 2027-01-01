@@ -490,12 +490,20 @@ User-facing expectations worth setting (the "downloads disclaimer"):
     failed with that reason and Retry.
   - HTTP 401 or 403 asks for sign-in and does not retry.
   - HTTP 404 or 410, an empty item list, or an item without the saved Part means the version is gone.
-    Only this shows "The saved server version is no longer available".
+    Only this shows "The saved server version is no longer available". A list whose entries the app
+    can't read is not empty, with or without an item count (#830).
 
   Each lookup gives up after 20 seconds. Pausing the row while it waits or looks the item up ends that
   try, a late reply starts nothing, and a file download then reads Paused, also after a relaunch.
   A Plex preparation that names a server job is still looked up by that job and keeps polling
   through an outage.
+- A Plex download belongs to the server it came from (#829). Resume, Retry and planned starts check
+  before and after the item lookup that this server is still selected, and give the session that
+  answered to the download. If another Plex server is selected, the row keeps its version and bytes,
+  reads **Waiting for the server…** with "Waiting for this download’s own Plex server", and waits
+  without a retry limit. Selecting its server again continues it at once
+  (`plexServerWasSelected`). An original that fails its playback check while another server is
+  selected stays failed, and its Retry goes to its own server.
 - Fresh and resumed Plex optimize jobs inspect metadata before creating work. They reuse an
   existing render only when it is a server-optimized part (under
   Plex's "Plex Versions" path) that matches the requested tier: resolution as a bounding box

@@ -35,6 +35,20 @@ import Foundation
     #expect(item.media?[0].part[0].key == "/library/parts/9/file.mkv")
 }
 
+/// #830: entries that can't be read are dropped, so an empty result alone does not prove an empty list.
+@Test(arguments: [
+    (#"{"Metadata":[{}]}"#, 1, false), (#"{"size":1,"Metadata":[{}]}"#, 1, false),
+    (#"{"Metadata":["text",{}]}"#, 2, false), (#"{"size":1}"#, 0, false),
+    (#"{"size":0}"#, 0, true), (#"{"Metadata":[]}"#, 0, true), ("{}", 0, true),
+])
+func onlyAnEmptyListProvesThatNothingIsThere(container: String, listed: Int, isEmpty: Bool) throws {
+    let json = Data(#"{"MediaContainer":\#(container)}"#.utf8)
+    let reply = try JSONDecoder().decode(MetadataResponse.self, from: json).mediaContainer
+    #expect(reply.metadata.isEmpty)
+    #expect(reply.listedCount == listed)
+    #expect(reply.isProvenEmpty == isEmpty)
+}
+
 @Test func decodesMetadataOptionalFields() throws {
     let json = """
     {"MediaContainer":{"Metadata":[
