@@ -695,10 +695,13 @@ gives the app a 5 Mbps connection. `LabstreamMobileLiveSlowConnectionUITests` us
 film for five minutes over a connection that is too slow. These tests run only when named, one at a time:
 
 ```sh
-scripts/fixture-simulator-check.py iphone --allow-simulator \
+LABSTREAM_TEST_STALL_LIMIT=900 scripts/fixture-simulator-check.py iphone --allow-simulator \
   --only LabstreamMobileLiveSlowConnectionUITests/testPlexSlowConnection
 scripts/playback-freezes.py build/fixture-simulator-check/iphone/app-diagnostics.jsonl
 ```
+
+With the wait for a quiet Mac, one test can take more than ten minutes. The tests allow themselves 14, and
+the variable raises the limit of `scripts/limit-test-run.py`, which otherwise stops a UI test after ten.
 
 Each server has a `…SlowConnection` test at 90% of the speed the film needs and a `…SlowerConnection` test at
 75%. They start with speed to spare, because on a slow start AVPlayer first buffers more than five minutes
@@ -714,9 +717,9 @@ Keep three things in mind when reading the numbers:
   the servers' own segments. Measure them again if the film, the setting or a server version changes.
 - A busy Mac can also stop a film. Each test waits up to four minutes for the load to fall and prints it.
 - Adaptive Bitrate is off, except in the `…AdaptiveBitrate` tests. Those are slow from the start and run for
-  seven minutes. Set `LABSTREAM_TEST_STALL_LIMIT=900` for them, because waiting for the Mac can take the test
-  past the usual ten minutes. A run without a step down proves nothing. The app reads no connection speed from a loopback address, so after a step down it has to
-  stay at the lower quality (#821). A change back up in the output of `playback-freezes.py` is a bug.
+  seven minutes. The app reads no connection speed from a loopback address, so after a step down it has to
+  stay at the lower quality (#821). A change back up in the output of `playback-freezes.py` is a bug, and a
+  run without a step down proves nothing.
 
 ### Codec check
 

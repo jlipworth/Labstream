@@ -3,7 +3,7 @@ import XCTest
 /// Five minutes of a converted film over a connection too slow for it (#685), on each real
 /// fixture server. These run only when named, one server at a time:
 ///
-///     scripts/fixture-simulator-check.py iphone --allow-simulator --only LabstreamMobileLiveSlowConnectionUITests/testPlexSlowConnection
+///     LABSTREAM_TEST_STALL_LIMIT=900 scripts/fixture-simulator-check.py iphone --allow-simulator --only LabstreamMobileLiveSlowConnectionUITests/testPlexSlowConnection
 ///     scripts/playback-freezes.py build/fixture-simulator-check/iphone/app-diagnostics.jsonl
 ///
 /// `scripts/fault_proxy.py` holds every response together to one speed, and the second command counts
