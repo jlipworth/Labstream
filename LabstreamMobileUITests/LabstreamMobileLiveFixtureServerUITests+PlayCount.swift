@@ -100,7 +100,7 @@ extension LabstreamMobileLiveFixtureServerUITests {
 
     @MainActor
     private func openFilm(_ backend: String, _ title: String, kbps: String) async throws -> (XCUIApplication, Film) {
-        let app = try fixtureServerApp(backend, ["--ui-testing-open-item", title, "-homeMaxVideoBitrateKbps", kbps,
+        let app = try fixtureServerApp(backend, ["--ui-testing-open-item", title, keepPlayerControls, "-homeMaxVideoBitrateKbps", kbps,
                                                  "-remoteMaxVideoBitrateKbps", kbps])
         // Stopping at a failure can hang an async test before its teardown. Timeouts throw instead.
         continueAfterFailure = true

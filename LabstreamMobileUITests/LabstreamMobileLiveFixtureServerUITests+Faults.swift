@@ -14,7 +14,7 @@ extension LabstreamMobileLiveFixtureServerUITests {
     @MainActor
     private func openPage(_ title: String, on backend: String, _ arguments: [String] = []) async throws -> XCUIApplication {
         try await setFaults([], for: backend)
-        let app = try fixtureServerApp(backend, ["--ui-testing-open-item", title] + arguments)
+        let app = try fixtureServerApp(backend, ["--ui-testing-open-item", title, keepPlayerControls] + arguments)
         let url = try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-url")) + 1
         app.launchArguments[url] = try fixtureServerValue("FAULTS", backend)
         app.launch()
@@ -282,9 +282,6 @@ extension LabstreamMobileLiveFixtureServerUITests {
         let nextSession = try XCTUnwrap(URLComponents(string: try XCTUnwrap(next))?.queryItems?.first { $0.name == "session" }?.value)
         XCTAssertNotEqual(nextSession, session)
         try await Task.sleep(for: .seconds(20)) // Past the first player's last repeated stop.
-        // The controls have hidden by now. A tap on the picture brings them back.
-        let surface = app.descendants(matching: .any)["playback.surface"].firstMatch
-        for _ in 0..<5 where !timeline.waitForExistence(timeout: 2) && surface.exists { surface.tap() }
         assertAdvances(timeline, "the first player's stops leave it alone")
         closePlayer(in: app)
         try await Task.sleep(for: .seconds(6))

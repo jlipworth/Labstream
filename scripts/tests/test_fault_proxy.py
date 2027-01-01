@@ -132,6 +132,7 @@ class FaultProxyTests(unittest.TestCase):
             self.wait(lambda: [r["open"] for r in self.log()] == [True])
         self.wait(lambda: [r["open"] for r in self.log()] == [False])
         self.assertEqual(self.reached, [])
+        self.assertIsNone(self.log()[0]["forwarded"])
 
     def test_a_delivered_request_arrives_after_its_client_left(self):
         self.rules({"path": "slow", "delay": 0.3, "deliver": True})
@@ -139,7 +140,19 @@ class FaultProxyTests(unittest.TestCase):
             client.sendall(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
             self.wait(lambda: [r["open"] for r in self.log()] == [True])
         self.assertEqual(self.reached, [])
+        self.assertIsNone(self.log()[0]["forwarded"])
         self.wait(lambda: self.reached == ["/slow"])
+        self.wait(lambda: self.log()[0]["forwarded"])
+        entry = self.log()[0]
+        self.assertGreaterEqual(entry["forwarded"] - entry["at"], 0.29)
+
+    def test_a_failed_request_is_not_listed_as_forwarded(self):
+        self.rules({"path": "/hubs", "fail": 503, "times": 1})
+        self.fetch("/hubs")
+        self.fetch("/hubs")
+        first, second = self.log()
+        self.assertIsNone(first["forwarded"])
+        self.assertGreaterEqual(second["forwarded"], second["at"])
 
     def wait(self, check):
         deadline = time.monotonic() + 30

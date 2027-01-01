@@ -1331,6 +1331,9 @@ struct CustomPlayerChrome: View {
 
     func scheduleChromeHideIfNeeded() {
         hideTask?.cancel()
+        #if DEBUG
+        if DebugUITestLaunchConfiguration.keepsPlayerControls { return }
+        #endif
         guard !controller.transport.showsPausedControl,
               !controller.transportStatus.keepsChromeVisible,
               !tvChromeHeldByPrompt,

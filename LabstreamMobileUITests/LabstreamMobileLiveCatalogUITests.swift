@@ -25,7 +25,7 @@ final class LabstreamMobileLiveCatalogUITests: XCTestCase {
             app.activate()
         } else {
             app.launchEnvironment["LABSTREAM_UNIT_TEST_HOST"] = "0"
-            app.launchArguments = []
+            app.launchArguments = [keepPlayerControls]
             app.launch()
         }
 

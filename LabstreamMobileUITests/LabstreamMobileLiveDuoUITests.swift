@@ -91,8 +91,11 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
     @MainActor
     private func browseDetailPlayback(orientation: String?, expectLandscape: Bool) throws {
         continueAfterFailure = false
+        executionTimeAllowance = 540 // A minute before and after each player tap fits, within limit-test-run.py's ten.
         let label = orientation ?? "portrait"
-        let app = try launchBrowse("jellyfin", orientation: orientation)
+        try rewindEpisode()
+        let earlierReports = try playbackReports().count
+        let app = try launchBrowse("jellyfin", orientation: orientation, throughProxy: true)
         defer { app.terminate() }
 
         let card = titleButton(app, "Atlas Station")  // The episode that starts four minutes in.
@@ -134,20 +137,34 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
         assertClear(title, of: column, window: window, context: "summary \(label)")
         assertClear(resume, of: column, window: window, context: "Resume \(label)")
         checkpoint("duo-detail-\(label)")
+        let resumed = Date()
         resume.tap()
-        try checkPlaybackAndClose(in: app, context: label)
+        try checkPlaybackAndClose(in: app, resumed: resumed, earlierReports: earlierReports, context: label)
         try waitForWindow(app, landscape: expectLandscape, context: "return to detail \(label)")
         XCTAssertTrue(title.waitForExistence(timeout: 5) && resume.isHittable, "returned to the episode (\(label))")
     }
 
     @MainActor
-    private func checkPlaybackAndClose(in app: XCUIApplication, context: String) throws {
+    private func checkPlaybackAndClose(in app: XCUIApplication, resumed: Date, earlierReports: Int,
+                                       context: String) throws {
         let surface = app.descendants(matching: .any)["playback.surface"].firstMatch
         let pause = app.buttons["Pause"].firstMatch
         XCTAssertTrue(pause.waitForExistence(timeout: 45) && surface.exists, "playing (\(context))")
-        // Pause can appear while the player is rotating. A tap then waits for an
-        // animation notification and can outlive the controls’ five-second auto-hide.
         try waitForWindow(app, landscape: true, context: "player rotation \(context)")
+
+        // Where the player started, from its first report to the server. No wait can change that. A
+        // report sent before the player has moved to the resume point says about zero, so skip those.
+        var started: Int?
+        for _ in 0..<20 where started == nil {
+            started = try playbackReports().dropFirst(earlierReports).compactMap(\.position).first { $0 > 30 }
+            if started == nil { usleep(500_000) }
+        }
+        let origin = try XCTUnwrap(started, "the player reports its position (\(context))")
+        XCTAssertTrue((230...260).contains(origin), "resume the episode (\(context)): started at \(origin)s, not 240s")
+
+        // The clock on screen, read before the first tap, because the film plays on while a tap waits.
+        assertClock(in: app, left: 360, accuracy: 40, resumed: resumed, "the resumed episode (\(context))")
+
         XCTAssertTrue(pause.isHittable, "Pause hittable after rotation (\(context))")
         pause.tap()
         let play = app.buttons["Play"].firstMatch
@@ -160,7 +177,6 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
             XCTAssertTrue(element.isHittable, "\(element.label) hittable (\(context))")
         }
         let first = try app.playbackRemainingSeconds()
-        XCTAssertEqual(first, 360, accuracy: 40, "resume the episode (\(context))")
         checkpoint("duo-player-\(context)")
         let time = app.playbackRemainingTime
         let changed = NSPredicate(format: "exists == true AND label != %@", time.label)
@@ -171,6 +187,47 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
         XCTAssertLessThan(second, first, "playhead advances (\(context)): \(first)s → \(second)s")
         close.tap()
         XCTAssertTrue(surface.waitForNonExistence(timeout: 10), "player dismissed (\(context))")
+    }
+
+    private struct PlaybackReport: Decodable {
+        let path: String
+        let position: Int?
+    }
+
+    /// The playback reports Jellyfin got through the fault proxy in this whole run, oldest first.
+    @MainActor
+    private func playbackReports() throws -> [PlaybackReport] {
+        let list = try XCTUnwrap(URL(string: fixtureServerValue("FAULTS", "jellyfin") + "/__requests"))
+        return try JSONDecoder().decode([PlaybackReport].self, from: fetch(list).body)
+            .filter { $0.path.contains("/Sessions/Playing") }
+    }
+
+    /// Puts the episode these tests share back to four minutes in, so one test cannot move the next
+    /// one's starting point.
+    @MainActor
+    private func rewindEpisode() throws {
+        XCUIApplication().terminate() // A failed test can leave the player running and saving its position.
+        let arguments = try fixtureServerValue("ARGS", "jellyfin").split(separator: " ").map(String.init)
+        func value(_ name: String) throws -> String {
+            arguments[try XCTUnwrap(arguments.firstIndex(of: "--fixture-server-\(name)")) + 1]
+        }
+        struct Episode: Decodable {
+            struct Progress: Decodable { let PlaybackPositionTicks: Int }
+            let Id: String, Name: String, SeriesName: String?, UserData: Progress
+        }
+        struct Page: Decodable { let Items: [Episode] }
+        let items = try value("url") + "/Users/" + value("user") + "/Items"
+        let headers = ["Authorization": "MediaBrowser Token=\"\(try value("token"))\"", "Content-Type": "application/json"]
+        let list = try XCTUnwrap(URL(string: items + "?Recursive=true&IncludeItemTypes=Episode"))
+        func episode() throws -> Episode {
+            try XCTUnwrap(JSONDecoder().decode(Page.self, from: fetch(list, headers: headers).body).Items
+                .first { $0.SeriesName == "Atlas Station" && $0.Name.contains("S01E03") }, "Atlas Station S01E03")
+        }
+        let position = 240 * 10_000_000
+        let progress = try XCTUnwrap(URL(string: items + "/" + episode().Id + "/UserData"))
+        let answer = fetch(progress, posting: try JSONEncoder().encode(["PlaybackPositionTicks": position]), headers: headers)
+        XCTAssertTrue((200..<300).contains(answer.status ?? 0), "the server accepts the position")
+        XCTAssertEqual(try episode().UserData.PlaybackPositionTicks, position, "the episode starts four minutes in")
     }
 
     // MARK: - Folded Settings sheet
@@ -205,9 +262,16 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
     // MARK: - Helpers
 
     @MainActor
-    private func launchBrowse(_ backend: String, orientation: String?, _ route: String...) throws -> XCUIApplication {
-        let app = try fixtureServerApp(backend, ["--ui-testing-capture"] + route
+    private func launchBrowse(_ backend: String, orientation: String?, throughProxy: Bool = false,
+                              _ route: String...) throws -> XCUIApplication {
+        let app = try fixtureServerApp(backend, ["--ui-testing-capture", keepPlayerControls] + route
             + (orientation.map { ["--ui-testing-orientation", $0] } ?? []))
+        if throughProxy {
+            let proxy = try fixtureServerValue("FAULTS", backend)
+            let rules = fetch(try XCTUnwrap(URL(string: proxy + "/__faults")), posting: Data("[]".utf8))
+            XCTAssertEqual(rules.status, 204, "the proxy passes everything on")
+            app.launchArguments[try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-url")) + 1] = proxy
+        }
         app.launch()
         return app
     }
