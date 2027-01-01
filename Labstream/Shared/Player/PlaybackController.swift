@@ -574,7 +574,7 @@ final class PlaybackController {
     /// Absolute upper bound on how long the scrubber may stay pinned to the seek target. Generous
     /// enough to cover a slow Jellyfin/Emby reopen + prime, short enough that a label can never
     /// look stuck.
-    let maxSeekHoldSeconds: TimeInterval = 12
+    @ObservationIgnored var maxSeekHoldSeconds: TimeInterval = 12 // Tests shorten it.
 
     /// Centralized setter so every set/clear is greppable and consistently logged. Low-volume:
     /// fires once per seek begin/end, not per tick.

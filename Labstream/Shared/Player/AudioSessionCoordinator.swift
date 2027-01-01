@@ -81,6 +81,9 @@ final class AudioSessionCoordinator {
     /// whether playback resumes after a call. Without it, the player's own status does.
     var isPlaying: (@MainActor () -> Bool)?
 
+    /// Where the app's own lifecycle notices arrive. Tests use their own, so they pause no other player.
+    var lifecycleCenter = NotificationCenter.default
+
     private let player: AVPlayer
 
     /// `AVAudioSession` mode applied in `activate()`. `.moviePlayback` for video
@@ -212,7 +215,7 @@ final class AudioSessionCoordinator {
         // that's the user's choice. Music sessions opt out (`pausesOnBackground: false`):
         // audio-only playback keeps going in the background.
         if pausesOnBackground {
-            resignActiveObserver = center.addObserver(
+            resignActiveObserver = lifecycleCenter.addObserver(
                 forName: UIApplication.willResignActiveNotification,
                 object: nil,
                 queue: .main
@@ -223,7 +226,7 @@ final class AudioSessionCoordinator {
                 }
             }
 
-            didBecomeActiveObserver = center.addObserver(
+            didBecomeActiveObserver = lifecycleCenter.addObserver(
                 forName: UIApplication.didBecomeActiveNotification,
                 object: nil,
                 queue: .main
@@ -233,7 +236,7 @@ final class AudioSessionCoordinator {
                 }
             }
 
-            didEnterBackgroundObserver = center.addObserver(
+            didEnterBackgroundObserver = lifecycleCenter.addObserver(
                 forName: UIApplication.didEnterBackgroundNotification,
                 object: nil,
                 queue: .main
@@ -275,15 +278,15 @@ final class AudioSessionCoordinator {
             self.routeChangeObserver = nil
         }
         if let resignActiveObserver {
-            center.removeObserver(resignActiveObserver)
+            lifecycleCenter.removeObserver(resignActiveObserver)
             self.resignActiveObserver = nil
         }
         if let didEnterBackgroundObserver {
-            center.removeObserver(didEnterBackgroundObserver)
+            lifecycleCenter.removeObserver(didEnterBackgroundObserver)
             self.didEnterBackgroundObserver = nil
         }
         if let didBecomeActiveObserver {
-            center.removeObserver(didBecomeActiveObserver)
+            lifecycleCenter.removeObserver(didBecomeActiveObserver)
             self.didBecomeActiveObserver = nil
         }
         pendingResignActivePause?.cancel()
