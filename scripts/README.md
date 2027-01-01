@@ -126,8 +126,9 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   run `uv run python scripts/check-doc-links.py --site-dir site` to validate the rendered Pages
   links too, then `uv run python scripts/check-docs-mermaid.py` to verify every published Mermaid
   fence rendered. The `--site-dir` check requires the preceding build.
-- `ci-macos-apple-platforms.sh` — native-runner preflight, isolated unsigned
-  visionOS/iOS/iPadOS builds, PMSKit tests, evidence, and cleanup. See
+- `ci-macos-apple-platforms.sh [--platform NAME]` — builds all four apps, runs the PMSKit and
+  app-hosted tests one platform at a time, and ends with one table of results. For CI and for
+  checking `main` on a shared Mac. See
   [`docs/MACOS-CI.md`](../docs/MACOS-CI.md).
 - `native-test-matrix.py` + `native-test-matrix.json` — plan smoke, affected and full
   validation without running tests. Use `--include-working-tree` for uncommitted changes.

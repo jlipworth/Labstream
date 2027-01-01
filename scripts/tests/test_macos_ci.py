@@ -1,3 +1,4 @@
+import json
 import re
 import subprocess
 import tempfile
@@ -14,19 +15,16 @@ class MacOSCIContractTests(unittest.TestCase):
         pipeline = (REPO / ".woodpecker" / "macos.yml").read_text()
         self.assertNotIn("pull_request", pipeline)
 
-    def test_wrapper_declares_isolation_and_unsigned_build_contract(self):
-        wrapper = (REPO / "scripts" / "ci-macos-apple-platforms.sh").read_text()
-        self.assertIn("MACOS_CI_MIN_FREE_GB:-100", wrapper)
-        self.assertIn("-destination 'generic/platform=visionOS Simulator'", wrapper)
-        self.assertIn("-destination 'generic/platform=iOS Simulator'", wrapper)
-        self.assertEqual(wrapper.count("ARCHS=arm64"), 2)
-        self.assertEqual(wrapper.count("ONLY_ACTIVE_ARCH=YES"), 2)
-        self.assertEqual(wrapper.count("CODE_SIGNING_ALLOWED=NO"), 2)
-        self.assertIn("-resultBundlePath", wrapper)
-        self.assertIn("--scratch-path", wrapper)
-        self.assertIn("--no-parallel --skip 'Live.*ProbeTests'", wrapper)
-        self.assertIn("trap cleanup EXIT", wrapper)
-        self.assertIn("check_result_bundle", wrapper)
+    def test_every_lane_of_the_native_check_is_unsigned_and_skips_live_probes(self):
+        """test_macos_ci_run.py runs the check itself. These are the lanes it takes its commands from."""
+        lanes = json.loads((REPO / "scripts" / "native-test-matrix.json").read_text())["lanes"]
+        for app in ("visionos", "mobile", "tvos", "macos"):
+            self.assertIn("CODE_SIGNING_ALLOWED=NO", lanes[f"{app}-build"]["command"])
+        for app in ("mobile", "tvos", "macos"):
+            command = lanes[f"{app}-hosted"]["command"]
+            self.assertIn("CODE_SIGNING_ALLOWED=NO", command)
+            self.assertTrue([part for part in command if part.startswith("-skip-testing:") and "Probe" in part], app)
+        self.assertIn("Live.*ProbeTests", lanes["pmskit-correctness"]["command"])
 
     def test_validator_passes_the_real_pipeline(self):
         result = subprocess.run(
