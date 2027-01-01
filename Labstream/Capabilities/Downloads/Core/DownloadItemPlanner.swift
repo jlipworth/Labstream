@@ -205,8 +205,7 @@ struct DownloadItemPlanner {
                 server: session.baseURL, token: session.token, identity: identity,
                 userId: userID, itemId: item.ratingKey, mediaSourceId: selection.mediaSourceID,
                 maxStaticBitrate: 200_000_000, audioStreamIndex: audioStreamIndex)
-            let (data, response) = try await requestExecutor.data(for: request)
-            try Self.requireSuccess(response)
+            let data = try await sendEmbyRead(request)
             let decision = try EmbyPlayback.downloadDecision(
                 response: EmbyPlaybackInfoResponse.decode(from: data))
             direct = decision.supportsDirectPlay
@@ -228,8 +227,7 @@ struct DownloadItemPlanner {
                     server: session.baseURL, token: session.token, identity: identity,
                     userId: userID, itemId: item.ratingKey, mediaSourceId: selection.mediaSourceID,
                     maxStaticBitrate: 200_000_000, audioStreamIndex: audioStreamIndex)
-                let (data, response) = try await requestExecutor.data(for: request)
-                try Self.requireSuccess(response)
+                let data = try await sendEmbyRead(request)
                 let decision = try EmbyPlayback.downloadDecision(
                     response: EmbyPlaybackInfoResponse.decode(from: data),
                     preferredMediaSourceId: selection.mediaSourceID)
@@ -266,8 +264,7 @@ struct DownloadItemPlanner {
                 server: session.baseURL, token: session.token, identity: identity,
                 userId: userID, itemId: item.ratingKey, mediaSourceId: nil,
                 maxStaticBitrate: 200_000_000)
-            let (data, response) = try await requestExecutor.data(for: request)
-            try Self.requireSuccess(response)
+            let data = try await sendEmbyRead(request)
             let info = try EmbyPlaybackInfoResponse.decode(from: data)
             let primary = selectedMediaSourceID
                 ?? (try? EmbyPlayback.downloadDecision(response: info))?.mediaSourceId
@@ -287,6 +284,13 @@ struct DownloadItemPlanner {
                 try Self.requireSuccess(response)
             },
             sleep: sleep)
+    }
+
+    /// Emby can fail a read because the app dropped a different request, so ask once more after a
+    /// 500 (#709). The item refresh changes something and must not use this.
+    private func sendEmbyRead(_ request: URLRequest) async throws -> Data {
+        try await MediaBrowserRequestExecutor { [requestExecutor] in try await requestExecutor.data(for: $0) }
+            .sendRepeatingServerError(request)
     }
 
     private static func requireSuccess(_ response: URLResponse) throws {

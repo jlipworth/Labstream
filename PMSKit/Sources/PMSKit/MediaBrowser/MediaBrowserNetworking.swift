@@ -424,9 +424,10 @@ public struct MediaBrowserRequestExecutor: Sendable {
     /// Send `request`, and once more if the server answers HTTP 500.
     ///
     /// When a client drops a request, Emby can answer a different one that is running with HTTP 500
-    /// and the body `interrupted` or `not an error` (#666, #709). Asking again clears it. Only for
-    /// Emby requests that are safe to repeat. Other statuses, transport errors and cancellation are
-    /// final. `mayRepeat` is asked after the 500; if it says no, the caller gets that 500.
+    /// and the body `interrupted` or `not an error` (#666, #709). Asking again clears it. Other
+    /// statuses, transport errors and cancellation are final, and so is a 500 for a request that
+    /// isn't `isRead`: Emby can answer 500 and still have made the change. `mayRepeat` is asked
+    /// after the 500; if it says no, the caller gets that 500.
     public func sendRepeatingServerError(
         _ request: URLRequest,
         mayRepeat: @MainActor @Sendable () -> Bool = { true }
@@ -435,8 +436,19 @@ public struct MediaBrowserRequestExecutor: Sendable {
             return try await send(request)
         } catch let error as MediaBrowserRequestError where error == .httpStatus(500) {
             try Task.checkCancellation()
-            guard await mayRepeat() else { throw error }
+            guard Self.isRead(request), await mayRepeat() else { throw error }
             return try await send(request)
+        }
+    }
+
+    /// Whether asking twice leaves the server as asking once would: any GET or HEAD, and the
+    /// `PlaybackInfo` question, which is a POST. Every other POST, PUT or DELETE counts as a change,
+    /// so a new kind of request is sent once unless it is added here.
+    public static func isRead(_ request: URLRequest) -> Bool {
+        switch request.httpMethod?.uppercased() {
+        case nil, "GET", "HEAD": true
+        case "POST": request.url?.lastPathComponent == "PlaybackInfo"
+        default: false
         }
     }
 
