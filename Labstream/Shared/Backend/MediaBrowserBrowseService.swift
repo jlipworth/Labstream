@@ -7,12 +7,16 @@ struct MediaBrowserBrowseService: Sendable {
     let backend: MediaBackendKind
     let appModel: AppModel
     let session: URLSession
+    /// False only for a caller that asks again itself, so the two don't multiply.
+    let repeatsServerErrors: Bool
 
-    nonisolated init(backend: MediaBackendKind, appModel: AppModel, session: URLSession? = nil) {
+    nonisolated init(backend: MediaBackendKind, appModel: AppModel, session: URLSession? = nil,
+                     repeatsServerErrors: Bool = true) {
         precondition(backend.isMediaBrowser, "MediaBrowserBrowseService only supports Jellyfin and Emby")
         self.backend = backend
         self.appModel = appModel
         self.session = session ?? appModel.mediaBrowserSession
+        self.repeatsServerErrors = repeatsServerErrors
     }
 
     var dialect: MediaBrowserLibraryQueryDialect {
@@ -452,12 +456,24 @@ struct MediaBrowserBrowseService: Sendable {
         }
     }
 
+    /// The one way browse requests leave this service, except for streaming `PlaybackInfo`.
+    ///
+    /// Emby can fail a read because the app dropped a different request (#709), so Emby reads are
+    /// sent once more after a 500. The executor sends anything that isn't a read once. Jellyfin did
+    /// not show this and is asked once.
     private func browseSend() -> @Sendable (URLRequest) async throws -> Data {
         let executor = MediaBrowserRequestExecutor(session: session)
         let isEmby = backend == .emby
+        let repeats = isEmby && repeatsServerErrors
         return { request in
             do {
-                return try await executor.send(request)
+                guard repeats else { return try await executor.send(request) }
+                return try await executor.sendRepeatingServerError(request) {
+                    AppDiagnostics.record(.browse, "browse.emby_read_repeated", fields: [
+                        "http_status": .int(500),
+                    ])
+                    return true
+                }
             } catch MediaBrowserRequestError.httpStatus(let status) {
                 throw isEmby
                     ? (EmbyBrowseService.ServiceError.http(status) as Error)
@@ -494,11 +510,7 @@ struct MediaBrowserBrowseService: Sendable {
 
     @discardableResult
     private func send(_ request: URLRequest) async throws -> Data {
-        do {
-            return try await MediaBrowserRequestExecutor(session: session).send(request)
-        } catch MediaBrowserRequestError.httpStatus(let status) {
-            throw serviceError(.http(status))
-        }
+        try await browseSend()(request)
     }
 
     private enum ServiceErrorKind {
