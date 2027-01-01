@@ -204,7 +204,7 @@ struct TimelineReporterTests {
         reporter.report(state: .stopped, force: true, positionMs: 1_000)
         reporter.scrobble(trigger: .exit)
         #expect(watchState.isChanging == expected)
-        while sends.value.count < 3 || watchState.isChanging { await Task.yield() }
+        await yieldUntil("three reports are sent") { sends.value.count >= 3 && !watchState.isChanging }
         // No gap between the three, in which a page could read a half-updated list.
         #expect(sends.value == [expected, expected, expected])
         #expect(watchState.value == (expected ? 2 : 0))

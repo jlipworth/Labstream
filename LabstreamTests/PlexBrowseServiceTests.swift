@@ -545,8 +545,8 @@ private actor DelayedPlexSearchTransport {
         throw PlexBrowseTestFailure.unexpectedRequest
     }
 
-    func waitForARequestCount(_ expected: Int) async {
-        while aRequestTokens.count < expected { await Task.yield() }
+    func waitForARequestCount(_ expected: Int, sourceLocation: SourceLocation = #_sourceLocation) async {
+        await yieldUntil("\(expected) requests arrive", sourceLocation: sourceLocation) { aRequestTokens.count >= expected }
     }
 
     func releaseA() {

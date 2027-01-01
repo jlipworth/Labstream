@@ -74,7 +74,7 @@ struct P7DownloadRowsTests {
             await surface.launch(for: .init(ratingKey: f.key.ratingKey, attemptID: f.key.attemptID),
                 resumeRewindSeconds: 10, orientation: { entered.signal(true); _ = await release.wait() })
         }
-        _ = await entered.wait()
+        #expect(await entered.wait(seconds: 30) == true)
         #expect(factory.identities.isEmpty)
         let replacement = f.files.record("b", status: .complete, filename: "replacement.mp4")
         _ = await f.store.resolve(f.store.submitAttemptOwnedRecord(replacement,
@@ -100,7 +100,7 @@ struct P7DownloadRowsTests {
             await surface.launch(for: identity, resumeRewindSeconds: 0,
                 orientation: { if !inFactory { await suspend() } })
         }
-        _ = await entered.wait()
+        #expect(await entered.wait(seconds: 30) == true)
         factory.onMake = nil
         guard case .success = await surface.launch(for: identity, resumeRewindSeconds: 0, orientation: {}) else {
             Issue.record("Newer library presentation rejected"); return
@@ -406,7 +406,7 @@ struct SeasonPlanDraftTests {
                 await withCheckedContinuation { held = $0 }
             }
         }
-        while held == nil { await Task.yield() }
+        await yieldUntil("the metadata read is held") { held != nil }
         exists = false // Completed deletion while metadata is held.
         held?.resume(returning: 1)
         #expect(await first.value == nil)

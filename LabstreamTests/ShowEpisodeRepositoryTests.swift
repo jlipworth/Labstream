@@ -360,10 +360,10 @@ struct ShowEpisodeRepositoryTests {
         // All three are asked before any answers.
         await started.waitUntilStarted(count: 3)
         await started.succeed("episodes", with: Self.episodes("show", count: 2))
-        while arrived.isEmpty { await Task.yield() }
+        await yieldUntil("the episodes arrive") { !arrived.isEmpty }
         #expect(arrived == ["episodes 2"])
         await started.fail("seasons")
-        while arrived.count < 2 { await Task.yield() }
+        await yieldUntil("the seasons arrive") { arrived.count >= 2 }
         await started.fail("details")
         await page.value
         #expect(arrived == ["episodes 2", "seasons failed", "details none"])

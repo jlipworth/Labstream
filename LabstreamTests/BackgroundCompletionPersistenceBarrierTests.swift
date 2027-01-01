@@ -121,7 +121,7 @@ private final class BlockingRetryWriter: @unchecked Sendable {
     private let lock = NSLock()
     private var attempts = 0
     private var retryStarted = false
-    private var retryStartWaiter: CheckedContinuation<Void, Never>?
+    private let waiters = TestWaiters()
     private let retryReleaseCondition = NSCondition()
     private var isRetryReleased = false
 
@@ -142,16 +142,8 @@ private final class BlockingRetryWriter: @unchecked Sendable {
         try data.write(to: url, options: .atomic)
     }
 
-    func waitUntilRetryStarted() async {
-        await withCheckedContinuation { continuation in
-            let resumeImmediately = lock.withLock {
-                if retryStarted { return true }
-                precondition(retryStartWaiter == nil)
-                retryStartWaiter = continuation
-                return false
-            }
-            if resumeImmediately { continuation.resume() }
-        }
+    func waitUntilRetryStarted(sourceLocation: SourceLocation = #_sourceLocation) async {
+        await waiters.wait(for: "the retry to start", sourceLocation: sourceLocation) { lock.withLock { retryStarted } }
     }
 
     func releaseRetry() {
@@ -162,12 +154,8 @@ private final class BlockingRetryWriter: @unchecked Sendable {
     }
 
     private func noteRetryStarted() {
-        let waiter = lock.withLock {
-            retryStarted = true
-            defer { retryStartWaiter = nil }
-            return retryStartWaiter
-        }
-        waiter?.resume()
+        lock.withLock { retryStarted = true }
+        waiters.notify()
     }
 }
 

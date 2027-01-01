@@ -197,7 +197,7 @@ struct DownloadCleanupIntentRunnerTests {
         #expect(executions == 0)
         #expect(runner.nextWakeForTesting != nil)
         hold.release.signal()
-        _ = await finished.wait()
+        #expect(await finished.wait(seconds: 30) == true)
     }
 
     @Test("A legacy classification commit never authorizes a row that became retiring during the await")

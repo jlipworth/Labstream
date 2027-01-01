@@ -649,23 +649,17 @@ private actor SearchFanoutProbe {
     private(set) var started: [String] = []
     private(set) var completed: [String] = []
     private(set) var cancelled: [String] = []
-    private var startedWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
-    private var completionWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private let waiters = TestWaiters()
     private var releaseWaiters: [String: CheckedContinuation<Void, Never>] = [:]
     private var released: Set<String> = []
 
     func recordStarted(_ id: String) {
         started.append(id)
-        let ready = startedWaiters.filter { started.count >= $0.count }
-        startedWaiters.removeAll { started.count >= $0.count }
-        ready.forEach { $0.continuation.resume() }
+        waiters.notify()
     }
 
-    func waitUntilStarted(count: Int) async {
-        guard started.count < count else { return }
-        await withCheckedContinuation { continuation in
-            startedWaiters.append((count, continuation))
-        }
+    func waitUntilStarted(count: Int, sourceLocation: SourceLocation = #_sourceLocation) async {
+        await waiters.wait(for: "\(count) searches to start", sourceLocation: sourceLocation) { started.count >= count }
     }
 
     func waitForRelease(_ id: String) async {
@@ -685,14 +679,11 @@ private actor SearchFanoutProbe {
 
     func recordCompleted(_ id: String) {
         completed.append(id)
-        completionWaiters.removeValue(forKey: id)?.forEach { $0.resume() }
+        waiters.notify()
     }
 
-    func waitUntilCompleted(_ id: String) async {
-        guard !completed.contains(id) else { return }
-        await withCheckedContinuation { continuation in
-            completionWaiters[id, default: []].append(continuation)
-        }
+    func waitUntilCompleted(_ id: String, sourceLocation: SourceLocation = #_sourceLocation) async {
+        await waiters.wait(for: "\(id) to complete", sourceLocation: sourceLocation) { completed.contains(id) }
     }
 
     func recordCancelled(_ id: String) { cancelled.append(id) }

@@ -81,6 +81,74 @@ final class TestLockedBox<Value>: @unchecked Sendable {
     }
 }
 
+/// How long a test waits for something that normally happens at once. It is long because a busy Mac can
+/// start a thousand tests together, and short enough to end before a suite's or a run's own time limit.
+let testWaitLimit = Duration.seconds(30)
+
+/// Lets a test wait for a state change in the object that owns this. A change that never comes fails the
+/// test at the limit instead of hanging the whole run. A cancelled wait just ends.
+final class TestWaiters: @unchecked Sendable {
+    private let lock = NSLock()
+    private var changes = 0
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    /// The owner calls this after every change.
+    func notify() {
+        let ready = lock.withLock {
+            changes += 1
+            defer { waiting = [] }
+            return waiting
+        }
+        for continuation in ready { continuation.resume() }
+    }
+
+    func wait(for what: String, limit: Duration = testWaitLimit, sourceLocation: SourceLocation,
+              isolation: isolated (any Actor)? = #isolation, until isReady: () -> Bool) async {
+        if isReady() { return }
+        let deadline = ContinuousClock.now.advanced(by: limit)
+        let timer = Task {
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            self.notify()
+        }
+        defer { timer.cancel() }
+        while true {
+            let seen = lock.withLock { changes }
+            if isReady() || Task.isCancelled { return }
+            if ContinuousClock.now >= deadline {
+                Issue.record("Waited \(limit) in vain for \(what)", sourceLocation: sourceLocation)
+                return
+            }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let hasChanged = lock.withLock {
+                        // A change or a cancellation since the check above must not be missed.
+                        if changes != seen || Task.isCancelled { return true }
+                        waiting.append(continuation)
+                        return false
+                    }
+                    if hasChanged { continuation.resume() }
+                }
+            } onCancel: {
+                self.notify()
+            }
+        }
+    }
+}
+
+/// Yields until `condition` holds. For state that announces no change. Fails the test at the limit.
+func yieldUntil(_ what: String, limit: Duration = testWaitLimit, isolation: isolated (any Actor)? = #isolation,
+                sourceLocation: SourceLocation = #_sourceLocation, _ condition: () async -> Bool) async {
+    let deadline = ContinuousClock.now.advanced(by: limit)
+    while await !condition() {
+        if Task.isCancelled { return }
+        if ContinuousClock.now >= deadline {
+            Issue.record("Waited \(limit) in vain until \(what)", sourceLocation: sourceLocation)
+            return
+        }
+        await Task.yield()
+    }
+}
+
 /// Deterministic continuation gate for coordinating async races without sleeps.
 actor TestGate {
     private var isOpen = false
@@ -117,9 +185,7 @@ actor ControlledAsyncCall<Key: Hashable & Sendable, Output: Sendable> {
     private let cancellationBehavior: CancellationBehavior
     private var entries: [Entry] = []
     private var preCancelledIndices: Set<Int> = []
-    private var startCountWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
-    private var startKeyWaiters: [Key: [CheckedContinuation<Void, Never>]] = [:]
-    private var cancelCountWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private let waiters = TestWaiters()
 
     private(set) var startedKeys: [Key] = []
     private(set) var activeKeys: [Key] = []
@@ -141,7 +207,7 @@ actor ControlledAsyncCall<Key: Hashable & Sendable, Output: Sendable> {
         activeCount += 1
         maximumActiveCount = max(maximumActiveCount, activeCount)
         entries.append(Entry(index: index, key: key, continuation: nil))
-        resumeStartWaiters(for: key)
+        waiters.notify()
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -162,24 +228,25 @@ actor ControlledAsyncCall<Key: Hashable & Sendable, Output: Sendable> {
         try await call(startedKeys.count)
     }
 
-    func waitUntilStarted(count: Int) async {
-        guard startedKeys.count < count else { return }
-        await withCheckedContinuation { continuation in
-            startCountWaiters.append((count, continuation))
+    /// These waits fail the test when the call doesn't come within `limit`.
+    func waitUntilStarted(count: Int, limit: Duration = testWaitLimit,
+                          sourceLocation: SourceLocation = #_sourceLocation) async {
+        await waiters.wait(for: "\(count) calls to start", limit: limit, sourceLocation: sourceLocation) {
+            startedKeys.count >= count
         }
     }
 
-    func waitUntilStarted(_ key: Key) async {
-        guard !startedKeys.contains(key) else { return }
-        await withCheckedContinuation { continuation in
-            startKeyWaiters[key, default: []].append(continuation)
+    func waitUntilStarted(_ key: Key, limit: Duration = testWaitLimit,
+                          sourceLocation: SourceLocation = #_sourceLocation) async {
+        await waiters.wait(for: "the call \(key) to start", limit: limit, sourceLocation: sourceLocation) {
+            startedKeys.contains(key)
         }
     }
 
-    func waitUntilCancelled(count: Int) async {
-        guard cancelledKeys.count < count else { return }
-        await withCheckedContinuation { continuation in
-            cancelCountWaiters.append((count, continuation))
+    func waitUntilCancelled(count: Int, limit: Duration = testWaitLimit,
+                            sourceLocation: SourceLocation = #_sourceLocation) async {
+        await waiters.wait(for: "\(count) calls to be cancelled", limit: limit, sourceLocation: sourceLocation) {
+            cancelledKeys.count >= count
         }
     }
 
@@ -235,19 +302,9 @@ actor ControlledAsyncCall<Key: Hashable & Sendable, Output: Sendable> {
                 preCancelledIndices.insert(index)
             }
         }
-        let ready = cancelCountWaiters.filter { cancelledKeys.count >= $0.count }
-        cancelCountWaiters.removeAll { cancelledKeys.count >= $0.count }
-        for waiter in ready { waiter.continuation.resume() }
+        waiters.notify()
     }
 
-    private func resumeStartWaiters(for key: Key) {
-        let ready = startCountWaiters.filter { startedKeys.count >= $0.count }
-        startCountWaiters.removeAll { startedKeys.count >= $0.count }
-        for waiter in ready { waiter.continuation.resume() }
-        for waiter in startKeyWaiters.removeValue(forKey: key) ?? [] {
-            waiter.resume()
-        }
-    }
 }
 
 /// Polls `predicate` until it returns `true` or `timeout` elapses. Prefer deterministic

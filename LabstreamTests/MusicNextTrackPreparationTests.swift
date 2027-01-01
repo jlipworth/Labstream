@@ -146,6 +146,49 @@ struct MusicNextTrackPreparationTests {
         }
     }
 
+    /// Writes down each change of song and of `isPlaying` as it happens. A busy Mac can hold up a polling
+    /// test for longer than a song lasts.
+    @MainActor
+    private final class PlaybackLog {
+        struct State: Equatable {
+            let song: String?
+            let isPlaying: Bool
+            /// What was prepared when this state ended.
+            let prepared: String?
+        }
+
+        private let player: MusicPlayerController
+        private var ended: [State] = []
+        var states: [State] { ended + [now] }
+        /// The songs in the order they became current.
+        var songs: [String] {
+            states.compactMap(\.song).reduce(into: []) { if $0.last != $1 { $0.append($1) } }
+        }
+
+        init(_ player: MusicPlayerController) {
+            self.player = player
+            track()
+        }
+
+        private var now: State {
+            State(song: player.current?.ratingKey, isPlaying: player.isPlaying,
+                  prepared: player.preparation.prepared?.ratingKey)
+        }
+
+        func prepared(toFollow song: String) -> String? { states.first { $0.song == song && $0.prepared != nil }?.prepared }
+
+        private func track() {
+            withObservationTracking { _ = (player.current, player.isPlaying) } onChange: { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    // Called before the change, so this is the state that ends now.
+                    self.ended.append(self.now)
+                    self.track()
+                }
+            }
+        }
+    }
+
     private func until(_ seconds: Double = 8, _ condition: () -> Bool) async -> Bool {
         let deadline = Date.now.addingTimeInterval(seconds)
         while Date.now < deadline {
@@ -163,13 +206,14 @@ struct MusicNextTrackPreparationTests {
         let f = try Fixture()
         defer { f.finish() }
         f.player.play(tracks: Fixture.tracks(["a", "b", "c"]), startingAt: 0)
-        #expect(await until { prepared(f) == "b" })
-        #expect(f.player.current?.ratingKey == "a")
-        #expect(await until { f.player.current?.ratingKey == "b" })
-        #expect(f.player.isPlaying)
-        #expect(await until { f.player.current?.ratingKey == "c" })
-        #expect(await until { !f.player.isPlaying })
-        #expect(f.player.current?.ratingKey == "c")
+        let log = PlaybackLog(f.player)
+        // As long as the waits for the three songs had together.
+        #expect(await until(24) { f.player.current?.ratingKey == "c" && !f.player.isPlaying })
+        #expect(log.songs == ["a", "b", "c"])
+        #expect(log.prepared(toFollow: "a") == "b")
+        for song in ["a", "b", "c"] {
+            #expect(log.states.contains { $0.song == song && $0.isPlaying }, "\(song) never played")
+        }
         #expect(prepared(f) == nil)
         #expect(await until { f.plays.count >= 3 })
         #expect(f.plays == ["play a", "play b", "play c"])
@@ -275,9 +319,12 @@ struct MusicNextTrackPreparationTests {
         defer { f.finish() }
         f.player.cycleRepeatMode()
         f.player.play(tracks: Fixture.tracks(["a", "b"]), startingAt: 1)
-        #expect(await until { prepared(f) == "a" })
-        #expect(await until { f.player.current?.ratingKey == "a" })
-        #expect(await until { f.plays == ["play b"] })
+        let log = PlaybackLog(f.player)
+        // The queue goes round without an end, so later songs can have started by now.
+        #expect(await until(16) { f.plays.count >= 2 })
+        #expect(f.plays.prefix(2) == ["play b", "play a"])
+        #expect(log.songs.prefix(2) == ["b", "a"])
+        #expect(log.prepared(toFollow: "b") == "a")
     }
 
     @Test func aNextSongThatCannotLoadIsSkippedWithoutStoppingTheCurrentOne() async throws {

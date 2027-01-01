@@ -1,3 +1,4 @@
+import Testing
 import XCTest
 @testable import PMSKit
 #if canImport(FoundationNetworking)

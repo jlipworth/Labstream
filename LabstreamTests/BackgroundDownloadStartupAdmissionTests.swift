@@ -620,10 +620,15 @@ struct BackgroundDownloadStartupAdmissionTests {
             let quarantinedRoot = directory.deletingLastPathComponent().appendingPathComponent(
                 ".\(directory.lastPathComponent)-unsupported-reset-pending")
             // Utility-queue reclamation can wait behind unrelated resets under parallel tests.
-            // Await its filesystem acknowledgement instead of assigning the scheduler a deadline.
+            // Await its filesystem acknowledgement. The long limit only ends a run in which it never comes.
+            let limit = Task {
+                do { try await Task.sleep(for: .seconds(120)) } catch { return }
+                cleanupEvents.continuation.finish()
+            }
+            defer { limit.cancel() }
             var cleanupIterator = cleanupEvents.stream.makeAsyncIterator()
             while FileManager.default.fileExists(atPath: quarantinedRoot.path) {
-                _ = await cleanupIterator.next()
+                guard await cleanupIterator.next() != nil else { break }
             }
             #expect(!FileManager.default.fileExists(atPath: quarantinedRoot.path))
 

@@ -931,7 +931,7 @@ struct TrickPlayZeroReencodeAndSingleFlightTests {
 
         // 1. Cross-URI cancellation: cancelling the sole waiter for sheet-A cancels sheet-A's load.
         let abandonedTask = Task { await provider.decodedThumbnail(nearMs: 0) }
-        await sheetAEntered.wait()
+        await sheetAEntered.waitUntilOpen()
         abandonedTask.cancel()
         #expect(await abandonedTask.value == nil)
         try #require(await events.wait { sheetACancelled.value })
@@ -941,7 +941,7 @@ struct TrickPlayZeroReencodeAndSingleFlightTests {
         // sheet-B's load while waiter 2 remains live.
         let waiter1 = Task { await provider.decodedThumbnail(nearMs: 20_000) }
         let waiter2 = Task { await provider.decodedThumbnail(nearMs: 32_000) }
-        await sheetBEntered.wait()
+        await sheetBEntered.waitUntilOpen()
         try #require(await eventually(timeout: .seconds(10), interval: .milliseconds(5)) {
             await provider.inFlightWaiterCount(for: "sheet-B.jpg") == 2
         })
@@ -988,7 +988,7 @@ struct TrickPlayZeroReencodeAndSingleFlightTests {
         )
 
         let task = Task { await provider.decodedThumbnail(nearMs: 0) }
-        await playlistEntered.wait()
+        await playlistEntered.waitUntilOpen()
         task.cancel()
         await playlistGate.open()
         #expect(await task.value == nil)

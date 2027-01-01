@@ -56,7 +56,7 @@ struct P7OfflineAvailabilityTests {
             return true
         })
         let staleScan = cache.worker
-        _ = await entered.wait()
+        #expect(await entered.wait(seconds: 30) == true)
         cache.refresh(records: [], access: .readable, fileExists: { _ in true })
         #expect(!cache.hasPlayableFile)
         release.signal()
@@ -332,7 +332,7 @@ struct P7OfflinePlaybackTests {
         let old = try await f.launchController()
         hold.arm()
         old.recordLocalPlaybackPosition(40_000)
-        _ = await hold.acknowledgement.wait()
+        #expect(await hold.acknowledgement.wait(seconds: 30) == true)
         var reopened = f.record
         reopened.metadata?.localPlaybackPositionMs = 91_000
         let newer = try await f.launchController(reopened)
@@ -384,7 +384,7 @@ struct P7OfflinePlaybackTests {
         hold.arm()
         let controller = try await f.launchController()
         controller.recordLocalPlaybackPosition(1_000)
-        _ = await hold.acknowledgement.wait()
+        #expect(await hold.acknowledgement.wait(seconds: 30) == true)
         for position in 2...20 {
             for _ in 0..<2 {
                 controller.recordLocalPlaybackPosition(position * 1_000)
@@ -517,7 +517,7 @@ struct P7OfflinePlaybackTests {
                 _ = await release.wait()
             }, present: { starts.append($0.launch.presentationRequest.generation) })
         }
-        _ = await entered.wait()
+        #expect(await entered.wait(seconds: 30) == true)
         let newRequest = factory.beginPresentationRequest()
         await DetailView.presentLocalRequest(f.identity, manager: f.manager, request: newRequest, orientation: {},
             present: { starts.append($0.launch.presentationRequest.generation) })
@@ -548,7 +548,7 @@ struct P7OfflinePlaybackTests {
                 if case .success = result { presented = true }
             }
         }
-        _ = await entered.wait()
+        #expect(await entered.wait(seconds: 30) == true)
         let replacement = f.files.record("b", status: .complete, filename: "replacement.mp4")
         try Data([1]).write(to: replacement.localURL)
         _ = await f.store.resolve(f.store.submitAttemptOwnedRecord(replacement,

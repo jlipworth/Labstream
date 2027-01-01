@@ -64,6 +64,9 @@ IMAGES = {
 SERVER_CPUS = 4
 PORTS = {"jellyfin": (18096, 8096), "emby": (18097, 8096), "plex": (18098, 32400)}
 LIBRARIES = [("Movies", "movies"), ("TV Shows", "tvshows"), ("Music", "music"), ("Catalog", "movies")]
+# Where Docker Desktop, Homebrew and other installers put docker.
+DOCKER_FOLDERS = [Path("/usr/local/bin"), Path("/opt/homebrew/bin"), Path.home() / ".docker/bin",
+                  Path("/Applications/Docker.app/Contents/Resources/bin")]
 FOLDERS = {"Movies": "Movies", "TV Shows": "Shows", "Music": "Music", "Catalog": "Catalog"}
 EXPECTED = {"Movies": len(media.MOVIES), "TV Shows": len(media.SHOWS), "Music": len(media.ALBUMS),
             "Catalog": media.CATALOG_COUNT}
@@ -77,8 +80,21 @@ def container(backend: str) -> str:
     return f"labstream-fixture-{backend}"
 
 
+def add_docker_to_path() -> None:
+    """A noninteractive command on a Mac often lacks Docker's folder, which also holds helpers docker needs."""
+    for folder in DOCKER_FOLDERS:
+        if (folder / "docker").is_file():
+            os.environ["PATH"] = os.pathsep.join(filter(None, (os.environ.get("PATH"), str(folder))))
+            return
+    raise SystemExit("docker isn't on the PATH or in its usual folders, so the fixture servers can't be checked or started.")
+
+
 def docker(*args: str, check: bool = True) -> str:
-    result = subprocess.run(["docker", *args], capture_output=True, text=True)
+    try:
+        result = subprocess.run(["docker", *args], capture_output=True, text=True)
+    except FileNotFoundError:
+        add_docker_to_path()
+        result = subprocess.run(["docker", *args], capture_output=True, text=True)
     if check and result.returncode:
         raise SystemExit(f"docker {args[0]} failed: {result.stderr.strip()}")
     return result.stdout.strip()
@@ -659,10 +675,13 @@ def status() -> int:
                  else "up" if backend in state else "incomplete, run up")
         counts = ", ".join(f"{k} {v}" for k, v in state.get(backend, {}).get("counts", {}).items())
         print(f"{backend:<9} {label:<17} {base_url(backend):<29} {counts}")
+    if not state or not all_current(live):
+        print("Run scripts/fixture-servers.py up first.", file=sys.stderr)
+        return 1
     print("\nFilms")
     for movie in media.MOVIES:
         print(f"  {movie.title:<15} {movie.proves}")
-    return 0 if state and all_current(live) else 1
+    return 0
 
 
 def main() -> int:

@@ -28,11 +28,17 @@ def log(text):
     with (state / "events").open("a") as events:
         events.write(json.dumps([text, booted]) + "\\n")
 
+def stuck(what):
+    if f"stuck {{what}}" in fails:
+        (state / f"stuck-{{os.getpid()}}").touch()
+        time.sleep(120)
+
 if name == "uname":
     print("arm64" if args == ["-m"] else "Darwin")
 elif name == "sw_vers":
     print("27.0")
 elif name == "xcode-select":
+    stuck("xcode-select")
     print(state)
 elif name == "swift":
     log("swift test")
@@ -40,6 +46,7 @@ elif name == "swift":
     sys.exit("pmskit" in fails)
 elif name == "xcodebuild":
     if "-scheme" not in args:
+        stuck(args[0])
         print("Xcode 27.1")
         sys.exit()
     scheme = args[args.index("-scheme") + 1]
@@ -64,12 +71,16 @@ elif name == "xcodebuild":
         print("✔ Test hangs() passed after 0.1 seconds.", flush=True)
     sys.exit(65 if f"{{action}} {{scheme}}" in fails else 0)
 elif args[0] == "--sdk":
+    stuck("sdk")
     print("27.0")
 elif args[0] == "xcresulttool":
     print((Path(args[args.index("--path") + 1]) / "summary").read_text())
 elif args[1:3] == ["list", "devices"]:
     if "list" in fails:
         sys.exit(1)
+    stuck("list")
+    if (state / "events").exists() and '"shutdown ' in (state / "events").read_text():
+        stuck("list after shutdown")
     if args[3:] == ["booted"]:
         for udid, device in devices.items():
             if device["state"] == "Booted":
@@ -138,6 +149,13 @@ class NativeCheckRunTests(unittest.TestCase):
         return subprocess.Popen([str(self.repo / "scripts/ci-macos-apple-platforms.sh"), *arguments],
                                 env={**self.env, "FAKE_FAIL": fail, **env}, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def shorten_queries(self):
+        """Questions to Xcode and the simulators get 2 seconds, so a stuck one ends this test soon."""
+        script = self.repo / "scripts/ci-macos-apple-platforms.sh"
+        text = script.read_text()
+        self.assertEqual(text.count("query_limit=120\n"), 1)
+        script.write_text(text.replace("query_limit=120\n", "query_limit=2\n"))
 
     def check(self, *arguments, code, **options):
         process = self.start(*arguments, **options)
@@ -329,10 +347,86 @@ class NativeCheckRunTests(unittest.TestCase):
         self.assertEqual(process.returncode, 2)
 
     def test_the_next_run_removes_what_an_interrupted_one_left(self):
-        old = self.repo / "build/ci-macos/old/work"
-        old.mkdir(parents=True)
+        old = self.repo / "build/ci-macos/old"
+        (old / "work").mkdir(parents=True)
+        (old / ".ci-macos-run").touch()
         self.check("--platform", "visionos", code=0)
-        self.assertFalse(old.exists())
+        self.assertFalse((old / "work").exists())
+        self.assertTrue(old.exists())
+
+    def test_cleaning_up_never_leaves_the_runs_folder_or_touches_other_folders(self):
+        runs, outside = self.repo / "build/ci-macos", self.root / "outside"
+        runs.mkdir(parents=True)
+        for folder in (outside, runs / "someone-elses"):
+            (folder / "work").mkdir(parents=True)
+        (outside / ".ci-macos-run").touch()  # A whole run folder can have been moved and linked back.
+        (runs / "linked").symlink_to(outside)
+        (runs / "linked-work").mkdir()
+        (runs / "linked-work/.ci-macos-run").touch()
+        (runs / "linked-work/work").symlink_to(outside / "work")
+        self.finished = lambda output: None  # Its check for leftovers would find these.
+        self.check("--platform", "visionos", code=0)
+        self.assertTrue((outside / "work").is_dir(), "the work folder behind a link was deleted")
+        self.assertTrue((runs / "someone-elses/work").is_dir(), "this script didn't make that folder")
+        self.assertTrue((runs / "linked-work/work").is_symlink())
+
+    def test_a_work_folder_that_was_already_there_is_never_deleted(self):
+        chosen = self.root / "chosen"
+        (chosen / "work").mkdir(parents=True)
+        process = self.start("--platform", "visionos", MACOS_CI_OUTPUT_DIR=str(chosen))
+        self.assertIn("already holds work", process.communicate(timeout=60)[0])
+        self.assertEqual(process.returncode, 1)
+        self.assertTrue((chosen / "work").is_dir())
+
+    def test_a_simulator_that_cannot_be_deleted_fails_the_run_until_a_later_one_deletes_it(self):
+        marker = self.repo / f"build/ci-macos/created-simulator-{IPHONE}"
+        rows = self.check("--platform", "iphone", code=1, fail=f"delete {IPHONE}")
+        self.assertEqual(rows["iphone", "app-hosted tests"][0], "passed")
+        self.assertEqual(rows["iphone", "delete simulator"][0], "FAILED")
+        self.assertIn(IPHONE, rows["iphone", "delete simulator"][1])
+        self.assertTrue(marker.exists())
+        rows = self.check("--platform", "visionos", code=1, fail=f"delete {IPHONE}")
+        self.assertEqual(rows["-", "delete simulator"][0], "FAILED")
+        self.assertTrue(marker.exists())
+        self.check("--platform", "visionos", code=0)
+        self.assertEqual(self.devices(), {})
+        self.assertFalse(marker.exists())
+
+    def test_simulators_of_other_platforms_stay_on(self):
+        on = {"name": "iphonewt-mine", "state": "Booted"}
+        self.devices({IPHONE: on})
+        (self.repo / ".simid-iphone").write_text(IPHONE + "\n")
+        self.check("--platform", "pmskit", code=0)
+        self.assertEqual(self.devices(), {IPHONE: on})
+
+    def test_a_stuck_question_to_xcode_ends_the_run(self):
+        self.shorten_queries()
+        for what, message in (("xcode-select", "no active Xcode"), ("-version", "xcodebuild doesn't answer"),
+                              ("sdk", "required SDK is unavailable"), ("-showsdks", "couldn't list its SDKs")):
+            with self.subTest(what):
+                process = self.start("--platform", "visionos", fail=f"stuck {what}")
+                self.addCleanup(process.kill)
+                output, _ = process.communicate(timeout=60)
+                self.assertEqual(process.returncode, 1, output)
+                self.assertIn(message, output)
+
+    def test_a_stuck_simulator_list_is_reported_and_the_next_platform_still_runs(self):
+        self.shorten_queries()
+        rows = self.check("--platform", "iphone,macos", code=1, fail="stuck list")
+        self.assertEqual(rows["iphone", "app-hosted tests"], ("SKIPPED", "the simulators couldn't be listed"))
+        self.assertEqual(rows["macos", "app-hosted tests"][0], "passed")
+
+    def test_a_simulator_list_that_sticks_at_shutdown_or_deletion_fails_the_run(self):
+        self.shorten_queries()
+        rows = self.check("--platform", "iphone", code=1,
+                          fail=f"shutdown {IPHONE},stuck list after shutdown")
+        self.assertEqual(rows["iphone", "shut down"][0], "FAILED")
+        self.devices({})
+        shutil.rmtree(self.repo / "build")
+        (self.repo / "build/ci-macos").mkdir(parents=True)
+        (self.repo / f"build/ci-macos/created-simulator-{OTHER}").touch()
+        rows = self.check("--platform", "visionos", code=1, fail="stuck list")
+        self.assertEqual(rows["-", "delete simulator"][0], "FAILED")
 
 
 class NativeCheckLaneTests(unittest.TestCase):

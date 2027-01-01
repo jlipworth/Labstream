@@ -49,7 +49,7 @@ struct P6ArtifactRetryTests {
         // executor whose scheduling this test is trying to observe.
         let resultAcknowledgement = P6Acknowledgement<DownloadArtifactLifecycleCoordinator.FlushResult>()
         Thread.detachNewThread { resultAcknowledgement.signal(coordinator.waitSynchronously(for: first)) }
-        try #require(await hold.acknowledgement.wait())
+        try #require(await hold.acknowledgement.wait(seconds: 30) == true)
         coordinator.abandonIntent(first.intentID)
         for round in 2...601 {
             let ticket = coordinator.register(key: key, generation: 1, intentID: UUID(), preparedRevision: .init(revision: UInt64(round)))
@@ -58,7 +58,7 @@ struct P6ArtifactRetryTests {
         }
         #expect(coordinator.retiredFailureCountForTesting == 512)
         hold.release.signal()
-        let result = await resultAcknowledgement.wait()
+        let result = await resultAcknowledgement.wait(seconds: 30)
         #expect(result == .failed(.artifact(errorType: "Original")))
 
     }

@@ -1087,8 +1087,8 @@ private actor HeldContinuation<Value: Sendable> {
         await withCheckedContinuation { continuation = $0 }
     }
 
-    func waitUntilHeld() async {
-        while continuation == nil { await Task.yield() }
+    func waitUntilHeld(sourceLocation: SourceLocation = #_sourceLocation) async {
+        await yieldUntil("the call is held", sourceLocation: sourceLocation) { continuation != nil }
     }
 
     func release(returning value: Value) {
@@ -1125,8 +1125,8 @@ private actor EmbyConnectLoaderGate {
         return await withCheckedContinuation { pollContinuation = $0 }
     }
 
-    func waitUntilPollHeld() async {
-        while pollContinuation == nil { await Task.yield() }
+    func waitUntilPollHeld(sourceLocation: SourceLocation = #_sourceLocation) async {
+        await yieldUntil("the poll is held", sourceLocation: sourceLocation) { pollContinuation != nil }
     }
 
     func releaseConfirmedPoll() {

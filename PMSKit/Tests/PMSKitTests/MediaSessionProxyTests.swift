@@ -1,6 +1,7 @@
 // Integration tests for the Apple-only loopback proxy (#33). Gated with the subsystem so the
 // Linux CI fleet skips them and still runs the Foundation-only suites (incl. redaction).
 #if canImport(Network)
+import Testing
 import XCTest
 import Network
 @testable import PMSKit

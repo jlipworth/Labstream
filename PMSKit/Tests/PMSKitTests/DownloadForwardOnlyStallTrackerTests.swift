@@ -149,7 +149,7 @@ struct DownloadForwardOnlyStallTrackerTests {
     /// 1 MiB and wedges there every time. Before the high-water mark the replayed bytes cleared
     /// the count, so every stall was attempt 1 and the row restarted for ever.
     @Test("Replacements that replay up to the old high-water mark do not refill the restart budget")
-    func replayedBytesDoNotRefillTheBudget() {
+    func replayedBytesDoNotRefillTheBudget() throws {
         let mib = 1_048_576
         var tracker = DownloadForwardOnlyStallTracker()
         var now = DownloadElapsedTime(seconds: 1_000)
@@ -164,10 +164,10 @@ struct DownloadForwardOnlyStallTrackerTests {
         for _ in 0..<10 where verdicts.last?.0 != .fail {
             // Wedged at 1 MiB until the stall timeout passes.
             var found: [DownloadForwardOnlyStallRestart] = []
-            while found.isEmpty {
+            for _ in 0..<1_000 where found.isEmpty {
                 found = refresh(bytes: mib); now = now.addingTimeInterval(15)
             }
-            let verdict = found[0]
+            let verdict = try #require(found.first, "the stall was never noticed")
             verdicts.append((verdict.verdict, verdict.attempt))
             #expect(verdict.highWaterBytes == mib)
             // restartStalledForwardOnlyStreamAsync / failStalledForwardOnlyStreamAsync.

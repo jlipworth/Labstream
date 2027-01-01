@@ -1452,7 +1452,13 @@ private final class ProxyHold: Sendable {
         let gate = gate
         let (started, start) = AsyncStream.makeStream(of: Void.self)
         hold = Task.detached { await proxy.occupy(until: gate) { start.finish() } }
+        let limit = Task {
+            do { try await Task.sleep(for: testWaitLimit) } catch { return }
+            Issue.record("the proxy was never held")
+            start.finish()
+        }
         for await _ in started {}
+        limit.cancel()
     }
 
     /// Safe to call more than once.

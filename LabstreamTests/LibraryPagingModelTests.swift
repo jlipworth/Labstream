@@ -963,19 +963,16 @@ struct LibraryPagingModelTests {
 
     @MainActor
     private final class MainActorSignal {
-        private var continuation: CheckedContinuation<Void, Never>?
+        private let waiters = TestWaiters()
         private var signalled = false
 
-        func wait() async {
-            guard !signalled else { return }
-            await withCheckedContinuation { continuation = $0 }
+        func wait(sourceLocation: SourceLocation = #_sourceLocation) async {
+            await waiters.wait(for: "the signal", sourceLocation: sourceLocation) { signalled }
         }
 
         func signal() {
-            guard !signalled else { return }
             signalled = true
-            continuation?.resume()
-            continuation = nil
+            waiters.notify()
         }
     }
 }

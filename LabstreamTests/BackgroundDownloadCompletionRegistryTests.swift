@@ -106,19 +106,17 @@ struct BackgroundDownloadCompletionRegistryTests {
 
 private actor AsyncReleaseGate {
     private var waitContinuation: CheckedContinuation<Void, Never>?
-    private var suspensionContinuation: CheckedContinuation<Void, Never>?
+    private let waiters = TestWaiters()
     private var isSuspended = false
 
     func wait() async {
         isSuspended = true
-        suspensionContinuation?.resume()
-        suspensionContinuation = nil
+        waiters.notify()
         await withCheckedContinuation { waitContinuation = $0 }
     }
 
-    func waitUntilSuspended() async {
-        if isSuspended { return }
-        await withCheckedContinuation { suspensionContinuation = $0 }
+    func waitUntilSuspended(sourceLocation: SourceLocation = #_sourceLocation) async {
+        await waiters.wait(for: "the flush to start", sourceLocation: sourceLocation) { isSuspended }
     }
 
     func resume() {

@@ -214,18 +214,16 @@ private final class PlaylistAuthorityFlag {
 private actor SuspendedPlaylistPage {
     private var continuation: CheckedContinuation<PlaylistPage, Never>?
     private var started = false
-    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private let waiters = TestWaiters()
 
     func fetch() async -> PlaylistPage {
         started = true
-        for waiter in startWaiters { waiter.resume() }
-        startWaiters.removeAll()
+        waiters.notify()
         return await withCheckedContinuation { continuation = $0 }
     }
 
-    func waitUntilStarted() async {
-        guard !started else { return }
-        await withCheckedContinuation { startWaiters.append($0) }
+    func waitUntilStarted(sourceLocation: SourceLocation = #_sourceLocation) async {
+        await waiters.wait(for: "the page to be requested", sourceLocation: sourceLocation) { started }
     }
 
     func release(_ page: PlaylistPage) {

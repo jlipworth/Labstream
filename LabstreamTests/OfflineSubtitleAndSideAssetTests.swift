@@ -205,13 +205,13 @@ struct P7SideAssetOrderingTests {
         } else {
             f.manager.setOptionalSideAssetHydrationParked(true, for: f.key)
         }
-        _ = await entered.wait()
+        #expect(await entered.wait(seconds: 30) == true)
         if cancel { f.manager.cancelOptionalSideAssetHydration(for: f.key) }
         else {
             f.manager.setQueuePausedForTesting(false)
             f.manager.setOptionalSideAssetHydrationParked(false, for: f.key)
         }
-        _ = await newDelivered.wait()
+        #expect(await newDelivered.wait(seconds: 30) == true)
         // Another exact owner does not wait on the held owner's command.
         let other = SideAssetOwner(rawValue: "unrelated")
         await f.manager.sideAssetFetchCoordinator.setParked(false, for: other)
@@ -220,7 +220,7 @@ struct P7SideAssetOrderingTests {
             requestKey: .init(rawValue: "fixture-request")) { Data([1]) }
         #expect(otherData == Data([1]))
         release.signal(true)
-        _ = await oldDelivered.wait()
+        #expect(await oldDelivered.wait(seconds: 30) == true)
         let parked = await f.manager.sideAssetFetchCoordinator.isParkedForP7Testing(owner)
         do { #expect(!parked) }
         fetch?.cancel()
@@ -251,7 +251,7 @@ struct P7SideAssetOrderingTests {
         let chapters = Task { try await f.manager.fetchOptionalSideAsset(
             URLRequest(url: URL(string: "https://media.invalid/chapter")!),
             for: f.key, source: source, kind: .chapterImages) }
-        _ = await parkedAttempt.wait()
+        #expect(await parkedAttempt.wait(seconds: 30) == true)
         let attemptParked = await f.manager.sideAssetFetchCoordinator.isParkedForP7Testing(attemptOwner)
         #expect(attemptParked)
         posterParked = await f.manager.sideAssetFetchCoordinator.isParkedForP7Testing(posterOwner)
