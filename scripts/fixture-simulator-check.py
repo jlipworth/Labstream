@@ -156,10 +156,10 @@ def finish(platform: str, results: Path, exit_code: int) -> int:
     for failure in summary.get("testFailures", []):
         print(f"  {failure['testName']}: {failure['failureText']}")
     try:
-        tests = json.loads(output("xcrun", "xcresulttool", "get", "test-results", "tests", "--path", results / "result.xcresult"))
-    except (subprocess.CalledProcessError, ValueError):
-        tests = None  # Only the durations are missing then.
-    report_animation_timeouts(platform, results, tests)
+        report_animation_timeouts(platform, results, json.loads(output(
+            "xcrun", "xcresulttool", "get", "test-results", "tests", "--path", results / "result.xcresult")))
+    except (subprocess.CalledProcessError, ValueError, LookupError, TypeError, AttributeError):
+        report_animation_timeouts(platform, results)  # The details are unusable, so leave out the durations.
     print(f"Screenshots and logs: {results}")
     # A skipped test means the servers or arguments never reached it.
     return 1 if exit_code or summary["skippedTests"] or not summary["passedTests"] else 0

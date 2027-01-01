@@ -492,12 +492,11 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Synthetic fixture S01E03."].waitForExistence(timeout: 10))
         let resume = titleButton(app, "Resume")
         XCTAssertTrue(resume.waitForExistence(timeout: 10))
+        let resumed = Date()
         resume.tap()
-        let pause = app.buttons["Pause"].firstMatch
-        XCTAssertTrue(pause.waitForExistence(timeout: 30))
-        pause.tap()
-        XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertEqual(try app.playbackRemainingSeconds(), 360, accuracy: 20, "Resume seeks into the episode")
+        assertPlayerControls(in: app, "the episode plays")
+        assertClock(in: app, left: 360, accuracy: 20, resumed: resumed, "Resume seeks into the episode")
+        pressPlayerControl("Pause", in: app, "resumed episode") { app.buttons["Play"].firstMatch.waitForExistence(timeout: $0) }
         checkpoint("resumed-episode")
         closePlayer(in: app)
         XCTAssertTrue(resume.waitForExistence(timeout: 10) && resume.isHittable, "back on the same episode")
@@ -539,12 +538,11 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         assertShow(offers: "Resume S1, E3", timeLeft: ["6m left"], "show-start")
 
         // Watch part of the episode, then close it well past where it started.
+        let resumed = Date()
         app.buttons["Resume S1, E3"].firstMatch.tap()
-        let pause = app.buttons["Pause"].firstMatch
-        XCTAssertTrue(pause.waitForExistence(timeout: 45), "\(backend) plays")
-        pause.tap()
-        XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertEqual(try app.playbackRemainingSeconds(), 360, accuracy: 20, "starts at the resume point")
+        assertPlayerControls(in: app, "\(backend) plays")
+        assertClock(in: app, left: 360, accuracy: 20, resumed: resumed, "starts at the resume point")
+        pressPlayerControl("Pause", in: app, backend) { app.buttons["Play"].firstMatch.waitForExistence(timeout: $0) }
         for _ in 0..<12 where try app.playbackRemainingSeconds() > 230 {
             app.tapPlayerControl("Skip forward 30 seconds")
         }
@@ -749,9 +747,11 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         XCTAssertTrue(pause.exists, "music continues until the film starts")
         start.tap()
-        XCTAssertTrue(app.buttons["Close"].firstMatch.waitForExistence(timeout: 30))
-        XCTAssertTrue(pause.waitForExistence(timeout: 10))
-        pause.tap()
+        assertPlayerControls(in: app, "the film plays")
+        // The page behind the player has its own Play button, so look for Close without Pause.
+        pressPlayerControl("Pause", in: app, "film") {
+            pause.waitForNonExistence(timeout: $0) && app.buttons["Close"].firstMatch.exists
+        }
         closePlayer(in: app)
 
         XCTAssertTrue(now.waitForExistence(timeout: 10))

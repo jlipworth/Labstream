@@ -77,12 +77,14 @@ class SimulatorCheckTests(unittest.TestCase):
         log = f"{case} started.\n    t =   103.88s App animations complete notification not received, will attempt to continue.\n"
         details = {"testNodes": [{"nodeType": "Test Case", "nodeIdentifier": key, "durationInSeconds": 80}, {"nodeType": "Test Case"}]}
         broken = subprocess.CalledProcessError(1, "xcresulttool")
-        for name, exit_code, failed, tests, seconds, expected in (
-                ("passed", 0, 0, details, 80, 0), ("failed", 65, 1, details, 80, 1),
-                ("no details", 0, 0, broken, None, 0), ("time limit", 124, 0, broken, None, 1)):
-            def output(*command, tests=tests, failed=failed):
+        for name, exit_code, counts, tests, seconds, expected in (
+                ("passed", 0, (1, 0, 0), details, 80, 0), ("failed", 65, (1, 1, 0), details, 80, 1),
+                ("skipped", 0, (1, 0, 1), details, 80, 1), ("nothing passed", 0, (0, 0, 0), details, 80, 1),
+                ("no details", 0, (1, 0, 0), broken, None, 0), ("no nodes", 0, (1, 0, 0), {"other": 1}, None, 0),
+                ("a list", 0, (1, 0, 0), [1], None, 0), ("time limit", 124, (1, 0, 0), broken, None, 1)):
+            def output(*command, tests=tests, counts=counts):
                 if "summary" in command:
-                    return json.dumps({"passedTests": 1, "failedTests": failed, "skippedTests": 0})
+                    return json.dumps(dict(zip(("passedTests", "failedTests", "skippedTests"), counts)))
                 if isinstance(tests, Exception):
                     raise tests
                 return json.dumps(tests)

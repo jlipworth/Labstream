@@ -170,21 +170,11 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
         let origin = try XCTUnwrap(started, "the player reports its position (\(context))")
         XCTAssertTrue((230...260).contains(origin), "resume the episode (\(context)): started at \(origin)s, not 240s")
 
-        // The clock on screen, read before the first tap. After a long wait the film may be further
-        // on, but never by more than the time since Resume.
-        var start: Int?, allowed = 320...400
-        for _ in 0..<20 {
-            start = app.visiblePlaybackRemainingSeconds
-            allowed = min(320, 355 - Int(Date().timeIntervalSince(resumed)))...400
-            if let start, allowed.contains(start) { break }
-            if start == nil { app.revealPlayerControls() }
-            usleep(500_000)
-        }
-        let left = try XCTUnwrap(start, "remaining time (\(context))")
-        XCTAssertTrue(allowed.contains(left), "the clock shows the resumed episode (\(context)): \(left)s left, not \(allowed)")
+        // The clock on screen, read before the first tap.
+        assertClock(in: app, left: 360, accuracy: 40, resumed: resumed, "the resumed episode (\(context))")
 
         let play = app.buttons["Play"].firstMatch
-        press("Pause", in: app, context: context) { play.waitForExistence(timeout: 2) }
+        pressPlayerControl("Pause", in: app, context) { play.waitForExistence(timeout: $0) }
         // The controls stay while the player is paused.
         let window = try waitForWindow(app, landscape: true, context: "player \(context)")
         let close = app.buttons["Close"].firstMatch
@@ -202,26 +192,7 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
             if let now = app.visiblePlaybackRemainingSeconds { second = now } else { app.revealPlayerControls() }
         }
         XCTAssertLessThan(second, first, "playhead advances (\(context)): \(first)s → \(second)s")
-        press("Close", in: app, context: context) { surface.waitForNonExistence(timeout: 2) }
-    }
-
-    /// Taps a player control on freshly shown controls, which stay for five seconds. If the reveal and
-    /// the tap took less than that, the control was there and has to work. Otherwise XCTest waited for
-    /// animations and the controls may have hidden first, so try again.
-    @MainActor
-    private func press(_ name: String, in app: XCUIApplication, context: String, until done: () -> Bool) {
-        let timeline = app.sliders["playback.timeline"].firstMatch
-        for _ in 0..<6 {
-            _ = timeline.waitForNonExistence(timeout: 8)
-            let revealed = Date()
-            app.revealPlayerControls()
-            guard app.buttons[name].firstMatch.waitForExistence(timeout: 2) else { continue }
-            app.tapPlayerControl(name)
-            let quick = Date().timeIntervalSince(revealed) < 5
-            if done() { return }
-            XCTAssertFalse(quick, "\(name) ignores a tap (\(context))")
-        }
-        XCTFail("\(name) has no effect (\(context))")
+        pressPlayerControl("Close", in: app, context) { surface.waitForNonExistence(timeout: $0) }
     }
 
     private struct PlaybackReport: Decodable {
