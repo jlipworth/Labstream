@@ -125,6 +125,21 @@ struct PlayerPauseDuringRecoveryTests {
         #expect(film.controller.player.rate > 0)
     }
 
+    @Test("Going to the background before the first stream has loaded keeps the film paused", arguments: Server.allCases)
+    func theBackgroundPauseOutlivesTheFirstLoad(server: Server) async throws {
+        let notices = NotificationCenter()
+        let film = try await Film(server, adaptive: false) { controller in
+            controller.audioSession.lifecycleCenter = notices
+            Task { @MainActor in // Runs after start() and before the stream has loaded.
+                #expect(controller.player.currentItem == nil)
+                notices.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+            }
+        }
+        defer { film.controller.stop() }
+        #expect(await happens { film.controller.userWantsPaused })
+        await expectPaused(film, "the film starts in the background")
+    }
+
     @Test("Going to the background before the new stream plays keeps it paused", arguments: Server.allCases)
     func theBackgroundPauseOutlivesTheResumeSeek(server: Server) async throws {
         let (film, notices) = try await filmWithNotices(server)

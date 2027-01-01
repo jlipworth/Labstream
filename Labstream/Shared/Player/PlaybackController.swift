@@ -1199,6 +1199,10 @@ final class PlaybackController {
         refreshVideoNowPlayingMetadata(
             elapsedMillisecondsOverride: initialResumeMsOverride ?? item.viewOffset,
             playbackRateOverride: 0)
+        // `load` installs them again for each item. Until then only the background counts.
+        audioSession.installObservers(isCurrent: { false }, isOpen: { [weak self] in
+            self?.offlinePlaybackClosed == false
+        })
         switch sessionSource {
         case .offline(let session):
             loadLocalFile(session.fileURL)
