@@ -166,7 +166,8 @@ struct AdaptiveBitrateRecoveryTests {
                     streamURL: stream, backend: server == .emby ? .emby : .jellyfin,
                     backendLabel: server == .emby ? "Emby" : "Jellyfin", httpHeaders: [:],
                     playSessionID: "session-0", sourceMetadata: .init(videoCodec: "hevc"),
-                    playMethod: .transcode, transcodeReasons: [], progressSession: nil, onStop: {},
+                    playMethod: kbps == 0 ? .directPlay : .transcode, transcodeReasons: [],
+                    progressSession: nil, onStop: {},
                     reopener: { [reopened, refusal] request in
                         reopened.withValue { $0.append(request.bitrateKbps) }
                         if request.bitrateKbps > 4_000, let status = refusal.value {
@@ -179,8 +180,9 @@ struct AdaptiveBitrateRecoveryTests {
             }
             let identity = ClientIdentity(clientIdentifier: "adaptive-fixture", product: "Labstream",
                                           version: "1", deviceName: "Test")
+            // It starts from the beginning. At a resume point Emby first waits for the server.
             controller = PlaybackController(
-                item: MediaItem(ratingKey: "fixture", title: "Fixture", type: "movie", viewOffset: 120_000, media: [
+                item: MediaItem(ratingKey: "fixture", title: "Fixture", type: "movie", media: [
                     Media(id: 1, part: [Part(id: 10, key: "/part/10", streams: [
                         PMSKit.Stream(id: 1, streamType: 1, codec: "hevc", colorTrc: "bt709"),
                     ])]),
