@@ -316,6 +316,9 @@ final class PlaybackController {
     let reconnectWatchdogAuthority = PlaybackReconnectWatchdogAuthority()
     var reconnectInProgress = false
     @ObservationIgnored var reconnectStartedAt: TimeInterval?
+    @ObservationIgnored var reconnectFollowsPlexSeek = false
+    /// The seek hold of the running Plex seek rebuild. A quality or track change ends the connection.
+    @ObservationIgnored var plexSeekHoldGeneration: Int?
     /// What the item had received when the reconnect timer was last set.
     @ObservationIgnored var reconnectBaseline: ReconnectBaseline?
     struct ReconnectBaseline {
@@ -658,7 +661,7 @@ final class PlaybackController {
                 recordPlaybackDiagnostic("playback.seek_hold_ceiling_escalated", fields: [
                     "target": .millisecondsBucket(target),
                 ])
-                beginReconnectStatus()
+                beginReconnectStatus(afterPlexSeek: plexSeekHoldGeneration == seekHold.generation)
             }
             return
         }

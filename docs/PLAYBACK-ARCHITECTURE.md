@@ -329,10 +329,11 @@ Current invariants:
   replaces the player item. It also starts when a stream that holds the playhead on a target hasn't
   played after 12 seconds: every reopen on Jellyfin and Emby, and a seek rebuild on Plex. The
   preparation watchdog starts again while data arrives, so a slow-but-working prime is not
-  false-failed. On Jellyfin and Emby the reconnect watchdog does the same until twice the active stall
-  deadline has passed, which is 90 seconds for a converted film (#863). It looks every 20 seconds, so
-  the error then comes after about 100. Without data it fails after 20 seconds, and another reopen
-  starts it afresh. Plex always gets one period, and so does a frozen picture while the player reports
+  false-failed. On Jellyfin and Emby, and after a seek on Plex, the reconnect watchdog does the same
+  until twice the active stall deadline has passed (#863). That is 90 seconds for a converted film on
+  Jellyfin and Emby, 30 on Plex, and 180 for Original. It looks every 20 seconds, so
+  the error then comes up to 20 seconds later. Without data it fails after 20 seconds, and another reopen
+  starts it afresh. Other Plex reconnects get one period, and so does a frozen picture while the player reports
   playing. A failed Adaptive Bitrate step up goes back down after the first period. A pause
   stops the reconnect watchdog, whether the viewer, headphones, a call or the system paused. The player
   then shows its normal controls instead of "Reconnecting…", and Play gives a film that still isn't back

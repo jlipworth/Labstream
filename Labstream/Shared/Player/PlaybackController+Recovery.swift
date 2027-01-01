@@ -326,8 +326,10 @@ extension PlaybackController {
 
     // MARK: - Transport status overlay
 
-    func beginReconnectStatus() {
+    /// `afterPlexSeek`: the film reconnects because a Plex seek restarted the stream.
+    func beginReconnectStatus(afterPlexSeek: Bool = false) {
         reconnectInProgress = true
+        reconnectFollowsPlexSeek = afterPlexSeek
         reconnectStartedAt = ProcessInfo.processInfo.systemUptime
         updateTransportStatus()
         armReconnectWatchdog()
@@ -340,6 +342,7 @@ extension PlaybackController {
 
     func endReconnectStatus() {
         reconnectInProgress = false
+        reconnectFollowsPlexSeek = false
         suspendReconnectTimer()
         updateTransportStatus()
     }
@@ -356,7 +359,7 @@ extension PlaybackController {
     /// Play gives a film that still isn't back the full time again.
     func resumeReconnectTimer() {
         guard reconnectInProgress, reconnectWatchdogTask == nil, !playbackError.isFailed else { return }
-        beginReconnectStatus()
+        beginReconnectStatus(afterPlexSeek: reconnectFollowsPlexSeek)
     }
 
     func armReconnectWatchdog() {
@@ -379,12 +382,16 @@ extension PlaybackController {
         }
     }
 
-    /// A Jellyfin or Emby stream on a slow connection can need longer than one period to start, so it
-    /// gets another one while data arrives (#863). The limit is the stall timer's, counted from the
+    /// A stream on a slow connection can need longer than one period to start, so it gets another one
+    /// while data arrives: every reopen on Jellyfin and Emby (#863), and a seek on Plex. The limit is the stall timer's, counted from the
     /// start of the reconnect. The stall timer normally acts first and can lower the quality.
-    /// A failed step up doesn't wait: the lower quality worked. Plex keeps its single period, and so
-    /// does a frozen picture while the player says it is playing, which isn't a slow start.
+    /// A failed step up doesn't wait: the lower quality worked. Other Plex reconnects keep their single
+    /// period, and so does a frozen picture while the player says it is playing, which isn't a slow start.
     func handleReconnectTimeout() {
+        guard !isJumpWaiting else { // The jump replaces this stream, and that starts the timer afresh.
+            armReconnectWatchdog()
+            return
+        }
         if undoFailedUpshift() {
             recordPlaybackDiagnostic("playback.reconnect_watchdog_fired", fields: reconnectDataFields())
             return
@@ -392,7 +399,7 @@ extension PlaybackController {
         // The item can be replaced while the timer runs, and a new one counts its data from zero.
         let sameItem = reconnectBaseline?.item === player.currentItem
         let baseline = sameItem ? reconnectBaseline?.received : .init(transferredBytes: 0, loadedEndMs: 0)
-        guard sessionSource.kind == .mediaBrowser, player.currentItem != nil,
+        guard sessionSource.kind == .mediaBrowser || reconnectFollowsPlexSeek, player.currentItem != nil,
               player.timeControlStatus != .playing, let startedAt = reconnectStartedAt,
               PlaybackStallDeadlinePolicy.allowsDeferral(waitingSince: startedAt,
                                                          now: ProcessInfo.processInfo.systemUptime,
@@ -1779,6 +1786,7 @@ extension PlaybackController {
             lastPrimedOffsetMs = offsetMs
             // Hold the scrubber on the Plex rebuild target across the restart (GH #110).
             setSeeking(true, targetMs: offsetMs)
+            plexSeekHoldGeneration = seekHold.generation
             stampPlaybackTarget(offsetMs, cause: .plexRebuildTarget)
             recordPlaybackDiagnostic("playback.seek_rebuild_start", fields: [
                 "target": .millisecondsBucket(offsetMs),

@@ -25,6 +25,9 @@ extension PlaybackController {
         systemPaused = false // As in `reopenRemoteStream`.
         beginItemPreparation()
         playbackTask?.cancel()
+        if finalTargetRebuildGeneration == nil { plexSeekHoldGeneration = nil }
+        // As in `reopenRemoteStream`: the old timer could end the new stream at once.
+        if reconnectInProgress { beginReconnectStatus(afterPlexSeek: finalTargetRebuildGeneration != nil) }
         if let activeFinalTargetRebuildGeneration {
             finalTargetRebuildPolicy.cancelRebuild(generation: activeFinalTargetRebuildGeneration)
             self.activeFinalTargetRebuildGeneration = nil
