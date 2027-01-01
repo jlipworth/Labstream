@@ -30,15 +30,16 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
         try await watch("emby", share: 0.9, resumed: true)
     }
 
-    // Adaptive Bitrate on and slow from the first request, as in #821. On Plex the app steps down to 4 Mbps
-    // and has to stay there: it used to go back up after about three and a half minutes, and then the film failed.
+    // Adaptive Bitrate on and slow from the first request, as in #821. The app steps down and has to stay
+    // there: it used to go back up after about three and a half minutes, and then the film failed. Jellyfin
+    // and Emby may wait up to 90 s while data arrives, so only a much slower connection makes them step down.
     @MainActor func testPlexAdaptiveBitrate() async throws { try await watchAdapting("plex") }
     @MainActor func testJellyfinAdaptiveBitrate() async throws { try await watchAdapting("jellyfin") }
     @MainActor func testEmbyAdaptiveBitrate() async throws { try await watchAdapting("emby") }
 
     @MainActor
     private func watchAdapting(_ backend: String) async throws {
-        try await watch(backend, share: 0.9, slowFromTheStart: true, adaptive: true, seconds: 420)
+        try await watch(backend, share: backend == "plex" ? 0.9 : 0.5, slowFromTheStart: true, adaptive: true, seconds: 420)
     }
 
     /// The film starts with a fifth more speed than it needs. Slow from the first request, AVPlayer
@@ -46,6 +47,8 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
     @MainActor
     private func watch(_ backend: String, share: Double, resumed: Bool = false, slowFromTheStart: Bool = false,
                        adaptive: Bool = false, seconds: TimeInterval? = nil) async throws {
+        // Waiting for the Mac can take four minutes, and that counts. The default is eight for the whole test.
+        executionTimeAllowance = 14 * 60
         try await setFaults([], for: backend) // Skips the test at once without the fixture servers.
         try await waitForAQuietMac()
         // Drift Harbor is MPEG-2, so the server always converts it. It starts at 4:00 of 10:00.

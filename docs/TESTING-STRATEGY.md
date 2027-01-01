@@ -714,7 +714,8 @@ Keep three things in mind when reading the numbers:
   the servers' own segments. Measure them again if the film, the setting or a server version changes.
 - A busy Mac can also stop a film. Each test waits up to four minutes for the load to fall and prints it.
 - Adaptive Bitrate is off, except in the `…AdaptiveBitrate` tests. Those are slow from the start and run for
-  seven minutes. The app reads no connection speed from a loopback address, so after a step down it has to
+  seven minutes. Set `LABSTREAM_TEST_STALL_LIMIT=900` for them, because waiting for the Mac can take the test
+  past the usual ten minutes. A run without a step down proves nothing. The app reads no connection speed from a loopback address, so after a step down it has to
   stay at the lower quality (#821). A change back up in the output of `playback-freezes.py` is a bug.
 
 ### Codec check
