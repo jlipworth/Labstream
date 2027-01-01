@@ -338,6 +338,9 @@ a specific screen:
 | `--ui-testing-search-query TEXT` | Search with that text already entered |
 | `--ui-testing-capture` | The app without the first-run library picker |
 
+`--ui-testing-keep-player-controls` keeps the player's controls on screen in any Debug launch. Use it in a
+test that taps them: XCTest can wait a minute around a tap, and the controls normally hide after five seconds.
+
 To check what the app does when a request fails or takes too long, see
 [failed and slow requests](TESTING-STRATEGY.md#failed-and-slow-requests).
 For real-server checks follow the

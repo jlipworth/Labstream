@@ -49,6 +49,56 @@ class SimulatorCheckTests(unittest.TestCase):
             simulator_check.forget_library_choices(preferences, ["fixture"])
             self.assertEqual(plistlib.loads(preferences.read_bytes()), kept)
 
+    def test_minute_long_animation_waits_are_reported_with_the_test_they_slowed(self):
+        wait = "    t =   103.88s App animations complete notification not received, will attempt to continue."
+        case = "Test Case '-[LabstreamMobileUITests.LabstreamMobileLiveDuoUITests testPortrait]'"
+        log = "\n".join([wait, f"{case} started.", wait, "[checkpoint] home: captured", wait,
+                         f"{case} passed (152.340 seconds).", wait])
+        key = "LabstreamMobileLiveDuoUITests/testPortrait()"
+        tests = {"testNodes": [{"nodeType": "Test Suite", "children": [
+            {"nodeType": "Test Case", "nodeIdentifier": key, "result": "Passed", "durationInSeconds": 152.34}]}]}
+        for name, text, report, expected in (
+                ("finished", log, tests, {"duo": {key: {"count": 2, "testSeconds": 152.34}}}),
+                ("stopped at the time limit", log, None, {"duo": {key: {"count": 2, "testSeconds": None}}}),
+                ("no waits", f"{case} started.\n", tests, {})):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                results, printed = pathlib.Path(folder), io.StringIO()
+                (results / "test-without-building.log").write_text(text)
+                with contextlib.redirect_stderr(printed):
+                    simulator_check.report_animation_timeouts("duo", results, report)
+                self.assertEqual(json.loads((results / "animation-timeouts.json").read_text()), {"animationTimeouts": expected})
+                self.assertEqual(printed.getvalue().count("\n"), len(expected))
+                if expected:
+                    self.assertIn(f"warning: duo {key} timed out 2 times", printed.getvalue())
+
+
+    def test_a_run_reports_its_animation_waits_and_keeps_its_result(self):
+        case, key = "Test Case '-[UITests.Duo testPortrait]'", "Duo/testPortrait()"
+        log = f"{case} started.\n    t =   103.88s App animations complete notification not received, will attempt to continue.\n"
+        details = {"testNodes": [{"nodeType": "Test Case", "nodeIdentifier": key, "durationInSeconds": 80}, {"nodeType": "Test Case"}]}
+        broken = subprocess.CalledProcessError(1, "xcresulttool")
+        for name, exit_code, counts, tests, seconds, expected in (
+                ("passed", 0, (1, 0, 0), details, 80, 0), ("failed", 65, (1, 1, 0), details, 80, 1),
+                ("skipped", 0, (1, 0, 1), details, 80, 1), ("nothing passed", 0, (0, 0, 0), details, 80, 1),
+                ("no details", 0, (1, 0, 0), broken, None, 0), ("no nodes", 0, (1, 0, 0), {"other": 1}, None, 0),
+                ("a list", 0, (1, 0, 0), [1], None, 0), ("time limit", 124, (1, 0, 0), broken, None, 1)):
+            def output(*command, tests=tests, counts=counts):
+                if "summary" in command:
+                    return json.dumps(dict(zip(("passedTests", "failedTests", "skippedTests"), counts)))
+                if isinstance(tests, Exception):
+                    raise tests
+                return json.dumps(tests)
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.object(simulator_check, "output", output), \
+                    mock.patch.object(simulator_check.subprocess, "run"), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as printed:
+                results = pathlib.Path(folder)
+                (results / "test-without-building.log").write_text(log)
+                self.assertEqual(simulator_check.finish("duo", results, exit_code), expected)
+                self.assertEqual(json.loads((results / "animation-timeouts.json").read_text()),
+                                 {"animationTimeouts": {"duo": {key: {"count": 1, "testSeconds": seconds}}}})
+                self.assertIn(key, printed.getvalue())
+
 
 class MediaTests(unittest.TestCase):
     def test_catalog_titles_are_unique_and_cover_the_alphabet(self):

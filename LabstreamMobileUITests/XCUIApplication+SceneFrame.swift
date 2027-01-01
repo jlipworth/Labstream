@@ -26,6 +26,16 @@ extension XCUIApplication {
         return try components.reduce(0) { try $0 * 60 + XCTUnwrap(Int($1), label) }
     }
 
+    /// The time left on the player's clock, or nil while the controls are hidden. Reads one snapshot,
+    /// so the controls can't hide between finding the clock and reading it.
+    @MainActor
+    var visiblePlaybackRemainingSeconds: Int? {
+        guard let label = try? playbackRemainingTime.snapshot().label else { return nil }
+        let parts = label.dropFirst("Remaining ".count).split(separator: ":").map { Int($0) }
+        guard !parts.isEmpty, !parts.contains(nil) else { return nil }
+        return parts.reduce(0) { $0 * 60 + ($1 ?? 0) }
+    }
+
     /// Measure the vertical tab bar on either side of the scene. Horizontal tab bars
     /// don't take any of the content's width.
     @MainActor
@@ -58,7 +68,47 @@ private final class WindowSample {
     var frame = CGRect.zero
 }
 
+/// Once XCTest misses the end of a rotation, it can wait a minute before and after every tap (#704).
+/// The player's controls hide after five seconds, so no tap can use them then. This DEBUG launch
+/// argument keeps them up. The server-free player tests check that they hide.
+let keepPlayerControls = "--ui-testing-keep-player-controls"
+
 extension XCTestCase {
+    /// One request to a fixture server or its fault proxy, finished before the test continues.
+    @MainActor
+    func fetch(_ url: URL, posting body: Data? = nil, headers: [String: String] = [:]) -> (status: Int?, body: Data) {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        request.httpMethod = body == nil ? "GET" : "POST"
+        request.allHTTPHeaderFields = headers
+        request.httpBody = body
+        let done = expectation(description: "fetch \(url.lastPathComponent)")
+        nonisolated(unsafe) var result: (status: Int?, body: Data) = (nil, Data())
+        URLSession(configuration: .ephemeral).dataTask(with: request) { data, response, _ in
+            result = ((response as? HTTPURLResponse)?.statusCode, data ?? Data())
+            done.fulfill()
+        }.resume()
+        wait(for: [done], timeout: 10)
+        return result
+    }
+
+    /// The clock shows a film resumed with `left` seconds to go. After a long wait it may be further
+    /// on, but never by more than the time since `resumed`. Until the player has moved to the resume
+    /// point, the clock can show the whole ten minutes. The first reading after that counts.
+    @MainActor
+    func assertClock(in app: XCUIApplication, left: Int, accuracy: Int, resumed: Date, _ context: String,
+                     file: StaticString = #filePath, line: UInt = #line) {
+        var shown: Int?, allowed = left - accuracy...left + accuracy
+        for _ in 0..<20 {
+            shown = app.visiblePlaybackRemainingSeconds
+            let played = Int(Date().timeIntervalSince(resumed)) + 5
+            allowed = min(left - accuracy, left - played)...left + accuracy
+            if let shown, shown < 590 { break }
+            usleep(500_000)
+        }
+        XCTAssertTrue(shown.map(allowed.contains) == true,
+                      "\(context): \(shown.map(String.init) ?? "no") seconds left, not \(allowed)", file: file, line: line)
+    }
+
     /// Opens a player menu, picks one of its options and closes the menu.
     @MainActor
     func choosePlayerOption(_ option: XCUIElement, from menu: String, in app: XCUIApplication) {
