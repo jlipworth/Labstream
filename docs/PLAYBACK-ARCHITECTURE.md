@@ -333,7 +333,10 @@ Current invariants:
   deadline has passed, which is 90 seconds for a converted film (#863). It looks every 20 seconds, so
   the error then comes after about 100. Without data it fails after 20 seconds, and another reopen
   starts it afresh. Plex always gets one period, and so does a frozen picture while the player reports
-  playing. A failed Adaptive Bitrate step up goes back down after the first period.
+  playing. A failed Adaptive Bitrate step up goes back down after the first period. A pause
+  stops the reconnect watchdog, whether the viewer, headphones, a call or the system paused. The player
+  then shows its normal controls instead of "Reconnecting…", and Play gives a film that still isn't back
+  the full time again.
 
 ## Buffering and stalls
 

@@ -22,6 +22,7 @@ extension PlaybackController {
                                 keepingSession: Bool = false,
                                 finalTargetRebuildGeneration: Int? = nil) {
         videoTranscodeConsent.generation = nil
+        systemPaused = false // As in `reopenRemoteStream`.
         beginItemPreparation()
         playbackTask?.cancel()
         if let activeFinalTargetRebuildGeneration {

@@ -373,6 +373,10 @@ final class PlaybackController {
     /// tap on Pause can otherwise be lost or undone by the later `.readyToPlay` rate reapply.
     /// Keep the user intent here and honor it once the item becomes ready (#40).
     var userWantsPaused = false
+    /// Headphones, a call or the background paused the player. Play, a call that ends and a new stream clear it.
+    @ObservationIgnored var systemPaused = false
+    /// The film stands still because someone or something paused it, not because data is missing.
+    var isPausedOnPurpose: Bool { userWantsPaused || systemPaused }
 
     /// A failed video-copy session can offer an explicitly authorized encode fallback.
     /// The one-shot suppression consumes the failed-copy retry before another media start;
@@ -454,12 +458,24 @@ final class PlaybackController {
     /// Audio-session config + interruption / route-change / background handling (#17, P5).
     /// Activated and observer-registered once per controller lifetime (both idempotent
     /// across a Quality reload); torn down in `stop()`.
-    lazy var audioSession = AudioSessionCoordinator(
-        player: player,
-        shouldContinueOnBackground: { [weak self] in
-            self?.shouldContinueOnBackground() ?? false
+    lazy var audioSession: AudioSessionCoordinator = {
+        let session = AudioSessionCoordinator(
+            player: player,
+            shouldContinueOnBackground: { [weak self] in
+                self?.shouldContinueOnBackground() ?? false
+            }
+        )
+        session.onSystemPause = { [weak self] in self?.pausedBySystem() }
+        session.onSystemResume = { [weak self] in
+            guard let self else { return false }
+            // The viewer paused during the call. Returning true leaves the film alone.
+            guard !self.userWantsPaused else { return true }
+            self.systemPaused = false
+            self.resumeReconnectTimer()
+            return false
         }
-    )
+        return session
+    }()
 
     /// Timeline heartbeats + scrobble reporting to PMS. Spans Quality reloads (its
     /// one-shot scrobble guard deliberately survives a stream rebuild); its readiness
@@ -637,7 +653,7 @@ final class PlaybackController {
             // status) — escalate to the visible reconnect path: spinner now, and the
             // existing 20s reconnect watchdog converts a dead rebuild into the Retry/Close
             // overlay. A genuine recovery cancels it at the `.playing` transition.
-            if player.timeControlStatus != .playing, !userWantsPaused, !playbackError.isFailed {
+            if player.timeControlStatus != .playing, !isPausedOnPurpose, !playbackError.isFailed {
                 recordPlaybackDiagnostic("playback.seek_hold_ceiling_escalated", fields: [
                     "target": .millisecondsBucket(target),
                 ])
@@ -1621,7 +1637,7 @@ final class PlaybackController {
     /// still wants playback. Updating speed alone intentionally preserves a paused
     /// player, so explicitly resume only after the completion's authority checks.
     func resumeAfterCompletedSeek(finished: Bool, currentItem: Bool) {
-        guard finished, currentItem, !userWantsPaused else { return }
+        guard finished, currentItem, !isPausedOnPurpose else { return }
         player.play()
         applyPlaybackSpeed()
         refreshVideoNowPlayingMetadata()
@@ -1641,8 +1657,15 @@ final class PlaybackController {
         }
     }
 
+    func pausedBySystem() {
+        systemPaused = true
+        suspendReconnectTimer()
+        updateTransportStatus()
+    }
+
     func requestPause() {
         userWantsPaused = true
+        suspendReconnectTimer()
         player.pause()
         transport.setPauseRequested(true)
         updateTransportStatus()
@@ -1657,6 +1680,7 @@ final class PlaybackController {
 
     func requestPlay() {
         userWantsPaused = false
+        systemPaused = false
         cancelPausedKeepalive(reason: "play")
         transport.setPauseRequested(false)
         recordPlaybackDiagnostic("playback.play_requested", fields: [
@@ -1664,6 +1688,7 @@ final class PlaybackController {
             "item_ready": .bool(player.currentItem?.status == .readyToPlay),
         ])
         player.play()
+        resumeReconnectTimer()
         applyPlaybackSpeed()
         updateTransportStatus()
         refreshVideoNowPlayingMetadata()
