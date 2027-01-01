@@ -50,6 +50,7 @@ struct DownloadAdmissionCoordinatorTests {
         #expect(DownloadManager.isDefinitiveMissingItem(PlexError.http(404)))
         #expect(DownloadManager.isDefinitiveMissingItem(MediaBrowserRequestError.httpStatus(410)))
         #expect(DownloadManager.isDefinitiveMissingItem(PlexBrowseService.ServiceError.noMetadataItem))
+        #expect(!DownloadManager.isDefinitiveMissingItem(PlexBrowseService.ServiceError.unreadableItem))
         #expect(!DownloadManager.isDefinitiveMissingItem(PlexError.http(503)))
         #expect(!DownloadManager.isDefinitiveMissingItem(PlexError.serverUnreachable))
         #expect(!DownloadManager.isDefinitiveMissingItem(URLError(.timedOut)))

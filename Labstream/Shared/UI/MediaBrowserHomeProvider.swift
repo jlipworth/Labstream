@@ -83,7 +83,9 @@ struct MediaBrowserHomeProvider {
         visibilityStore = LibraryVisibilityStore()
 
         guard appModel.activeBackend.isMediaBrowser else { return nil }
-        browser = MediaBrowserBrowseService(backend: appModel.activeBackend, appModel: appModel)
+        // `homeRails` asks again for each failed rail, whatever the error.
+        browser = MediaBrowserBrowseService(backend: appModel.activeBackend, appModel: appModel,
+                                            repeatsServerErrors: false)
     }
 
     /// Deterministic execution seam. Production still uses the initializer above; tests can bind

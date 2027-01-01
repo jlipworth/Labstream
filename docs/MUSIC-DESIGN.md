@@ -86,6 +86,11 @@ before release, the new track keeps its own playhead. On Apple TV, separate ten-
 buttons beside the progress bar seek within a song. Moving between buttons leaves
 the position alone. See [TV remote controls](TVOS.md#deterministic-fixtures).
 
+Just after `play()` on a new song, `AVPlayer.timeControlStatus` can say paused for up to about
+75 ms while `rate` stays 1 and the song starts anyway (#782, measured on macOS). The controller
+therefore treats music as paused only when the status is paused and `rate` is 0, and reads both
+when it applies a change.
+
 A song that can't play is skipped and the next one starts. If music is paused by the listener, a
 call or disconnected headphones, the failed song stays current instead and nothing starts. Play, or
 the end of the call, tries it again and skips it if it still fails.

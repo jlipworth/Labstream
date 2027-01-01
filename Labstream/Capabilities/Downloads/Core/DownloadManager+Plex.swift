@@ -18,16 +18,20 @@ extension DownloadManager {
     /// file; `.optimize` renders a compatible MP4 server-side then downloads it. Both converge
     /// on the same background-`URLSession` + validation pipeline. Records state rather than
     /// throwing.
+    ///
+    /// `plexSession` is the session that already answered for this item. A caller that waited for
+    /// that answer passes it, so a server selected meanwhile is never asked for this item (#829).
     public func download(_ item: MediaItem, choice: DownloadChoice,
                          mediaIndex: Int = 0,
                          partIndex: Int = 0,
                          audioStreamIndex: Int? = nil,
-                         allowReplacingExistingActiveRow: Bool = false) async {
+                         allowReplacingExistingActiveRow: Bool = false,
+                         using plexSession: BackendSession? = nil) async {
         let ratingKey = item.ratingKey
         // #84: resolve the Plex session ONCE from its own lane (never `appModel.activeBackend`),
         // then never re-read a per-lane credential field for the rest of this job.
         // (Named `backendSession` to avoid shadowing the instance `session` URLSession wrapper.)
-        guard let backendSession = appModel.backendSession(for: .plex) else {
+        guard let backendSession = plexSession ?? appModel.backendSession(for: .plex) else {
             recordDownloadDiagnostic("downloads.enqueue_failed", fields: [
                 "backend": .label("Plex"),
                 "reason": .label("not_authenticated"),
@@ -315,7 +319,9 @@ extension DownloadManager {
             ratingKey: ratingKey,
             isTranscodeSourced: transcodeSourcedDownloads.contains(attemptKey),
             hasServerPrepQueueTitle: serverPrepAttempts.queueTitle(for: attemptKey) != nil,
-            hasPlexSession: backendSession != nil),
+            // #829: another server can be selected by the time the transfer ends. The row then
+            // keeps its validation failure, and a later Retry goes to its own server.
+            hasPlexSession: savedPlexServerIsSelected(record?.metadata)),
             let metadata = record?.metadata,
             let backendSession else { return }
         // P4.5: the fallback creates a server job; without prep-lane room the row keeps its

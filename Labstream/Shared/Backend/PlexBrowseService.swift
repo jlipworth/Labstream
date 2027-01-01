@@ -100,12 +100,15 @@ struct PlexBrowseService {
         case missingSession
         case wrongBackend
         case noMetadataItem
+        /// The server lists the item, but the app can't read it (#830).
+        case unreadableItem
 
         var errorDescription: String? {
             switch self {
             case .missingSession: return "No Plex server selected."
             case .wrongBackend: return "The browse session is not a Plex session."
             case .noMetadataItem: return "Plex did not return metadata for this item."
+            case .unreadableItem: return "Plex returned metadata for this item that can’t be read."
             }
         }
     }
@@ -155,9 +158,15 @@ struct PlexBrowseService {
     }
 
     func metadata(ratingKey: String) async throws -> MediaItem {
-        guard let item = try await metadataItems(ratingKeys: ratingKey).first else {
-            throw ServiceError.noMetadataItem
+        let (item, isMissing) = try await executor.execute({ snapshot in
+            PlexBrowseRequest.metadata(server: snapshot.session.baseURL,
+                                       token: snapshot.session.token,
+                                       identity: snapshot.identity,
+                                       ratingKey: ratingKey)
+        }, as: MetadataResponse.self) { response in
+            (response.mediaContainer.metadata.first, response.mediaContainer.isProvenEmpty)
         }
+        guard let item else { throw isMissing ? ServiceError.noMetadataItem : ServiceError.unreadableItem }
         return item
     }
 

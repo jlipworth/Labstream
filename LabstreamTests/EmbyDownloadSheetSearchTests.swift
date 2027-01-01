@@ -19,6 +19,10 @@ struct EmbyDownloadSheetSearchTests {
         var looks = 0
         /// The look that first reports the converted copy; nil never does.
         var copyAppearsAtLook: Int?
+        /// Every request with this label gets HTTP 500 until it has failed this often in a row.
+        var failing: String?
+        var failures = 0
+        var failedInARow = 0
     }
 
     private struct Moment: Equatable {
@@ -111,6 +115,33 @@ struct EmbyDownloadSheetSearchTests {
         #expect(!wire.value.log.contains("look"))
     }
 
+    @Test("A stray server error doesn't hide choices or converted copies", arguments: ["choices", "look"])
+    func oneServerErrorIsAskedAgain(failing: String) async throws {
+        let wire = TestLockedBox(Wire(copyAppearsAtLook: 1, failing: failing, failures: 1))
+        let options = try await planner(wire).options(for: try item("mkv"), backend: .emby)
+        #expect(!options.probeFailed)
+        #expect(options.compatibleRemux != nil)
+        #expect(options.existingVersions.count == 1)
+        #expect(wire.value.log == (failing == "choices"
+            ? ["choices", "choices", "choices", "choices", "look"] : ["choices", "choices", "look", "look"]))
+    }
+
+    @Test("A lasting server error is reported after the second try")
+    func lastingServerErrorIsReported() async throws {
+        let wire = TestLockedBox(Wire(failing: "choices", failures: .max))
+        let options = try await planner(wire).options(for: try item("mkv"), existingVersionDiscovery: .fetchOnce,
+                                                      backend: .emby)
+        #expect(options.probeFailed)
+        #expect(wire.value.log == ["choices", "choices", "look"])
+    }
+
+    @Test("The item refresh changes something, so it is sent once")
+    func refreshIsNeverRepeated() async throws {
+        let wire = TestLockedBox(Wire(failing: "refresh", failures: .max))
+        _ = try await planner(wire).options(for: try item("mkv"), backend: .emby)
+        #expect(wire.value.log == ["choices", "choices", "look", "refresh"])
+    }
+
     // MARK: - Fixture
 
     private func ready(_ model: DownloadOptionsModel)
@@ -144,7 +175,7 @@ struct EmbyDownloadSheetSearchTests {
         let executor = DownloadPlanningRequestExecutor { request in
             let url = try #require(request.url)
             let payload = try request.httpBody.map { try JSONSerialization.jsonObject(with: $0) } as? [String: Any]
-            let hasCopy = wire.withValue { state -> Bool in
+            func record(_ state: inout Wire) -> Bool {
                 state.clock += Self.requestTime
                 if url.path.hasSuffix("/Refresh") {
                     state.log.append("refresh")
@@ -159,7 +190,16 @@ struct EmbyDownloadSheetSearchTests {
                 state.log.append("look")
                 return state.copyAppearsAtLook.map { state.looks >= $0 } ?? false
             }
-            let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+            let (hasCopy, status) = wire.withValue { state -> (Bool, Int) in
+                let hasCopy = record(&state)
+                guard state.log.last == state.failing, state.failedInARow < state.failures else {
+                    state.failedInARow = 0
+                    return (hasCopy, 200)
+                }
+                state.failedInARow += 1
+                return (hasCopy, 500)
+            }
+            let response = try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
                                                         headerFields: nil))
             return (Self.playbackInfo(container: wire.value.container, hasCopy: hasCopy), response)
         }
