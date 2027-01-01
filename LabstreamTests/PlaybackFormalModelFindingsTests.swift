@@ -939,11 +939,13 @@ struct PlaybackFormalModelFindingsTests {
         controller.surfaceReconnectTimeout()
         if retry { controller.retry() } else { controller.reload(bitrateKbps: 2000) }
         try await Task.sleep(for: .seconds(joinSeconds))
+        // The deadline starts after the cleanup, so it can't end sooner than this. A busy host only
+        // makes it later. A deadline that ran during the cleanup would end at most 0.03 s from here.
+        let cleanedUp = ContinuousClock.now
         await cleanup.open()
         try #require(await eventually { log.items.contains("negotiating") })
-        try await Task.sleep(for: .seconds(0.05))
-        #expect(!controller.playbackError.isFailed)
-        #expect(await eventually(within: 0.5) { controller.playbackError.isFailed })
+        try #require(await eventually { controller.playbackError.isFailed })
+        #expect(ContinuousClock.now - cleanedUp >= .seconds(controller.reconnectWatchdogSeconds))
     }
 
     @Test func overlayNegotiationSurfacesItsOwnError() async throws {
