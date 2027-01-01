@@ -871,6 +871,9 @@ Run the common music rows against Plex and at least one Jellyfin and Emby librar
       start a song. While it still loads, take a call and turn Wi-Fi off. No other song starts
       during the call. After it, the same song is tried again. Repeat with disconnected headphones
       and with Pause instead of the call. Music stays paused until Play.
+- [ ] Untested on a device: take a call in the first moment of a new song. Music resumes after the
+      call. Pause a song by hand, then take a call. Music stays paused. Pausing during the call
+      also keeps it paused.
 - [ ] Changing backend/server/user/auth session clears the old queue before any stale track ID
       can resolve against the new session.
 - [ ] Plex music timeline/scrobble updates server progress. Record the current limitation for

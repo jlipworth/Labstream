@@ -986,11 +986,12 @@ struct SeasonPlannerIntegrationTests {
     /// One answer to the item lookup.
     enum LookupAnswer: CaseIterable {
         case noConnection, timeout, serverError, starting, unreadable, unreadableItem, unreadableUncountedItem
+        case noCountOrList
         case unauthorized, forbidden
         case notFound, goneForGood, emptyList, emptyUncountedList, versionRemoved
 
         static let outages: [Self] = [.noConnection, .timeout, .serverError, .starting, .unreadable,
-                                      .unreadableItem, .unreadableUncountedItem]
+                                      .unreadableItem, .unreadableUncountedItem, .noCountOrList]
         static let rejections: [Self] = [.unauthorized, .forbidden]
         static let missing: [Self] = [.notFound, .goneForGood, .emptyList, .emptyUncountedList, .versionRemoved]
     }
@@ -1007,6 +1008,8 @@ struct SeasonPlannerIntegrationTests {
                                    body: Data(#"{"MediaContainer":{"size":1,"Metadata":[{}]}}"#.utf8))
         case .unreadableUncountedItem: // #830
             h.gate.releaseMetadata(id: id, failing: false, body: Data(#"{"MediaContainer":{"Metadata":[{}]}}"#.utf8))
+        case .noCountOrList: // #830
+            h.gate.releaseMetadata(id: id, failing: false, body: Data(#"{"MediaContainer":{}}"#.utf8))
         case .unauthorized: h.gate.releaseMetadata(id: id, failing: false, status: 401)
         case .forbidden: h.gate.releaseMetadata(id: id, failing: false, status: 403)
         case .notFound: h.gate.releaseMetadata(id: id, failing: false, status: 404)

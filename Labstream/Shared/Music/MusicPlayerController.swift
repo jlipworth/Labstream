@@ -96,7 +96,7 @@ final class MusicPlayerController {
     // MARK: - Internals
 
     /// Holds the current item and the prepared next one.
-    @ObservationIgnored let items = MusicItemQueue()
+    @ObservationIgnored let items: MusicItemQueue
     private var player: AVQueuePlayer { items.player }
 
     /// A song with its resolved stream. A new server, token or quality limit changes the
@@ -131,9 +131,11 @@ final class MusicPlayerController {
         let session = AudioSessionCoordinator(player: player, mode: .default, pausesOnBackground: false)
         session.onSystemPause = { [weak self] in self?.pausedBySystem() }
         session.onSystemResume = { [weak self] in self?.resumeAfterInterruption() ?? false }
-        session.isAboutToPlay = { [weak self] in
-            guard let self, self.isWaitingForAddress else { return false }
-            return self.addressRetry?.state.isPaused == false
+        // The player's status alone can be wrong just after a song starts (#782).
+        session.isPlaying = { [weak self] in
+            guard let self else { return false }
+            if self.isWaitingForAddress { return self.addressRetry?.state.isPaused == false }
+            return self.isPlayerPlaying(was: self.isPlaying)
         }
         return session
     }()
@@ -219,11 +221,13 @@ final class MusicPlayerController {
          artworkPipeline: ArtworkPipeline,
          systemMediaSessionCoordinator: SystemMediaSessionCoordinator = .init(),
          addressGate: ServerAddressGate = .shared,
+         items: MusicItemQueue = .init(),
          resolveStream: @escaping @MainActor (MediaItem, AppModel) throws -> MusicStreamResolver.Stream = MusicStreamResolver.stream,
          stopConversion: @escaping @MainActor (MusicPlaySession, AppModel) async -> Void = {
              await MusicStreamResolver.stopConversion($0, appModel: $1)
          }) {
         self.addressGate = addressGate
+        self.items = items
         self.resolveStream = resolveStream
         self.appModel = appModel
         self.artworkPipeline = artworkPipeline
@@ -395,6 +399,7 @@ extension MusicPlayerController {
     /// at-end item can't resume with a plain `play()`.
     func togglePlayPause() {
         guard ensureCurrentQueueSession() else { return }
+        if isPlaying { audioSession.cancelInterruptionResume() }
         if isWaitingForAddress {
             setWaitPaused(isPlaying)
             return

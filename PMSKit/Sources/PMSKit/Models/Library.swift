@@ -72,10 +72,11 @@ public struct MetadataResponse: Decodable, Sendable {
         public let totalSize: Int?
         public let metadata: [MediaItem]
         /// Entries in the reply's list, including those that could not be read and are missing
-        /// from `metadata`.
-        public let listedCount: Int
+        /// from `metadata`. `nil` when the reply has no list.
+        public let listedCount: Int?
         /// Whether the server said it has nothing here. An empty `metadata` alone does not prove
-        /// that, because unreadable entries are dropped (#830).
+        /// that, because unreadable entries are dropped (#830). Nor does a reply with neither
+        /// a count nor a list.
         public var isProvenEmpty: Bool { (size ?? listedCount) == 0 }
         enum CodingKeys: String, CodingKey {
             case size
@@ -92,7 +93,7 @@ public struct MetadataResponse: Decodable, Sendable {
             // don't fit `MediaItem` — `/status/sessions/history/all` keeps entries
             // for since-DELETED items with no `ratingKey` — and an all-or-nothing
             // array decode would let one such row throw away the whole response.
-            guard c.contains(.metadata) else { self.metadata = []; self.listedCount = 0; return }
+            guard c.contains(.metadata) else { self.metadata = []; self.listedCount = nil; return }
             var rows = try c.nestedUnkeyedContainer(forKey: .metadata)
             var items: [MediaItem] = []
             var listed = 0
