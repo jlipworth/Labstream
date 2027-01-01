@@ -1,3 +1,4 @@
+import concurrent.futures
 import contextlib
 import fcntl
 import io
@@ -6,6 +7,7 @@ import os
 import pathlib
 import plistlib
 import re
+import shutil
 import signal
 import stat
 import struct
@@ -74,6 +76,119 @@ class MediaTests(unittest.TestCase):
             outputs = [str(job[-1]) for job in media._plan(pathlib.Path(folder))]
         self.assertEqual(len(outputs), len(set(outputs)))
         self.assertFalse([path for path in outputs if path.startswith("/") or ".." in path])
+
+
+class RevisionTests(unittest.TestCase):
+    """Edits a copy of the real scripts, because the revision reads their source."""
+
+    def revisions(self, file: str = "", old: str = "", new: str = "") -> dict[str, str]:
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("fixture_media.py", "fixture-servers.py", "cache_lock.py"):
+                shutil.copy(SCRIPTS / name, folder)
+            if file:
+                path = pathlib.Path(folder, file)
+                self.assertEqual(path.read_text().count(old), 1, f"{old} must name one place in {file}")
+                path.write_text(path.read_text().replace(old, new))
+            code = ("import importlib.util, json, sys\n"
+                    "spec = importlib.util.spec_from_file_location('servers', 'fixture-servers.py')\n"
+                    "servers = sys.modules['servers'] = importlib.util.module_from_spec(spec)\n"
+                    "spec.loader.exec_module(servers)\n"
+                    "print(json.dumps({backend: servers.revision(backend) for backend in servers.IMAGES}))")
+            return json.loads(subprocess.run([sys.executable, "-c", code], cwd=folder, check=True, capture_output=True, text=True).stdout)
+
+    def after(self, edits: list) -> list:
+        """Each edit with the revisions it leads to."""
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            return list(zip(edits, pool.map(lambda edit: self.revisions(*edit), edits)))
+
+    def test_container_handling_and_waiting_keep_every_revision(self):
+        before = self.revisions()
+        self.assertEqual(before, {backend: servers.revision(backend) for backend in servers.IMAGES})
+        for edit, after in self.after([("fixture_media.py", '"run", "--rm", "--name"', '"run", "--rm", "--init", "--name"'),
+                                       ("fixture_media.py", "labstream-fixture-encode-", "labstream-encode-"),
+                                       ("fixture_media.py", "ENCODE_CPU_SHARE = 0.5", "ENCODE_CPU_SHARE = 0.25"),
+                                       ("fixture-servers.py", "SERVER_CPUS = 4", "SERVER_CPUS = 6"),
+                                       ("fixture-servers.py", "timeout: float = 120", "timeout: float = 240")]):
+            with self.subTest(edit):
+                self.assertEqual(after, before)
+
+    def test_a_change_to_the_media_changes_every_revision(self):
+        before = self.revisions()
+        for edit, after in self.after([("fixture_media.py", '"Basalt Ridge", 2021, 150', '"Basalt Ridge", 2021, 151'),
+                                       ("fixture_media.py", "title, seconds = \"Basalt Ridge\", 150", "title, seconds = \"Basalt Ridge\", 151"),
+                                       ("fixture_media.py", "subtitle at {start}s", "subtitle from {start}s"),
+                                       ("fixture_media.py", "box_w, box_h, x, y = 480", "box_w, box_h, x, y = 484"),
+                                       ("fixture_media.py", '"ultrafast", "-crf", "26"', '"ultrafast", "-crf", "27"'),
+                                       ("fixture_media.py", '"-nostdin", ', '"-nostdin", "-bitexact", '),
+                                       ("fixture_media.py", "Synthetic catalog entry.", "Catalog entry."),
+                                       ("fixture_media.py", 'b"free", index', 'b"free", index + 1'),
+                                       ("fixture_media.py", '    shutil.rmtree(root / "work")\n', '    shutil.rmtree(root / "work")\n    (root / "Empty").mkdir()\n'),
+                                       ("fixture_media.py", '    shutil.rmtree(root / "work")\n', '    shutil.rmtree(root / "work")\n    os.utime(root / "Movies", (0, 0))\n'),
+                                       ("fixture-servers.py", "jellyfin/jellyfin:12.4@", "jellyfin/jellyfin:12.5@")]):  # Its FFmpeg encodes.
+            with self.subTest(edit):
+                self.assertEqual([backend for backend in before if after[backend] == before[backend]], [])
+
+    def test_a_change_to_the_setup_changes_the_servers_it_affects(self):
+        before, both = self.revisions(), {"jellyfin", "emby"}
+        cases = [({"plex"}, "fixture-servers.py", '"OnDeckWindow": 16', '"OnDeckWindow": 8'),
+                 ({"plex"}, "fixture-servers.py", '"-e", "TZ=UTC"', '"-e", "TZ=CET"'),
+                 ({"plex"}, "fixture_media.py", '"Movie Night"', '"Film Night"'),
+                 (both, "fixture-servers.py", 'PASSWORD = "fixture", ', 'PASSWORD = "tester", '),
+                 (both | {"plex"}, "fixture-servers.py", "{root}:/media:ro", "{root}:/media"),
+                 (both | {"plex"}, "fixture-servers.py", ":/config/.", ":/config/data/."),
+                 (both | {"plex"}, "fixture-servers.py", "if actual != expected:", "if not actual:"),
+                 (both | {"plex"}, "fixture_media.py", 'RESUME_SECONDS = "Drift Harbor", 240', 'RESUME_SECONDS = "Drift Harbor", 250')]
+        for (changed, *_), (edit, after) in zip(cases, self.after([case[1:] for case in cases])):
+            with self.subTest(edit):
+                self.assertEqual({backend for backend in before if after[backend] != before[backend]}, changed)
+
+    def test_the_hash_describes_every_file_that_a_real_run_makes(self):
+        """Fails when `ensure` or `_encode` gains a step that `recipe_hash` does not see."""
+        scripts = []
+
+        def run(command, **_):
+            if command[1] == "run":
+                mounts = dict(reversed(value.removesuffix(":ro").rsplit(":", 1))
+                              for flag, value in zip(command, command[1:]) if flag == "-v")
+                for script in pathlib.Path(mounts["/out"], "work/jobs").iterdir():
+                    scripts.append(script.read_text())
+                    stored = pathlib.Path(mounts["/store"], scripts[-1].split("/store/")[-1].strip())
+                    stored.write_text(stored.stem)  # The key stands for the encoded film.
+            return mock.Mock(stdout="4")
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(media.subprocess, "run", side_effect=run):
+            made = media.ensure(pathlib.Path(folder), "image")
+            self.assertEqual(media.digest(made), media.recipe_hash("image"))
+        # The key covers the FFmpeg command, so the script must run nothing else.
+        for script in scripts:
+            self.assertRegex(script, rf"^cd /out && {re.escape(' '.join(media.ENCODE))} [^\n]* /store/tmp-(\S+) && mv /store/tmp-\1 /store/\1\n$")
+            self.assertEqual(script.count("&&"), 2)
+
+    def test_up_reads_the_source_before_the_slow_work(self):
+        """Otherwise an edit during an encode would label the old setup with the new revision."""
+        events = []
+        with mock.patch.object(servers, "revision", side_effect=lambda backend: events.append(backend) or backend), \
+                mock.patch.object(servers, "running", return_value={}), \
+                mock.patch.object(servers, "remove", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            servers.up()
+        self.assertEqual(events, list(servers.IMAGES))
+
+    def test_servers_built_with_the_old_hash_stay_current_until_something_changes(self):
+        def status(live: dict[str, str]) -> int:
+            with mock.patch.object(servers, "running", return_value=live), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(servers, "load_state", return_value=STATE):
+                return servers.status()
+
+        current = {backend: servers.revision(backend) for backend in servers.IMAGES}
+        table = {revision: {f"old-{backend}"} for backend, revision in current.items()}
+        old = {servers.container(backend): f"old-{backend}" for backend in servers.IMAGES}
+        with mock.patch.object(servers, "BUILT_BEFORE", table):
+            self.assertEqual(status({servers.container(b): r for b, r in current.items()}), 0)
+            self.assertEqual(status(old), 0)
+            self.assertEqual(status(old | {servers.container("plex"): "old-emby"}), 1)
+            self.assertEqual(status({servers.container("plex"): "old-plex"}), 1)
+            with mock.patch.object(servers, "revision", side_effect=lambda backend: f"changed-{backend}"):
+                self.assertEqual(status(old), 1)
 
 
 class AppSeekTests(unittest.TestCase):
@@ -279,7 +394,7 @@ class KilledRunTests(unittest.TestCase):
             (cache / "encoded").mkdir()
             (cache / "encoded/tmp-a.mp4").touch()
             (cache / "encoded/b.mp4").touch()
-            partial = cache / f"media-{media.recipe_hash()}.partial"
+            partial = cache / f"media-{media.recipe_hash('image')}.partial"
             partial.mkdir()
             (partial / "old").touch()
             events = []
