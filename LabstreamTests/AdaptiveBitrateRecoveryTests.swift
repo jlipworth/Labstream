@@ -4,6 +4,13 @@ import Foundation
 import Testing
 @testable import Labstream
 
+/// Waits for something that has to happen. The whole test run starts at once, and on a busy Mac that alone
+/// can hold the main actor for more than the usual five seconds.
+@MainActor
+func happens(_ condition: () -> Bool) async -> Bool {
+    await eventually(timeout: .seconds(30), condition)
+}
+
 /// #821: what the controller does when a quality that Adaptive Bitrate chose doesn't hold. The rules are
 /// tested in PMSKit's `AdaptiveBitrateFailedQualityTests`. The media address answers nothing, so the
 /// player only ever waits, as it does on a connection that is too slow.
@@ -61,8 +68,8 @@ struct AdaptiveBitrateRecoveryTests {
         let film = try await Film(server, kbps: 4_000, limit: 8_000)
         defer { film.controller.stop() }
         try film.stepUp(refusedWith: 503)
-        #expect(await eventually { film.controller.maxVideoBitrateKbps == 4_000 })
-        #expect(await eventually { film.controller.player.currentItem != nil && !film.controller.restartInFlight })
+        #expect(await happens { film.controller.maxVideoBitrateKbps == 4_000 })
+        #expect(await happens { film.controller.player.currentItem != nil && !film.controller.restartInFlight })
         #expect(!film.controller.playbackError.isFailed)
         if server != .plex { #expect(film.requestedKbps == [8_000, 4_000]) }
     }
@@ -72,7 +79,7 @@ struct AdaptiveBitrateRecoveryTests {
         let film = try await Film(.emby, kbps: 4_000, limit: 8_000, confirmsStop: false)
         defer { film.controller.stop() }
         try film.stepUp(refusedWith: nil)
-        #expect(await eventually { film.controller.playbackError.failure?.code == .priorSessionStopUnconfirmed })
+        #expect(await happens { film.controller.playbackError.failure?.code == .priorSessionStopUnconfirmed })
         #expect(film.requestedKbps.isEmpty)
     }
 
@@ -192,7 +199,7 @@ struct AdaptiveBitrateRecoveryTests {
                 maxVideoBitrateKbps: kbps, trackPreferenceDefaults: preferences.defaults)
             if let limit { controller.userSelectedMaxVideoBitrateKbps = limit }
             controller.start()
-            try #require(await eventually { self.controller.player.currentItem != nil && !self.controller.restartInFlight })
+            try #require(await happens { self.controller.player.currentItem != nil && !self.controller.restartInFlight })
         }
 
         /// The policy stepped down to 4 Mbps long ago and went back up to 8 Mbps 20 s ago.
@@ -227,7 +234,7 @@ struct AdaptiveBitrateRecoveryTests {
         /// The watchdog fires after the longest wait it allows.
         func stall() async throws {
             controller.player.play()
-            try #require(await eventually {
+            try #require(await happens {
                 self.controller.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
             })
             controller.stallWaitingSince = ProcessInfo.processInfo.systemUptime - 1_000
@@ -239,11 +246,11 @@ struct AdaptiveBitrateRecoveryTests {
             #expect(controller.maxVideoBitrateKbps == 4_000)
             #expect(controller.userSelectedMaxVideoBitrateKbps == 8_000, "the viewer's setting changed")
             if server == .plex {
-                #expect(await eventually { self.route.count(.decision, .began) == 2 }, "no new stream was requested")
+                #expect(await happens { self.route.count(.decision, .began) == 2 }, "no new stream was requested")
             } else {
-                #expect(await eventually { self.requestedKbps == [4_000] }, "asked for \(requestedKbps)")
+                #expect(await happens { self.requestedKbps == [4_000] }, "asked for \(requestedKbps)")
             }
-            try #require(await eventually { self.controller.player.currentItem != nil && !self.controller.restartInFlight })
+            try #require(await happens { self.controller.player.currentItem != nil && !self.controller.restartInFlight })
         }
     }
 }

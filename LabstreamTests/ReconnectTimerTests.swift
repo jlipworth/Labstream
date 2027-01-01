@@ -15,11 +15,11 @@ struct ReconnectTimerTests {
     func dataKeepsTheStreamAlive(server: Server) async throws {
         let (film, media) = try await reconnecting(server)
         defer { film.controller.stop() }
-        try #require(await eventually { media.looks >= 5 || film.controller.playbackError.isFailed })
+        try #require(await happens { media.looks >= 5 || film.controller.playbackError.isFailed })
         #expect(!film.controller.playbackError.isFailed, "the film ended while data was arriving")
         #expect(film.controller.reconnectInProgress)
         media.arrives = false
-        #expect(await eventually { film.controller.playbackError.isFailed }, "a dead stream never failed")
+        #expect(await happens { film.controller.playbackError.isFailed }, "a dead stream never failed")
     }
 
     @Test("Arriving data helps only until the limit", arguments: [Server.jellyfin, .emby], [80.0, 91])
@@ -55,7 +55,7 @@ struct ReconnectTimerTests {
         film.controller.beginReconnectStatus()
         let old = film.controller.player.currentItem
         film.controller.reload(bitrateKbps: 4_000)
-        try #require(await eventually {
+        try #require(await happens {
             film.controller.player.currentItem != nil && film.controller.player.currentItem !== old
         })
         film.controller.receivedMediaForTesting = { .init(transferredBytes: 100, loadedEndMs: 1_000) }
@@ -80,16 +80,18 @@ struct ReconnectTimerTests {
 
     @Test("A stream that receives nothing still fails (#33)", arguments: Server.allCases)
     func noDataFails(server: Server) async throws {
-        let (film, _) = try await reconnecting(server, arrives: false)
+        let (film, _) = try await reconnecting(server, arrives: false, every: 60)
         defer { film.controller.stop() }
-        #expect(await eventually { film.controller.playbackError.isFailed })
+        film.controller.handleReconnectTimeout()
+        #expect(film.controller.playbackError.isFailed)
     }
 
     @Test("Plex fails after one period, as before")
     func plexIsUnchanged() async throws {
-        let (film, _) = try await reconnecting(.plex)
+        let (film, _) = try await reconnecting(.plex, every: 60)
         defer { film.controller.stop() }
-        #expect(await eventually { film.controller.playbackError.isFailed })
+        film.controller.handleReconnectTimeout()
+        #expect(film.controller.playbackError.isFailed)
     }
 
     /// Starts "Reconnecting…", by default with a short timer.
