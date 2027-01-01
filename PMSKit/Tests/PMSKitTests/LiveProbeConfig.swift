@@ -520,7 +520,7 @@ struct LiveMediaBrowserBrowseTimelineRunner {
         }
     }
 
-    private func negotiatePlayback(_ cfg: LiveMediaBrowserConfig,
+    func negotiatePlayback(_ cfg: LiveMediaBrowserConfig,
                                    startTimeTicks: Int) async throws -> MediaBrowserPlaybackOpenResult {
         let request: URLRequest = switch backend {
         case .emby:

@@ -76,7 +76,8 @@ struct PlaybackAttemptReportingTests {
 
     enum Reopen: CaseIterable, Sendable { case quality, seekOrTrack }
 
-    /// The first attempt has not stopped, so the replacement stream sends no stop of its own (#712).
+    /// The replacement stream counts no second play (#712). Emby gets a stop for each session it
+    /// replaces, before the new one reports (#810). Jellyfin gets only the final stop.
     @Test(arguments: [Backend.jellyfin, .emby], Reopen.allCases)
     func reopeningMidFilmReportsProgressForTheNewSession(_ backend: Backend, _ reopen: Reopen) async throws {
         let log = TestLockedBox<[URLRequest]>([])
@@ -105,8 +106,15 @@ struct PlaybackAttemptReportingTests {
             #expect(Self.reports(log).last == .progress)
         }
 
-        try await closeAndCheck(controller, backend: backend, stops: 1, log: log)
+        try await closeAndCheck(controller, backend: backend, stops: backend == .emby ? 3 : 1, log: log)
         #expect(try Self.lastReportedSession(log) == "session-2", "the final stop ends the current session")
+        // One run of reports per session, so no session reports again after its stop.
+        var runs: [String] = []
+        for request in log.value where request.url?.path.contains("/Sessions/Playing") == true {
+            let session = try #require(try Self.body(request)["PlaySessionId"] as? String)
+            if runs.last != session { runs.append(session) }
+        }
+        #expect(runs == ["session-0", "session-1", "session-2"])
     }
 
     private func closeAndCheck(_ controller: PlaybackController, backend: Backend, stops: Int,
