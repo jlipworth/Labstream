@@ -96,7 +96,7 @@ final class MusicPlayerController {
     // MARK: - Internals
 
     /// Holds the current item and the prepared next one.
-    @ObservationIgnored let items = MusicItemQueue()
+    @ObservationIgnored let items: MusicItemQueue
     private var player: AVQueuePlayer { items.player }
 
     /// A song with its resolved stream. A new server, token or quality limit changes the
@@ -219,11 +219,13 @@ final class MusicPlayerController {
          artworkPipeline: ArtworkPipeline,
          systemMediaSessionCoordinator: SystemMediaSessionCoordinator = .init(),
          addressGate: ServerAddressGate = .shared,
+         items: MusicItemQueue = .init(),
          resolveStream: @escaping @MainActor (MediaItem, AppModel) throws -> MusicStreamResolver.Stream = MusicStreamResolver.stream,
          stopConversion: @escaping @MainActor (MusicPlaySession, AppModel) async -> Void = {
              await MusicStreamResolver.stopConversion($0, appModel: $1)
          }) {
         self.addressGate = addressGate
+        self.items = items
         self.resolveStream = resolveStream
         self.appModel = appModel
         self.artworkPipeline = artworkPipeline
