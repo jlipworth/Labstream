@@ -269,6 +269,7 @@ from `scripts/limit-test-run.py`, which every script that calls `swift test` als
 
 Xcode enforces the limit for one UI test. It reports the test, restarts the test host and goes on
 with the other tests, so the run fails with its usual status and the result bundle names the test.
+The three Duo playback tests get 9 minutes, because XCTest can wait a minute before and after each tap.
 The other limits end the whole run.
 
 Don't turn on Xcode's test timeouts (`-test-timeouts-enabled`) for hosted app tests. About a thousand

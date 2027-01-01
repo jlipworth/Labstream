@@ -91,7 +91,7 @@ final class LabstreamMobileLiveDuoUITests: XCTestCase {
     @MainActor
     private func browseDetailPlayback(orientation: String?, expectLandscape: Bool) throws {
         continueAfterFailure = false
-        executionTimeAllowance = 900 // A minute before and after each of the player's taps still fits.
+        executionTimeAllowance = 540 // A minute before and after each player tap fits, within limit-test-run.py's ten.
         let label = orientation ?? "portrait"
         try rewindEpisode()
         let earlierReports = try playbackReports().count
