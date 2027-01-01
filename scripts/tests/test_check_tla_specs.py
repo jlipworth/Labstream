@@ -1481,10 +1481,12 @@ class TlaPipelineTests(unittest.TestCase):
         pipeline = (REPO / ".woodpecker" / "tla-drift.yml").read_text(encoding="utf-8")
         commands = [line.strip()[2:] for line in pipeline.split("commands:", 1)[1].splitlines()
                     if line.strip().startswith("- ")]
-        # Woodpecker's pre-processing turns every `$$` into `$`; the image setup needs no test.
-        steps = [command.replace("$$", "$").replace("python scripts/", f"{sys.executable} {REPO}/scripts/")
+        # Woodpecker's pre-processing turns every `$$` into `$`; the image setup needs no test. A Mac
+        # has no `timeout`.
+        steps = [re.sub(r"timeout -k \d+ \d+ ", "", command).replace("$$", "$")
+                 .replace("python scripts/", f"{sys.executable} {REPO}/scripts/")
                  .replace("check-tla-drift.py ", "check-tla-drift.py --repo . ")
-                 for command in commands if not command.startswith(("apt-get", "rm -rf /var/lib/apt"))]
+                 for command in commands if "apt-get" not in command and "rm -rf /var/lib/apt" not in command]
         self.assertEqual(len(steps), 4, steps)
         with tempfile.TemporaryDirectory() as tmp:
             origin, clone = Path(tmp) / "origin", Path(tmp) / "clone"

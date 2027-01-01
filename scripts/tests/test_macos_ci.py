@@ -1,3 +1,4 @@
+import re
 import subprocess
 import tempfile
 import unittest
@@ -75,6 +76,31 @@ class MacOSCIContractTests(unittest.TestCase):
         )
         self.assertIn("--preflight", result.stdout)
         self.assertIn("MACOS_CI_OUTPUT_DIR", result.stdout)
+
+
+class LinuxPipelineLimitTests(unittest.TestCase):
+    def commands(self, name):
+        text = (REPO / ".woodpecker" / name).read_text()
+        return [line.strip()[2:] for line in text.splitlines() if line.startswith("      - ")]
+
+    def test_every_swift_test_in_ci_runs_through_the_limiter(self):
+        runs = [command for command in self.commands("pmskit.yml") if "swift test" in command]
+        self.assertEqual(len(runs), 2, "XCTest and Swift Testing must stay separate commands")
+        for command in runs:
+            self.assertTrue(command.startswith("../scripts/limit-test-run.py -- swift test "), command)
+        self.assertIn("--disable-swift-testing", runs[0])
+        self.assertIn("--disable-xctest", runs[1])
+
+    def test_every_linux_step_that_can_hang_has_a_time_limit(self):
+        can_hang = re.compile(r"(?:apt-get|apk add|pip install|git fetch|python scripts/check-tla-drift|ssh-keyscan|mkdocs|"
+                              r"\S*ci-hygiene\.sh|\S*ci-gitleaks\.sh|python3 scripts/tests/)")
+        for name in ("pmskit.yml", "hygiene.yml", "docs.yml", "tla-drift.yml"):
+            found = 0
+            for command in self.commands(name):
+                for match in can_hang.finditer(command):
+                    found += 1
+                    self.assertRegex(command[:match.start()], r"timeout -k \d+ \d+ $", f"{name}: {command}")
+            self.assertTrue(found, name)
 
 
 if __name__ == "__main__":

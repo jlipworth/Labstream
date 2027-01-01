@@ -10,18 +10,19 @@ steps:
   - name: gitleaks
     image: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
     commands:
-      - ./scripts/ci-gitleaks.sh
+      # Every step that downloads or runs tests has a time limit, so a hang fails instead of waiting.
+      - timeout -k 10 600 ./scripts/ci-gitleaks.sh
       # The rule tests need the gitleaks binary, so repo-hygiene below skips them.
-      - apk add --no-cache python3
-      - python3 scripts/tests/test_gitleaks.py
+      - timeout -k 10 300 apk add --no-cache python3
+      - timeout -k 10 600 python3 scripts/tests/test_gitleaks.py
 
   - name: repo-hygiene
     image: alpine:3.24
     commands:
       # Alpine's own ps lacks the options that limit-test-run.py uses on a Mac.
-      - apk add --no-cache bash git procps-ng python3 py3-pip
-      - pip install --break-system-packages uv
+      - timeout -k 10 300 apk add --no-cache bash git procps-ng python3 py3-pip
+      - timeout -k 10 300 pip install --break-system-packages uv
       - python3 scripts/validate-macos-pipeline.py .woodpecker/macos.yml --default-branch main
       - python3 scripts/validate-macos-pipeline.py .woodpecker/tla.yml --default-branch main
       - python3 scripts/validate-macos-pipeline.py .woodpecker/codecs.yml --default-branch main
-      - ./scripts/ci-hygiene.sh
+      - timeout -k 10 1200 ./scripts/ci-hygiene.sh
