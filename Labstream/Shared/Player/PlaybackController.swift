@@ -469,6 +469,7 @@ final class PlaybackController {
             }
         )
         session.onSystemPause = { [weak self] in self?.pausedBySystem() }
+        session.isStarting = { [weak self] in self?.isStartingStream ?? false }
         session.onBackgroundPause = { [weak self] in self?.pausedForBackground() }
         session.onSystemResume = { [weak self] in
             guard let self else { return false }
@@ -1693,9 +1694,13 @@ final class PlaybackController {
     /// becomes one. Like every background pause it lasts until the viewer presses Play.
     func pausedForBackground() {
         pausedBySystem()
-        guard !userWantsPaused, !playbackError.isFailed || failureRetryTask != nil,
-              restartInFlight || failureRetryTask != nil || isJumpWaiting || !hasObservedPlayback else { return }
+        guard !userWantsPaused, !playbackError.isFailed || failureRetryTask != nil, isStartingStream else { return }
         requestPause()
+    }
+
+    /// The film hasn't played yet, or its stream is being replaced. Either way Play follows by itself.
+    var isStartingStream: Bool {
+        restartInFlight || failureRetryTask != nil || isJumpWaiting || !hasObservedPlayback
     }
 
     func requestPlay() {

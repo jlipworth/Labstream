@@ -143,19 +143,21 @@ struct PlayerPauseDuringRecoveryTests {
         defer { film.controller.stop() }
         let player = film.controller.player
         try #require(await happens { player.timeControlStatus == .waitingToPlayAtSpecifiedRate })
-        // AVPlayer sends one of these for each call that sets the rate, also when that changes nothing.
-        let calls = TestLockedBox(0)
+        // AVPlayer sends a notice with the reason SetRateCalled for each pause, also when that changes
+        // nothing. Its own late report of play() has no reason. What follows that is its correction.
+        let calls = TestLockedBox((pauses: 0, corrects: false))
         let token = NotificationCenter.default.addObserver(
             forName: AVPlayer.rateDidChangeNotification, object: player, queue: nil) { note in
-            if (note.userInfo ?? [:]).values.contains(where: { "\($0)".contains("SetRateCalled") }) {
-                calls.withValue { $0 += 1 }
+            let isCall = (note.userInfo ?? [:]).values.contains { "\($0)".contains("SetRateCalled") }
+            calls.withValue {
+                if !isCall { $0.corrects = true } else if !$0.corrects { $0.pauses += 1 }
             }
         }
         defer { NotificationCenter.default.removeObserver(token) }
         notices.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         #expect(await happens { film.controller.userWantsPaused })
         try await Task.sleep(for: .milliseconds(100))
-        #expect(calls.value == 1)
+        #expect(calls.value.pauses == 1)
     }
 
     @Test("Picture in Picture goes on through a replacement", arguments: Server.allCases)
@@ -170,26 +172,71 @@ struct PlayerPauseDuringRecoveryTests {
         #expect(film.controller.player.rate > 0)
     }
 
-    #if os(iOS)
-    @Test("A short look at Control Center during a replacement doesn't pause, a longer one does",
-          arguments: Server.allCases, [true, false])
-    func theResignActiveGraceStays(server: Server, returns: Bool) async throws {
+    // MARK: - Briefly inactive
+
+    enum Moment: CaseIterable, Sendable { case firstLoad, replacement }
+
+    /// A system alert, Siri or Control Center. 600 ms is longer than the grace on iPhone and iPad. Apple
+    /// TV and Vision Pro have none, so there even the short one counts.
+    @Test("A film that is starting still starts after the app was inactive",
+          arguments: Server.allCases, [(Moment.firstLoad, 0), (.firstLoad, 600), (.replacement, 0), (.replacement, 600)])
+    func anInactiveMomentDoesNotStopAStart(server: Server, when: (moment: Moment, milliseconds: Int)) async throws {
         let (film, notices) = try await filmWithNotices(server)
         defer { film.controller.stop() }
         let old = film.controller.player.currentItem
-        film.controller.reload(bitrateKbps: 4_000)
+        if when.moment == .replacement { film.controller.reload(bitrateKbps: 4_000) }
         notices.post(name: UIApplication.willResignActiveNotification, object: nil)
-        if returns { notices.post(name: UIApplication.didBecomeActiveNotification, object: nil) }
-        try await replaced(film, old)
-        if returns {
-            try await Task.sleep(for: .milliseconds(800)) // Twice the grace.
-            #expect(film.controller.player.rate > 0)
-        } else {
-            #expect(await happens { film.controller.userWantsPaused })
-            await expectPaused(film, "the film plays on")
-        }
+        try await Task.sleep(for: .milliseconds(when.milliseconds))
+        notices.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        if when.moment == .replacement { try await replaced(film, old) }
+        try await Task.sleep(for: .milliseconds(600)) // A late pause would show by now.
+        film.controller.resumeAfterCompletedSeek(finished: true, currentItem: true)
+        #expect(film.controller.player.rate > 0, "the film never starts")
+        #expect(!film.controller.isPausedOnPurpose)
     }
-    #endif
+
+    /// The system reports a resign-active first, also on the way to the background.
+    @Test("Inactive and then in the background keeps the film paused", arguments: Server.allCases, Moment.allCases)
+    func theBackgroundStillCounts(server: Server, moment: Moment) async throws {
+        let (film, notices) = try await filmWithNotices(server)
+        defer { film.controller.stop() }
+        let old = film.controller.player.currentItem
+        if moment == .replacement { film.controller.reload(bitrateKbps: 4_000) }
+        notices.post(name: UIApplication.willResignActiveNotification, object: nil)
+        notices.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        if moment == .replacement { try await replaced(film, old) }
+        #expect(await happens { film.controller.userWantsPaused })
+        notices.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        film.controller.resumeAfterCompletedSeek(finished: true, currentItem: true)
+        await expectPaused(film, "the film starts in the background")
+    }
+
+    @Test("The viewer's own pause wins over an inactive moment", arguments: Server.allCases, Moment.allCases)
+    func theViewersPauseWins(server: Server, moment: Moment) async throws {
+        let (film, notices) = try await filmWithNotices(server)
+        defer { film.controller.stop() }
+        let old = film.controller.player.currentItem
+        if moment == .replacement { film.controller.reload(bitrateKbps: 4_000) }
+        film.controller.requestPause()
+        notices.post(name: UIApplication.willResignActiveNotification, object: nil)
+        notices.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        if moment == .replacement { try await replaced(film, old) }
+        film.controller.resumeAfterCompletedSeek(finished: true, currentItem: true)
+        await expectPaused(film, "the film starts although the viewer paused it")
+        #expect(film.controller.userWantsPaused)
+    }
+
+    @Test("A film that plays is still paused by an inactive moment, and stays paused", arguments: Server.allCases)
+    func aPlayingFilmIsStillPaused(server: Server) async throws {
+        let (film, notices) = try await filmWithNotices(server)
+        defer { film.controller.stop() }
+        film.controller.hasObservedPlayback = true
+        notices.post(name: UIApplication.willResignActiveNotification, object: nil)
+        #expect(await happens { film.controller.systemPaused })
+        notices.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        await expectPaused(film, "the film plays on")
+        #expect(!film.controller.userWantsPaused)
+    }
 
     private func filmWithNotices(_ server: Server) async throws -> (Film, NotificationCenter) {
         let notices = NotificationCenter()
