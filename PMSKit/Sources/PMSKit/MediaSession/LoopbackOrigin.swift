@@ -7,7 +7,7 @@ import Network
 
 /// A minimal loopback HTTP/1.1 origin. Binds `127.0.0.1:0`, and for each inbound connection
 /// reads exactly one request head (GET, no body — HLS), hands it to `handler`, writes the
-/// serialized response, and closes. One request per connection keeps this trivial and is
+/// response as fast as the client takes it, and closes. One request per connection keeps this trivial and is
 /// correct for HLS; keep-alive is a deferred refinement.
 ///
 /// Single use: one `start`, then `stop`. Everything the origin has running (the listener, the
@@ -123,13 +123,41 @@ final class LoopbackOrigin: @unchecked Sendable {
                 guard !self.isStopped else { return }
                 self.connections[ObjectIdentifier(conn)]?.handler = Task {
                     let response = await handler(head)
-                    guard !Task.isCancelled else { self.finish(conn); return }
-                    conn.send(content: response.serialized(), completion: .contentProcessed { _ in
+                    do {
+                        try await response.write { try await Self.send($0, on: conn) }
                         self.finish(conn)
-                    })
+                    } catch {
+                        self.abort(conn)
+                    }
                 }
+                self.watchForHangUp(conn)
             }
         }
+    }
+
+    /// Returns once the connection has room for more, so a slow client slows the sender down.
+    private static func send(_ data: Data, on conn: NWConnection) async throws {
+        try Task.checkCancellation()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            conn.send(content: data, completion: .contentProcessed { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            })
+        }
+    }
+
+    /// The client has nothing more to send, so the only thing to read is that it left.
+    private func watchForHangUp(_ conn: NWConnection) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [self] _, _, isComplete, error in
+            if isComplete || error != nil { abort(conn) } else { watchForHangUp(conn) }
+        }
+    }
+
+    /// Cut the connection without a proper end and stop its handler. Does nothing once the response
+    /// was sent in full: cutting then could take bytes the client has not read yet.
+    private func abort(_ conn: NWConnection) {
+        guard let active = lock.withLock({ connections.removeValue(forKey: ObjectIdentifier(conn)) }) else { return }
+        active.handler?.cancel()
+        conn.forceCancel()
     }
 
     private func finish(_ conn: NWConnection) {

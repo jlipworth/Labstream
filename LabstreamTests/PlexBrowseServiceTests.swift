@@ -58,6 +58,13 @@ struct PlexBrowseServiceTests {
         await #expect(throws: PlexBrowseService.ServiceError.noMetadataItem) {
             _ = try await empty.metadata(ratingKey: "missing")
         }
+        // #830: the server lists the item, so it is not missing.
+        let unreadable = try PlexBrowseService(session: session, identity: Self.identity()) { _ in
+            Data(#"{"MediaContainer":{"Metadata":[{}]}}"#.utf8)
+        }
+        await #expect(throws: PlexBrowseService.ServiceError.unreadableItem) {
+            _ = try await unreadable.metadata(ratingKey: "listed")
+        }
 
         let malformed = try PlexBrowseService(session: session, identity: Self.identity()) { _ in
             Data("not-json".utf8)

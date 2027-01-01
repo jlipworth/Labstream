@@ -368,12 +368,14 @@ def main(argv=None):
         def interrupted(signum, frame):
             raise KeyboardInterrupt
         signal.signal(signal.SIGTERM, interrupted)
+        if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:  # nohup ignores it.
+            signal.signal(signal.SIGHUP, interrupted)  # A closed terminal or a lost SSH connection.
         with acquire(path, args.lane, args.wait_timeout, result) as fd:
-            # Hold SIGTERM/SIGINT while spawning: an interrupt that lands inside Popen, after the
+            # Hold these signals while spawning: an interrupt that lands inside Popen, after the
             # fork but before `child` is bound, would otherwise orphan a child that keeps the
             # inherited lease fd (and the Xcode lease) for its whole run. The child gets the
             # caller's original mask back before exec.
-            interrupts = {signal.SIGTERM, signal.SIGINT}
+            interrupts = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
             mask = signal.pthread_sigmask(signal.SIG_BLOCK, interrupts)
             try:
                 child = subprocess.Popen(command, start_new_session=True, pass_fds=(fd,),

@@ -71,6 +71,12 @@ public struct MetadataResponse: Decodable, Sendable {
         /// Lets a grid pre-size its scroll range to the whole library.
         public let totalSize: Int?
         public let metadata: [MediaItem]
+        /// Entries in the reply's list, including those that could not be read and are missing
+        /// from `metadata`.
+        public let listedCount: Int
+        /// Whether the server said it has nothing here. An empty `metadata` alone does not prove
+        /// that, because unreadable entries are dropped (#830).
+        public var isProvenEmpty: Bool { (size ?? listedCount) == 0 }
         enum CodingKeys: String, CodingKey {
             case size
             case totalSize
@@ -86,10 +92,12 @@ public struct MetadataResponse: Decodable, Sendable {
             // don't fit `MediaItem` — `/status/sessions/history/all` keeps entries
             // for since-DELETED items with no `ratingKey` — and an all-or-nothing
             // array decode would let one such row throw away the whole response.
-            guard c.contains(.metadata) else { self.metadata = []; return }
+            guard c.contains(.metadata) else { self.metadata = []; self.listedCount = 0; return }
             var rows = try c.nestedUnkeyedContainer(forKey: .metadata)
             var items: [MediaItem] = []
+            var listed = 0
             while !rows.isAtEnd {
+                listed += 1
                 if let item = try? rows.decode(MediaItem.self) {
                     items.append(item)
                 } else if (try? rows.decode(OpaqueRow.self)) == nil {
@@ -100,6 +108,7 @@ public struct MetadataResponse: Decodable, Sendable {
                 }
             }
             self.metadata = items
+            self.listedCount = listed
         }
     }
 }

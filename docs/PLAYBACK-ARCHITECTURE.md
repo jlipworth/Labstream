@@ -292,6 +292,20 @@ Current invariants:
   strip `starttimeticks` from the playlist and inject a playlist start-time offset, then
   attaches AVPlayer to the loopback URL. If proxy standup fails, it falls back to the original
   remote URL. Zero-offset starts skip the proxy; progressive/direct streams skip both.
+- The proxy passes media on as it arrives, because AVPlayer gives up on a segment after 3 seconds
+  without a byte (#822). Playlists are read whole first, since they are rewritten. A failed
+  request is retried only until the first media bytes arrive. After that a failure cuts the
+  player's connection, so a partial segment never looks complete, and a session that went silent
+  is replaced for the next request. A response without a length goes out in chunks. There the
+  proxy cannot notice a server that closes the connection early, because `URLSession` reports such
+  an answer as complete. The Emby and Plex servers checked with the live probes send a length with
+  their segments.
+- When the player reads slowly the upstream request is suspended at about 1 MB unread.
+  `URLSession` ignores that now and then, so at 8 MB the proxy blocks the session's callbacks and
+  moves new requests to another session. Requests already running on the blocked session wait until
+  the player reads on or leaves, or time out after 20 seconds. When the player leaves the request is cancelled. A server
+  that stays silent for 20 seconds fails the request, but only while the proxy waits for it: a
+  paused player costs nothing.
 - Every open of `MediaSessionProxy` owns its own listener, connections, handler tasks and upstream
   `URLSession`. Once `stop(generation:)` returns, no connection is served, no request goes to the
   server, running handlers are cancelled, open connections are closed and the session is
@@ -938,6 +952,28 @@ one. `MediaBrowserPlaybackStartAuthority` records the accepted start for the lif
 - If no start has been accepted yet, whichever session reports next sends it. If the server
   accepted one but its answer was lost, the app cannot know and sends another, which adds a play.
 - Opening the film again or moving to another episode makes a new controller, and so a new play.
+
+### Stopping the session that was replaced (Emby)
+
+Emby times out a session it was never told to stop, about a minute after that session's last report,
+and saves its position. That could undo the position the film was closed at (#810). So before an Emby
+session's first report, `TimelineReporter` sends `Sessions/Playing/Stopped` for each earlier session
+of the viewing that is still open, at that session's own last position. `MediaBrowserReplacedSessions`
+keeps the list. This covers every reopen, because they all report through the same queue.
+
+- The stop holds back reports only, never the stream. A report waits 3 seconds at most. Closing just
+  after a reopen can wait twice, once for the report already under way and once for the final stop.
+- At that limit, or if Emby refuses the stop, the report goes out anyway. The stop is tried again
+  before the next report, three times in all, and once more before the final stop. If none is
+  confirmed, Emby may still save the older position a minute later. It may also handle a stop it
+  answered too late after the final one. The next report corrects either while the film plays, but
+  nothing does after it is closed.
+- A stop adds no play, and the new session's report shows the film as playing again.
+- If the old session was in the last part of the film, the stop marks it watched. The timeout did the
+  same a minute later.
+- Jellyfin gets no such stop. It keeps the newer position without one, and there a stop that arrives
+  late hides the new session. `scripts/live-probe.sh` checks both servers with
+  `emby-replaced-session` and `jellyfin-replaced-session`.
 
 ## Watched state on exit
 

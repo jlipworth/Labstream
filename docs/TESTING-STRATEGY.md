@@ -420,10 +420,11 @@ It ends a hung step with an error, but can't say which test was running.
 
 [Native macOS CI](MACOS-CI.md) uses enrolled, labelled agents. The three pipelines run
 only on manual builds of `main`. Never run fork pull requests on these agents. `macos.yml`
-builds unsigned visionOS and iOS/iPadOS apps and tests PMSKit. `tla.yml` runs the default
+tests PMSKit, builds all four apps unsigned and runs the app-hosted tests on Mac, iPhone and
+Apple TV. [The same script](MACOS-CI.md#check-main-on-a-shared-mac) checks `main` on a shared Mac
+after a batch of merges. `tla.yml` runs the default
 TLA+ tier and drift check with Homebrew `openjdk`. Setting `CODEC_SET` selects `codecs.yml`
-and skips the other two. App-hosted tests, simulator smoke and host Mac smoke remain local
-checks.
+and skips the other two. UI tests, simulator smoke and host Mac smoke remain local checks.
 
 ## Simulator checks
 
@@ -726,6 +727,8 @@ fail a Plex item's lookup while a paused download resumes.
 
 The `…CountsOnePlay…` tests read the play count from Jellyfin and Emby after a track change, a
 quality change, jumps, a start report that the server refused, and Retry. Each viewing must add one play.
+The test with jumps reads the resume position again 70 seconds after closing, because Emby can save an older one when it
+times out a session that a reopened stream left behind.
 They use Amber Coast, Fen Light and Dusk Meridian, and put those films' watch state back afterwards.
 
 On iPhone, iPad and Apple TV they also check that Play and Mark Watched say when an item's details

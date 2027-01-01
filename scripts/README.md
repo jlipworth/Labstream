@@ -126,8 +126,9 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   run `uv run python scripts/check-doc-links.py --site-dir site` to validate the rendered Pages
   links too, then `uv run python scripts/check-docs-mermaid.py` to verify every published Mermaid
   fence rendered. The `--site-dir` check requires the preceding build.
-- `ci-macos-apple-platforms.sh` — native-runner preflight, isolated unsigned
-  visionOS/iOS/iPadOS builds, PMSKit tests, evidence, and cleanup. See
+- `ci-macos-apple-platforms.sh [--platform NAME]` — builds all four apps, runs the PMSKit and
+  app-hosted tests one platform at a time, and ends with one table of results. For CI and for
+  checking `main` on a shared Mac. See
   [`docs/MACOS-CI.md`](../docs/MACOS-CI.md).
 - `native-test-matrix.py` + `native-test-matrix.json` — plan smoke, affected and full
   validation without running tests. Use `--include-working-tree` for uncommitted changes.
@@ -408,7 +409,8 @@ scripts/live-probe.sh --fixtures [probe-name]   # local fixture servers; every p
 - `sidecar-subtitle` — real SRT/VTT fetch and offline parser coverage.
 - `proxy-emby`, `proxy-plex` — the real `MediaSessionProxy` with a plain HTTP client: segments are
   identical through the proxy, and a stop while a segment is being sent or waited for leaves the
-  server with no request. They count requests with their own relay, so the server address must be
+  server with no request. A segment that needs over 4 seconds on a slowed connection must start to
+  arrive within 3 (#822). They count requests with their own relay, so the server address must be
   plain `http`. They end their own conversions and change no watch state. `proxy-plex` also opens
   `PLEX_LIVE_HDR_METADATA_KEY` with a supplied Dolby Vision label. That covers the playlist, not
   Dolby Vision media.
@@ -419,6 +421,11 @@ scripts/live-probe.sh --fixtures [probe-name]   # local fixture servers; every p
   response decoding. Copy `emby-live.env.example`. Timeline acceptance always mutates a TEST
   ACCOUNT resume point and requires both the explicit write opt-in and a distinct offset; the probe
   verifies the write and verifies restoration before reporting PASS.
+- `emby-replaced-session` — reopens a film under a new play session, closes it further on and reads
+  the saved position again 70 seconds later, first without and then with a stop for the replaced
+  session (#810). It also checks that the film shows as playing and counts one play. It needs the write
+  opt-in and a film with no watch state, which it clears again. `jellyfin-replaced-session` checks that
+  Jellyfin keeps the newer position without that stop. Each takes about 75 seconds per case.
 - `emby-trickplay` — GET-only Emby ThumbnailSet/Thumbnail/index.bif trick-play preview probe; copy
   `emby-live.env.example` and follows the same ignored-env-file/VERDICT-SKIP convention.
 

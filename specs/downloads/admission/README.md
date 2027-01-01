@@ -23,6 +23,7 @@ A manually resumed row can still ask for a slot during Pause All. Crashing loses
 | `launchAdmittedStart`, `finishAdmittedStart` | `StartApply`, negotiation, `Finish` | A start that returns without work reaches its supervisor. Refresh outages put first starts back in the queue. |
 | `performInitialStartupReattachIfNeeded` | `Relaunch`, `ExpireLaunchWait`, `LoseReconcileProof`, `Recover` | Controls can be ready before admission opens. Grants and foreground listings wait for the launch scan. |
 | `recoverStaticRangeTransfersAfterForeground` | `ForegroundBegins`, `ForegroundReconciles` | The snapshot excludes waiting and supervised starts on both routes. A subsequent change to the attempt or mutation generation also protects a row. |
+| `parkPlexRetryForSavedServer` | `StartApply`, `StartFindsOtherServer` | Another selected Plex server, before or during the item lookup, parks a static retry. The row waits again and is served once its server is back (#829). An outage stands for the other server. A failed conversion instead stays failed and waits without the deferral limit; this model has no server-prep rows. |
 
 Safety cases use one to three rows, one live-forward slot and `max(1, total - 1)` static slots.
 The pump can grant any maximal eligible set. Separate cases cover a lower cap, an Emby

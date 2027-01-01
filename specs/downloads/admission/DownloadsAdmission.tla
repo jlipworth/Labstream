@@ -11,6 +11,7 @@
 (*   User         UserPause, UserResume, PauseAll, ResumeAll               *)
 (*   Coordinator  Pump (pumpAdmission), BackoffElapsed (the wake timer)    *)
 (*   Supervisor   StartApply, StartSucceeds, StartNoWork, StartFails,      *)
+(*                StartFindsOtherServer,                                   *)
 (*                Finish (finishAdmittedStart)                             *)
 (*   Transfer     TransferCompletes, TransferFails                         *)
 (*   Backend      OutageBegins, OutageEnds                                 *)
@@ -461,17 +462,21 @@ BackoffElapsed(r) ==
 \* The first step of a granted start.  A first start applies admissionGranted
 \* (runFirstStart).  A retry promotes the parked row (retryRecordAsync); a static
 \* row without a backend session is parked or failed instead
-\* (deferStaticRangeResume) and the start returns.
+\* (deferStaticRangeResume) and the start returns.  An outage here also stands
+\* for another selected Plex server: that parks the row even without a
+\* checkpoint (parkPlexRetryForSavedServer, #829).
 StartApply(r) ==
     /\ up /\ phase[r] = "granted"
-    /\ LET s == st[r]
+    /\ \E otherServer \in BOOLEAN :
+       LET s == st[r]
            noSession == sup[r] = "retry" /\ outage /\ r \in StaticRows
            e == IF sup[r] = "first" THEN Ev("admissionGranted")
                 ELSE IF ~noSession THEN EvRetry("freshAttempt")
-                ELSE IF started[r] THEN EvBackendUnavailable("awaitingSession")
+                ELSE IF started[r] \/ otherServer THEN EvBackendUnavailable("awaitingSession")
                 ELSE EvReason("transferFailed", "auth")
            t == Reduce(s, e, NoFacts)
-       IN /\ st' = Upd(st, r, IF IsApplied(t) THEN t.state ELSE s)
+       IN /\ otherServer => noSession
+          /\ st' = Upd(st, r, IF IsApplied(t) THEN t.state ELSE s)
           /\ phase' = Upd(phase, r, IF IsApplied(t) /\ ~noSession
                                        THEN "starting" ELSE "returned")
     /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, recovery, sup, backoff,
@@ -500,6 +505,17 @@ StartNoWork(r) ==
                  IF ~outage \/ FixB67 \/ sup[r] # "first" THEN st[r]
                  \* B67 off: the outage fails the first start.
                  ELSE Apply(st[r], EvReason("transferFailed", "server")))
+    /\ phase' = Upd(phase, r, "returned")
+    /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, recovery, sup, backoff,
+                   deferrals, exempt, pumpFlag, lastSig, timerArmed, held, capHigh, budget>>
+    /\ FgTrack
+
+\* Another Plex server was selected while the row's own server answered the item
+\* lookup.  The retry parks the row (parkPlexRetryForSavedServer, #829).
+StartFindsOtherServer(r) ==
+    /\ up /\ phase[r] = "starting" /\ outage
+    /\ sup[r] = "retry" /\ r \in StaticRows /\ st[r].lifecycle = "admitted"
+    /\ st' = Upd(st, r, Apply(st[r], EvBackendUnavailable("awaitingSession")))
     /\ phase' = Upd(phase, r, "returned")
     /\ UNCHANGED <<started, queuePaused, cap, live, cancelling, outage, up, recovery, sup, backoff,
                    deferrals, exempt, pumpFlag, lastSig, timerArmed, held, capHigh, budget>>
@@ -754,6 +770,7 @@ Next ==
           \/ CancelLands(r)
           \/ BackoffElapsed(r)
           \/ StartApply(r) \/ StartSucceeds(r) \/ StartNoWork(r) \/ Finish(r)
+          \/ StartFindsOtherServer(r)
           \/ \E reason \in {"network", "sourceMissing"} : StartFails(r, reason)
           \/ TransferCompletes(r) \/ TransferFails(r)
 

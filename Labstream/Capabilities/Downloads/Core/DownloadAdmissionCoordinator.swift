@@ -210,6 +210,12 @@ final class DownloadAdmissionCoordinator {
         if isNew { persistOrder() }
     }
 
+    /// What the row waited for is back: it is eligible now, with a full set of retries.
+    func endDeferrals(_ id: String) {
+        requestStates[id]?.eligibleAt = now()
+        requestStates[id]?.deferrals = 0
+    }
+
     func exempt(_ id: String) { pauseExemptions.insert(id) }
     func revokeExemption(_ id: String) { pauseExemptions.remove(id) }
     func revokeAllExemptions() { pauseExemptions.removeAll() }
