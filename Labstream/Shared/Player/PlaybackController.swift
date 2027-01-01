@@ -316,6 +316,9 @@ final class PlaybackController {
     let reconnectWatchdogAuthority = PlaybackReconnectWatchdogAuthority()
     var reconnectInProgress = false
     @ObservationIgnored var reconnectStartedAt: TimeInterval?
+    @ObservationIgnored var reconnectFollowsPlexSeek = false
+    /// The seek hold of the running Plex seek rebuild. A quality or track change ends the connection.
+    @ObservationIgnored var plexSeekHoldGeneration: Int?
     /// What the item had received when the reconnect timer was last set.
     @ObservationIgnored var reconnectBaseline: ReconnectBaseline?
     struct ReconnectBaseline {
@@ -373,6 +376,10 @@ final class PlaybackController {
     /// tap on Pause can otherwise be lost or undone by the later `.readyToPlay` rate reapply.
     /// Keep the user intent here and honor it once the item becomes ready (#40).
     var userWantsPaused = false
+    /// Headphones, a call or the background paused the player. Play, a call that ends and a new stream clear it.
+    @ObservationIgnored var systemPaused = false
+    /// The film stands still because someone or something paused it, not because data is missing.
+    var isPausedOnPurpose: Bool { userWantsPaused || systemPaused }
 
     /// A failed video-copy session can offer an explicitly authorized encode fallback.
     /// The one-shot suppression consumes the failed-copy retry before another media start;
@@ -454,12 +461,29 @@ final class PlaybackController {
     /// Audio-session config + interruption / route-change / background handling (#17, P5).
     /// Activated and observer-registered once per controller lifetime (both idempotent
     /// across a Quality reload); torn down in `stop()`.
-    lazy var audioSession = AudioSessionCoordinator(
-        player: player,
-        shouldContinueOnBackground: { [weak self] in
-            self?.shouldContinueOnBackground() ?? false
+    lazy var audioSession: AudioSessionCoordinator = {
+        let session = AudioSessionCoordinator(
+            player: player,
+            shouldContinueOnBackground: { [weak self] in
+                self?.shouldContinueOnBackground() ?? false
+            }
+        )
+        session.onSystemPause = { [weak self] in self?.pausedBySystem() }
+        session.isStarting = { [weak self] in self?.isStartingStream ?? false }
+        session.onForegroundLost = { [weak self] inBackground in
+            self?.pausedBySystem()
+            if inBackground { self?.keepBackgroundPause() }
         }
-    )
+        session.onSystemResume = { [weak self] in
+            guard let self else { return false }
+            // The viewer paused during the call. Returning true leaves the film alone.
+            guard !self.userWantsPaused else { return true }
+            self.systemPaused = false
+            self.resumeReconnectTimer()
+            return false
+        }
+        return session
+    }()
 
     /// Timeline heartbeats + scrobble reporting to PMS. Spans Quality reloads (its
     /// one-shot scrobble guard deliberately survives a stream rebuild); its readiness
@@ -574,7 +598,7 @@ final class PlaybackController {
     /// Absolute upper bound on how long the scrubber may stay pinned to the seek target. Generous
     /// enough to cover a slow Jellyfin/Emby reopen + prime, short enough that a label can never
     /// look stuck.
-    let maxSeekHoldSeconds: TimeInterval = 12
+    @ObservationIgnored var maxSeekHoldSeconds: TimeInterval = 12 // Tests shorten it.
 
     /// Centralized setter so every set/clear is greppable and consistently logged. Low-volume:
     /// fires once per seek begin/end, not per tick.
@@ -637,11 +661,11 @@ final class PlaybackController {
             // status) — escalate to the visible reconnect path: spinner now, and the
             // existing 20s reconnect watchdog converts a dead rebuild into the Retry/Close
             // overlay. A genuine recovery cancels it at the `.playing` transition.
-            if player.timeControlStatus != .playing, !userWantsPaused, !playbackError.isFailed {
+            if player.timeControlStatus != .playing, !isPausedOnPurpose, !playbackError.isFailed {
                 recordPlaybackDiagnostic("playback.seek_hold_ceiling_escalated", fields: [
                     "target": .millisecondsBucket(target),
                 ])
-                beginReconnectStatus()
+                beginReconnectStatus(afterPlexSeek: plexSeekHoldGeneration == seekHold.generation)
             }
             return
         }
@@ -1175,6 +1199,10 @@ final class PlaybackController {
         refreshVideoNowPlayingMetadata(
             elapsedMillisecondsOverride: initialResumeMsOverride ?? item.viewOffset,
             playbackRateOverride: 0)
+        // `load` installs them again for each item. Until then only the background counts.
+        audioSession.installObservers(isCurrent: { false }, isOpen: { [weak self] in
+            self?.offlinePlaybackClosed == false
+        })
         switch sessionSource {
         case .offline(let session):
             loadLocalFile(session.fileURL)
@@ -1621,7 +1649,7 @@ final class PlaybackController {
     /// still wants playback. Updating speed alone intentionally preserves a paused
     /// player, so explicitly resume only after the completion's authority checks.
     func resumeAfterCompletedSeek(finished: Bool, currentItem: Bool) {
-        guard finished, currentItem, !userWantsPaused else { return }
+        guard finished, currentItem, !isPausedOnPurpose else { return }
         player.play()
         applyPlaybackSpeed()
         refreshVideoNowPlayingMetadata()
@@ -1641,9 +1669,22 @@ final class PlaybackController {
         }
     }
 
+    /// Never pauses a stopped player again. A late report of the last `play()` can set AVPlayer's rate
+    /// back to 1 just after a pause. It corrects that itself after one pause, but not after two.
+    func pausePlayer() {
+        if player.rate != 0 { player.pause() }
+    }
+
+    func pausedBySystem() {
+        systemPaused = true
+        suspendReconnectTimer()
+        updateTransportStatus()
+    }
+
     func requestPause() {
         userWantsPaused = true
-        player.pause()
+        suspendReconnectTimer()
+        pausePlayer()
         transport.setPauseRequested(true)
         updateTransportStatus()
         timeline.report(state: .paused, force: true)
@@ -1655,8 +1696,24 @@ final class PlaybackController {
         refreshVideoNowPlayingMetadata(playbackRateOverride: 0)
     }
 
+    /// The app went to the background. A stream that is being replaced, or hasn't played yet, calls
+    /// Play by itself once it is ready, and only the viewer's own pause stops that. So the pause
+    /// becomes one. Like every background pause it lasts until the viewer presses Play.
+    func keepBackgroundPause() {
+        guard !userWantsPaused, !playbackError.isFailed || failureRetryTask != nil,
+              isStartingStream || isJumpWaiting else { return }
+        requestPause()
+    }
+
+    /// The film hasn't played yet, or its stream is being replaced. Either way Play follows by itself.
+    /// A jump that still waits doesn't count, because the old scene plays on until it starts.
+    var isStartingStream: Bool {
+        restartInFlight || failureRetryTask != nil || !hasObservedPlayback
+    }
+
     func requestPlay() {
         userWantsPaused = false
+        systemPaused = false
         cancelPausedKeepalive(reason: "play")
         transport.setPauseRequested(false)
         recordPlaybackDiagnostic("playback.play_requested", fields: [
@@ -1664,6 +1721,7 @@ final class PlaybackController {
             "item_ready": .bool(player.currentItem?.status == .readyToPlay),
         ])
         player.play()
+        resumeReconnectTimer()
         applyPlaybackSpeed()
         updateTransportStatus()
         refreshVideoNowPlayingMetadata()
@@ -1845,9 +1903,11 @@ final class PlaybackController {
         audioSession.activate()
         // Reinstall for every item so the observer closures capture this item's authority.
         // Removal alone cannot retract a notification whose MainActor continuation is queued.
-        audioSession.reinstallObservers { [weak self] in
+        audioSession.reinstallObservers(isCurrent: { [weak self] in
             self?.isCurrentPlaybackLifecycle(observedPlaybackGeneration) == true
-        }
+        }, isOpen: { [weak self] in
+            self?.offlinePlaybackClosed == false
+        })
         // Forward-buffer tuning (#21 / #43 / #175). Normal remote-HLS VOD playback should keep
         // an airplane-safe cushion. The short buffer is reserved for actual out-of-buffer seek
         // reopens, where Jellyfin may only mint segments around realtime and a deep target can
@@ -1931,7 +1991,7 @@ final class PlaybackController {
                                  itemGeneration: itemGeneration,
                                  observedPlaybackGeneration: observedPlaybackGeneration)
         if userWantsPaused {
-            player.pause()
+            pausePlayer()
             transport.set(paused: true)
         } else {
             player.play()
@@ -2217,7 +2277,7 @@ final class PlaybackController {
                     // resets the player's rate to 1.0, so re-push the user's choice now that the
                     // item is ready — without this a reload would silently drop back to 1.0×.
                     if self.userWantsPaused {
-                        self.player.pause()
+                        self.pausePlayer()
                         self.transport.set(paused: true)
                         self.transport.setPauseRequested(false)
                         self.updateTransportStatus()

@@ -283,6 +283,7 @@ extension PlaybackController {
         if isStalled {
             self.armStallWatchdog()
         } else if status == .playing {
+            if player.timeControlStatus == .playing { self.systemPaused = false }
             self.hasObservedPlayback = true
             if let liveMs = self.rawPlayerClockMs {
                 self.rememberTrustworthyPlaybackPosition(liveMs,
@@ -325,8 +326,10 @@ extension PlaybackController {
 
     // MARK: - Transport status overlay
 
-    func beginReconnectStatus() {
+    /// `afterPlexSeek`: the film reconnects because a Plex seek restarted the stream.
+    func beginReconnectStatus(afterPlexSeek: Bool = false) {
         reconnectInProgress = true
+        reconnectFollowsPlexSeek = afterPlexSeek
         reconnectStartedAt = ProcessInfo.processInfo.systemUptime
         updateTransportStatus()
         armReconnectWatchdog()
@@ -339,15 +342,31 @@ extension PlaybackController {
 
     func endReconnectStatus() {
         reconnectInProgress = false
+        reconnectFollowsPlexSeek = false
+        suspendReconnectTimer()
+        updateTransportStatus()
+    }
+
+    /// Paused time is not waiting time. A paused film stops loading once its buffer is full, which
+    /// looks like a dead stream. Called for every pause, also by headphones, a call or the system.
+    func suspendReconnectTimer() {
         reconnectWatchdogAuthority.end()
         reconnectWatchdogTask?.cancel()
         reconnectWatchdogTask = nil
         reconnectBaseline = nil
-        updateTransportStatus()
     }
 
+    /// Play gives a film that still isn't back the full time again.
+    func resumeReconnectTimer() {
+        guard reconnectInProgress, reconnectWatchdogTask == nil, !playbackError.isFailed else { return }
+        beginReconnectStatus(afterPlexSeek: reconnectFollowsPlexSeek)
+    }
 
     func armReconnectWatchdog() {
+        guard !isPausedOnPurpose else {
+            suspendReconnectTimer()
+            return
+        }
         reconnectWatchdogTask?.cancel()
         // Recovery deliberately replaces the player item after this deadline is armed,
         // so its authority must span playbackGeneration changes.
@@ -363,12 +382,16 @@ extension PlaybackController {
         }
     }
 
-    /// A Jellyfin or Emby stream on a slow connection can need longer than one period to start, so it
-    /// gets another one while data arrives (#863). The limit is the stall timer's, counted from the
+    /// A stream on a slow connection can need longer than one period to start, so it gets another one
+    /// while data arrives: every reopen on Jellyfin and Emby (#863), and a seek on Plex. The limit is the stall timer's, counted from the
     /// start of the reconnect. The stall timer normally acts first and can lower the quality.
-    /// A failed step up doesn't wait: the lower quality worked. Plex keeps its single period, and so
-    /// does a frozen picture while the player says it is playing, which isn't a slow start.
+    /// A failed step up doesn't wait: the lower quality worked. Other Plex reconnects keep their single
+    /// period, and so does a frozen picture while the player says it is playing, which isn't a slow start.
     func handleReconnectTimeout() {
+        guard !isJumpWaiting else { // The jump replaces this stream, and that starts the timer afresh.
+            armReconnectWatchdog()
+            return
+        }
         if undoFailedUpshift() {
             recordPlaybackDiagnostic("playback.reconnect_watchdog_fired", fields: reconnectDataFields())
             return
@@ -376,7 +399,7 @@ extension PlaybackController {
         // The item can be replaced while the timer runs, and a new one counts its data from zero.
         let sameItem = reconnectBaseline?.item === player.currentItem
         let baseline = sameItem ? reconnectBaseline?.received : .init(transferredBytes: 0, loadedEndMs: 0)
-        guard sessionSource.kind == .mediaBrowser, player.currentItem != nil,
+        guard sessionSource.kind == .mediaBrowser || reconnectFollowsPlexSeek, player.currentItem != nil,
               player.timeControlStatus != .playing, let startedAt = reconnectStartedAt,
               PlaybackStallDeadlinePolicy.allowsDeferral(waitingSince: startedAt,
                                                          now: ProcessInfo.processInfo.systemUptime,
@@ -497,7 +520,8 @@ extension PlaybackController {
             source: sessionSource.kind == .offline ? .localFile : .remote,
             isFailed: playbackError.isFailed,
             failureMessage: playbackError.message,
-            isReconnecting: reconnectInProgress,
+            // The card for a reconnect offers only Close, and a paused film needs its Play button.
+            isReconnecting: reconnectInProgress && !isPausedOnPurpose,
             isWaitingForMedia: isWaitingForMedia,
             isPaused: isPaused,
             hasObservedPlayback: hasObservedPlayback
@@ -1550,6 +1574,7 @@ extension PlaybackController {
                                     isEmbyCopyRetry: Bool = false) {
         guard let session = mediaBrowserSession else { return }
         embyCopyReopenRetryUsed = isEmbyCopyRetry
+        systemPaused = false // Only the viewer's own pause outlives the old stream.
         let remoteStreamReopener = session.reopener
         let predecessor = session.backend == .emby ? embyReopenTransactionTail : nil
         beginItemPreparation()
@@ -1570,7 +1595,7 @@ extension PlaybackController {
         // loads can outlive observer teardown. Replacing the item first stops those resource
         // loads from racing with the new playlist.
         removeObservers()
-        player.pause()
+        pausePlayer()
         captionAppearance.stopPreview()
         player.replaceCurrentItem(with: nil)
         // A reconnect that is under way now waits for the new stream. Its old timer could end that one at once.
@@ -1761,6 +1786,7 @@ extension PlaybackController {
             lastPrimedOffsetMs = offsetMs
             // Hold the scrubber on the Plex rebuild target across the restart (GH #110).
             setSeeking(true, targetMs: offsetMs)
+            plexSeekHoldGeneration = seekHold.generation
             stampPlaybackTarget(offsetMs, cause: .plexRebuildTarget)
             recordPlaybackDiagnostic("playback.seek_rebuild_start", fields: [
                 "target": .millisecondsBucket(offsetMs),

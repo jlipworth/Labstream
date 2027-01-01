@@ -329,11 +329,15 @@ Current invariants:
   replaces the player item. It also starts when a stream that holds the playhead on a target hasn't
   played after 12 seconds: every reopen on Jellyfin and Emby, and a seek rebuild on Plex. The
   preparation watchdog starts again while data arrives, so a slow-but-working prime is not
-  false-failed. On Jellyfin and Emby the reconnect watchdog does the same until twice the active stall
-  deadline has passed, which is 90 seconds for a converted film (#863). It looks every 20 seconds, so
-  the error then comes after about 100. Without data it fails after 20 seconds, and another reopen
-  starts it afresh. Plex always gets one period, and so does a frozen picture while the player reports
-  playing. A failed Adaptive Bitrate step up goes back down after the first period.
+  false-failed. On Jellyfin and Emby, and after a seek on Plex, the reconnect watchdog does the same
+  until twice the active stall deadline has passed (#863). That is 90 seconds for a converted film on
+  Jellyfin and Emby, 30 on Plex, and 180 for Original. It looks every 20 seconds, so
+  the error then comes up to 20 seconds later. Without data it fails after 20 seconds, and another reopen
+  starts it afresh. Other Plex reconnects get one period, and so does a frozen picture while the player reports
+  playing. A failed Adaptive Bitrate step up goes back down after the first period. A pause
+  stops the reconnect watchdog, whether the viewer, headphones, a call or the system paused. The player
+  then shows its normal controls instead of "Reconnecting…", and Play gives a film that still isn't back
+  the full time again.
 
 ## Buffering and stalls
 
@@ -657,7 +661,11 @@ half above the hinge; it is never replaced.
 Video pauses on `didEnterBackground`. On iOS a resign-active pauses only after 400 ms and is
 cancelled by `didBecomeActive`, so a transient inactive phase (a fold, Control Center, the start
 of automatic Picture in Picture) does not stall playback; PiP and external playback are honoured
-before pausing. PiP rebinds its content source if a different layer attaches while PiP is
+before pausing. The background pause also holds when the stream is being replaced or hasn't played
+yet: it then counts as the viewer's own, so the new stream doesn't start by itself. A resign-active is
+ignored while no picture plays, on every platform, because an alert, Siri or Control Center would otherwise leave a
+film that never starts. Apple TV and Vision Pro have no 400 ms grace for it. Returning to the app
+doesn't resume. Only the end of a call does, when the system allows it. PiP rebinds its content source if a different layer attaches while PiP is
 inactive, and restoring from PiP returns to the still-presented player.
 
 Diagnostics for judging a fold run from bounded evidence (all `.playback`): `player.geometry_change`

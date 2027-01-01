@@ -94,6 +94,72 @@ struct ReconnectTimerTests {
         #expect(film.controller.playbackError.isFailed)
     }
 
+    // MARK: - Plex seeks
+
+    /// A seek outside the buffer restarts the Plex stream, and after 12 seconds without playback the
+    /// film reconnects, as on the other two servers.
+    @Test("A Plex seek gets more time while data arrives, and none without", arguments: [true, false])
+    func aPlexSeekWaitsForData(arrives: Bool) async throws {
+        let (film, _) = try await reconnectingAfterAPlexSeek(arrives: arrives)
+        defer { film.controller.stop() }
+        film.controller.handleReconnectTimeout()
+        #expect(film.controller.playbackError.isFailed != arrives)
+    }
+
+    @Test("A Plex seek at Original waits up to the stall limit", arguments: [170.0, 181])
+    func thePlexLimitHolds(seconds: Double) async throws {
+        let (film, _) = try await reconnectingAfterAPlexSeek(arrives: true)
+        defer { film.controller.stop() }
+        film.controller.reconnectStartedAt = ProcessInfo.processInfo.systemUptime - seconds
+        film.controller.handleReconnectTimeout()
+        #expect(film.controller.playbackError.isFailed == (seconds > 180))
+    }
+
+    @Test("Another Plex restart isn't ended by the seek's timer")
+    func anotherPlexRestartStartsAfresh() async throws {
+        let (film, _) = try await reconnectingAfterAPlexSeek(arrives: true)
+        defer { film.controller.stop() }
+        let old = try #require(film.controller.reconnectWatchdogTask)
+        film.controller.reload(bitrateKbps: 4_000)
+        #expect(old.isCancelled)
+    }
+
+    @Test("A quality change ends the Plex seek's exception, also before the film reconnects")
+    func aQualityChangeEndsTheException() async throws {
+        let film = try await Film(.plex, adaptive: false)
+        let controller = film.controller, old = controller.player.currentItem
+        defer { controller.stop() }
+        controller.beginFinalTargetRebuild(.init(offsetMs: 600_000, askedByViewer: true))
+        controller.reload(bitrateKbps: 4_000)
+        try #require(await happens {
+            controller.player.currentItem != nil && controller.player.currentItem !== old && !controller.restartInFlight
+        })
+        let media = Media(arrives: true)
+        controller.receivedMediaForTesting = { media.look() }
+        controller.reconnectWatchdogSeconds = 60
+        controller.maxSeekHoldSeconds = 0
+        controller.releaseSeekHoldIfLanded()
+        try #require(controller.reconnectInProgress)
+        controller.handleReconnectTimeout()
+        #expect(controller.playbackError.isFailed, "a Plex quality change got the seek's longer wait")
+    }
+
+    private func reconnectingAfterAPlexSeek(arrives: Bool) async throws -> (Film, Media) {
+        let film = try await Film(.plex, kbps: 0, adaptive: false)
+        let controller = film.controller, old = controller.player.currentItem
+        controller.beginFinalTargetRebuild(.init(offsetMs: 600_000, askedByViewer: true))
+        try #require(await happens {
+            controller.player.currentItem != nil && controller.player.currentItem !== old && !controller.restartInFlight
+        })
+        let media = Media(arrives: arrives)
+        controller.receivedMediaForTesting = { media.look() }
+        controller.reconnectWatchdogSeconds = 60
+        controller.maxSeekHoldSeconds = 0
+        controller.releaseSeekHoldIfLanded()
+        try #require(controller.reconnectInProgress, "the seek never led to a reconnect")
+        return (film, media)
+    }
+
     /// Starts "Reconnecting…", by default with a short timer.
     private func reconnecting(_ server: Server, arrives: Bool = true,
                               every seconds: TimeInterval = 0.1) async throws -> (Film, Media) {

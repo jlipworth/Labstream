@@ -159,7 +159,8 @@ struct AdaptiveBitrateRecoveryTests {
         var requestedKbps: [Int] { reopened.value }
 
         init(_ server: Server, kbps: Int = 8_000, limit: Int? = nil, adaptive: Bool = true,
-             confirmsStop: Bool = true) async throws {
+             confirmsStop: Bool = true,
+             beforeStart: (PlaybackController) -> Void = { _ in }) async throws {
             self.server = server
             route = PlexFixtureRoute(videoDecision: kbps == 0 ? "copy" : "transcode")
             preferences.defaults.set(adaptive, forKey: PlaybackPreferences.Keys.adaptiveBitrateEnabled)
@@ -198,6 +199,7 @@ struct AdaptiveBitrateRecoveryTests {
                 client: PlexClient(session: route.session, identity: identity),
                 maxVideoBitrateKbps: kbps, trackPreferenceDefaults: preferences.defaults)
             if let limit { controller.userSelectedMaxVideoBitrateKbps = limit }
+            beforeStart(controller)
             controller.start()
             try #require(await happens { self.controller.player.currentItem != nil && !self.controller.restartInFlight })
         }
