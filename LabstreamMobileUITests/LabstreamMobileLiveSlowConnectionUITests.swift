@@ -45,7 +45,7 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
     /// first buffers so much that five minutes are too short to run dry.
     @MainActor
     private func watch(_ backend: String, share: Double, resumed: Bool = false, slowFromTheStart: Bool = false,
-                       adaptive: Bool = false, seconds: TimeInterval = Self.watchSeconds) async throws {
+                       adaptive: Bool = false, seconds: TimeInterval? = nil) async throws {
         try await setFaults([], for: backend) // Skips the test at once without the fixture servers.
         try await waitForAQuietMac()
         // Drift Harbor is MPEG-2, so the server always converts it. It starts at 4:00 of 10:00.
@@ -88,7 +88,7 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
             checkpoint("\(backend)-before-slow")
             try await limit(share)
         }
-        let end = Date().addingTimeInterval(seconds)
+        let end = Date().addingTimeInterval(seconds ?? Self.watchSeconds)
         var seen: Set<String> = []
         while Date() < end {
             for (name, element) in [("spinner", spinner), ("card", card), ("failed", app.buttons["playback.retry"].firstMatch)]
