@@ -89,7 +89,8 @@ the position alone. See [TV remote controls](TVOS.md#deterministic-fixtures).
 Just after `play()` on a new song, `AVPlayer.timeControlStatus` can say paused for up to about
 75 ms while `rate` stays 1 and the song starts anyway (#782, measured on macOS). The controller
 therefore treats music as paused only when the status is paused and `rate` is 0, and reads both
-when it applies a change.
+when it applies a change. A call uses the same rule to decide whether music resumes afterwards.
+A pause by the listener, before or during the call, keeps music paused.
 
 A song that can't play is skipped and the next one starts. If music is paused by the listener, a
 call or disconnected headphones, the failed song stays current instead and nothing starts. Play, or

@@ -15,6 +15,7 @@ struct MusicNextTrackPreparationTests {
         let folder: URL
         let model: AppModel
         let player: MusicPlayerController
+        let avPlayer = StatusPlayer()
         let reports = TestLockedBox<[String]>([])
         /// The positions of the pauses reported to Plex, in milliseconds.
         let pauses = TestLockedBox<[Int]>([])
@@ -72,6 +73,7 @@ struct MusicNextTrackPreparationTests {
             let folder = folder, missing = missing, stops = stops, unreachable = unreachable
             player = MusicPlayerController(
                 appModel: model, artworkPipeline: ArtworkPipeline(), addressGate: addressGate,
+                items: MusicItemQueue(player: avPlayer),
                 resolveStream: { track, model in
                     if withoutFile.value.contains(track.ratingKey) {
                         throw MusicStreamResolver.ResolveError.noPlayableFile
@@ -118,6 +120,15 @@ struct MusicNextTrackPreparationTests {
             add(UInt16(2)); add(UInt16(16)); data.append(Data("data".utf8)); add(bytes)
             data.append(Data(count: Int(bytes)))
             return data
+        }
+    }
+
+    /// The real player, except that a test can set the status it reports. The real one disagrees with
+    /// `rate` for some milliseconds only, too briefly to test (#782).
+    private final class StatusPlayer: AVQueuePlayer, @unchecked Sendable {
+        let reported = TestLockedBox<AVPlayer.TimeControlStatus?>(nil)
+        override var timeControlStatus: AVPlayer.TimeControlStatus {
+            reported.value ?? super.timeControlStatus
         }
     }
 
@@ -543,6 +554,64 @@ struct MusicNextTrackPreparationTests {
     }
 
     #if !os(macOS)
+    /// A new song can report paused while it starts (#782). A call then must not end the music for good.
+    @Test func aCallJustAfterASongStartsLetsItPlayOnAfterwards() async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        f.avPlayer.reported.withValue { $0 = .paused }
+        f.player.play(tracks: Fixture.tracks(["a"]), startingAt: 0)
+        try #require(f.avPlayer.rate == 1)
+        pause(f, by: .call)
+        #expect(f.avPlayer.rate == 0, "the call pauses the song")
+        // The system silences the player during a call in any case.
+        f.avPlayer.pause()
+        f.avPlayer.reported.withValue { $0 = nil }
+        #expect(await until { !f.player.isPlaying })
+        endCall(f)
+        #expect(f.avPlayer.rate == 1)
+        #expect(await until { f.player.isPlaying && f.player.elapsedSeconds > 0 })
+    }
+
+    /// The status can also be late after a pause. The listener's pause outlasts a call.
+    @Test(arguments: [AVPlayer.TimeControlStatus.paused, .playing, .waitingToPlayAtSpecifiedRate])
+    func aCallNeverResumesASongTheListenerPaused(status: AVPlayer.TimeControlStatus) async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        f.player.play(tracks: Fixture.tracks(["a"]), startingAt: 0)
+        #expect(await until { f.player.elapsedSeconds > 0 })
+        f.player.togglePlayPause()
+        f.avPlayer.reported.withValue { $0 = status }
+        pause(f, by: .call)
+        f.avPlayer.reported.withValue { $0 = nil }
+        endCall(f)
+        #expect(f.avPlayer.rate == 0)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(f.avPlayer.rate == 0)
+        #expect(!f.player.isPlaying)
+    }
+
+    /// The listener can pause during a call too: before the app shows the call's pause, or after
+    /// pressing Play. The end of the call must not undo that.
+    @Test(arguments: [false, true])
+    func aPauseDuringACallOutlastsIt(afterPlay: Bool) async throws {
+        let f = try Fixture(seconds: 6)
+        defer { f.finish() }
+        f.player.play(tracks: Fixture.tracks(["a"]), startingAt: 0)
+        #expect(await until { f.player.elapsedSeconds > 0 })
+        pause(f, by: .call)
+        if afterPlay {
+            try #require(await until { !f.player.isPlaying })
+            f.player.togglePlayPause()
+        }
+        try #require(f.player.isPlaying)
+        f.player.togglePlayPause()
+        endCall(f)
+        #expect(f.avPlayer.rate == 0)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(f.avPlayer.rate == 0)
+        #expect(!f.player.isPlaying)
+    }
+
     /// Headphones disconnect while a failed song waits. Music must not come out of the speaker.
     @Test(arguments: [true, false])
     func disconnectedHeadphonesDuringTheWaitKeepMusicSilent(moves: Bool) async throws {
