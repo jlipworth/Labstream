@@ -1588,7 +1588,7 @@ extension PlaybackController {
         // loads can outlive observer teardown. Replacing the item first stops those resource
         // loads from racing with the new playlist.
         removeObservers()
-        player.pause()
+        pausePlayer()
         captionAppearance.stopPreview()
         player.replaceCurrentItem(with: nil)
         // A reconnect that is under way now waits for the new stream. Its old timer could end that one at once.

@@ -660,7 +660,9 @@ half above the hinge; it is never replaced.
 Video pauses on `didEnterBackground`. On iOS a resign-active pauses only after 400 ms and is
 cancelled by `didBecomeActive`, so a transient inactive phase (a fold, Control Center, the start
 of automatic Picture in Picture) does not stall playback; PiP and external playback are honoured
-before pausing. PiP rebinds its content source if a different layer attaches while PiP is
+before pausing. The pause also holds when the stream is being replaced or hasn't played yet: it then
+counts as the viewer's own, so the new stream doesn't start by itself. Returning to the app
+doesn't resume. Only the end of a call does, when the system allows it. PiP rebinds its content source if a different layer attaches while PiP is
 inactive, and restoring from PiP returns to the still-presented player.
 
 Diagnostics for judging a fold run from bounded evidence (all `.playback`): `player.geometry_change`

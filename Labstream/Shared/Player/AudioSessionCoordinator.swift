@@ -34,6 +34,8 @@ final class AudioInterruptionResumeAuthority {
 @MainActor
 final class AudioSessionCoordinator {
     // Never called on the Mac.
+    /// The app left the foreground and playback may not go on there.
+    var onBackgroundPause: (@MainActor () -> Void)?
     /// The system, not the listener, paused playback: headphones were disconnected or a call began.
     var onSystemPause: (@MainActor () -> Void)?
     /// A call or other interruption ended and playback may go on. Return true if the owner did that
@@ -51,8 +53,10 @@ final class AudioSessionCoordinator {
     func activate() {}
     func deactivate() {}
     func cancelInterruptionResume() {}
-    func installObservers(isCurrent: @escaping @MainActor () -> Bool = { true }) {}
-    func reinstallObservers(isCurrent: @escaping @MainActor () -> Bool = { true }) {}
+    func installObservers(isCurrent: @escaping @MainActor () -> Bool = { true },
+                          isOpen: (@MainActor () -> Bool)? = nil) {}
+    func reinstallObservers(isCurrent: @escaping @MainActor () -> Bool = { true },
+                            isOpen: (@MainActor () -> Bool)? = nil) {}
     func removeObservers() {}
 }
 #else
@@ -80,6 +84,10 @@ final class AudioSessionCoordinator {
     /// Whether the owner plays, or has stopped its player for a moment but means to play on. Decides
     /// whether playback resumes after a call. Without it, the player's own status does.
     var isPlaying: (@MainActor () -> Bool)?
+
+    /// The app left the foreground and playback may not go on there. The player is already paused, but
+    /// the owner may be about to give it another item.
+    var onBackgroundPause: (@MainActor () -> Void)?
 
     /// Where the app's own lifecycle notices arrive. Tests use their own, so they pause no other player.
     var lifecycleCenter = NotificationCenter.default
@@ -177,8 +185,13 @@ final class AudioSessionCoordinator {
     /// for this coordinator's lifetime. Idempotent: a second call is a no-op, so we never
     /// double-register. All closures hop to the `@MainActor` before touching player state,
     /// satisfying Swift 6 strict concurrency.
-    func installObservers(isCurrent: @escaping @MainActor () -> Bool = { true }) {
+    ///
+    /// `isCurrent` is the authority of one player item. Leaving the foreground concerns the whole
+    /// session instead, also while an item is being replaced, so it asks `isOpen` when that is given.
+    func installObservers(isCurrent: @escaping @MainActor () -> Bool = { true },
+                          isOpen: (@MainActor () -> Bool)? = nil) {
         guard interruptionObserver == nil else { return }
+        let isOpen = isOpen ?? isCurrent
         let center = NotificationCenter.default
 
         interruptionObserver = center.addObserver(
@@ -221,8 +234,8 @@ final class AudioSessionCoordinator {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor in
-                    guard isCurrent() else { return }
-                    self?.handleResignActive(isCurrent: isCurrent)
+                    guard isOpen() else { return }
+                    self?.handleResignActive(isOpen: isOpen)
                 }
             }
 
@@ -242,7 +255,7 @@ final class AudioSessionCoordinator {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor in
-                    guard isCurrent() else { return }
+                    guard isOpen() else { return }
                     self?.cancelPendingResignActivePause(outcome: nil)
                     self?.pauseForBackground(reason: "background")
                 }
@@ -253,9 +266,11 @@ final class AudioSessionCoordinator {
     /// Rebind queued-callback authority for a replacement player item without forgetting
     /// that this session paused for an interruption. An interruption can outlive an item
     /// reload; only full session teardown should discard its eventual resume decision.
-    func reinstallObservers(isCurrent: @escaping @MainActor () -> Bool = { true }) {
+    /// The same goes for a resign-active whose delay is still running.
+    func reinstallObservers(isCurrent: @escaping @MainActor () -> Bool = { true },
+                            isOpen: (@MainActor () -> Bool)? = nil) {
         removeObservers(resetInterruptionState: false)
-        installObservers(isCurrent: isCurrent)
+        installObservers(isCurrent: isCurrent, isOpen: isOpen)
     }
 
     /// Tear down the session/lifecycle observers. Called from the controller's `stop()`
@@ -289,11 +304,13 @@ final class AudioSessionCoordinator {
             lifecycleCenter.removeObserver(didBecomeActiveObserver)
             self.didBecomeActiveObserver = nil
         }
-        pendingResignActivePause?.cancel()
-        pendingResignActivePause = nil
+        if resetInterruptionState {
+            pendingResignActivePause?.cancel()
+            pendingResignActivePause = nil
+        }
     }
 
-    private func handleResignActive(isCurrent: @escaping @MainActor () -> Bool) {
+    private func handleResignActive(isOpen: @escaping @MainActor () -> Bool) {
         guard let delay = Self.resignActivePauseDelay else {
             pauseForBackground(reason: "resign")
             return
@@ -301,7 +318,7 @@ final class AudioSessionCoordinator {
         pendingResignActivePause?.cancel()
         pendingResignActivePause = Task { @MainActor [weak self] in
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let self, isCurrent() else { return }
+            guard !Task.isCancelled, let self, isOpen() else { return }
             self.pendingResignActivePause = nil
             self.pauseForBackground(reason: "resign")
         }
@@ -393,6 +410,7 @@ final class AudioSessionCoordinator {
         if wasPlaying {
             player.pause()
         }
+        onBackgroundPause?()
         recordLifecyclePause(reason: reason, outcome: wasPlaying ? "paused" : "already_paused",
                              wasPlaying: wasPlaying)
     }
