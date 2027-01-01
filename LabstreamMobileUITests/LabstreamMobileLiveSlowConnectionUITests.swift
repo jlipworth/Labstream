@@ -7,7 +7,8 @@ import XCTest
 ///     scripts/playback-freezes.py build/fixture-simulator-check/iphone/app-diagnostics.jsonl
 ///
 /// `scripts/fault_proxy.py` holds every response together to one speed, and the second command counts
-/// the freezes. The test itself only checks that the player opened, so it measures any version of the app.
+/// the freezes. The tests only check that the player opened, so they measure any version of the app. Those
+/// with Adaptive Bitrate on also fail when the film ends with an error or never plays.
 final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
     /// What each server really sends for Drift Harbor at the 8 Mbps setting, measured over 60 seconds of
     /// segments. A synthetic picture needs less than the setting allows, so a limit just below 8 Mbps
@@ -93,6 +94,7 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
         }
         let end = Date().addingTimeInterval(seconds ?? Self.watchSeconds)
         var seen: Set<String> = []
+        var playedSeconds = 0, longestPlayed = 0 // In a row, without the spinner or the buffering card.
         while Date() < end {
             for (name, element) in [("spinner", spinner), ("card", card), ("failed", app.buttons["playback.retry"].firstMatch)]
             where !seen.contains(name) && element.exists {
@@ -100,6 +102,8 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
                 checkpoint("\(backend)-slow-\(name)")
             }
             if seen.contains("failed") { break } // The film has stopped, so there is nothing more to count.
+            playedSeconds = spinner.exists || card.exists ? 0 : playedSeconds + 1
+            longestPlayed = max(longestPlayed, playedSeconds)
             try await Task.sleep(for: .seconds(1))
         }
         checkpoint("\(backend)-slow-end")
@@ -107,6 +111,10 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
         // Leaving the app writes the rest of its log to disk.
         XCUIDevice.shared.press(.home)
         try await Task.sleep(for: .seconds(3))
+        if adaptive { // Lowering the quality has to save the film (#863).
+            XCTAssertFalse(seen.contains("failed"), "the film ended with an error")
+            XCTAssertGreaterThanOrEqual(longestPlayed, 30, "the film never really played")
+        }
     }
 
     /// Starting a simulator keeps the Mac busy for minutes, and that alone can stop a film. The simulator
