@@ -47,7 +47,7 @@ What appears here depends on the active backend.
 | **Rewind on Resume** | When you resume a partly watched title, starts this many seconds earlier than where you stopped: None, 5s, 10s, 15s, 30s, or 60s. | None | All |
 | **Skip Intro** | **Disabled** hides the Skip Intro button, **Manual** shows it, and **Automatic** skips the intro for you. Requires intro markers, which Labstream reads only from Plex. Plex downloads keep them, so the option stays visible while Jellyfin or Emby is active, except on Apple TV, which has no downloads. | Manual | All |
 | **Skip Credits** | Same choices as Skip Intro, for end credits, with the same limits. | Manual | All |
-| **Adaptive Bitrate** | If playback keeps stalling, Labstream may reopen the stream at a lower quality, and step back up after a period of healthy playback. It never goes above your quality setting. | Off | All |
+| **Adaptive Bitrate** | If playback keeps stalling, Labstream may reopen the stream at a lower quality, and step back up after a period of healthy playback. It returns to a quality that failed only when it can measure that the connection is fast enough, or after you change networks. It never goes above your quality setting. | Off | All |
 | **Dolby Vision Signalling (Experimental)** | Tells the server this device can play Dolby Vision, so Dolby Vision titles may be sent without conversion. Experimental; turn it off if Dolby Vision titles look wrong or fail to play. | Off | All |
 | **Show Media in Spotlight & Siri** | Lets titles you browse appear in system search, Siri, and Shortcuts suggestions (Apple TV has no Spotlight index, so on tvOS this governs Siri and App Intents suggestions). Turning it off stops new suggestions and clears Labstream's existing Spotlight entries. | On | All |
 

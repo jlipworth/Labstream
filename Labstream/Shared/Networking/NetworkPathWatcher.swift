@@ -16,11 +16,13 @@ final class NetworkPathWatcher {
 
     /// `onReturn` runs when the app comes back to the foreground, or a Mac wakes. The device may have
     /// joined another network in the meantime that looks the same from here.
-    init(onChange: @escaping @MainActor (NetworkPathSnapshot) -> Void,
+    /// With `comparesOnlyInterfaceInUse`, mobile data appearing beside the same Wi-Fi is no change.
+    init(comparesOnlyInterfaceInUse: Bool = false,
+         onChange: @escaping @MainActor (NetworkPathSnapshot) -> Void,
          onReturn: @escaping @Sendable () -> Void) {
         returnObserver = ReturnObserver(onReturn)
         monitor.pathUpdateHandler = { path in
-            let snapshot = Self.snapshot(of: path)
+            let snapshot = Self.snapshot(of: path, onlyInUse: comparesOnlyInterfaceInUse)
             // The monitor runs on the main queue, so reports arrive here in order.
             MainActor.assumeIsolated { onChange(snapshot) }
         }
@@ -30,8 +32,9 @@ final class NetworkPathWatcher {
     deinit { monitor.cancel() }
 
     /// A VPN shows up as an extra interface. Gateways tell two Wi-Fi networks apart.
-    nonisolated private static func snapshot(of path: NWPath) -> NetworkPathSnapshot {
-        let interfaces = path.availableInterfaces.map { "\($0.name)/\($0.type)" }
+    nonisolated private static func snapshot(of path: NWPath, onlyInUse: Bool) -> NetworkPathSnapshot {
+        // The system lists the interface it prefers first.
+        let interfaces = path.availableInterfaces.prefix(onlyInUse ? 1 : .max).map { "\($0.name)/\($0.type)" }
         let gateways = path.gateways.map { "\($0)" }.sorted()
         return NetworkPathSnapshot(isOnline: path.status != .unsatisfied,
                                    fingerprint: (interfaces + ["|"] + gateways).joined(separator: ","))

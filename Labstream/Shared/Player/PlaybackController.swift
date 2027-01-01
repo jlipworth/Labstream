@@ -422,10 +422,12 @@ final class PlaybackController {
     /// Internal instance override so tests can shorten the settle window while preserving the 500 ms default.
     @ObservationIgnored var finalTargetSettleNanos: UInt64 = PlaybackController.finalTargetSettleNanos
     static let diagnosticSnapshotIntervalSeconds: TimeInterval = 15
+    /// See `watchNetworkForAdaptiveBitrate`.
+    @ObservationIgnored var adaptiveNetworkWatcher: NetworkPathWatcher?
     static let defaultAdaptiveUpshiftBufferSeconds: Double = 45
     static let remoteTranscodeAdaptiveUpshiftBufferSeconds: Double = 10
     var adaptiveBitrateEnabled: Bool {
-        PlaybackPreferences.adaptiveBitrateEnabled()
+        PlaybackPreferences.adaptiveBitrateEnabled(defaults: trackPreferenceDefaults)
     }
     /// Offset we most recently primed via `start.m3u8?offset=...`; suppress nearby programmatic
     /// resume seeks so a rebuild does not immediately schedule another rebuild.
@@ -1190,6 +1192,7 @@ final class PlaybackController {
         onPlaybackEnded = nil
         onPlaybackActive = nil
         offlinePlaybackClosed = true
+        adaptiveNetworkWatcher = nil
         cancelPausedKeepalive(reason: "stop")
         chapterThumbnailPrefetcher.cancel()
         chapterThumbnailCache.removeAll()
@@ -1854,6 +1857,7 @@ final class PlaybackController {
             isEmbyVideoCopyHLS: mediaBrowserSession?.backend == .emby && mediaBrowserVideoCopyEnforced,
             isJellyfinHLS: mediaBrowserSession?.backend == .jellyfin)
         configureAdaptiveBitratePolicy(usesShortRemoteBuffer: bufferingConfig.usesShortRemoteHLSBuffer)
+        watchNetworkForAdaptiveBitrate()
         activeForwardBufferTargetSeconds = bufferingConfig.preferredForwardBufferSeconds
         shortBufferProgress = (0, nil)
         playerItem.preferredForwardBufferDuration = bufferingConfig.preferredForwardBufferSeconds
@@ -2349,6 +2353,7 @@ final class PlaybackController {
                         "recent_error_count": .int(recentSignals.count),
                     ])
                     if self.attemptSessionExpiredReopen(failure, trigger: "error_log") { return }
+                    if self.undoFailedUpshift(failure) { return }
                     self.surfaceFailure(failure)
                     return
                 }

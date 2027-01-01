@@ -132,6 +132,40 @@
       },
       "properties": ["BoundedRestarts"]
     },
+    "Current-UndoUpshift": {
+      "expect": "pass",
+      "constants": {
+        "SessionIds": "{s1, s2, s3, s4}",
+        "MaxGeneration": "9",
+        "MaxUserActions": "0",
+        "AbrRungs": "1",
+        "AbrMaxChanges": "1",
+        "AutoRestartBound": "5",
+        "UserSeeks": "FALSE",
+        "UserPauses": "FALSE",
+        "ResumeSeeks": "FALSE",
+        "UsesProxy": "FALSE",
+        "AutoRecovery": "TRUE"
+      },
+      "properties": ["BoundedRestarts"]
+    },
+    "Current-UndoUpshift-Paused": {
+      "expect": "pass",
+      "constants": {
+        "SessionIds": "{s1, s2, s3}",
+        "MaxGeneration": "7",
+        "MaxUserActions": "1",
+        "AbrRungs": "1",
+        "AbrMaxChanges": "1",
+        "AutoRestartBound": "5",
+        "UserSeeks": "FALSE",
+        "UserPauses": "TRUE",
+        "ResumeSeeks": "FALSE",
+        "UsesProxy": "FALSE",
+        "AutoRecovery": "TRUE"
+      },
+      "properties": ["BoundedRestarts"]
+    },
     "Current-CancelPastCheck": {
       "expect": "pass",
       "constants": {
