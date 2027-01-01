@@ -131,6 +131,9 @@ Commands and limitations: [workflow status and review evidence](../docs/DEVELOPM
   [`docs/MACOS-CI.md`](../docs/MACOS-CI.md).
 - `native-test-matrix.py` + `native-test-matrix.json` — plan smoke, affected and full
   validation without running tests. Use `--include-working-tree` for uncommitted changes.
+  The affected plan also prints an
+  [early check](../docs/TESTING-STRATEGY.md#early-check-of-the-app-tests): a command that runs only
+  the app-hosted suites that use the changed code (`--suite`, found by `affected_suites.py`).
   [Run one lane](../docs/TESTING-STRATEGY.md#run-one-simulator-lane) at a time. Each full
   fixture lane (`iphone-ui-full`, `iphone69-ui-full`, `ipad-ui-full`, `duo-ui-full`,
   `tvos-ui-full` and `visionos-ui-full`) requires its worktree simulator, its

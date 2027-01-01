@@ -153,6 +153,44 @@ manifest and its topology tests in the same change whenever target membership or
 root changes. Git discovery includes deleted paths and both endpoints of renames, including
 working-tree changes when requested; filenames are read with NUL delimiters.
 
+### Early check of the app tests
+
+After the lanes, the `affected` plan names the app-hosted suites that use the changed code and
+prints a command that runs only those. Run it after each fix to find a stale app test early. It
+reads the Swift source as text, so planning works on Linux without Xcode. It keeps no list to
+maintain.
+
+A suite is picked when it, or a helper in its file, names:
+
+- a top-level type or function with changed lines, or
+- a type together with one of its methods or properties that leads to the change. For example, no
+  app test names `DownloadLifecycleReducer`, but many call `DownloadStore.reconcile`, which uses it.
+
+**The early check never replaces the full lanes.** It can miss a suite, for example one that reaches
+the change through two other types or only through an initializer. The plan also says when it can't
+help:
+
+- **Too many:** more than half of the suites match. Run the full lane it names.
+- **No suite found**, listed per file: only the full lanes cover that change. This is normal for
+  project settings, resources and much of the interface code.
+- **Only partly traced:** some changed code has no name to follow, such as an extension of a system
+  type. Suites may be missing.
+
+Suites found on `macos-hosted` are listed there, because that lane needs no simulator. A suite gets a
+second command only if just its iPhone or Apple TV code uses the change. `--changed-file` counts the
+whole file as changed, so it usually picks more suites than a comparison of commits.
+
+`--suite` limits any hosted lane in the same way:
+
+```sh
+scripts/native-test-matrix.py full --run --lane macos-hosted --suite DownloadLifecycleStoreTests
+```
+
+The run uses the same build wrapper as the full lane, with its host lease and time limit. An unknown
+suite, or one that the lane doesn't compile, is refused before the build. Afterwards the result
+bundle must show a passed test in every named suite, because `xcodebuild` also succeeds when a
+filter matches nothing. The bundle is kept at `build/native-test-matrix/<lane>/suites.xcresult`.
+
 ### Server-free UI suites
 
 Use `full` for the complete fixture classes on a device. The `affected` tier keeps the
@@ -215,7 +253,8 @@ applicable named evidence runner. A successful matrix lane alone is not runtime 
 
 ### Time limits for test runs
 
-Every test run that the repository's scripts start on a Mac has time limits. A hung test therefore
+Every test run that the repository's scripts start on a Mac has time limits, and so do the PMSKit
+tests in CI. A hung test therefore
 ends in minutes and gives the Xcode lease back. `scripts/xcodebuild-versioned.sh` applies them to the
 `test` and `test-without-building` actions. The limits without progress and for the whole run come
 from `scripts/limit-test-run.py`, which every script that calls `swift test` also uses.
@@ -371,7 +410,12 @@ Woodpecker provides the repository's default public, portable CI surface:
   to skip when their opt-in environment is absent; the pipeline does not select them as live
   acceptance. XCTest and
   Swift Testing are separate invocations because their combined runner deadlocks under
-  swift-corelibs-foundation; see that pipeline for the exact flags.
+  swift-corelibs-foundation; see that pipeline for the exact flags. Both run through
+  `scripts/limit-test-run.py`, so a hung test is stopped, named and fails the job
+  ([time limits](#time-limits-for-test-runs)).
+
+In these Linux jobs, every other step that downloads something or runs tests is limited with `timeout`.
+It ends a hung step with an error, but can't say which test was running.
 
 [Native macOS CI](MACOS-CI.md) uses enrolled, labelled agents. The three pipelines run
 only on manual builds of `main`. Never run fork pull requests on these agents. `macos.yml`
@@ -564,6 +608,12 @@ small manifest. Media, server states and tokens stay in `~/.cache/labstream/fixt
 library that differs from the manifest. Item IDs, tokens and exact file bytes can differ between
 machines, so tests must look items up instead of hard-coding IDs. After an intended change to the
 media or an image, run `reset`, review `verify`, then record it with `verify --update`.
+
+`status` calls a server outdated when its media, image or setup would come out differently today. The
+media part is a dry run of the generator with each encode replaced by its FFmpeg command and inputs, so
+a new film or generation step counts by itself. The setup part follows the setup functions to every
+function and constant they use, and an edited comment in one of those counts too, for every server that
+shares it. Container names, CPU limits, cleanup and timeouts don't count, so changing them never asks for a new `up`.
 
 Debug and PerformanceAudit builds open a session directly with the arguments from
 `scripts/fixture-servers.py launch-args plex|jellyfin|emby`. The app accepts them only for loopback

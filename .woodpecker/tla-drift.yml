@@ -10,7 +10,9 @@ steps:
   - name: tla-drift
     image: python:3.12-slim
     commands:
-      - apt-get update && apt-get install -y --no-install-recommends git
+      # Every step that uses the network has a time limit, so a hang fails instead of waiting.
+      - timeout -k 10 300 apt-get update
+      - timeout -k 10 300 apt-get install -y --no-install-recommends git
       - rm -rf /var/lib/apt/lists/*
       # Compare against the branch this pull request targets, not always main: a PR into a
       # release or stacked branch must be measured from that branch. Woodpecker sets
@@ -22,5 +24,6 @@ steps:
       - git check-ref-format "refs/heads/$$TARGET"
       # Woodpecker clones shallowly by default; a shallow PR clone may have no merge base
       # with the target branch, so deepen it before computing the range.
-      - if [ "$$(git rev-parse --is-shallow-repository)" = true ]; then git fetch --no-tags --unshallow origin "+refs/heads/$$TARGET:refs/remotes/origin/$$TARGET"; else git fetch --no-tags origin "+refs/heads/$$TARGET:refs/remotes/origin/$$TARGET"; fi
-      - python scripts/check-tla-drift.py "origin/$$TARGET...HEAD"
+      - if [ "$$(git rev-parse --is-shallow-repository)" = true ]; then timeout -k 10 300 git fetch --no-tags --unshallow origin "+refs/heads/$$TARGET:refs/remotes/origin/$$TARGET"; else timeout -k 10 300 git fetch --no-tags origin "+refs/heads/$$TARGET:refs/remotes/origin/$$TARGET"; fi
+      # Woodpecker's clone is partial, so this can still download missing objects.
+      - timeout -k 10 300 python scripts/check-tla-drift.py "origin/$$TARGET...HEAD"
