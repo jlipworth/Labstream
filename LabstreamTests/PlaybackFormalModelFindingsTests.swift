@@ -1481,7 +1481,7 @@ private final class EventLog {
 
 /// Records every Plex control-plane request a controller sends and can hold the responses of
 /// chosen kinds until released, so a test can put a start or stop "on the wire".
-private final class PlexFixtureRoute: @unchecked Sendable {
+final class PlexFixtureRoute: @unchecked Sendable {
     enum Kind: Hashable, Sendable { case decision, start, stop, ping, subtitleSelection, audioSelection, playbackInfo, other }
     enum Phase: Sendable { case began, answered, cancelled, failed }
     struct Event: Sendable {
@@ -1499,6 +1499,7 @@ private final class PlexFixtureRoute: @unchecked Sendable {
     /// HTTP statuses of the other kinds, 200 unless set.
     let statuses = TestLockedBox<[Kind: Int]>([:])
     let transportFailure = TestLockedBox(URLError.Code.notConnectedToInternet)
+    private let refusals = TestLockedBox<[Kind: Int]>([:])
     private let videoDecision: String
     private let holding = TestLockedBox<Set<Kind>>([])
     private let failing = TestLockedBox<Set<Kind>>([])
@@ -1538,6 +1539,8 @@ private final class PlexFixtureRoute: @unchecked Sendable {
         }
     }
 
+    /// Only the next request of this kind gets this status.
+    func refuseNext(_ kind: Kind, with status: Int) { refusals.withValue { $0[kind] = status } }
     func hold(_ kinds: Set<Kind>) { holding.withValue { $0 = kinds } }
     /// Requests of these kinds fail at once with a transport error, as with no network.
     func fail(_ kinds: Set<Kind>) { failing.withValue { $0 = kinds } }
@@ -1604,7 +1607,8 @@ private final class PlexFixtureRoute: @unchecked Sendable {
         case .stop, .ping, .subtitleSelection, .audioSelection, .other: "{}"
         }
         let kind = Self.kind(of: request)
-        let status = kind == .stop ? stopStatus.value : statuses.value[kind] ?? 200
+        let refusal = refusals.withValue { $0.removeValue(forKey: kind) }
+        let status = refusal ?? (kind == .stop ? stopStatus.value : statuses.value[kind] ?? 200)
         return (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
                                 headerFields: nil)!, Data(body.utf8))
     }

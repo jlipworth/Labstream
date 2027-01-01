@@ -712,6 +712,31 @@ Fail(c) ==
     /\ item[c] = "attached" \/ task[c] # NoTask
     /\ SurfaceFailure(c, FALSE)
 
+\* applyAdaptiveBitrateDecision with a lower rung.
+AbrDownshift(c) ==
+    /\ RestartCore(c, FALSE)
+    /\ PlanReset(c)
+    /\ startupArmed' = Upd(startupArmed, c, TRUE)
+    /\ rung' = Upd(rung, c, rung[c] - 1)
+    /\ abrLeft' = Upd(abrLeft, c, abrLeft[c] - 1)
+    /\ autoRun' = Upd(autoRun, c, autoRun[c] + 1)
+    /\ UNCHANGED breach
+    /\ UNCHANGED <<failed, paused, latch, retryGen, userLeft>>
+
+\* undoFailedUpshift (#821): a stream the app raised by itself fails, or its
+\* negotiation does, and the app goes back down instead of showing the
+\* error.  The code allows it once, soon after an upshift.  Here any
+\* failure may take it while a change is left.  A task that reports its own
+\* failure stays in `unwinding` until it returns.
+UndoUpshift(c) ==
+    /\ UNCHANGED expiryVars
+    /\ AutoRecovery /\ EnvFails
+    /\ life[c] = "open"
+    /\ ~failed[c]
+    /\ item[c] = "attached" \/ task[c] # NoTask
+    /\ rung[c] > 0 /\ abrLeft[c] > 0
+    /\ AbrDownshift(c)
+
 \* handleStallTimeout: a downshift while the adaptive-bitrate policy has a
 \* lower rung and a change left in its window (intent adaptiveBitrate),
 \* then the Retry overlay.
@@ -722,14 +747,7 @@ StallWatchdog(c) ==
     /\ item[c] = "attached"
     /\ ~failed[c] /\ ~paused[c]
     /\ IF rung[c] > 0 /\ abrLeft[c] > 0
-       THEN /\ RestartCore(c, FALSE)
-            /\ PlanReset(c)
-            /\ startupArmed' = Upd(startupArmed, c, TRUE)
-            /\ rung' = Upd(rung, c, rung[c] - 1)
-            /\ abrLeft' = Upd(abrLeft, c, abrLeft[c] - 1)
-            /\ autoRun' = Upd(autoRun, c, autoRun[c] + 1)
-            /\ UNCHANGED breach
-            /\ UNCHANGED <<failed, paused, latch, retryGen, userLeft>>
+       THEN AbrDownshift(c)
        ELSE SurfaceFailure(c, FALSE)
 
 \* attemptStartupDeadlineRetry: one reopen per armed allowance, then the
@@ -1176,7 +1194,7 @@ Next ==
           \/ Retry(c) \/ RetryProceeds(c) \/ RetryBails(c)
           \/ Close(c) \/ CloseDetach(c)
           \/ Fail(c) \/ NegotiateFails(c)
-          \/ StallWatchdog(c) \/ StartupDeadline(c) \/ AbrSwitch(c)
+          \/ StallWatchdog(c) \/ StartupDeadline(c) \/ AbrSwitch(c) \/ UndoUpshift(c)
           \/ ObservePlaying(c) \/ SessionExpiredReopen(c) \/ HealthyHeartbeat(c)
           \/ ReadyToPlay(c) \/ SeekSettle(c) \/ RestartSpacingElapsed(c)
           \/ SeekLanded(c) \/ ScrubberTick(c)

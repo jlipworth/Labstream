@@ -416,6 +416,7 @@ extension PlaybackController {
         recordPlaybackDiagnostic("playback.item_preparation_watchdog_fired", fields: [
             "resume": .millisecondsBucket(currentResumeMs),
         ])
+        if undoFailedUpshift() { return }
         NSLog("PlaybackController: item preparation watchdog timed out, surfacing failure (#33 first start)")
         surfaceFailure(ReconnectTimeoutError())
     }
@@ -670,7 +671,8 @@ extension PlaybackController {
     /// Surface a playback failure to the UI. No silent auto-retry: a failed PMS stream must not
     /// become a hidden restart loop that can hammer the server. Retry is an explicit user action.
     /// The only automatic reopens are Emby's one-shot copy fallback and copy reopen retry, the
-    /// startup-deadline one-shot, and the Plex session-expiry one-shot (`attemptSessionExpiredReopen`).
+    /// startup-deadline one-shot, the Plex session-expiry one-shot (`attemptSessionExpiredReopen`),
+    /// and the way back from a failed Adaptive Bitrate upshift (`undoFailedUpshift`).
     func handlePlaybackFailure(_ error: Error?,
                                        source: PlaybackFailureSource = .playerFailure,
                                        playerItem: AVPlayerItem? = nil,
@@ -696,6 +698,7 @@ extension PlaybackController {
         })
         if observedFailure.code == .serverHTTP || observedFailure.code == .backendUnsupported {
             if attemptSessionExpiredReopen(observedFailure, trigger: source.rawValue) { return }
+            if undoFailedUpshift(observedFailure) { return }
             surfaceFailure(observedFailure)
             return
         }
@@ -742,6 +745,8 @@ extension PlaybackController {
         // don't surface over it. `suppressDirectPlayProbe` stays set until that rebuild's
         // `startStreaming` consumes it, well before any new item could fail.
         if suppressDirectPlayProbe { return }
+        // Before the startup-deadline retry, which would ask for the same quality again.
+        if undoFailedUpshift(observedFailure) { return }
         // GH #196: startup-deadline failures also arrive HERE on the MediaBrowser lanes —
         // there the item genuinely flips `.failed` with the CoreMedia code (seen live: an
         // Emby transcode reopen at a deep offset died with -12889 "No response for media
@@ -846,6 +851,7 @@ extension PlaybackController {
             "resume": .millisecondsBucket(currentResumeMs),
         ])
         if attemptEmbyVideoCopyFallback() { return }
+        if undoFailedUpshift() { return }
         NSLog("PlaybackController: reconnect watchdog timed out, surfacing failure (#33)")
         surfaceFailure(ReconnectTimeoutError())
     }
@@ -950,6 +956,7 @@ extension PlaybackController {
             fields["dv_guard"] = .bool(true)
             recordPlaybackDiagnostic("playback.dv_guard_watchdog_fired", fields: fields)
         }
+        if undoFailedUpshift() { return }
         NSLog("PlaybackController: DV guard first-frame deadline expired, surfacing failure (#196)")
         surfaceFailure(PlaybackFailure(code: .mediaDeliveryTimeout))
     }
@@ -1158,6 +1165,7 @@ extension PlaybackController {
     func handleStartupVariantAbandonment(_ playerItem: AVPlayerItem) {
         guard !playbackError.isFailed else { return }
         let codes = Self.startupDeadlineCodes(in: playerItem)
+        if undoFailedUpshift() { return }
         if attemptStartupDeadlineRetry(codes: codes, trigger: "error_log") { return }
         if AppDiagnostics.isEnabled {
             diagnostics.sample(player: player)
@@ -1216,6 +1224,34 @@ extension PlaybackController {
         return applyAdaptiveBitrateDecision(decision, baseFields: baseFields())
     }
 
+    /// The app raised the quality by itself, so when the raised stream fails or the server refuses it,
+    /// the app goes back down instead of showing the error (#821). The policy allows this once per
+    /// upshift, and never for Original. A lower quality can't solve a sign-in problem, and an
+    /// unconfirmed Emby stop must not be followed by another stream.
+    func undoFailedUpshift(_ failure: PlaybackFailure? = nil) -> Bool {
+        guard adaptiveBitrateEnabled, supportsQualityReload, maxVideoBitrateKbps > 0, !playbackError.isFailed,
+              failure?.code != .authenticationRequired, failure?.code != .priorSessionStopUnconfirmed,
+              ![401, 403].contains(failure?.httpStatus),
+              let decision = adaptiveBitratePolicy.recordStreamFailure(
+                now: ProcessInfo.processInfo.systemUptime,
+                currentKbps: maxVideoBitrateKbps,
+                userSelectedMaximumKbps: userSelectedMaxVideoBitrateKbps) else { return false }
+        return applyAdaptiveBitrateDecision(decision, baseFields: runtimeSnapshotFields())
+    }
+
+    /// Lets the policy forget failed qualities when the device joins another network. Runs only for
+    /// streams, and only while the setting is on when a stream loads.
+    func watchNetworkForAdaptiveBitrate() {
+        guard adaptiveBitrateEnabled, supportsQualityReload else {
+            adaptiveNetworkWatcher = nil
+            return
+        }
+        guard adaptiveNetworkWatcher == nil else { return }
+        adaptiveNetworkWatcher = NetworkPathWatcher(
+            comparesOnlyInterfaceInUse: true,
+            onChange: { [weak self] in self?.adaptiveBitratePolicy.networkChanged($0) }, onReturn: {})
+    }
+
     func maybeAdaptBitrateAfterHealthyPlayback() {
         guard adaptiveBitrateEnabled else { return }
         guard supportsQualityReload, !playbackError.isFailed, !userWantsPaused,
@@ -1266,6 +1302,8 @@ extension PlaybackController {
               StreamingQuality.label(kbps: previousActiveKbps),
               StreamingQuality.label(kbps: decision.targetKbps))
 
+        // The timer of an earlier reconnect must not end the replacement, which has its own.
+        endReconnectStatus()
         applyAdaptiveMaxVideoBitrateKbps(decision.targetKbps)
         restartAtCurrentPosition(offsetMs: resumeMs,
                                  bitrateKbps: decision.targetKbps,
@@ -1445,7 +1483,7 @@ extension PlaybackController {
             case .resetFinalTarget:
                 finalTargetRebuildPolicy.reset(restoringUnattendedAllowance: intent.isAskedByViewer)
             case .resetAdaptiveBitrate:
-                adaptiveBitratePolicy.reset()
+                adaptiveBitratePolicy.resetForRetry()
             case .rearmStartupDeadlineRetry:
                 // Every existing intentional restart re-arms the GH #196 one-shot allowance.
                 startupDeadlineRetryAttempted = false
@@ -1642,6 +1680,7 @@ extension PlaybackController {
                     "target": .millisecondsBucket(offsetMs),
                 ])
                 NSLog("PlaybackController: remote stream reopen failed (%@)", Self.safeErrorSummary(error))
+                if self.undoFailedUpshift(PlaybackFailure.classify(error)) { return }
                 self.surfaceFailure(error)
             }
         }

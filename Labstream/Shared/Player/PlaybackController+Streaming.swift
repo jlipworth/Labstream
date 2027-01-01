@@ -361,13 +361,16 @@ extension PlaybackController {
                 recordTranscodeDiagnostic("transcode.decision", fields: decisionDiagnosticFields(response))
                 if case .unsupported(let code) = response.decision, code >= 0 {
                     recordTranscodeDiagnostic("transcode.unsupported", fields: decisionDiagnosticFields(response))
-                    surfaceFailure(PlaybackFailure(code: .backendUnsupported, backendDecision: code))
+                    let failure = PlaybackFailure(code: .backendUnsupported, backendDecision: code)
+                    if undoFailedUpshift(failure) { return }
+                    surfaceFailure(failure)
                     return
                 }
             } catch {
                 guard !Task.isCancelled, generation == playbackGeneration else { return }
                 let failure = PlaybackFailure.classify(error)
                 if failure.code != .unknown {
+                    if undoFailedUpshift(failure) { return }
                     surfaceFailure(failure)
                     return
                 }

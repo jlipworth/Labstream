@@ -24,7 +24,7 @@ List all configs with `scripts/check-tla-specs.sh --list --deep specs/playback/j
 
 - `Current-*`, `Deep-BackToBack`, `Liveness-*`, `Faithful-*` (reproducing #530, #531, #539, and `94a9ca4e`), `Mutant-*`.
 - **Open findings (none reproduced against a live server; each has a `Finding-*.cfg`):**
-  - **Unconditional:** `Finding-ThirdEncoder*` (no transaction tail allows overlapping quick reopens), `Finding-DeferredStopNotJoined` (deferred stop task is unjoined by `stop()`/`retry()`), and `Finding-StopNoJoin`.
+  - **Unconditional:** `Finding-ThirdEncoder*` (no transaction tail allows overlapping quick reopens; since #821 the app can cause one itself when a raised Adaptive Bitrate stream fails within about two seconds), `Finding-DeferredStopNotJoined` (deferred stop task is unjoined by `stop()`/`retry()`), and `Finding-StopNoJoin`.
   - **Conditional on server ID reuse / late-stop delivery (#536):** `Finding-DeferredStopUnfenced*`, `Finding-RejectedStopKillsReusedId`, `Finding-RetryAfterTimedOutRejectStop-ReusedId`, `Finding-RetryRestopDoesNotFence-ReusedId`, `Finding-RetryRestopKillsOtherPlayback`, `Finding-BackToBackStaleStop`, and `Finding-SameIdSkipLeavesPrior`.
 
 `Current-ConsentLateStop` allows one user action and no quick reopen. A quality change during the

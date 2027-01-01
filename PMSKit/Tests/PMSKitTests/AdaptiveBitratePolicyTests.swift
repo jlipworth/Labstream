@@ -112,7 +112,9 @@ private let fastConfig = AdaptiveBitratePolicy.Configuration(
     #expect(policy.recordHealthyPlayback(now: 65, currentKbps: 4_000, userSelectedMaximumKbps: 8_000,
                                          bufferedAheadSeconds: 60, likelyToKeepUp: true,
                                          observedBitrateKbps: 20_000)?.direction == .up)
-    #expect(policy.recordStall(now: 70, currentKbps: 8_000, userSelectedMaximumKbps: 8_000) == nil)
+    // A failed step up is undone at once (#821), and then the ordinary limits apply again.
+    #expect(policy.recordStall(now: 70, currentKbps: 8_000, userSelectedMaximumKbps: 8_000)?.targetKbps == 4_000)
+    #expect(policy.recordStall(now: 75, currentKbps: 4_000, userSelectedMaximumKbps: 8_000) == nil)
 }
 
 @Test func automaticChangesRespectLowerAndUserSelectedUpperBounds() {
