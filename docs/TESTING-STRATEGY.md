@@ -756,7 +756,10 @@ Each server has a `…SlowConnection` test at 90% of the speed the film needs an
 75%. They start with speed to spare, because on a slow start AVPlayer first buffers more than five minutes
 can use up. `testEmbyResumesOnASlowConnection` resumes a film through the app's local playback proxy instead.
 
-The tests measure and don't judge: a pass only means that the player opened. `playback-freezes.py` reads the
+The tests measure and don't judge: a pass only means that the player opened. The `…AdaptiveBitrate` tests
+also fail when the film ends with an error, or when the time shown in the player never advances for 30
+seconds in a row. They don't check the picture or that the quality was lowered, so look at the screenshots
+and the log too. `playback-freezes.py` reads the
 app's diagnostic log and lists each freeze, any automatic quality change and any failure, for each launch in
 the log. The last launch is the newest. The next run deletes the results folder, so copy it first.
 

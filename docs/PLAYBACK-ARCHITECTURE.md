@@ -326,8 +326,14 @@ Current invariants:
 - Preparation and reconnect watchdogs are each 20 seconds. The preparation watchdog covers
   attach after a poisoned `start.m3u8` that produces neither an AVPlayer failure nor a useful
   `timeControlStatus` transition. The reconnect watchdog covers in-flight recovery that
-  replaces the player item. Both are progress-deferred so a slow-but-working prime is not
-  false-failed.
+  replaces the player item. It also starts when a stream that holds the playhead on a target hasn't
+  played after 12 seconds: every reopen on Jellyfin and Emby, and a seek rebuild on Plex. The
+  preparation watchdog starts again while data arrives, so a slow-but-working prime is not
+  false-failed. On Jellyfin and Emby the reconnect watchdog does the same until twice the active stall
+  deadline has passed, which is 90 seconds for a converted film (#863). It looks every 20 seconds, so
+  the error then comes after about 100. Without data it fails after 20 seconds, and another reopen
+  starts it afresh. Plex always gets one period, and so does a frozen picture while the player reports
+  playing. A failed Adaptive Bitrate step up goes back down after the first period.
 
 ## Buffering and stalls
 
