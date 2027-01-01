@@ -27,7 +27,7 @@
 (*            UpstreamConnection.open), FetchOk, FetchFail (open's catch,  *)
 (*            on the connection actor), Rotate (SessionBox.rotate and the  *)
 (*            retry), FetchFail2, StartBody and BodyEnds (media is passed  *)
-(*            on as it arrives), PlayerLeaves (watchForHangUp)             *)
+(*            on as it arrives), BodyBlocks, PlayerLeaves                *)
 (*                                                                         *)
 (* A standUpLoopback call is an attempt o in 1..MaxOpens.  Its listener,   *)
 (* its UpstreamConnection and the handlers that listener accepts are       *)
@@ -511,6 +511,16 @@ BodyEnds(i) ==
              /\ UNCHANGED <<boxValid, deadGens, busy>>
     /\ HUnchanged /\ UNCHANGED ghostVars
 
+\* The player has stopped reading and a suspend had no effect: the blocked session is replaced for
+\* later requests, without using the budget.  This body stays on it.
+BodyBlocks(i) ==
+    /\ hs[i].pc = "body"
+    /\ LET k == Slot(hs[i].o) IN
+       /\ boxValid[k]
+       /\ boxGen[k] = hs[i].g
+       /\ boxGen' = [boxGen EXCEPT ![k] = @ + 1]
+    /\ HUnchanged /\ UNCHANGED <<hs, boxValid, deadGens, budget, busy, ghostVars>>
+
 \* The player closes its connection while its handler runs: the handler's Task is cancelled, as by
 \* a stop, but the proxy stays open.
 PlayerLeaves(i) ==
@@ -595,7 +605,7 @@ Next ==
     \/ \E g \in stops : DeliverStop(g)
     \/ \E k \in Attempts : QueueStep(k)
     \/ \E o \in Attempts : ListenerReady(o) \/ ListenerFails(o) \/ Accept(o)
-    \/ \E i \in 1..Len(hs) : HandlerProgress(i) \/ PlayerLeaves(i)
+    \/ \E i \in 1..Len(hs) : HandlerProgress(i) \/ PlayerLeaves(i) \/ BodyBlocks(i)
 
 Spec == Init /\ [][Next]_vars
 

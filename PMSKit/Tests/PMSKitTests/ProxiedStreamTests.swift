@@ -145,6 +145,51 @@ struct ProxiedStreamPauseTests {
         #expect(count == size)
     }
 
+    /// `URLSession` ignores a suspend about once in 1500 stalls. Here it ignores every one.
+    @Test("A paused player stays within the hard limit when suspending has no effect", arguments: [true, false])
+    func hardLimit(playerReturns: Bool) async throws {
+        let piece = Data(repeating: 7, count: 1 << 20), pieces = 64
+        let sent = TestLockedBox(0)
+        let origin = LoopbackOrigin()
+        let port = try await origin.start { head in
+            guard head.target == "/0.ts" else {
+                return HTTPResponse(status: 200, reason: "OK", headers: [], body: Data("other".utf8))
+            }
+            return HTTPResponse(status: 200, reason: "OK", headers: [("Content-Type", "video/mp2t")], body: Data(),
+                                rest: HTTPBodyRest(length: pieces * piece.count, next: {
+                                    sent.withValue { count in
+                                        guard count < pieces else { return nil }
+                                        count += 1
+                                        return piece
+                                    }
+                                }, cancel: {}))
+        }
+        defer { origin.stop() }
+        let observer = InvalidationObserver()
+        let box = SessionBox(config: PlexSessionConfiguration.mediaUpstream(), delegate: observer, canSuspend: false)
+        let base = URL(string: "http://127.0.0.1:\(port)")!
+        let first = box.makeAttempt()
+        let stream = try await first.start(URLRequest(url: base.appendingPathComponent("0.ts")), true)
+        var count = try #require(try await stream.next()).count
+
+        // Blocking moves new requests to another session, so this one is not held up.
+        #expect(await eventually(timeout: .seconds(15)) { box.makeAttempt().generation > first.generation })
+        let (other, _) = try await box.makeAttempt().fetch(URLRequest(url: base.appendingPathComponent("1.ts")))
+        #expect(other == Data("other".utf8))
+        try await Task.sleep(for: .seconds(1))
+        #expect(sent.value < pieces / 2, "\(sent.value) of \(pieces) MB left the server")
+
+        if playerReturns {
+            while let piece = try await stream.next() { count += piece.count }
+            #expect(count == pieces * piece.count)
+        } else {
+            stream.cancel()
+        }
+        #expect(await eventually { origin.openConnectionCount == 0 })
+        box.close()
+        #expect(await eventually { observer.count == 2 && observer.distinctSessions == 2 })
+    }
+
     @Test("A server that goes silent times out, before the answer or in the middle", arguments: [true, false])
     func silentServer(afterFirstBytes: Bool) async throws {
         let gate = ControlledAsyncCall<Int, Void>()

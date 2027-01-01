@@ -411,6 +411,7 @@ final class SessionBox: UpstreamTransport, @unchecked Sendable {
     private let delegate: URLSessionDelegate?
     #if DEBUG
     private let rejectRedirects: Bool
+    private let canSuspend: Bool
     #endif
     private let lock = NSLock()
     /// Nil once closed.
@@ -418,7 +419,10 @@ final class SessionBox: UpstreamTransport, @unchecked Sendable {
     private var generation = 0
 
     #if DEBUG
-    init(config: URLSessionConfiguration, delegate: URLSessionDelegate?, rejectRedirects: Bool = false) {
+    /// `canSuspend` is false only in tests, to act as a `URLSession` that ignores every suspend.
+    init(config: URLSessionConfiguration, delegate: URLSessionDelegate?, rejectRedirects: Bool = false,
+         canSuspend: Bool = true) {
+        self.canSuspend = canSuspend
         (self.config, silenceLimit) = Self.untimed(config)
         self.delegate = delegate
         self.rejectRedirects = rejectRedirects
@@ -458,13 +462,18 @@ final class SessionBox: UpstreamTransport, @unchecked Sendable {
     /// request is cancelled with the caller. Throws `.cancelled` without making a task if that
     /// session was already replaced or closed.
     private func start(_ request: URLRequest, generation: Int, followsRedirects: Bool) async throws -> UpstreamStream {
-        let receiver = StreamReceiver(followsRedirects: followsRedirects, silenceLimit: silenceLimit)
+        #if !DEBUG
+        let canSuspend = true
+        #endif
+        // A blocked receiver holds up everything on its session, so new requests get another one.
+        let receiver = StreamReceiver(followsRedirects: followsRedirects, silenceLimit: silenceLimit,
+                                      canSuspend: canSuspend) { [weak self] in self?.rotate(ifCurrent: generation) }
         var request = request
         request.timeoutInterval = Self.noLimit
         let response = try await withTaskCancellationHandler {
             let started = lock.withLock { [request] () -> Bool in
                 guard let session, generation == self.generation else { return false }
-                return receiver.start { session.dataTask(with: request) }
+                return receiver.start(on: session.delegateQueue) { session.dataTask(with: request) }
             }
             guard started else { throw URLError(.cancelled) }
             return try await receiver.head()
@@ -506,16 +515,27 @@ final class SessionBox: UpstreamTransport, @unchecked Sendable {
 /// Receives one response and hands its body to one reader. When the reader falls behind, the request
 /// is suspended, so a slow player slows the server down instead of filling memory.
 ///
+/// `URLSession` sometimes ignores a suspend and downloads on to the end: in 34 of 1500 stalls when
+/// suspending inside the callback and resuming from the reader, in 1 of 1500 when both go through the
+/// delegate queue as here (#822). So there is a hard limit too, at which the callback blocks.
+///
 /// The session calls the delegate methods on its serial queue and always ends with
 /// `didCompleteWithError`.
 private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     /// Unread bytes that suspend the request. What the system has already read still arrives.
     private static let highWater = 1 << 20
+    /// Unread bytes that block the delegate queue, far above what arrives after a suspend that worked.
+    private static let hardLimit = 8 << 20
 
     private let followsRedirects: Bool
     private let silenceLimit: TimeInterval
+    private let canSuspend: Bool
+    private let onBlock: @Sendable () -> Void
     private let lock = NSLock()
+    private let room = DispatchSemaphore(value: 0)
+    private var queue: OperationQueue?
     private var task: URLSessionDataTask?
+    private var isBlocked = false
     private var isCancelled = false
     private var isSuspended = false
     private var response: HTTPURLResponse?
@@ -528,16 +548,19 @@ private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked
     private var waitingSince = DispatchTime.now()
     private var isDeadlineArmed = false
 
-    init(followsRedirects: Bool, silenceLimit: TimeInterval) {
+    init(followsRedirects: Bool, silenceLimit: TimeInterval, canSuspend: Bool, onBlock: @escaping @Sendable () -> Void) {
+        self.canSuspend = canSuspend
+        self.onBlock = onBlock
         self.followsRedirects = followsRedirects
         self.silenceLimit = silenceLimit
     }
 
     /// Make and resume the task, unless already cancelled.
-    func start(_ make: () -> URLSessionDataTask) -> Bool {
+    func start(on queue: OperationQueue, _ make: () -> URLSessionDataTask) -> Bool {
         lock.withLock {
             guard !isCancelled else { return false }
             let task = make()
+            self.queue = queue
             task.delegate = self
             self.task = task
             task.resume()
@@ -548,6 +571,7 @@ private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked
     func cancel() {
         lock.lock()
         isCancelled = true
+        unblock()
         let task = task
         lock.unlock()
         // The waiters are resumed by the completion this brings about.
@@ -573,7 +597,9 @@ private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked
                 let ready = lock.withLock { () -> Result<Data?, any Error>? in
                     if !unread.isEmpty {
                         defer { unread = Data() }
-                        if isSuspended { isSuspended = false; task?.resume() }
+                        unblock()
+                        if isSuspended, let task { queue?.addOperation { task.resume() } }
+                        isSuspended = false
                         return .success(unread)
                     }
                     if let end { return end.map { nil } }
@@ -586,6 +612,12 @@ private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked
         } onCancel: {
             cancel()
         }
+    }
+
+    /// Call with the lock held.
+    private func unblock() {
+        if isBlocked { room.signal() }
+        isBlocked = false
     }
 
     /// Call with the lock held.
@@ -651,19 +683,25 @@ private final class StreamReceiver: NSObject, URLSessionDataDelegate, @unchecked
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let waiter = lock.withLock { () -> CheckedContinuation<Data?, any Error>? in
-            if let waiter = bodyWaiter {
-                bodyWaiter = nil
-                return waiter
-            }
-            unread.append(data)
-            if unread.count >= Self.highWater, !isSuspended {
-                isSuspended = true
-                dataTask.suspend()
-            }
-            return nil
+        lock.lock()
+        if let waiter = bodyWaiter {
+            bodyWaiter = nil
+            lock.unlock()
+            return waiter.resume(returning: data)
         }
-        waiter?.resume(returning: data)
+        guard !isCancelled else { return lock.unlock() }
+        unread.append(data)
+        if canSuspend, unread.count >= Self.highWater, !isSuspended {
+            isSuspended = true
+            // Queued under the lock, so suspends and resumes keep their order.
+            queue?.addOperation { dataTask.suspend() }
+        }
+        isBlocked = unread.count >= Self.hardLimit
+        let blocks = isBlocked
+        lock.unlock()
+        guard blocks else { return }
+        onBlock()
+        room.wait()
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {

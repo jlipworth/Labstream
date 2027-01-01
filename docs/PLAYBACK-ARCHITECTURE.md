@@ -293,14 +293,18 @@ Current invariants:
   attaches AVPlayer to the loopback URL. If proxy standup fails, it falls back to the original
   remote URL. Zero-offset starts skip the proxy; progressive/direct streams skip both.
 - The proxy passes media on as it arrives, because AVPlayer gives up on a segment after 3 seconds
-  without a byte (#822). Playlists are read whole first, since they are rewritten. A failed request is
-  retried only until the first media bytes arrive. After that a failure cuts the player's connection, so a
-  partial segment never looks complete, and a session that went silent is replaced for the next request. A
-  response without a length goes out in chunks. There the proxy cannot notice a server that closes the
-  connection early, because `URLSession` reports such an answer as complete. The Emby and Plex servers
-  checked with the live probes send a length with their segments. When the player reads slowly the upstream request is
-  suspended at about 1 MB unread, and when it leaves the request is cancelled. A server that stays silent for
-  20 seconds fails the request, but only while the proxy waits for it: a paused player costs nothing.
+  without a byte (#822). Playlists are read whole first, since they are rewritten. A failed
+  request is retried only until the first media bytes arrive. After that a failure cuts the
+  player's connection, so a partial segment never looks complete, and a session that went silent
+  is replaced for the next request. A response without a length goes out in chunks. There the
+  proxy cannot notice a server that closes the connection early, because `URLSession` reports such
+  an answer as complete. The Emby and Plex servers checked with the live probes send a length with
+  their segments.
+- When the player reads slowly the upstream request is suspended at about 1 MB unread.
+  `URLSession` ignores that now and then, so at 8 MB the proxy blocks the session's callbacks and
+  moves new requests to another session. When the player leaves the request is cancelled. A server
+  that stays silent for 20 seconds fails the request, but only while the proxy waits for it: a
+  paused player costs nothing.
 - Every open of `MediaSessionProxy` owns its own listener, connections, handler tasks and upstream
   `URLSession`. Once `stop(generation:)` returns, no connection is served, no request goes to the
   server, running handlers are cancelled, open connections are closed and the session is
