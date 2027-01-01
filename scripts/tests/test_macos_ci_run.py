@@ -45,13 +45,15 @@ elif name == "xcodebuild":
     scheme = args[args.index("-scheme") + 1]
     action = "test" if "test" in args else "build"
     log(f"{{action}} {{scheme}}")
+    if f"slow {{scheme}}" in fails and action == "test":
+        time.sleep(60)
     if action == "test":
         bundle = Path(args[args.index("-derivedDataPath") + 1]) / "Logs/Test/Run.xcresult"
         bundle.mkdir(parents=True)
         passed = 0 if f"empty {{scheme}}" in fails else 5
         failed = f"test {{scheme}}" in fails
         (bundle / "summary").write_text(json.dumps(dict(
-            passedTests=passed, failedTests=int(failed), skippedTests=1,
+            passedTests=passed, failedTests=int(failed), skippedTests=1, expectedFailures=2,
             testFailures=[dict(testName="breaks()")] if failed else [])))
         if root := os.environ.get("TEST_RUNNER_LABSTREAM_DOWNLOAD_TEST_ROOT"):
             (Path(root) / ".used").touch()
@@ -172,7 +174,7 @@ class NativeCheckRunTests(unittest.TestCase):
         rows = self.check(code=0)
         self.assertEqual(self.results(rows), self.ALL_PASSED)
         self.assertEqual(rows["pmskit", "package tests"][1], "7 tests")
-        self.assertEqual(rows["iphone", "app-hosted tests"][1], "5 passed, 1 skipped")
+        self.assertEqual(rows["iphone", "app-hosted tests"][1], "5 passed, 1 skipped, 2 failed as expected")
         self.assertEqual(self.devices(), {}, "simulators this run created must be deleted")
         tests = {event: booted for event, booted in self.events if event.startswith("test ")}
         self.assertEqual(tests, {"test LabstreamMac": [], "test LabstreamMobile": [IPHONE], "test LabstreamTV": [TV]})
@@ -197,7 +199,7 @@ class NativeCheckRunTests(unittest.TestCase):
 
     def test_a_test_run_in_which_nothing_passed_is_a_failure(self):
         rows = self.check("--platform", "macos", code=1, fail="empty LabstreamMac")
-        self.assertEqual(rows["macos", "app-hosted tests"], ("FAILED", "0 passed, 1 skipped"))
+        self.assertEqual(rows["macos", "app-hosted tests"], ("FAILED", "0 passed, 1 skipped, 2 failed as expected"))
 
     def test_a_simulator_that_does_not_boot_is_shut_down_and_reported(self):
         rows = self.check("--platform", "iphone", "--platform", "tvos", code=1, fail=f"bootstatus {IPHONE}")
@@ -243,7 +245,7 @@ class NativeCheckRunTests(unittest.TestCase):
         output, _ = process.communicate(timeout=60)
         self.assertNotEqual(process.returncode, 0, output)
         [summary] = (self.repo / "build/ci-macos").glob("*/evidence/summary.txt")
-        self.assertRegex(summary.read_text(), r"mobile-hosted +stopped")
+        self.assertRegex(summary.read_text(), r"iphone +app-hosted tests +stopped +\d+s")
         return output
 
     def is_off(self):
@@ -259,6 +261,10 @@ class NativeCheckRunTests(unittest.TestCase):
                 self.check("--platform", "visionos", code=0)
                 self.assertEqual(self.devices(), {})
                 self.assertFalse((self.repo / ".simid-iphone").exists())
+
+    def test_a_limit_reached_before_any_test_says_so(self):
+        rows = self.check("--platform", "macos", code=1, fail="slow LabstreamMac", LABSTREAM_TEST_RUN_LIMIT="2")
+        self.assertIn("than 2 seconds; no test had started; no test results", rows["macos", "app-hosted tests"][1])
 
     def test_nohup_still_protects_a_run_from_a_closed_terminal(self):
         process = subprocess.Popen(
@@ -289,7 +295,7 @@ class NativeCheckRunTests(unittest.TestCase):
         os.kill(int((self.state / "script.pid").read_text()), signal.SIGTERM)
         output, _ = process.communicate(timeout=60)
         self.assertIn("step-ended", output)
-        self.assertEqual(self.finished(output)["-", "mobile-hosted"][0], "stopped")
+        self.assertEqual(self.finished(output)["iphone", "app-hosted tests"][0], "stopped")
         self.assertEqual(self.devices(), {}, output)
 
     def test_old_evidence_is_never_read_as_new(self):

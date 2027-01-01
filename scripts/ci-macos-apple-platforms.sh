@@ -157,7 +157,9 @@ done
 
 rows=()
 problems=0
-step=""
+platform=-
+check=""
+step_started=0
 step_pid=""
 simulator=""
 
@@ -219,7 +221,7 @@ cleanup() {
   # next run can do for last. The shutdown has its own session, so it goes on even then.
   if [[ -n "$step_pid" ]]; then
     kill "$step_pid" 2>/dev/null
-    record - "$step" stopped "" "the run was interrupted, and later checks didn't run"
+    record "$platform" "$check" stopped "$((SECONDS - step_started))s" "the run was interrupted, and later checks didn't run"
   fi
   if [[ -n "$simulator" ]]; then
     bounded 60 "$evidence_dir/simulator-shutdown.log" xcrun simctl shutdown "$simulator" &
@@ -254,8 +256,8 @@ bound_log() {
 
 # Sets step_status and step_time. The step runs in the background so a signal reaches the trap at once.
 run_step() { # name, seconds, command...
-  local seconds="$2" log="$evidence_dir/$1.log" started=$SECONDS
-  step="$1"
+  local step="$1" seconds="$2" log="$evidence_dir/$1.log"
+  step_started=$SECONDS
   shift 2
   printf 'ci-macos: running %s\n' "$step"
   # Not through bounded(): bash 3.2 would then put its own process between this one and the step.
@@ -264,7 +266,7 @@ run_step() { # name, seconds, command...
   step_status=0
   wait "$step_pid" || step_status=$?
   step_pid=""
-  step_time="$((SECONDS - started))s"
+  step_time="$((SECONDS - step_started))s"
   bound_log "$log"
   if ((step_status == 0)); then
     printf 'ci-macos: finished %s in %s\n' "$step" "$step_time"
@@ -283,12 +285,14 @@ run_lane() { # lane, seconds, extra native-test-matrix.py arguments...
 
 failure_details() { # name
   local limits
-  limits="$(LC_ALL=C grep -E '^(limit-test-run: (stopped|still running)|run-bounded-command: timed out)' \
-    "$evidence_dir/$1.log" | LC_ALL=C sed 's/^[a-z-]*: //' | head -n 5 | paste -sd ';' - || true)"
+  limits="$(LC_ALL=C grep -E '^(limit-test-run: (stopped|still running|no test|and [0-9]+ more)|run-bounded-command: timed out)' \
+    "$evidence_dir/$1.log" | LC_ALL=C sed 's/^[a-z-]*: //; s/\.$//' | head -n 5 | paste -sd ';' - | sed 's/;/; /g' || true)"
   printf 'exit %s%s' "$step_status" "${limits:+: $limits}"
 }
 
 build() { # platform, lane. Returns 1 after a failed build.
+  platform="$1"
+  check="app build"
   # A clean build takes a few minutes. The limit is for one that hangs.
   run_lane "$2" 900
   if ((step_status)); then
@@ -306,6 +310,7 @@ text = open(sys.argv[1], errors="replace").read()
 try:
     data = json.JSONDecoder().raw_decode(text, text.index("{"))[0]
     counts = {name: int(data[f"{name}Tests"]) for name in ("passed", "failed", "skipped")}
+    counts["failed as expected"] = int(data.get("expectedFailures", 0))
 except (ValueError, KeyError, TypeError):
     sys.exit("no readable test results")
 names = list(dict.fromkeys(item.get("testName", "?") for item in data.get("testFailures", [])))
@@ -316,7 +321,9 @@ PY
 }
 
 hosted_tests() { # platform, lane, extra native-test-matrix.py arguments...
-  local platform="$1" lane="$2" result=passed details bundle
+  local lane="$2" result=passed details bundle
+  platform="$1"
+  check="app-hosted tests"
   shift 2
   # limit-test-run.py stops a hung run after 20 minutes at most and names the test. This only backs it up.
   run_lane "$lane" 1500 "$@"
@@ -359,6 +366,7 @@ boot_simulator() { # platform
     return 1
   fi
   simulator="$id"
+  check="app-hosted tests"
   run_step "$1-simulator-boot" 300 xcrun simctl bootstatus "$simulator" -b
   ((step_status == 0)) || { reason="the simulator didn't boot, see $1-simulator-boot.log"; return 1; }
 }
@@ -406,6 +414,8 @@ for name in iphone tvos; do
 done
 
 if is_selected pmskit; then
+  platform=pmskit
+  check="package tests"
   run_lane pmskit-correctness 1500
   # Each library prints its own total last.
   count="$(LC_ALL=C awk '/Executed [0-9]+ tests?/ {sub(/.*Executed /, ""); xctest = $1}

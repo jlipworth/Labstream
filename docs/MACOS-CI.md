@@ -54,7 +54,8 @@ these files and `.woodpecker/codecs.yml` with `scripts/validate-macos-pipeline.p
 
 ## Check main on a shared Mac
 
-After a batch of merges, run this from a clean checkout of `main`. It waits for its turn.
+After a batch of merges, run this from a clean checkout of `main`. It waits for its turn, then
+holds the Mac for about 10 minutes.
 
 ```bash
 ./scripts/ci-macos-apple-platforms.sh
