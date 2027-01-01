@@ -327,6 +327,7 @@ extension PlaybackController {
 
     func beginReconnectStatus() {
         reconnectInProgress = true
+        reconnectStartedAt = ProcessInfo.processInfo.systemUptime
         updateTransportStatus()
         armReconnectWatchdog()
     }
@@ -341,6 +342,7 @@ extension PlaybackController {
         reconnectWatchdogAuthority.end()
         reconnectWatchdogTask?.cancel()
         reconnectWatchdogTask = nil
+        reconnectBaseline = nil
         updateTransportStatus()
     }
 
@@ -350,14 +352,52 @@ extension PlaybackController {
         // Recovery deliberately replaces the player item after this deadline is armed,
         // so its authority must span playbackGeneration changes.
         let token = reconnectWatchdogAuthority.arm()
+        reconnectBaseline = .init(item: player.currentItem, received: currentStallProgressSignature())
         let seconds = reconnectWatchdogSeconds
         reconnectWatchdogTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard let self,
                   self.reconnectWatchdogAuthority.accepts(token),
                   self.reconnectInProgress else { return }
-            self.surfaceReconnectTimeout()
+            self.handleReconnectTimeout()
         }
+    }
+
+    /// A Jellyfin or Emby stream on a slow connection can need longer than one period to start, so it
+    /// gets another one while data arrives (#863). The limit is the stall timer's, counted from the
+    /// start of the reconnect. The stall timer normally acts first and can lower the quality.
+    /// A failed step up doesn't wait: the lower quality worked. Plex keeps its single period, and so
+    /// does a frozen picture while the player says it is playing, which isn't a slow start.
+    func handleReconnectTimeout() {
+        if undoFailedUpshift() {
+            recordPlaybackDiagnostic("playback.reconnect_watchdog_fired", fields: reconnectDataFields())
+            return
+        }
+        // The item can be replaced while the timer runs, and a new one counts its data from zero.
+        let sameItem = reconnectBaseline?.item === player.currentItem
+        let baseline = sameItem ? reconnectBaseline?.received : .init(transferredBytes: 0, loadedEndMs: 0)
+        guard sessionSource.kind == .mediaBrowser, player.currentItem != nil,
+              player.timeControlStatus != .playing, let startedAt = reconnectStartedAt,
+              PlaybackStallDeadlinePolicy.allowsDeferral(waitingSince: startedAt,
+                                                         now: ProcessInfo.processInfo.systemUptime,
+                                                         interval: activeStallTimeoutSeconds),
+              stallMadeTransportProgress(since: baseline) else {
+            surfaceReconnectTimeout()
+            return
+        }
+        recordPlaybackDiagnostic("playback.reconnect_watchdog_deferred", fields: reconnectDataFields())
+        armReconnectWatchdog()
+    }
+
+    /// What had arrived when the timer was set, and what has arrived now.
+    private func reconnectDataFields() -> [String: DiagnosticFieldValue] {
+        let before = reconnectBaseline?.received, now = currentStallProgressSignature()
+        return [
+            "baseline_bytes": .int(Int(clamping: before?.transferredBytes ?? 0)),
+            "baseline_loaded_end_ms": .int(before?.loadedEndMs ?? 0),
+            "current_bytes": .int(Int(clamping: now.transferredBytes)),
+            "current_loaded_end_ms": .int(now.loadedEndMs),
+        ]
     }
 
     // MARK: - Item preparation window (black-screen indicator coverage)
@@ -847,9 +887,9 @@ extension PlaybackController {
     /// Retry/Close overlay every other failure uses. Idempotent.
     func surfaceReconnectTimeout() {
         guard !playbackError.isFailed else { return }
-        recordPlaybackDiagnostic("playback.reconnect_watchdog_fired", fields: [
+        recordPlaybackDiagnostic("playback.reconnect_watchdog_fired", fields: reconnectDataFields().merging([
             "resume": .millisecondsBucket(currentResumeMs),
-        ])
+        ]) { _, new in new })
         if attemptEmbyVideoCopyFallback() { return }
         if undoFailedUpshift() { return }
         NSLog("PlaybackController: reconnect watchdog timed out, surfacing failure (#33)")
@@ -1181,6 +1221,7 @@ extension PlaybackController {
     }
 
     func currentStallProgressSignature() -> StallProgressSignature {
+        if let receivedMediaForTesting { return receivedMediaForTesting() }
         guard let item = player.currentItem else {
             return StallProgressSignature(transferredBytes: 0, loadedEndMs: 0)
         }
@@ -1532,6 +1573,8 @@ extension PlaybackController {
         player.pause()
         captionAppearance.stopPreview()
         player.replaceCurrentItem(with: nil)
+        // A reconnect that is under way now waits for the new stream. Its old timer could end that one at once.
+        if reconnectInProgress { beginReconnectStatus() }
         var stopBarrier: Task<Bool, Never>?
         if session.backend == .emby {
             var acknowledgedStop = didStopRemoteSession ? nil : session.onStopAcknowledged

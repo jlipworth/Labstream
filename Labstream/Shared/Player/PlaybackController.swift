@@ -315,6 +315,14 @@ final class PlaybackController {
     var reconnectWatchdogTask: Task<Void, Never>?
     let reconnectWatchdogAuthority = PlaybackReconnectWatchdogAuthority()
     var reconnectInProgress = false
+    @ObservationIgnored var reconnectStartedAt: TimeInterval?
+    /// What the item had received when the reconnect timer was last set.
+    @ObservationIgnored var reconnectBaseline: ReconnectBaseline?
+    struct ReconnectBaseline {
+        /// Weak, so that the timer doesn't keep a replaced stream alive.
+        weak var item: AVPlayerItem?
+        let received: StallProgressSignature
+    }
     var hasObservedPlayback = false
     var currentTimeControlStatus: AVPlayer.TimeControlStatus = .paused
     var hasObservedTimeControlStatus = false
@@ -1080,6 +1088,8 @@ final class PlaybackController {
 
     var stallProgressBaseline: StallProgressSignature?
     var stallWaitingSince: TimeInterval?
+    /// Tests replace what the player has received, because no media arrives there.
+    @ObservationIgnored var receivedMediaForTesting: (() -> StallProgressSignature)?
 
     func applyAdaptiveMaxVideoBitrateKbps(_ kbps: Int) {
         maxVideoBitrateKbps = kbps

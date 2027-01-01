@@ -7,7 +7,9 @@ import XCTest
 ///     scripts/playback-freezes.py build/fixture-simulator-check/iphone/app-diagnostics.jsonl
 ///
 /// `scripts/fault_proxy.py` holds every response together to one speed, and the second command counts
-/// the freezes. The test itself only checks that the player opened, so it measures any version of the app.
+/// the freezes. The tests only check that the player opened, so they measure any version of the app. Those
+/// with Adaptive Bitrate on also fail when the film ends with an error, or when its time never advances for
+/// 30 seconds in a row. They don't check that the quality was lowered: the second command lists that.
 final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
     /// What each server really sends for Drift Harbor at the 8 Mbps setting, measured over 60 seconds of
     /// segments. A synthetic picture needs less than the setting allows, so a limit just below 8 Mbps
@@ -55,7 +57,8 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
         let app = try fixtureServerApp(backend, [
             "--ui-testing-capture", "--ui-testing-open-item", "Drift Harbor",
             "-homeMaxVideoBitrateKbps", "8000", "-remoteMaxVideoBitrateKbps", "8000",
-            "-playerAdaptiveBitrateEnabled", adaptive ? "YES" : "NO", "-diagnosticLoggingEnabled", "YES"])
+            "-playerAdaptiveBitrateEnabled", adaptive ? "YES" : "NO", "-diagnosticLoggingEnabled", "YES"]
+            + (adaptive ? [keepPlayerControls] : [])) // The film's time is among the controls.
         let url = try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-url")) + 1
         let direct = try XCTUnwrap(URL(string: app.launchArguments[url]))
         app.launchArguments[url] = try fixtureServerValue("FAULTS", backend) + direct.path
@@ -93,6 +96,8 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
         }
         let end = Date().addingTimeInterval(seconds ?? Self.watchSeconds)
         var seen: Set<String> = []
+        var played = PlayedTime()
+        let surface = app.descendants(matching: .any)["playback.surface"].firstMatch
         while Date() < end {
             for (name, element) in [("spinner", spinner), ("card", card), ("failed", app.buttons["playback.retry"].firstMatch)]
             where !seen.contains(name) && element.exists {
@@ -100,6 +105,11 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
                 checkpoint("\(backend)-slow-\(name)")
             }
             if seen.contains("failed") { break } // The film has stopped, so there is nothing more to count.
+            if adaptive {
+                let remaining = surface.exists ? app.visiblePlaybackRemainingSeconds : nil
+                played.look(at: Date(), remaining: remaining)
+                if remaining == nil, surface.exists, !spinner.exists, !card.exists { surface.tap() } // Shows the controls.
+            }
             try await Task.sleep(for: .seconds(1))
         }
         checkpoint("\(backend)-slow-end")
@@ -107,6 +117,32 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
         // Leaving the app writes the rest of its log to disk.
         XCUIDevice.shared.press(.home)
         try await Task.sleep(for: .seconds(3))
+        if adaptive { // Lowering the quality has to save the film (#863).
+            XCTAssertFalse(seen.contains("failed"), "the film ended with an error")
+            XCTAssertGreaterThanOrEqual(played.longest, 30, "the film never really played")
+        }
+    }
+
+    /// How long the film's time advanced together with the clock, without a break. A spinner that isn't
+    /// there proves nothing: "Reconnecting…", a frozen picture and a closed player don't have one either.
+    private struct PlayedTime {
+        private(set) var longest: TimeInterval = 0
+        private var first: (at: Date, remaining: Int)?
+        private var last: (at: Date, remaining: Int)?
+
+        /// `remaining` is nil when the player or its time isn't on screen. One missed look is not a break.
+        mutating func look(at now: Date, remaining: Int?) {
+            guard let remaining, let first, let last, now.timeIntervalSince(last.at) <= 5,
+                  remaining <= last.remaining,
+                  Double(last.remaining - remaining) <= now.timeIntervalSince(last.at) + 3 else {
+                // Standing still or away for more than five seconds, or a jump: start again.
+                if let remaining { first = (now, remaining); last = first }
+                return
+            }
+            guard remaining < last.remaining else { return }
+            self.last = (now, remaining)
+            longest = max(longest, min(now.timeIntervalSince(first.at), Double(first.remaining - remaining)))
+        }
     }
 
     /// Starting a simulator keeps the Mac busy for minutes, and that alone can stop a film. The simulator
