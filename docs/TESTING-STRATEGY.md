@@ -701,8 +701,9 @@ Keep three things in mind when reading the numbers:
 - The synthetic film needs less than its quality setting allows. The speeds in the test were measured from
   the servers' own segments. Measure them again if the film, the setting or a server version changes.
 - A busy Mac can also stop a film. Each test waits up to four minutes for the load to fall and prints it.
-- Adaptive Bitrate is off in these tests. If you turn it on, note that the app reads no connection speed from
-  a loopback address, so it can go back up here when it would not on a real connection.
+- Adaptive Bitrate is off, except in the `…AdaptiveBitrate` tests. Those are slow from the start and run for
+  seven minutes. The app reads no connection speed from a loopback address, so after a step down it has to
+  stay at the lower quality (#821). A change back up in the output of `playback-freezes.py` is a bug.
 
 ### Codec check
 

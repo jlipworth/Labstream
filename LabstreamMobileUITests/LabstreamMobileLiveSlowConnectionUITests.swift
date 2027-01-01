@@ -30,17 +30,29 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
         try await watch("emby", share: 0.9, resumed: true)
     }
 
+    // Adaptive Bitrate on and slow from the first request, as in #821. On Plex the app steps down to 4 Mbps
+    // and has to stay there: it used to go back up after about three and a half minutes, and then the film failed.
+    @MainActor func testPlexAdaptiveBitrate() async throws { try await watchAdapting("plex") }
+    @MainActor func testJellyfinAdaptiveBitrate() async throws { try await watchAdapting("jellyfin") }
+    @MainActor func testEmbyAdaptiveBitrate() async throws { try await watchAdapting("emby") }
+
+    @MainActor
+    private func watchAdapting(_ backend: String) async throws {
+        try await watch(backend, share: 0.9, slowFromTheStart: true, adaptive: true, seconds: 420)
+    }
+
     /// The film starts with a fifth more speed than it needs. Slow from the first request, AVPlayer
     /// first buffers so much that five minutes are too short to run dry.
     @MainActor
-    private func watch(_ backend: String, share: Double, resumed: Bool = false) async throws {
+    private func watch(_ backend: String, share: Double, resumed: Bool = false, slowFromTheStart: Bool = false,
+                       adaptive: Bool = false, seconds: TimeInterval = Self.watchSeconds) async throws {
         try await setFaults([], for: backend) // Skips the test at once without the fixture servers.
         try await waitForAQuietMac()
         // Drift Harbor is MPEG-2, so the server always converts it. It starts at 4:00 of 10:00.
         let app = try fixtureServerApp(backend, [
             "--ui-testing-capture", "--ui-testing-open-item", "Drift Harbor",
             "-homeMaxVideoBitrateKbps", "8000", "-remoteMaxVideoBitrateKbps", "8000",
-            "-playerAdaptiveBitrateEnabled", "NO", "-diagnosticLoggingEnabled", "YES"])
+            "-playerAdaptiveBitrateEnabled", adaptive ? "YES" : "NO", "-diagnosticLoggingEnabled", "YES"])
         let url = try XCTUnwrap(app.launchArguments.firstIndex(of: "--fixture-server-url")) + 1
         let direct = try XCTUnwrap(URL(string: app.launchArguments[url]))
         app.launchArguments[url] = try fixtureServerValue("FAULTS", backend) + direct.path
@@ -62,12 +74,13 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
         func limit(_ share: Double) async throws {
             try await setFaults([["path": "", "mbps": needed * share]], for: backend)
         }
-        try await limit(resumed ? share : 1.2)
+        let slowFromTheStart = resumed || slowFromTheStart
+        try await limit(slowFromTheStart ? share : 1.2)
         play.tap()
         XCTAssertTrue(app.descendants(matching: .any)["playback.surface"].firstMatch.waitForExistence(timeout: 60))
         let spinner = app.descendants(matching: .any)["playback.transportStatus.spinner"].firstMatch
         let card = app.buttons["playback.buffer.playPause"].firstMatch
-        if !resumed {
+        if !slowFromTheStart {
             _ = spinner.waitForExistence(timeout: 5)
             let started = Date().addingTimeInterval(90)
             while spinner.exists || card.exists, Date() < started { try await Task.sleep(for: .milliseconds(500)) }
@@ -75,7 +88,7 @@ final class LabstreamMobileLiveSlowConnectionUITests: XCTestCase {
             checkpoint("\(backend)-before-slow")
             try await limit(share)
         }
-        let end = Date().addingTimeInterval(Self.watchSeconds)
+        let end = Date().addingTimeInterval(seconds)
         var seen: Set<String> = []
         while Date() < end {
             for (name, element) in [("spinner", spinner), ("card", card), ("failed", app.buttons["playback.retry"].firstMatch)]
