@@ -97,6 +97,37 @@ extension XCTestCase {
         return result
     }
 
+    /// Waits for the player and its controls. XCTest can wait a minute for animations after the tap that
+    /// opens the player, and the controls hide after five seconds, so bring them back (#704).
+    @MainActor
+    func assertPlayerControls(in app: XCUIApplication, _ context: String,
+                              file: StaticString = #filePath, line: UInt = #line) {
+        let timeline = app.sliders["playback.timeline"].firstMatch
+        let surface = app.descendants(matching: .any)["playback.surface"].firstMatch
+        var shown = false
+        for _ in 0..<22 where !shown {
+            shown = timeline.waitForExistence(timeout: 2)
+            if !shown, surface.exists { app.revealPlayerControls() }
+        }
+        XCTAssertTrue(shown, context, file: file, line: line)
+    }
+
+    /// The time left goes down, also if the controls hide in between.
+    @MainActor
+    func assertPlaybackAdvances(in app: XCUIApplication, _ context: String,
+                                file: StaticString = #filePath, line: UInt = #line) {
+        var first: Int?, advanced = false
+        for _ in 0..<60 where !advanced {
+            if let now = app.visiblePlaybackRemainingSeconds {
+                if let start = first { advanced = now < start } else { first = now }
+            } else {
+                app.revealPlayerControls()
+            }
+            if !advanced { usleep(500_000) }
+        }
+        XCTAssertTrue(advanced, context, file: file, line: line)
+    }
+
     /// Opens a player menu, picks one of its options and closes the menu.
     @MainActor
     func choosePlayerOption(_ option: XCUIElement, from menu: String, in app: XCUIApplication) {

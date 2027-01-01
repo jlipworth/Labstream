@@ -132,12 +132,8 @@ final class LabstreamMobileLiveFixtureServerUITests: XCTestCase {
         checkpoint("\(name)-detail")
         play.tap()
 
-        let timeline = app.descendants(matching: .any)["playback.timeline"].firstMatch
-        XCTAssertTrue(timeline.waitForExistence(timeout: 45), "\(backend) player controls")
-        let start = timeline.value as? String
-        let advanced = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value != %@", start ?? ""), object: timeline)
-        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 30), .completed, "\(backend) playback position moves")
+        assertPlayerControls(in: app, "\(backend) player controls")
+        assertPlaybackAdvances(in: app, "\(backend) playback position moves")
         checkpoint("\(name)-playback")
 
         closePlayer(in: app)

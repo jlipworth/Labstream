@@ -107,13 +107,6 @@ extension LabstreamMobileLiveFixtureServerUITests {
         }
     }
 
-    @MainActor
-    private func assertAdvances(_ timeline: XCUIElement, _ context: String) {
-        let start = timeline.value as? String
-        let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", start ?? ""), object: timeline)
-        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 30), .completed, context)
-    }
-
     // MARK: #736: an item's details can't be loaded
 
     @MainActor
@@ -138,9 +131,8 @@ extension LabstreamMobileLiveFixtureServerUITests {
 
         try await setFaults([], for: backend)
         play.tap()
-        let timeline = app.descendants(matching: .any)["playback.timeline"].firstMatch
-        XCTAssertTrue(timeline.waitForExistence(timeout: 45), "\(backend) player controls")
-        assertAdvances(timeline, "\(backend) playback position moves")
+        assertPlayerControls(in: app, "\(backend) player controls")
+        assertPlaybackAdvances(in: app, "\(backend) playback position moves")
         checkpoint("\(backend)-details-recovered")
         closePlayer(in: app)
         XCTAssertTrue(play.waitForExistence(timeout: 10), "\(backend) returns to the film")
@@ -275,17 +267,13 @@ extension LabstreamMobileLiveFixtureServerUITests {
 
         // A new player is unaffected, and a Close while it plays sends one stop.
         play.tap()
-        let timeline = app.descendants(matching: .any)["playback.timeline"].firstMatch
-        XCTAssertTrue(timeline.waitForExistence(timeout: 45), "player controls")
-        assertAdvances(timeline, "the next player plays")
+        assertPlayerControls(in: app, "player controls")
+        assertPlaybackAdvances(in: app, "the next player plays")
         let next = try await plexRequests("/start.m3u8").last?["path"] as? String
         let nextSession = try XCTUnwrap(URLComponents(string: try XCTUnwrap(next))?.queryItems?.first { $0.name == "session" }?.value)
         XCTAssertNotEqual(nextSession, session)
         try await Task.sleep(for: .seconds(20)) // Past the first player's last repeated stop.
-        // The controls have hidden by now. A tap on the picture brings them back.
-        let surface = app.descendants(matching: .any)["playback.surface"].firstMatch
-        for _ in 0..<5 where !timeline.waitForExistence(timeout: 2) && surface.exists { surface.tap() }
-        assertAdvances(timeline, "the first player's stops leave it alone")
+        assertPlaybackAdvances(in: app, "the first player's stops leave it alone")
         closePlayer(in: app)
         try await Task.sleep(for: .seconds(6))
         let sent = try await plexRequests("/universal/stop").dropFirst(stops).compactMap { $0["path"] as? String }
