@@ -256,7 +256,7 @@ struct MusicPlaybackLifecycleTests {
             let tracks = await withCheckedContinuation { held = $0 }
             player.playFetchedTracks(tracks, shuffled: true, intent: intent)
         }
-        while held == nil { await Task.yield() }
+        await yieldUntil("the tracks are requested") { held != nil }
         player.play(tracks: [MediaItem(ratingKey: "new", title: "Current", type: "track")], startingAt: 0)
         held?.resume(returning: [MediaItem(ratingKey: "old", title: "Old", type: "track")])
         await request.value

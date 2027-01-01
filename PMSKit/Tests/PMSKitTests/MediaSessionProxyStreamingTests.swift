@@ -37,7 +37,9 @@ struct MediaSessionProxyStreamingTests {
     /// Waits until `count` has started to rise and then not moved for a second.
     private static func waitUntilStill(_ count: TestLockedBox<Int>) async throws -> Int {
         var (last, quiet) = (0, 0)
+        let deadline = ContinuousClock.now.advanced(by: testWaitLimit)
         while quiet < 10 {
+            try #require(ContinuousClock.now < deadline, "the count was \(last) and still hadn't settled")
             try await Task.sleep(for: .milliseconds(100))
             let now = count.value
             quiet = now == last && now > 0 ? quiet + 1 : 0

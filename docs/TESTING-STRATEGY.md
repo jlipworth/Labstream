@@ -218,7 +218,8 @@ the row intact.
 
 The four `*-ui-smoke` lanes start the app against the fixture servers, so run
 `scripts/fixture-servers.py up` first. Each opens a title from the server, plays it and returns, and
-some add a few server-free checks. They call `scripts/fixture-simulator-check.py`, so their results
+some add a few server-free checks. They boot this worktree's simulator themselves after the build, so leave
+it off, and no other simulator may be on. They call `scripts/fixture-simulator-check.py`, so their results
 are in `build/fixture-simulator-check/PLATFORM/`.
 
 `duo-ui-smoke` runs on this worktree's iPhone Duo simulator (`--duo-sim-id`, `.simid-duo`, folded
@@ -271,6 +272,16 @@ Xcode enforces the limit for one UI test. It reports the test, restarts the test
 with the other tests, so the run fails with its usual status and the result bundle names the test.
 The three Duo playback tests get 9 minutes, because XCTest can wait a minute before and after each tap.
 The other limits end the whole run.
+
+`native-test-matrix.py`, `fixture-simulator-check.py` and `ci-macos-apple-platforms.sh` also limit their
+questions to Xcode, the simulators and result bundles to 2 minutes each, and a build to 15. A stuck one fails
+the run.
+
+In a test, don't wait without a limit for the code under test. `ControlledAsyncCall`, `TestGate.waitUntilOpen`
+and `yieldUntil` in the two test-support files fail the test after 30 seconds and say what never happened.
+`TestWaiters` gives other helpers the same wait. In the app tests, `completion(of:)` does this for completion
+handlers and `endAtLimit` for streams. `TestGate.wait` and `P6Acknowledgement.wait()` have no limit:
+they hold the code under test until the test lets it go.
 
 Don't turn on Xcode's test timeouts (`-test-timeouts-enabled`) for hosted app tests. About a thousand
 of them start at once. In full Mac runs with the timeouts on, none finished for the first 3 to 6
@@ -579,7 +590,9 @@ separate approval. Reported controller progress is not visible-frame or hardware
 ## Local fixture servers
 
 `scripts/fixture-servers.py` runs real Plex, Jellyfin and Emby servers in Docker with one generated
-library, so app checks need no private server, account or media. It needs Docker and Python 3.9.
+library, so app checks need no private server, account or media. It needs Docker and Python 3.9. When `docker`
+isn't on the `PATH`, as in a noninteractive SSH command on a Mac, it looks in the usual install folders. A check
+that finds the servers unusable prints what `status` said, so run `up` only when that says so.
 
 | Command | Use |
 | --- | --- |

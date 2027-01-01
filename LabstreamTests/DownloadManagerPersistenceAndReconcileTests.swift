@@ -461,7 +461,7 @@ struct P6ManagerReworkTests {
                 store: store, session: session, registerForBackgroundEvents: false)
             return (manager, session)
         }
-        try #require(await hold.acknowledgement.wait())
+        try #require(await hold.acknowledgement.wait(seconds: 30) == true)
         let heartbeat = P6HeldProgress()
         let inspection = Task { @MainActor in
             let (manager, session) = await construction.value
@@ -761,8 +761,8 @@ struct P6ReviewRegressionTests {
             if relaunch { pair.0.teardownOrphanedEncodersOnLaunch() }
             else { pair.0.delete(ratingKey: key.ratingKey) }
         }
-        try #require(await journalEntered.wait())
-        try #require(await hold.acknowledgement.wait())
+        try #require(await journalEntered.wait(seconds: 30) == true)
+        try #require(await hold.acknowledgement.wait(seconds: 30) == true)
         let heartbeat = P6HeldProgress()
         Task { @MainActor in heartbeat.acknowledge(hold) }
         #expect(await heartbeat.wait())
@@ -781,7 +781,7 @@ struct P6ReviewRegressionTests {
         let store = DownloadTestFiles.store(baseDirectory: fixture.directory, startupOnWorker: true,
             startupRepairWillBegin: { hold.hit() })
         defer { hold.release.signal() }
-        try #require(await hold.acknowledgement.wait())
+        try #require(await hold.acknowledgement.wait(seconds: 30) == true)
         let clock = P6WakeClock()
         let fired = Mutex(0)
         let handlerDelivered = DispatchSemaphore(value: 0)
@@ -809,7 +809,7 @@ struct P6ReviewRegressionTests {
         }
         // Join the manager's initial repair waiter and deferred activation turn by observing
         // startup submission; expiry must keep transport dormant even after repair is durable.
-        try #require(await activationDecision.wait())
+        try #require(await activationDecision.wait(seconds: 30) == true)
         await MainActor.run {
             #expect(!pair.1.startupAdmissionIsActiveForTesting)
             #expect(pair.0.startupActivationSubmissionCountForTesting == 0)

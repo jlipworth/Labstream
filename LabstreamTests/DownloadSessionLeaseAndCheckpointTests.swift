@@ -49,7 +49,7 @@ struct P6ArtifactRetryTests {
         // executor whose scheduling this test is trying to observe.
         let resultAcknowledgement = P6Acknowledgement<DownloadArtifactLifecycleCoordinator.FlushResult>()
         Thread.detachNewThread { resultAcknowledgement.signal(coordinator.waitSynchronously(for: first)) }
-        try #require(await hold.acknowledgement.wait())
+        try #require(await hold.acknowledgement.wait(seconds: 30) == true)
         coordinator.abandonIntent(first.intentID)
         for round in 2...601 {
             let ticket = coordinator.register(key: key, generation: 1, intentID: UUID(), preparedRevision: .init(revision: UInt64(round)))
@@ -58,7 +58,7 @@ struct P6ArtifactRetryTests {
         }
         #expect(coordinator.retiredFailureCountForTesting == 512)
         hold.release.signal()
-        let result = await resultAcknowledgement.wait()
+        let result = await resultAcknowledgement.wait(seconds: 30)
         #expect(result == .failed(.artifact(errorType: "Original")))
 
     }
@@ -150,9 +150,7 @@ struct P6OpaqueResumeTests {
         defer { stub.invalidate() }
         let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
         defer { session.invalidateInjectedSessionForTesting() }
-        _ = await withCheckedContinuation { continuation in
-            session.activateCurrentStore { continuation.resume(returning: $0) }
-        }
+        _ = try await completion(of: "the activation") { session.activateCurrentStore(completion: $0) }
         let request = URLRequest(url: URL(string: "https://\(host)/opaque")!)
         try session.start(ratingKey: key.ratingKey, with: request, byteRangeCheckpoint: false)
         try #require(await requests.waitForCount(1).count == 1)
@@ -346,9 +344,7 @@ struct P6SessionCheckpointTests {
         let errors = Mutex(0)
         session.onError = { _, _ in errors.withLock { $0 += 1 } }
         session.checkpointDidResolveForTesting = { settled.signal() }
-        _ = await withCheckedContinuation { continuation in
-            session.activateCurrentStore { continuation.resume(returning: $0) }
-        }
+        _ = try await completion(of: "the activation") { session.activateCurrentStore(completion: $0) }
         try session.start(ratingKey: key.ratingKey, from: URL(string: "https://\(host)/body")!,
                           expectedBytes: 100, byteRangeCheckpoint: true)
         try #require(await requests.waitForCount(1).count == 1)

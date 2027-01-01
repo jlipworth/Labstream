@@ -41,12 +41,14 @@ these files and `.woodpecker/codecs.yml` with `scripts/validate-macos-pipeline.p
 | `tvos` | `LabstreamTV` | On an Apple TV simulator |
 
 - **Same commands as elsewhere.** The builds and tests are lanes of `scripts/native-test-matrix.py`, with
-  the usual [time limits](TESTING-STRATEGY.md#time-limits-for-test-runs). A build may take 15 minutes.
+  the usual [time limits](TESTING-STRATEGY.md#time-limits-for-test-runs). A build may take 15 minutes, and
+  a question to Xcode or the simulators 2 minutes, so nothing can hang while the run holds the Mac.
 - **One turn.** The run holds the [Xcode lease](DEVELOPMENT.md#shared-xcode-host-lease) from start to end, or
   uses its caller's.
 - **One simulator.** It sets up this checkout's own simulator, boots it only when no other one is on, and
-  shuts it down before it goes on. It deletes a simulator that it created itself. After an interruption,
-  the next run does that.
+  shuts it down before it goes on. It leaves the simulators of platforms you didn't select alone. It deletes
+  a simulator that it created itself. After an interruption, the next run does that. If the deletion fails,
+  the table says so, the run fails and the next run tries again.
 - **Every result.** A failure doesn't stop the other platforms. The run ends with one table, also saved as
   `summary.txt`. It exits with 1 when anything failed or was skipped, or when no test passed in a test run.
   The table counts single tests that were skipped, but they don't fail the run. A missing tool or SDK
@@ -73,10 +75,11 @@ It needs 100 GB free by default. Set `MACOS_CI_MIN_FREE_GB` on a Mac with less.
 
 Logs, toolchain facts and the test runs' `.xcresult` bundles go to `build/ci-macos/<run>/evidence`. Build
 output is removed after each platform and when the run is interrupted. If the script is killed before it can
-do that, the next run removes it. The PMSKit tests build in `PMSKit/.build`, as they do outside CI. Each log
+do that, the next run removes it. It cleans only folders with the `.ci-macos-run` file that the script puts
+in each run's folder, and never follows a link. The PMSKit tests build in `PMSKit/.build`, as they do outside CI. Each log
 is cut to its last `MACOS_CI_MAX_LOG_MB` (default 10), and an `.xcresult` larger than
 `MACOS_CI_MAX_RESULT_MB` (default 250) is deleted and fails the run. `MACOS_CI_OUTPUT_DIR` overrides the
-run's directory, which must not hold evidence yet. The Woodpecker workflow sets `MACOS_CI_ARTIFACT_ROOT` to the runner-owned
+run's directory, which must not hold `evidence` or `work` yet. The Woodpecker workflow sets `MACOS_CI_ARTIFACT_ROOT` to the runner-owned
 persistent artifact directory. Runs there older than seven days are deleted and at most ten are retained.
 These defaults can be tightened with `MACOS_CI_RETENTION_DAYS` and `MACOS_CI_MAX_RUNS`.
 

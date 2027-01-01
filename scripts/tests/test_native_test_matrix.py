@@ -158,7 +158,7 @@ class NativeTestMatrixTests(unittest.TestCase):
                         "--output-dir", directory,
                     ])
                     self.assertEqual(result, 0)
-                    check.assert_called_once_with(platform, "OWNED")
+                    check.assert_called_once_with(platform, "OWNED", must_be_booted=True)
                     self.assertIn("platform=iOS Simulator,id=OWNED", run.call_args.args[0])
 
     def test_full_ui_lanes_only_run_their_platform_fixture_classes(self) -> None:
@@ -403,8 +403,70 @@ class NativeTestMatrixTests(unittest.TestCase):
             with mock.patch.object(matrix.subprocess, "run", return_value=completed) as run:
                 matrix.require_worktree_simulator("tvos", "SIM-1", repo)
         run.assert_called_once_with(
-            ["xcrun", "simctl", "list", "devices", "--json"], text=True, capture_output=True
+            ["xcrun", "simctl", "list", "devices", "--json"], text=True, capture_output=True,
+            timeout=matrix.QUERY_LIMIT,
         )
+
+    def run_lane(self, lane: str, platform: str, devices: dict[str, str]) -> tuple[int, str, list]:
+        """Run a simulator lane on SIM-1 with these simulator states. Returns (exit code, errors, lane commands)."""
+        inventory = {"devices": {"runtime": [{"udid": udid, "state": state} for udid, state in devices.items()]}}
+        commands = []
+
+        def run(command, **_):
+            if command[:2] == ["xcrun", "simctl"]:
+                return subprocess.CompletedProcess(command, 0, json.dumps(inventory), "")
+            commands.append(command)
+            return subprocess.CompletedProcess(command, 0)
+
+        def check(name, udid, **options):
+            return original(name, udid, repo, **options)
+
+        original = matrix.require_worktree_simulator
+        # The full tier lacks one smoke lane. A change to PMSKit selects all of them.
+        tier = ["affected", "--changed-file", "PMSKit/Package.swift"] if lane.endswith("-ui-smoke") else ["full"]
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(io.StringIO()) as errors:
+            repo = Path(directory)
+            (repo / matrix.SIMULATOR_ID_FILES[platform]).write_text("SIM-1\n")
+            with mock.patch.object(matrix.subprocess, "run", run), \
+                    mock.patch.object(matrix, "require_worktree_simulator", check):
+                code = matrix.main([*tier, "--run", "--lane", lane, f"--{platform}-sim-id", "SIM-1",
+                                    "--allow-simulator", "--output-dir", directory])
+        return code, errors.getvalue(), commands
+
+    def test_ui_smoke_lanes_start_with_their_simulator_off_and_no_other_one_on(self) -> None:
+        for platform, lane in (("iphone", "mobile-ui-smoke"), ("duo", "duo-ui-smoke"),
+                               ("tvos", "tvos-ui-smoke"), ("visionos", "visionos-ui-smoke")):
+            for state in ("Shutdown", "Booted"):  # The script turns off one that was left on.
+                with self.subTest(lane=lane, state=state):
+                    code, errors, [command] = self.run_lane(lane, platform, {"SIM-1": state, "SIM-2": "Shutdown"})
+                    self.assertEqual(code, 0, errors)
+                    self.assertEqual(command[0], "scripts/fixture-simulator-check.py")
+            with self.subTest(lane=lane, state="another one is on"):
+                code, errors, commands = self.run_lane(lane, platform, {"SIM-1": "Shutdown", "SIM-2": "Booted"})
+                self.assertEqual((code, commands), (2, []))
+                self.assertIn("one-simulator invariant", errors)
+            with self.subTest(lane=lane, state="missing"):
+                code, errors, commands = self.run_lane(lane, platform, {"SIM-2": "Shutdown"})
+                self.assertEqual((code, commands), (2, []))
+                self.assertIn("not installed", errors)
+
+    def test_lanes_that_boot_nothing_still_need_a_booted_simulator(self) -> None:
+        code, errors, commands = self.run_lane("iphone-ui-full", "iphone", {"SIM-1": "Shutdown"})
+        self.assertEqual((code, commands), (2, []))
+        self.assertIn("is not Booted", errors)
+
+    def test_stuck_simulator_and_result_commands_end_in_a_failure(self) -> None:
+        def stuck(command, *, timeout=None, **_):
+            self.assertIsNotNone(timeout, f"{command} has no limit")
+            raise subprocess.TimeoutExpired(command, timeout)
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(matrix.subprocess, "run", stuck), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            (Path(directory) / ".simid-tvos").write_text("SIM-1\n")
+            with self.assertRaisesRegex(matrix.MatrixError, "did not list the simulators"):
+                matrix.require_worktree_simulator("tvos", "SIM-1", Path(directory))
+            self.assertEqual(matrix.check_suites_ran(Path(directory) / "suites.xcresult", ["Suite"]), 1)
+        self.assertIn("cannot read the test results within", errors.getvalue())
 
     def test_invalid_manifest_fails_before_planning(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

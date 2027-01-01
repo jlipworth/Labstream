@@ -83,6 +83,8 @@ class SimulatorCheckTests(unittest.TestCase):
                 ("no details", 0, (1, 0, 0), broken, None, 0), ("no nodes", 0, (1, 0, 0), {"other": 1}, None, 0),
                 ("a list", 0, (1, 0, 0), [1], None, 0), ("time limit", 124, (1, 0, 0), broken, None, 1)):
             def output(*command, tests=tests, counts=counts):
+                if "export" in command:
+                    return ""
                 if "summary" in command:
                     return json.dumps(dict(zip(("passedTests", "failedTests", "skippedTests"), counts)))
                 if isinstance(tests, Exception):
@@ -98,6 +100,150 @@ class SimulatorCheckTests(unittest.TestCase):
                 self.assertEqual(json.loads((results / "animation-timeouts.json").read_text()),
                                  {"animationTimeouts": {"duo": {key: {"count": 1, "testSeconds": seconds}}}})
                 self.assertIn(key, printed.getvalue())
+
+
+    def test_stuck_result_commands_fail_the_run(self):
+        summary = json.dumps({"passedTests": 1, "failedTests": 0, "skippedTests": 0})
+        for stuck in ("export", "summary", "tests"):
+            def run(command, *, timeout=None, stuck=stuck, **_):
+                self.assertIsNotNone(timeout, f"{command} has no limit")
+                if command[2] == stuck or command[4] == stuck:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                return subprocess.CompletedProcess(command, 0, summary if "summary" in command else '{"testNodes": []}', "")
+            with self.subTest(stuck), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.object(simulator_check.subprocess, "run", run), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                results = pathlib.Path(folder)
+                (results / "test-without-building.log").write_text("")
+                if stuck == "summary":
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        simulator_check.finish("iphone", results, 0)
+                else:
+                    self.assertEqual(simulator_check.finish("iphone", results, 0), 1)
+
+    def test_a_failed_screenshot_export_fails_the_run(self):
+        summary = json.dumps({"passedTests": 1, "failedTests": 0, "skippedTests": 0})
+        def run(command, **_):
+            if "export" in command:
+                raise subprocess.CalledProcessError(1, command, stderr="disk full")
+            return subprocess.CompletedProcess(command, 0, summary if "summary" in command else '{"testNodes": []}', "")
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(simulator_check.subprocess, "run", run), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as errors:
+            (pathlib.Path(folder) / "test-without-building.log").write_text("")
+            self.assertEqual(simulator_check.finish("iphone", pathlib.Path(folder), 0), 1)
+        self.assertIn("disk full", errors.getvalue())
+
+    def test_a_failed_shutdown_counts_only_when_the_simulator_is_off(self):
+        for state, is_off in (("Shutdown", True), ("Booted", False), ("unknown", False)):
+            def run(command, *, state=state, **_):
+                if "shutdown" in command:
+                    return subprocess.CompletedProcess(command, 149, "", "")
+                if state == "unknown":
+                    raise subprocess.CalledProcessError(1, command)
+                devices = {"devices": {"runtime": [{"udid": "SIM-1", "name": "mine", "state": state}]}}
+                return subprocess.CompletedProcess(command, 0, json.dumps(devices), "")
+            with self.subTest(state), mock.patch.object(simulator_check.subprocess, "run", run), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(simulator_check.shut_down("SIM-1"), is_off)
+
+    def test_a_stuck_build_ends_and_gives_the_lease_back(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(
+                os.environ, LABSTREAM_XCODE_LEASE_PATH=str(pathlib.Path(folder) / "xcode.lease")):
+            repo = pathlib.Path(folder)
+            shutil.copytree(SCRIPTS, repo / "scripts", ignore=shutil.ignore_patterns("tests", "__pycache__"))
+            (repo / "scripts/xcodebuild-versioned.sh").write_text("#!/bin/sh\nsleep 120\n")
+            lease = repo / "xcode.lease"
+            with mock.patch.object(simulator_check, "REPO", repo), mock.patch.object(simulator_check, "BUILD_LIMIT", 1), \
+                    mock.patch.object(simulator_check, "default_path", return_value=lease), \
+                    mock.patch.object(simulator_check, "require_fixture_servers"), \
+                    mock.patch.object(simulator_check, "output", return_value="SIM-1"), \
+                    mock.patch.object(sys, "argv", ["check", "iphone", "--allow-simulator"]):
+                started = time.monotonic()
+                with self.assertRaisesRegex(SystemExit, "Build failed or took over"):
+                    simulator_check.main()
+                self.assertLess(time.monotonic() - started, 60)
+                with simulator_check.acquire(lease, "next", 5):
+                    pass
+
+    def test_a_stuck_shutdown_fails_a_run_that_passed(self):
+        def run(command, *, timeout=None, **_):
+            if "shutdown" in command:
+                self.assertIsNotNone(timeout, "the shutdown has no limit")
+                raise subprocess.TimeoutExpired(command, timeout)
+            return subprocess.CompletedProcess(command, 0, "", "")
+        environment = {f"TEST_RUNNER_LABSTREAM_FIXTURE_ARGS_{name}": "--fixture-server-id s" for name in ("PLEX", "JELLYFIN", "EMBY")}
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stderr(io.StringIO()) as errors, \
+                mock.patch.object(simulator_check, "REPO", pathlib.Path(folder)), \
+                mock.patch.object(simulator_check.subprocess, "run", run), \
+                mock.patch.object(simulator_check, "require_fixture_servers"), \
+                mock.patch.object(simulator_check, "output", return_value="SIM-1"), \
+                mock.patch.object(simulator_check, "acquire", side_effect=lambda *_: contextlib.nullcontext(0)), \
+                mock.patch.object(simulator_check, "active_simulators", return_value={}), \
+                mock.patch.object(simulator_check, "runner_environment", return_value=environment), \
+                mock.patch.object(simulator_check.ui_checkpoint_driver, "run", return_value=(0, [])), \
+                mock.patch.object(simulator_check, "finish", return_value=0), \
+                mock.patch.object(sys, "argv", ["check", "iphone", "--allow-simulator", "--skip-build"]):
+            self.assertEqual(simulator_check.main(), 1)
+        self.assertIn("may still be running", errors.getvalue())
+
+
+class DockerLookupTests(unittest.TestCase):
+    """Runs the real scripts, as a noninteractive SSH command does, with a PATH that lacks docker."""
+    DOCKER = """#!/bin/sh
+    [ "$1" = ps ] && [ -n "$FAKE_DOCKER_ERROR" ] && { echo "$FAKE_DOCKER_ERROR" >&2; exit 1; }
+    exit 0
+    """
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = pathlib.Path(temporary.name)
+        self.bin = self.home / "bin"
+        self.bin.mkdir()
+        (self.bin / "python3").symlink_to(sys.executable)
+        self.environment = {"HOME": str(self.home), "PATH": str(self.bin)}
+
+    def install_docker(self, folder):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "docker").write_text(self.DOCKER)
+        (folder / "docker").chmod(0o755)
+
+    def check(self, script, *arguments, **environment):
+        # The machine that runs this test can have docker in one of the usual folders, so keep only the home one.
+        code = ("import pathlib, runpy, subprocess, sys; sys.path.insert(0, sys.argv[1]); real = pathlib.Path.is_file; home = sys.argv[2]; "
+                "pathlib.Path.is_file = lambda p: real(p) and (p.name != 'docker' or str(p).startswith(home)); "
+                "sys.argv = sys.argv[3:]; runpy.run_path(sys.argv[0], run_name='__main__')")
+        return subprocess.run([sys.executable, "-c", code, str(SCRIPTS), str(self.home), str(SCRIPTS / script), *arguments],
+                              env=self.environment | environment, capture_output=True, text=True, timeout=60)
+
+    def test_docker_is_found_in_its_usual_folder(self):
+        self.install_docker(self.home / ".docker/bin")
+        # This one starts docker from another script before anything else does.
+        result = self.check("fixture-servers.py", "down")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.check("fixture-servers.py", "status")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("plex      down", result.stdout, result.stderr)
+        self.assertIn("Run scripts/fixture-servers.py up first.", result.stderr)
+
+    def test_missing_docker_is_named_instead_of_servers_that_are_down(self):
+        result = self.check("fixture-servers.py", "status")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("docker isn't on the PATH", result.stderr)
+        self.assertNotIn("up first", result.stderr)
+
+    def test_every_fixture_check_shows_what_status_said(self):
+        self.install_docker(self.bin)
+        for script, arguments in (("fixture-simulator-check.py", ("iphone", "--allow-simulator")),
+                                  ("fixture-app-check.py", ()), ("fixture-benchmark.py", ())):
+            with self.subTest(script):
+                result = self.check(script, *arguments, FAKE_DOCKER_ERROR="Cannot connect to the Docker daemon")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("Cannot connect to the Docker daemon", result.stderr)
+                self.assertNotIn("up first", result.stderr)
+                result = self.check(script, *arguments)
+                self.assertIn("plex      down", result.stderr)
+                self.assertIn("Run scripts/fixture-servers.py up first.", result.stderr)
 
 
 class MediaTests(unittest.TestCase):

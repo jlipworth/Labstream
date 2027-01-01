@@ -1,4 +1,6 @@
-"""Build and drive the real Mac app for scripts/fixture-app-check.py and scripts/fixture-benchmark.py."""
+"""Build and drive the real Mac app for scripts/fixture-app-check.py and scripts/fixture-benchmark.py.
+
+scripts/fixture-simulator-check.py shares its check of the fixture servers."""
 from __future__ import annotations
 
 import json
@@ -26,6 +28,13 @@ class CheckFailed(Exception):
 
 def run(*command: object, timeout: float = 60) -> subprocess.CompletedProcess:
     return subprocess.run([str(part) for part in command], cwd=REPO, capture_output=True, text=True, timeout=timeout)
+
+
+def require_fixture_servers() -> None:
+    """Stop with what `status` says is wrong. Starting servers that do run can disturb other runs."""
+    status = run("scripts/fixture-servers.py", "status", timeout=120)
+    if status.returncode:
+        raise SystemExit("\n".join(filter(None, (status.stdout.strip(), status.stderr.strip()))))
 
 
 def screen_is_locked(registry: bytes) -> bool:

@@ -434,7 +434,7 @@ struct DownloadPlaybackValidationLimiterTests {
                 return false
             }
         }
-        while await limiter.queuedWaiterCountForTesting == 0 { await Task.yield() }
+        await yieldUntil("the second wait is queued") { await limiter.queuedWaiterCountForTesting > 0 }
         cancelled.cancel()
         #expect(await cancelled.value == false)
         #expect(await limiter.queuedWaiterCountForTesting == 0)
@@ -456,8 +456,8 @@ private actor AsyncWorkGate {
         await withCheckedContinuation { continuations.append($0) }
     }
 
-    func waitUntilEntered() async {
-        while !entered { await Task.yield() }
+    func waitUntilEntered(sourceLocation: SourceLocation = #_sourceLocation) async {
+        await yieldUntil("the work is entered", sourceLocation: sourceLocation) { entered }
     }
 
     func open() {

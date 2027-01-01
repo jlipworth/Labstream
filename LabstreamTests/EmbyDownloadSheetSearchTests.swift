@@ -88,7 +88,7 @@ struct EmbyDownloadSheetSearchTests {
         }
         let item = try item("mkv")
         let search = Task { await planner.options(for: item, backend: .emby) { _ in } }
-        await waiting.wait()
+        await waiting.waitUntilOpen()
         search.cancel()
         let result = await search.value
         #expect(result.existingVersions.isEmpty)

@@ -445,7 +445,7 @@ struct P7ReviewRegressionTests {
                     orientation: orientation, restoreOrientation: restore)
             }
         }
-        _ = await entered.wait()
+        #expect(await entered.wait(seconds: 30) == true)
         if supersedes {
             if fromDetail {
                 await DetailView.presentLocalRequest(f.identity, manager: f.manager,

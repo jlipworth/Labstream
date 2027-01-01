@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import PMSKit
+import Testing
 import XCTest
 @testable import Labstream
 
@@ -207,7 +208,7 @@ final class EmbyTrickPlayThumbnailProviderTests: XCTestCase {
 
         // Wait until the shared load has actually begun, then let the remaining callers reach the
         // shared task before releasing the gate.
-        while await loadCount.value == 0 { await Task.yield() }
+        await yieldUntil("the shared load begins") { await loadCount.value > 0 }
         for _ in 0..<50 { await Task.yield() }
         await gate.open()
 

@@ -30,7 +30,7 @@ struct DownloadRecoveryRaceTests {
         let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
         defer { session.invalidateInjectedSessionForTesting() }
         try prepare(session, fixture)
-        await activate(session)
+        try await activate(session)
         let finalizers = FinalizerRequests()
         session.onFinalizerRequest = { finalizers.append($0) }
         defer { finalizers.all.forEach { session.abandonFinalizerRequest($0) } }
@@ -79,7 +79,7 @@ struct DownloadRecoveryRaceTests {
         let session = BackgroundDownloadSession(store: store, protocolClasses: [])
         defer { session.invalidateInjectedSessionForTesting() }
         try prepare(session, fixture)
-        await activate(session)
+        try await activate(session)
         let finalizers = FinalizerRequests()
         session.onFinalizerRequest = { finalizers.append($0) }
         defer { finalizers.all.forEach { session.abandonFinalizerRequest($0) } }
@@ -114,7 +114,7 @@ struct DownloadRecoveryRaceTests {
         let session = BackgroundDownloadSession(store: store, protocolClasses: [])
         defer { session.invalidateInjectedSessionForTesting() }
         try prepare(session, fixture)
-        await activate(session)
+        try await activate(session)
         let capture = try #require(store.forwardOnlyCapturedBodyURL(for: key))
         let working = try #require(store.attemptWorkingFileURL(for: key))
         try body.write(to: capture)
@@ -155,7 +155,7 @@ struct DownloadRecoveryRaceTests {
         let session = BackgroundDownloadSession(store: store, protocolClasses: [TestURLProtocol.self])
         defer { session.cancel(ratingKey: key.ratingKey); session.invalidateInjectedSessionForTesting() }
         try prepare(session, fixture)
-        await activate(session)
+        try await activate(session)
         try session.start(ratingKey: key.ratingKey, from: URL(string: "https://\(host)/body")!,
                           expectedBytes: bytes, byteRangeCheckpoint: true)
         let request = try #require(await requests.waitForFirst())
@@ -171,9 +171,7 @@ struct DownloadRecoveryRaceTests {
         if relaunch {
             _ = store.submitLifecycleEvent(.pause(.user), for: key)
             session.forgetRangeTaskForTesting(task.taskIdentifier)
-            _ = await withCheckedContinuation { continuation in
-                session.reattach { continuation.resume(returning: $0) }
-            }
+            try await completion(of: "the reattachment") { session.reattach(onReattached: $0) }
         } else {
             session.pause(ratingKey: key.ratingKey)
         }
@@ -220,7 +218,7 @@ struct DownloadRecoveryRaceTests {
             rebuilds.withValue { $0.append(owner == key && reason == .requestRebuildNeeded) }
         }
         try prepare(session, fixture)
-        await activate(session)
+        try await activate(session)
         try session.start(ratingKey: key.ratingKey, from: URL(string: "https://\(host)/body")!,
                           expectedBytes: total, byteRangeCheckpoint: true)
         let request = try #require(await requests.waitForFirst())
@@ -406,7 +404,7 @@ struct DownloadRecoveryRaceTests {
                                                 releaseBackgroundCompletion: { _ in })
         defer { clock.advance(to: 25); session.invalidateInjectedSessionForTesting() }
         try prepare(session, fixture)
-        await activate(session)
+        try await activate(session)
         session.noteBackgroundCompletionHandlerStored(identifier: BackgroundDownloadSession.identifier)
         try clock.requireWakeTimers()
         clock.advance(to: 21)
@@ -441,7 +439,7 @@ struct DownloadRecoveryRaceTests {
         let session = BackgroundDownloadSession(store: store, protocolClasses: [])
         defer { session.invalidateInjectedSessionForTesting() }
         try prepare(session, fixture)
-        await activate(session)
+        try await activate(session)
 
         let working = try #require(store.attemptWorkingFileURL(for: key))
         let empty = segment == .first || segment == .aheadOfHead
@@ -635,7 +633,7 @@ struct DownloadRecoveryRaceTests {
             // No wake from the release: another reservation of the path ended without one.
             store.setPathLeaseReleaseHandler { _ in }
         }
-        await activate(session)
+        try await activate(session)
         let finalizers = FinalizerRequests()
         session.onFinalizerRequest = { finalizers.append($0) }
         defer { finalizers.all.forEach { session.abandonFinalizerRequest($0) } }
@@ -817,10 +815,8 @@ struct DownloadRecoveryRaceTests {
         let relaunched = BackgroundDownloadSession(store: parked.fixture.store(), protocolClasses: [])
         defer { relaunched.invalidateInjectedSessionForTesting() }
         try prepare(relaunched, parked.fixture)
-        await activate(relaunched)
-        _ = await withCheckedContinuation { continuation in
-            relaunched.reattach { continuation.resume(returning: $0) }
-        }
+        try await activate(relaunched)
+        try await completion(of: "the reattachment") { relaunched.reattach(onReattached: $0) }
         #expect(await wait { parked.stashes.isEmpty })
         #expect(relaunched.claimedRangeBodiesForTesting().isEmpty)
         #expect(!relaunched.ownsInProgressStaticRangeWork(ratingKey: parked.key.ratingKey))
@@ -977,7 +973,7 @@ struct DownloadRecoveryRaceTests {
         let session = BackgroundDownloadSession(
             store: store, protocolClasses: [TestURLProtocol.self], wakeBudget: Self.shortWait)
         try prepare(session, fixture)
-        await activate(session)
+        try await activate(session)
         let finalizers = FinalizerRequests()
         session.onFinalizerRequest = { finalizers.append($0) }
         try session.start(ratingKey: key.ratingKey, from: URL(string: "https://\(host)/body")!,
@@ -1086,10 +1082,8 @@ struct DownloadRecoveryRaceTests {
         session.availableStorageBytesForTesting = Int64.max
     }
 
-    private func activate(_ session: BackgroundDownloadSession) async {
-        _ = await withCheckedContinuation { continuation in
-            session.activateCurrentStore { continuation.resume(returning: $0) }
-        }
+    private func activate(_ session: BackgroundDownloadSession) async throws {
+        _ = try await completion(of: "the activation") { session.activateCurrentStore(completion: $0) }
     }
 
     private func wait(isolation: isolated (any Actor)? = #isolation, _ predicate: () -> Bool) async -> Bool {

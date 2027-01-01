@@ -185,9 +185,9 @@ struct PlaybackTrackSelectionTests {
         let secondTask = Task { await controller.selectAudioStream(second) }
         await gate.waitUntilStarted(2)
         let thirdTask = Task { await controller.selectAudioStream(third) }
-        while controller.activeMetadataAudioSelectionIntentID != 3 { await Task.yield() }
+        await yieldUntil("the third choice is current") { controller.activeMetadataAudioSelectionIntentID == 3 }
         let fourthTask = Task { await controller.selectAudioStream(fourth) }
-        while controller.activeMetadataAudioSelectionIntentID != 4 { await Task.yield() }
+        await yieldUntil("the fourth choice is current") { controller.activeMetadataAudioSelectionIntentID == 4 }
         let thirdStartedWhileSecondInFlight = await gate.hasStarted(3)
         let fourthStartedWhileSecondInFlight = await gate.hasStarted(4)
         #expect(!thirdStartedWhileSecondInFlight)
@@ -221,7 +221,7 @@ struct PlaybackTrackSelectionTests {
         let secondTask = Task { await controller.selectAudioStream(second) }
         await gate.waitUntilStarted(2)
         let thirdTask = Task { await controller.selectAudioStream(third) }
-        while controller.activeMetadataAudioSelectionIntentID != 3 { await Task.yield() }
+        await yieldUntil("the third choice is current") { controller.activeMetadataAudioSelectionIntentID == 3 }
         controller.stop()
         await gate.complete(2)
         await secondTask.value

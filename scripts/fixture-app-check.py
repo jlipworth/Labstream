@@ -27,7 +27,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import fixture_media as media
-from fixture_app import DRIVER, NOT_DELIVERED, App, CheckFailed, build, player_seconds, quality_arguments, run
+from fixture_app import DRIVER, NOT_DELIVERED, App, CheckFailed, build, player_seconds, quality_arguments, require_fixture_servers, run
 
 REPO = Path(__file__).resolve().parents[1]
 OUTPUT = REPO / "build/fixture-app-check"
@@ -254,8 +254,7 @@ def main() -> int:
     else:
         if args.vm and not VM_RUNNER.exists():
             raise SystemExit(f"No test VM here: {VM_RUNNER} is missing. See docs/TESTING-STRATEGY.md.")
-        if run("scripts/fixture-servers.py", "status").returncode:
-            raise SystemExit("Run scripts/fixture-servers.py up first.")
+        require_fixture_servers()
         app_path = build("fixture-check", skip=args.skip_build, needs_screen=not args.vm)
         if args.vm:
             return run_in_vm(args, app_path)

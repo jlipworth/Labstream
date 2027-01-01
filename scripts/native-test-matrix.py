@@ -41,6 +41,10 @@ DOWNLOAD_ROOT_ENV = "TEST_RUNNER_LABSTREAM_DOWNLOAD_TEST_ROOT"
 DOWNLOAD_ROOT_MARKER = ".used"
 # Above this share of a lane's suites, the early check names the full lane instead.
 TOO_MANY = 0.5
+# This lane command boots this worktree's simulator itself, after its build.
+BOOTS_ITS_SIMULATOR = "scripts/fixture-simulator-check.py"
+# Questions to the simulators and result bundles can hang while the caller holds the Xcode lease.
+QUERY_LIMIT = 120
 
 
 class MatrixError(RuntimeError):
@@ -134,7 +138,8 @@ def changed_paths(repo: Path, base: str, head: str, include_working_tree: bool) 
     return sorted(paths)
 
 
-def require_worktree_simulator(platform: str, supplied_udid: str, repo: Path = REPO_ROOT) -> None:
+def require_worktree_simulator(platform: str, supplied_udid: str, repo: Path = REPO_ROOT,
+                               *, must_be_booted: bool = True) -> None:
     id_file = repo / SIMULATOR_ID_FILES[platform]
     try:
         owned_udid = id_file.read_text().strip()
@@ -150,9 +155,12 @@ def require_worktree_simulator(platform: str, supplied_udid: str, repo: Path = R
             f"supplied {platform} simulator is not this worktree's {id_file.name} simulator"
         )
 
-    result = subprocess.run(
-        ["xcrun", "simctl", "list", "devices", "--json"], text=True, capture_output=True
-    )
+    try:
+        result = subprocess.run(
+            ["xcrun", "simctl", "list", "devices", "--json"], text=True, capture_output=True, timeout=QUERY_LIMIT
+        )
+    except subprocess.TimeoutExpired as error:
+        raise MatrixError(f"simctl did not list the simulators within {QUERY_LIMIT} seconds") from error
     if result.returncode:
         raise MatrixError(result.stderr.strip() or "cannot inspect simulator state")
     try:
@@ -163,7 +171,7 @@ def require_worktree_simulator(platform: str, supplied_udid: str, repo: Path = R
     matches = [device for device in all_devices if device.get("udid") == supplied_udid]
     if not matches:
         raise MatrixError(f"worktree simulator is not installed: {supplied_udid}")
-    if matches[0].get("state") != "Booted":
+    if must_be_booted and matches[0].get("state") != "Booted":
         raise MatrixError(
             f"worktree simulator {supplied_udid} is not Booted; acquire the lease and boot it "
             "explicitly first"
@@ -323,8 +331,12 @@ def only_suites(manifest: dict[str, Any], name: str, command: list[str], wanted:
 
 def check_suites_ran(results: Path, wanted: list[str]) -> int:
     """Fail unless a test passed in every suite. xcodebuild also succeeds when a filter matches nothing."""
-    export = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(results)],
-                            capture_output=True, text=True)
+    try:
+        export = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(results)],
+                                capture_output=True, text=True, timeout=QUERY_LIMIT)
+    except subprocess.TimeoutExpired:
+        print(f"native-test-matrix: cannot read the test results within {QUERY_LIMIT} seconds", file=sys.stderr)
+        return 1
     if export.returncode:
         print(f"native-test-matrix: cannot read the test results: {export.stderr.strip()}", file=sys.stderr)
         return 1
@@ -450,7 +462,8 @@ def main(argv: list[str] | None = None) -> int:
             if entry.get("simulator"):
                 simulator_id = simulator_ids[entry["simulator"]]
                 assert simulator_id is not None
-                require_worktree_simulator(entry["simulator"], simulator_id)
+                require_worktree_simulator(entry["simulator"], simulator_id,
+                                           must_be_booted=entry["command"][0] != BOOTS_ITS_SIMULATOR)
             command = entry["command"]
             results = output_dir / args.lane / "suites.xcresult"
             if args.suite:

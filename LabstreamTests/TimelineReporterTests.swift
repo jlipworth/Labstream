@@ -47,6 +47,8 @@ struct TimelineReporterTests {
             player: AVPlayer(), mediaBrowserProgressSession: { session.value },
             mediaBrowserProgressExecutor: executor)
         reporter.isReadyForReporting = true
+        let limit = endAtLimit(requests.continuation, waitingFor: "the reports to be sent")
+        defer { limit.cancel() }
         var sent = requests.stream.makeAsyncIterator()
         reporter.report(state: .playing, force: false, positionMs: 100)
         let first = await sent.next()
@@ -204,7 +206,7 @@ struct TimelineReporterTests {
         reporter.report(state: .stopped, force: true, positionMs: 1_000)
         reporter.scrobble(trigger: .exit)
         #expect(watchState.isChanging == expected)
-        while sends.value.count < 3 || watchState.isChanging { await Task.yield() }
+        await yieldUntil("three reports are sent") { sends.value.count >= 3 && !watchState.isChanging }
         // No gap between the three, in which a page could read a half-updated list.
         #expect(sends.value == [expected, expected, expected])
         #expect(watchState.value == (expected ? 2 : 0))

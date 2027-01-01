@@ -29,9 +29,7 @@ struct DownloadsPerfAndContinuationsTests {
             session.cancel(ratingKey: key.ratingKey)
             session.invalidateInjectedSessionForTesting()
         }
-        _ = await withCheckedContinuation { continuation in
-            session.activateCurrentStore { continuation.resume(returning: $0) }
-        }
+        _ = try await completion(of: "the activation") { session.activateCurrentStore(completion: $0) }
 
         let initialExpected = 1_000_000
         let serverTotal = 2_000_000
@@ -558,9 +556,7 @@ struct DownloadsPerfAndContinuationsTests {
             session.cancel(ratingKey: opaqueRecord.ratingKey)
             session.invalidateInjectedSessionForTesting()
         }
-        _ = await withCheckedContinuation { continuation in
-            session.activateCurrentStore { continuation.resume(returning: $0) }
-        }
+        _ = try await completion(of: "the activation") { session.activateCurrentStore(completion: $0) }
 
         // Disable diagnostics for this session instance only (parallel-safe; no global mutation).
         session.diagnosticsEnabledOverrideForTesting = false

@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Testing
 
 /// A real HTTP/1.1 server on loopback with keep-alive. Use it when a test is about what URLSession
 /// itself does, such as storing responses or reusing connections, or when the code under test owns
@@ -61,6 +62,8 @@ final class TestHTTPServer: @unchecked Sendable {
         let states = AsyncStream<NWListener.State>.makeStream()
         listener.stateUpdateHandler = { states.continuation.yield($0) }
         listener.start(queue: queue)
+        let limit = endAtLimit(states.continuation, waitingFor: "the test server to start")
+        defer { limit.cancel() }
         for await state in states.stream {
             if case .ready = state { break }
             if case .failed(let error) = state { throw error }

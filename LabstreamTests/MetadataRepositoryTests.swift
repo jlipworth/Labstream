@@ -892,23 +892,19 @@ struct MetadataRepositoryTests {
 @MainActor
 private final class ControlledMetadataDeliveryGate {
     private var heldContinuation: CheckedContinuation<Void, Never>?
-    private var enteredContinuation: CheckedContinuation<Void, Never>?
+    private let waiters = TestWaiters()
     private var isHeld = false
 
     func hold() async {
         isHeld = true
-        enteredContinuation?.resume()
-        enteredContinuation = nil
+        waiters.notify()
         await withCheckedContinuation { continuation in
             heldContinuation = continuation
         }
     }
 
-    func waitUntilHeld() async {
-        guard !isHeld else { return }
-        await withCheckedContinuation { continuation in
-            enteredContinuation = continuation
-        }
+    func waitUntilHeld(sourceLocation: SourceLocation = #_sourceLocation) async {
+        await waiters.wait(for: "the delivery to be held", sourceLocation: sourceLocation) { isHeld }
     }
 
     func open() {

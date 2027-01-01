@@ -627,9 +627,7 @@ struct P5SessionTransportTests {
         session.rangeBodyDirectoryForTesting = temporaryBodies
         session.availableStorageBytesForTesting = Int64.max
         defer { session.invalidateInjectedSessionForTesting() }
-        let activated = await withCheckedContinuation { continuation in
-            session.activateCurrentStore { continuation.resume(returning: $0) }
-        }
+        let activated = try await completion(of: "the activation") { session.activateCurrentStore(completion: $0) }
         #expect(activated == .activated(cancelledTaskCount: 0))
         let outcome: Result<Void, Error>
         do { try await body(session, store, requests); outcome = .success(()) }

@@ -101,9 +101,7 @@ struct SessionLifecycleEventTests {
         let session = BackgroundDownloadSession(
             store: store, protocolClasses: [TestURLProtocol.self])
         defer { session.invalidateInjectedSessionForTesting() }
-        let activated = await withCheckedContinuation { continuation in
-            session.activateCurrentStore { continuation.resume(returning: $0) }
-        }
+        let activated = try await completion(of: "the activation") { session.activateCurrentStore(completion: $0) }
         #expect(activated == .activated(cancelledTaskCount: 0))
         try await body(session, store, requests)
     }

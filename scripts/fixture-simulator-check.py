@@ -32,11 +32,14 @@ from urllib.parse import urlsplit
 import ui_checkpoint_driver
 import ui_fixture_results
 from fault_proxy import FaultProxy
+from fixture_app import require_fixture_servers
 from xcode_lease import acquire, default_path
 
 REPO = Path(__file__).resolve().parents[1]
 SERVERS = REPO / "scripts/fixture-servers.py"
 LEASE_WAIT_SECONDS = 3600
+COMMAND_LIMIT = 120  # Seconds for one simulator or result command. They can hang, and this run holds the Xcode lease.
+BUILD_LIMIT = 900  # Seconds. A clean build takes a few minutes.
 MOBILE = ("LabstreamMobile", "LabstreamTests", ["LabstreamMobileUITests/LabstreamMobileLiveCatalogUITests",
                                                 "LabstreamMobileUITests/LabstreamMobileLiveFixtureServerUITests"])
 DUO = (*MOBILE[:2], ["LabstreamMobileUITests/LabstreamMobileLiveDuoUITests", *MOBILE[2]])
@@ -81,8 +84,22 @@ def own_plex():
             servers.docker("rm", "-f", "-v", name)
 
 
-def output(*command: object) -> str:
-    return subprocess.run([str(part) for part in command], cwd=REPO, check=True, capture_output=True, text=True).stdout
+def output(*command: object, timeout: float | None = None) -> str:
+    return subprocess.run([str(part) for part in command], cwd=REPO, check=True, capture_output=True, text=True,
+                          timeout=timeout or COMMAND_LIMIT).stdout
+
+
+def shut_down(simulator: str) -> bool:
+    """False unless the simulator is known to be off. simctl also fails when it was off already."""
+    try:
+        if not subprocess.run(["xcrun", "simctl", "shutdown", simulator], capture_output=True, timeout=COMMAND_LIMIT).returncode:
+            return True
+        if simulator not in active_simulators():
+            return True
+    except (subprocess.SubprocessError, ValueError, LookupError):
+        pass  # It hangs, or the simulators can't be listed.
+    print(f"Simulator {simulator} couldn't be shut down. It may still be running.", file=sys.stderr)
+    return False
 
 
 def active_simulators() -> dict[str, str]:
@@ -149,8 +166,12 @@ def finish(platform: str, results: Path, exit_code: int) -> int:
         print(f"Screenshots and logs: {results}")
         return 1
     if platform != "visionos":
-        subprocess.run(["xcrun", "xcresulttool", "export", "attachments", "--path", str(results / "result.xcresult"),
-                        "--output-path", str(results / "screenshots")], capture_output=True)
+        try:  # The run is meant to be checked by its screenshots.
+            output("xcrun", "xcresulttool", "export", "attachments", "--path", results / "result.xcresult",
+                   "--output-path", results / "screenshots")
+        except subprocess.SubprocessError as error:
+            print(f"The screenshots weren't exported: {error} {getattr(error, 'stderr', None) or ''}", file=sys.stderr)
+            exit_code = exit_code or 1
     summary = json.loads(output("xcrun", "xcresulttool", "get", "test-results", "summary", "--path", results / "result.xcresult"))
     print(f"{platform}: {summary['passedTests']} passed, {summary['failedTests']} failed, {summary['skippedTests']} skipped")
     for failure in summary.get("testFailures", []):
@@ -158,6 +179,10 @@ def finish(platform: str, results: Path, exit_code: int) -> int:
     try:
         report_animation_timeouts(platform, results, json.loads(output(
             "xcrun", "xcresulttool", "get", "test-results", "tests", "--path", results / "result.xcresult")))
+    except subprocess.TimeoutExpired as error:
+        report_animation_timeouts(platform, results)
+        print(f"The test details couldn't be read: {error}", file=sys.stderr)
+        exit_code = exit_code or 1
     except (subprocess.CalledProcessError, ValueError, LookupError, TypeError, AttributeError):
         report_animation_timeouts(platform, results)  # The details are unusable, so leave out the durations.
     print(f"Screenshots and logs: {results}")
@@ -177,10 +202,9 @@ def main() -> int:
         parser.error(f"{OWN_PLEX_TEST} deletes a file; pass --own-plex")
     if not args.allow_simulator:
         parser.error("this boots a simulator; pass --allow-simulator once you hold the lease")
-    if subprocess.run([SERVERS, "status"], cwd=REPO, capture_output=True).returncode:
-        raise SystemExit("Run scripts/fixture-servers.py up first.")
+    require_fixture_servers()
     scheme, plan, tests = PLATFORMS[args.platform]
-    simulator = output("scripts/worktree-sim.sh", "--platform", args.platform, "id").split()[-1]
+    simulator = output("scripts/worktree-sim.sh", "--platform", args.platform, "id", timeout=300).split()[-1]  # It can create one.
     derived = REPO / f"build/DerivedData-fixture-{args.platform}"
     results = REPO / f"build/fixture-simulator-check/{args.platform}"
     if args.only:  # Server journeys live in each platform's last class.
@@ -206,9 +230,10 @@ def main() -> int:
     if not args.skip_build:
         shutil.rmtree(derived, ignore_errors=True)  # An incremental build can skip linking.
         with acquire(default_path(), lane, LEASE_WAIT_SECONDS) as lease:
-            with (results / "build-for-testing.log").open("w") as log:
-                if subprocess.run([*common, "build-for-testing"], cwd=REPO, stdout=log, stderr=log, pass_fds=(lease,)).returncode:
-                    raise SystemExit(f"Build failed. See {log.name}")
+            log = results / "build-for-testing.log"
+            if subprocess.run([sys.executable, REPO / "scripts/run-bounded-command.py", "--timeout", str(BUILD_LIMIT),
+                               "--output", log, "--", *common, "build-for-testing"], cwd=REPO, pass_fds=(lease,)).returncode:
+                raise SystemExit(f"Build failed or took over {BUILD_LIMIT // 60} minutes. See {log}")
     # Look for other simulators while holding the lease, so none can start in between.
     result = {}
     with acquire(default_path(), lane, LEASE_WAIT_SECONDS, result), (
@@ -233,14 +258,15 @@ def main() -> int:
                 checkpoint_dir=checkpoints, on_checkpoint=capture, log_path=results / "test-without-building.log",
                 env=environment, cwd=REPO)
         finally:
-            subprocess.run(["xcrun", "simctl", "shutdown", simulator], capture_output=True)
+            is_off = shut_down(simulator)
         for backend, proxy in proxies.items():
             if proxy.requests:  # Only the tests that use these proxies.
                 log = "\n".join(map(json.dumps, proxy.requests))
                 (results / f"requests-{backend}.jsonl").write_text(re.sub(r"((?:api_key|Token)=)[^&\"]+", r"\1x", log))
         for log in containers.glob("*/Library/Application Support/Labstream/Diagnostics/app-diagnostics.jsonl*"):  # Older parts end in .1, .2 and so on.
             shutil.copy2(log, results)  # Written only by tests that turn diagnostics on.
-    return finish(args.platform, results, result["exit_code"])
+    code = finish(args.platform, results, result["exit_code"])
+    return code if is_off else 1
 
 
 if __name__ == "__main__":

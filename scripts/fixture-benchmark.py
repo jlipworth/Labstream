@@ -63,7 +63,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from fixture_app import App, CheckFailed, build, player_seconds, quality_arguments, run
+from fixture_app import App, CheckFailed, build, player_seconds, quality_arguments, require_fixture_servers, run
 
 REPO = Path(__file__).resolve().parents[1]
 OUTPUT = REPO / "build/fixture-benchmark"
@@ -676,8 +676,7 @@ def main() -> int:
     if args.quality == LOWER_QUALITY:
         parser.error(f"--quality {LOWER_QUALITY} is what the quality step changes to; pick another")
     before = json.loads(args.compare.read_text()) if args.compare else None
-    if run("scripts/fixture-servers.py", "status").returncode:
-        raise SystemExit("Run scripts/fixture-servers.py up first.")
+    require_fixture_servers()
     app_path = build("fixture-benchmark", "PerformanceAudit", skip=args.skip_build)
     OUTPUT.mkdir(parents=True, exist_ok=True)
     os.environ["LABSTREAM_BENCHMARK_SEARCH"] = "Quarry 00"  # The driver reads text to type from the environment.

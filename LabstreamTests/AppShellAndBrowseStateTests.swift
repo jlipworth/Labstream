@@ -456,27 +456,18 @@ struct SearchDisplayStateTests {
 
 struct SystemEntryRouterTests {
     private actor ReadinessSleeper {
-        private var entryWaiters: [CheckedContinuation<Void, Never>] = []
+        private let waiters = TestWaiters()
         private(set) var callCount = 0
         private var hasEntered = false
 
-        func waitUntilEntered() async {
-            if hasEntered { return }
-            await withCheckedContinuation { continuation in
-                entryWaiters.append(continuation)
-            }
+        func waitUntilEntered(sourceLocation: SourceLocation = #_sourceLocation) async {
+            await waiters.wait(for: "the readiness wait to begin", sourceLocation: sourceLocation) { hasEntered }
         }
 
         func sleep(for _: Duration) async throws {
             callCount += 1
-            if !hasEntered {
-                hasEntered = true
-                let waiters = entryWaiters
-                entryWaiters.removeAll()
-                for waiter in waiters {
-                    waiter.resume()
-                }
-            }
+            hasEntered = true
+            waiters.notify()
 
             // Keep the first readiness wait suspended until the test cancels it. This is still
             // a real cancellable sleep, but it cannot naturally finish while a loaded executor

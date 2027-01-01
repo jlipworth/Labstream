@@ -670,7 +670,7 @@ struct ForegroundStaticRangeHealthTests {
         session.healthCounterForTesting = { id in counters.withLock { $0[id] ?? 0 } }
         defer { session.noteStaticRangeHealthActivity(false); session.cancel(ratingKey: key.ratingKey)
             session.invalidateInjectedSessionForTesting(); stub.invalidate() }
-        _ = await withCheckedContinuation { continuation in session.activateCurrentStore { continuation.resume(returning: $0) } }
+        _ = try await completion(of: "the activation") { session.activateCurrentStore(completion: $0) }
         session.noteBackgroundCompletionHandlerStored(identifier: BackgroundDownloadSession.identifier)
         try session.start(ratingKey: key.ratingKey, from: URL(string: "https://\(host)/body")!,
                           expectedBytes: row.metadata?.sourcePartSize, byteRangeCheckpoint: true)

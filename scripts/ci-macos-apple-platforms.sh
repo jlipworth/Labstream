@@ -86,6 +86,24 @@ for command_name in git python3 xcode-select xcodebuild xcrun swift df awk; do
 done
 
 cd "$repo_root"
+
+# For quick questions to Xcode and the simulators. They can hang too, and this run holds the lease.
+query_limit=120
+
+bounded() { # seconds, log, command...
+  local seconds="$1" log="$2"
+  shift 2
+  python3 scripts/run-bounded-command.py --timeout "$seconds" --output "$log" -- "$@"
+}
+
+# Prints the command's output. Fails when the command fails or doesn't answer in time.
+query() { # command...
+  local answer
+  # /dev/stdout is the pipe of this substitution, so it needs no file.
+  answer="$(bounded "$query_limit" /dev/stdout "$@")" || { printf '%s\n' "$answer" >&2; return 1; }
+  printf '%s\n' "$answer"
+}
+
 # One turn for the whole run. The lanes, the simulators and the limits all share it.
 if [[ "$mode" == run ]] && ! python3 scripts/xcodebuild-lease.py held; then
   printf 'ci-macos: waiting for the Xcode lease\n'
@@ -93,7 +111,7 @@ if [[ "$mode" == run ]] && ! python3 scripts/xcodebuild-lease.py held; then
     "$repo_root/scripts/ci-macos-apple-platforms.sh" --platform "$(printf '%s' "$selected" | tr -s ' ' ',')"
 fi
 
-developer_dir="$(xcode-select -p 2>/dev/null)" || fail "no active Xcode developer directory"
+developer_dir="$(query xcode-select -p)" || fail "no active Xcode developer directory"
 [[ -d "$developer_dir" ]] || fail "active developer directory does not exist: $developer_dir"
 free_kb="$(df -Pk "$repo_root" | awk 'NR == 2 {print $4}')"
 [[ "$free_kb" =~ ^[0-9]+$ ]] || fail "could not determine free disk space"
@@ -101,12 +119,13 @@ free_gb=$((free_kb / 1024 / 1024))
 ((free_gb >= min_free_gb)) || fail "${free_gb} GB free; ${min_free_gb} GB required"
 
 printf 'ci-macos: host=%s arch=%s free_gb=%s\n' "$(sw_vers -productVersion)" "$(uname -m)" "$free_gb"
-xcodebuild -version
+xcode_version="$(query xcodebuild -version)" || fail "xcodebuild doesn't answer"
+printf '%s\n' "$xcode_version"
 printf 'ci-macos: developer_dir=%s\n' "$developer_dir"
 for pair in visionos:xrsimulator macos:macosx iphone:iphonesimulator tvos:appletvsimulator; do
   is_selected "${pair%%:*}" || continue
   sdk="${pair#*:}"
-  version="$(xcrun --sdk "$sdk" --show-sdk-version 2>/dev/null)" || fail "required SDK is unavailable: $sdk"
+  version="$(query xcrun --sdk "$sdk" --show-sdk-version)" || fail "required SDK is unavailable: $sdk"
   printf 'ci-macos: %s_sdk=%s\n' "$sdk" "$version"
 done
 
@@ -118,9 +137,17 @@ fi
 run_id="${CI_PIPELINE_NUMBER:-${WOODPECKER_BUILD_NUMBER:-local}}-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 runs_root="${artifact_root:-$repo_root/build/ci-macos}"
 output_dir="${MACOS_CI_OUTPUT_DIR:-$runs_root/$run_id}"
-# Old results in the same place could be read as this run's.
-[[ ! -e "$output_dir/evidence" ]] || fail "$output_dir already holds evidence from another run"
-mkdir -p "$output_dir/evidence" "$output_dir/work" "$runs_root"
+run_marker=.ci-macos-run
+# Old results in the same place could be read as this run's, and "work" is deleted at the end. Writing to
+# a linked marker would empty the file behind it.
+for name in evidence work "$run_marker"; do
+  [[ ! -e "$output_dir/$name" && ! -L "$output_dir/$name" ]] ||
+    fail "$output_dir already holds $name from another run"
+done
+mkdir -p "$output_dir" "$runs_root"
+# Shows a later run that this script made the folder and may clean it.
+: >"$output_dir/$run_marker"
+mkdir "$output_dir/evidence" "$output_dir/work"
 output_dir="$(cd -- "$output_dir" && pwd -P)"
 evidence_dir="$output_dir/evidence"
 work_dir="$output_dir/work"
@@ -149,9 +176,11 @@ if [[ -n "$artifact_root" ]]; then
   prune_artifacts "$artifact_root"
 fi
 # This run holds the lease, so no other run is using these. An interrupted run can leave them behind.
-for old in "$runs_root"/*/work; do
-  if [[ -d "$old" && ! -L "$old" && ! "$old" -ef "$work_dir" ]]; then
-    rm -rf -- "${old:?}"
+# A linked folder can be anywhere, so leave it alone, and any folder that this script didn't make.
+for old in "$runs_root"/*; do
+  if [[ -d "$old" && ! -L "$old" && -f "$old/$run_marker" && ! -L "$old/$run_marker" && -d "$old/work" && ! -L "$old/work" ]] &&
+    [[ ! "$old/work" -ef "$work_dir" ]]; then
+    rm -rf -- "${old:?}/work"
   fi
 done
 
@@ -180,18 +209,12 @@ print_table() {
   } | tee "$evidence_dir/summary.txt"
 }
 
-bounded() { # seconds, log, command...
-  local seconds="$1" log="$2"
-  shift 2
-  python3 scripts/run-bounded-command.py --timeout "$seconds" --output "$log" -- "$@"
-}
-
 # Returns 1 when the simulator is still on, or when that can't be told.
 shut_down_simulator() { # id
   local booted
   # It fails when the simulator is already off, as it is after a test run was stopped at a limit.
   bounded 60 "$evidence_dir/simulator-shutdown.log" xcrun simctl shutdown "$1" || true
-  booted="$(xcrun simctl list devices booted)" && [[ "$booted" != *"$1"* ]]
+  booted="$(query xcrun simctl list devices booted)" && [[ "$booted" != *"$1"* ]]
 }
 
 # Each simulator that a run creates has such a file until it is deleted. An interrupted run can leave
@@ -201,7 +224,7 @@ created_prefix="$runs_root/created-simulator-"
 delete_created_simulator() { # id
   local id_file
   bounded 120 "$evidence_dir/simulator-delete.log" xcrun simctl delete "$1" ||
-    [[ "$(xcrun simctl list devices || printf '%s' "$1")" != *"$1"* ]] || return 1
+    [[ "$(query xcrun simctl list devices || printf '%s' "$1")" != *"$1"* ]] || return 1
   rm -f -- "$created_prefix$1"
   for id_file in .simid-iphone .simid-tvos; do
     if [[ -f "$id_file" && "$(cat "$id_file")" == "$1" ]]; then rm -f -- "$id_file"; fi
@@ -232,8 +255,9 @@ cleanup() {
     # Again, because a test run that was still stopping can have turned it back on.
     if ! shut_down_simulator "$simulator"; then
       printf 'ci-macos: simulator %s may still be running\n' "$simulator" >&2
-    elif [[ -f "$created_prefix$simulator" ]]; then
-      delete_created_simulator "$simulator"
+    elif [[ -f "$created_prefix$simulator" ]] && ! delete_created_simulator "$simulator"; then
+      printf 'ci-macos: simulator %s, which this run created, could not be deleted; the next run tries again\n' \
+        "$simulator" >&2
     fi
   fi
   free_build_output
@@ -353,13 +377,13 @@ hosted_tests() { # platform, lane, extra native-test-matrix.py arguments...
 # Sets simulator, or sets reason and returns 1.
 boot_simulator() { # platform
   local before booted id
-  before="$(xcrun simctl list devices)" || { reason="the simulators couldn't be listed"; return 1; }
+  before="$(query xcrun simctl list devices)" || { reason="the simulators couldn't be listed"; return 1; }
   bounded 300 "$evidence_dir/$1-simulator-setup.log" scripts/worktree-sim.sh --platform "$1" setup ||
     { reason="the simulator couldn't be set up, see $1-simulator-setup.log"; return 1; }
   id="$(cat ".simid-$1")"
   if [[ "$before" != *"$id"* ]]; then : >"$created_prefix$id"; fi
   # Never boot a second one. It isn't this run's to shut down.
-  booted="$(xcrun simctl list devices booted)" || { reason="the simulators couldn't be listed"; return 1; }
+  booted="$(query xcrun simctl list devices booted)" || { reason="the simulators couldn't be listed"; return 1; }
   if [[ "$booted" == *"(Booted)"* ]]; then
     printf '%s\n' "$booted" >"$evidence_dir/$1-already-booted.log"
     reason="another simulator is already booted, see $1-already-booted.log"
@@ -387,28 +411,30 @@ simulator_tests() { # platform, lane
   simulator=""
   id="$(cat ".simid-$1" 2>/dev/null || true)"
   if [[ -n "$id" && -f "$created_prefix$id" ]]; then
-    delete_created_simulator "$id" || printf 'ci-macos: could not delete the simulator this run created\n' >&2
+    delete_created_simulator "$id" ||
+      record "$1" "delete simulator" FAILED "" "$id, which this run created, is still there; the next run tries again"
   fi
 }
 
 {
   printf 'commit=%s\n' "$(git rev-parse HEAD)"
   printf 'uncommitted_files=%s\n' "$(git status --porcelain | wc -l | tr -d ' ')"
-  printf 'xcode=%s\n' "$(xcodebuild -version | tr '\n' ' ')"
+  printf 'xcode=%s\n' "$(printf '%s' "$xcode_version" | tr '\n' ' ')"
   printf 'developer_dir=%s\n' "$developer_dir"
   printf 'free_gb_at_start=%s\n' "$free_gb"
-  xcodebuild -showsdks
 } >"$evidence_dir/toolchain.txt"
+query xcodebuild -showsdks >>"$evidence_dir/toolchain.txt" || fail "xcodebuild couldn't list its SDKs"
 
 # An interrupted run can also leave its simulator behind, or one of this checkout's own ones on.
 for name in "$created_prefix"*; do
   [[ -f "$name" ]] || continue
   id="${name#"$created_prefix"}"
   shut_down_simulator "$id" && delete_created_simulator "$id" ||
-    printf 'ci-macos: could not delete simulator %s, which an earlier run created\n' "$id" >&2
+    record - "delete simulator" FAILED "" "$id, which an earlier run created, is still there; the next run tries again"
 done
 for name in iphone tvos; do
-  if [[ -f ".simid-$name" ]]; then
+  # Someone can be using the simulator of a platform that isn't checked.
+  if is_selected "$name" && [[ -f ".simid-$name" ]]; then
     shut_down_simulator "$(cat ".simid-$name")" || true  # One that stays on is reported before the next boot.
   fi
 done

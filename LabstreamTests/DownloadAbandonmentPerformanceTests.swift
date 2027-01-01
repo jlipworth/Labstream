@@ -37,7 +37,7 @@ struct DownloadAbandonmentPerformanceTests {
                 return true
             }
         }
-        _ = await hold.acknowledgement.wait()
+        #expect(await hold.acknowledgement.wait(seconds: 30) == true)
         // This actor turn must run while the physical durable commit remains held.
         #expect(!committed.value)
         #expect(f.requests.value == 0)
