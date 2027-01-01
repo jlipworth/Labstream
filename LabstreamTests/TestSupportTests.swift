@@ -79,6 +79,23 @@ final class TestSupportTests: XCTestCase {
         await withKnownIssue { await yieldUntil("it happens", limit: Self.short) { false } }
     }
 
+    @Test func missingCallbacksFailTheTestAtTheLimit() async {
+        await withKnownIssue {
+            let _: Int = try await completion(of: "a callback", limit: Self.short) { _ in }
+        }
+        let (stream, continuation) = AsyncStream.makeStream(of: Int.self)
+        await withKnownIssue {
+            let limit = endAtLimit(continuation, waitingFor: "a value", limit: Self.short)
+            for await _ in stream {}
+            await limit.value
+        }
+    }
+
+    @Test func callbacksReturnTheirValue() async throws {
+        #expect(try await completion(of: "a callback") { $0(7) } == 7)
+        #expect(try await completion(of: "a callback") { done in DispatchQueue.global().async { done(8) } } == 8)
+    }
+
     @Test func cancelledWaitsEnd() async {
         let call = ControlledAsyncCall<String, Void>(), gate = TestGate()
         let waits = [Task { await call.waitUntilStarted(count: 1) }, Task { await call.waitUntilCancelled(count: 1) },

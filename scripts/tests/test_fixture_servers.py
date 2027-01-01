@@ -83,6 +83,8 @@ class SimulatorCheckTests(unittest.TestCase):
                 ("no details", 0, (1, 0, 0), broken, None, 0), ("no nodes", 0, (1, 0, 0), {"other": 1}, None, 0),
                 ("a list", 0, (1, 0, 0), [1], None, 0), ("time limit", 124, (1, 0, 0), broken, None, 1)):
             def output(*command, tests=tests, counts=counts):
+                if "export" in command:
+                    return ""
                 if "summary" in command:
                     return json.dumps(dict(zip(("passedTests", "failedTests", "skippedTests"), counts)))
                 if isinstance(tests, Exception):
@@ -116,8 +118,52 @@ class SimulatorCheckTests(unittest.TestCase):
                 if stuck == "summary":
                     with self.assertRaises(subprocess.TimeoutExpired):
                         simulator_check.finish("iphone", results, 0)
-                else:  # Without the details, only the durations are missing.
-                    self.assertEqual(simulator_check.finish("iphone", results, 0), 1 if stuck == "export" else 0)
+                else:
+                    self.assertEqual(simulator_check.finish("iphone", results, 0), 1)
+
+    def test_a_failed_screenshot_export_fails_the_run(self):
+        summary = json.dumps({"passedTests": 1, "failedTests": 0, "skippedTests": 0})
+        def run(command, **_):
+            if "export" in command:
+                raise subprocess.CalledProcessError(1, command, stderr="disk full")
+            return subprocess.CompletedProcess(command, 0, summary if "summary" in command else '{"testNodes": []}', "")
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(simulator_check.subprocess, "run", run), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as errors:
+            (pathlib.Path(folder) / "test-without-building.log").write_text("")
+            self.assertEqual(simulator_check.finish("iphone", pathlib.Path(folder), 0), 1)
+        self.assertIn("disk full", errors.getvalue())
+
+    def test_a_failed_shutdown_counts_only_when_the_simulator_is_off(self):
+        for state, is_off in (("Shutdown", True), ("Booted", False), ("unknown", False)):
+            def run(command, *, state=state, **_):
+                if "shutdown" in command:
+                    return subprocess.CompletedProcess(command, 149, "", "")
+                if state == "unknown":
+                    raise subprocess.CalledProcessError(1, command)
+                devices = {"devices": {"runtime": [{"udid": "SIM-1", "name": "mine", "state": state}]}}
+                return subprocess.CompletedProcess(command, 0, json.dumps(devices), "")
+            with self.subTest(state), mock.patch.object(simulator_check.subprocess, "run", run), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(simulator_check.shut_down("SIM-1"), is_off)
+
+    def test_a_stuck_build_ends_and_gives_the_lease_back(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(
+                os.environ, LABSTREAM_XCODE_LEASE_PATH=str(pathlib.Path(folder) / "xcode.lease")):
+            repo = pathlib.Path(folder)
+            shutil.copytree(SCRIPTS, repo / "scripts", ignore=shutil.ignore_patterns("tests", "__pycache__"))
+            (repo / "scripts/xcodebuild-versioned.sh").write_text("#!/bin/sh\nsleep 120\n")
+            lease = repo / "xcode.lease"
+            with mock.patch.object(simulator_check, "REPO", repo), mock.patch.object(simulator_check, "BUILD_LIMIT", 1), \
+                    mock.patch.object(simulator_check, "default_path", return_value=lease), \
+                    mock.patch.object(simulator_check, "require_fixture_servers"), \
+                    mock.patch.object(simulator_check, "output", return_value="SIM-1"), \
+                    mock.patch.object(sys, "argv", ["check", "iphone", "--allow-simulator"]):
+                started = time.monotonic()
+                with self.assertRaisesRegex(SystemExit, "Build failed or took over"):
+                    simulator_check.main()
+                self.assertLess(time.monotonic() - started, 60)
+                with simulator_check.acquire(lease, "next", 5):
+                    pass
 
     def test_a_stuck_shutdown_fails_a_run_that_passed(self):
         def run(command, *, timeout=None, **_):
@@ -172,6 +218,9 @@ class DockerLookupTests(unittest.TestCase):
 
     def test_docker_is_found_in_its_usual_folder(self):
         self.install_docker(self.home / ".docker/bin")
+        # This one starts docker from another script before anything else does.
+        result = self.check("fixture-servers.py", "down")
+        self.assertEqual(result.returncode, 0, result.stderr)
         result = self.check("fixture-servers.py", "status")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("plex      down", result.stdout, result.stderr)

@@ -47,6 +47,8 @@ struct TimelineReporterTests {
             player: AVPlayer(), mediaBrowserProgressSession: { session.value },
             mediaBrowserProgressExecutor: executor)
         reporter.isReadyForReporting = true
+        let limit = endAtLimit(requests.continuation, waitingFor: "the reports to be sent")
+        defer { limit.cancel() }
         var sent = requests.stream.makeAsyncIterator()
         reporter.report(state: .playing, force: false, positionMs: 100)
         let first = await sent.next()

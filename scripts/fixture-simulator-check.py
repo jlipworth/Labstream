@@ -39,6 +39,7 @@ REPO = Path(__file__).resolve().parents[1]
 SERVERS = REPO / "scripts/fixture-servers.py"
 LEASE_WAIT_SECONDS = 3600
 COMMAND_LIMIT = 120  # Seconds for one simulator or result command. They can hang, and this run holds the Xcode lease.
+BUILD_LIMIT = 900  # Seconds. A clean build takes a few minutes.
 MOBILE = ("LabstreamMobile", "LabstreamTests", ["LabstreamMobileUITests/LabstreamMobileLiveCatalogUITests",
                                                 "LabstreamMobileUITests/LabstreamMobileLiveFixtureServerUITests"])
 DUO = (*MOBILE[:2], ["LabstreamMobileUITests/LabstreamMobileLiveDuoUITests", *MOBILE[2]])
@@ -89,13 +90,16 @@ def output(*command: object, timeout: float | None = None) -> str:
 
 
 def shut_down(simulator: str) -> bool:
-    """False when simctl hangs, so the simulator may still be on. It also fails when the simulator is already off."""
+    """False unless the simulator is known to be off. simctl also fails when it was off already."""
     try:
-        subprocess.run(["xcrun", "simctl", "shutdown", simulator], capture_output=True, timeout=COMMAND_LIMIT)
-    except subprocess.TimeoutExpired:
-        print(f"simctl didn't shut down {simulator} within {COMMAND_LIMIT} seconds. It may still be running.", file=sys.stderr)
-        return False
-    return True
+        if not subprocess.run(["xcrun", "simctl", "shutdown", simulator], capture_output=True, timeout=COMMAND_LIMIT).returncode:
+            return True
+        if simulator not in active_simulators():
+            return True
+    except (subprocess.SubprocessError, ValueError, LookupError):
+        pass  # It hangs, or the simulators can't be listed.
+    print(f"Simulator {simulator} couldn't be shut down. It may still be running.", file=sys.stderr)
+    return False
 
 
 def active_simulators() -> dict[str, str]:
@@ -162,12 +166,12 @@ def finish(platform: str, results: Path, exit_code: int) -> int:
         print(f"Screenshots and logs: {results}")
         return 1
     if platform != "visionos":
-        try:
-            subprocess.run(["xcrun", "xcresulttool", "export", "attachments", "--path", str(results / "result.xcresult"),
-                            "--output-path", str(results / "screenshots")], capture_output=True, timeout=COMMAND_LIMIT)
-        except subprocess.TimeoutExpired:
-            print(f"The screenshots weren't exported within {COMMAND_LIMIT} seconds.", file=sys.stderr)
-            exit_code = exit_code or 1  # The run is meant to be checked by its screenshots.
+        try:  # The run is meant to be checked by its screenshots.
+            output("xcrun", "xcresulttool", "export", "attachments", "--path", results / "result.xcresult",
+                   "--output-path", results / "screenshots")
+        except subprocess.SubprocessError as error:
+            print(f"The screenshots weren't exported: {error} {getattr(error, 'stderr', None) or ''}", file=sys.stderr)
+            exit_code = exit_code or 1
     summary = json.loads(output("xcrun", "xcresulttool", "get", "test-results", "summary", "--path", results / "result.xcresult"))
     print(f"{platform}: {summary['passedTests']} passed, {summary['failedTests']} failed, {summary['skippedTests']} skipped")
     for failure in summary.get("testFailures", []):
@@ -175,7 +179,11 @@ def finish(platform: str, results: Path, exit_code: int) -> int:
     try:
         report_animation_timeouts(platform, results, json.loads(output(
             "xcrun", "xcresulttool", "get", "test-results", "tests", "--path", results / "result.xcresult")))
-    except (subprocess.SubprocessError, ValueError, LookupError, TypeError, AttributeError):
+    except subprocess.TimeoutExpired as error:
+        report_animation_timeouts(platform, results)
+        print(f"The test details couldn't be read: {error}", file=sys.stderr)
+        exit_code = exit_code or 1
+    except (subprocess.CalledProcessError, ValueError, LookupError, TypeError, AttributeError):
         report_animation_timeouts(platform, results)  # The details are unusable, so leave out the durations.
     print(f"Screenshots and logs: {results}")
     # A skipped test means the servers or arguments never reached it.
@@ -222,9 +230,10 @@ def main() -> int:
     if not args.skip_build:
         shutil.rmtree(derived, ignore_errors=True)  # An incremental build can skip linking.
         with acquire(default_path(), lane, LEASE_WAIT_SECONDS) as lease:
-            with (results / "build-for-testing.log").open("w") as log:
-                if subprocess.run([*common, "build-for-testing"], cwd=REPO, stdout=log, stderr=log, pass_fds=(lease,)).returncode:
-                    raise SystemExit(f"Build failed. See {log.name}")
+            log = results / "build-for-testing.log"
+            if subprocess.run([sys.executable, REPO / "scripts/run-bounded-command.py", "--timeout", str(BUILD_LIMIT),
+                               "--output", log, "--", *common, "build-for-testing"], cwd=REPO, pass_fds=(lease,)).returncode:
+                raise SystemExit(f"Build failed or took over {BUILD_LIMIT // 60} minutes. See {log}")
     # Look for other simulators while holding the lease, so none can start in between.
     result = {}
     with acquire(default_path(), lane, LEASE_WAIT_SECONDS, result), (

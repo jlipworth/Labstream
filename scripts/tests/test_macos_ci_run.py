@@ -364,11 +364,14 @@ class NativeCheckRunTests(unittest.TestCase):
         (runs / "linked-work").mkdir()
         (runs / "linked-work/.ci-macos-run").touch()
         (runs / "linked-work/work").symlink_to(outside / "work")
+        (runs / "linked-marker/work").mkdir(parents=True)
+        (runs / "linked-marker/.ci-macos-run").symlink_to(outside / ".ci-macos-run")
         self.finished = lambda output: None  # Its check for leftovers would find these.
         self.check("--platform", "visionos", code=0)
         self.assertTrue((outside / "work").is_dir(), "the work folder behind a link was deleted")
         self.assertTrue((runs / "someone-elses/work").is_dir(), "this script didn't make that folder")
         self.assertTrue((runs / "linked-work/work").is_symlink())
+        self.assertTrue((runs / "linked-marker/work").is_dir(), "the marker was only a link")
 
     def test_a_work_folder_that_was_already_there_is_never_deleted(self):
         chosen = self.root / "chosen"
@@ -377,6 +380,16 @@ class NativeCheckRunTests(unittest.TestCase):
         self.assertIn("already holds work", process.communicate(timeout=60)[0])
         self.assertEqual(process.returncode, 1)
         self.assertTrue((chosen / "work").is_dir())
+
+    def test_a_linked_marker_is_never_written_through(self):
+        chosen, precious = self.root / "chosen", self.root / "precious"
+        precious.write_text("keep")
+        chosen.mkdir()
+        (chosen / ".ci-macos-run").symlink_to(precious)
+        process = self.start("--platform", "visionos", MACOS_CI_OUTPUT_DIR=str(chosen))
+        self.assertIn("already holds .ci-macos-run", process.communicate(timeout=60)[0])
+        self.assertEqual(process.returncode, 1)
+        self.assertEqual(precious.read_text(), "keep")
 
     def test_a_simulator_that_cannot_be_deleted_fails_the_run_until_a_later_one_deletes_it(self):
         marker = self.repo / f"build/ci-macos/created-simulator-{IPHONE}"

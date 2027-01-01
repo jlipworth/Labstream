@@ -15,6 +15,8 @@ struct DownloadStoreAttemptOwnedCheckpointTests {
             continuation.yield($0)
             continuation.finish()
         }
+        let limit = endAtLimit(continuation, waitingFor: "both completions")
+        defer { limit.cancel() }
         var received: [Int] = []
         for await value in stream { received.append(value) }
         #expect(received == [1, 2])

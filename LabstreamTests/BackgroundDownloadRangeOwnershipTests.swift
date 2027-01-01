@@ -97,8 +97,8 @@ struct BackgroundDownloadRangeOwnershipTests {
         let session = BackgroundDownloadSession(
             store: store, protocolClasses: [], wakeClockHooks: clock.hooks, releaseBackgroundCompletion: { _ in })
         defer { session.invalidateInjectedSessionForTesting() }
-        let failed = await withCheckedContinuation { continuation in
-            session.activateAfterResettingUnsupportedStore { continuation.resume(returning: $0) }
+        let failed = try await completion(of: "the failed activation") {
+            session.activateAfterResettingUnsupportedStore(completion: $0)
         }
         guard case .failed = failed else {
             Issue.record("Expected the unsupported reset to fail after constructing the transport")
@@ -144,9 +144,7 @@ struct BackgroundDownloadRangeOwnershipTests {
         let session = BackgroundDownloadSession(
             store: store, protocolClasses: [TestURLProtocol.self])
         defer { session.invalidateInjectedSessionForTesting() }
-        let activated = await withCheckedContinuation { continuation in
-            session.activateCurrentStore { continuation.resume(returning: $0) }
-        }
+        let activated = try await completion(of: "the activation") { session.activateCurrentStore(completion: $0) }
         #expect(activated == .activated(cancelledTaskCount: 0))
         try await body(session, store, requests)
     }

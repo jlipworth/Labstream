@@ -137,14 +137,15 @@ fi
 run_id="${CI_PIPELINE_NUMBER:-${WOODPECKER_BUILD_NUMBER:-local}}-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 runs_root="${artifact_root:-$repo_root/build/ci-macos}"
 output_dir="${MACOS_CI_OUTPUT_DIR:-$runs_root/$run_id}"
-# Old results in the same place could be read as this run's, and "work" is deleted at the end.
-for name in evidence work; do
+run_marker=.ci-macos-run
+# Old results in the same place could be read as this run's, and "work" is deleted at the end. Writing to
+# a linked marker would empty the file behind it.
+for name in evidence work "$run_marker"; do
   [[ ! -e "$output_dir/$name" && ! -L "$output_dir/$name" ]] ||
     fail "$output_dir already holds $name from another run"
 done
 mkdir -p "$output_dir" "$runs_root"
 # Shows a later run that this script made the folder and may clean it.
-run_marker=.ci-macos-run
 : >"$output_dir/$run_marker"
 mkdir "$output_dir/evidence" "$output_dir/work"
 output_dir="$(cd -- "$output_dir" && pwd -P)"
@@ -177,7 +178,7 @@ fi
 # This run holds the lease, so no other run is using these. An interrupted run can leave them behind.
 # A linked folder can be anywhere, so leave it alone, and any folder that this script didn't make.
 for old in "$runs_root"/*; do
-  if [[ -d "$old" && ! -L "$old" && -f "$old/$run_marker" && -d "$old/work" && ! -L "$old/work" ]] &&
+  if [[ -d "$old" && ! -L "$old" && -f "$old/$run_marker" && ! -L "$old/$run_marker" && -d "$old/work" && ! -L "$old/work" ]] &&
     [[ ! "$old/work" -ef "$work_dir" ]]; then
     rm -rf -- "${old:?}/work"
   fi

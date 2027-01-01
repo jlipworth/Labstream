@@ -95,6 +95,34 @@ func yieldUntil(_ what: String, limit: Duration = testWaitLimit, isolation: isol
     }
 }
 
+/// Ends `stream` at the limit, so a loop over it can't wait for ever, and fails the test. Cancel it once the
+/// stream has delivered.
+func endAtLimit<Element: Sendable>(_ stream: AsyncStream<Element>.Continuation, waitingFor what: String,
+                                   limit: Duration = testWaitLimit,
+                                   sourceLocation: SourceLocation = #_sourceLocation) -> Task<Void, Never> {
+    Task {
+        do { try await Task.sleep(for: limit) } catch { return }
+        Issue.record("Waited \(limit) in vain for \(what)", sourceLocation: sourceLocation)
+        stream.finish()
+    }
+}
+
+/// Starts work that reports to a completion handler, and returns what it reported. Fails the test and throws
+/// at the limit when the handler is never called.
+@discardableResult
+func completion<Value: Sendable>(of what: String, limit: Duration = testWaitLimit,
+                                 isolation: isolated (any Actor)? = #isolation,
+                                 sourceLocation: SourceLocation = #_sourceLocation,
+                                 _ start: (@escaping @Sendable (Value) -> Void) -> Void) async throws -> Value {
+    let result = TestLockedBox<Value?>(nil), waiters = TestWaiters()
+    start { value in
+        result.withValue { $0 = value }
+        waiters.notify()
+    }
+    await waiters.wait(for: what, limit: limit, sourceLocation: sourceLocation) { result.value != nil }
+    return try #require(result.value, sourceLocation: sourceLocation)
+}
+
 /// Deterministic continuation gate for coordinating races without wall-clock sleeps.
 actor TestGate {
     private var isOpen = false

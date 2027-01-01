@@ -80,8 +80,10 @@ def container(backend: str) -> str:
     return f"labstream-fixture-{backend}"
 
 
-def add_docker_to_path() -> None:
+def find_docker() -> None:
     """A noninteractive command on a Mac often lacks Docker's folder, which also holds helpers docker needs."""
+    if shutil.which("docker"):
+        return
     for folder in DOCKER_FOLDERS:
         if (folder / "docker").is_file():
             os.environ["PATH"] = os.pathsep.join(filter(None, (os.environ.get("PATH"), str(folder))))
@@ -93,7 +95,7 @@ def docker(*args: str, check: bool = True) -> str:
     try:
         result = subprocess.run(["docker", *args], capture_output=True, text=True)
     except FileNotFoundError:
-        add_docker_to_path()
+        find_docker()
         result = subprocess.run(["docker", *args], capture_output=True, text=True)
     if check and result.returncode:
         raise SystemExit(f"docker {args[0]} failed: {result.stderr.strip()}")
@@ -697,6 +699,8 @@ def main() -> int:
     if args.command == "launch-args":
         print("\n".join(launch_args(args.backend)))
         return 0
+    if args.command in ("up", "reset", "status", "down"):  # The others only talk to the servers.
+        find_docker()
     if args.command == "status":
         return status()
     if args.command == "verify":

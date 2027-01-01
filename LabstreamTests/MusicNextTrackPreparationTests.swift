@@ -153,6 +153,8 @@ struct MusicNextTrackPreparationTests {
         struct State: Equatable {
             let song: String?
             let isPlaying: Bool
+            /// How far the song had got when this state ended.
+            let elapsed: Double
             /// What was prepared when this state ended.
             let prepared: String?
         }
@@ -171,7 +173,7 @@ struct MusicNextTrackPreparationTests {
         }
 
         private var now: State {
-            State(song: player.current?.ratingKey, isPlaying: player.isPlaying,
+            State(song: player.current?.ratingKey, isPlaying: player.isPlaying, elapsed: player.elapsedSeconds,
                   prepared: player.preparation.prepared?.ratingKey)
         }
 
@@ -214,6 +216,8 @@ struct MusicNextTrackPreparationTests {
         for song in ["a", "b", "c"] {
             #expect(log.states.contains { $0.song == song && $0.isPlaying }, "\(song) never played")
         }
+        // The song changes just before `isPlaying` does, so a song that starts paused can look as if it played.
+        #expect(!log.states.contains { !$0.isPlaying && $0.elapsed < 0.1 }, "a song started paused")
         #expect(prepared(f) == nil)
         #expect(await until { f.plays.count >= 3 })
         #expect(f.plays == ["play a", "play b", "play c"])

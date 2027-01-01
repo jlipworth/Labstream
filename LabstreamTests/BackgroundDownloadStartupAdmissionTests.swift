@@ -316,9 +316,7 @@ struct BackgroundDownloadStartupAdmissionTests {
             defer { session.invalidateInjectedSessionForTesting() }
             #expect(await activate(session) == .activated(
                 cancelledTaskCount: 0))
-            await withCheckedContinuation { continuation in
-                session.reattach { _ in continuation.resume() }
-            }
+            try await completion(of: "the reattachment") { session.reattach(onReattached: $0) }
             _ = store.resolveArtifactSynchronouslyForTests(
                 through: store.currentArtifactLifecycleWatermark())
 
@@ -368,9 +366,7 @@ struct BackgroundDownloadStartupAdmissionTests {
             // Store construction alone must not have finalized it — reattach owns the recovery.
             #expect(store.record(for: key)?.status == .queued)
 
-            await withCheckedContinuation { continuation in
-                session.reattach { _ in continuation.resume() }
-            }
+            try await completion(of: "the reattachment") { session.reattach(onReattached: $0) }
 
             // Recovery ran (off-queue) and completed before reattach reported: terminal row, the
             // validated working body published over the stale stable file.
@@ -449,9 +445,7 @@ struct BackgroundDownloadStartupAdmissionTests {
             defer { session.invalidateInjectedSessionForTesting() }
             #expect(await activate(session) == .activated(
                 cancelledTaskCount: 0))
-            await withCheckedContinuation { continuation in
-                session.reattach { _ in continuation.resume() }
-            }
+            try await completion(of: "the reattachment") { session.reattach(onReattached: $0) }
 
             #expect(FileManager.default.fileExists(atPath: body.path))
             let relaunched = DownloadTestFiles.store(baseDirectory: directory)
@@ -491,9 +485,7 @@ struct BackgroundDownloadStartupAdmissionTests {
             defer { session.invalidateInjectedSessionForTesting() }
             #expect(await activate(session) == .activated(
                 cancelledTaskCount: 0))
-            await withCheckedContinuation { continuation in
-                session.reattach { _ in continuation.resume() }
-            }
+            try await completion(of: "the reattachment") { session.reattach(onReattached: $0) }
             #expect(store.record(for: key)?.metadata?.heldRangeSegments == nil)
             #expect(store.deferredHeldRangeBodyDeletionRelativePaths(for: key)
                 == [manifest.relativePath])
@@ -605,7 +597,9 @@ struct BackgroundDownloadStartupAdmissionTests {
 
             let session = BackgroundDownloadSession(store: store, protocolClasses: [])
             defer { session.invalidateInjectedSessionForTesting() }
-            let activation = await UnsupportedResetActivationWaiter().wait(session: session)
+            let activation = try await completion(of: "the reset") {
+                session.activateAfterResettingUnsupportedStore(completion: $0)
+            }
             #expect(activation == .activated(cancelledTaskCount: 0))
 
             let indexData = try Data(contentsOf: directory.appendingPathComponent("index.json"))
@@ -621,10 +615,8 @@ struct BackgroundDownloadStartupAdmissionTests {
                 ".\(directory.lastPathComponent)-unsupported-reset-pending")
             // Utility-queue reclamation can wait behind unrelated resets under parallel tests.
             // Await its filesystem acknowledgement. The long limit only ends a run in which it never comes.
-            let limit = Task {
-                do { try await Task.sleep(for: .seconds(120)) } catch { return }
-                cleanupEvents.continuation.finish()
-            }
+            let limit = endAtLimit(cleanupEvents.continuation, waitingFor: "the old folder to be deleted",
+                                   limit: .seconds(120))
             defer { limit.cancel() }
             var cleanupIterator = cleanupEvents.stream.makeAsyncIterator()
             while FileManager.default.fileExists(atPath: quarantinedRoot.path) {
@@ -654,8 +646,10 @@ struct BackgroundDownloadStartupAdmissionTests {
             let session = BackgroundDownloadSession(store: store, protocolClasses: [])
             defer { session.invalidateInjectedSessionForTesting() }
 
-            guard case .failed = await UnsupportedResetActivationWaiter().wait(session: session)
-            else {
+            let reset = try await completion(of: "the reset") {
+                session.activateAfterResettingUnsupportedStore(completion: $0)
+            }
+            guard case .failed = reset else {
                 Issue.record("Expected reset install failure")
                 return
             }
@@ -792,6 +786,8 @@ struct BackgroundDownloadStartupAdmissionTests {
                     clientIdentifier: "malformed-startup")),
                 store: store, session: session, registerForBackgroundEvents: false)
 
+            let limit = endAtLimit(releases.continuation, waitingFor: "the held completion to be released")
+            defer { limit.cancel() }
             var releaseIterator = releases.stream.makeAsyncIterator()
             #expect(await releaseIterator.next() == BackgroundDownloadSession.identifier)
             guard case .blocked = manager.startupRecoveryState else {
@@ -840,17 +836,6 @@ private final class ActivationWaiter: @unchecked Sendable {
         self.continuation = nil
         lock.unlock()
         continuation?.resume(returning: result)
-    }
-}
-
-private final class UnsupportedResetActivationWaiter: @unchecked Sendable {
-    func wait(session: BackgroundDownloadSession) async
-        -> BackgroundDownloadSession.StartupActivationResult {
-        await withCheckedContinuation { continuation in
-            session.activateAfterResettingUnsupportedStore { result in
-                continuation.resume(returning: result)
-            }
-        }
     }
 }
 

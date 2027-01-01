@@ -274,11 +274,13 @@ The three Duo playback tests get 9 minutes, because XCTest can wait a minute bef
 The other limits end the whole run.
 
 `native-test-matrix.py`, `fixture-simulator-check.py` and `ci-macos-apple-platforms.sh` also limit their
-questions to Xcode, the simulators and result bundles to 2 minutes each. A stuck one fails the run.
+questions to Xcode, the simulators and result bundles to 2 minutes each, and a build to 15. A stuck one fails
+the run.
 
 In a test, don't wait without a limit for the code under test. `ControlledAsyncCall`, `TestGate.waitUntilOpen`
 and `yieldUntil` in the two test-support files fail the test after 30 seconds and say what never happened.
-`TestWaiters` gives other helpers the same wait. `TestGate.wait` and `P6Acknowledgement.wait()` have no limit:
+`TestWaiters` gives other helpers the same wait. In the app tests, `completion(of:)` does this for completion
+handlers and `endAtLimit` for streams. `TestGate.wait` and `P6Acknowledgement.wait()` have no limit:
 they hold the code under test until the test lets it go.
 
 Don't turn on Xcode's test timeouts (`-test-timeouts-enabled`) for hosted app tests. About a thousand
